@@ -3,11 +3,12 @@ import { useLocale } from '@/i18n/locale-provider';
 import { lazy, Suspense, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
 import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './model/board-model';
-import { isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
+import { BoardRequestError, isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
 import { insightsPanelID } from './model/board-insights';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
 import { ObservationGaps } from './components/board/observation-gaps';
 import { GroupedIssuesView } from './components/board/grouped-issues-view';
+import { ReviewEvidence } from './components/task/review-evidence';
 import IssueDetails, { type DetailSection } from './components/task/issue-details';
 import { Peek } from './components/task/peek';
 import { TaskActions } from './components/task/task-actions';
@@ -47,6 +48,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const [searchSignal, setSearchSignal] = useState(0);
    const [liveCaps, setLiveCaps] = useState<BoardCapabilities>();
    const [detailSection, setDetailSection] = useState<DetailSection>('all');
+   const [deniedReview, setDeniedReview] = useState<string>();
    const [denied, setDenied] = useState<Notice>();
    const [insightsOpen, setInsightsOpen] = useState(false);
    const [briefOpen, setBriefOpen] = useState(false);
@@ -124,7 +126,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
    const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence, temporalSort);
-   const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
+   const task = useTask(data, denied || accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
    const projects = page?.filters?.projects ?? [];
    const projectStats = useMemo(() => {
       const counts = new Map<string, { total: number; active: number; blocked: number }>();
@@ -178,6 +180,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
          }
          setSelection(undefined);
          setDenied(undefined);
+         setDeniedReview(undefined);
          setBriefOpen(false);
       };
       window.addEventListener('popstate', readLocation);
@@ -214,6 +217,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
          peekTrigger.current = null;
       }
       setDenied(undefined);
+      setDeniedReview(undefined);
       setSelection(undefined);
       setBriefOpen(false);
    }
@@ -301,8 +305,24 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       if (isAccessDenied(error)) setDenied(errorNotice(error, 'signInRequired'));
    }, []);
 
+   const detail = !denied && !accessDenied ? task.detail : undefined;
+   const detailReady = Boolean(detail) && !task.loading && !task.error;
+   const reviewKey = JSON.stringify([target, detail?.selectedRun, detail?.card.generation, detail?.reviewSelection,
+      detail?.reviewBudgetOccurrence, detail?.questions?.map(q => q.occurrenceId), effectiveActions, effectiveAnswer, effectiveControl]);
+   const onReviewDenied = useCallback((error: unknown) => {
+      if (error instanceof BoardRequestError && error.status === 401) {
+         onDenied(error);
+         return;
+      }
+      // A missing review may mean the entire task was hidden. Drop the form and its
+      // draft before re-reading task status, inbox occurrences and permissions.
+      setDeniedReview(reviewKey);
+      task.recheckAccess();
+   }, [onDenied, reviewKey, task.recheckAccess]);
+
    const refresh = useCallback(() => {
       setDenied(undefined);
+      setDeniedReview(undefined);
       setRefreshVersion((version) => version + 1);
    }, []);
 
@@ -342,7 +362,6 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }
 
    const detailError = denied || task.error || error;
-   const detail = !denied && !accessDenied ? task.detail : undefined;
    const briefData = denied || accessDenied ? undefined : data;
    const displayContent = data && readViews && (filters.project_id
       ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
@@ -448,10 +467,12 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                      : !data ? <Status>{t('boardNotConfigured')}</Status>
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
-               {data && !denied && !accessDenied && <TaskActions
+               {detailReady && detail?.reviewSelection && data && <ReviewEvidence data={data} detail={detail} onDenied={onReviewDenied}
+                  denied={deniedReview === reviewKey} key={reviewKey} />}
+               {data && !denied && !accessDenied && (!deniedReview || detail) && <TaskActions
                   key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
-                  ready={Boolean(detail) && !task.loading && !task.error}
+                  ready={detailReady}
                   onJumpToInput={() => setDetailSection('overview')}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
             </IssueDetails>}

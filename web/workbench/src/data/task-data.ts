@@ -5,6 +5,7 @@ import { verificationForRun, type InputProgress, type PriceEstimate, type Verifi
 
 import { readStandaloneDelivery, type StandaloneDelivery } from '../model/standalone-delivery.ts';
 import { positiveInt, type WorkerActivityFact, type WorkerActivityObservation } from '../model/worker-evidence.ts';
+import { bindReview, type ReviewSummary, type ReviewSelection } from './review-data.ts';
 
 interface RunRef {
    run_id: string;
@@ -41,6 +42,10 @@ export interface ExecutionResult {
 }
 
 interface StatusData {
+   pending?: InboxData['requests'];
+   review?: ReviewSummary;
+   review_panel?: ReviewSummary;
+   product?: { product_id?: string; run_id?: string; commit?: string };
  execution_result?: ExecutionResult;
    task_id: string;
    parent_task_id?: string | null;
@@ -206,6 +211,8 @@ export interface CurrentQuestion {
 }
 
 export interface TaskDetail {
+   reviewSelection?: ReviewSelection;
+   reviewBudgetOccurrence?: string;
    executionResult?: ExecutionResult;
    card: Card;
    selectedRun?: string;
@@ -397,6 +404,12 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
    return questions;
 }
 
+export async function readTaskStatus(data: WorkbenchData, target: Target, signal: AbortSignal, history = false) {
+   const status = await data.readTaskData<StatusData>(target, '', history ? { check_history: 'true' } : {}, signal);
+   if ((status.parent_task_id || status.task_id) !== target.root_task_id) throw new WorkbenchError('wrongRoot');
+   return { status, run: status.run_id || status.active_run?.run_id || status.execution?.run_id };
+}
+
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    const unavailable: MessageKey[] = [];
    let boardReadFailed = false;
@@ -415,11 +428,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       return { card, runs: [], dependencies: [], unavailable,
          ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
    }
-   const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
-   if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
-      throw new WorkbenchError('wrongRoot');
-   }
-   const run = status.run_id || status.active_run?.run_id || status.execution?.run_id || projected?.run_id || undefined;
+   const { status, run: statusRun } = await readTaskStatus(data, target, signal, Boolean(target.run_id));
+   const run = statusRun || projected?.run_id || undefined;
    const card: Card = {
       ...projected,
       root_task_id: target.root_task_id, task_id: target.task_id,
@@ -484,10 +494,25 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    if (run && !runs.has(run)) runs.set(run, { run_id: run });
    if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
 
+   // Status exposes open questions to inspectors independently of inbox/answer permissions.
+   const budget = selectedCurrent && Array.isArray(status.pending) && status.pending.find(row => {
+      const o = row?.occurrence;
+      return row?.kind === 'review_budget' && row.task_id === card.task_id && row.request_id &&
+         o?.kind === 'answer' && o.task_id === card.task_id && o.question_id === row.request_id &&
+         typeof o.occurrence_id === 'string' && o.occurrence_id.length > 0 && matchesCurrent(card, o.run_id, o.generation) &&
+         !card.questions?.some(ref => ref.question_id === row.request_id && ref.occurrence_id && ref.occurrence_id !== o.occurrence_id);
+   });
+   const reviewBudgetOccurrence = (budget && budget.occurrence?.occurrence_id) ||
+      questions?.find(q => q.kind === 'review_budget')?.occurrenceId;
+
    return {
       card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
       priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
       nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint, delivery,
+      reviewBudgetOccurrence,
+      reviewSelection: !preview && (status.reason === 'REVIEW_CHANGES_REQUESTED' || card.reason === 'REVIEW_CHANGES_REQUESTED' ||
+         card.raw_reason === 'REVIEW_CHANGES_REQUESTED' || reviewBudgetOccurrence)
+         ? bindReview(card, selectedRun, status) : undefined,
       statusEvidence: status.explanation?.evidence, unavailable,
       executionResult: selectedCurrent && status.execution_result?.task_id === target.task_id &&
          status.execution_result.run_id === selectedRun &&
