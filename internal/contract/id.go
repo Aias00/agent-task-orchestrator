@@ -38,6 +38,14 @@ func ValidID(value, kind string) bool {
 	return ok && slices.Contains(idKinds, kind) && uuidRE.MatchString(s)
 }
 
+// CommandQuestionID maps a durable ask command to its one local question.
+func CommandQuestionID(id ports.CommandID) (ports.RequestID, error) {
+	if err := RequireID(string(id), "command"); err != nil {
+		return "", err
+	}
+	return ports.RequestID("request-" + strings.TrimPrefix(string(id), "command-")), nil
+}
+
 func RequireID(value, kind string) error {
 	if !ValidID(value, kind) {
 		return Error(ports.ErrInvalidID, nil)

@@ -2,7 +2,9 @@ package host
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -20,6 +22,8 @@ func nodeControlOperation(kind ports.CommandKind) ports.Operation {
 		return ports.OpRecover
 	case ports.CommandAccept:
 		return ports.OpAccept
+	case ports.CommandAsk, ports.CommandCleanup, ports.CommandSetReviewer:
+		return ports.Operation(kind)
 	default:
 		return ""
 	}
@@ -58,11 +62,16 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 		}
 		return controlReceipt(record.Result, b.ID)
 	}
-	result, err := h.applyNodeEffect(ctx, b, row, op, actor, payload)
+	var result ports.ControlReceipt
+	if kind.StandaloneMaintenance() {
+		result, err = h.applyMaintenance(ctx, b, row, kind, id, payload)
+	} else {
+		result, err = h.applyNodeEffect(ctx, b, row, op, actor, payload)
+	}
 	if err != nil {
 		return empty, err
 	}
-	raw, err := contract.Encode(envelope.OK(result))
+	raw, err := json.Marshal(envelope.OK(result))
 	if err != nil {
 		return empty, err
 	}
@@ -88,18 +97,45 @@ func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding,
 	if op == "" || !contract.ValidID(string(id), "command") || h.Node == nil || b.Node == nil || *h.Node != *b.Node {
 		return nil, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
-	if _, _, err := h.bound(ctx, b); err != nil {
+	row, _, err := h.bound(ctx, b)
+	if err != nil {
 		return nil, err
 	}
 	journal, ok := h.App.Journal.(interface {
-		CompletedNodeControl(context.Context, ports.Operation, ports.CommandID, ports.TaskID) (ports.JSONDocument, error)
+		ObserveNodeControl(context.Context, ports.Operation, ports.CommandID, ports.TaskID) (ports.JSONDocument, bool, error)
 	})
 	if !ok {
 		return nil, contract.Error(ports.ErrUnsupportedCapability, &b.ID)
 	}
-	doc, err := journal.CompletedNodeControl(ctx, op, id, b.ID)
-	if err != nil || len(doc) == 0 {
+	doc, exists, err := journal.ObserveNodeControl(ctx, op, id, b.ID)
+	if err != nil {
 		return nil, err
+	}
+	if len(doc) == 0 {
+		if kind.StandaloneMaintenance() && !exists {
+			return &ports.ControlReceipt{Task: b, State: ports.EffectNotIssued}, nil
+		}
+		switch kind {
+		case ports.CommandCleanup:
+			if row.WorktreeState == "removed" {
+				return &ports.ControlReceipt{Task: b, State: ports.EffectApplied}, nil
+			}
+		case ports.CommandAsk:
+			qid, err := contract.CommandQuestionID(id)
+			if err != nil {
+				return nil, err
+			}
+			q, err := h.App.Rows.Question(ctx, qid)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			r, err := questionControlReceipt(b, q)
+			return &r, err
+		}
+		return nil, nil
 	}
 	result, err := controlReceipt(doc, b.ID)
 	return &result, err

@@ -90,7 +90,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume {
+	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume || ports.CommandKind(rt.Operation).StandaloneMaintenance() {
 		if res.OK {
 			status = 202
 		}

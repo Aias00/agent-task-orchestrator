@@ -188,8 +188,11 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		if err != nil || entry != nil {
 			return err
 		}
-		if command.State == ports.CommandAcknowledged {
+		if command.State == ports.CommandAcknowledged || command.State == ports.CommandFailed {
 			return contract.Error(ports.ErrRequestUnresolved, &t.Task.ID)
+		}
+		if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || t.Version != cmd.Version) {
+			return contract.Error(ports.ErrStaleRequest, &t.Task.ID)
 		}
 		status, err := n.Runtime.InspectStandalone(c, t)
 		if err != nil {
@@ -211,6 +214,18 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	}
 	if entry == nil {
 		return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
+	}
+	if command.Kind.StandaloneMaintenance() && (command.State == ports.CommandAcknowledged || command.State == ports.CommandFailed) {
+		if entry.State != ports.EffectApplied {
+			return command, contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+		}
+		retained, retainedErr := contract.CanonicalJSON(entry.Receipt)
+		settled, settledErr := contract.CanonicalJSON(command.Result)
+		if retainedErr != nil || settledErr != nil || string(retained) != string(settled) {
+			return command, contract.Error(ports.ErrInvalidEvidence, &task.Task.ID)
+		}
+		command.Result = entry.Receipt
+		return command, nil
 	}
 	if !fresh {
 		return n.settleRetained(ctx, request.Lease, task, *entry)
@@ -237,7 +252,23 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			return issue(fenced)
 		})
 	}
-	receipt, err := n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
+	var receipt ports.JSONDocument
+	if command.Kind.StandaloneMaintenance() && !command.Kind.LaunchesStandalone() {
+		err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+			if cmd.State != ports.CommandUnknown || current.Version != cmd.Version || cmd.Digest != command.Digest ||
+				current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base {
+				return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
+			}
+			if err := n.checkPlacement(current); err != nil {
+				return err
+			}
+			var err error
+			receipt, err = n.Runtime.ApplyStandalone(c, current, cmd, nil)
+			return err
+		})
+	} else {
+		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
+	}
 	if err != nil {
 		return command, err
 	}
@@ -336,6 +367,15 @@ func (n *Node) reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 		var entry *ports.JournalEntry
 		var witnessedUnissuedStop bool
 		err = n.Authority.WithTaskCommandFence(ctx, req, func(c context.Context, current ports.ClusterTask, command ports.CommandRecord) error {
+			if err := n.checkPlacement(current); err != nil {
+				return err
+			}
+			if command.Kind.StandaloneMaintenance() {
+				digest, err := contract.ClusterCommandDigest(command.TaskID, string(command.Kind), command.Version, command.Payload)
+				if err != nil || digest != command.Digest {
+					return contract.Error(ports.ErrInvalidEvidence, &current.Task.ID)
+				}
+			}
 			f := ports.NodeFence{Binding: binding, TaskID: t.Task.ID, Epoch: l.Epoch, Version: cmd.Version}
 			var e error
 			entry, e = n.Journal.ReadCommand(c, f, command)

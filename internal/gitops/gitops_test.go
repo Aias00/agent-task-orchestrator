@@ -145,6 +145,30 @@ func TestMutationWitnessIncludesIndexFlagsAndRawChanges(t *testing.T) {
 	}
 }
 
+func TestFullDiffReadsCommittedPathAndLineCounts(t *testing.T) {
+	r, wt, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	name := "committed\tfile.txt"
+	if err := os.WriteFile(filepath.Join(wt.Path, name), []byte("first\nsecond\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(append([]string{}, gitEnvironment...), "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@local",
+		"GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@local")
+	if _, err := git(ctx, wt.Path, env, nil, "add", "--", name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(ctx, wt.Path, env, nil, "commit", "-m", "synthetic integrated change"); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := r.FullDiff(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diff.Files) != 1 || diff.Files[0].Path != name || diff.Files[0].Added == nil || *diff.Files[0].Added != 2 {
+		t.Fatalf("unexpected committed diff: %+v", diff.Files)
+	}
+}
+
 func TestCanonicalProductJSONPreservesPythonCharacters(t *testing.T) {
 	raw, err := canonical(map[string]any{"index": "a", "head": "b", "entries": [][]any{{"文件<&\u2028.go", "link", `x\u2028`}}})
 	want := "{\"entries\":[[\"文件<&\u2028.go\",\"link\",\"x\\\\u2028\"]],\"head\":\"b\",\"index\":\"a\"}"

@@ -91,7 +91,7 @@ func (r RemoteBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution,
 		return "", err
 	}
 	defer cancel()
-	if kind == ports.RunResume {
+	if kind == ports.RunResume || kind == ports.RunRecheck {
 		return r.Nodes.ResumeChild(c, node, ex.Control)
 	}
 	if kind == ports.RunInitial {

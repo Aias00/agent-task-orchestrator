@@ -62,7 +62,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		return out, record.Error(ports.ErrBindingChanged)
 	}
 	switch a.Kind {
-	case ports.CommandResume, ports.CommandStop, ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover, ports.CommandResolve:
+	case ports.CommandResume, ports.CommandStop, ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover, ports.CommandResolve, ports.CommandRecheck:
 	default:
 		return out, record.Error(ports.ErrUsage)
 	}
@@ -79,7 +79,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			out.Replay = true
 			return e
 		}
-		if a.Kind == ports.CommandResume {
+		if a.Kind == ports.CommandResume || a.Kind == ports.CommandRecheck {
 			if e = requireAdmission(ctx, tx); e != nil {
 				return e
 			}
@@ -102,6 +102,9 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 				return e
 			}
 			target = c.Task.ID
+			if a.Kind == ports.CommandRecheck && (c.Task.Kind != ports.FinalTask || c.RunID == nil || c.Manifest == nil) {
+				return record.Error(ports.ErrNotResumable)
+			}
 			if e = args.Set("node_id", *a.ChildName); e != nil {
 				return e
 			}
@@ -109,7 +112,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 				return e
 			}
 			switch a.Kind {
-			case ports.CommandAnswer, ports.CommandResume, ports.CommandResolve, ports.CommandRecover:
+			case ports.CommandAnswer, ports.CommandResume, ports.CommandResolve, ports.CommandRecover, ports.CommandRecheck:
 				if e = args.Set("_run_id", c.RunID); e != nil {
 					return e
 				}

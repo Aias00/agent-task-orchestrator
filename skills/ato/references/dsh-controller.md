@@ -219,6 +219,56 @@ would create a separate operation. See the [host recovery contract](controller.m
 - Poll during the active controller session. After disconnect or a later
   session start, use the stored task ID and a fresh status query to continue.
 
+## Receive parent exceptions in the controller session
+
+For Go ATO, register the exact existing DSH root conversation under its dedicated
+ATO principal in the local server config or cluster controller config. The
+principal needs `read`, `control`, and the existing repository grants. Set
+`dsh_session_id` alongside `token_env`, using the conversation's native ID, for
+example `session-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`. Standard DSH Web sessions
+use `session-<UUID>`. Obtain the ID from that conversation's trusted Host view
+or URL. Use a private controller Host/profile serving only that controller
+conversation. Give only that conversation's connector the principal credential
+(or its private stdio command with the configured principal). ATO verifies the
+authenticated MCP principal against the operator's registration and the immutable
+submission origin. The DSH MCP client sends tool arguments and ordinary MCP
+connection metadata. It supplies no independently authenticated native session ID.
+Sharing the connector or credential across conversations defeats that boundary.
+
+Load the updated ATO server config before submitting the parent. A cluster
+registration is part of the controller policy and uses the existing
+`ato cluster configure` procedure. Keep the same registered identity and
+persistent ATO service across reconnects. Replacing the registration does not
+move old notices to the new conversation. A parent submitted without a session
+registration still has its own authorized status and human-question inbox.
+
+Call `mcp__ato__ato_status({"task_id":"<parent-id>"})` and read
+`data.parent_exception_inbox` in the text envelope. `available` means the parent
+authority durably recorded the exception. Use the parent ID and notice `id` as
+the dedupe key, and act on rows with `current: true` after checking the current
+task status and human-question inbox. Old generations, changed runs and stopped
+parents remain in history with `current: false`. Read and reconnect operations
+leave notice IDs stable. A successful poll carries the notice IDs, while ATO
+keeps no read acknowledgement and records no native DSH queue receipt. The
+authority serving status applies `notifications_enabled` and repository mutes.
+
+In the DSH Web Automation tasks UI, create a recurring reminder with
+**Current linked conversation** pointing to this exact session. In its
+instruction, include the saved parent ID and ask the session to call `ato_status`,
+report newly seen current notice IDs, and retain those IDs for dedupe. Treat a
+failed status call as an outage and poll again after reconnect. The reminder may
+be paused or removed when the parent reaches a terminal state. Keep polling
+manually from the original session in profiles without Host Schedule.
+
+DSH 0.2.2-rc.2 has native prompt admission. The SDK's `session/prompt` returns
+`messageId` over the SDK runtime's own stdio connection. Web Host exposes its own
+authorized `prompt` API and can place an existing-session scheduled reminder in
+the conversation inbox after Host restart. The ATO connector is a DSH MCP
+client-to-ATO-server connection, with no access to either native prompt surface.
+The reminder runs inside DSH and pulls from ATO. Interface references in the
+shipped package are `dsh-sdk-protocol/README.md`, `dsh-mcp-client/lib/types/tools.js`,
+`docs/subsystems/session.md`, and `docs/user/guide/schedule.md`.
+
 ## Recovery exercise after authorization
 
 1. In an authorized disposable repository, validate and submit one minimal

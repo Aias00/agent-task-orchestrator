@@ -110,6 +110,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = watched.Watchdog
 	}
 	mergeLegacyDocument(doc, view.Document)
+	if len(view.ParentExceptionInbox) > 0 {
+		doc["parent_exception_inbox"] = view.ParentExceptionInbox
+	}
 	return doc
 }
 

@@ -27,8 +27,11 @@ func (s *Store) CheckPythonRollback(ctx context.Context, targetSchema int, confi
 		if _, e := s.checkMeta(ctx, tx, s.PolicySHA, false); e != nil {
 			return e
 		}
-		var draining bool
-		if e := tx.QueryRow(ctx, "SELECT draining FROM ato_cluster.meta WHERE singleton FOR UPDATE").Scan(&draining); e != nil {
+		var draining, dshRegistered bool
+		if e := tx.QueryRow(ctx, `SELECT draining,
+			EXISTS(SELECT 1 FROM jsonb_each(COALESCE(policy->'principals', '{}'::jsonb)) AS p
+				WHERE p.value ? 'dsh_session_id')
+			FROM ato_cluster.meta WHERE singleton FOR UPDATE`).Scan(&draining, &dshRegistered); e != nil {
 			return e
 		}
 		if !draining {
@@ -36,6 +39,9 @@ func (s *Store) CheckPythonRollback(ctx context.Context, targetSchema int, confi
 		}
 		if e := quiescent(ctx, tx, true); e != nil {
 			return e
+		}
+		if dshRegistered {
+			return &ports.APIError{Code: ports.ErrRuntimeHandoverIncompatible, Message: "Python v2.4.0 cannot load the pinned DSH principal registration."}
 		}
 		var unsettled, parentHistory bool
 		if e := tx.QueryRow(ctx, `SELECT

@@ -2,15 +2,59 @@ package parent
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type Service struct {
 	Authority ports.ParentAuthority
 	Auth      ports.Authorizer
+}
+
+// SubmissionOrigin freezes the MCP registration at first parent admission.
+func SubmissionOrigin(ctx context.Context, caller ports.Caller, native func(context.Context, ports.Caller) (ports.SubmissionOrigin, error)) (ports.SubmissionOrigin, error) {
+	if caller.Origin == ports.OriginMCP && caller.DSHSession.Valid() {
+		id := string(caller.DSHSession)
+		return ports.SubmissionOrigin{Kind: "dsh", SessionID: &id}, nil
+	}
+	if native != nil {
+		return native(ctx, caller)
+	}
+	return ports.SubmissionOrigin{Kind: string(caller.Origin)}, nil
+}
+
+func ReadExceptionInbox(ctx context.Context, authority ports.ParentAuthority, c ports.Caller, id ports.TaskID,
+	policy func(context.Context, ports.Repository) (ports.NotificationPolicy, error),
+) ([]ports.ParentExceptionNotice, error) {
+	box, ok := authority.(record.ParentNoticeInbox)
+	if !ok || policy == nil || c.Origin != ports.OriginMCP || !c.DSHSession.Valid() {
+		return nil, nil
+	}
+	rows, err := box.ReadParentNoticeInbox(ctx, id, c)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[ports.Repository]bool)
+	out := rows[:0]
+	for _, row := range rows {
+		allowed, known := visible[row.Repository]
+		if !known {
+			p, err := policy(ctx, row.Repository)
+			if err != nil {
+				return nil, err
+			}
+			allowed = p.Enabled && !slices.Contains(p.Muted, row.Repository.Key)
+			visible[row.Repository] = allowed
+		}
+		if allowed {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 func (s Service) Target(ctx context.Context, caller ports.Caller, op ports.Operation, target ports.TaskTarget, section string) (ports.ParentSnapshot, *ports.ChildSnapshot, error) {

@@ -4,9 +4,9 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 
 ## Local standalone
 
-1. Set `ATO_HOME` to the state directory containing `tasks.db` (same layout as Python v2.4.0).
-2. Optional repository binding: `ATO_REPO_ROOT`, `ATO_REPO_ALIAS`, `ATO_REPO_KEY`.
-3. Run operations against JSON stdout, e.g. `ato status --task-id <id>`, `ato list`, `ato run --repo <alias> --spec @spec.json`.
+1. Set `ATO_HOME` to the root containing `v2/ato.db`, or `tasks.db` for a classic Go layout. Set `CODEX_HOME` to the selected provider state.
+2. Bind an optional repository alias with `ATO_REPO_ROOT`, `ATO_REPO_ALIAS` and `ATO_REPO_KEY`.
+3. Use `ato project validate --repo /absolute/repo --spec ./parent.json` to preview a local parent. Submit it with `ato run --repo /absolute/repo --spec ./parent.json --request-id KEY`. A configured alias uses `--repo @alias`. Replay the same key with the same arguments and use `ato status --task-id ID` to follow the retained task.
 4. Status responses include `progress` (UP-01), `criterion_evidence` / `verification_plan` (UP-07A shadow), and node capability fields when bound (UP-08A).
 
 ## Network REST and MCP
@@ -31,7 +31,7 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 | --- | --- | --- |
 | `waiting_human` / inbox | `ato answer`, `ato accept` | Human scope; does not auto-resume without explicit follow-up. |
 | `unknown` execution | `ato recover --recovery-token … --evidence-sha256 …` | Records reconciliation; does **not** re-dispatch or change IDs. |
-| Parent blocked before a local run exists | Inspect `ato status <parent-id>` and `ato inbox --task-id <parent-id>` on the owning authority. For a cluster parent, use the corresponding `ato cluster status` and `ato cluster inbox` with the controller config. | The owning parent stores the exception delivery intent with its checkpoint and exposes its state in `parent_exception_delivery`. A verified Codex submission origin can receive it through the local Observer or the designated cluster controller. Keep unknown attempts tied to their original ID. |
+| Parent exception | Inspect `ato status <parent-id>` and `ato inbox --task-id <parent-id>` on the owning authority. For a cluster parent, use the corresponding `ato cluster status` and `ato cluster inbox` with the controller config. | `parent_exception_delivery` reports the authority's Codex queue history. A DSH submission with a registered MCP principal can read its own `parent_exception_inbox` from the same parent status. |
 | Dependency wait | Inspect `progress.blocked_by` | UP-01 explanation only; does not bypass DAG. |
 | STOP | `ato stop <task-id>` | Durable request; observer_only shutdown has no hard wall-clock. |
 
@@ -51,3 +51,9 @@ The authority admits one controller Observer for the database and retains
 pending intents across exit. Eligibility uses the recorded Codex origin,
 current parent owner and grants, control epoch, generation and STOP state.
 An ambiguous handoff stays `unknown` and remains visible in the parent status.
+
+DSH parent exceptions are available to the original registered MCP controller
+as soon as its authority commits the checkpoint. They stay readable across MCP
+disconnects and Observer outages. The DSH controller can use a recurring
+reminder targeted at the original conversation to poll after a DSH restart.
+[DSH session registration and polling](../../../skills/ato/references/dsh-controller.md#receive-parent-exceptions-in-the-controller-session)
