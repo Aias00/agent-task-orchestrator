@@ -21,6 +21,9 @@ var reviewResponsesDDL string
 //go:embed maintenance.sql
 var maintenanceDDL string
 
+//go:embed host_check_handoff.sql
+var hostCheckHandoffDDL string
+
 const quarantine = `delivery_json=json_object('previous_state',state,'previous_error',error,'previous_updated_at',updated_at),
 	state='unknown',error='LEGACY_DELIVERY_UNCONFIRMED',receipt_id=NULL`
 
@@ -101,8 +104,15 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 			}
 		}
 		if mode == ports.NotificationRollback {
-			if v != ports.LocalSchemaVersion {
+			if v != 7 && v != ports.LocalSchemaVersion {
 				return record.Error(ports.ErrLocalSchemaMismatch)
+			}
+			var pending bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE reason=?)", ports.ErrHostCheckHandoffPending).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				return record.Error(ports.ErrHostCheckHandoffPending)
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE notifications SET `+quarantine+`,updated_at=? WHERE state IN ('pending','claimed')`, record.Now()); err != nil {
 				return err
@@ -164,6 +174,9 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_checks_attempt ON checks(task_id,run_id,attempt,criterion_id) WHERE attempt IS NOT NULL`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, hostCheckHandoffDDL); err != nil {
 			return err
 		}
 		return setVersion(ctx, tx, ports.LocalSchemaVersion)

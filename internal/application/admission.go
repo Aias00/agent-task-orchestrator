@@ -401,6 +401,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if t.Summary.ForegroundClosure != nil {
 			return api(ports.ErrNotResumable)
 		}
+		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
+			return api(ports.ErrHostCheckHandoffPending)
+		}
 		taskID := t.Summary.Task.ID
 		active, err := a.Rows.ActiveRunID(ctx, taskID)
 		if err != nil {

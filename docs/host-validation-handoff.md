@@ -30,3 +30,22 @@ ato project close-foreground "$TASK_ID" --run-id "$RUN_ID" \
 `--commit` 接收完整的小写 Git 对象 ID。交付仓库和基线可以独立于 ATO 任务。回执记录本地 CLI 主体 `@local`、`--operator` 指定的负责人和登记时间。交付信息、静态审查和 `--product-tests`（`not_run`、`passed` 或 `failed`）由负责人声明，ATO 核对本地任务、run 和执行围栏。证据信息会随任务可见，填可追溯的引用即可。
 
 `status` 和按原仓库筛选的 `list` 显示 `completed`、`FOREGROUND_CLOSED` 和 `foreground_closure`。`ato project trace TASK_ID` 可查 `foreground_closed` 事件。回执的 `run_outcome` 记录原 run 的实际结果。冻结检查、人工验收、产物与通知继续按原记录展示，依赖放行仍以原宿主验收为准。相同登记返回原回执，修改声明返回 `DECISION_CONFLICT`。登记后普通 `resume` 和 `project recheck` 返回 `NOT_RESUMABLE`。
+
+## 原任务内主机检查交接
+
+Go 调用方通过 `ports.HostCheckHandoffTx` 在原任务的执行权威登记和读取交接。当前持久化实现在本地任务 SQLite 上。适配器从已认证身份和实际授权构造 `HostCheckActor`，按冻结任务合同和节点授权构造各步的 `HostCheckRequirement`。DAG 调用方在现有 placement、generation 和控制围栏内使用此接口。跨节点调用在原任务权威提交，读取也要经过原任务访问控制。
+
+| 调用方 | 操作 | 事务结果 |
+| --- | --- | --- |
+| 原 worker 角色 | `OpenHostCheckHandoff` | 核对已结算的 worker 派发、原 run 和 attempt、输入前缀与 spec。登记候选的 base、head/tree 或补丁/源码摘要、worker 探测、从冻结规范选取的完整命令条件和各步授权，并在同一事务中挂起原 run。 |
+| 授权检查节点 | `ClaimHostCheckHandoff`、`RecordHostCheckReceipt` | 领取时核对计划摘要、节点、能力和探测。回执绑定领取事件和实际候选，按计划顺序记录命令结果、运行时间、构建参数、用例、业务断言和日志/制品引用。 |
+| 原任务权威 | `ImportHostCheckReceipt` | 核对回执事件和摘要及当前输入修订。一次提交普通任务输入及入账凭据，输入含结果统计和回执引用。 |
+| 原任务权威 | `PrepareHostCheckContinuation` | 核对入账事件、当前输入和重新观察的候选。一次提交同一 task ID 下的普通 worker resume 和续办凭据，后续用现有启动及对账入口处理新 run。 |
+
+原 run 内的交接键、每次领取键、终态回执、入账键和续办键均可重放。完全一致的请求返回原记录，内容冲突返回 `IDEMPOTENCY_CONFLICT`。新领取返回 `fresh=true`，作为启动检查的凭据。原任务权威用自己的时钟判定租约到期，探测和运行时间来自检查节点。到期状态表示执行结果未知。授权检查方先确认原执行已停止且没有待结算结果，再以新键、被替换的租约事件和恢复证据摘要重新领取。过期或被替换的租约无法提交终态回执。失败与跳过保留在原回执里，导入后由续办 worker 核对或返修。
+
+跨机检查适配器须观测候选并校验实际字节，然后执行冻结命令。SQLite 校验声明之间的绑定和状态。日志与制品引用包含源节点、对象 ID 和 SHA256，读取方通过相应资源授权获取并校验字节。构建参数是执行观察。独立验收仍按任务原有检查和交付规则判定。
+
+普通 resume 在挂起时返回 `HOST_CHECK_HANDOFF_PENDING`。输入修订变化会阻止入账或续办，原回执保留。STOP 使未续办交接失效，历史各阶段仍可按交接事件 ID 读取。读取接口用事件 ID 0 查找该任务最近一次交接，没有交接的旧记录返回 `unknown`。
+
+本地 schema 8 通过显式维护迁移添加事件索引，保留已有检查、输入和交接事件。仍有交接挂起时，旧版通知兼容回滚会返回 `HOST_CHECK_HANDOFF_PENDING`。升级历史的入口与 drain 要求见维护文档。[维护与迁移](go/operator/go-release.md#维护入口与数据门槛)
