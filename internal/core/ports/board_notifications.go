@@ -60,6 +60,7 @@ type BoardNotice struct {
 	ProductID     ProductID                `json:"product_id,omitempty"`
 	Settlement    *ExecutionProductBinding `json:"settlement,omitempty"`
 	OccurrenceID  string                   `json:"occurrence_id,omitempty"`
+	Incident      SHA256                   `json:"incident_id,omitempty"`
 	Responsible   ExecutionResponsible     `json:"responsible,omitempty"`
 	Reason        ErrorCode                `json:"reason,omitempty"`
 	State         BoardNoticeState         `json:"state"`

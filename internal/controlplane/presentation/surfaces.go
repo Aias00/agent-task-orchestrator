@@ -11,9 +11,18 @@ import (
 func (p *Projector) TaskList(list ports.TaskList) map[string]any {
 	tasks := make([]map[string]any, 0, len(list.Tasks))
 	for _, t := range list.Tasks {
-		tasks = append(tasks, p.TaskSummary(t))
+		row := p.TaskSummary(t)
+		// Controller parents coordinate a graph without running on a
+		// member node. Placement belongs to the individual members.
+		if list.Authority == ports.ClusterAuthority && t.Task.Kind == ports.ParentTask {
+			row["backend"] = "cluster"
+		}
+		tasks = append(tasks, row)
 	}
 	out := map[string]any{"tasks": tasks, "next_cursor": list.NextCursor}
+	if list.ViewDigest != "" {
+		out["view_digest"] = list.ViewDigest
+	}
 	if list.NextCursor != nil {
 		out["next_cursor"] = string(*list.NextCursor)
 	}

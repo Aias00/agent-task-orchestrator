@@ -100,7 +100,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       <label className="block text-xs">{t('clusterExecutionNode')}
          <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.node = v; setNode(v); setResult(undefined); }} />
       </label>
-      <WorkerEnvironment data={data} cluster={cluster} node={node} repo={repo}
+      <WorkerEnvironment data={data} cluster={cluster || node.includes(':')} node={node} repo={repo}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}

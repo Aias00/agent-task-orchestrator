@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -28,12 +30,12 @@ const standaloneUpgradeSchema = 7
 
 type Local struct {
 	*database
-	codec        ports.ContractCodec
-	instance     ports.InstanceID
-	inspector    ports.ProcessInspector
-	timelineFile os.FileInfo
-	stopWaitMu   sync.Mutex
-	stopWait     map[ports.TaskID]stopRecoveryKey
+	codec      ports.ContractCodec
+	instance   ports.InstanceID
+	inspector  ports.ProcessInspector
+	ledgerFile os.FileInfo
+	stopWaitMu sync.Mutex
+	stopWait   map[ports.TaskID]stopRecoveryKey
 }
 
 func OpenLocal(ctx context.Context, path string, codec ports.ContractCodec, instance ports.InstanceID, readonly bool, inspector ...ports.ProcessInspector) (*Local, error) {
@@ -42,11 +44,30 @@ func OpenLocal(ctx context.Context, path string, codec ports.ContractCodec, inst
 	if err != nil {
 		return nil, err
 	}
-	s := &Local{database: db, codec: codec, instance: instance, timelineFile: info}
+	s := &Local{database: db, codec: codec, instance: instance, ledgerFile: info}
 	if len(inspector) > 0 {
 		s.inspector = inspector[0]
 	}
 	return s, nil
+}
+
+func (s *Local) ledgerStat() (*syscall.Stat_t, bool) {
+	info, err := os.Stat(s.path)
+	if err != nil || s.ledgerFile == nil || !os.SameFile(s.ledgerFile, info) {
+		return nil, false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return stat, ok
+}
+
+// LedgerIdentity binds merged views to the file opened by this reader, even
+// when a stable layout path is redirected or its database is replaced.
+func (s *Local) LedgerIdentity() (ports.SHA256, error) {
+	stat, ok := s.ledgerStat()
+	if !ok {
+		return "", contract.Error(ports.ErrStaleRequest, nil)
+	}
+	return contract.Digest([]any{"ato.local-ledger.v1", stat.Dev, stat.Ino, s.instance})
 }
 
 func InitializeLocal(ctx context.Context, path string) error {

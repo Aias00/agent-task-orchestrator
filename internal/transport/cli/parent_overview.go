@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,9 +9,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -18,25 +19,40 @@ func emitTaskStatus(opts Options, res envelope.Result, overview, cluster bool) i
 	if !overview || !res.OK {
 		return emit(opts, res)
 	}
-	var view presentation.ParentOverview
-	if err := json.Unmarshal(res.Data, &view); err != nil {
+	return emitOverview(opts, res, cluster, "")
+}
+
+func emitOverview(opts Options, res envelope.Result, cluster bool, localSource string) int {
+	// Activity is a string on cards and a structured summary on parents.
+	var header struct {
+		Source     string `json:"source"`
+		TaskSource string `json:"task_source"`
+	}
+	if err := json.Unmarshal(res.Data, &header); err != nil {
 		return emit(opts, envelope.Fail(ports.ErrInternal, "", nil))
+	}
+	var rendered bytes.Buffer
+	if header.TaskSource != "" {
+		cluster = header.TaskSource != localSource
+		fmt.Fprintln(&rendered, "Source", header.TaskSource)
+	}
+	if header.Source != "parent_checkpoint" {
+		var card ports.ExecutionCard
+		if json.Unmarshal(res.Data, &card) != nil || card.Kind != ports.StandaloneTask || card.TaskID == "" {
+			return emit(opts, envelope.Fail(ports.ErrInternal, "", nil))
+		}
+		fmt.Fprintf(&rendered, "Task %s  %s [%s]\n", card.TaskID, card.RawStatus, card.DisplayPhase)
+	} else {
+		var view presentation.ParentOverview
+		if json.Unmarshal(res.Data, &view) != nil || writeParentOverview(&rendered, view, cluster) != nil {
+			return emit(opts, envelope.Fail(ports.ErrInternal, "", nil))
+		}
 	}
 	out := opts.Out
 	if opts.MCPMode {
 		out = opts.Err
 	}
-	if view.Source != "parent_checkpoint" {
-		var card ports.ExecutionCard
-		if json.Unmarshal(res.Data, &card) != nil || card.Kind != ports.StandaloneTask || card.TaskID == "" {
-			return emit(opts, envelope.Fail(ports.ErrInternal, "", nil))
-		}
-		if _, err := fmt.Fprintf(out, "Task %s  %s [%s]\n", card.TaskID, card.RawStatus, card.DisplayPhase); err != nil {
-			return envelope.ExitCode(ports.ErrInternal)
-		}
-		return 0
-	}
-	if err := writeParentOverview(out, view, cluster); err != nil {
+	if _, err := rendered.WriteTo(out); err != nil {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0

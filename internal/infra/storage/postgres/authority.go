@@ -275,27 +275,7 @@ func capacity(ctx context.Context, tx pgx.Tx, node ports.NodeID) (out capacityRo
 	return
 }
 
-type observed struct {
-	Status    ports.TaskState  `json:"status"`
-	Reason    *ports.ErrorCode `json:"reason"`
-	Pending   json.RawMessage  `json:"pending"`
-	Execution struct {
-		State    string       `json:"state"`
-		Verified bool         `json:"verified"`
-		Stop     bool         `json:"stop_requested"`
-		Run      *ports.RunID `json:"run_id"`
-	} `json:"execution"`
-	Input struct {
-		Covered ports.Revision `json:"covered_revision"`
-	} `json:"input"`
-	Product struct {
-		ID    ports.ProductID `json:"product_id"`
-		Input *struct {
-			Revision ports.Revision `json:"revision"`
-			Digest   ports.SHA256   `json:"sha256"`
-		} `json:"task_input"`
-	} `json:"product"`
-}
+type observed = record.ClusterObservation
 
 func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmission) (clusterRow, json.RawMessage, error) {
 	var empty clusterRow

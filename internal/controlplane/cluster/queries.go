@@ -7,18 +7,26 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func childSummary(ch ports.ChildSnapshot, p ports.ParentSnapshot) ports.TaskSummary {
 	reason := record.Get[*ports.ErrorCode](record.Get[record.Object](record.Object{"child": ch.Document}, "child"), "error")
-	return ports.TaskSummary{Task: publicTask(ch.Task), State: ports.TaskState(ch.State), Blocker: reason, Updated: p.Updated}
+	binding := publicTask(ch.Task)
+	binding.Generation = &ch.Generation
+	// The checkpoint stores placement in the frozen definition, even
+	// before a node has reported its first observation.
+	node := p.Definition.Placement(ch.Task.ChildName, false)
+	if node != "" && (binding.Node == nil || binding.Node.Node != node) {
+		binding.Node = &ports.NodeBinding{Node: node}
+	}
+	return ports.TaskSummary{Task: binding, State: ports.TaskState(ch.State), Blocker: reason, Updated: p.Updated}
 }
 
 func parentSummary(p ports.ParentSnapshot) ports.TaskSummary {
@@ -68,7 +76,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 	}
 	_, recoveryErr := s.authorize(ctx, c, ports.OpRecover, &q.Target, nil, nil)
-	q.IncludeRecovery = recoveryErr == nil
+	q.IncludeRecovery = recoveryErr == nil && !q.HideRecovery
+	// A settled answer is still a human decision. Honor the personal
+	// workbench ceiling without changing native recovery or stored commands.
+	showDecisions := recoveryErr == nil && !q.HideAnswers
 	if p == nil {
 		t, err := s.Authority.ClusterTask(ctx, b.ID)
 		if err != nil {
@@ -88,7 +99,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		for i := range out.Commands.Items {
 			out.Commands.Items[i].Payload = nil
-			out.Commands.Items[i].Result = commandResult(out.Commands.Items[i].Result, q.IncludeRecovery)
+			out.Commands.Items[i].Result = commandResult(out.Commands.Items[i].Result, showDecisions)
 		}
 		out.Execution.Policy = ports.ObserverOnly
 		out.Execution.Current = false
@@ -96,6 +107,19 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.At = t.ObservedAt
 		out.Execution.Source = "cluster_snapshot"
 		out.Document = publicDocument(out.Document)
+		// A checkpoint can identify the run to query, but cannot establish
+		// that a decision is still open. Only a bound node read can do that.
+		cached := record.Get[record.Object](record.Object{"snapshot": out.Document}, "snapshot")
+		if cached != nil {
+			delete(cached, "pending")
+			delete(cached, "recovery")
+			_ = cached.Set("pending_current", false)
+			if t.Status == "waiting_input" || record.Get[string](cached, "reason") == "REVIEW_CHANGES_REQUESTED" ||
+				t.Fault != nil && *t.Fault == "REVIEW_CHANGES_REQUESTED" {
+				delete(cached, "next_step")
+			}
+			out.Document, _ = contract.Encode(cached)
+		}
 		document := record.Get[record.Object](record.Object{"task": out.Document}, "task")
 		if occurrence := record.Get[*ports.DecisionOccurrence](document, "acceptance_occurrence"); occurrence != nil {
 			occurrence.TaskID = b.ID
@@ -175,6 +199,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		protectStatusDocument(&out, s.protectedValues())
 		if q.Surface {
+			ch.Task.Node = out.Task.Task.Node
 			ch.Observation = &out
 			return presentation.MemberSurfaceView(*p, *ch), nil
 		}
@@ -197,7 +222,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	for i := range cmds.Items {
 		cmds.Items[i].Arguments = nil
-		cmds.Items[i].Result = commandResult(cmds.Items[i].Result, q.IncludeRecovery)
+		cmds.Items[i].Result = commandResult(cmds.Items[i].Result, showDecisions)
 	}
 	out.ParentCommands = &cmds
 	statuses := make([]map[string]any, 0, len(p.Children))

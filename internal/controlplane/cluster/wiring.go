@@ -83,12 +83,11 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 
 func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index ParentIndex, nodes ports.NodeRPC,
 	grants map[ports.PrincipalID]PrincipalGrant, owner ports.OwnerID, lease, timeout time.Duration) (Service, Scheduler, error) {
-	if a == nil || parents == nil || index == nil || nodes == nil || owner == "" || timeout <= 0 || lease <= timeout {
+	if a == nil || index == nil || nodes == nil || owner == "" || timeout <= 0 || lease <= timeout {
 		return Service{}, Scheduler{}, contract.Error(ports.ErrUsage, nil)
 	}
-	service := Service{Authority: a, Auth: Grants{Authority: a, Principals: grants}, NodesRPC: nodes, RPCTimeout: timeout, Index: index}
-	scheduler := Scheduler{Authority: a, Nodes: nodes, Owner: owner, LeaseDuration: lease, RPCTimeout: timeout,
-		Parents: NewParentScheduler(parents, a, nodes, owner, lease, timeout)}
+	service := Service{StandaloneOnly: parents == nil, Authority: a, Auth: Grants{Authority: a, Principals: grants}, NodesRPC: nodes, RPCTimeout: timeout, Index: index}
+	scheduler := Scheduler{Authority: a, Nodes: nodes, Owner: owner, LeaseDuration: lease, RPCTimeout: timeout}
 	grant := func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -96,7 +95,10 @@ func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index P
 		return err == nil && granted.Repositories[node][repo]
 	}
 	scheduler.HostCheckGrant = grant
-	scheduler.Parents.Backend.HostCheckGrant = grant
-	scheduler.Parents.Engine.Backend = scheduler.Parents.Backend
+	if parents != nil {
+		scheduler.Parents = NewParentScheduler(parents, a, nodes, owner, lease, timeout)
+		scheduler.Parents.Backend.HostCheckGrant = grant
+		scheduler.Parents.Engine.Backend = scheduler.Parents.Backend
+	}
 	return service, scheduler, nil
 }

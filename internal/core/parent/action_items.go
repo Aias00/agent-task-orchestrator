@@ -8,13 +8,14 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func withActionItems(report ports.ChildReport, status ports.StatusView) (ports.ChildReport, error) {
 	var fields struct {
 		Pending []struct {
+			Kind       string                    `json:"kind"`
 			ID         ports.RequestID           `json:"request_id"`
 			Occurrence *ports.DecisionOccurrence `json:"occurrence"`
 		} `json:"pending"`
@@ -23,6 +24,9 @@ func withActionItems(report ports.ChildReport, status ports.StatusView) (ports.C
 	run := report.Run.Binding
 	o := ports.ActionObservation{RunID: &run.RunID, Generation: run.Task.Generation}
 	for _, q := range fields.Pending {
+		if q.Kind == ports.ReviewBudgetQuestion {
+			o.ReviewBudgetID = q.ID
+		}
 		task.ObserveActionQuestion(&o, q.ID, q.Occurrence, run.Task.ID, run.Task.ID)
 	}
 	if report.State == "unknown" || task.UnknownActionState(string(status.Task.State), status.Task.Blocker) {

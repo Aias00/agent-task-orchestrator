@@ -2,6 +2,10 @@ package cluster
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -10,7 +14,7 @@ import (
 )
 
 func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) (ports.TaskList, error) {
-	var out ports.TaskList
+	out := ports.TaskList{Authority: ports.ClusterAuthority}
 	if _, err := s.authorize(ctx, c, ports.OpList, nil, q.Repo, q.Node); err != nil {
 		return out, err
 	}
@@ -27,6 +31,21 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 	if q.Cursor != nil {
 		if err := contract.RequireID(string(*q.Cursor), "task"); err != nil {
 			return out, err
+		}
+	}
+	if q.ViewBinding != "" {
+		// Even an empty page may be a successful, row-filtered read.
+		// Bind its visibility independently of cursor, limit and task state.
+		if grants, ok := s.Auth.(Grants); ok {
+			grant, err := grants.principalGrant(ctx, c.Principal)
+			if err != nil {
+				return out, err
+			}
+			mac := hmac.New(sha256.New, []byte(q.ViewBinding))
+			if err := json.NewEncoder(mac).Encode([]any{"ato-cluster-list-v1", c, grant, q.Repo, q.Node, q.ParentTaskID}); err != nil {
+				return out, err
+			}
+			out.ViewDigest = ports.SHA256(hex.EncodeToString(mac.Sum(nil)))
 		}
 	}
 	var rows []ports.TaskSummary

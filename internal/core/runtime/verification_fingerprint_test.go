@@ -446,10 +446,12 @@ func TestWorkerBlockedHostVerification(t *testing.T) {
 			// host executor, including command lookup by the check's child shell.
 			t.Setenv("PATH", f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("ATO_SERVER_TOKEN_FIXTURE", "synthetic-host-credential")
+			t.Setenv("ATO_SOURCES_FILE", filepath.Join(f.bin, "private-sources.json"))
+			t.Setenv("COPIED_SOURCES", "prefix "+os.Getenv("ATO_SOURCES_FILE"))
 			checks := f.executor.Checks.(verification.Checks)
 			checks.Env = nil
 			f.executor.Checks = checks
-			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-check"), []byte("#!/bin/sh\ntest -z \"$ATO_SERVER_TOKEN_FIXTURE\" && fixture-child\n"), 0700))
+			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-check"), []byte("#!/bin/sh\ntest -z \"$ATO_SERVER_TOKEN_FIXTURE$ATO_SOURCES_FILE$COPIED_SOURCES\" && fixture-child\n"), 0700))
 			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-child"), []byte("#!/bin/sh\nexit 0\n"), 0700))
 			f.executor.Workers[ports.ProviderCodex] = fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
 				f.calls++

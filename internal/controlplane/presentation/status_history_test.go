@@ -27,3 +27,34 @@ func TestStatusRedactsHistoricalCheckpointRunAndDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestRestrictedParentIncludesNoMemberOrFinalAnswers(t *testing.T) {
+	parent := ports.TaskBinding{ID: "task-00000000000000000000000000000001", Kind: ports.ParentTask}
+	member := func(id ports.TaskID, kind ports.TaskKind) ports.ChildSnapshot {
+		run := ports.RunID("run-00000000000000000000000000000001")
+		generation := ports.Generation(2)
+		task := ports.TaskBinding{ID: id, Kind: kind, Generation: &generation, ParentID: &parent.ID}
+		return ports.ChildSnapshot{
+			Task: task, RunID: &run, Generation: generation, State: "waiting_input",
+			Observation: &ports.StatusView{
+				Task:      ports.TaskSummary{Task: task, State: "waiting_input"},
+				Run:       &ports.RunRecord{Binding: ports.RunBinding{Task: task, RunID: run}, State: ports.RunSettled},
+				Execution: ports.ExecutionView{Current: true, Source: "local_task"},
+				Document:  json.RawMessage(`{"pending":[{"question":"private-question"}]}`),
+			},
+		}
+	}
+	view := ports.StatusView{Task: ports.TaskSummary{Task: parent, State: "waiting_input"},
+		Parent: &ports.ParentSnapshot{Task: parent,
+			Children: []ports.ChildSnapshot{member("task-00000000000000000000000000000002", ports.ChildTask)},
+			Final:    member("task-00000000000000000000000000000003", ports.FinalTask)}}
+	p := New()
+	readOnly, err := json.Marshal(p.StatusWithoutAnswers(view))
+	if err != nil || strings.Contains(string(readOnly), "private-question") || strings.Count(string(readOnly), `"pending_restricted":true`) != 4 {
+		t.Fatalf("bad projection of children or final member: %v %s", err, readOnly)
+	}
+	allowed, err := json.Marshal(p.Status(view))
+	if err != nil || strings.Count(string(allowed), "private-question") != 4 {
+		t.Fatal("the original parent observations were modified")
+	}
+}

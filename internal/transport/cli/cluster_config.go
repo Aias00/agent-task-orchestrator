@@ -17,11 +17,14 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -116,11 +119,12 @@ func (p listenerPolicy) boundary() (auth.Config, error) {
 
 type controllerFile struct {
 	listenerPolicy
-	Cluster ports.ClusterID   `json:"cluster_id"`
-	DSNEnv  string            `json:"dsn_env"`
-	Stdio   ports.PrincipalID `json:"stdio_principal"`
-	Lease   int               `json:"lease_seconds"`
-	Nodes   map[ports.NodeID]struct {
+	Cluster    ports.ClusterID   `json:"cluster_id"`
+	DSNEnv     string            `json:"dsn_env"`
+	SQLitePath string            `json:"sqlite_path,omitempty"`
+	Stdio      ports.PrincipalID `json:"stdio_principal"`
+	Lease      int               `json:"lease_seconds"`
+	Nodes      map[ports.NodeID]struct {
 		URL       string            `json:"url"`
 		TokenEnv  string            `json:"token_env"`
 		Repos     []ports.RepoAlias `json:"repositories"`
@@ -144,22 +148,35 @@ type controllerFile struct {
 	} `json:"principals"`
 }
 
+type controllerAuthority interface {
+	cluster.ServiceAuthority
+	cluster.ParentSchedulerAuthority
+	record.ParentNoticeStore
+	record.ParentProgressStore
+	AcquireParentObserver(context.Context) (func(), error)
+	cluster.ParentIndex
+	Initialize(context.Context) (ports.HealthView, error)
+}
+
 type controllerConfig struct {
+	Authority controllerAuthority
+	Local     *sqlite.Controller
 	controllerSettings
 	Store *postgres.Store
 }
 
 type controllerSettings struct {
-	Cluster ports.ClusterID
-	DSN     string
-	Nodes   map[ports.NodeID]postgres.NodeConfig
-	NodeCAs map[string]ports.SHA256
-	Policy  []byte
-	RPC     cluster.RPCClient
-	Grants  map[ports.PrincipalID]cluster.PrincipalGrant
-	Auth    auth.Config
-	Lease   time.Duration
-	Secrets []string
+	Cluster    ports.ClusterID
+	SQLitePath string
+	DSN        string
+	Nodes      map[ports.NodeID]postgres.NodeConfig
+	NodeCAs    map[string]ports.SHA256
+	Policy     []byte
+	RPC        cluster.RPCClient
+	Grants     map[ports.PrincipalID]cluster.PrincipalGrant
+	Auth       auth.Config
+	Lease      time.Duration
+	Secrets    []string
 }
 
 func loadController(ctx context.Context, path string) (controllerConfig, error) {
@@ -167,13 +184,17 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 	if err != nil {
 		return controllerConfig{}, err
 	}
+	if settings.SQLitePath != "" {
+		local := &sqlite.Controller{Cluster: settings.Cluster, Path: settings.SQLitePath, Policy: settings.Policy, Codec: contract.Codec{}}
+		return controllerConfig{controllerSettings: settings, Local: local, Authority: local}, nil
+	}
 	pool, err := pgxpool.New(ctx, settings.DSN)
 	if err != nil {
 		return controllerConfig{}, contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
 	store := &postgres.Store{Pool: pool, Cluster: settings.Cluster, PolicySHA: contract.SHA256(settings.Policy),
 		Policy: settings.Policy, Nodes: settings.Nodes, Codec: contract.Codec{}}
-	return controllerConfig{controllerSettings: settings, Store: store}, nil
+	return controllerConfig{controllerSettings: settings, Authority: store, Store: store}, nil
 }
 
 func reloadControllerSettings(ctx context.Context, path string, expectedCluster ports.ClusterID) (controllerSettings, error) {
@@ -186,6 +207,9 @@ func reloadControllerSettings(ctx context.Context, path string, expectedCluster 
 	settings, err := readControllerSettings(path, expectedCluster)
 	if err != nil {
 		return controllerSettings{}, err
+	}
+	if settings.SQLitePath != "" {
+		return settings, nil
 	}
 	if _, err := pgxpool.ParseConfig(settings.DSN); err != nil {
 		return controllerSettings{}, contract.Error(ports.ErrInvalidServerConfig, nil)
@@ -200,8 +224,22 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 		return out, err
 	}
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
-	dsn := os.Getenv(file.DSNEnv)
-	if !contract.ValidAlias(string(file.Cluster)) || !clusterSecretName.MatchString(file.DSNEnv) || dsn == "" || len(file.Nodes) == 0 || len(file.Principals) == 0 {
+	var dsn string
+	if file.SQLitePath != "" {
+		if file.DSNEnv != "" || !filepath.IsAbs(file.SQLitePath) || filepath.Clean(file.SQLitePath) != file.SQLitePath {
+			return out, bad
+		}
+		out.SQLitePath = file.SQLitePath
+	} else {
+		if !clusterSecretName.MatchString(file.DSNEnv) {
+			return out, bad
+		}
+		dsn = os.Getenv(file.DSNEnv)
+		if dsn == "" {
+			return out, bad
+		}
+	}
+	if !contract.ValidAlias(string(file.Cluster)) || len(file.Nodes) == 0 || len(file.Principals) == 0 {
 		return out, bad
 	}
 	if expectedCluster != "" && file.Cluster != expectedCluster {
@@ -229,7 +267,9 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true}
 	transports := map[string]*http.Transport{}
 	caDigests := map[string]ports.SHA256{}
-	out.Secrets = []string{dsn}
+	if dsn != "" {
+		out.Secrets = []string{dsn}
+	}
 	for id, node := range file.Nodes {
 		token := configuredSecret(node.TokenEnv, clusterSecretName)
 		digest := contract.SHA256([]byte(token))
@@ -391,4 +431,26 @@ func (t nodeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return tr.RoundTrip(r)
 	}
 	return t.fallback.RoundTrip(r)
+}
+
+func (cfg controllerConfig) close() {
+	if cfg.Local != nil {
+		_ = cfg.Local.Close()
+		return
+	}
+	cfg.Store.Pool.Close()
+}
+
+func (cfg controllerConfig) nodeBackend() cluster.NodeAuthorityBackend {
+	if cfg.Local != nil {
+		return cfg.Local
+	}
+	return host.WrapPostgresNodeAuthority(cfg.Store)
+}
+
+func (cfg controllerConfig) ingress() ports.IngressStore {
+	if cfg.Local != nil {
+		return cfg.Local.Ingress()
+	}
+	return cfg.Store
 }

@@ -32,7 +32,7 @@ type Scheduler struct {
 }
 
 // Tick claims one standalone task. Unknown commands are handled exclusively
-// by reconciliation. The PG command state is durable before any RPC write.
+// by reconciliation. The command state is durable before any RPC write.
 func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 	if s.Owner == "" || s.RPCTimeout <= 0 || s.LeaseDuration <= s.RPCTimeout {
 		return false, contract.Error(ports.ErrUsage, nil)
@@ -134,13 +134,18 @@ func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.ClusterTask, cmd ports.CommandRecord) error {
 	cmd.State = ports.CommandUnknown
 	if err := s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd}); err != nil {
+		// Admission is serialized with marking dispatch unknown. During a
+		// drain the original queued identity is still visible for STOP and replay.
+		if cmd.Kind.LaunchesStandalone() && errorCode(err) == ports.ErrRuntimeDraining {
+			return nil
+		}
 		return err
 	}
 	c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
 	out, err := s.Nodes.Apply(c, t.Placement.Node, ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: t.Placement.Node, Version: cmd.Version})
 	cancel()
 	if err != nil {
-		if cmd.Kind.StandaloneMaintenance() || cmd.Kind == ports.CommandAnswer || cmd.Kind == ports.CommandAccept {
+		if !cmd.Kind.LaunchesStandalone() {
 			pending, readErr := s.Authority.PendingCommand(ctx, l.TaskID)
 			if readErr != nil {
 				return readErr

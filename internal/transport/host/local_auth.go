@@ -20,6 +20,14 @@ type LocalTrust struct {
 
 var _ ports.Authorizer = LocalTrust{}
 
+type taskAuthorityOnly struct{}
+
+// WithoutExecutionReplicas scopes local source operations to authoritative
+// rows. Workers can retain standalone execution rows after disconnection.
+func WithoutExecutionReplicas(ctx context.Context) context.Context {
+	return context.WithValue(ctx, taskAuthorityOnly{}, true)
+}
+
 func (a LocalTrust) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.AuthorizedScope, error) {
 	var out ports.AuthorizedScope
 	c := r.Caller
@@ -63,6 +71,11 @@ func (a LocalTrust) Authorize(ctx context.Context, r ports.AuthorityRequest) (po
 	if a.Parents != nil {
 		member, err := a.Parents.ResolveMember(ctx, id)
 		if err != nil {
+			// Resolving a legacy member decodes its workflow before returning
+			// a binding. It cannot belong to the standalone task namespace.
+			if ctx.Value(taskAuthorityOnly{}) == true && ports.Is(err, ports.ErrLegacyTaskState) {
+				return out, contract.Error(ports.ErrNotFound, nil)
+			}
 			return out, err
 		}
 		parentID := id
@@ -74,6 +87,9 @@ func (a LocalTrust) Authorize(ctx context.Context, r ports.AuthorityRequest) (po
 		}
 		snapshot, err := a.Parents.Parent(ctx, parentID)
 		if err == nil {
+			if ctx.Value(taskAuthorityOnly{}) == true && snapshot.Mirror {
+				return out, contract.Error(ports.ErrNotFound, nil)
+			}
 			if remote && !a.visible(snapshot.Task.Repository, p) || out.Repo != nil && !repoMatches(*out.Repo, snapshot.Task.Repository) {
 				return out, contract.Error(ports.ErrNotFound, nil)
 			}
@@ -91,6 +107,11 @@ func (a LocalTrust) Authorize(ctx context.Context, r ports.AuthorityRequest) (po
 	row, err := a.Rows.Task(ctx, id)
 	if err != nil {
 		return out, err
+	}
+	if ctx.Value(taskAuthorityOnly{}) == true && (row.Summary.Task.Kind != ports.StandaloneTask ||
+		row.Summary.Task.Node != nil || row.Origin.Kind == "cluster" || row.Origin.Kind == "cluster_host_git" ||
+		row.Origin.Kind == "cluster_workflow" || row.Origin.Kind == "workflow") {
+		return out, contract.Error(ports.ErrNotFound, nil)
 	}
 	if r.Task.ChildTaskID != nil {
 		return out, contract.Error(ports.ErrParentTaskControl, &r.Task.TaskID)

@@ -90,7 +90,9 @@ func (r LocalNodeRuntime) reconcileRecheck(ctx context.Context, t ports.ClusterT
 		run.Preparation == nil || !run.Preparation.VerificationOnly {
 		return ports.EffectUnknown, nil, nil, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 	}
-	if run.State == ports.RunSettled && run.Launch == nil && run.Executor == nil {
+	if unissued, err := r.closeUnissuedRun(ctx, t, run); err != nil {
+		return ports.EffectUnknown, nil, nil, err
+	} else if unissued {
 		return noLaunch()
 	}
 	launch, err := r.Launcher.ReconcileLaunch(ctx, ports.RunPreparation{Task: localBinding(t), RunID: *j.RunID, Kind: ports.RunRecheck})

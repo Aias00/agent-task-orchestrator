@@ -96,7 +96,7 @@ func ControllerEnvironment(env, credentialNames []string) []string {
 func filterEnvironment(env, credentialNames, credentialValues []string, provider bool) []string {
 	names := map[string]bool{
 		"ATO_PG_DSN": true, "ATO_CONTROLLER_TOKEN": true, "ATO_NODE_TOKEN": true,
-		"PGPASSWORD": true, "PGPASSFILE": true, "PGSSLKEY": true, "PGSSLCERT": true,
+		"ATO_SOURCES_FILE": true, "PGPASSWORD": true, "PGPASSFILE": true, "PGSSLKEY": true, "PGSSLCERT": true,
 	}
 	for _, name := range credentialNames {
 		names[name] = true

@@ -69,6 +69,14 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return timelineUnavailable(ctx, s.Authority.NodeInventory, b, row.Placement.Node, r), nil
 	}
 	if err == nil {
+		if r.Operation == ports.OpInbox && data.Inbox != nil {
+			for i, question := range data.Inbox.Items {
+				data.Inbox.Items[i], err = publicInboxQuestion(question, row.Placement.LocalTaskID, b.ID, nil)
+				if err != nil {
+					return ports.NodeEvidence{}, err
+				}
+			}
+		}
 		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, environmentRun(r, snapshotRunID(row)))
 	}
 	return data, err

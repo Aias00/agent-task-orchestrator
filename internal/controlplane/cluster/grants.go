@@ -107,6 +107,7 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 		if member != nil {
 			out.Task = member
 		}
+		out.Repo = new(parent.Definition.NotificationRepository(out.Task.ChildName))
 		return out, nil
 	}
 	if !missing(err) {

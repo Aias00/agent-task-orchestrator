@@ -3,8 +3,8 @@ package execution
 import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // BoardSettledExitActivity carries a run settlement witness in the existing
@@ -45,6 +45,18 @@ func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts
 	f.RawReason = executionReason(p.Document, "reason")
 	f.StopRequested = p.Stop
 	f.StopSettled = terminalExecutionStop(p.Status)
+	if p.Status == "blocked" && !p.Stop && f.RawReason != "" {
+		// Engine.complete takes the first error in frozen checkpoint order.
+		// Select before filtering, then require the bound card to be visible.
+		for _, child := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
+			if reason := executionReason(child.Document, "error"); reason != "" {
+				if reason == f.RawReason && (child.State == "blocked" || child.State == "failed" || child.State == "integration_conflict") {
+					f.BlockingMember = &ports.ExecutionBinding{TaskID: child.Task.ID, RunID: child.RunID, Generation: &child.Generation}
+				}
+				break
+			}
+		}
+	}
 	return f
 }
 
