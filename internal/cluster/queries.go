@@ -1,0 +1,673 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+func contains(v any, secret string) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, secret)
+	case []any:
+		for _, d := range x {
+			if contains(d, secret) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, d := range x {
+			if strings.Contains(k, secret) || contains(d, secret) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func publicTask(b ports.TaskBinding) ports.TaskBinding {
+	b.Repository.Root, b.Repository.Key = "", ""
+	return b
+}
+
+func publicDocument(doc ports.JSONDocument) ports.JSONDocument {
+	if len(doc) == 0 {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(doc, &obj) == nil && obj != nil {
+		for k, v := range obj {
+			switch strings.ToLower(k) {
+			case "path", "repo", "spec_directory", "root", "key", "repo_root", "repo_key", "worktree_path", "worktree", "previous_worktree", "cwd":
+				var value string
+				if json.Unmarshal(v, &value) == nil && strings.HasPrefix(value, "/") {
+					obj[k] = json.RawMessage(`"[host-path]"`)
+					continue
+				}
+			case "recovery_token", "controller_token", "token_sha256", "origin_session_id", "native_thread_id", "native_turn_id":
+				delete(obj, k)
+				continue
+			}
+			obj[k] = publicDocument(v)
+		}
+		data, _ := json.Marshal(obj)
+		return data
+	}
+	var arr []json.RawMessage
+	if json.Unmarshal(doc, &arr) == nil && arr != nil {
+		for i, v := range arr {
+			arr[i] = publicDocument(v)
+		}
+		data, _ := json.Marshal(arr)
+		return data
+	}
+	return doc
+}
+
+func childSummary(ch ports.ChildSnapshot, p ports.ParentSnapshot) ports.TaskSummary {
+	reason := record.Get[*ports.ErrorCode](record.Get[record.Object](record.Object{"child": ch.Document}, "child"), "error")
+	return ports.TaskSummary{Task: publicTask(ch.Task), State: ports.TaskState(ch.State), Blocker: reason, Updated: p.Updated}
+}
+
+func parentSummary(p ports.ParentSnapshot) ports.TaskSummary {
+	reason := record.Get[*ports.ErrorCode](record.Get[record.Object](record.Object{"parent": p.Document}, "parent"), "reason")
+	return ports.TaskSummary{Task: publicTask(p.Task), State: p.Status, Blocker: reason, Updated: p.Updated}
+}
+
+func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusRequest) (ports.StatusView, error) {
+	var out ports.StatusView
+	b, p, ch, err := s.target(ctx, c, ports.OpStatus, q.Target, "")
+	if err != nil {
+		return out, err
+	}
+	if p == nil {
+		t, err := s.Authority.ClusterTask(ctx, b.ID)
+		if err != nil {
+			return out, err
+		}
+		if t.Snapshot != nil {
+			out = *t.Snapshot
+		}
+		out.Task = ports.TaskSummary{Task: publicTask(b), State: t.Status, Blocker: t.Fault, Updated: out.Task.Updated}
+		out.Commands, err = s.Authority.CommandHistory(ctx, b.ID, q.Commands)
+		if err != nil {
+			return out, err
+		}
+		for i := range out.Commands.Items {
+			out.Commands.Items[i].Payload = nil
+			out.Commands.Items[i].Result = publicDocument(out.Commands.Items[i].Result)
+		}
+		out.Execution.Policy = ports.ObserverOnly
+		out.Execution.Current = false
+		out.Execution.Activity = ports.ObservationUnknown
+		out.Execution.At = t.ObservedAt
+		out.Execution.Source = "cluster_snapshot"
+		out.Document = publicDocument(out.Document)
+		if q.CheckHistory {
+			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
+			if err == nil && r.Status != nil {
+				out.Checks, out.Criteria, out.Review = r.Status.Checks, r.Status.Criteria, r.Status.Review
+			}
+		}
+		return out, nil
+	}
+	if ch != nil {
+		out.Task = childSummary(*ch, *p)
+		out.Execution = ports.ExecutionView{Policy: ports.ObserverOnly, Source: "parent_checkpoint", At: &p.Updated, Activity: ports.ObservationUnknown, Inputs: ch.Input}
+		if q.CheckHistory {
+			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
+			if err == nil && r.Status != nil {
+				out.Checks, out.Criteria, out.Review = r.Status.Checks, r.Status.Criteria, r.Status.Review
+			}
+		}
+		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
+		return out, nil
+	}
+	out.Task = parentSummary(*p)
+	cmds, err := s.Authority.ParentCommandHistory(ctx, p.Task.ID, q.Commands)
+	if err != nil {
+		return out, err
+	}
+	for i := range cmds.Items {
+		cmds.Items[i].Arguments = nil
+		cmds.Items[i].Result = publicDocument(cmds.Items[i].Result)
+	}
+	out.ParentCommands = &cmds
+	statuses := make([]map[string]any, 0, len(p.Children))
+	for _, child := range p.Children {
+		statuses = append(statuses, memberDocument(*p, child))
+	}
+	out.Document, err = contract.Encode(map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
+		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	return out, err
+}
+
+func explainMember(p ports.ParentSnapshot, ch ports.ChildSnapshot, summary ports.TaskSummary) ports.Explanation {
+	def, err := definition(p, ch.Task.ChildName)
+	if err != nil {
+		return ports.Explanation{}
+	}
+	facts := map[string]task.DependencyFact{}
+	for _, d := range p.Children {
+		facts[d.Task.ChildName] = task.DependencyFact{Child: d, Stopped: p.Stop}
+	}
+	deps, _ := task.DependencyGate(def, facts, p.Stop)
+	return task.Explain(task.StatusFacts{Task: summary, RunID: ch.RunID, ReportedState: ch.State, HasExecution: ch.RunID != nil,
+		Stop: p.Stop, Source: "parent_checkpoint", ObservedAt: &p.Updated, Dependencies: deps, Inputs: ch.Input}).Explanation
+}
+
+func memberDocument(p ports.ParentSnapshot, ch ports.ChildSnapshot) map[string]any {
+	node, _ := site(p, ch.Task.ChildName, false)
+	return map[string]any{"task_id": ch.Task.ID, "parent_task_id": p.Task.ID, "child_key": ch.Task.ChildName, "role": ch.Task.Kind,
+		"state": ch.State, "generation": ch.Generation, "run_id": ch.RunID, "reason": childSummary(ch, p).Blocker, "execution_node_id": node}
+}
+
+func (s Service) RuntimeStatus(ctx context.Context, c ports.Caller) (ports.RuntimeReport, error) {
+	if _, err := s.authorize(ctx, c, ports.OpRuntimeStatus, nil, nil, nil); err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	return s.Authority.RuntimeInventory(ctx)
+}
+
+func (s Service) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
+	if _, err := s.authorize(ctx, c, ports.OpNodes, nil, nil, nil); err != nil {
+		return nil, err
+	}
+	nodes, err := s.Authority.NodeInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []ports.NodeObservation{}
+	for _, n := range nodes {
+		repos := []ports.RepoAlias{}
+		for _, repo := range n.Repositories {
+			if _, err = s.authorize(ctx, c, ports.OpNodes, nil, &repo, &n.Binding.Node); err == nil {
+				repos = append(repos, repo)
+			} else if !missing(err) {
+				return nil, err
+			}
+		}
+		if len(repos) == 0 {
+			continue
+		}
+		n.Repositories = repos
+		witnesses := []ports.CapabilityWitness{}
+		for _, w := range n.Capabilities.Witnesses {
+			if !n.Current || w.Node == nil || *w.Node != n.Binding {
+				continue
+			}
+			target := ports.TaskTarget{TaskID: w.Binding.Task.ID}
+			if _, err = s.authorize(ctx, c, ports.OpNodes, &target, nil, nil); err != nil {
+				if missing(err) || errorCode(err) == ports.ErrForbidden {
+					continue
+				}
+				return nil, err
+			}
+			w.Binding.Task = publicTask(w.Binding.Task)
+			w.Native = nil
+			witnesses = append(witnesses, w)
+		}
+		n.Capabilities.Witnesses = witnesses
+		for i := range n.Capabilities.Diagnostics {
+			n.Capabilities.Diagnostics[i].Path = nil
+			n.Capabilities.Diagnostics[i].Detail = ""
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func (s Service) Repositories(ctx context.Context, c ports.Caller) ([]ports.RepoAlias, error) {
+	if _, err := s.authorize(ctx, c, ports.OpRepositories, nil, nil, nil); err != nil {
+		return nil, err
+	}
+	nodes, err := s.Nodes(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	out := []ports.RepoAlias{}
+	for _, n := range nodes {
+		out = append(out, n.Repositories...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+func (s Service) Binding(ctx context.Context, c ports.Caller, id ports.TaskID) (ports.AgentBinding, error) {
+	var out ports.AgentBinding
+	b, p, ch, err := s.target(ctx, c, ports.OpStatus, ports.TaskTarget{TaskID: id}, "")
+	if err != nil {
+		return out, err
+	}
+	var spec ports.FrozenSpec
+	if p == nil {
+		t, err := s.Authority.ClusterTask(ctx, b.ID)
+		if err != nil {
+			return out, err
+		}
+		spec = t.Spec
+	} else if ch == nil {
+		spec = p.Definition.Spec
+	} else {
+		d, err := definition(*p, ch.Task.ChildName)
+		if err != nil {
+			return out, err
+		}
+		spec = d.Spec
+	}
+	return ports.AgentBinding{TaskID: id, Worker: spec.Contract.Agent, Reviewer: spec.Reviewer}, nil
+}
+
+func (s Service) InputList(ctx context.Context, c ports.Caller, q ports.InputListRequest) (ports.InputListView, error) {
+	b, p, _, err := s.target(ctx, c, ports.OpInputList, q.Target, "")
+	if err != nil {
+		return ports.InputListView{}, err
+	}
+	var rows []ports.InputRecord
+	if p == nil {
+		rows, err = s.Authority.ClusterInputs(ctx, b.ID)
+	} else {
+		rows, err = s.Authority.ReadParentInputs(ctx, b)
+	}
+	if err != nil {
+		return ports.InputListView{}, err
+	}
+	return task.InputPage(b.ID, rows, q.Page)
+}
+
+func (s Service) Receipts(ctx context.Context, c ports.Caller, q ports.ReceiptsRequest) (ports.ReceiptsView, error) {
+	return (parent.Service{Authority: s.Authority, Auth: s.Auth}).Receipts(ctx, c, q)
+}
+
+func (s Service) read(ctx context.Context, c ports.Caller, t ports.TaskTarget, section string, r ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	b, p, ch, err := s.target(ctx, c, r.Operation, t, section)
+	if err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	r.TaskID = b.ID
+	r = bindEvidence(r)
+	backend := RemoteBackend{Authority: s.Authority, Inventory: s.Authority, Nodes: s.NodesRPC, Timeout: s.RPCTimeout}
+	if p != nil {
+		if ch == nil {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
+		}
+		ex, err := parent.Execution(*p, ch.Task.ChildName, nil)
+		if err != nil {
+			return ports.NodeEvidence{}, err
+		}
+		return backend.Evidence(ctx, ex, r)
+	}
+	row, err := s.Authority.ClusterTask(ctx, b.ID)
+	if err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	call, cancel, err := backend.callContext(ctx, ports.ChildExecution{})
+	if err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	defer cancel()
+	return s.NodesRPC.Evidence(call, row.Placement.Node, r)
+}
+
+func bindEvidence(r ports.NodeEvidenceRequest) ports.NodeEvidenceRequest {
+	t := ports.TaskTarget{TaskID: r.TaskID}
+	if r.Status != nil {
+		q := *r.Status
+		q.Target = t
+		r.Status = &q
+	}
+	if r.Diff != nil {
+		q := *r.Diff
+		q.Target = t
+		r.Diff = &q
+	}
+	if r.Trace != nil {
+		q := *r.Trace
+		q.Target = t
+		r.Trace = &q
+	}
+	if r.Reviews != nil {
+		q := *r.Reviews
+		q.Target = t
+		r.Reviews = &q
+	}
+	if r.Inbox != nil {
+		q := *r.Inbox
+		q.Target = &t
+		r.Inbox = &q
+	}
+	if r.Evidence != nil {
+		q := *r.Evidence
+		q.Target = t
+		r.Evidence = &q
+	}
+	if r.Artifact != nil {
+		q := *r.Artifact
+		q.TaskID = r.TaskID
+		r.Artifact = &q
+	}
+	return r
+}
+
+func (s Service) Diff(ctx context.Context, c ports.Caller, q ports.DiffRequest) (ports.DiffView, error) {
+	data, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpDiff, Diff: &q})
+	if err != nil {
+		return ports.DiffView{}, err
+	}
+	if data.Diff == nil {
+		return ports.DiffView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	data.Diff.Summary = publicDocument(data.Diff.Summary)
+	return *data.Diff, nil
+}
+func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest) (ports.TraceView, error) {
+	data, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q})
+	if err != nil {
+		return ports.TraceView{}, err
+	}
+	if data.Trace == nil {
+		return ports.TraceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	for i := range data.Trace.Events {
+		data.Trace.Events[i].Detail = publicDocument(data.Trace.Events[i].Detail)
+	}
+	return *data.Trace, nil
+}
+func (s Service) Reviews(ctx context.Context, c ports.Caller, q ports.ReviewsRequest) (ports.ReviewPage, error) {
+	data, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpReviews, Reviews: &q})
+	if err != nil {
+		return ports.ReviewPage{}, err
+	}
+	if data.Reviews == nil {
+		return ports.ReviewPage{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	for i, v := range data.Reviews.Items {
+		data.Reviews.Items[i] = publicDocument(v)
+	}
+	return *data.Reviews, nil
+}
+func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceRequest) (ports.EvidenceView, error) {
+	var section string
+	if q.Section != nil {
+		section = string(*q.Section)
+	}
+	b, p, ch, err := s.target(ctx, c, ports.OpEvidence, q.Target, section)
+	if err != nil {
+		return ports.EvidenceView{}, err
+	}
+	if p != nil && ch == nil {
+		switch section {
+		case "", "manifest":
+			doc := publicDocument(p.Definition.Document)
+			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, nil
+		default:
+			return s.aggregateEvidence(ctx, c, *p, q, section)
+		}
+	}
+	data, err := s.read(ctx, c, q.Target, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	if err != nil {
+		return ports.EvidenceView{}, err
+	}
+	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
+		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	data.Evidence.Target = publicTask(data.Evidence.Target)
+	data.Evidence.Document = publicDocument(data.Evidence.Document)
+	return *data.Evidence, nil
+}
+
+func (s Service) aggregateEvidence(ctx context.Context, c ports.Caller, p ports.ParentSnapshot, q ports.EvidenceRequest, section string) (ports.EvidenceView, error) {
+	out := ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceSection(section)}
+	var rows []map[string]any
+	for _, ch := range append(slices.Clone(p.Children), p.Final) {
+		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &ch.Task.ID}
+		data, err := s.read(ctx, c, t, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+		if err != nil {
+			if !mayBeUnknown(err) && !missing(err) {
+				return out, err
+			}
+			rows = append(rows, map[string]any{"task_id": ch.Task.ID, "error": errorCode(err)})
+		} else if data.Evidence != nil {
+			rows = append(rows, map[string]any{"task_id": ch.Task.ID, "evidence": publicDocument(data.Evidence.Document)})
+		}
+	}
+	var err error
+	out.Document, err = contract.Encode(map[string]any{"task_id": p.Task.ID, "members": rows})
+	return out, err
+}
+
+func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest) (ports.Page[ports.Question], error) {
+	var out ports.Page[ports.Question]
+	if q.Target == nil {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	_, p, ch, err := s.target(ctx, c, ports.OpInbox, *q.Target, "")
+	if err != nil {
+		return out, err
+	}
+	if p == nil || ch != nil {
+		data, err := s.read(ctx, c, *q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
+		if err != nil {
+			return out, err
+		}
+		if data.Inbox == nil {
+			return out, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		return *data.Inbox, nil
+	}
+	var rows []ports.Question
+	var limit int = 20
+	var cursor int64
+	if q.Page.Limit != nil {
+		limit = *q.Page.Limit
+	}
+	if q.Page.Cursor != nil {
+		cursor = *q.Page.Cursor
+	}
+	if limit < 1 || limit > 100 || cursor < 0 {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	for _, member := range append(slices.Clone(p.Children), p.Final) {
+		if member.RunID == nil {
+			continue
+		}
+		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &member.Task.ID}
+		r := ports.InboxRequest{Target: &t}
+		for {
+			data, err := s.read(ctx, c, t, "", ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &r})
+			if err != nil {
+				return out, err
+			}
+			if data.Inbox == nil {
+				return out, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+			rows = append(rows, data.Inbox.Items...)
+			if !data.Inbox.HasMore {
+				break
+			}
+			next := data.Inbox.NextCursor
+			if next == nil || r.Page.Cursor != nil && *next <= *r.Page.Cursor {
+				return out, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+			r.Page.Cursor = next
+		}
+	}
+	slices.SortFunc(rows, func(a, b ports.Question) int {
+		if n := b.OpenedAt.Compare(a.OpenedAt); n != 0 {
+			return n
+		}
+		return strings.Compare(string(a.ID), string(b.ID))
+	})
+	if cursor > int64(len(rows)) {
+		return out, contract.Error(ports.ErrStaleRequest, nil)
+	}
+	end := min(cursor+int64(limit), int64(len(rows)))
+	out.Items, out.HasMore = rows[cursor:end], end < int64(len(rows))
+	if out.HasMore {
+		out.NextCursor = &end
+	}
+	return out, nil
+}
+func (s Service) Artifact(ctx context.Context, c ports.Caller, id ports.TaskID) (ports.ArtifactManifest, error) {
+	data, err := s.read(ctx, c, ports.TaskTarget{TaskID: id}, "", ports.NodeEvidenceRequest{Operation: ports.OpArtifact})
+	if err != nil {
+		return ports.ArtifactManifest{}, err
+	}
+	if data.Artifact == nil {
+		return ports.ArtifactManifest{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	return *data.Artifact, nil
+}
+func (s Service) ArtifactRead(ctx context.Context, c ports.Caller, q ports.ArtifactReadRequest) (ports.ArtifactChunk, error) {
+	data, err := s.read(ctx, c, ports.TaskTarget{TaskID: q.TaskID}, "", ports.NodeEvidenceRequest{Operation: ports.OpArtifactRead, Artifact: &q})
+	if err != nil {
+		return ports.ArtifactChunk{}, err
+	}
+	if data.Chunk == nil {
+		return ports.ArtifactChunk{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	return *data.Chunk, nil
+}
+
+func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) (ports.TaskList, error) {
+	var out ports.TaskList
+	if _, err := s.authorize(ctx, c, ports.OpList, nil, q.Repo, q.Node); err != nil {
+		return out, err
+	}
+	limit := 100
+	if q.Limit != nil {
+		limit = *q.Limit
+	}
+	if q.LocalRepoPath != nil || limit < 1 || limit > 100 {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	if q.Cursor != nil {
+		if err := contract.RequireID(string(*q.Cursor), "task"); err != nil {
+			return out, err
+		}
+	}
+	var rows []ports.TaskSummary
+	match := func(t ports.TaskSummary, n *ports.NodeID) bool {
+		return (q.Cursor == nil || t.Task.ID > *q.Cursor) && (q.Repo == nil || t.Task.Repository.Alias == *q.Repo) && (q.Node == nil || n != nil && *n == *q.Node)
+	}
+	appendMembers := func(p ports.ParentSnapshot) error {
+		for _, ch := range append(slices.Clone(p.Children), p.Final) {
+			row := childSummary(ch, p)
+			node, err := site(p, ch.Task.ChildName, false)
+			if err != nil {
+				return err
+			}
+			if match(row, &node) {
+				rows = append(rows, row)
+			}
+		}
+		return nil
+	}
+	if q.ParentTaskID != nil {
+		target := ports.TaskTarget{TaskID: *q.ParentTaskID}
+		_, p, ch, err := s.target(ctx, c, ports.OpStatus, target, "")
+		if err != nil {
+			return out, err
+		}
+		if p == nil || ch != nil {
+			return out, contract.Error(ports.ErrNotFound, nil)
+		}
+		if err := appendMembers(*p); err != nil {
+			return out, err
+		}
+	} else {
+		if s.Index == nil {
+			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		step := 100
+		cursor := q.Cursor
+		for len(rows) <= limit {
+			tasks, err := s.Authority.ClusterTasks(ctx, ports.ListRequest{Repo: q.Repo, Node: q.Node, Cursor: cursor, Limit: &step})
+			if err != nil {
+				return out, err
+			}
+			for _, t := range tasks {
+				id := t.Task.ID
+				if cursor != nil && id <= *cursor {
+					return out, contract.Error(ports.ErrStateCorrupt, nil)
+				}
+				cursor = &id
+				target := ports.TaskTarget{TaskID: id}
+				_, err = s.authorize(ctx, c, ports.OpList, &target, nil, nil)
+				if err != nil {
+					if missing(err) {
+						continue
+					}
+					return out, err
+				}
+				row := ports.TaskSummary{Task: publicTask(t.Task), State: t.Status, Blocker: t.Fault}
+				if t.Snapshot != nil {
+					row.Updated = t.Snapshot.Task.Updated
+				}
+				if match(row, &t.Placement.Node.Node) {
+					rows = append(rows, row)
+				}
+			}
+			if len(tasks) < step {
+				break
+			}
+		}
+		// Member IDs are hashes of parent ID and child name. They can sort
+		// before their owning parent, so apply the public cursor after expansion.
+		cursor = nil
+		for {
+			ids, err := s.Index.ParentIDs(ctx, cursor, step)
+			if err != nil {
+				return out, err
+			}
+			for _, id := range ids {
+				if cursor != nil && id <= *cursor {
+					return out, contract.Error(ports.ErrStateCorrupt, nil)
+				}
+				cursor = &id
+				target := ports.TaskTarget{TaskID: id}
+				_, err = s.authorize(ctx, c, ports.OpList, &target, nil, nil)
+				if err != nil {
+					if missing(err) {
+						continue
+					}
+					return out, err
+				}
+				p, err := s.Authority.Parent(ctx, id)
+				if err != nil {
+					return out, err
+				}
+				if row := parentSummary(p); match(row, p.Definition.FinalExecution) {
+					rows = append(rows, row)
+				}
+				if err := appendMembers(p); err != nil {
+					return out, err
+				}
+			}
+			if len(ids) < step {
+				break
+			}
+		}
+	}
+	slices.SortFunc(rows, func(a, b ports.TaskSummary) int { return strings.Compare(string(a.Task.ID), string(b.Task.ID)) })
+	for i := 1; i < len(rows); i++ {
+		if rows[i-1].Task.ID == rows[i].Task.ID {
+			return out, contract.Error(ports.ErrTaskIDCollision, &rows[i].Task.ID)
+		}
+	}
+	out.HasMore = len(rows) > limit
+	out.Tasks = rows[:min(len(rows), limit)]
+	if out.HasMore {
+		out.NextCursor = &out.Tasks[len(out.Tasks)-1].Task.ID
+	}
+	return out, nil
+}
