@@ -1,0 +1,376 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
+)
+
+func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+	var out ports.SubmissionReceipt
+	call, cancel := rpc(ctx)
+	defer cancel()
+	if req.Foreground && !trustedLocal(c) {
+		return out, api(ports.ErrForbidden)
+	}
+	parent, err := contract.IsParentSpec(req.RawSpec)
+	if err != nil {
+		return out, err
+	}
+	if c.Authority == ports.ClusterAuthority {
+		if a.Cluster == nil {
+			return out, api(ports.ErrClusterTaskConfigRequired)
+		}
+		return a.Cluster.Submit(ctx, c, req)
+	}
+	if parent {
+		if a.Parent == nil {
+			return out, api(ports.ErrParentTaskControl)
+		}
+		return a.Parent.Submit(ctx, c, req)
+	}
+	repo, err := a.repository(call, c, ports.OpSubmit, req.SpecSource)
+	if err != nil {
+		return out, err
+	}
+	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
+	if req.RepoAlias == "" {
+		args["repo"] = repo.Root
+	}
+	if req.SpecDirectory != "" {
+		args["spec_directory"] = req.SpecDirectory
+	}
+	if trustedLocal(c) {
+		args["foreground"] = req.Foreground
+	}
+	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, &repo, nil)
+	if err != nil {
+		return out, err
+	}
+	var task ports.TaskRecord
+	var prep ports.RunPreparation
+
+	decode := func(doc ports.JSONDocument) (ports.SubmissionReceipt, error) {
+		var w struct {
+			Data struct {
+				Task ports.TaskBinding
+				ID   ports.TaskID `json:"task_id"`
+			}
+		}
+		if json.Unmarshal(doc, &w) != nil {
+			return out, api(ports.ErrStateCorrupt)
+		}
+		id := w.Data.Task.ID
+		if id == "" {
+			id = w.Data.ID
+		}
+		b, err := a.boundSubmission(call, c, id, repo)
+		if err != nil {
+			return out, err
+		}
+		return decodeSubmit(b)(doc)
+	}
+	reconcile := func(ctx context.Context, old ports.RequestRecord) (ports.SubmissionReceipt, error) {
+		if old.Intent.TaskID == nil {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		id := *old.Intent.TaskID
+		b, err := a.boundSubmission(ctx, c, id, repo)
+		if isCode(err, ports.ErrNotFound) {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		if err != nil {
+			return out, err
+		}
+		run, err := a.preparedRequest(ctx, b, old)
+		if err != nil || run.Kind != ports.RunInitial {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		l, err := a.reconcileLaunch(ctx, run)
+		if err != nil {
+			return out, err
+		}
+		return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b, RunID: &run.Binding.RunID, Detail: launchDetail(l)})
+	}
+	preflight := func(ctx context.Context) error {
+		norm := ports.SpecNormalization{Source: req.SpecSource, Repository: repo}
+		spec, err := a.Codec.NormalizeTask(ctx, norm)
+		if err != nil {
+			return err
+		}
+		if err = a.preflight(ctx, spec); err != nil {
+			return err
+		}
+		id, err := newTaskID(c, intent)
+		if err != nil {
+			return err
+		}
+		run, err := contract.NewID("run")
+		if err != nil {
+			return err
+		}
+		b := ports.TaskBinding{ID: id, Kind: ports.StandaloneTask, Repository: repo, Owner: c.Principal}
+		origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
+		if a.Origin != nil {
+			origin, err = a.Origin(ctx, c)
+			if err != nil {
+				return err
+			}
+		}
+		task = ports.TaskRecord{Summary: ports.TaskSummary{Task: b, State: "queued"}, Spec: spec, Origin: origin, Reviewer: spec.Reviewer}
+		if err = contract.PopulateTaskTimeoutSources(&task, norm); err != nil {
+			return err
+		}
+		if intent != nil {
+			intent.TaskID, intent.Binding = &b.ID, &b
+		}
+		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(run), Kind: ports.RunInitial, Frozen: spec, Request: intent}
+		return nil
+	}
+	effect := func(ctx context.Context) (ports.SubmissionReceipt, error) {
+		wt, err := a.Worktrees.Create(ctx, prep.Task, prep.Frozen)
+		if err != nil {
+			return out, err
+		}
+		task.Worktree, prep.Worktree = &wt, &wt
+		_, err = a.Runs.CreateTask(ctx, ports.TaskCreation{Task: task, Run: &prep})
+		if err != nil {
+			// A failed database call may have committed. Keep the isolated
+			// worktree so its durable task can be reconciled.
+			return out, err
+		}
+		l := a.launch(ctx, prep)
+		out := ports.SubmissionReceipt{Task: prep.Task, RunID: &prep.RunID, Detail: launchDetail(l)}
+		return out, launchJournalError(intent, l)
+	}
+	out, err = perform(call, a, intent, preflight, effect, reconcile, decode)
+	cancel()
+	if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
+		out.Detail, err = a.await(ctx, *out.RunID)
+	}
+	return out, err
+}
+
+func newTaskID(c ports.Caller, i *ports.RequestIntent) (ports.TaskID, error) {
+	if i == nil {
+		s, err := contract.NewID("task")
+		return ports.TaskID(s), err
+	}
+	hash, err := contract.Digest([]any{"ato-local-submit-v1", c.Principal, i.Key, i.Digest})
+	if err != nil {
+		return "", err
+	}
+	return ports.TaskID("task-" + hash[:32]), nil
+}
+
+func (a *Local) boundSubmission(ctx context.Context, c ports.Caller, id ports.TaskID, repo ports.Repository) (ports.TaskBinding, error) {
+	if !contract.ValidID(string(id), "task") {
+		return ports.TaskBinding{}, api(ports.ErrStateCorrupt)
+	}
+	t, delegated, err := a.selectTask(ctx, c, ports.OpSubmit, targetOf(id))
+	if err != nil {
+		return ports.TaskBinding{}, err
+	}
+	b := t.Summary.Task
+	if delegated != nil || b.Repository.Key != repo.Key || b.Repository.Root != repo.Root {
+		return ports.TaskBinding{}, api(ports.ErrBindingChanged)
+	}
+	b.Repository.Alias = repo.Alias
+	return b, nil
+}
+
+func canWait(doc ports.JSONDocument) bool {
+	var d struct {
+		Dispatch string `json:"dispatch"`
+	}
+	return json.Unmarshal(doc, &d) == nil && d.Dispatch == "started"
+}
+
+func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	call, cancel := rpc(ctx)
+	defer cancel()
+	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
+	if err != nil {
+		return out, err
+	}
+	if other != nil {
+		return other.Resume(ctx, c, req)
+	}
+	if req.Foreground && !trustedLocal(c) {
+		return out, api(ports.ErrForbidden)
+	}
+	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
+		return out, api(ports.ErrUsage)
+	}
+	args := map[string]any{}
+	if req.LegacyTimeoutSeconds != nil {
+		if trustedLocal(c) {
+			args["timeout_seconds"] = strconv.FormatInt(*req.LegacyTimeoutSeconds, 10)
+		} else {
+			args["timeout_seconds"] = *req.LegacyTimeoutSeconds
+		}
+	}
+	if req.Foreground {
+		args["foreground"] = true
+	}
+	intent, err := mutationIntent(c, ports.OpResume, req.Mutation, t, args)
+	if err != nil {
+		return out, err
+	}
+	var prep ports.RunPreparation
+	preflight := func(ctx context.Context) error {
+		if t.Worktree == nil || t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input" {
+			return api(ports.ErrNotResumable)
+		}
+		open := "open"
+		b := t.Summary.Task
+		qs, err := a.Rows.Questions(ctx, &b.ID, &open)
+		if err != nil {
+			return err
+		}
+		if len(qs) > 0 {
+			return api(ports.ErrNotResumable)
+		}
+		wt, err := a.Worktrees.Verify(ctx, atoruntime.Worktree(*t.Worktree))
+		if err != nil {
+			return err
+		}
+		kind := ports.RunResume
+		if t.HostGit != nil {
+			if t.HostGit.State == ports.EffectApplied || a.Executor == nil {
+				return api(ports.ErrNotResumable)
+			}
+			inputs, err := a.Material.StoredInputs(ctx, b.ID)
+			if err != nil {
+				return err
+			}
+			covered := ports.Revision(0)
+			if t.Product != nil && t.Product.InputRevision != nil {
+				covered = *t.Product.InputRevision
+			}
+			if ports.Revision(len(inputs)) > covered {
+				return api(ports.ErrInputPending)
+			}
+			kind = ports.RunHostGit
+		} else {
+			if err = a.preflight(ctx, t.Spec); err != nil {
+				return err
+			}
+		}
+		id, err := contract.NewID("run")
+		if err != nil {
+			return err
+		}
+		frozen := t.Spec
+		if req.LegacyTimeoutSeconds != nil && kind == ports.RunResume {
+			frozen.Contract.LegacyTimeoutSeconds = req.LegacyTimeoutSeconds
+		}
+		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
+			Frozen: frozen, Worktree: &wt, Request: intent}
+		return nil
+	}
+	effect := func(ctx context.Context) (ports.ControlReceipt, error) {
+		_, err := a.Runs.PrepareRun(ctx, prep)
+		if err != nil {
+			return out, err
+		}
+		if prep.Kind == ports.RunHostGit {
+			// Storage registers this short ref effect to the preparing PID.
+			err = a.Executor.Execute(context.WithoutCancel(ctx), prep)
+			// A successful call can also mean that a rejected ref was durably
+			// recorded. Read the same settlement used by request replay.
+			observe, cancelObserve := rpc(context.WithoutCancel(ctx))
+			l, observeErr := a.Launcher.ReconcileLaunch(observe, prep)
+			cancelObserve()
+			if observeErr != nil || l.State == "" {
+				l.State = ports.EffectUnknown
+			}
+			out := receiptFor(prep.Task, &prep.RunID, l.State, launchDetail(l))
+			if intent == nil && l.State == ports.EffectUnknown && err != nil {
+				return out, err
+			}
+			return out, launchJournalError(intent, l)
+		}
+		l := a.launch(ctx, prep)
+		return receiptFor(prep.Task, &prep.RunID, l.State, launchDetail(l)), launchJournalError(intent, l)
+	}
+	reconcile := func(ctx context.Context, old ports.RequestRecord) (ports.ControlReceipt, error) {
+		run, err := a.preparedRequest(ctx, t.Summary.Task, old)
+		if err != nil {
+			return out, err
+		}
+		l, err := a.reconcileLaunch(ctx, run)
+		if err != nil {
+			return out, err
+		}
+		return retain(ctx, a, old.Intent, receiptFor(t.Summary.Task, &run.Binding.RunID, l.State, launchDetail(l)))
+	}
+	out, err = perform(call, a, intent, preflight, effect, reconcile, decodeControl(t.Summary.Task))
+	cancel()
+	if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
+		out.Detail, err = a.await(ctx, *out.RunID)
+	}
+	return out, err
+}
+
+func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRequest) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	call, cancel := rpc(ctx)
+	defer cancel()
+	t, other, err := a.selectTask(call, c, ports.OpRecheck, targetOf(req.TaskID))
+	if err != nil {
+		return out, err
+	}
+	if other != nil {
+		return other.Recheck(ctx, c, req)
+	}
+	if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+		return out, api(ports.ErrNotResumable)
+	}
+	if t.Worktree == nil {
+		return out, api(ports.ErrNotResumable)
+	}
+	wt, err := a.Worktrees.Verify(call, atoruntime.Worktree(*t.Worktree))
+	if err != nil {
+		return out, err
+	}
+	open := "open"
+	qs, err := a.Rows.Questions(call, &req.TaskID, &open)
+	if err != nil {
+		return out, err
+	}
+	if len(qs) > 0 {
+		return out, api(ports.ErrNotResumable)
+	}
+	id, err := contract.NewID("run")
+	if err != nil {
+		return out, err
+	}
+	p := ports.RunPreparation{Task: t.Summary.Task, RunID: ports.RunID(id), Kind: ports.RunRecheck, Frozen: t.Spec,
+		Worktree: &wt, ExpectedRowRevision: t.Revision, ChecksOnly: req.ChecksOnly, VerificationOnly: true}
+	if _, err = a.Runs.PrepareRun(call, p); err != nil {
+		return out, err
+	}
+	l := a.launch(call, p)
+	out = receiptFor(p.Task, &p.RunID, l.State, launchDetail(l))
+	cancel()
+	if trustedLocal(c) && l.State == ports.EffectApplied {
+		out.Detail, err = a.await(ctx, p.RunID)
+	}
+	return out, err
+}
+
+func (a *Local) preflight(ctx context.Context, spec ports.FrozenSpec) error {
+	if a.Preflight != nil {
+		return a.Preflight(ctx, spec)
+	}
+	if spec.Contract.Agent.Kind == ports.ProviderDSH {
+		return api(ports.ErrUnsupportedCapability)
+	}
+	return nil
+}
