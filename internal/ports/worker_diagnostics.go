@@ -56,6 +56,10 @@ type WorkerDiagnostic struct {
 	Provider            ProviderKind              `json:"provider"`
 	Protocol            string                    `json:"protocol"`
 	Declared            bool                      `json:"declared"`
+	Management          string                    `json:"management,omitempty"`
+	VersionProbe        string                    `json:"version_probe,omitempty"`
+	Freshness           string                    `json:"freshness,omitempty"`
+	AvailableVersions   []string                  `json:"available_versions,omitempty"`
 	Pinned              bool                      `json:"pinned"`
 	Selection           string                    `json:"selection"`
 	SelectionReason     string                    `json:"selection_reason"`

@@ -240,6 +240,9 @@ type capacityRow struct {
 }
 
 func capacity(ctx context.Context, tx pgx.Tx, node ports.NodeID) (out capacityRow, err error) {
+	if err = lockWorkerCapacity(ctx, tx, node, false); err != nil {
+		return out, err
+	}
 	var ready bool
 	var slots int
 	err = tx.QueryRow(ctx, `SELECT instance_id,binding,capabilities,capacity,coalesce(heartbeat>clock_timestamp()-interval '90 seconds',false)

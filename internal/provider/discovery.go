@@ -28,9 +28,9 @@ type executableCandidate struct {
 }
 
 type workerSelection struct {
-	path, detail string
-	installed    bool
-	code         ports.ErrorCode
+	path, detail, rejected string
+	installed              bool
+	code                   ports.ErrorCode
 }
 
 func (a Adapter) executableOverride(kind ports.ProviderKind) (string, string) {
@@ -66,6 +66,12 @@ func (a Adapter) executableCandidates(kind ports.ProviderKind, layouts bool) ite
 		env := a.environment()
 		path := envValue(env, "PATH")
 		binary, source := a.executableOverride(kind)
+		if layouts && a.Config.WorkerReleaseRoot != "" && (source == "" || slices.Contains(a.Config.WorkerAdoptPins, kind)) {
+			if managed := activeWorkerExecutable(a.Config.WorkerReleaseRoot, kind, a.Config.verifyPendingWorker); managed != "" {
+				yield(executableCandidate{managed, "managed CLI directory"})
+				return
+			}
+		}
 		if source != "" {
 			if strings.ContainsRune(binary, filepath.Separator) {
 				yield(executableCandidate{binary, source})
@@ -216,6 +222,9 @@ func (a Adapter) selectWorkerDiagnostic(ctx context.Context, kind ports.Provider
 		a.recordWorkerCandidate(diagnostic, candidate.source, path, "rejected", reason)
 		if !result.installed {
 			result.code = code
+			if reason != "identity_mismatch" {
+				result.rejected = path
+			}
 		}
 		result.installed = true
 		if len(rejections) < 4 {

@@ -154,6 +154,9 @@ func ServerOperations(authority ports.Authority, automation bool) map[ports.Oper
 	ops := Operations(automation)
 	if authority != ports.ClusterAuthority {
 		delete(ops, ports.OpRepositoryProvision)
+		for op := range WorkerVersionOperations {
+			delete(ops, op)
+		}
 	}
 	if !automation {
 		delete(ops, ports.OpProjectResourceContent)

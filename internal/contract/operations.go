@@ -174,6 +174,18 @@ func sourceReferenceSchema() object {
 func operationSet(cluster bool) []operation {
 	entries := slices.Clone(networkOperations)
 	if cluster {
+		provider := stringRule(1, 10, "^(codex|claude|cursor|pi)$")
+		version := stringRule(1, 48, workerVersion.String())
+		entries = append(entries,
+			op(ports.OpWorkerVersions, ports.ScopeRead, false, "Read Worker version inventory.",
+				object{"node": aliasRule, "refresh": booleanRule}),
+			op(ports.OpWorkerVersionPreview, ports.ScopeRead, false, "Preview an exact Worker version.",
+				object{"node": aliasRule, "provider": provider, "version": version}, "node", "provider", "version"),
+			op(ports.OpWorkerVersionUpgrade, ports.ScopeMaintain, true, "Install and verify an exact Worker version.",
+				object{"node": aliasRule, "provider": provider, "version": version, "confirm": booleanRule, "request_id": keyRule},
+				"node", "provider", "version", "confirm", "request_id"),
+			op(ports.OpWorkerVersionStatus, ports.ScopeMaintain, false, "Read the caller's Worker upgrade receipt.",
+				object{"node": aliasRule, "request_id": keyRule}, "node", "request_id"))
 		entries = append(entries, op(ports.OpRepositoryProvision, ports.ScopeMaintain, true, "Provision a managed Git repository for the calling operator.",
 			object{"node": aliasRule, "remote": stringRule(1, 2048, ""), "request_id": keyRule}, "node", "remote", "request_id"))
 		entries = append(entries, op(ports.OpLand, ports.ScopeMaintain, true, "Land a verified standalone product on the execution host.", object{"task_id": taskIDRule, "request_id": keyRule, "push": booleanRule, "force_review": booleanRule}, "task_id", "request_id"))

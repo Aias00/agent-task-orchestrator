@@ -84,6 +84,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
+	workerVersionFlags(fs, op, args, true)
 	if op == ports.OpRepositoryProvision {
 		fs.Func("remote", "Credential-free Git clone URL", func(v string) error { args["remote"] = v; return nil })
 	}
@@ -126,7 +127,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.FromError(err))
 		}
 	}
-	if op == ports.OpCleanup {
+	if op == ports.OpCleanup || op == ports.OpWorkerVersionUpgrade {
 		args["confirm"] = *confirm
 	}
 	if aggregate {

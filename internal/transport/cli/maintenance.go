@@ -31,6 +31,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return 0, false
 	}
 	group, action := argv[0], argv[1]
+	if op, ok := workerVersionOperation(action); group == "agent" && ok {
+		return runLocalWorkerVersion(ctx, opts, op, argv[2:]), true
+	}
 	if group == "system" && action == "upgrade-permissions" {
 		if len(argv) != 3 || argv[2] != "--confirm" {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "Expected --confirm to repair private database permissions.", nil)), true

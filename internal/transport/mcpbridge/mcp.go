@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -42,8 +43,13 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, 
 		}
 		return servers[p.Name]
 	}, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: cfg.MaxBodyBytes})
-	return handler, nil
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		extend := http.NewResponseController(w).SetWriteDeadline
+		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), toolWriteDeadline{}, extend)))
+	}), nil
 }
+
+type toolWriteDeadline struct{}
 
 // RunStdio serves MCP over stdio for one configured principal.
 func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) error {
@@ -136,6 +142,11 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 				err = &ports.APIError{Code: ports.ErrUsage}
 			}
 			if err == nil {
+				if timeout := catalog.WorkerVersionTimeout(operation, args["refresh"] == true); timeout > 0 {
+					if extend, ok := ctx.Value(toolWriteDeadline{}).(func(time.Time) error); ok {
+						_ = extend(time.Now().Add(timeout + 10*time.Second))
+					}
+				}
 				return toolResult(gw.Call(ctx, caller, operation, args)), nil
 			}
 			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)

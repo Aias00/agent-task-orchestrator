@@ -22,8 +22,8 @@ const { values: opts } = parseArgs({
 if (opts.preflight && opts.plan) throw Error('Choose --preflight or --plan');
 const document = JSON.parse(fs.readFileSync(matrix));
 const all = new Map(document.operations.map((row) => [row.operation, row]));
-if (all.size !== 129 || all.size !== document.operations.length)
-  throw Error('Expected 129 unique operation rows');
+if (all.size !== 133 || all.size !== document.operations.length)
+  throw Error('Expected 133 unique operation rows');
 const selected = [...new Set(opts.only ?? all.keys())];
 const groups = new Map(),
   suites = new Set();

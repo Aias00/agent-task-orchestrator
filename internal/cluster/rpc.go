@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -29,6 +30,7 @@ const maxRPCBytes = 8 << 20
 // strictly decode the response. Expand the typed evidence only on opt-in.
 const repositoryStatesHeader = "Ato-Node-Repository-States"
 const workerDiagnosticsHeader = "Ato-Node-Worker-Diagnostics"
+const workerVersionsHeader = "Ato-Node-Worker-Versions"
 const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
 const workerActivityHeader = "Ato-Node-Worker-Activity"
@@ -47,10 +49,12 @@ func requiresFencedHostCheck(operation string) bool {
 	}
 }
 
-func hostCheckResponseCapability(op string) string {
+func nodeResponseCapability(op string) string {
 	switch op {
 	case rpcFencedHostCheck, rpcFencedHostCheckCapabilities:
 		return fencedHostCheckV1
+	case "worker_versions", "worker_version_preview", "worker_version_upgrade", "worker_version_status":
+		return "worker-versions-v1"
 	case "host_check", "host_check_capabilities":
 		return hostCheckV1
 	}
@@ -109,7 +113,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil))
 		return
 	}
-	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader, workerActivityHeader, workerDiagnosticsHeader} {
+	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader, workerActivityHeader, workerDiagnosticsHeader, workerVersionsHeader} {
 		if len(r.Header.Values(key)) > 1 {
 			reply(envelope.Fail(ports.ErrUsage, "", nil))
 			return
@@ -157,7 +161,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extendedChecks := hostCheckOptIn(r.Header)
-	checkCapability := hostCheckResponseCapability(req.Operation)
+	checkCapability := nodeResponseCapability(req.Operation)
 	if extendedChecks {
 		capability := hostCheckV1
 		if checkCapability != "" {
@@ -174,6 +178,9 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if checkCapability != "" && !extendedChecks {
 		reply(envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
 		return
+	}
+	if checkCapability == "worker-versions-v1" {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(ports.WorkerVersionOperationTimeout + 5*time.Second))
 	}
 	data, err := h.dispatch(r.Context(), binding, req)
 	if err != nil {
@@ -203,6 +210,13 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Header.Get(workerDiagnosticsHeader) != "1" {
 			v.Capabilities = v.Capabilities.WithoutWorkerDiagnostics()
+		} else if r.Header.Get(workerVersionsHeader) != "1" {
+			// Earlier controllers strictly decode the diagnostic rows.
+			v.Capabilities.WorkerDiagnostics = slices.Clone(v.Capabilities.WorkerDiagnostics)
+			for i := range v.Capabilities.WorkerDiagnostics {
+				row := &v.Capabilities.WorkerDiagnostics[i]
+				row.Management, row.Freshness, row.VersionProbe, row.AvailableVersions = "", "", "", nil
+			}
 		}
 		data = v
 	}
@@ -426,6 +440,12 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 			return nil, err
 		}
 		return n.Health(ctx, b)
+	case "worker_versions":
+		return invoke(ctx, b, r, n.RefreshWorkerVersions)
+	case "worker_version_preview", "worker_version_upgrade", "worker_version_status":
+		return invoke(ctx, b, r, func(ctx context.Context, b ports.NodeBinding, q ports.WorkerVersionRequest) (ports.WorkerVersionReceipt, error) {
+			return n.manageWorkerVersion(ctx, b, ports.Operation(r.Operation), q)
+		})
 	case "repository_provision":
 		return invoke(ctx, b, r, n.ProvisionRepository)
 	case "validate":
@@ -542,6 +562,7 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	if name == "health" {
 		req.Header.Set(repositoryStatesHeader, "1")
 		req.Header.Set(workerDiagnosticsHeader, "1")
+		req.Header.Set(workerVersionsHeader, "1")
 	}
 	if name == "evidence" || name == "workflow_evidence" {
 		req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
@@ -587,7 +608,7 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	if response.StatusCode != envelope.HTTPStatus(reply.Result) || reply.OK != (reply.Error == nil) || len(reply.Data) == 0 {
 		return out, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
-	if capability := hostCheckResponseCapability(name); capability != "" &&
+	if capability := nodeResponseCapability(name); capability != "" &&
 		(len(response.Header.Values(nodeCapabilitiesHeader)) != 1 || response.Header.Get(nodeCapabilitiesHeader) != capability) {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}

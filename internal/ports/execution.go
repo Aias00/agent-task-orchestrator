@@ -270,6 +270,9 @@ type SandboxRequest struct {
 	Worktree       string
 	RuntimeDir     string
 	NativeWritable []string
+	// WorkerReleaseDir is a host-resolved, private managed package. Linux
+	// mounts it read-only when its original path is hidden by the sandbox.
+	WorkerReleaseDir string
 }
 type SandboxedExec struct {
 	Exec    ExecRequest

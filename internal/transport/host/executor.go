@@ -23,19 +23,20 @@ var Version = "2.8.0"
 var probePath = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 
 type settings struct {
-	WorktreeStorage   gitops.WorktreeStorage  `json:"worktree_storage"`
-	Guest             *platform.GuestSettings `json:"macos_test_guest"`
-	ProgressMinutes   json.RawMessage         `json:"progress_notification_interval_minutes"`
-	StallMinutes      json.RawMessage         `json:"stall_notification_minutes"`
-	SampleSeconds     int                     `json:"observer_sample_seconds"`
-	Notifications     *bool                   `json:"notifications_enabled"`
-	MutedRepos        []json.RawMessage       `json:"muted_repos"`
-	QueueBin          string                  `json:"codex_queue_bin"`
-	DSH               *provider.DSHConfig     `json:"dsh_worker"`
-	ACPX              *provider.ACPXConfig    `json:"codex_acpx"`
-	CodexDefaultModel json.RawMessage         `json:"codex_worker_default_model"`
-	CodexDisabledMCP  json.RawMessage         `json:"codex_worker_disabled_mcp_servers"`
-	CodexLocalSockets json.RawMessage         `json:"codex_worker_local_socket_dirs"`
+	WorkerReleases    provider.WorkerReleaseConfig `json:"worker_versions"`
+	WorktreeStorage   gitops.WorktreeStorage       `json:"worktree_storage"`
+	Guest             *platform.GuestSettings      `json:"macos_test_guest"`
+	ProgressMinutes   json.RawMessage              `json:"progress_notification_interval_minutes"`
+	StallMinutes      json.RawMessage              `json:"stall_notification_minutes"`
+	SampleSeconds     int                          `json:"observer_sample_seconds"`
+	Notifications     *bool                        `json:"notifications_enabled"`
+	MutedRepos        []json.RawMessage            `json:"muted_repos"`
+	QueueBin          string                       `json:"codex_queue_bin"`
+	DSH               *provider.DSHConfig          `json:"dsh_worker"`
+	ACPX              *provider.ACPXConfig         `json:"codex_acpx"`
+	CodexDefaultModel json.RawMessage              `json:"codex_worker_default_model"`
+	CodexDisabledMCP  json.RawMessage              `json:"codex_worker_disabled_mcp_servers"`
+	CodexLocalSockets json.RawMessage              `json:"codex_worker_local_socket_dirs"`
 }
 
 func readSettings(layout Layout) (settings, error) {
@@ -124,6 +125,8 @@ func providerAdapter(layout Layout, cfg settings) provider.Adapter {
 			PiState:   privateHome("PI_CODING_AGENT_DIR", ".pi/agent"),
 		},
 		Config: provider.Config{
+			WorkerReleaseRoot:        filepath.Join(layout.StateRoot, "worker-releases"),
+			WorkerAdoptPins:          cfg.WorkerReleases.AdoptPins,
 			ManagedBin:               filepath.Join(home, ".local/share/ctask-agent-clis/node_modules/.bin"),
 			TransportCredentialNames: credentialNames(),
 			DSH:                      cfg.DSH, ACPX: cfg.ACPX,

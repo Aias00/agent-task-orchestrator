@@ -159,6 +159,25 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		return resourceArguments(op, out)
 	}
 	switch op {
+	case ports.OpWorkerVersions, ports.OpWorkerVersionPreview, ports.OpWorkerVersionUpgrade, ports.OpWorkerVersionStatus:
+		if !cluster {
+			return nil, contract.Error(ports.ErrNotFound, nil)
+		}
+		raw, err := contract.Encode(out)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := contract.ValidateArguments(op, raw, true); err != nil {
+			return nil, err
+		}
+		if op == ports.OpWorkerVersions {
+			if out["refresh"] == true && out["node"] == nil {
+				return nil, usage()
+			}
+		} else if err := contract.ValidateWorkerVersionRequest(op, WorkerVersionRequest(out)); err != nil {
+			return nil, err
+		}
+		return out, nil
 	case ports.OpRuntimeStatus:
 		if len(out) != 0 {
 			return nil, usage()

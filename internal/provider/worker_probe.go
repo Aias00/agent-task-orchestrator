@@ -6,8 +6,11 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -87,6 +90,9 @@ func (a Adapter) probeExecutable(ctx context.Context, exe string, kind ports.Pro
 	defer cancel()
 	env := Environment(a.environment(), a.Config.TransportCredentialNames, a.secrets())
 	env = setEnvironment(env, map[string]string{"TMPDIR": dir})
+	if a.Config.isolateWorkerProbe {
+		env = []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=/usr/bin:/bin"}
+	}
 	switch kind {
 	case ports.ProviderCodex:
 		env = setEnvironment(env, map[string]string{"CODEX_HOME": dir})
@@ -106,9 +112,12 @@ func (a Adapter) probeExecutable(ctx context.Context, exe string, kind ports.Pro
 		return nil, nil, code
 	case errors.Is(short.Err(), context.DeadlineExceeded) || code == processTimeout:
 		return nil, nil, ports.ErrProviderProbeTimeout
-	case code != ok || result.Truncated || short.Err() != nil || int64(len(result.Stdout))+int64(len(result.Stderr)) > limit:
+	case result.Truncated || short.Err() != nil || int64(len(result.Stdout))+int64(len(result.Stderr)) > limit:
 		return nil, nil, ports.ErrProviderProbeFailed
 	default:
+		if code != ok {
+			return result.Stdout, result.Stderr, ports.ErrProviderProbeFailed
+		}
 		return result.Stdout, result.Stderr, ok
 	}
 }
@@ -175,4 +184,81 @@ var workerHelpIdentities = []struct {
 	{ports.ProviderCursor, cursorBanner},
 	{ports.ProviderPi, piBanner},
 	{"grok", regexp.MustCompile(`(?im)^[ 	]*(?:Grok Build TUI|Usage:[ 	]+grok(?:[ 	]|$))`)},
+}
+
+// Inventory can measure an incompatible CLI after an identity-only help
+// probe. Use an isolated profile for this additional probe.
+func (a Adapter) rejectedWorkerVersion(ctx context.Context, exe string, kind ports.ProviderKind, transport ports.WorkerTransport, row *ports.WorkerDiagnostic) string {
+	a.Config.isolateWorkerProbe = true
+	args := []string{"--help"}
+	banner := map[ports.ProviderKind]*regexp.Regexp{
+		ports.ProviderClaude: claudeBanner, ports.ProviderPi: piBanner, ports.ProviderCursor: cursorBanner,
+	}[kind]
+	if kind == ports.ProviderCodex {
+		args, banner = []string{"exec", "--help"}, codexExecBanner
+		if transport == ports.WorkerAppServer {
+			args, banner = []string{"app-server", "--help"}, codexAppServerBanner
+		}
+	}
+	help, code := a.probeWorkerHelp(ctx, exe, kind, args)
+	if code != ok || banner == nil || !banner.MatchString(help) || kind == ports.ProviderCursor && otherAgentBanner.MatchString(help) {
+		return ""
+	}
+	if row.SelectionReason == "probe_failed" && kind == ports.ProviderPi {
+		row.SelectionReason = "protocol_mismatch"
+	}
+	version, state := a.measuredWorkerVersion(ctx, exe, kind)
+	row.VersionProbe = state
+	return version
+}
+
+func (a Adapter) measuredWorkerVersion(ctx context.Context, exe string, kind ports.ProviderKind) (string, string) {
+	stdout, stderr, code := a.probeExecutable(ctx, exe, kind, []string{"--version"}, 4096)
+	if code != ok {
+		return "", workerVersionFailure(kind, stderr)
+	}
+	version := workerVersionOutput(stdout, kind, a.secrets())
+	if version == "" {
+		return "", "unknown"
+	}
+	return version, "measured"
+}
+
+func workerVersionFailure(kind ports.ProviderKind, stderr []byte) string {
+	line := strings.TrimSpace(string(stderr))
+	if kind == ports.ProviderCursor && workerKeychainLine.MatchString(line) {
+		return "keychain_locked"
+	}
+	if authLine.MatchString(line) {
+		return "login_required"
+	}
+	switch strings.TrimSuffix(strings.ToLower(line), ".") {
+	case "quota exhausted", "rate limit exceeded", "too many requests":
+		return "quota_limited"
+	}
+	return "unknown"
+}
+
+var workerKeychainLine = regexp.MustCompile(`(?i)^(?:error:\s*)?(?:keychain is locked|keychain locked|user interaction is not allowed)(?:[.!])?$`)
+
+func workerVersionOutput(stdout []byte, kind ports.ProviderKind, secrets []string) string {
+	raw := strings.TrimSpace(string(stdout))
+	if len(raw) > 512 || strings.ContainsFunc(raw, unicode.IsControl) || containsSecret([]byte(raw), secrets) {
+		return ""
+	}
+	fields := strings.Fields(raw)
+	if len(fields) == 2 {
+		if expected := workerVersionNames[kind]; !slices.Contains(expected, fields[0]) {
+			return ""
+		}
+	}
+	if len(fields) == 3 && kind != ports.ProviderClaude {
+		return ""
+	}
+	return contract.ReportedWorkerVersion(&raw)
+}
+
+var workerVersionNames = map[ports.ProviderKind][]string{
+	ports.ProviderCodex: {"codex", "codex-cli"}, ports.ProviderClaude: {"claude"},
+	ports.ProviderCursor: {"cursor-agent"}, ports.ProviderPi: {"pi"},
 }

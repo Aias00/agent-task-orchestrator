@@ -1,5 +1,7 @@
 # Workers and reviewers
 
+Use [Worker CLI version management](worker-version-management.md) to inspect, preview, and install a managed release.
+
 Select a worker with `worker_contract.agent.kind`. Reviewers always execute in read-only mode.
 
 | Kind | Roles | macOS | Ubuntu 24.04 LTS |
