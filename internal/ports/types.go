@@ -256,12 +256,20 @@ type WorkerContract struct {
 	Agent                AgentSelection
 	LegacyModel          *string
 	Sandbox              SandboxPolicy
+	ValidationScope      ValidationScope // Empty when omitted from the frozen spec.
 	Acceptance           []Criterion
 	CommitOnCompletion   bool
 	MaxAttempts          int
 	MaxNoProgress        *int
 	LegacyTimeoutSeconds *int64
 }
+
+type ValidationScope string
+
+const (
+	ValidationFocused ValidationScope = "focused"
+	ValidationFull    ValidationScope = "full"
+)
 
 type CriterionKind string
 
@@ -271,10 +279,11 @@ const (
 )
 
 type Criterion struct {
-	ID          string
-	Kind        CriterionKind
-	Description string
-	Checks      [][]string // Ordered argv, with cwd chosen by host.
+	ID           string
+	Kind         CriterionKind
+	Description  string
+	Checks       [][]string // Ordered argv, with cwd chosen by host.
+	CoversParent []string   `json:"covers_parent,omitempty"`
 }
 
 type AgentSelection struct {

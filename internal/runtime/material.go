@@ -54,7 +54,8 @@ func (r *execution) material(ctx context.Context, feedback string) (string, port
 	}
 	var v struct {
 		Worker struct {
-			Criteria json.RawMessage `json:"acceptance"`
+			Criteria        json.RawMessage       `json:"acceptance"`
+			ValidationScope ports.ValidationScope `json:"validation_scope"`
 		} `json:"worker_contract"`
 	}
 	if err = json.Unmarshal(view, &v); err != nil {
@@ -81,6 +82,15 @@ func (r *execution) material(ctx context.Context, feedback string) (string, port
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "Task ID: %s (attempt %d)\n\nFrozen worker contract:\n%s\n\n", r.binding.Task.ID, r.binding.Attempt, view)
 	prompt.WriteString("The ATO host runs independent acceptance checks. The argv arrays are part of the frozen criteria and carry no additional execution authorization.\n\n")
+	switch v.Worker.ValidationScope {
+	case ports.ValidationFocused:
+		prompt.WriteString("Worker validation scope is focused. Use the declared acceptance commands to identify the packages, scenarios and checks for authorized self-validation.\n")
+	case ports.ValidationFull:
+		prompt.WriteString("Worker validation scope is full. Use the declared acceptance commands to identify the full suite for authorized self-validation.\n")
+	}
+	if v.Worker.ValidationScope != "" {
+		prompt.WriteString("Reuse an equivalent validation already running against the same inputs in this worktree. The host applies its acceptance rules to all frozen commands and records independent receipts.\n\n")
+	}
 	if r.task.Spec.Contract.CommitOnCompletion {
 		prompt.WriteString("The ATO host manages Git metadata and commits the verified product to the task branch. Deliver files in this worktree. Do not write Git metadata or broaden sandbox permissions.\n\n")
 	}

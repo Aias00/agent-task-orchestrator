@@ -84,10 +84,19 @@ func TestLocalParentCLIValidateAndReplay(t *testing.T) {
 		Digest      string   `json:"spec_sha256"`
 		MaxParallel int      `json:"max_parallel"`
 		Order       []string `json:"order"`
+		Children    []struct {
+			Key        string                `json:"child_key"`
+			Scope      ports.ValidationScope `json:"validation_scope"`
+			Acceptance []struct{ Checks [][]string }
+		}
 	}](t, call("", append([]string{"project", "validate"}, flags...)...))
 	if !preview.Valid || preview.Role != "parent" || preview.Backend != "local" || preview.Repo != repo ||
 		preview.Base != base || preview.MaxParallel != 3 {
 		t.Fatalf("unexpected parent preview: %+v", preview)
+	}
+	if len(preview.Children) != 4 || preview.Children[0].Key != "alpha" || preview.Children[0].Scope != ports.ValidationFocused ||
+		len(preview.Children[0].Acceptance) != 1 || len(preview.Children[0].Acceptance[0].Checks) != 1 {
+		t.Fatalf("CLI preview lost the example's declared scope or checks: %+v", preview.Children)
 	}
 	ids, err := services.Parents.LocalParentIDs(t.Context())
 	must(t, err)

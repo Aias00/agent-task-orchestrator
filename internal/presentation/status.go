@@ -81,7 +81,7 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	if view.Parent != nil {
 		parent := p.ParentSnapshot(view.Parent)
 		doc["parent"] = parent
-		for _, key := range []string{"children", "final_acceptance", "control_epoch", "stop_requested", "runtime_evidence", "integration_node_id", "final_node_id"} {
+		for _, key := range []string{"children", "final_acceptance", "control_epoch", "stop_requested", "runtime_evidence", "integration_node_id", "final_node_id", "activity"} {
 			if value, exists := parent[key]; exists {
 				doc[key] = value
 			}
@@ -108,6 +108,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 			doc["final_acceptance"] = checkpointMember(fields["final_acceptance"])
 		}
 	}
+	if view.ParentActivity != nil && binding.Kind == ports.ParentTask {
+		doc["activity"] = view.ParentActivity
+	}
 	if view.NodeObservation != nil {
 		doc["node_observation"] = p.NodeObservation(*view.NodeObservation)
 	}
@@ -116,6 +119,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	}
 	if view.ParentCommands != nil {
 		doc["parent_commands"] = view.ParentCommands.Items
+	}
+	if len(view.RequirementCoverage) > 0 {
+		doc["requirement_coverage"] = view.RequirementCoverage
 	}
 	var watched struct {
 		Watchdog json.RawMessage `json:"watchdog"`

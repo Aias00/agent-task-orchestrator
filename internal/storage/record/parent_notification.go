@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -33,6 +34,12 @@ type ParentNotification struct {
 	Attempt      string
 	Started      time.Time
 	RepairReason ports.ErrorCode `json:",omitempty"`
+	Progress     *ParentProgress `json:",omitempty"`
+}
+
+type ParentProgress struct {
+	Created time.Time
+	Samples []ports.MemberActivity `json:",omitempty"`
 }
 
 func parentNotificationKind(state string) ports.NoticeKind {
@@ -277,32 +284,57 @@ func (n ParentNotification) binding() ports.SHA256 {
 	return Digest(raw)
 }
 
-// CaptureProgress records one aggregate snapshot per due window on the owning authority.
-func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration) bool {
+func (p *Parent) progressWindow(created, now time.Time, interval time.Duration) (ports.NoticeID, string) {
 	origin := p.noticeOrigin()
 	if origin.Kind != "codex" || p.Status != "running" || p.Stop {
-		return false
+		return "", ""
 	}
 	key := ports.ProgressKey(string(p.Task.ID), created, now, interval)
 	if key == "" {
-		return false
+		return "", ""
 	}
 	id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
 	if _, exists := p.Notifications[id]; exists {
-		return false
+		return "", ""
 	}
-	passed, running := 0, 0
-	for _, c := range p.Children {
-		switch c.State {
-		case "passed":
-			passed++
-		case "running":
-			running++
+	return id, key
+}
+
+func (p *Parent) ProgressDue(created, now time.Time, interval time.Duration) bool {
+	id, _ := p.progressWindow(created, now, interval)
+	return id != ""
+}
+
+func (p *Parent) progressBody(progress ParentProgress, now time.Time) string {
+	summary := parentactivity.Summary(p.ParentSnapshot, progress.Samples, now)
+	body := fmt.Sprintf("ATO 父任务 %s 已创建 %d 分钟。子任务 %d/%d 已通过，%d 项处于运行状态，%d 项排队，%d 项受阻。",
+		p.Task.ID, int(now.Sub(progress.Created).Minutes()), summary.Passed, summary.ChildCount, summary.Running, summary.Queued, summary.Blocked)
+	if summary.FinalRunning {
+		body += "当前正在最终验收。"
+	}
+	stageCounts := make(map[string]int)
+	for _, member := range summary.Members {
+		stageCounts[member.Stage]++
+	}
+	var stages []string
+	for _, stage := range []struct{ key, label string }{
+		{"implement", "执行"}, {"verify", "检查"}, {"review", "评审"}, {"host_finalization", "宿主收尾"},
+	} {
+		if count := stageCounts[stage.key]; count > 0 {
+			stages = append(stages, fmt.Sprintf("%d 项%s", count, stage.label))
 		}
 	}
-	body := fmt.Sprintf("ATO 父任务 %s 已创建 %d 分钟。子任务 %d/%d 已通过，%d 项处于运行状态。", p.Task.ID, int(now.Sub(created).Minutes()), passed, len(p.Children), running)
-	if p.Final.State == "running" {
-		body += "当前正在最终验收。"
+	if len(stages) > 0 {
+		body += "已观察到的阶段为" + strings.Join(stages, "、") + "。"
+	}
+	if summary.FullRace+summary.Focused > 0 {
+		body += fmt.Sprintf("观察到 %d 轮全量 race，%d 轮局部 Go 测试。", summary.FullRace, summary.Focused)
+		if latest := parentactivity.LatestTest(summary); latest != nil {
+			body += fmt.Sprintf("最近有事件的一轮已有 %d 个包通过。", *latest.PackagesPassed)
+		}
+	}
+	if len(summary.Duplicate) > 0 {
+		body += "同一工作树存在并行全量 race，请查看父任务 status。"
 	}
 	if receipts, err := p.outbox(); err == nil && len(receipts.Events) > 0 {
 		var last ReceiptEvent
@@ -310,19 +342,30 @@ func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration)
 			body += fmt.Sprintf("最近阶段回执时间 %s。", Time(last.At).UTC().Format(time.RFC3339))
 		}
 	}
+	return body
+}
+
+// CaptureProgress records one aggregate snapshot per due window on the owning authority.
+func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration, samples ...ports.MemberActivity) bool {
+	id, key := p.progressWindow(created, now, interval)
+	if id == "" {
+		return false
+	}
+	origin := p.noticeOrigin()
+	progress := &ParentProgress{Created: created, Samples: samples[:min(len(samples), ports.ActivityMaxMembers)]}
 	if p.Notifications == nil {
 		p.Notifications = make(map[ports.NoticeID]ParentNotification)
 	}
-	p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Epoch: p.Epoch, Notice: ports.Notification{
+	p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Epoch: p.Epoch, Progress: progress, Notice: ports.Notification{
 		ID: id, Kind: ports.NoticeProgress, TaskID: p.Task.ID, DedupeKey: key, Target: origin.SessionID, Origin: origin,
-		Repository: p.noticeRepository(""), Body: body, State: ports.NoticePending, UpdatedAt: now,
+		Repository: p.noticeRepository(""), Body: p.progressBody(*progress, now), State: ports.NoticePending, UpdatedAt: now,
 	}}
 	return true
 }
 
 type ParentProgressStore interface {
 	ActiveParents(context.Context, *ports.TaskID, int) ([]ports.TaskID, error)
-	SampleParentProgress(context.Context, ports.TaskID, time.Duration) error
+	SampleParentProgress(context.Context, ports.TaskID, time.Duration, ...ports.ParentActivityReader) error
 }
 
 type ParentNoticeStore interface {
@@ -363,6 +406,9 @@ func (o ParentOutbox) Claim(ctx context.Context, n ports.Notification) (out *por
 func (n *ParentNotification) setState(state ports.NoticeState, now time.Time) {
 	n.Notice.State, n.Notice.UpdatedAt = state, now
 	n.Token, n.Expires = "", time.Time{}
+	if state != ports.NoticePending && state != ports.NoticeClaimed {
+		n.Progress = nil
+	}
 }
 
 func (n ParentNotification) claimed(c ports.NoticeClaim, now time.Time) bool {
@@ -385,6 +431,12 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 		attempt, err := ID("delivery")
 		if err != nil {
 			return false, err
+		}
+		if row.Progress != nil && row.Notice.Kind == ports.NoticeProgress {
+			// Generation, run and freshness can change between capture and the
+			// durable delivery fence. Use the current checkpoint at that fence.
+			row.Notice.Body = p.progressBody(*row.Progress, now)
+			row.Progress = nil
 		}
 		row.setState(ports.NoticeUnknown, now)
 		row.Attempt, row.Started = attempt, now

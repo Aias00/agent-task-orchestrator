@@ -17,7 +17,7 @@
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
-| `ato project validate --repo PATH --spec FILE` | Validate and preview normalized spec digest |
+| `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest and any declared validation scope |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
@@ -202,6 +202,30 @@ the failure category. Watchdog does not itself stop or resume execution.
 Once a terminal task has a matching successful sample and no active or pending
 alerts, Watchdog reports `state="settled"`. Cached settled samples stay settled
 even after the 180-second freshness window; changed tasks require a new sample.
+
+## Worker validation scope
+
+Set the optional `worker_contract.validation_scope` to `focused` for a set of
+packages or scenarios, or to `full` when the worker needs the complete suite.
+Declare the exact commands as ordered argv arrays in `worker_contract.acceptance`.
+For example, a focused Go worker could declare `["go", "test", "./internal/contract"]`.
+A workflow can pair focused children with the parent command
+`["go", "test", "-race", "./..."]` for final verification of the integrated
+product. The same fields work with other toolchains.
+
+`ato project validate`, `ato cluster validate`, and the corresponding REST and MCP operations show
+`validation_scope` and `acceptance` when a spec declares a scope. A workflow
+with a scope on the parent or any child shows the final acceptance at the top
+level and each child's acceptance under `children`, keyed by `child_key`.
+Each contract declares its own scope. An omitted scope stays absent from the
+frozen spec and preserves its previous execution behavior and digest.
+
+The worker receives the frozen scope and commands on initial dispatch and
+resume. When authorized to self-validate, it can reuse an equivalent check
+already running against the same inputs in its worktree. The execution host
+applies the existing acceptance rules to every declared command, including a
+full-suite command under `focused`, and records its own receipts. Resume,
+retry and final verification use the frozen commands.
 
 ## Check receipts and recovery
 

@@ -205,7 +205,7 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		if err := validateLocalTaskPolicy(definition.Spec); err != nil {
 			return ports.ValidationReceipt{}, err
 		}
-		preview, err := contract.LocalParentPreview(definition)
+		preview, err := contract.ParentValidationPreview(definition)
 		return ports.ValidationReceipt{Parent: &definition, Preview: preview}, err
 	}
 	spec, err := a.Codec.NormalizeTask(call, request)

@@ -663,15 +663,12 @@ func TestServiceAcceptRequiresBoundProductAndKeepsKey(t *testing.T) {
 func TestServiceRepositoryReadsUseConfiguredStore(t *testing.T) {
 	f := newLocal(t)
 	f.seed(t, taskOne, "", f.repo)
-	queries := f.queries
-	withoutStore := *queries
-	withoutStore.Store = nil
-	f.gw.Backend.Queries = &withoutStore
+	f.gw.Backend.Queries = &host.LocalQueries{Auth: f.queries.Auth, Repos: f.queries.Repos}
 	h := f.handler()
 	reply := replyFrom(t, h, request(f.ctx, "GET", "/api/v1/repositories", "", ""))
 	requireReply(t, reply, "")
 	decode[serviceSchema](t, reply.Data).expects(t, "repositories", `[{"alias":"demo"}]`)
-	f.gw.Backend.Queries = queries
+	f.gw.Backend.Queries = f.queries
 	for range 2 {
 		reply := replyFrom(t, h, request(f.ctx, "GET", "/api/v1/tasks", "", ""))
 		requireReply(t, reply, "")

@@ -161,7 +161,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 			return contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
 		parents, role = s.Parents, observer.LocalAuthority
-		progress = layout.parentProgressSampler(s.Parents)
+		progress = layout.parentProgressSampler(s.Parents, s.Queries.parentActivity)
 		parentOutbox = record.ParentOutbox{Store: s.Parents}
 	}
 	inspector := platform.Inspector{}
@@ -338,7 +338,7 @@ func (l Layout) ParentNotificationPolicy(_ context.Context, repo ports.Repositor
 	return policy, err
 }
 
-func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(context.Context) error {
+func (l Layout) parentProgressSampler(store record.ParentProgressStore, readers ...ports.ParentActivityReader) func(context.Context) error {
 	return func(ctx context.Context) error {
 		cfg, err := readSettings(l)
 		if err != nil {
@@ -348,6 +348,20 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(con
 		if !policy.Enabled || policy.ProgressInterval == 0 {
 			return nil
 		}
+		var sample ports.ParentActivityReader
+		if len(readers) > 0 && readers[0] != nil {
+			// A slow or unreachable node must not delay checkpoint-only
+			// summaries for the rest of the due parents in this round.
+			until := time.Now().Add(10 * time.Second)
+			sample = func(ctx context.Context, parent ports.ParentSnapshot) []ports.MemberActivity {
+				call, cancel := context.WithDeadline(ctx, until)
+				defer cancel()
+				if call.Err() != nil {
+					return nil
+				}
+				return readers[0](call, parent)
+			}
+		}
 		var cursor *ports.TaskID
 		var firstErr error
 		for {
@@ -356,7 +370,7 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(con
 				return err
 			}
 			for _, id := range ids {
-				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval); err != nil && firstErr == nil {
+				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval, sample); err != nil && firstErr == nil {
 					firstErr = err
 				}
 			}
@@ -373,8 +387,8 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore) func(con
 func (l Layout) ClusterParentObserver(store interface {
 	record.ParentNoticeStore
 	record.ParentProgressStore
-}, fault func(ports.ErrorCode)) func(context.Context) {
+}, fault func(ports.ErrorCode), readers ...ports.ParentActivityReader) func(context.Context) {
 	return func(ctx context.Context) {
-		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, l.parentProgressSampler(store), fault)
+		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, l.parentProgressSampler(store, readers...), fault)
 	}
 }

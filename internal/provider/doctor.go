@@ -25,7 +25,11 @@ var declarations = []ports.CapabilityDeclaration{
 }
 
 func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
-	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), declarations...),
+	return a.diagnose(ctx, req, declarations)
+}
+
+func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration) (ports.DoctorReport, error) {
+	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), selected...),
 		Diagnostics: []ports.CapabilityDiagnostic{}, Witnesses: []ports.CapabilityWitness{}}
 	versions := map[string]*string{}
 	for _, d := range out.Declarations {
@@ -229,7 +233,34 @@ func ACPWitness(receipt ports.ACPReceipt, ref ports.EventRef, at time.Time) (por
 // ValidatePlacement checks declarations and installed host support without
 // sending a provider request or selecting alternate agents.
 func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, verificationOnly bool) error {
-	report, err := a.Diagnose(ctx, ports.DoctorRequest{})
+	worker := contract.EffectiveWorker(spec.Contract)
+	protocol := string(worker.Transport)
+	if worker.Kind == ports.ProviderDSH {
+		protocol = "headless_ndjson"
+	}
+	reviewers := make(map[ports.ProviderKind]bool)
+	if r := spec.Reviewer; r != nil {
+		if len(r.Members) == 0 {
+			reviewers[r.Agent.Kind] = true
+		}
+		for _, member := range r.Members {
+			reviewers[member.Agent.Kind] = true
+		}
+	}
+	var selected []ports.CapabilityDeclaration
+	for _, d := range declarations {
+		switch d.Role {
+		case ports.ProcessWorker:
+			if !verificationOnly && d.Name == "worker" && d.Provider == worker.Kind && (protocol == "" || d.Protocol == protocol) {
+				selected = append(selected, d)
+			}
+		case ports.ProcessReviewer:
+			if reviewers[d.Provider] {
+				selected = append(selected, d)
+			}
+		}
+	}
+	report, err := a.diagnose(ctx, ports.DoctorRequest{}, selected)
 	if err != nil {
 		return err
 	}
@@ -248,10 +279,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if !verificationOnly {
-		worker := contract.EffectiveWorker(spec.Contract)
-		protocol := string(worker.Transport)
 		if worker.Kind == ports.ProviderDSH {
-			protocol = "headless_ndjson"
 			policy := spec.Contract.Sandbox
 			if policy.NetworkAccess != nil && !*policy.NetworkAccess || len(policy.WritableRoots) != 0 {
 				return contract.Error(ports.ErrUnsupportedCapability, nil)

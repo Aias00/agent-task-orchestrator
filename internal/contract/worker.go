@@ -14,7 +14,7 @@ var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
 var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
 var workerFields = []string{"objective", "scope", "authorization", "acceptance"}
-var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion"}
+var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope"}
 
 func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
 	var out ports.AgentSelection
@@ -171,6 +171,15 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 	if err != nil {
 		return out, nil, err
 	}
+	if value, exists := raw["validation_scope"]; exists {
+		scope, _ := value.(string)
+		switch ports.ValidationScope(scope) {
+		case ports.ValidationFocused, ports.ValidationFull:
+			out.ValidationScope, doc["validation_scope"] = ports.ValidationScope(scope), scope
+		default:
+			return out, nil, ErrorDetail(invalidSpec, nil, "worker_contract.validation_scope must be focused or full.")
+		}
+	}
 	criteria, criteriaDoc, err := normalizeCriteria(raw["acceptance"])
 	if err != nil {
 		return out, nil, err
@@ -190,7 +199,7 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 	seen := make(map[string]bool)
 	for _, item := range raw {
 		entry, _ := item.(object)
-		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks"}) {
+		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent"}) {
 			return nil, nil, bad
 		}
 		id, _ := entry["id"].(string)
@@ -201,6 +210,13 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 		}
 		seen[id] = true
 		criterion := ports.Criterion{ID: id, Kind: ports.CriterionKind(kind), Description: desc}
+		if value, present := entry["covers_parent"]; present {
+			refs, ok := textList(value, 64, ValidToken, true)
+			if !ok || len(refs) == 0 {
+				return nil, nil, ErrorDetail(invalidSpec, nil, "covers_parent requires distinct parent acceptance IDs.")
+			}
+			criterion.CoversParent = refs
+		}
 		switch criterion.Kind {
 		case ports.CommandCriterion:
 			checks, ok := entry["checks"].([]any)
@@ -232,15 +248,29 @@ func criterionObject(c ports.Criterion) object {
 	if c.Kind == ports.CommandCriterion {
 		doc["checks"] = c.Checks
 	}
+	if len(c.CoversParent) != 0 {
+		doc["covers_parent"] = c.CoversParent
+	}
 	return doc
 }
 
 func CriteriaDocument(criteria []ports.Criterion) (ports.JSONDocument, error) {
+	return Encode(criteriaObjects(criteria))
+}
+
+func criteriaObjects(criteria []ports.Criterion) []object {
 	docs := make([]object, 0, len(criteria))
 	for _, c := range criteria {
 		docs = append(docs, criterionObject(c))
 	}
-	return Encode(docs)
+	return docs
+}
+
+func addValidationPreview(preview object, worker ports.WorkerContract) {
+	if worker.ValidationScope != "" {
+		preview["validation_scope"] = worker.ValidationScope
+	}
+	preview["acceptance"] = criteriaObjects(worker.Acceptance)
 }
 
 func normalizeGuardrails(value any) (ports.Guardrails, object, error) {

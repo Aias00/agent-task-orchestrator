@@ -240,7 +240,8 @@ type NodeEvidenceRequest struct {
 	Inbox          *InboxRequest
 	Evidence       *EvidenceRequest
 	Artifact       *ArtifactReadRequest
-	LegacyWorkflow bool `json:"-"`
+	LegacyWorkflow bool             `json:"-"`
+	Activity       *ActivityBinding `json:",omitempty"`
 
 	DecisionOccurrence string       `json:",omitempty"`
 	TimelinePrincipal  PrincipalID  `json:",omitempty"`
@@ -248,6 +249,7 @@ type NodeEvidenceRequest struct {
 }
 
 type NodeEvidence struct {
+	Activity *MemberActivity `json:",omitempty"`
 	Status   *StatusView
 	Diff     *DiffView
 	Trace    *TraceView

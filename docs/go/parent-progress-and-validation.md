@@ -10,6 +10,8 @@ Python 退役任务曾有三个运行中的 worker，同时执行六轮全量 Go
 
 父任务 status 概览引用同一份活动摘要，Observer 仍按既有间隔、权限、去重和终态取消规则发送。通知优先展示已通过、运行、排队、受阻，附检查阶段、并发全量检查及需要关注的重复项；长列表限长，在 status 查看详情。输入不足仍沿用原有计数。重复项仅作提醒。典型有证据的输出为“子任务通过 0/5；3 项运行、2 项排队；6 轮全量 race，夹具最近一轮已有 34 个包通过”。worker 自测数据用于解释进度，宿主检查结果用于验收。
 
+父任务 status 的 `activity` 字段显示这些计数和已观测成员的阶段、进程状态及 Go 测试。执行节点采样当前运行的工作树，沿已记录子进程的后代关系识别顶层 `go test`，并标记同一工作树的并行全量 race。普通 worker 命令提供类别。宿主直接执行配置的 Go 工具且检查 argv 启用 `-json` 时，运行器从 stdout 管道提取包级事件，并将签名摘要绑定到当前运行和子进程。status 可显示最新事件时间和包通过数。节点未响应、进程身份无法核验或观测已过期时，保留可核实的阶段及父任务计数。
+
 ## 二、在派发时说明各自验证什么
 
 在 worker_contract 增加可选 validation_scope，取 focused（局部验证）或 full（全量验证）。子任务用现有 acceptance 中声明的命令指定包、场景和检查；确需全量的子任务可显式选择 full。将范围和已声明检查显示在 validate 预览并放入实际 worker 材料，指导 worker 复用同工作树中正在运行的同类验证。父任务按已有最终验收命令验证集成产物。项目可以提供 Go、前端或其他技术栈的命令，运行器不根据标签猜测命令。
@@ -19,6 +21,10 @@ Python 退役任务曾有三个运行中的 worker，同时执行六轮全量 Go
 ## 三、按用户要求查看验收
 
 复用父任务 worker_contract.acceptance 的稳定 criterion ID 作为需求入口。允许子任务的验收项显式引用父验收项（可选 covers_parent 字符串数组）；验证空值、重复、悬空和上下文错误的引用。允许多个子验收项对应同一父要求。父 status 的覆盖视图给出要求 ID、描述、贡献子项的验收回执和最终状态，按授权过滤。命令要求最终通过须有当前集成产物匹配的宿主回执；人工要求沿用已有人工验收绑定。子项已通过而最终验收未做时，显示“子项已有证据，最终待验”。重跑、换代或产物变化后旧回执仅留在历史。无映射的旧任务仍可显示其现有最终验收状态。
+
+在子任务的 `worker_contract.acceptance[]` 中填写 `"covers_parent": ["integration-check"]`，其中 `integration-check` 是父任务验收项的 ID。每个数组须至少包含一个现有 ID，且同一数组内的 ID 必须唯一。规格冻结时保留映射。局部验收仍独立执行，映射也允许在命令项和人工项之间引用。
+
+CLI、REST 和 MCP 的父任务 status 返回 `requirement_coverage`，`ato status <父任务ID> --overview` 同时把覆盖状态和可见回执显示为表格。每行包含父验收项的 `id`、`description`、`kind`、`status`、子项 `contributions`，以及可核实的 `final_evidence`。状态为 `pending`、`child_evidence_final_pending`、`awaiting_acceptance`、`passed` 或 `failed`。执行主机不可达或产物无法核对时继续显示待验状态，原有 `final_acceptance` 保留 DAG 检查点。覆盖视图中的回执只包含状态、来源、ID、run 和代次。
 
 ## 交付与验收
 
