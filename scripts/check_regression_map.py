@@ -11,9 +11,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAPPING = ROOT / "testdata/compat/python-go-regressions.json"
+DECISIONS = ROOT / "testdata/compat/python-go-decisions.json"
 BASELINE_COUNT = 415
 BASELINE_DIGEST = "1c67d4b76ba8dca05c478e2e841882d0426770cfeb66e7954c0a351259ab60d5"
-STATUSES = {"existing-go", "added-go", "python-only"}
+STATUSES = {"existing-go", "added-go"}
+DECISION_FIELDS = {"python_id", "python_behavior", "go_behavior", "evidence", "decision"}
 
 
 def duplicates(values):
@@ -44,7 +46,7 @@ def passed_tests(events, module):
     return {f"{package.removeprefix(module + '/')}::{test}" for package, test in tests}
 
 
-def validate(rows, python_ids, go_passed):
+def validate(rows, decisions, python_ids, go_passed):
     errors = []
     discovered = set(python_ids)
     if len(discovered) != len(python_ids):
@@ -54,6 +56,8 @@ def validate(rows, python_ids, go_passed):
         errors.append(f"default Python discovery differs from the frozen baseline ({len(python_ids)} IDs, SHA-256 {digest})")
     if not isinstance(rows, list):
         return [*errors, "regression map must be a JSON array"]
+    if not isinstance(decisions, list):
+        return [*errors, "decisions must be a JSON array"]
 
     mapped = []
     for index, row in enumerate(rows, 1):
@@ -75,17 +79,24 @@ def validate(rows, python_ids, go_passed):
             continue
         if duplicates(targets):
             errors.append(f"{python_id}: duplicate targets: {', '.join(duplicates(targets))}")
-        if status == "python-only":
-            valid, source = discovered, "Python discovery"
-        else:
-            valid, source = go_passed, "passing Go tests"
         for target in targets:
-            if target not in valid:
-                errors.append(f"{python_id}: target missing from {source}: {target}")
+            if target not in go_passed:
+                errors.append(f"{python_id}: target missing from passing Go tests: {target}")
+    decided = []
+    for index, row in enumerate(decisions, 1):
+        if (not isinstance(row, dict) or set(row) != DECISION_FIELDS
+                or any(not isinstance(value, str) or not value.strip() for value in row.values())):
+            errors.append(f"decision {index}: expected nonempty python_id, python_behavior, go_behavior, evidence and decision")
+            continue
+        decided.append(row["python_id"])
+    for label, ids in (("regression map", mapped), ("decisions", decided)):
+        if ids != sorted(ids):
+            errors.append(f"{label} must be sorted by python_id")
+    covered = mapped + decided
     for label, values in (
-        ("Duplicate IDs", duplicates(mapped)),
-        ("Missing IDs", sorted(discovered - set(mapped))),
-        ("Unexpected IDs", sorted(set(mapped) - discovered)),
+        ("Duplicate IDs", duplicates(covered)),
+        ("Missing IDs", sorted(discovered - set(covered))),
+        ("Unexpected IDs", sorted(set(covered) - discovered)),
     ):
         if values:
             errors.append(f"{label} ({len(values)}):\n  " + "\n  ".join(values))
@@ -107,12 +118,14 @@ def main():
         except (OSError, ValueError) as exc:
             parser.exit(1, f"{result_path}: {exc}\n")
     rows = json.loads(MAPPING.read_text(encoding="utf-8"))
-    errors = validate(rows, python_ids, go_passed)
+    decisions = json.loads(DECISIONS.read_text(encoding="utf-8"))
+    errors = validate(rows, decisions, python_ids, go_passed)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
     counts = Counter(row["status"] for row in rows)
-    print(f"{len(rows)} baseline tests verified: " + ", ".join(f"{status}={counts[status]}" for status in sorted(STATUSES)))
+    print(f"{len(rows) + len(decisions)} baseline IDs accounted for, {len(rows)} mapped and {len(decisions)} decisions")
+    print(", ".join(f"{status}={counts[status]}" for status in sorted(STATUSES)))
     return 0
 
 

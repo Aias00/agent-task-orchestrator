@@ -23,12 +23,16 @@ import (
 
 func serviceUnixDir(t *testing.T) string {
 	t.Helper()
-	// Resolve /tmp on macOS and keep the pathname below sockaddr_un's limit.
-	short, err := filepath.EvalSymlinks("/tmp")
+	// Prefer the test runner's temporary directory when it fits sockaddr_un.
+	base, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil || platform.ValidateUnixSocketPath(filepath.Join(base, "ato-uds-0123456789", "http.sock")) != nil {
+		// macOS's default per-user directory can be too long. Resolve /tmp's symlink.
+		base, err = filepath.EvalSymlinks("/tmp")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp(short, "ato-uds-")
+	dir, err := os.MkdirTemp(base, "ato-uds-")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -417,28 +417,34 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 }
 
 func runMCP(ctx context.Context, opts Options, argv []string) int {
+	opts.MCPMode = true
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var configPath string
 	var stdio bool
 	fs.StringVar(&configPath, "config", "", "")
 	fs.BoolVar(&stdio, "stdio", false, "")
-	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || !stdio || configPath == "" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	if !stdio {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
-	}
-	cfg, err := LoadServerConfig(ctx, configPath)
+	cfg, err := LoadStdioServerConfig(ctx, configPath)
 	if err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
-	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	principal, ok := cfg.Principals[cfg.StdioPrincipal]
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
+	}
+	if opts.Host == nil {
+		services, err := host.Bootstrap(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer services.Close()
+		opts.Host, opts.Gateway = services, services.Gateway
+	}
+	if err := opts.Host.ConfigureLocal(cfg); err != nil {
+		return emit(opts, envelope.FromError(err))
 	}
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)

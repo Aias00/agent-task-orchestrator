@@ -83,18 +83,37 @@ integration layer, and `python3.12 scripts/run_cluster_tests.py` with the
 fixture. The Go storage package also runs its database fixtures when
 `initdb` and `pg_ctl` are present.
 
-The [regression audit](testdata/compat/python-go-regressions.json) uses the IDs
-from `python3.12 scripts/run_tests.py --list`.
-To validate the audit, save `ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -json`
-output to a task-local log and pass that path to
-`python3.12 scripts/check_regression_map.py`. The verifier requires a row for
-each baseline ID and a passing Go event for each cited `package::Test/subtest`. The
-Tests workflow also exposes this check through the `regression_audit` input
-when run manually. It combines the passing tests from the macOS and Ubuntu
-jobs so a platform-specific test counts on the platform that ran it.
-The map is still being populated, so the strict check
-currently reports unmapped IDs. Push and pull-request jobs run both the native
-Go and full Python compatibility suites.
+The [regression map](testdata/compat/python-go-regressions.json) and
+[behavior decisions](testdata/compat/python-go-decisions.json) account for all
+415 IDs from `python3.12 scripts/run_tests.py --list`. The map cites the Go
+tests for 381 IDs. The other 34 retain an explicit behavior or permission
+decision. Go is the regression entry point for the 23 migrated tests covering
+native evidence, PostgreSQL fixture cleanup, controller templates, installation
+and service launchers.
+
+Capture real test events with the isolated runner. Save the output in a
+temporary directory with the platform in the filename.
+
+```sh
+ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -timeout=45m -json > /tmp/ato-macos-events.jsonl
+```
+
+Run `python3.12 scripts/check_regression_map.py /tmp/ato-macos-events.jsonl /tmp/ato-ubuntu-events.jsonl`
+with the logs from successful runs. The checker requires both a test pass and
+its package pass and accepts platform-specific targets from the platform that
+executed them. The Ubuntu run needs `initdb` and `pg_ctl` on `PATH` for the
+mapped PostgreSQL storage fixture. The Tests workflow runs the audit on pushes,
+pull requests and manual runs by default. Manual runs retain the
+`regression_audit` input.
+
+Nine of the migrated Go tests use Python 3.12+ to exercise the Python
+distribution. The two installer tests require `venv` and `ensurepip`, and the
+import-cycle test reads Python's AST. Six service tests exercise imports
+without extras, TCP/TLS options, logging, dependency and stdio diagnostics,
+and Unix socket failure and signal handling against the real Python launchers.
+The other fourteen use Go and synthetic local fixtures. CI still runs the
+Python compatibility suite, including the wheel and Linux sandbox tests on
+Ubuntu.
 
 ## Installation
 
