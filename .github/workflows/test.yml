@@ -7,7 +7,7 @@ on:
       regression_audit:
         description: Validate the full Python-to-Go regression map against the Go run
         type: boolean
-        default: false
+        default: true
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,28 +26,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Run native Go tests and isolated Git integration
-        if: ${{ !inputs.regression_audit }}
-        env:
-          GOTOOLCHAIN: local
-          ATO_INTEGRATION_GIT: '1'
-        run: sh scripts/run_go_tests.sh
-      - name: Record Go test events for the regression audit
-        if: inputs.regression_audit
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Locate PostgreSQL tools for the isolated storage fixture
+        if: runner.os == 'Linux'
+        run: |
+          postgres_bin=$(pg_config --bindir)
+          test -x "$postgres_bin/initdb"
+          test -x "$postgres_bin/pg_ctl"
+          echo "$postgres_bin" >> "$GITHUB_PATH"
+      - name: Run Go tests and record isolated Git integration results
         shell: bash
         env:
           GOTOOLCHAIN: local
           ATO_INTEGRATION_GIT: '1'
-        run: sh scripts/run_go_tests.sh -json | tee "$RUNNER_TEMP/go-events.jsonl"
+        run: |
+          set -o pipefail
+          sh scripts/run_go_tests.sh -timeout=35m -json | tee "$RUNNER_TEMP/go-events.jsonl"
       - uses: actions/upload-artifact@v4
-        if: inputs.regression_audit
+        if: github.event_name != 'workflow_dispatch' || inputs.regression_audit
         with:
           name: go-events-${{ matrix.os }}
           path: ${{ runner.temp }}/go-events.jsonl
           if-no-files-found: error
           retention-days: 1
   regression-map:
-    if: inputs.regression_audit
+    if: github.event_name != 'workflow_dispatch' || inputs.regression_audit
     runs-on: ubuntu-24.04
     needs: go
     steps:
@@ -61,7 +66,9 @@ jobs:
           path: ${{ runner.temp }}/go-results
       - name: Validate references against both successful platform runs
         run: |
-          python -B scripts/check_regression_map.py "$RUNNER_TEMP/go-results"/go-events-*/go-events.jsonl
+          python -B scripts/check_regression_map.py \
+            "$RUNNER_TEMP/go-results/go-events-macos-latest/go-events.jsonl" \
+            "$RUNNER_TEMP/go-results/go-events-ubuntu-24.04/go-events.jsonl"
   macos:
     runs-on: macos-latest
     timeout-minutes: 20

@@ -9,7 +9,7 @@ import signal
 import socket
 import stat
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import gettempdir, TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -23,7 +23,10 @@ from ato.spec import TaskError
 class UnixListenerTests(unittest.TestCase):
     def setUp(self):
         # macOS's default per-user temp paths can exceed the sockaddr_un limit.
-        root = Path(self.enterContext(TemporaryDirectory(prefix="ato-uds-", dir=Path("/tmp").resolve())))
+        base = Path(gettempdir()).resolve()
+        if len(os.fsencode(base / "ato-uds-0123456789" / "alias" / "http.sock")) > 103:
+            base = Path("/tmp").resolve()
+        root = Path(self.enterContext(TemporaryDirectory(prefix="ato-uds-", dir=base)))
         root.chmod(0o700)
         self.path = root / "http.sock"
         self.lock = root / "http.sock.lock"

@@ -160,6 +160,17 @@ root.addHandler(logging.StreamHandler(stream))
 get_logger = logging.getLogger
 targets = {name: get_logger(name) for name in names}
 calls = []
+levels = {name: [] for name in names}
+
+def record_levels(name, set_level):
+    def observe_level(level):
+        levels[name].append(logging.getLevelName(level))
+        set_level(level)
+    return observe_level
+
+for name, logger in targets.items():
+    logger.setLevel = record_levels(name, logger.setLevel)
+
 def observe_logger(name):
     calls.append(name)
     return get_logger(name)
@@ -173,7 +184,8 @@ finally:
 loggers = {}
 for name, logger in targets.items():
     loggers[name] = dict(propagate=logger.propagate, level=logging.getLevelName(logger.level),
-                         handlers=[type(handler).__name__ for handler in logger.handlers])
+                         handlers=[type(handler).__name__ for handler in logger.handlers],
+                         levels=levels[name])
     logger.critical(name)
 print(json.dumps(dict(calls=calls, loggers=loggers, output=stream.getvalue())))
 `
@@ -181,6 +193,7 @@ print(json.dumps(dict(calls=calls, loggers=loggers, output=stream.getvalue())))
 		Propagate bool
 		Level     string
 		Handlers  []string
+		Levels    []string
 	}
 	names := []string{"mcp", "httpx", "httpx2", "httpcore", "psycopg"}
 	input, err := json.Marshal(names)
@@ -204,13 +217,14 @@ print(json.dumps(dict(calls=calls, loggers=loggers, output=stream.getvalue())))
 			}
 			for _, name := range tc.quiet {
 				state := observation.Loggers[name]
-				if state.Propagate || state.Level != "CRITICAL" || !slices.Equal(state.Handlers, []string{"NullHandler"}) {
-					t.Errorf("%s logger = %+v, want CRITICAL, NullHandler and propagation disabled", name, state)
+				if state.Propagate || state.Level != "CRITICAL" || !slices.Equal(state.Handlers, []string{"NullHandler"}) ||
+					!slices.Equal(state.Levels, []string{"CRITICAL"}) {
+					t.Errorf("%s logger = %+v, want one setLevel(CRITICAL), NullHandler and propagation disabled", name, state)
 				}
 			}
 			if tc.role == "server" {
 				state := observation.Loggers["psycopg"]
-				if !state.Propagate || state.Level != "NOTSET" || len(state.Handlers) != 0 {
+				if !state.Propagate || state.Level != "NOTSET" || len(state.Handlers) != 0 || len(state.Levels) != 0 {
 					t.Errorf("standalone changed the psycopg logger: %+v", state)
 				}
 			}

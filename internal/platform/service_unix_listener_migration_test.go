@@ -30,8 +30,11 @@ func TestUnixListenerRejectsNonCanonicalAddress(t *testing.T) {
 
 func serviceSocketFixture(t *testing.T) string {
 	t.Helper()
-	// sockaddr_un has a 103-byte pathname limit on macOS. Resolve its /tmp symlink before validation.
-	base, err := filepath.EvalSymlinks("/tmp")
+	base, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil || ValidateUnixSocketPath(filepath.Join(base, "ato-uds-0123456789", "http.sock")) != nil {
+		// The default per-user directory on macOS can exceed the socket path limit.
+		base, err = filepath.EvalSymlinks("/tmp")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
