@@ -15,7 +15,11 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	opts := cli.Options{
-		Gateway: &gateway.Gateway{},
+		Gateway: &gateway.Gateway{
+			Backend: gateway.Backend{
+				// Projector is injected at integration; nil keeps raw ports DTOs.
+			},
+		},
 		MCPMode: isMCP(os.Args[1:]),
 	}
 	os.Exit(cli.Run(ctx, opts, os.Args[1:]))
