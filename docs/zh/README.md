@@ -8,6 +8,7 @@
 
 ## 运行与部署
 
+- [单控制面隔离验收及实机复验](single-control-verification.md) · [旧库迁移与回退](single-control-migration.md)
 - [CLI 与任务规范](../cli-and-spec.md)
 - [用 `check_files` 保护验收文件](../verification-integrity.md)
 - [父子任务合同](../parent-child-tasks.md)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,6 +151,27 @@ func TestDecisionExecutor(t *testing.T) {
 	// Only the offline agents are fixtures. Launch, check execution, review
 	// binding, settlement, node journal and transport are production paths.
 	worker := workflowFixtureWorker(func(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
+		// A rehearsal can partition the RPC link after the worker starts.
+		gate := filepath.Join(root, "hold-worker")
+		if _, err := os.Stat(gate); err == nil {
+			started := filepath.Join(root, "executing-"+string(req.Dispatch.Run.RunID))
+			if err := os.WriteFile(started, nil, 0600); err != nil {
+				return ports.WorkerResult{}, err
+			}
+			for deadline := time.Now().Add(45 * time.Second); ; {
+				if _, err := os.Stat(gate); os.IsNotExist(err) {
+					break
+				}
+				if time.Now().After(deadline) {
+					return ports.WorkerResult{}, context.DeadlineExceeded
+				}
+				select {
+				case <-ctx.Done():
+					return ports.WorkerResult{}, ctx.Err()
+				case <-time.After(30 * time.Millisecond):
+				}
+			}
+		}
 		if _, err := os.Stat(filepath.Join(root, "ask")); err == nil {
 			return ports.WorkerResult{Reported: true, Status: ports.WorkerNeedsInput, Summary: "Select a fixture", Blocker: "fixture choice required"}, nil
 		}
@@ -200,7 +222,56 @@ type decisionDeployment struct {
 	policy    func(*testing.T, string, string)
 }
 
+func bindDecisionSite(t *testing.T, f *maintenanceFixture, client cluster.NodeAuthorityBackend, digest ports.SHA256) {
+	t.Helper()
+	ctx := t.Context()
+	node := f.node.Binding
+	now := time.Now().UTC()
+	obs := ports.NodeObservation{Binding: node, Capacity: 1, Repositories: []ports.RepoAlias{f.repo.Alias},
+		Ready: true, Current: true, ObservedAt: &now, Runtime: &ports.RuntimeInstance{Binding: &node,
+			Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}}
+	obs.Capabilities.WorkerDiagnostics = []ports.WorkerDiagnostic{{Provider: ports.ProviderCodex, Protocol: "batch", Declared: true, Selection: "selected", SelectedVersion: "1.2.3", VersionSource: "cli_version"}}
+
+	f.node.Observation = func(context.Context) (ports.NodeObservation, error) {
+		view := obs
+		view.ObservedAt = new(time.Now().UTC())
+		return view, nil
+	}
+	must(t, client.BindNodeHeartbeat(ctx, obs, []ports.Repository{f.repo}, digest))
+	f.node.Authority = client
+	f.node.BoardObservations = f.store.BoardObservations
+	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: filepath.Join(f.root, "ato")}
+	f.node.Codec = codec
+	h := &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &node}
+	env := schedulerRuntime(t, f.localFixture, codec)
+	f.app.Worktrees, f.app.Products, f.queries.Git = env.repository, env.repository, env.repository
+	binary, err := os.Executable()
+	must(t, err)
+	executable := filepath.Join(f.root, "runner")
+	must(t, os.WriteFile(executable, []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(binary, "'", "'\\''")+"' -test.run='^TestDecisionExecutor$' -- \"$@\"\n"), 0700))
+	identity, e := (platform.Inspector{}).Identify(ctx, os.Getpid())
+	must(t, e)
+	f.process.self = &identity
+	f.process.children = platform.Inspector{}
+	actual := &runtime.Launcher{Rows: f.store, Runs: f.store, Inspector: platform.Inspector{}, Locks: platform.Locks{}, RuntimeRoot: filepath.Join(f.root, "runtime"), Executable: executable, Environment: []string{"HOME=" + f.root, "PATH=/usr/bin:/bin:/opt/homebrew/bin"}}
+	launcher := actual
+	local := cluster.LocalNodeRuntime{Store: f.store, Journal: f.node.Journal, Git: env.repository, Host: h, Launcher: launcher, GitAuthority: client}
+	f.node.Runtime = local
+	f.node.Parent = &cluster.ParentNode{Authority: client, Mirror: env.authority,
+		Backend:     parent.LocalBackend{Store: f.store, Git: env.repository, Launcher: launcher, Runtime: h, Live: h.SyncMemberLive},
+		Integration: parent.GitIntegration{Git: env.repository}, Bundles: cluster.Bundles{Directory: filepath.Join(f.root, "bundles"), Locks: platform.Locks{}}, Runtime: local}
+
+	f.app.Locks = platform.Locks{}
+}
+
 func openDecisionDeployment(t *testing.T, shared bool) decisionDeployment {
+	t.Helper()
+	d, enroll, _ := prepareDecisionDeployment(t, shared, true)
+	enroll()
+	return d
+}
+
+func prepareDecisionDeployment(t *testing.T, shared, embedded bool) (decisionDeployment, func(), map[string]any) {
 	t.Helper()
 	ctx := t.Context()
 	edge, peer := newMaintenanceSite(t, "local", "local"), newMaintenanceSite(t, "local", "west")
@@ -217,13 +288,37 @@ func openDecisionDeployment(t *testing.T, shared bool) decisionDeployment {
 	rawNodes, policyNodes := map[ports.NodeID]any{}, map[ports.NodeID]any{}
 	config := map[string]any{"cluster_id": b.Cluster, "allowed_hosts": []string{"localhost"}, "nodes": rawNodes}
 	grants := map[ports.NodeID][]ports.RepoAlias{}
+	endpoints := map[ports.NodeID]cluster.NodeEndpoint{}
+	var down atomic.Bool
+	listener := httptest.NewUnstartedServer(nil)
+	serve := cluster.RPCHandler{Node: peer.node, ControllerToken: tokens[other.Node], AllowedHosts: map[string]bool{listener.Listener.Addr().String(): true}}
+	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	here := httptest.NewUnstartedServer(nil)
+	here.Config.Handler = cluster.RPCHandler{Node: edge.node, ControllerToken: tokens[b.Node], AllowedHosts: map[string]bool{here.Listener.Addr().String(): true}}
+	for _, srv := range []*httptest.Server{here, listener} {
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+	}
 	for id, token := range tokens {
 		grants[id] = []ports.RepoAlias{alias}
 		configs[id] = record.ClusterNodeConfig{Capacity: 2, Repositories: grants[id], TokenSHA: contract.SHA256([]byte(token))}
 		env := "ATO_CLUSTER_DECISION_" + strings.ToUpper(string(id))
 		t.Setenv(env, token)
-		url := "https://127.0.0.1:1"
-		rawNodes[id] = map[string]any{"url": url, "token_env": env, "repositories": grants[id], "capacity": 2}
+		srv := here
+		if id == other.Node {
+			srv = listener
+		}
+		url := srv.URL
+		endpoints[id] = cluster.NodeEndpoint{URL: url, Token: token}
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		must(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600))
+		rawNodes[id] = map[string]any{"url": url, "ca_file": ca, "token_env": env, "repositories": grants[id], "capacity": 2}
 		policyNodes[id] = map[string]any{"url": url, "token_sha256": configs[id].TokenSHA, "repositories": grants[id], "capacity": 2}
 	}
 
@@ -336,43 +431,7 @@ func openDecisionDeployment(t *testing.T, shared bool) decisionDeployment {
 		must(t, install(raw))
 	}
 	bind := func(f *maintenanceFixture, client cluster.NodeAuthorityBackend) {
-		node := f.node.Binding
-		now := time.Now().UTC()
-		obs := ports.NodeObservation{Binding: node, Capacity: 1, Repositories: []ports.RepoAlias{f.repo.Alias},
-			Ready: true, Current: true, ObservedAt: &now, Runtime: &ports.RuntimeInstance{Binding: &node,
-				Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}}
-		obs.Capabilities.WorkerDiagnostics = []ports.WorkerDiagnostic{{Provider: ports.ProviderCodex, Protocol: "batch", Declared: true, Selection: "selected", SelectedVersion: "1.2.3", VersionSource: "cli_version"}}
-
-		f.node.Observation = func(context.Context) (ports.NodeObservation, error) {
-			view := obs
-			view.ObservedAt = new(time.Now().UTC())
-			return view, nil
-		}
-		must(t, client.BindNodeHeartbeat(ctx, obs, []ports.Repository{f.repo}, configs[node.Node].TokenSHA))
-		f.node.Authority = client
-		f.node.BoardObservations = f.store.BoardObservations
-		codec := contract.Codec{Exec: platform.Executor{}, ATOHome: filepath.Join(f.root, "ato")}
-		f.node.Codec = codec
-		h := &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &node}
-		env := schedulerRuntime(t, f.localFixture, codec)
-		f.app.Worktrees, f.app.Products, f.queries.Git = env.repository, env.repository, env.repository
-		binary, err := os.Executable()
-		must(t, err)
-		executable := filepath.Join(f.root, "runner")
-		must(t, os.WriteFile(executable, []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(binary, "'", "'\\''")+"' -test.run='^TestDecisionExecutor$' -- \"$@\"\n"), 0700))
-		identity, e := (platform.Inspector{}).Identify(ctx, os.Getpid())
-		must(t, e)
-		f.process.self = &identity
-		f.process.children = platform.Inspector{}
-		actual := &runtime.Launcher{Rows: f.store, Runs: f.store, Inspector: platform.Inspector{}, Locks: platform.Locks{}, RuntimeRoot: filepath.Join(f.root, "runtime"), Executable: executable, Environment: []string{"HOME=" + f.root, "PATH=/usr/bin:/bin:/opt/homebrew/bin"}}
-		launcher := actual
-		local := cluster.LocalNodeRuntime{Store: f.store, Journal: f.node.Journal, Git: env.repository, Host: h, Launcher: launcher, GitAuthority: client}
-		f.node.Runtime = local
-		f.node.Parent = &cluster.ParentNode{Authority: client, Mirror: env.authority,
-			Backend:     parent.LocalBackend{Store: f.store, Git: env.repository, Launcher: launcher, Runtime: h, Live: h.SyncMemberLive},
-			Integration: parent.GitIntegration{Git: env.repository}, Bundles: cluster.Bundles{Directory: filepath.Join(f.root, "bundles"), Locks: platform.Locks{}}, Runtime: local}
-
-		f.app.Locks = platform.Locks{}
+		bindDecisionSite(t, f, client, configs[f.node.Binding.Node].TokenSHA)
 	}
 	bind(edge, backend)
 	proxyServer := httptest.NewUnstartedServer(nil)
@@ -384,30 +443,25 @@ func openDecisionDeployment(t *testing.T, shared bool) decisionDeployment {
 	client, err := cluster.NewNodeProxyClient(cluster.NodeProxyClientConfig{Cluster: b.Cluster, Node: other.Node, ControllerURL: proxyServer.URL, AllowHTTP: true, Token: tokens[other.Node]})
 	must(t, err)
 	t.Cleanup(func() { must(t, client.Close()) })
-	bind(peer, client)
+	enroll := func() { bind(peer, client) }
 
-	var down atomic.Bool
-	listener := httptest.NewUnstartedServer(nil)
-	serve := cluster.RPCHandler{Node: peer.node, ControllerToken: tokens[other.Node], AllowedHosts: map[string]bool{listener.Listener.Addr().String(): true}}
-	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if down.Load() {
-			http.Error(w, "offline", http.StatusServiceUnavailable)
-			return
-		}
-		serve.ServeHTTP(w, r)
-	})
-	listener.StartTLS()
-	t.Cleanup(listener.Close)
-	rpc := cluster.RPCClient{Cluster: b.Cluster, Local: edge.node, HTTP: listener.Client(), Endpoints: map[ports.NodeID]cluster.NodeEndpoint{other.Node: {URL: listener.URL, Token: tokens[other.Node]}}}
+	rpc := cluster.RPCClient{Cluster: b.Cluster, HTTP: listener.Client(), Endpoints: endpoints}
 	actor := auth.Principal{Name: "codex", Authority: ports.ClusterAuthority, Personal: true, Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeHuman: true, ports.ScopeControl: true, ports.ScopeMaintain: true},
 		NotificationTargets: map[ports.NotificationChannel][]string{ports.ChannelFeishu: {"fixture/cli_fixture/oc_fixture"}, ports.ChannelCodex: {fixtureNotificationCodex}}}
 	permissions := cluster.PrincipalGrant{Scopes: actor.Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{b.Node: {alias: true}, other.Node: {alias: true}}}
-	local := auth.LocalCaller()
-	service, scheduler, err := cluster.NewController(ledger, ledger, ledger, rpc, map[ports.PrincipalID]cluster.PrincipalGrant{actor.Name: permissions, local.Principal: permissions}, "decision-controller", time.Minute, 10*time.Second)
+	principals := map[ports.PrincipalID]cluster.PrincipalGrant{actor.Name: permissions}
+	// The embedded decision and board suites also exercise the trusted
+	// in-process path. A standalone controller has only configured endpoints.
+	if embedded {
+		rpc.Local = edge.node
+		delete(endpoints, b.Node)
+		principals[auth.LocalCaller().Principal] = permissions
+	}
+	service, scheduler, err := cluster.NewController(ledger, ledger, ledger, rpc, principals, "decision-controller", time.Minute, 10*time.Second)
 	must(t, err)
-	service.LocalSite = edge.node
+	service.LocalSite = rpc.Local
 	service.Origin = host.SubmissionOrigin
-	return decisionDeployment{ledger, service, scheduler, []*maintenanceFixture{edge, peer}, actor, &down, change}
+	return decisionDeployment{ledger, service, scheduler, []*maintenanceFixture{edge, peer}, actor, &down, change}, enroll, maps.Clone(config)
 }
 
 func singleControlDecisions(t *testing.T, shared bool) {
@@ -415,7 +469,7 @@ func singleControlDecisions(t *testing.T, shared bool) {
 	bindDecisionSession(t)
 	for _, site := range d.sites {
 		t.Run(string(site.node.Binding.Node), func(t *testing.T) {
-			d.siteDecisions(t, site)
+			d.siteDecisions(t, site, "")
 			d.finalGate(t, site)
 		})
 	}
@@ -512,21 +566,36 @@ func (d decisionDeployment) recoverReservation(t *testing.T, site *maintenanceFi
 	}
 }
 
-func (d decisionDeployment) siteDecisions(t *testing.T, site *maintenanceFixture) {
+func (d decisionDeployment) decisionInbox(ctx context.Context, id ports.TaskID) (ports.Page[ports.Question], error) {
+	if d.service.LocalSite != nil {
+		operator := auth.LocalCaller()
+		operator.Authority = ports.ClusterAuthority
+		return d.service.Inbox(ctx, operator, ports.InboxRequest{})
+	}
+	operator := auth.NetworkCaller(d.actor, ports.OriginCLI, ports.ClusterAuthority)
+	return d.service.Inbox(ctx, operator, ports.InboxRequest{Target: &ports.TaskTarget{TaskID: id}, CurrentOnly: true})
+}
+
+func (d decisionDeployment) siteDecisions(t *testing.T, site *maintenanceFixture, controllerFile string) ports.DecisionReceipt {
 	ctx := auth.WithPrincipal(t.Context(), d.actor)
 	caller := auth.NetworkCaller(d.actor, ports.OriginREST, ports.ClusterAuthority)
 	siteID := site.node.Binding.Node
 	edge := d.sites[0]
-	callerCLI := auth.LocalCaller()
-	callerCLI.Authority = ports.ClusterAuthority
 	actorCLI := auth.NetworkCaller(d.actor, ports.OriginCLI, ports.ClusterAuthority)
 	submit := func(key ports.RequestKey, spec map[string]any) ports.TaskID {
 		t.Helper()
 		spec["schema_version"], spec["repo"], spec["base_ref"] = 1, site.repo.Alias, edge.spec.Base
+		if controllerFile != "" {
+			path := filepath.Join(t.TempDir(), "decision.json")
+			must(t, os.WriteFile(path, []byte(jsonText(t, spec)), 0600))
+			f := entrySurfaces{t: t, ctx: ctx, config: controllerFile}
+			return f.taskID(f.cli("run", "--node", string(siteID), "--repo", "@"+string(site.repo.Alias),
+				"--spec", path, "--request-id", string(key)))
+		}
 		q := ports.SubmitRequest{Key: &key, SpecSource: ports.SpecSource{RawSpec: ports.JSONDocument(jsonText(t, spec)), RepoAlias: site.repo.Alias}}
 		var receipt ports.SubmissionReceipt
 		var err error
-		if site == edge {
+		if d.service.LocalSite == site.node {
 			q.LocalRepoPath = edge.repo.Root
 			receipt, err = d.service.SubmitLocal(ctx, actorCLI, q, site.node)
 		} else {
@@ -567,7 +636,7 @@ func (d decisionDeployment) siteDecisions(t *testing.T, site *maintenanceFixture
 		}
 	}
 	initial := wait("waiting_input")
-	page, err := d.service.Inbox(ctx, callerCLI, ports.InboxRequest{})
+	page, err := d.decisionInbox(ctx, id)
 	must(t, err)
 	if len(page.Items) != 1 || page.Items[0].TaskID != id || page.Items[0].Occurrence == nil {
 		t.Fatalf("ordinary inbox: %+v", page)
@@ -588,10 +657,16 @@ func (d decisionDeployment) siteDecisions(t *testing.T, site *maintenanceFixture
 		if len(gaps.MissingSources) != 1 || gaps.MissingSources[0].TaskID != id || gaps.MissingSources[0].Source != string(siteID) || gaps.MissingSources[0].Code != "source_unavailable" {
 			t.Fatalf("remote outage not visible: %+v", gaps)
 		}
-		offline, err := d.service.Inbox(ctx, callerCLI, ports.InboxRequest{})
-		must(t, err)
-		if len(offline.Items) != 0 || len(offline.Unavailable) != 1 || offline.Unavailable[0].Node != siteID || offline.InboxTotal != nil {
-			t.Fatalf("partial inbox %+v", offline)
+		offline, err := d.decisionInbox(ctx, id)
+		if d.service.LocalSite == nil {
+			// The TLS listener returns a plain HTTP 503 without the expected
+			// node envelope. A targeted read must reject that response.
+			requireCode(t, err, ports.ErrNodeProtocolError)
+		} else {
+			must(t, err)
+			if len(offline.Items) != 0 || len(offline.Unavailable) != 1 || offline.Unavailable[0].Node != siteID || offline.InboxTotal != nil {
+				t.Fatalf("partial inbox %+v", offline)
+			}
 		}
 		d.down.Store(false)
 		must(t, site.node.RecordHeartbeat(ctx, d.decisionStore))
@@ -977,9 +1052,10 @@ func (d decisionDeployment) siteDecisions(t *testing.T, site *maintenanceFixture
 	if len(hidden.Items)+len(hidden.MissingSources) != 0 {
 		t.Fatal("withdrawn read disclosed history")
 	}
+	return decision
 }
 
-func (d decisionDeployment) finalGate(t *testing.T, memberSite *maintenanceFixture) {
+func (d decisionDeployment) finalGate(t *testing.T, memberSite *maintenanceFixture) ports.TaskID {
 	site := memberSite.node.Binding.Node
 	prompt := filepath.Join(memberSite.root, "ask")
 	must(t, os.WriteFile(prompt, nil, 0600))
@@ -1080,9 +1156,7 @@ func (d decisionDeployment) finalGate(t *testing.T, memberSite *maintenanceFixtu
 	}
 	p := progress("question")
 	child := p.Children[0].Task.ID
-	local := auth.LocalCaller()
-	local.Authority = ports.ClusterAuthority
-	inbox, err := d.service.Inbox(ctx, local, ports.InboxRequest{})
+	inbox, err := d.decisionInbox(ctx, child)
 	must(t, err)
 	if len(inbox.Items) != 1 || inbox.Items[0].TaskID != child || inbox.Items[0].Occurrence == nil {
 		t.Fatalf("member missing from ordinary inbox: %+v", inbox)
@@ -1354,6 +1428,7 @@ func (d decisionDeployment) finalGate(t *testing.T, memberSite *maintenanceFixtu
 	if receipt.Command == nil || !ports.Equal(receipt.Command, again.Command) || p.Final.Approval == nil || p.Final.State != "passed" || p.Final.Approval.ProductID != bound.ProductID {
 		t.Fatalf("missing final receipt %s", p.Final.Document)
 	}
+	return id
 }
 
 const fixtureNotificationCodex = "00000000-0000-4000-8900-555555555555"

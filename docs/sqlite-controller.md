@@ -7,7 +7,14 @@ runtime evidence. The steps below also support a separately configured
 SQLite controller. For multiple controller hosts use one PostgreSQL
 authority with `dsn_env`.
 
-[Offline migration and rollback for existing installations](zh/single-control-migration.md)
+[Offline migration and rollback for existing installations](zh/single-control-migration.md) · [Isolated verification](zh/single-control-verification.md)
+
+Keep the controller database, control identity and execution root together.
+A desktop restart reopens the pinned authority. On a missing or mismatched
+binding restore the original files and check the journal before retrying
+with the same request ID. An older standalone installation keeps its existing
+write path until an explicit offline cutover. Adding a peer to a newly
+enrolled desktop uses the current database.
 
 ## Ordinary task commands
 
@@ -19,6 +26,7 @@ ato run --repo . --spec task.json --foreground
 ato run --node worker-a --repo @application --spec task.json --request-id example-1
 ato nodes
 ato list --limit 20
+ato inbox --aggregate
 ato status TASK_ID
 ato trace TASK_ID
 ```
@@ -62,7 +70,7 @@ Then start or restart `ato serve` with the existing server configuration, TLS
 and a host allowlist for its public origin. Configure the peer with
 `cluster_id` set to `local`, its enrolled node ID and repositories, and the
 desktop listener's HTTPS origin as `controller_url`. Start the execution
-service using the [node proxy setup](node-authority-proxy.md).
+service using the [first-start and restart steps](node-authority-proxy.md#initialize-a-new-execution-root).
 Heartbeat binding pins the execution identity and repository keys. A connection
 loss retains the original command, node and task ID for journal reconciliation.
 
@@ -157,7 +165,7 @@ transaction adds the workflow tables and advances the schema to version 2.
 Ordinary startup checks the version. Restore the backup to roll back the
 upgrade before accepting new work.
 
-Use [explicit workflow placement](unified-sources.md) to choose more than one
+Use [explicit workflow placement](parent-child-tasks.md) to choose more than one
 execution node. Each placement needs a grant for the repository alias and
 the same base commit. Standalone checks run on the execution node. Cluster
 project collaboration, lifecycle export and changes to the pinned node or

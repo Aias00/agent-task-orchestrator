@@ -244,6 +244,9 @@ func testSingleControlDesktopMigration(t *testing.T) {
 	if rollback.State != "rollback_ready" {
 		t.Fatalf("clean rollback: %+v", rollback)
 	}
+	t.Logf("desktop source=%s mappings=%d tasks=%d workflow_tasks=%d retry=%s rollback=%s",
+		inventory.SourceSHA256, len(inventory.Mappings), first.Target["controller"].Tables["tasks"].Rows,
+		first.Target["controller"].Tables["workflow_tasks"].Rows, second.State, rollback.State)
 	candidateDB := openSQLite(t, filepath.Join(plan.Target.Directory, "data", "v2", "local-controller", "controller.db"))
 	var retainedInput string
 	must(t, candidateDB.QueryRowContext(ctx, `SELECT record FROM task_inputs WHERE task=? AND revision=1`, taskOne).Scan(&retainedInput))
@@ -767,6 +770,13 @@ func testSingleControlControllerMigration(t *testing.T, shared bool) {
 	if verified.State != "verified" {
 		t.Fatalf("verify = %+v", verified)
 	}
+	rollback, err := host.ControlMigration(ctx, "rollback", plan, true, "")
+	must(t, err)
+	if rollback.State != "rollback_ready" || rollback.SourceSHA256 != report.SourceSHA256 || !reflect.DeepEqual(rollback.Target, verified.Target) {
+		t.Fatalf("clean controller rollback did not certify the verified candidate: %+v", rollback)
+	}
+	t.Logf("controller source=%s mappings=%d blockers=%d mirror=%s task=%s run=%s state=%s rollback=%s",
+		report.SourceSHA256, len(report.Mappings), len(report.Blockers), taskTwo, taskOne, executionRun, verified.State, rollback.State)
 	checkMigrationWorkflowHistory(t, ctx, plan, control, codec, f, env.authority, binding, spec.Base)
 
 	// A local row with the same ID but a different spec cannot masquerade as

@@ -49,41 +49,24 @@ func TestSingleControlWorkbench(t *testing.T) {
 	}
 }
 
-func singleControlWorkbench(t *testing.T, shared bool) {
+const boardOrigin = "http://127.0.0.1:8787"
+const boardMount = "/workbench/board/"
+const boardAPI = "/workbench/api/v1/"
+
+type boardRequest func(method, path, body, key string) *httptest.ResponseRecorder
+type boardCall func(method, path string, payload any, key string) json.RawMessage
+
+func signInBoard(t *testing.T, handler http.Handler, token string) (boardRequest, boardCall, string) {
+	t.Helper()
 	ctx := t.Context()
-	d := openDecisionDeployment(t, shared)
-	local, peer := d.sites[0], d.sites[1]
-	var ingress ports.IngressStore
-	if shared {
-		ingress = d.decisionStore.(ports.IngressStore)
-	} else {
-		ingress = d.decisionStore.(*sqlite.Controller).Ingress()
-	}
-	files, err := workbench.Release()
-	must(t, err)
-	assets, err := rest.LoadExecutionBoardAssets(files)
-	must(t, err)
-	const origin = "http://127.0.0.1:8787"
-	const mount = "/workbench/board/"
-	const api = "/workbench/api/v1/"
-	p := d.actor
-	p.Token = fixturePrincipalToken
-	cfg := auth.Config{
-		AllowedHosts: map[string]bool{"127.0.0.1:8787": true, "fixture.invalid": true}, AllowedOrigins: map[string]bool{origin: true},
-		Principals: map[ports.PrincipalID]auth.Principal{p.Name: p}, MaxBodyBytes: 1 << 20,
-		ExecutionBoardEnabled: true, ExecutionBoardActions: true,
-	}
-	store := auth.NewConfigStore(cfg)
-	gw := host.NewClusterGateway(d.service, ports.InsightPricing{}, ingress)
-	handler := (&rest.Service{ConfigSource: store.Current, Gateway: gw, Cluster: true,
-		Ops: catalog.ServerOperations(ports.ClusterAuthority, false), ExecutionBoardAssets: assets, MCPPath: "/mcp"}).NewHandler()
+	const origin, mount, api = boardOrigin, boardMount, boardAPI
 	var cookie *http.Cookie
 	var binding string
 	send := func(method, path, body, key string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequestWithContext(ctx, method, origin+path, strings.NewReader(body))
 		if strings.HasPrefix(path, "/api/v1/") {
-			r.Header.Set("Authorization", "Bearer "+p.Token)
+			r.Header.Set("Authorization", "Bearer "+token)
 		} else if cookie != nil {
 			r.AddCookie(cookie)
 			r.Header.Set("ATO-Board-Session", binding)
@@ -107,7 +90,7 @@ func singleControlWorkbench(t *testing.T, shared bool) {
 	if res := send("GET", mount, "", ""); res.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous workbench: %d", res.Code)
 	}
-	form := url.Values{"action": {"login"}, "credential": {p.Token}}
+	form := url.Values{"action": {"login"}, "credential": {token}}
 	login := send("POST", mount, form.Encode(), "")
 	if login.Code != http.StatusSeeOther || len(login.Result().Cookies()) != 1 || login.Header().Get("Location") != mount {
 		t.Fatalf("board sign-in: %d", login.Code)
@@ -136,6 +119,36 @@ func singleControlWorkbench(t *testing.T, shared bool) {
 		requireReply(t, result, "")
 		return result.Data
 	}
+	return send, call, binding
+}
+
+func singleControlWorkbench(t *testing.T, shared bool) {
+	ctx := t.Context()
+	d := openDecisionDeployment(t, shared)
+	local, peer := d.sites[0], d.sites[1]
+	var ingress ports.IngressStore
+	if shared {
+		ingress = d.decisionStore.(ports.IngressStore)
+	} else {
+		ingress = d.decisionStore.(*sqlite.Controller).Ingress()
+	}
+	files, err := workbench.Release()
+	must(t, err)
+	assets, err := rest.LoadExecutionBoardAssets(files)
+	must(t, err)
+	const origin, mount, api = boardOrigin, boardMount, boardAPI
+	p := d.actor
+	p.Token = fixturePrincipalToken
+	cfg := auth.Config{
+		AllowedHosts: map[string]bool{"127.0.0.1:8787": true, "fixture.invalid": true}, AllowedOrigins: map[string]bool{origin: true},
+		Principals: map[ports.PrincipalID]auth.Principal{p.Name: p}, MaxBodyBytes: 1 << 20,
+		ExecutionBoardEnabled: true, ExecutionBoardActions: true,
+	}
+	store := auth.NewConfigStore(cfg)
+	gw := host.NewClusterGateway(d.service, ports.InsightPricing{}, ingress)
+	handler := (&rest.Service{ConfigSource: store.Current, Gateway: gw, Cluster: true,
+		Ops: catalog.ServerOperations(ports.ClusterAuthority, false), ExecutionBoardAssets: assets, MCPPath: "/mcp"}).NewHandler()
+	send, call, binding := signInBoard(t, handler, p.Token)
 	read := func(path string) json.RawMessage { return call("GET", path, nil, "") }
 	capabilities := read("board/capabilities")
 	if strings.Contains(string(capabilities), "task_sources") || !strings.Contains(string(capabilities), `"default_node":"local"`) {

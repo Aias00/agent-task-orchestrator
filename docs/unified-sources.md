@@ -1,4 +1,16 @@
-# Unified task sources and controls
+# Compatibility with existing task sources and controls
+
+Use [ordinary task commands and enrollment](sqlite-controller.md) to add
+execution nodes to a deployment. The same controller authorizes admissions,
+commands, questions and acceptance across all its nodes. Use an unqualified
+task ID, or `--node west` for placement. Keep the same listener and credentials.
+
+The registry below supports historical qualified links and explicit queries
+across separately operated deployments. A joined read owns no admissions,
+leases or command receipts. Removing a registry entry can break old links.
+Inventory those links and verify their [migration mappings](zh/single-control-migration.md)
+before withdrawing the compatibility entry. A missing or conflicting mapping
+must be reconciled at the original authority.
 
 On an enrolled desktop, ordinary task calls use the installation's
 [controller](sqlite-controller.md). A bare task ID resolves in that
@@ -50,13 +62,14 @@ without a collaboration database need no migration.
 
 | Scheduling | Storage and placement |
 | --- | --- |
-| One person on one computer | The native SQLite task and collaboration files suffice. PostgreSQL is optional. Use the standalone execution board. |
+| One person on one computer | Use the automatically enrolled SQLite controller and its local execution node. Open the default board. |
 | One controller host with remote nodes | Choose [controller SQLite](sqlite-controller.md). Keep the scheduler and database on that host. Workers connect over HTTPS. |
 | Multiple controller hosts sharing one cluster | Use one PostgreSQL authority with the same cluster ID and policy on each host. Register that cluster once at its service origin. |
 
 A task source identifies its owner. A node names the execution site.
-The service selects storage at startup. Adding a source joins authorized
-reads while preserving the existing history and receipts in each ledger.
+Choose the storage binding at initialization and preserve it across restarts.
+Only separately registered deployments participate in compatibility reads.
+The source-qualified examples below assume that historical registry.
 
 ## Reading tasks and decisions
 
@@ -143,7 +156,7 @@ this binding. The join has no ledger, dispatch, or mutation capability.
 
 ## REST, MCP and execution workbench reads
 
-A standalone server can enroll an individual reader by adding `task_sources`
+For cross-deployment compatibility only, an operator can enroll an individual reader by adding `task_sources`
 inside that reader's existing `principals` entry. The object has the same
 format as the example above. Name the local authority and reserve `all` for
 the aggregate selector. Give each remote its own read credential for the
@@ -316,6 +329,10 @@ history retains command state while omitting restricted decision receipts.
 
 ## Dispatch and controls
 
+Use `ato nodes`, `ato run --node east --repo @demo --spec task.json` and
+`ato status TASK_ID` for a peer enrolled here. The examples below address a
+separately operated deployment through an existing registry.
+
 ```sh
 ato nodes
 ato nodes --source team
@@ -329,8 +346,9 @@ ato resume "team:$PARENT_ID" --request-id "$RESUME_KEY"
 ato stop "desk:$TASK_ID" --request-id "$STOP_KEY"
 ```
 
-Omitting both placement selectors from `ato run` and validation selects the
-native local authority. `ato nodes` lists visible
+An enrolled desktop dispatches an ordinary unqualified task to its local
+node. Selecting a remote node keeps the same task authority. The following
+routing details apply to explicit compatibility selectors on a registry client. `ato nodes` lists visible
 controller nodes as `node_ref` values, with failures under `missing_sources`.
 A bare node alias selects the only configured controller when there is one.
 Use `source:node` to identify a controller explicitly. Supply a repository

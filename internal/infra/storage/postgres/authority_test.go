@@ -247,6 +247,13 @@ func TestResumeAdmissionReturnsTaskUpdateFault(t *testing.T) {
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "resume", Digest: "fixture-digest", Operation: "resume"},
 		Kind:    ports.CommandResume, Task: b,
 	}
+	if _, e := s.AdmitCommand(ctx, resume); !record.Is(e, ports.ErrNotResumable) {
+		t.Fatalf("resume with unverified idle execution: got %v, want NOT_RESUMABLE", e)
+	}
+	// Only a verified idle observation can reach the faulting task update.
+	if _, e := s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot='{"execution":{"state":"idle","verified":true}}'::jsonb WHERE task_id=$1`, id); e != nil {
+		t.Fatal(e)
+	}
 	if _, e := s.AdmitCommand(ctx, resume); !record.Is(e, ports.ErrBusy) {
 		t.Fatalf("resume admission hid the task update lock timeout: got %v, want BUSY", e)
 	}
