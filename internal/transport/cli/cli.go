@@ -131,7 +131,16 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	op := mapCommand(argv[0])
 	args := map[string]any{}
 	if repo != "" {
-		args["repo"] = repo
+		if op != ports.OpList {
+			args["repo"] = repo
+		} else if alias, ok := strings.CutPrefix(repo, "@"); ok {
+			if alias == "" {
+				return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+			}
+			args["repo"] = alias
+		} else {
+			args["local_repo_path"] = repo
+		}
 	}
 	if taskID != "" {
 		args["task_id"] = taskID

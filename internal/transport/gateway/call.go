@@ -139,6 +139,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			r := ports.RepoAlias(v)
 			req.Repo = &r
 		}
+		if v, ok := args["local_repo_path"].(string); ok {
+			req.LocalRepoPath = &v
+		}
 		if v, ok := args["parent_task_id"].(string); ok {
 			t := ports.TaskID(v)
 			req.ParentTaskID = &t

@@ -1,0 +1,135 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+)
+
+func TestMain(m *testing.M) {
+	// Reenter the real command in a subprocess with an isolated working directory.
+	if len(os.Args) > 1 && os.Args[1] == "--ato-cli-fixture" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+func TestLocalListRepositoryPaths(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	requireNoError(t, err)
+	t.Setenv("HOME", root)
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	t.Setenv("ATO_REPO_ROOT", filepath.Join(root, "other"))
+	t.Setenv("ATO_REPO_ALIAS", "registered")
+	t.Setenv("ATO_REPO_KEY", "")
+
+	ctx := t.Context()
+	layout := host.LayoutFromEnv()
+	requireNoError(t, sqlite.InitializeLocal(ctx, layout.TasksDB))
+	requireNoError(t, sqlite.InitializeRequests(ctx, layout.RequestsDB))
+	store, err := sqlite.OpenLocal(ctx, layout.TasksDB, contract.Codec{}, "fixture", false)
+	requireNoError(t, err)
+	t.Cleanup(func() { requireNoError(t, store.Close()) })
+	const pathTask ports.TaskID = "task-00000000000000000000000000000001"
+	const aliasTask ports.TaskID = "task-00000000000000000000000000000002"
+	for _, row := range []struct {
+		name string
+		id   ports.TaskID
+	}{{"project", pathTask}, {"other", aliasTask}} {
+		path := filepath.Join(root, row.name)
+		git := exec.CommandContext(ctx, "git", "init", "--quiet", "--template=", path)
+		git.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+		if out, err := git.CombinedOutput(); err != nil {
+			t.Fatalf("initialize fixture %s: %v\n%s", path, err, out)
+		}
+		repo := ports.Repository{Root: path, Key: ports.RepoKey(filepath.Join(path, ".git"))}
+		task := ports.TaskBinding{ID: row.id, Kind: ports.StandaloneTask, Repository: repo}
+		doc := ports.JSONDocument(`{"schema_version":1,"worker_contract":{"acceptance":[]}}`)
+		spec := ports.FrozenSpec{Document: doc, Digest: contract.SHA256(doc), Base: "0000000000000000000000000000000000000001"}
+		_, err = store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: task}, Spec: spec}})
+		requireNoError(t, err)
+	}
+
+	exe, err := os.Executable()
+	requireNoError(t, err)
+	project := filepath.Join(root, "project")
+	for _, tc := range []struct {
+		name, cwd, repo, wantRepo string
+		wantTask                  ports.TaskID
+		wantError                 ports.ErrorCode
+	}{
+		{name: "absolute", cwd: root, repo: project, wantRepo: project, wantTask: pathTask},
+		{name: "relative", cwd: root, repo: "project", wantRepo: project, wantTask: pathTask},
+		{name: "current directory", cwd: project, repo: ".", wantRepo: project, wantTask: pathTask},
+		{name: "alias", cwd: root, repo: "@registered", wantRepo: "registered", wantTask: aliasTask},
+		{name: "unknown alias", cwd: root, repo: "@missing", wantError: ports.ErrNotFound},
+		{name: "invalid path", cwd: root, repo: "missing", wantError: ports.ErrInvalidRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), exe, "--ato-cli-fixture", "list", "--repo", tc.repo, "--limit", "10")
+			cmd.Dir = tc.cwd
+			out, err := cmd.Output()
+			var reply envelope.Result
+			if decodeErr := json.Unmarshal(out, &reply); decodeErr != nil {
+				t.Fatalf("list: exit %v, invalid JSON %q: %v", err, out, decodeErr)
+			}
+			if tc.wantError != "" {
+				if err == nil || reply.OK || reply.Error == nil || reply.Error.Code != tc.wantError {
+					t.Fatalf("list: exit %v, reply %s, want %s", err, out, tc.wantError)
+				}
+				return
+			}
+			requireNoError(t, err)
+			var data struct {
+				Tasks []struct {
+					ID   ports.TaskID `json:"task_id"`
+					Repo string       `json:"repo"`
+				} `json:"tasks"`
+			}
+			requireNoError(t, json.Unmarshal(reply.Data, &data))
+			if !reply.OK || len(data.Tasks) != 1 || data.Tasks[0].ID != tc.wantTask || data.Tasks[0].Repo != tc.wantRepo {
+				t.Fatalf("list: got %s, want task %s with repo %s", out, tc.wantTask, tc.wantRepo)
+			}
+		})
+	}
+
+	services, err := host.Bootstrap(ctx)
+	requireNoError(t, err)
+	t.Cleanup(func() { requireNoError(t, services.Close()) })
+	principal := auth.Principal{Name: "fixture", Authority: ports.LocalAuthority,
+		Scopes: map[ports.Scope]bool{ports.ScopeRead: true}, Repos: map[ports.RepoAlias]bool{"registered": true}}
+	ctx = auth.WithPrincipal(ctx, principal)
+	for _, origin := range []ports.Origin{ports.OriginREST, ports.OriginMCP} {
+		caller := auth.NetworkCaller(principal, origin, ports.LocalAuthority)
+		if reply := services.Gateway.Call(ctx, caller, ports.OpList, map[string]any{"repo": "registered"}); !reply.OK {
+			t.Fatalf("%s rejected the authorized alias: %+v", origin, reply.Error)
+		}
+		for field, want := range map[string]ports.ErrorCode{"repo": ports.ErrNotFound, "local_repo_path": ports.ErrUsage} {
+			reply := services.Gateway.Call(ctx, caller, ports.OpList, map[string]any{field: os.Getenv("ATO_REPO_ROOT")})
+			if reply.OK || reply.Error == nil || reply.Error.Code != want {
+				t.Fatalf("%s %s: got %+v, want %s", origin, field, reply, want)
+			}
+		}
+	}
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

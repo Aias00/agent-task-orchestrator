@@ -123,7 +123,7 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 	return arguments(op, args, false)
 }
 
-// LocalCLIArguments also accepts the trusted local CLI's unscoped inbox.
+// LocalCLIArguments accepts the trusted local CLI's repository paths and unscoped inbox.
 func LocalCLIArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
 	return arguments(op, args, true)
 }
@@ -176,6 +176,11 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 	case ports.OpList:
 		optionalText(out, "repo")
+		if _, ok := out["local_repo_path"]; ok {
+			if _, err := requireText(out, "local_repo_path"); err != nil || out["repo"] != nil {
+				return nil, usage()
+			}
+		}
 		optionalTask(out, "parent_task_id")
 		optionalTask(out, "cursor")
 		optionalIntRange(out, "limit", 1, 100)
@@ -357,14 +362,14 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 	}
 	for k := range out {
-		if !knownField(op, k) {
+		if !knownField(op, k, localCLI) {
 			return nil, usage()
 		}
 	}
 	return out, nil
 }
 
-func knownField(op ports.Operation, field string) bool {
+func knownField(op ports.Operation, field string, localCLI bool) bool {
 	// Allow path parameters and operation fields only.
 	common := map[string]bool{
 		"task_id": true, "child_task_id": true, "request_id": true, "repo": true, "spec": true,
@@ -374,7 +379,8 @@ func knownField(op ports.Operation, field string) bool {
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
-		"foreground": op == ports.OpSubmit || op == ports.OpResume,
+		"foreground":      op == ports.OpSubmit || op == ports.OpResume,
+		"local_repo_path": localCLI && op == ports.OpList,
 	}
 	return common[field]
 }
