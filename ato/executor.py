@@ -12,6 +12,7 @@ import time
 
 from ato import codex_notify, config, inbox, process, product, reviewer, worktree, joint_review
 from ato.adapters.base import WorkerRequest, get_worker_runner, safe_review_detail, secret_values
+from ato.adapters.dsh import require_worker as require_dsh_worker
 from ato.spec import (
     DEFAULT_WORKER_TIMEOUT_SECONDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
     DEFAULT_MAX_REVIEW_ROUNDS, DEFAULT_MAX_NO_PROGRESS_ROUNDS, MODEL_RE,
@@ -47,6 +48,8 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
 
 
 def _worker_launch_options(task: dict, kind: str, model: str | None) -> tuple[str | None, tuple[str, ...]]:
+    if kind == "dsh":
+        return model, ()
     inherit_model = True
     if kind == "codex":
         default = config.load_settings().get("codex_worker_default_model")
@@ -207,6 +210,7 @@ def submit_normalized(store: Store, norm: NormalizedSpec, *, foreground: bool = 
     require(run_kind in {"initial", "resume"}, "USAGE")
     require(timeout_seconds is None or (run_kind == "resume" and type(timeout_seconds) is int
             and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS), "USAGE")
+    require_dsh_worker(norm.document["worker_contract"], env=child_env)
     task_id = task_id or new_id("task")
     origin_kind, origin_session = origin if origin is not None else config.detect_submission_origin()
     if origin_kind == "codex" and origin_session:
@@ -437,9 +441,16 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             )
             store.append_event(task_id, "worker_started", {"attempt": turn, "kind": worker_kind}, run_id=run_id)
             wres = runner(req)
-            store.append_event(task_id, "worker_finished", {"attempt": turn, "status": wres.status}, run_id=run_id)
+            receipt = {"attempt": turn, "status": wres.status}
+            dsh_reported_result = worker_kind == "dsh" and "result" in wres.metadata
+            if worker_kind == "dsh":
+                receipt.update(wres.metadata)
+                receipt["exit_code"] = wres.raw_exit
+                if wres.status == "failed":
+                    receipt["worker_code"] = wres.blocker
+            store.append_event(task_id, "worker_finished", receipt, run_id=run_id)
 
-            if stop_requested() or wres.blocker == "STOPPED":
+            if stop_requested() or (wres.blocker == "STOPPED" and not dsh_reported_result):
                 raise TaskError("STOPPED", task_id)
             if wres.status == "needs_input":
                 q = inbox.ask_question(
@@ -454,7 +465,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 )
                 return store.get_task(task_id)
             if wres.status == "blocked":
-                if wres.blocker == "TIMEOUT":
+                if wres.blocker == "TIMEOUT" and not dsh_reported_result:
                     category = "execution_failure"
                     return settle_blocked("TIMEOUT", _timeout_next_step(task_id, timeout["timeout_seconds"]),
                                           worker_timeout=timeout)
@@ -600,6 +611,12 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 raise TaskError("STOPPED", task_id)
             return store.get_task(task_id)
     except TaskError as exc:
+        if worker_kind == "dsh" and exc.code == "CLEANUP_BLOCKED":
+            store.append_event(task_id, "worker_cleanup_blocked", {"attempt": turn}, run_id=run_id)
+            if not store.settle_owned_run(task_id, run_id, reason=exc.code, product=prod, stage=stage(state="blocked"),
+                next_step=f"Confirm worker process cleanup with `ato stop {task_id}` before resuming.", outcome="failed"):
+                store.settle_requested_stop(task_id, run_id, blocker=exc.code, cleanup_failed=True)
+            return store.get_task(task_id)
         if exc.code == "STOPPED":
             store.settle_panel_stop(task_id, run_id, stage(state="stopped"))
             return store.get_task(task_id)
@@ -668,7 +685,7 @@ def _stop_acpx_review(store: Store, task_id: str, run: dict, row: dict) -> dict:
     return task_status_view(store, task_id)
 
 
-def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = None) -> dict:
+def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = None, *, child_env=None) -> dict:
     if timeout_seconds is not None:
         require(type(timeout_seconds) is int
                 and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS,
@@ -681,13 +698,16 @@ def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = No
     if task["status"] == "waiting_input":
         require(not store.list_questions(task_id, state="open"), "NOT_RESUMABLE", task_id)
     worktree.verify_worktree(task)
+    if task["spec"]["worker_contract"].get("agent", {}).get("kind") == "dsh" and task["reason"] == "CLEANUP_BLOCKED":
+        raise TaskError("CLEANUP_BLOCKED", task_id)
+    require_dsh_worker(task["spec"]["worker_contract"], env=child_env)
     return task
 
 
 def resume(store: Store, task_id: str, *, foreground: bool = False,
            worker_runner=None, reviewer_runner=None, timeout_seconds: int | None = None,
            child_env: dict[str, str] | None = None, on_prepared=None) -> dict:
-    task = validate_resume(store, task_id, timeout_seconds)
+    task = validate_resume(store, task_id, timeout_seconds, child_env=child_env)
     previous_run = next((r for r in reversed(store.list_runs(task_id)) if r["kind"] != "recheck"), None)
     previous_timeout = _run_timeout(task, previous_run)["timeout_seconds"]
     timeout = _run_timeout(task)

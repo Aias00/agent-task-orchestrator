@@ -10,7 +10,7 @@ from ato import config, inbox, worktree
 from ato.spec import TaskError, canonical_json, normalize_repository, require, sha256_bytes
 from ato.workflows.backend import LocalBackend
 from ato.workflows import products
-from ato.workflows.spec import FINAL, digest, normalize
+from ato.workflows.spec import FINAL, digest, normalize, require_local_dsh_workers
 from ato.workflows.store import WorkflowStore
 
 CAPACITY = {"reserved", "preparing", "launching", "running", "unknown", "resuming", "invalidating"}
@@ -23,6 +23,7 @@ class Engine:
         self.tasks = tasks
         self.store = store or WorkflowStore(tasks.db_file)
         self.backend = backend or LocalBackend(tasks, self.store, child_env=child_env)
+        self.child_env = child_env
 
     @staticmethod
     def submission_digest(bound, raw, spec_directory):
@@ -37,7 +38,9 @@ class Engine:
         if previous:
             return previous, None, request_digest
         self.store.check_admission()
-        return None, normalize(repo, raw, alias=alias, spec_directory=spec_directory), request_digest
+        doc = normalize(repo, raw, alias=alias, spec_directory=spec_directory)
+        require_local_dsh_workers(doc, env=self.child_env)
+        return None, doc, request_digest
 
     def submit(self, repo, raw, *, key, owner="local", alias=None, origin=None, spec_directory=None):
         previous, doc, request_digest = self.prepare_submission(

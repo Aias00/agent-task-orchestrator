@@ -162,7 +162,8 @@ class Service:
             repo = self._repo(principal, args["repo"]) if "repo" in args else None
             if operation in {"validate", "submit"} and is_parent_spec(args["spec"]):
                 if operation == "validate":
-                    data = local_tasks.validate(repo.root, args["spec"], alias=args["repo"])
+                    data = local_tasks.validate(repo.root, args["spec"], alias=args["repo"],
+                                                child_env=self.config.worker_environment())
                 else:
                     data = local_tasks.submit(store, repo.root, args["spec"], key=args["request_id"],
                         owner=principal.name, alias=args["repo"], origin=(origin, None),
@@ -225,8 +226,10 @@ class Service:
                     if origin == "mcp":
                         require_mcp_timeouts(args["spec"])
                     norm = normalize_inline_spec(repo.root, args["repo"], args["spec"])
+                    executor.require_dsh_worker(norm.document["worker_contract"], env=self.config.worker_environment())
                 elif operation == "resume":
-                    executor.validate_resume(store, task_id, args.get("timeout_seconds"))
+                    executor.validate_resume(store, task_id, args.get("timeout_seconds"),
+                                             child_env=self.config.worker_environment())
                 elif operation == "stop":
                     store.get_task(task_id)
                 elif operation == "accept":
@@ -269,6 +272,7 @@ class Service:
             norm = normalize_inline_spec(repo.root, args["repo"], args["spec"])
             preview = norm.preview()
             contract = norm.document["worker_contract"]
+            executor.require_dsh_worker(contract, env=self.config.worker_environment())
             # Replace the canonical filesystem root with the public alias.
             return {**preview, "repo": args["repo"], "valid": True,
                     "worker_kind": contract["agent"]["kind"], "sandbox": contract["sandbox"]}
