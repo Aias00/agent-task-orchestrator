@@ -29,6 +29,7 @@ type settings struct {
 	NotificationMode  json.RawMessage              `json:"notification_mode"`
 	ProgressMinutes   json.RawMessage              `json:"progress_notification_interval_minutes"`
 	StallMinutes      json.RawMessage              `json:"stall_notification_minutes"`
+	CompletionHours   json.RawMessage              `json:"completion_notification_ttl_hours"`
 	SampleSeconds     int                          `json:"observer_sample_seconds"`
 	Notifications     *bool                        `json:"notifications_enabled"`
 	MutedRepos        []json.RawMessage            `json:"muted_repos"`

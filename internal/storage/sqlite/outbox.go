@@ -18,14 +18,15 @@ const claimLifetime = 60 * time.Second
 
 var queueUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
-const noticeSelect = `SELECT n.id,n.dedupe_key,n.task_id,n.kind,n.target_session,n.body,n.state,n.receipt_id,n.error,n.updated_at,
+const noticeSelect = `SELECT n.id,n.dedupe_key,n.task_id,n.kind,n.target_session,n.body,n.state,n.receipt_id,n.error,n.created_at,n.updated_at,
 	n.delivery_json,t.origin_kind,t.origin_session_id,t.repo_root,t.repo_key
 	FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.delivery_json IS NOT NULL`
 
 type delivery struct {
-	Claim   string       `json:"claim,omitempty"`
-	Attempt string       `json:"attempt,omitempty"`
-	Binding ports.SHA256 `json:"binding,omitempty"`
+	Claim   string             `json:"claim,omitempty"`
+	Attempt string             `json:"attempt,omitempty"`
+	Binding ports.SHA256       `json:"binding,omitempty"`
+	Summary *completionSummary `json:"completion_summary,omitempty"`
 }
 
 type noticeRow struct {
@@ -35,12 +36,13 @@ type noticeRow struct {
 
 func scanNotice(row scanner) (noticeRow, error) {
 	var n noticeRow
-	var updated float64
+	var created, updated float64
 	var doc string
-	if err := row.Scan(&n.ID, &n.DedupeKey, &n.TaskID, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &updated, &doc,
+	if err := row.Scan(&n.ID, &n.DedupeKey, &n.TaskID, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &created, &updated, &doc,
 		&n.Origin.Kind, &n.Origin.SessionID, &n.Repository.Root, &n.Repository.Key); err != nil {
 		return n, err
 	}
+	n.CreatedAt = record.Time(created)
 	n.UpdatedAt = record.Time(updated)
 	var err error
 	n.delivery, err = record.Decode[*delivery](doc)
@@ -77,7 +79,7 @@ func enqueueConfirmedStop(ctx context.Context, tx *sql.Tx, t taskRow, state stri
 
 func knownNotice(kind ports.NoticeKind) bool {
 	switch kind {
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
 		return true
 	}
 	return false
@@ -198,7 +200,11 @@ func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.Not
 		if e != nil {
 			return e
 		}
-		doc, e := record.JSON(delivery{Claim: token, Binding: binding})
+		d := delivery{Claim: token, Binding: binding}
+		if row.delivery != nil {
+			d.Summary = row.delivery.Summary
+		}
+		doc, e := record.JSON(d)
 		if e != nil {
 			return e
 		}
@@ -225,7 +231,7 @@ func (s *Local) validClaim(row *noticeRow, c ports.NoticeClaim, now time.Time) (
 		return false, nil
 	}
 	binding, err := s.noticeBinding(*row)
-	return *row.delivery == (delivery{Claim: c.Token, Binding: c.Binding}) && c.Binding == binding, err
+	return *row.delivery == (delivery{Claim: c.Token, Binding: c.Binding, Summary: row.delivery.Summary}) && c.Binding == binding, err
 }
 
 func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentNoticeWitness) (out *ports.NoticeAttempt, err error) {
@@ -562,8 +568,16 @@ func (s *Local) DisposeBeforeSend(ctx context.Context, c ports.NoticeClaim, stat
 }
 
 func (s *Local) disposeNotice(ctx context.Context, tx *sql.Tx, row *noticeRow, state ports.NoticeState, reason *ports.ErrorCode) error {
-	if err := affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json='{}' WHERE id=? AND state=?`,
-		state, reason, record.Now(), row.ID, row.State); err != nil {
+	doc := "{}"
+	if state == ports.NoticePending && row.delivery != nil && row.delivery.Summary != nil {
+		var err error
+		doc, err = record.JSON(delivery{Summary: row.delivery.Summary})
+		if err != nil {
+			return err
+		}
+	}
+	if err := affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json=? WHERE id=? AND state=?`,
+		state, reason, record.Now(), doc, row.ID, row.State); err != nil {
 		return err
 	}
 	// A busy thread can remain unattended for days. The pending row records
@@ -571,7 +585,11 @@ func (s *Local) disposeNotice(ctx context.Context, tx *sql.Tx, row *noticeRow, s
 	if state == ports.NoticePending && reason != nil && *reason == ports.QueueOccupied {
 		return nil
 	}
-	_, err := s.event(ctx, tx, row.TaskID, nil, "notification_disposed", map[string]any{"notice_id": row.ID, "state": state})
+	facts := map[string]any{"notice_id": row.ID, "state": state}
+	if reason != nil && *reason == ports.CompletionExpired {
+		facts["reason"] = *reason
+	}
+	_, err := s.event(ctx, tx, row.TaskID, nil, "notification_disposed", facts)
 	return err
 }
 
@@ -597,37 +615,40 @@ func (s *Local) NoticeHistory(ctx context.Context, id ports.TaskID) (out []ports
 		var e error
 		out, e = readRows(ctx, tx, func(row scanner) (n ports.Notification, e error) {
 			n.TaskID = id
-			var now float64
-			e = row.Scan(&n.ID, &n.DedupeKey, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &now)
-			n.UpdatedAt = record.Time(now)
+			var created, updated float64
+			e = row.Scan(&n.ID, &n.DedupeKey, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &created, &updated)
+			n.CreatedAt, n.UpdatedAt = record.Time(created), record.Time(updated)
 			if n.State == ports.NoticeClaimed {
 				n.ReceiptID = nil
 			}
 			return
-		}, `SELECT id,dedupe_key,kind,target_session,body,state,receipt_id,error,updated_at FROM notifications
+		}, `SELECT id,dedupe_key,kind,target_session,body,state,receipt_id,error,created_at,updated_at FROM notifications
 			WHERE task_id=? ORDER BY created_at,rowid`, id)
 		return e
 	})
 	return
 }
 
-func (s *Local) NotificationCounts(ctx context.Context) (map[ports.NoticeState]int64, error) {
-	counts := map[ports.NoticeState]int64{}
-	err := s.read(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT state, COUNT(*) FROM notifications GROUP BY state")
+func (s *Local) NotificationCounts(ctx context.Context) (counts map[ports.NoticeState]int64, expired int64, err error) {
+	counts = map[ports.NoticeState]int64{}
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT state, COUNT(*),
+			SUM(CASE WHEN kind=? AND state='cancelled' AND error=? THEN 1 ELSE 0 END)
+			FROM notifications GROUP BY state`, ports.NoticeCompletion, ports.CompletionExpired)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var state ports.NoticeState
-			var count int64
-			if err := rows.Scan(&state, &count); err != nil {
+			var count, expiredInState int64
+			if err := rows.Scan(&state, &count, &expiredInState); err != nil {
 				return err
 			}
 			counts[state] = count
+			expired += expiredInState
 		}
 		return rows.Err()
 	})
-	return counts, err
+	return
 }

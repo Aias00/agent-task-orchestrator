@@ -16,16 +16,17 @@ var dshSessionID = regexp.MustCompile(`^session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-
 func (id DSHSessionID) Valid() bool { return dshSessionID.MatchString(string(id)) }
 
 const (
-	NoticeProgress      NoticeKind = "progress"
-	NoticeCompletion    NoticeKind = "completion"
-	NoticeStopped       NoticeKind = "stopped"
-	NoticeFailure       NoticeKind = "failure"
-	NoticeQuestion      NoticeKind = "question"
-	NoticeWatchdog      NoticeKind = "watchdog"
-	NoticeParent        NoticeKind = "parent_task_completion"
-	NoticeParentBlocked NoticeKind = "parent_task_blocked"
-	NoticeParentInput   NoticeKind = "parent_task_waiting_input"
-	NoticeParentUnknown NoticeKind = "parent_task_execution_unknown"
+	NoticeProgress          NoticeKind = "progress"
+	NoticeCompletion        NoticeKind = "completion"
+	NoticeCompletionSummary NoticeKind = "completion_summary"
+	NoticeStopped           NoticeKind = "stopped"
+	NoticeFailure           NoticeKind = "failure"
+	NoticeQuestion          NoticeKind = "question"
+	NoticeWatchdog          NoticeKind = "watchdog"
+	NoticeParent            NoticeKind = "parent_task_completion"
+	NoticeParentBlocked     NoticeKind = "parent_task_blocked"
+	NoticeParentInput       NoticeKind = "parent_task_waiting_input"
+	NoticeParentUnknown     NoticeKind = "parent_task_execution_unknown"
 
 	NoticePending     NoticeState = "pending"
 	NoticeClaimed     NoticeState = "claimed"
@@ -64,6 +65,7 @@ type Notification struct {
 	State      NoticeState
 	ReceiptID  *string
 	Reason     *ErrorCode
+	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
 
@@ -109,6 +111,19 @@ type Outbox interface {
 	Enqueue(context.Context, Notification) error
 }
 
+// CompletionOutbox expires a bounded batch of one standalone origin
+// destination's unsent completions and updates the summary atomically.
+// With a claim, only that notice is checked, just before send intent.
+type CompletionOutbox interface {
+	ExpireCompletions(ctx context.Context, repo Repository, target string, cutoff time.Time, after NoticeID, claim *NoticeClaim, summarize bool) (CompletionSweep, error)
+}
+
+type CompletionSweep struct {
+	Expired   []NoticeID
+	Preserved []NoticeID // Completions still requiring manual action.
+	Next      NoticeID   // Resume after this row before delivering the summary.
+}
+
 type NoticeSender interface {
 	Send(context.Context, NoticeAttempt) (*QueueReceipt, error)
 }
@@ -118,10 +133,15 @@ type NotificationPolicy struct {
 	ModeSource       string
 	ProgressInterval time.Duration
 	StallInterval    time.Duration
+	CompletionTTL    time.Duration
 	Enabled          bool
 	Muted            []RepoKey
 	Sender           CapabilityDiagnostic
 }
+
+const DefaultCompletionTTL = 24 * time.Hour
+
+const CompletionExpired ErrorCode = "COMPLETION_NOTIFICATION_EXPIRED"
 
 // QueueOccupied is a pre-send delay. The notification is still pending.
 const QueueOccupied ErrorCode = "CODEX_QUEUE_OCCUPIED"

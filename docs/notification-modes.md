@@ -19,7 +19,8 @@ property. For example, this configuration permits one milestone summary per
 ```json
 {
   "notification_mode": "normal",
-  "progress_notification_interval_minutes": 20
+  "progress_notification_interval_minutes": 20,
+  "completion_notification_ttl_hours": 48
 }
 ```
 
@@ -69,13 +70,42 @@ history. When rolling back to an older authority binary, a queued `normal` summa
 may expire because its progress key includes a checkpoint marker. Existing
 terminal and decision notices use their original keys.
 
+## Standalone completion backlog
+
+Standalone completion pushes to the originating Codex session expire after 24
+hours by default. Set `completion_notification_ttl_hours` to a positive whole
+number of hours to override the default. Omitted or invalid values use 24
+hours. The Observer reads the setting during polling and before send intent, so
+changes take effect without a restart. Age starts when the completion notice is
+created and continues to advance while the queue is occupied or a send is retried.
+
+The Observer cancels expired unsent completions with
+`COMPLETION_NOTIFICATION_EXPIRED`, even while a session queue is busy. After
+recovery or a later poll, it queues one short summary for the expired batch per
+repository and originating session. The summary gives the count and UTC time
+range. Large backlogs are processed across polls, up to 32 notices per
+repository and session in each pass. The summary waits for the scan to finish.
+It can absorb additional expirations until the Observer records send intent,
+including after an interruption between claiming the summary and beginning
+delivery. Global enablement, repository mutes, and destination verification apply
+to the summary. A summary with a send intent follows the same receipt and
+uncertain-delivery rules as other pushes.
+
+Failures, blocks, open questions, and completions still awaiting manual
+acceptance keep their usual delivery rules. Previously sent, uncertain and
+cancelled notices keep their recorded dispositions. Use
+`ato system status` and read `expired_completion_notifications` for the retained
+expiry count. Use `ato list --repo PATH` to find tasks and `ato status TASK_ID` to
+read the original result, artifacts, checks and delivery history. Add
+`--archived` to the list command to find archived tasks.
+
 ## Reading the effective policy
 
 ```sh
 ato system notification-policy | jq '.data | {
   notification_mode, notification_mode_source, notifications_enabled,
   progress_notifications_enabled, progress_notification_interval_minutes,
-  stall_notification_minutes
+  stall_notification_minutes, completion_notification_ttl_hours
 }'
 ato system notification-policy --repo "$REPO_ROOT"
 ato system notification-policy --task-id "$TASK_ID"

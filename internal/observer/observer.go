@@ -72,8 +72,10 @@ type Schedule struct {
 }
 
 type Observer struct {
-	d Dependencies
-	s Schedule
+	d               Dependencies
+	s               Schedule
+	completionClock func() time.Time
+	completionAfter map[completionDestination]ports.NoticeID // Used by the dispatch loop.
 
 	mu     sync.Mutex
 	active *loop

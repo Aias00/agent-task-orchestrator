@@ -400,9 +400,14 @@ func (cfg settings) noticePolicy() ports.NotificationPolicy {
 			stall = configured
 		}
 	}
+	completionTTL := ports.DefaultCompletionTTL
+	var hours int64
+	if json.Unmarshal(cfg.CompletionHours, &hours) == nil && hours > 0 && hours <= math.MaxInt64/int64(time.Hour) {
+		completionTTL = time.Duration(hours) * time.Hour
+	}
 	return ports.NotificationPolicy{Mode: mode, ModeSource: source,
 		Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval,
-		StallInterval: time.Duration(stall) * time.Minute}
+		StallInterval: time.Duration(stall) * time.Minute, CompletionTTL: completionTTL}
 }
 
 func (l Layout) ParentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {

@@ -97,6 +97,7 @@ func notificationPolicyView(cfg settings) map[string]any {
 		"progress_notifications_enabled":         policy.ProgressEnabled(),
 		"progress_notification_interval_minutes": int64(policy.ProgressInterval / time.Minute),
 		"stall_notification_minutes":             int64(policy.StallInterval / time.Minute),
+		"completion_notification_ttl_hours":      int64(policy.CompletionTTL / time.Hour),
 		"muted_repos":                            muted, "repo": nil, "repo_muted": nil}
 }
 
@@ -105,12 +106,12 @@ func (s *Services) SystemStatus(ctx context.Context, caller ports.Caller) (map[s
 	if err != nil {
 		return nil, err
 	}
-	counts, err := s.Local.NotificationCounts(ctx)
+	counts, expired, err := s.Local.NotificationCounts(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"schema_version": 2, "version": Version, "state_dir": s.Layout.StateRoot,
-		"runtime": report, "observer": report.Observer, "notifications": counts}, nil
+		"runtime": report, "observer": report.Observer, "notifications": counts, "expired_completion_notifications": expired}, nil
 }
 
 func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.ProcessResult, error) {

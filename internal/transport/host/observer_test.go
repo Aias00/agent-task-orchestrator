@@ -77,6 +77,25 @@ func TestProgressNotificationPolicy(t *testing.T) {
 	}
 }
 
+func TestCompletionNotificationPolicy(t *testing.T) {
+	layout := Layout{StateRoot: t.TempDir()}
+	s := &Services{Layout: layout}
+	for _, tc := range []struct {
+		json  string
+		hours int64
+	}{{"{}", 24}, {`{"completion_notification_ttl_hours":48}`, 48}, {`{"completion_notification_ttl_hours":0}`, 24},
+		{`{"completion_notification_ttl_hours":-1}`, 24}, {`{"completion_notification_ttl_hours":"48"}`, 24},
+		{`{"completion_notification_ttl_hours":9999999999}`, 24}} {
+		if err := os.WriteFile(filepath.Join(layout.StateRoot, "settings.json"), []byte(tc.json), 0600); err != nil {
+			t.Fatal(err)
+		}
+		view, err := s.NotificationPolicy(t.Context(), "")
+		if err != nil || view["completion_notification_ttl_hours"] != tc.hours {
+			t.Errorf("settings %s yielded %v, %v", tc.json, view, err)
+		}
+	}
+}
+
 func TestParentProgressNotificationUsesPublicSummary(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
 	id := ports.TaskID("task-parent")

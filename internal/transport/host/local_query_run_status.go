@@ -304,7 +304,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		var reason any
 		if n.Reason != nil {
 			switch *n.Reason {
-			case ports.TaskFailureMuted, ports.NotificationModeSuppressed, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "QUESTION_NOT_OPEN",
+			case ports.TaskFailureMuted, ports.NotificationModeSuppressed, ports.CompletionExpired, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "QUESTION_NOT_OPEN",
 				"WATCHDOG_ALERT_INACTIVE", "PROGRESS_RUN_INACTIVE", "PROGRESS_WINDOW_EXPIRED", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_INACTIVE":
 				reason = *n.Reason
 			default:

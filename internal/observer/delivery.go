@@ -41,6 +41,11 @@ func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentA
 		o.fault(ctx, "OUTBOX_READ_FAILED")
 		return
 	}
+	completions, _ := box.(ports.CompletionOutbox)
+	if parentAuthority || o.d.Role != LocalAuthority {
+		completions = nil
+	}
+	held := o.sweepCompletions(ctx, completions, rows)
 	slots := make(queueSlots)
 	now := time.Now()
 	for _, n := range rows {
@@ -54,19 +59,19 @@ func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentA
 		if ctx.Err() != nil {
 			break
 		}
-		if n.State != ports.NoticePending && n.State != ports.NoticeClaimed {
+		if held[n.ID] || n.State != ports.NoticePending && n.State != ports.NoticeClaimed {
 			continue
 		}
 		if n.Target != nil && slots[strings.ToLower(*n.Target)] {
 			continue
 		}
-		if o.deliverFrom(ctx, box, n, parentAuthority, slots) != nil {
+		if o.deliverFrom(ctx, box, n, parentAuthority, slots, completions) != nil {
 			o.fault(ctx, "OUTBOX_DELIVERY_UNCONFIRMED")
 		}
 	}
 }
 
-func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.Notification, parentAuthority bool, slots queueSlots) error {
+func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.Notification, parentAuthority bool, slots queueSlots, completions ports.CompletionOutbox) error {
 	read, cancel := context.WithTimeout(ctx, o.s.ReadTimeout)
 	defer cancel()
 	c, err := box.Claim(read, n)
@@ -110,7 +115,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
 		if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
@@ -160,6 +165,19 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	p, err = o.currentNoticePolicy(read, n, parentAuthority)
 	if err != nil {
 		return o.release(read, box, *c, err)
+	}
+	if completions != nil && n.Kind == ports.NoticeCompletion {
+		cutoff := completionCutoff(o.completionTime(), p)
+		if completionExpired(n, cutoff) {
+			batch, err := completions.ExpireCompletions(read, n.Repository, *n.Target, cutoff, "", c, noticeMuteReason(p, n) == "")
+			if err != nil {
+				return o.release(read, box, *c, err)
+			}
+			o.countExpiredCompletions(len(batch.Expired))
+			if len(batch.Preserved) == 0 {
+				return nil
+			}
+		}
 	}
 	if reason := noticeMuteReason(p, n); reason != "" {
 		return o.dispose(read, box, *c, ports.NoticeMuted, reason)
