@@ -28,9 +28,6 @@ type landingProducts struct {
 }
 
 func (p landingProducts) LandProduct(ctx context.Context, row ports.TaskRecord, req ports.LandRequest, check func(context.Context) error) (ports.LandingReceipt, error) {
-	if err := p.policy.Require(ports.PolicyGitPublication, &row.Summary.Task.ID); err != nil {
-		return ports.LandingReceipt{}, err
-	}
 	return p.Repository.LandProduct(ctx, row, req, check)
 }
 

@@ -51,8 +51,21 @@ execution node to apply a changed policy.
   observed and settled without issuing a new push.
 
 Omitted actions default to `ALLOW`, subject to the existing grants, fences,
-and acceptance checks. `DENY` returns `FORBIDDEN`. `ASK` returns the same
-code with operator-approval guidance and holds the action before dispatch.
-An operator can change the applicable setting to `ALLOW` and retry or resume
-through the existing task command. Rules apply at host scope and no request
-field can approve or override a rule.
+and acceptance checks. `DENY` returns `FORBIDDEN`. `ASK` returns the same code
+with operator-approval guidance and records one exact pending action in the
+normal task inbox. Inspect it with `ato inbox --aggregate` or
+`ato status TASK_ID --details`, then answer and resume the task.
+
+```sh
+ato inbox --aggregate
+ato answer REQUEST_ID --task-id TASK_ID --answer approve
+ato resume TASK_ID --foreground
+```
+
+Use `--answer decline` to persist a refusal for that exact operation. An
+approval is bound to the task owner, frozen spec, input snapshot, product and
+publication target. A changed candidate creates a new question. Host-check
+approval resumes the retained candidate in verification-only mode, so the
+worker is not dispatched again. Existing settings files and requests remain
+compatible. `ALLOW` and `DENY` keep their prior behavior, and no request field
+can approve or override a host rule.

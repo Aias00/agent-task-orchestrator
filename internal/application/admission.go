@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -467,9 +468,35 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if len(qs) > 0 {
 			return api(ports.ErrNotResumable)
 		}
+		verificationOnly := false
+		if a.ActionPolicy.Decide(ports.PolicyHostCheck) == ports.PolicyAsk {
+			allQuestions, err := a.Rows.Questions(ctx, &b.ID, nil)
+			if err != nil {
+				return err
+			}
+			for _, q := range allQuestions {
+				if q.Kind == "action_policy" && q.Reason == "ACTION_POLICY_APPROVAL:"+string(ports.PolicyHostCheck) && q.State == "answered" && q.Answer != nil {
+					answer := strings.ToLower(strings.TrimSpace(*q.Answer))
+					if answer == "approve" || answer == "allow" || answer == "yes" {
+						verificationOnly = true
+					} else {
+						return contract.ErrorDetail(ports.ErrForbidden, &taskID, "Operator declined host_check for this exact operation.")
+					}
+				}
+			}
+		}
 		wt, err := a.Worktrees.Verify(ctx, atoruntime.Worktree(*t.Worktree))
 		if err != nil {
 			return err
+		}
+		if verificationOnly && t.Product != nil {
+			observed, err := a.Products.Snapshot(ctx, wt)
+			if err != nil {
+				return err
+			}
+			if observed.ID != t.Product.ID || observed.Base != t.Product.Base || t.Product.Tree != nil && observed.Tree != nil && *observed.Tree != *t.Product.Tree {
+				return api(ports.ErrProductChanged)
+			}
 		}
 		kind := ports.RunResume
 		if t.HostGit != nil && !landingRepairContinuation(t.HostGit) {
@@ -498,7 +525,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return err
 		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
-			Frozen: t.Spec, Worktree: &wt, Request: intent, ForceHostCheckResume: req.Force}
+			Frozen: t.Spec, Worktree: &wt, Request: intent, VerificationOnly: verificationOnly, ForceHostCheckResume: req.Force}
 		if trustedLocal(c) && !req.Automatic {
 			prep.FollowupVersion = a.FollowupVersion
 		}

@@ -136,7 +136,8 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		if t.Stop || t.Summary.State == "completed" || t.Summary.State == "stopped" || (q.RunID != nil && !record.Equal(t.active, q.RunID)) {
+		policyQuestion := q.Kind == "action_policy"
+		if t.Stop || !policyQuestion && (t.Summary.State == "completed" || t.Summary.State == "stopped") || (q.RunID != nil && t.active != nil && !record.Equal(t.active, q.RunID)) {
 			return record.Error(ports.ErrStopped)
 		}
 		if q.RunID == nil {
@@ -150,9 +151,11 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
 			answerCommand = "ato cluster answer"
 		}
-		if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
-			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
-			return e
+		if !policyQuestion {
+			if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
+				revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
+				return e
+			}
 		}
 		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
 			n := ports.Notification{TaskID: q.TaskID, Kind: ports.NoticeQuestion, DedupeKey: "question:" + string(q.ID), Target: t.Origin.SessionID, State: ports.NoticePending}

@@ -35,9 +35,6 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 	if !slices.ContainsFunc(r.task.Spec.Contract.Acceptance, func(c ports.Criterion) bool { return c.RequiresLoopback }) {
 		return false, nil
 	}
-	if err := r.engine.ActionPolicy.Require(ports.PolicyHostCheck, &r.binding.Task.ID); err != nil {
-		return false, err
-	}
 	if r.workerDispatch.ID == 0 || r.task.Spec.CheckFiles != nil {
 		return r.probeCheckOnlyHost(ctx)
 	}
@@ -56,6 +53,16 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 	if string(p.ID) != "product-"+string(candidate.SourceSHA) {
 		return false, invalid(ports.ErrProductChanged)
 	}
+	// Keep the worker's exact candidate in the settlement before asking for
+	// host approval. A later resume can verify these bytes without dispatching
+	// the worker again.
+	p.Run = r.binding
+	p.ProducingAttempt = r.binding.Attempt
+	p.Document, err = productDocument(p)
+	if err != nil {
+		return false, err
+	}
+	r.product = &p
 	if h.State == ports.HostHandoffContinued && h.Continuation.Run == r.binding.RunID {
 		if h.Input.Revision == r.inputs.Revision && h.Plan.Candidate == candidate {
 			r.hostCheckReceipt = h.Open.ID
@@ -69,6 +76,9 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 	}
 	if r.engine.HostCheckSites == nil {
 		return false, invalid(ports.ErrUnsupportedCapability)
+	}
+	if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, "probe", r.inputs.Revision, r.inputs.Digest); err != nil {
+		return false, err
 	}
 	node := ports.NodeBinding{Instance: r.workerDispatch.SourceInstance}
 	if r.binding.Task.Node != nil {
@@ -130,6 +140,9 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 				plan.Commands = append(plan.Commands, ports.HostCheckCommand{Criterion: criterion.ID, Argv: argv})
 			}
 		}
+	}
+	if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, candidate, r.inputs.Revision, r.inputs.Digest); err != nil {
+		return false, err
 	}
 	row, err := r.engine.Rows.Task(ctx, r.binding.Task.ID)
 	if err != nil {
@@ -219,7 +232,7 @@ func (r *execution) importHostReceipt(ctx context.Context, h ports.HostCheckHand
 }
 
 func (r *execution) executeHostHandoff(ctx context.Context, h ports.HostCheckHandoff, site ports.HostCheckSite, actor ports.HostCheckActor, probe ports.HostCheckProbe) (ports.HostCheckReceipt, error) {
-	if err := r.engine.ActionPolicy.Require(ports.PolicyHostCheck, &r.binding.Task.ID); err != nil {
+	if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, h.Plan.Candidate, h.Plan.InputRevision, h.Plan.InputSHA); err != nil {
 		return ports.HostCheckReceipt{}, err
 	}
 	tx := r.engine.HostCheckHandoffs

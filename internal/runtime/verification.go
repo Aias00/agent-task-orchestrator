@@ -53,7 +53,19 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	var set ports.CheckSet
 	for _, criterion := range r.task.Spec.Contract.Acceptance {
 		if criterion.Kind == ports.CommandCriterion {
-			if err := r.engine.ActionPolicy.Require(ports.PolicyHostCheck, &r.binding.Task.ID); err != nil {
+			purposeValues := []any{p.ID, r.inputs.Revision, r.inputs.Digest, criterion.ID, criterion.Checks}
+			if r.engine.ActionPolicy.Decide(ports.PolicyHostCheck) == ports.PolicyAsk {
+				candidate := p
+				candidate.Run = r.binding
+				candidate.ProducingAttempt = r.binding.Attempt
+				var docErr error
+				candidate.Document, docErr = productDocument(candidate)
+				if docErr != nil {
+					return p, set, docErr
+				}
+				r.product = &candidate
+			}
+			if err := r.engine.requirePolicy(ctx, ports.PolicyHostCheck, r.task, r.binding, purposeValues...); err != nil {
 				return p, set, err
 			}
 			break

@@ -74,10 +74,6 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		}
 		return invalid(ports.ErrBindingChanged)
 	}
-	policyErr := r.engine.ActionPolicy.Require(ports.PolicyGitPublication, &r.binding.Task.ID)
-	if policyErr != nil && (!t.Spec.PushEnabled() || !t.HostGit.PushPending) {
-		return policyErr
-	}
 	snap := ports.InputSnapshot{}
 	if t.Product.InputRevision != nil && t.Product.InputSHA256 != nil {
 		snap.Revision, snap.Digest = *t.Product.InputRevision, *t.Product.InputSHA256
@@ -100,6 +96,10 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		}
 	} else if c.Expected == "" {
 		c.Expected = c.Product.Base
+	}
+	policyErr := r.engine.requirePolicy(ctx, ports.PolicyGitPublication, t, r.binding, c.Product.ID, c.Commit, c.Ref, t.Spec.PushEnabled())
+	if policyErr != nil && (!t.Spec.PushEnabled() || !t.HostGit.PushPending) {
+		return policyErr
 	}
 	timeout := 30 * time.Second
 	if t.Spec.PushEnabled() {

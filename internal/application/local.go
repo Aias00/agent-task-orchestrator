@@ -14,6 +14,7 @@ import (
 )
 
 type Local struct {
+	ActionPolicy    contract.ActionPolicy
 	Rows            ports.TaskRows
 	Runs            ports.LocalRunTx
 	Control         ports.LocalControlTx
