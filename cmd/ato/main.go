@@ -1,4 +1,4 @@
-// Command ato is the Go transport entrypoint. Application backends are injected at integration time.
+// Command ato is the Go transport entrypoint with local composition wiring.
 package main
 
 import (
@@ -8,18 +8,27 @@ import (
 	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+
+	services, err := host.Bootstrap(ctx)
+	if err != nil {
+		os.Exit(1)
+	}
+	if handled, err := host.ServeInternalExecutor(ctx, os.Args[1:], services); handled {
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
 	opts := cli.Options{
-		Gateway: &gateway.Gateway{
-			Backend: gateway.Backend{
-				// Projector is injected at integration; nil keeps raw ports DTOs.
-			},
-		},
+		Gateway: services.Gateway,
+		Host:    services,
 		MCPMode: isMCP(os.Args[1:]),
 	}
 	os.Exit(cli.Run(ctx, opts, os.Args[1:]))
