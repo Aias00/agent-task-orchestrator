@@ -126,11 +126,12 @@ main() {
 
     if [ -n "$SKILLS_DIR" ]; then
         mkdir -p "$SKILLS_DIR/ato"
-        rm -rf -- "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates"
+        rm -rf -- "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates" "$SKILLS_DIR/ato/scripts"
         cp "$SRC/skills/ato/SKILL.md" "$SKILLS_DIR/ato/SKILL.md"
         cp -R "$SRC/skills/ato/references" "$SKILLS_DIR/ato/"
         cp -R "$SRC/skills/ato/templates" "$SKILLS_DIR/ato/"
-        find "$SKILLS_DIR/ato/SKILL.md" "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates" \
+        cp -R "$SRC/skills/ato/scripts" "$SKILLS_DIR/ato/"
+        find "$SKILLS_DIR/ato/SKILL.md" "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates" "$SKILLS_DIR/ato/scripts" \
             -type f -exec chmod 0644 {} +
     fi
 

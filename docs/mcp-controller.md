@@ -29,6 +29,8 @@ arguments, envelopes, durable mutation recovery and authorized CLI mapping.
 | `templates/server-http.example.json` | Host-only config with separate coordinator/human principals; never pass human token to clients |
 | `templates/codex-stdio.toml`, `templates/codex-http.toml` | Official-field Codex configuration examples |
 | `templates/cursor-stdio.json`, `templates/cursor-http.json` | Official-field Cursor agent configuration examples |
+| `templates/dsh-stdio.patch.yml`, `templates/dsh-http.patch.yml` | [DeepSeek Harness controller profile patches](../skills/ato/references/dsh-controller.md) |
+| `scripts/dsh_intent.py` | Private SQLite store for DSH mutation arguments, request keys and task IDs |
 
 `install.sh --skills-dir PATH` copies the entire bundle for either normal or
 editable installs; wheel data-files include the same files. Nothing auto-edits
@@ -45,6 +47,7 @@ manual checks in setup.md, not speculative runnable JSON.
 | Actual loopback + stdio | Bounded HTTP/MCP socket and CLI stdio harness with temporary stores, synthetic credentials and intercepted dispatch | Public network, reverse proxy/TLS, deployment load, OS/power crash recovery |
 | Codex CLI 0.171.0 controller | [Native qualification](codex-mcp-validation.md): actual stdio + loopback HTTP tool calls, exact replay, one real worker, synthetic STOP/resume and offline evidence verification | Requires an available mutation approval route; does not qualify Work/app, public TLS/proxy or push wakeup |
 | Cursor controller config | Official schema + installed help; template syntax, install and SDK contract tests | Actual client connection not exercised |
+| DeepSeek Harness controller | Profile and MCP client source at `e8f7b93a34` (0.2.2-rc.2) | Live client, provider tool schemas and disconnect/replay exercise pending |
 | AGY controller | Official transport fields + installed help; manual setup checklist | Secure token reference/forwarding and actual connection not exercised |
 | Grok Bot (`https://x.ai/bot`) | Product-specific official docs; manual capability checklist | Exact ATO-compatible client config/auth, durable keys, network access and actual connection not established |
 | Native notification delivery | Existing origin-aware mechanisms preserved | New MCP/API task origin does not bind/wake a native session; polling is not push |
@@ -58,9 +61,9 @@ See the [exact scope and failed initial attempt](codex-mcp-validation.md).
 
 Controller credentials have read/control only. Human credentials stay in a
 separate human-controlled channel; `ato_answer` records only actual authorized
-input linked to the Task ID and question ID. Pending questions are not acceptance
-and cannot be synthesized by bots. There are no MCP accept/recheck/cleanup/merge/
-deploy tools. No secrets belong in specs, worker subprocesses or committed examples.
+input linked to the Task ID and question ID. `ato_accept` requires human scope.
+Recheck, cleanup, merge and deploy use separate operator interfaces. No secrets
+belong in specs, worker subprocesses or committed examples.
 
 An RPC timeout never proves a write failed. Persist each new operation key before
 sending, replay only that key and exact arguments, then poll fresh task facts.
