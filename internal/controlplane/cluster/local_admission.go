@@ -77,7 +77,12 @@ func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, source
 		return nil
 	}
 	if !isParent {
-		spec, err := local.Codec.NormalizeTask(ctx, request)
+		var spec ports.FrozenSpec
+		if contract.IsWorkspace(local.WorkspaceDir, repo) {
+			spec, _, err = contract.NormalizeWorkspace(source, repo)
+		} else {
+			spec, err = local.Codec.NormalizeTask(ctx, request)
+		}
 		if err != nil {
 			return out, nil, err
 		}

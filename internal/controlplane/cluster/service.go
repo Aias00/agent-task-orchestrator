@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -483,6 +484,12 @@ func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	id, err := record.ID("task")
 	if err != nil {
 		return out, err
+	}
+	if local != nil && contract.IsWorkspace(local.WorkspaceDir, localRepo) {
+		id = filepath.Base(localRepo.Root)
+		if contract.WorkspaceRepository(local.WorkspaceDir, caller.Principal, ports.TaskID(id)).Root != localRepo.Root {
+			return out, contract.Error(ports.ErrBindingChanged, nil)
+		}
 	}
 	b := ports.TaskBinding{ID: ports.TaskID(id), Kind: ports.StandaloneTask, Repository: v.Spec.Repo, Node: node, Owner: caller.Principal}
 	f := ports.ClusterTask{Task: b, Placement: ports.Placement{Node: *node, Repo: q.RepoAlias, LocalTaskID: b.ID, Reserved: true}, Spec: *v.Spec, RawSpec: q.RawSpec}

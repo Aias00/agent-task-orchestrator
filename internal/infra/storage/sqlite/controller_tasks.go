@@ -103,7 +103,15 @@ func (s *Controller) ClusterTasks(ctx context.Context, q ports.ListRequest) (out
 	return
 }
 
-func (s *Controller) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.Duration) (out *ports.TaskLease, err error) {
+func (s *Controller) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	return s.claimTask(ctx, nil, owner, d)
+}
+
+func (s *Controller) ClaimTaskByID(ctx context.Context, id ports.TaskID, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	return s.claimTask(ctx, &id, owner, d)
+}
+
+func (s *Controller) claimTask(ctx context.Context, id *ports.TaskID, owner ports.OwnerID, d time.Duration) (out *ports.TaskLease, err error) {
 	if owner == "" || d <= 0 {
 		return nil, record.Error(ports.ErrUsage)
 	}
@@ -114,10 +122,11 @@ func (s *Controller) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.
 		l := ports.TaskLease{Owner: owner, Until: now.Add(d)}
 		e := tx.QueryRowContext(ctx, `UPDATE tasks SET owner=?,epoch=epoch+1,lease_ns=? WHERE id=(
  SELECT id FROM tasks t WHERE (lease_ns IS NULL OR lease_ns<=?) AND
+ (? IS NULL OR id=?) AND
  (reserved OR json_extract(document,'$.Status')='reconciling' OR EXISTS(SELECT 1 FROM commands WHERE task=t.id AND state IN ('pending','dispatch_unknown')))
  ORDER BY (EXISTS(SELECT 1 FROM commands WHERE task=t.id AND kind='stop' AND state IN ('pending','dispatch_unknown'))
  AND (json_extract(document,'$.Fault') IS NULL OR updated<?)) DESC,updated,id LIMIT 1)
- RETURNING id,epoch`, owner, l.Until.UnixNano(), now.UnixNano(), now.Add(-2*time.Second).UnixNano()).Scan(&l.TaskID, &l.Epoch)
+ RETURNING id,epoch`, owner, l.Until.UnixNano(), now.UnixNano(), id, id, now.Add(-2*time.Second).UnixNano()).Scan(&l.TaskID, &l.Epoch)
 		if e == sql.ErrNoRows {
 			return nil
 		}

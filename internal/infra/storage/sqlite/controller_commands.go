@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -184,6 +185,11 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		t, payload, e := s.admit(tx, a)
 		if e != nil {
 			return e
+		}
+		if a.Kind == ports.CommandSubmit && s.embedded != "" && t.Spec.Base == contract.WorkspaceBase {
+			if e = s.seedMaterials(tx, t.ClusterTask, i.Caller); e != nil {
+				return e
+			}
 		}
 		cmd, e := s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
 		if e != nil {

@@ -146,7 +146,7 @@ func (a *Local) PrepareProjectSubmission(ctx context.Context, c ports.Caller, so
 		if err := a.workspaceAuthorized(call, c, ports.OpSubmit, source); err != nil {
 			return nil, err
 		}
-		_, _, err := a.workspaceSpec(source, ports.Repository{})
+		_, _, err := a.WorkspaceSpec(source, ports.Repository{})
 		return nil, err
 	}
 	parent, err := contract.IsParentSpec(source.RawSpec)

@@ -614,7 +614,7 @@ func (s *Controller) WithParentFence(ctx context.Context, f ports.ParentFence, n
 				return err
 			}
 			if child.State == "launching" || child.State == "resuming" || child.State == "preparing" || child.State == "reserved" {
-				if err = s.requireWorkflowGrant(p.Task.Owner, node.Node, p.Definition.NodeRepositories[node.Node].Alias); err != nil {
+				if err = s.requireWorkflowGrant(tx, p.Task.Owner, node.Node, p.Definition.NodeRepositories[node.Node].Alias); err != nil {
 					return err
 				}
 				if err = requireParentLaunchSlot(ctx, tx, p.Task.ID, f.ChildName, node.Node); err != nil {

@@ -47,8 +47,9 @@ type StandaloneRuntime interface {
 }
 
 type Node struct {
-	AutoFetch  AutoFetchPolicy
-	fetchLocks sync.Map // Repository key to a single fetch slot.
+	WorkspaceDir string // Set only for the host-owned, in-process site.
+	AutoFetch    AutoFetchPolicy
+	fetchLocks   sync.Map // Repository key to a single fetch slot.
 
 	Binding           ports.NodeBinding
 	Authority         NodeAuthority
@@ -63,6 +64,7 @@ type Node struct {
 	boardAfter        ports.TaskID
 	boardMu           sync.Mutex
 	ValidatePlacement func(context.Context, ports.FrozenSpec, bool) error
+	ReconcileExecutor func(context.Context, ports.ClusterTask) error
 	Parent            *ParentNode
 	HostChecks        *NodeHostChecks
 	WorkerVersions    nodeWorkerVersions
@@ -167,6 +169,9 @@ func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, so
 }
 
 func (n *Node) checkPlacement(ctx context.Context, t ports.ClusterTask) error {
+	if t.Spec.CheckFiles != nil && n.WorkspaceDir == "" {
+		return contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+	}
 	repo, err := n.lookupRepository(ctx, t.Placement.Repo)
 	if err != nil || t.Placement.Node != n.Binding || t.Spec.Repo != repo || t.Placement.LocalTaskID == "" {
 		return contract.Error(ports.ErrBindingChanged, &t.Task.ID)
@@ -409,6 +414,11 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 	}
 	if err = n.checkPlacement(ctx, t); err != nil {
 		return out, err
+	}
+	if n.ReconcileExecutor != nil {
+		if err = n.ReconcileExecutor(ctx, t); err != nil {
+			return out, err
+		}
 	}
 	cmd, err := n.Authority.PendingCommand(ctx, t.Task.ID)
 	if err != nil {
