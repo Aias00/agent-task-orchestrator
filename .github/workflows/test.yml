@@ -28,6 +28,8 @@ jobs:
           node-version: '22'
       - name: Verify isolated installer handover and rollback
         run: bash packaging/go/tests/upgrade.sh
+      - name: Rehearse release packaging and publication with local fixtures
+        run: bash packaging/go/tests/release.sh
       - name: Vet Go packages
         run: go vet ./...
       - name: Locate PostgreSQL tools for the isolated storage fixture

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 
@@ -102,6 +103,32 @@ func lookupRequest(ctx context.Context, tx *sql.Tx, intent ports.RequestIntent) 
 
 func (r *Requests) FindRequest(ctx context.Context, i ports.RequestIntent) (found *ports.RequestRecord, err error) {
 	err = r.read(ctx, func(tx *sql.Tx) error { found, err = lookupRequest(ctx, tx, i); return err })
+	return
+}
+
+// UnresolvedRequests includes requests interrupted before a task was bound.
+func (r *Requests) UnresolvedRequests(ctx context.Context) (out []ports.Incident, err error) {
+	err = r.read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT coalesce(task_id,''),operation FROM requests
+			WHERE state <> 'complete' ORDER BY created_at,principal,key_hash`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			item := ports.Incident{State: ports.EffectUnknown, Reason: ports.ErrRequestUnresolved}
+			var op string
+			if err := rows.Scan(&item.Ref.TaskID, &op); err != nil {
+				return err
+			}
+			item.Detail, err = json.Marshal(map[string]string{"operation": op})
+			if err != nil {
+				return err
+			}
+			out = append(out, item)
+		}
+		return rows.Err()
+	})
 	return
 }
 

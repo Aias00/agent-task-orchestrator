@@ -188,6 +188,35 @@ func (n *Node) ReadCommand(ctx context.Context, f ports.NodeFence, c ports.Comma
 	return
 }
 
+// PendingCommands reports the identities retained by the node's effect journal.
+func (n *Node) PendingCommands(ctx context.Context) (out []ports.CommandRecord, err error) {
+	err = n.read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT id,task_id,digest,state FROM commands WHERE state <> 'recorded' ORDER BY rowid")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var command ports.CommandRecord
+			var state string
+			if err := rows.Scan(&command.ID, &command.TaskID, &command.Digest, &state); err != nil {
+				return err
+			}
+			switch state {
+			case "reserved":
+				command.State = ports.CommandPending
+			case "launching":
+				command.State = ports.CommandUnknown
+			default:
+				return record.Error(ports.ErrStateCorrupt)
+			}
+			out = append(out, command)
+		}
+		return rows.Err()
+	})
+	return
+}
+
 func (n *Node) LastRun(ctx context.Context, id ports.TaskID) (run *ports.RunID, err error) {
 	err = n.read(ctx, func(tx *sql.Tx) error {
 		e := tx.QueryRowContext(ctx, `SELECT run FROM (

@@ -12,16 +12,52 @@ import (
 // RuntimeRun reads the active run and its version declaration from one
 // snapshot. The caller separately observes liveness for that exact identity.
 func (s *Local) RuntimeRun(ctx context.Context, id ports.TaskID) (run *ports.RunRecord, owner *ports.RuntimeInstance, err error) {
+	run, owner, _, err = s.runtimeTask(ctx, id, false)
+	return
+}
+
+// RuntimeTask reads the run and any handover blocker from the same task snapshot.
+func (s *Local) RuntimeTask(ctx context.Context, id ports.TaskID) (*ports.RunRecord, *ports.RuntimeInstance, *ports.Incident, error) {
+	return s.runtimeTask(ctx, id, true)
+}
+
+func (s *Local) runtimeTask(ctx context.Context, id ports.TaskID, inventory bool) (run *ports.RunRecord, owner *ports.RuntimeInstance, incident *ports.Incident, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		task, e := s.task(ctx, tx, id)
-		if e != nil || task.active == nil {
+		if e != nil {
 			return e
+		}
+		if inventory {
+			// An archived worktree is stable for handover, but still prevents
+			// PrepareRun until restored. Keep checking its effect ledger.
+			handover := task
+			if handover.WorktreeState == "archived" {
+				handover.WorktreeState = ""
+			}
+			var api *ports.APIError
+			switch e := s.idle(ctx, tx, handover); {
+			case e == nil, record.Is(e, ports.ErrBusy):
+			case errors.As(e, &api) && (api.Code == ports.ErrCleanupBlocked || api.Code == ports.ErrExecutionUnknown ||
+				api.Code == ports.ErrInputDeliveryUnknown || api.Code == ports.ErrACPXDeliveryUnknown):
+				incident = &ports.Incident{
+					Ref:   ports.EventRef{SourceInstance: s.instance, TaskID: id, RunID: task.active},
+					State: ports.EffectUnknown, Reason: api.Code,
+				}
+			default:
+				return e
+			}
+		}
+		if task.active == nil {
+			return nil
 		}
 		current, e := s.run(ctx, tx, task, *task.active)
 		if e != nil || current.State == ports.RunSettled && current.Child == nil {
 			return e
 		}
 		run = &current
+		if incident != nil {
+			incident.Run = current.Binding
+		}
 		if current.Executor == nil {
 			return nil
 		}

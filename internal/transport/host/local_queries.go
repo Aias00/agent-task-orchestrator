@@ -1142,7 +1142,8 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 			Role: "reporting_code", Version: Version, Schema: ports.LocalSchemaVersion,
 			Handover: ports.RuntimeHandoverVersion, Policy: ports.ObserverOnly,
 		}},
-		Draining: draining, Observer: &observer,
+		Draining: draining, Observer: &observer, ActiveRuns: []ports.RunRecord{},
+		Unresolved: []ports.Incident{}, PendingCommands: []ports.CommandRecord{},
 	}
 	rows, err := q.Store.Tasks(ctx, nil)
 	if err != nil {
@@ -1156,9 +1157,12 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 				continue
 			}
 		}
-		run, owner, err := q.Store.RuntimeRun(ctx, id)
+		run, owner, incident, err := q.Store.RuntimeTask(ctx, id)
 		if err != nil {
 			return ports.RuntimeReport{}, err
+		}
+		if incident != nil {
+			report.Unresolved = append(report.Unresolved, *incident)
 		}
 		if run == nil {
 			continue
@@ -1171,6 +1175,33 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 				owner.State = ports.ObservationWitnessed
 			}
 			report.RunOwners = append(report.RunOwners, ports.RuntimeRunOwner{TaskID: id, RunID: run.Binding.RunID, Runtime: *owner})
+		}
+	}
+	// Host-wide journals can include unbound requests or cluster task IDs.
+	// Their inventory is only available to the local operator.
+	if c == auth.LocalCaller() {
+		journal, ok := q.App.Journal.(*sqlite.Requests)
+		if !ok || journal == nil {
+			return ports.RuntimeReport{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		requests, err := journal.UnresolvedRequests(ctx)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		report.Unresolved = append(report.Unresolved, requests...)
+		if _, err := os.Stat(q.Layout.NodeJournalDB); err == nil {
+			node, err := sqlite.OpenNode(ctx, q.Layout.NodeJournalDB, nil, true)
+			if err != nil {
+				return ports.RuntimeReport{}, err
+			}
+			defer node.Close()
+			commands, err := node.PendingCommands(ctx)
+			if err != nil {
+				return ports.RuntimeReport{}, err
+			}
+			report.PendingCommands = append(report.PendingCommands, commands...)
+		} else if !os.IsNotExist(err) {
+			return ports.RuntimeReport{}, err
 		}
 	}
 	return report, nil

@@ -1,0 +1,89 @@
+name: Publish Go release assets
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full commit SHA resolved by the selected version tag
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin/arm64
+            artifact: darwin-arm64
+          - runner: ubuntu-24.04
+            target: linux/amd64
+            artifact: linux-amd64
+          - runner: ubuntu-24.04
+            target: linux/arm64
+            artifact: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      TAG: ${{ github.ref_name }}
+      SOURCE: ${{ inputs.source_commit }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Verify tag and source commit
+        run: bash packaging/go/release-assets.sh ref "$TAG" "$SOURCE" "$GITHUB_REF" "$GITHUB_SHA"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build from the selected commit
+        shell: bash
+        run: |
+          runner_temp=$(cd -P "$RUNNER_TEMP" && pwd)
+          mkdir -m 0700 "$runner_temp/go-build-output"
+          bash packaging/go/release.sh "${TAG#v}" "$(pwd -P)" "$SOURCE" "$TARGET" "$runner_temp/go-build-output/bundle"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-bundle-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/go-build-output/bundle/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      SOURCE: ${{ inputs.source_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Recheck tag and source commit
+        run: bash packaging/go/release-assets.sh ref "$TAG" "$SOURCE" "$GITHUB_REF" "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: go-bundle-*
+          path: ${{ runner.temp }}/go-bundles
+      - name: Assemble and verify all release assets
+        shell: bash
+        run: |
+          bash packaging/go/release-assets.sh collect "$TAG" "$SOURCE" "$RUNNER_TEMP/go-bundles" "$RUNNER_TEMP/go-release"
+          bash packaging/go/release-assets.sh plan "$TAG" "$SOURCE" "$RUNNER_TEMP/go-release" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/go/release-assets.sh publish "$TAG" "$SOURCE" "$RUNNER_TEMP/go-release" "$GITHUB_REPOSITORY"

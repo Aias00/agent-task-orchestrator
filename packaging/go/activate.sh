@@ -1,232 +1,715 @@
 #!/usr/bin/env bash
 # Activate a staged pair of verified/built binaries for one local ATO instance.
 set -eo pipefail
+export LC_ALL=C
 umask 077
 die() { printf 'ATO upgrade: %s\n' "$*" >&2; exit 1; }
-[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--launch-agent PLIST | --user-unit UNIT] ...'
+[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] ...'
 candidate=$1
 webhook=$2
 bindir=$3
 shift 3
-[[ -n $bindir && -x "$candidate" && -x "$webhook" ]] || die 'candidate executables are missing'
+[[ -n $bindir && -x $candidate && -x $webhook ]] || die 'candidate executables are missing'
 version=$("$candidate" --version)
 [[ $version == 'ato '* ]] || die 'candidate version could not be verified'
 mkdir -p "$bindir"
 bindir=$(cd -P "$bindir" && pwd)
 cli=$bindir/ato
+hook=$bindir/ato-webhook
 lock=$bindir/.ato-upgrade.lock
-mkdir "$lock" || die "another upgrade is active or requires reconciliation: $lock"
 old_observer=0
 restore_admission=0
+observer_started=0
+opening=0
+committed=0
+locked=0
+skill_locked=0
+skill_touched=0
+skill_had_old=0
 changed=()
 stopped=()
 started=()
 service_ids=()
 service_files=()
+service_running=()
+service_pids=()
+service_births=()
+requested_agents=()
+requested_units=()
+skill_source=
+skills_dir=
+no_services=0
 os=$(uname -s)
 domain=gui/$(id -u)
-run_json() { "$@" | jq -e 'select(.ok == true) | .data'; }
-unit_action() {
-    local action=$1 i=$2
+run_json() { "$@" | jq -es 'select(length == 1 and .[0].ok == true) | .[0].data'; }
+runtime() { run_json "$1" system runtime-status; }
+admission() {
+    jq -er '(if has("Draining") then .Draining else .maintenance.draining end) |
+        if . == true then "draining" elif . == false then "open" else error("unknown admission") end'
+}
+observer_state() {
+    jq -er '(.Observer // .observer) | objects |
+        if has("Process") then
+            (if .Process == null then "stopped" elif (.Process.PID | numbers) > 1 then "live" else error("unknown observer") end)
+        elif .state == "stopped" then "stopped"
+        elif (.pid | numbers) > 1 then "live" else error("unknown observer") end'
+}
+check_idle() {
+    local snapshot=$1 reader=$2 state proof
+    state=$(jq -er '
+        def cleared: type == "array" and length == 0;
+        if has("Draining") then
+            if (has("ActiveRuns") and has("Unresolved") and has("PendingCommands") | not) then "unknown"
+            elif ([.ActiveRuns, .Unresolved, .PendingCommands] | all(cleared)) then "idle"
+            elif ([.ActiveRuns, .Unresolved, .PendingCommands] | all(. == null or cleared)) then "legacy-null"
+            else "busy-or-invalid" end
+        elif .quiescent == true then "idle" else "busy-or-invalid" end' <<< "$snapshot") || return 1
+    case $state in
+        idle) return 0 ;;
+        legacy-null)
+            [[ $reader != "$candidate" ]] || return 1
+            proof=$(runtime "$candidate") || return 1
+            # v2.5.0 did not populate its pending lists. Read the same state
+            # with a compatible candidate before relying on that report.
+            [[ $(admission <<< "$proof") == "$(admission <<< "$snapshot")" ]] &&
+                jq -e '[.ActiveRuns, .Unresolved, .PendingCommands] | all(type == "array" and length == 0)' <<< "$proof" >/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+verified_drained() {
+    local snapshot
+    snapshot=$(runtime "$1") &&
+        [[ $(admission <<< "$snapshot") == draining ]] && check_idle "$snapshot" "$1"
+}
+
+# Parse only service-manager evidence for the selected account and state home.
+state_path() {
+    local home=$1 path=$2 component normalized=
+    [[ -n $path ]] || path=$home/.local/share/ato
+    case $path in '~') path=$home ;; '~/'*) path=$home/${path:2} ;; esac
+    [[ $path == /* && $path != *$'\n'* && $path != *$'\r'* ]] || return 1
+    # Match the spelling the CLI uses in stored Observer identities.
+    while [[ -n $path ]]; do
+        component=${path%%/*}
+        case $component in
+            ''|.) ;;
+            ..) normalized=${normalized%/*} ;;
+            *) normalized=$normalized/$component ;;
+        esac
+        if [[ $path != */* ]]; then break; fi
+        path=${path#*/}
+    done
+    printf '%s\n' "${normalized:-/}"
+}
+require_home() {
+    local id=$1 home=$2 path=$3 resolved
+    resolved=$(state_path "$home" "$path") ||
+        die "cannot establish ATO_HOME for $id; unload it and verify its configuration before upgrading"
+    [[ $resolved == "$state_home" ]] ||
+        die "$id uses ATO_HOME=$resolved; installer uses $state_home. Select the matching instance or coordinate all launcher users"
+}
+add_service() {
+    local id=$1 file=$2 running=$3 pid=${4:-} birth=${5:-} existing
+    for existing in "${service_ids[@]}"; do [[ $id != "$existing" ]] || return 0; done
+    service_ids+=("$id")
+    service_files+=("$file")
+    service_running+=("$running")
+    service_pids+=("$pid")
+    service_births+=("$birth")
+}
+same_launcher() {
+    [[ $1 == "$cli" || $1 == "$hook" ]] && return 0
+    [[ $1 == /* && ( ${1##*/} == ato || ${1##*/} == ato-webhook ) ]] &&
+        [[ $(cd -P "${1%/*}" 2>/dev/null && pwd) == "$bindir" ]]
+}
+pinned_launcher() {
+    if [[ -L $1 && -x $1 ]]; then realpath "$1"; else printf '%s\n' "$1"; fi
+}
+pinned_only() {
+    local real
+    ! same_launcher "$1" && [[ $1 == /* && -f $1 ]] || return 1
+    real=$(realpath "$1") || return 1
+    [[ $real == "$pinned_cli" || $real == "$pinned_hook" ]]
+}
+remember() { printf '%s\n' "$*" >> "$lock/actions"; }
+
+# launchctl distinguishes an absent job from an unsuccessful query in general.
+agent_record() {
+    local target=$1 output
+    if output=$(launchctl print "$target" 2>&1); then
+        printf '%s\n' "$output"
+    elif [[ $output == *"Could not find service "* || $output == *"Could not find specified service"* ]]; then
+        return 3
+    else return 1; fi
+}
+agent_pid() { awk '$1=="pid" && $2=="=" && $3~/^[0-9]+$/ {print $3; exit}' <<< "$1"; }
+agent_field() { awk -v key="$2" '$1==key && $2=="=" {sub(/^[^=]*= /,""); print; exit}' <<< "$1"; }
+process_birth() {
+    local output rc
+    if output=$(ps -p "$1" -o lstart= 2>&1); then
+        [[ -n $output ]] || return 1
+        printf '%s\n' "$output"
+    else
+        rc=$?
+        if [[ $rc == 1 && -z $output ]]; then return 3; fi
+        return 1
+    fi
+}
+agent_env() {
+    # Explicit job entries override inherited entries, then defaults.
+    awk -v key="$2" '
+        /^[[:space:]]*inherited environment = \{/ {rank=2; next}
+        /^[[:space:]]*default environment = \{/ {rank=1; next}
+        /^[[:space:]]*environment = \{/ {rank=3; next}
+        /^[[:space:]]*}/ {rank=0}
+        rank>=best && rank>0 && $1==key && $2=="=>" {
+            sub(/^[^>]*=> /,""); value=$0; best=rank
+        }
+        END {if (best) print value; else exit 3}' <<< "$1"
+}
+agent_arguments() {
+    awk '/^[[:space:]]*arguments = \{/ {args=1; next}
+        /^[[:space:]]*}/ {args=0}
+        args {sub(/^[[:space:]]+/, ""); print}' <<< "$1"
+}
+agent_command() {
+    local program=$1 arg
+    shift
+    agent_command_path=$program
+    agent_wrapper_home=
+    agent_wrapper_state=
+    if [[ $program == /usr/bin/env ]]; then
+        agent_command_path=
+        for arg; do
+            case $arg in
+                HOME=*) agent_wrapper_home=$arg ;;
+                ATO_HOME=*) agent_wrapper_state=$arg ;;
+                [a-zA-Z_]*=*) [[ ${arg%%=*} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1 ;;
+                /*) agent_command_path=$arg; break ;;
+                *) return 1 ;;
+            esac
+        done
+    fi
+    [[ -n $agent_command_path ]]
+}
+add_agent() {
+    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0
+    local -a argv loaded_argv
+    [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
+    config=$(plutil -convert json -o - "$file") || die "cannot inspect $file"
+    label=$(jq -er '.Label | strings' <<< "$config") || die "cannot read label from $file"
+    [[ $label =~ ^[a-zA-Z0-9._-]+$ ]] || die "invalid LaunchAgent label in $file"
+    if (( headless )); then return 0; fi
+    args=$(jq -r '([.Program] + (.ProgramArguments // []))[] | strings' <<< "$config")
+    while IFS= read -r arg; do
+        if same_launcher "$arg" || pinned_only "$arg"; then relevant=1; break; fi
+    done <<< "$args"
+    if record=$(agent_record "$domain/$label"); then :
+    else
+        rc=$?
+        if (( rc == 3 )); then return 0; fi
+        die "cannot query $domain/$label; verify the login domain and loaded jobs"
+    fi
+    if (( ! explicit && ! relevant )); then
+        args=$(agent_arguments "$record")
+        args=$(agent_field "$record" program)$'\n'$args
+        while IFS= read -r arg; do
+            if same_launcher "$arg" || pinned_only "$arg"; then
+                die "loaded $label uses this launcher but $file has changed; reconcile it before upgrading"
+            fi
+        done <<< "$args"
+        return 0
+    fi
+    (( ! no_services )) || die "$label is loaded; remove --no-services and select the correct instance"
+    jq -e '(.UserName // "") == "" and (.RootDirectory // "") == "" and
+        ((.ProgramArguments // []) | all(type == "string" and (test("[\\n\\r]") | not)))' <<< "$config" >/dev/null ||
+        die "cannot establish execution environment for $label"
+    program=$(jq -er '.Program // .ProgramArguments[0] | strings' <<< "$config") || die "missing program for $label"
+    args=$(jq -r '(.ProgramArguments // [])[1:][]' <<< "$config")
+    argv=()
+    while IFS= read -r arg; do argv+=("$arg"); done <<< "$args"
+    agent_command "$program" "${argv[@]}" || die "cannot resolve launcher for $label"
+    declared=$agent_command_path
+    pinned_only "$declared" && die "$label uses a pinned release path; unload it and update its definition before upgrading"
+    same_launcher "$declared" ||
+        die "cannot verify the launcher and ATO_HOME for $label; unload it and reconcile its wrapper before upgrading"
+    cfg_home=$agent_wrapper_home
+    cfg_path=$agent_wrapper_state
+
+    loaded=$(agent_field "$record" program)
+    args=$(agent_arguments "$record")
+    loaded_argv=()
+    while IFS= read -r arg; do loaded_argv+=("$arg"); done <<< "$args"
+    [[ $loaded == "$program" && $(agent_field "$record" path) == "$file" ]] &&
+        agent_command "$loaded" "${loaded_argv[@]:1}" &&
+        [[ $agent_command_path == "$declared" && $cfg_home == "$agent_wrapper_home" && $cfg_path == "$agent_wrapper_state" ]] ||
+        die "loaded definition for $label differs from $file; reconcile it before upgrading"
+
+    if ! home=$(agent_env "$record" HOME); then home=$login_home; fi
+    if ! path=$(agent_env "$record" ATO_HOME); then path=; fi
+    [[ $home == "$(jq -r '.EnvironmentVariables.HOME // empty' <<< "$config")" ||
+        $(jq -r '.EnvironmentVariables.HOME // empty' <<< "$config") == "" ]] ||
+        die "loaded HOME for $label differs from $file"
+    [[ $path == "$(jq -r '.EnvironmentVariables.ATO_HOME // empty' <<< "$config")" ||
+        $(jq -r '.EnvironmentVariables.ATO_HOME // empty' <<< "$config") == "" ]] ||
+        die "loaded ATO_HOME for $label differs from $file"
+    if [[ -n $cfg_home ]]; then home=${cfg_home#*=}; fi
+    if [[ -n $cfg_path ]]; then path=${cfg_path#*=}; fi
+    require_home "$label" "$home" "$path"
+    # Reloading also uses the configuration on disk and the current domain defaults.
+    path=$(jq -r '.EnvironmentVariables.ATO_HOME // empty' <<< "$config")
+    if [[ -n $cfg_path ]]; then path=${cfg_path#*=}
+    elif ! jq -e '.EnvironmentVariables | objects | has("ATO_HOME")' <<< "$config" >/dev/null; then path=$domain_state; fi
+    home=$(jq -r '.EnvironmentVariables.HOME // empty' <<< "$config")
+    if [[ -n $cfg_home ]]; then home=${cfg_home#*=}
+    elif ! jq -e '.EnvironmentVariables | objects | has("HOME")' <<< "$config" >/dev/null; then home=$domain_home; fi
+    require_home "$label after reload" "$home" "$path"
+
+    pid=$(agent_pid "$record")
+    birth=
+    running=no
+    if [[ -n $pid ]]; then
+        birth=$(process_birth "$pid") || die "cannot witness running process for $label; retry once it settles"
+        # Scheduled and event-triggered jobs may legitimately exit after reload.
+        if jq -e '(.KeepAlive != null and .KeepAlive != false) or (.RunAtLoad == true) or
+            (has("StartInterval") or has("StartCalendarInterval") or has("WatchPaths") or
+             has("QueueDirectories") or has("Sockets") or has("MachServices") | not)' <<< "$config" >/dev/null; then running=yes; fi
+    elif jq -e '.KeepAlive == true' <<< "$config" >/dev/null; then
+        die "$label is configured to stay running but has no process; restore service health before upgrading"
+    fi
+    add_service "$label" "$file" "$running" "$pid" "$birth"
+}
+account_home() {
+    local name line
+    name=$(id -un) || return 1
     if [[ $os == Darwin ]]; then
-        local target="$domain/${service_ids[i]}" record pid birth now pass
+        line=$(dscacheutil -q user -a name "$name") || return 1
+        awk '/^dir: \// {sub(/^dir: /,""); print; found=1; exit} END {if (!found) exit 1}' <<< "$line"
+    else
+        line=$(getent passwd "$name") || return 1
+        cut -d: -f6 <<< "$line"
+    fi
+}
+
+# systemctl quotes whole assignments in its property view. Parse only literal
+# values and reject unsupported forms for identity-affecting properties.
+unit_environment() {
+    jq -ner --arg vars "$1" '
+        ("[^[:space:]\"\\\\]+|\"(?:[^\"\\\\]|\\\\.)*\"") as $word |
+        ($vars | select(test("^[[:space:]]*(?:(?:" + $word + ")(?:[[:space:]]+(?:" + $word + "))*)?[[:space:]]*$"))) as $valid |
+        [$valid | scan($word)] |
+        map(select(test("^\"?(ATO_HOME|HOME)="))) |
+        map(if startswith("\"") then fromjson else . end) |
+        map(capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries'
+}
+unit_home() {
+    local id=$1 load=$2 parsed home path
+    parsed=$(unit_environment "$load") || die "cannot parse the environment for $id; verify its ATO_HOME before upgrading"
+    home=$(jq -r --arg home "$manager_home" 'if has("HOME") then .HOME else $home end' <<< "$parsed")
+    path=$(jq -r --arg path "$manager_state" 'if has("ATO_HOME") then .ATO_HOME else $path end' <<< "$parsed")
+    require_home "$id" "$home" "$path"
+}
+unit_main_home() {
+    local unit=$1 pid exe item home= path= current
+    pid=$(systemctl --user show -p MainPID --value "$unit") || return 1
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    [[ $pid != 0 ]] || return 0
+    exe=$(readlink "/proc/$pid/exe") || return 1
+    [[ $exe == "$(pinned_launcher "$cli")" || $exe == "$(pinned_launcher "$hook")" ]] || return 1
+    [[ -r /proc/$pid/environ ]] || return 1
+    while IFS= read -r -d '' item; do
+        case $item in HOME=*) home=${item#*=} ;; ATO_HOME=*) path=${item#*=} ;; esac
+    done < "/proc/$pid/environ" || return 1
+    current=$(systemctl --user show -p MainPID --value "$unit") || return 1
+    [[ $current == "$pid" && $(readlink "/proc/$pid/exe") == "$exe" ]] || return 1
+    [[ $(state_path "$home" "$path") == "$state_home" ]]
+}
+add_unit() {
+    local unit=$1 explicit=$2 command_line launch_path state environment overrides pid exe
+    local unit_pattern='^([a-zA-Z0-9_@.:-]|\\x[0-9a-fA-F]{2})+\.service$'
+    [[ $os == Linux && $unit =~ $unit_pattern && $unit != -* ]] || die "expected a systemd user service: $unit"
+    state=$(systemctl --user show -p ActiveState --value "$unit") || die "cannot query $unit"
+    [[ $state != inactive && $state != failed ]] || return 0
+    command_line=$(systemctl --user show -p ExecStart --value "$unit") || die "cannot inspect $unit"
+    launch_path=${command_line#\{ path=}
+    launch_path=${launch_path%% ;*}
+    if ! same_launcher "$launch_path"; then
+        pid=$(systemctl --user show -p MainPID --value "$unit") || die "cannot inspect main process for $unit"
+        exe=
+        if [[ $pid =~ ^[1-9][0-9]*$ ]]; then exe=$(readlink "/proc/$pid/exe") || exe=; fi
+        if (( explicit )) || pinned_only "$launch_path" || same_launcher "$exe" || pinned_only "$exe" ||
+            [[ $command_line == *"$cli"* || $command_line == *"$hook"* ||
+               $command_line == *"$pinned_cli"* || $command_line == *"$pinned_hook"* ]]; then
+            die "$unit uses an unverified wrapper or pinned path; unload it and reconcile its launcher and ATO_HOME before upgrading"
+        fi
+        return 0
+    fi
+    [[ $command_line != *'} ; { path='* ]] || die "cannot establish a single launcher for $unit"
+    [[ $state == active ]] || die "$unit is $state; retry after it settles"
+    (( ! no_services )) || die "$unit is active; remove --no-services and select the correct instance"
+    # These settings can change the state directory at next start. The current
+    # PID's environment alone cannot establish what a restart would inherit.
+    overrides=$(systemctl --user show -p EnvironmentFiles -p UnsetEnvironment -p PAMName -p RootDirectory -p RootImage -p ExecStartPre -p User --value "$unit") ||
+        die "cannot inspect execution environment for $unit"
+    [[ -z ${overrides//$'\n'/} ]] ||
+        die "cannot verify restart ATO_HOME for $unit (environment file or execution override); coordinate it manually"
+    environment=$(systemctl --user show -p Environment --value "$unit") || die "cannot inspect state home for $unit"
+    unit_home "$unit" "$environment"
+    unit_main_home "$unit" || die "cannot verify live executable and ATO_HOME for $unit; inspect the process and unit before upgrading"
+    add_service "$unit" "" yes
+}
+
+unit_action() {
+    local action=$1 i=$2 target record rc pid birth now pass stable=0 previous=
+    if [[ $os == Darwin ]]; then
+        target=$domain/${service_ids[i]}
         if [[ $action == stop ]]; then
-            if ! record=$(launchctl print "$target" 2>/dev/null); then return 0; fi
-            pid=$(awk '$1 == "pid" && $2 == "=" && $3 ~ /^[0-9]+$/ {print $3;exit}' <<< "$record")
-            birth=
-            if [[ -n $pid ]]; then birth=$(ps -p "$pid" -o lstart=) || birth=; fi
-            launchctl bootout "$target" || return 1
+            pid=${service_pids[i]}
+            birth=${service_births[i]}
+            if record=$(agent_record "$target"); then
+                pid=$(agent_pid "$record")
+                birth=
+                if [[ -n $pid ]]; then birth=$(process_birth "$pid") || return 1; fi
+                service_pids[i]=$pid
+                service_births[i]=$birth
+                launchctl bootout "$target" || return 1
+            else
+                rc=$?
+                [[ $rc == 3 ]] || return 1
+            fi
             for ((pass=0;pass<100;pass++)); do
                 now=
-                if [[ -n $birth ]]; then now=$(ps -p "$pid" -o lstart=) || now=; fi
-                if [[ -z $now || $now != "$birth" ]] && ! launchctl print "$target" >/dev/null 2>&1; then return 0; fi
+                if [[ -n $birth ]]; then
+                    if now=$(process_birth "$pid"); then :; else
+                        rc=$?
+                        [[ $rc == 3 ]] || return 1
+                    fi
+                fi
+                if agent_record "$target" >/dev/null; then :; else
+                    rc=$?
+                    if [[ $rc == 3 && ( -z $now || $now != "$birth" ) ]]; then return 0; fi
+                fi
                 sleep 0.1
             done
             return 1
-        else
-            if launchctl print "$target" >/dev/null 2>&1; then return 0; fi
-            launchctl bootstrap "$domain" "${service_files[i]}" &&
-                launchctl print "$target" >/dev/null
         fi
+        if record=$(agent_record "$target"); then :; else
+            rc=$?
+            [[ $rc == 3 ]] || return 1
+            # A signal can arrive after bootout and before the exit witness.
+            # Wait for the recorded predecessor before starting a replacement.
+            unit_action stop "$i" || return 1
+            service_pids[i]=
+            service_births[i]=
+            launchctl bootstrap "$domain" "${service_files[i]}" || return 1
+        fi
+        for ((pass=0;pass<50;pass++)); do
+            if record=$(agent_record "$target"); then
+                if [[ ${service_running[i]} == no ]]; then
+                    case $(agent_field "$record" state) in
+                        'not running'|waiting|running)
+                            service_pids[i]=$(agent_pid "$record")
+                            if [[ -n ${service_pids[i]} ]]; then
+                                service_births[i]=$(process_birth "${service_pids[i]}") || return 1
+                            fi
+                            return 0 ;;
+                    esac
+                fi
+                pid=$(agent_pid "$record")
+                if [[ -n $pid && $(agent_field "$record" state) == running ]] && birth=$(process_birth "$pid"); then
+                    service_pids[i]=$pid
+                    service_births[i]=$birth
+                    if [[ $pid/$birth != "$previous" ]]; then stable=0; fi
+                    previous=$pid/$birth
+                    (( ++stable < 10 )) || return 0
+                else
+                    stable=0
+                fi
+            fi
+            sleep 0.2
+        done
+        return 1
+    fi
+    if [[ $action == stop ]]; then
+        systemctl --user stop "${service_ids[i]}" &&
+            [[ $(systemctl --user show -p ActiveState --value "${service_ids[i]}") == inactive &&
+               $(systemctl --user show -p MainPID --value "${service_ids[i]}") == 0 ]]
     else
-        if [[ $action == stop ]]; then
-            systemctl --user stop "${service_ids[i]}" &&
-                [[ $(systemctl --user show --property=ActiveState --value "${service_ids[i]}") == inactive ]]
+        systemctl --user start "${service_ids[i]}" &&
+            systemctl --user is-active --quiet "${service_ids[i]}" &&
+            unit_main_home "${service_ids[i]}"
+    fi
+}
+
+restore_launchers() {
+    local n name saved
+    for ((n=${#changed[@]}-1;n>=0;n--)); do
+        name=${changed[n]}
+        saved=$lock/old-$name
+        if [[ -L $saved || -f $saved ]]; then
+            cp -pP "$saved" "$lock/restore-$name" &&
+                mv -f "$lock/restore-$name" "$bindir/$name" || return 1
+            if [[ -L $saved ]]; then
+                [[ -L $bindir/$name && $(readlink "$saved") == "$(readlink "$bindir/$name")" ]] || return 1
+            else
+                cmp -s "$saved" "$bindir/$name" || return 1
+            fi
         else
-            systemctl --user start "${service_ids[i]}" && systemctl --user is-active --quiet "${service_ids[i]}"
+            [[ -f $lock/absent-$name ]] && rm -f "$bindir/$name" || return 1
         fi
+    done
+}
+restore_skill() {
+    (( skill_touched )) || return 0
+    if [[ -d $skill_lock/old ]]; then
+        if [[ -e $skill_target ]]; then mv "$skill_target" "$skill_lock/discard" || return 1; fi
+        mv "$skill_lock/old" "$skill_target"
+    elif (( skill_had_old )); then
+        [[ -d $skill_target && -d $skill_lock/new ]]
+    elif [[ -d $skill_target ]]; then
+        mv "$skill_target" "$skill_lock/discard"
     fi
 }
 finish() {
-    local rc=$? i n name failed=0
-    trap - EXIT INT TERM HUP
+    local rc=$? n failed=0 snapshot
+    trap - EXIT
+    trap '' INT TERM HUP
     set +e
-    if ((rc != 0)); then
-        # Quiesce anything started on the candidate before restoring its predecessor.
+    if (( locked && !committed && rc != 0 )); then
+        if (( opening )); then
+            run_json "$cli" system drain --mode drain >/dev/null && verified_drained "$cli" || failed=1
+        fi
+        # Stop anything started on the candidate before restoring the launchers.
         for ((n=${#started[@]}-1;n>=0;n--)); do unit_action stop "${started[n]}" || failed=1; done
-        if (( observer_started )); then run_json "$cli" system observer-stop >/dev/null || failed=1; fi
+        if (( observer_started )); then
+            run_json "$cli" system observer-stop >/dev/null &&
+                snapshot=$(runtime "$cli") && [[ $(observer_state <<< "$snapshot") == stopped ]] || failed=1
+        fi
         if (( ! failed )); then
-            for ((n=${#changed[@]}-1;n>=0;n--)); do
-                name=${changed[n]}
-                if [[ -e $lock/old-$name || -L $lock/old-$name ]]; then
-                    mv -f "$lock/old-$name" "$bindir/$name" || failed=1
-                else rm -f "$bindir/$name" || failed=1; fi
-            done
+            restore_skill || failed=1
+            restore_launchers || failed=1
         fi
         if (( ! failed )); then
             for ((n=${#stopped[@]}-1;n>=0;n--)); do unit_action start "${stopped[n]}" || failed=1; done
-            if (( old_observer )); then run_json "$cli" system observer-start >/dev/null || failed=1; fi
+            if (( old_observer )); then
+                run_json "$cli" system observer-start >/dev/null &&
+                    snapshot=$(runtime "$cli") && [[ $(observer_state <<< "$snapshot") == live ]] || failed=1
+            fi
         fi
-        if (( restore_admission && ! failed )); then run_json "$cli" system drain --mode open >/dev/null || failed=1; fi
+        if (( restore_admission && ! failed )); then
+            run_json "$cli" system drain --mode open >/dev/null &&
+                snapshot=$(runtime "$cli") && [[ $(admission <<< "$snapshot") == open ]] || failed=1
+        fi
     fi
-    if ((failed)); then
-        printf 'Automatic recovery incomplete. Inspect services and saved launchers in %s before reopening admission.\n' "$lock" >&2
-    else rm -rf -- "$lock"; fi
+    if (( failed )); then
+        printf 'ATO upgrade: recovery incomplete. Reconcile admission, services and backups in %s before retrying.\n' "$lock" >&2
+        if (( skill_locked )); then printf 'Skill recovery files: %s\n' "$skill_lock" >&2; fi
+    else
+        if (( skill_locked )); then rm -rf -- "$skill_lock" || failed=1; fi
+        if (( locked && !failed )); then rm -rf -- "$lock" || failed=1; fi
+        if (( failed )); then
+            printf 'ATO upgrade: could not clean up upgrade locks; inspect %s.\n' "$lock" >&2
+            if (( rc == 0 )); then rc=1; fi
+        elif (( committed )); then
+            printf 'Activated %s in %s\n' "$version" "$bindir"
+        fi
+    fi
     exit "$rc"
 }
-observer_started=0
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+mkdir "$lock" || die "another upgrade is active or requires reconciliation: $lock"
+locked=1
+
+while (($#)); do
+    if [[ $1 == --no-services ]]; then no_services=1; shift; continue; fi
+    (($# >= 2)) && [[ -n $2 ]] || die "missing argument to $1"
+    case $1 in
+        --launch-agent) requested_agents+=("$2") ;;
+        --user-unit) requested_units+=("$2") ;;
+        --skills-source) skill_source=$2 ;;
+        --skills-dir) skills_dir=$2 ;;
+        *) die "unknown service option: $1" ;;
+    esac
+    shift 2
+done
+[[ $os == Darwin || $os == Linux ]] || die "unsupported service host: $os"
+[[ $os == Darwin || ${#requested_agents[@]} == 0 ]] || die '--launch-agent requires macOS'
+[[ $os == Linux || ${#requested_units[@]} == 0 ]] || die '--user-unit requires Linux'
+(( ! no_services || (${#requested_agents[@]} == 0 && ${#requested_units[@]} == 0) )) ||
+    die '--no-services cannot be combined with explicit services'
+[[ ( -z $skill_source && -z $skills_dir ) || ( -n $skill_source && -n $skills_dir ) ]] ||
+    die 'skill source and destination must be specified together'
+state_home=$(state_path "$HOME" "${ATO_HOME:-}") || die 'set ATO_HOME to the absolute instance directory'
+remember "state home: $state_home"
+pinned_cli=$(pinned_launcher "$cli")
+pinned_hook=$(pinned_launcher "$hook")
+existing=0
+if [[ -e $cli || -L $cli || -e $hook || -L $hook || -e $state_home/v2/ato.db ||
+      -e $state_home/tasks.db || -e $state_home/v2/tasks.db ]]; then existing=1; fi
+if (( existing || ${#requested_agents[@]} || ${#requested_units[@]} )); then
+    command -v jq >/dev/null || die 'upgrading an installed instance or selecting services requires jq'
+fi
+if [[ $os == Darwin ]]; then
+    headless=0
+    login_home=$(account_home) || login_home=
+    if (( existing || ${#requested_agents[@]} )); then
+        if domain_record=$(launchctl print "$domain" 2>&1); then :
+        elif [[ $domain_record == *"Could not find domain"* ]] || (( no_services )); then headless=1
+        else die 'cannot inventory launchd login domain; verify its jobs or use --no-services for a verified standalone instance'; fi
+    fi
+    domain_home=$(launchctl getenv HOME 2>/dev/null) || domain_home=
+    domain_state=$(launchctl getenv ATO_HOME 2>/dev/null) || domain_state=
+    if [[ -z $domain_home ]]; then domain_home=$login_home; fi
+    for file in "${requested_agents[@]}"; do add_agent "$file" 1; done
+    for file in "$HOME"/Library/LaunchAgents/*.plist; do
+        [[ -f $file ]] || continue
+        if (( headless )); then continue; fi
+        command -v jq >/dev/null || die 'inspecting LaunchAgents requires jq'
+        add_agent "$file" 0
+    done
+    if [[ -n $login_home && $login_home != "$HOME" && $headless == 0 ]]; then
+        for file in "$login_home"/Library/LaunchAgents/*.plist; do
+            [[ -f $file ]] || continue
+            command -v jq >/dev/null || die 'inspecting LaunchAgents requires jq'
+            add_agent "$file" 0
+        done
+    fi
+elif (( existing || ${#requested_units[@]} )); then
+    if units=$(systemctl --user list-units --type=service --all --full --plain --no-legend --no-pager); then
+        manager_home=
+        manager_state=
+        if [[ -n $units || ${#requested_units[@]} != 0 ]]; then
+            manager_environment=$(systemctl --user show-environment) || die 'cannot query systemd manager environment'
+            while IFS= read -r line; do
+                case $line in
+                    HOME=*|ATO_HOME=*)
+                        value=${line#*=}
+                        if [[ $value == "'"*"'" ]]; then value=${value:1:${#value}-2}; fi
+                        [[ $value != *"'"* && $value != *'"'* && $value != *'\'* ]] ||
+                            die 'cannot parse systemd manager HOME or ATO_HOME'
+                        case $line in HOME=*) manager_home=$value ;; ATO_HOME=*) manager_state=$value ;; esac ;;
+                esac
+            done <<< "$manager_environment"
+            if [[ -z $manager_home ]]; then manager_home=$(account_home) || manager_home=; fi
+        fi
+        for unit in "${requested_units[@]}"; do add_unit "$unit" 1; done
+        while read -r unit _; do
+            [[ -n $unit ]] || continue
+            add_unit "$unit" 0
+        done <<< "$units"
+    elif (( ! no_services )); then
+        die 'cannot inventory systemd user services; restore the user bus or use --no-services after verifying no services use the launchers'
+    fi
+fi
+
+[[ -x $cli || ( $existing == 0 && ${#service_ids[@]} == 0 ) ]] ||
+    die "existing launchers or state need the previous CLI at $cli for handover"
 
 for name in ato ato-webhook; do
     path=$bindir/$name
     [[ ! -e $path || -f $path ]] || die "unexpected destination: $path"
     [[ ! -L $path || -f $path ]] || die "dangling launcher: $path"
-    if [[ -f $path ]]; then cp -pP "$path" "$lock/old-$name"; fi
+    if [[ -f $path ]]; then cp -pP "$path" "$lock/old-$name"; else touch "$lock/absent-$name"; fi
 done
 install -m 0755 "$candidate" "$lock/new-ato"
 install -m 0755 "$webhook" "$lock/new-ato-webhook"
-add_service() {
-    local id=$1 file=$2 existing
-    for existing in "${service_ids[@]}"; do [[ $id != "$existing" ]] || return 0; done
-    service_ids+=("$id")
-    service_files+=("$file")
-}
-pinned_launcher() {
-    local stable=$1
-    if [[ -L $stable && -x $stable ]]; then
-        realpath "$stable"
-    else printf '%s\n' "$stable"; fi
-}
-add_agent() {
-    local file=$1 label
-    [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
-    label=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$file") || die "cannot read label from $file"
-    [[ $label =~ ^[a-zA-Z0-9._-]+$ ]] || die "invalid LaunchAgent label"
-    if launchctl print "$domain/$label" >/dev/null 2>&1; then add_service "$label" "$file"; fi
-}
-add_unit() {
-    local unit=$1 state
-    [[ $os == Linux && $unit =~ ^[a-zA-Z0-9_@.-]+\.service$ && $unit != -* ]] || die "expected a systemd user service: $unit"
-    state=$(systemctl --user show --property=ActiveState --value "$unit") || die "cannot query $unit"
-    case $state in active) add_service "$unit" "" ;; inactive|failed) ;; *) die "$unit is $state; retry after it settles" ;; esac
-}
-while (($#)); do
-    (($# >= 2)) || die "missing argument to $1"
-    case $1 in --launch-agent) add_agent "$2" ;; --user-unit) add_unit "$2" ;; *) die "unknown service option: $1" ;; esac
-    shift 2
-done
 
-# Discover jobs using this stable launcher, including launchd's exec-env wrapper.
-# Explicit options cover site-specific wrapper scripts not visible to the manager.
-if [[ -x $cli || -x $bindir/ato-webhook ]]; then
-    command -v jq >/dev/null || die 'upgrading an installed instance requires jq'
-    state_home=${ATO_HOME:-$HOME/.local/share/ato}
-    pinned_cli=$(pinned_launcher "$cli")
-    pinned_hook=$(pinned_launcher "$bindir/ato-webhook")
-    if [[ $os == Darwin ]]; then
-        for file in "$HOME"/Library/LaunchAgents/*.plist; do
-            [[ -f $file ]] || continue
-            config=$(plutil -convert json -o - "$file") || die "cannot inspect $file"
-            args='([.Program] + (.ProgramArguments // [])) | any(. == $c or . == $w)'
-            if jq -e --arg c "$cli" --arg w "$bindir/ato-webhook" "$args" <<< "$config" >/dev/null; then
-                other=$(jq -r '.EnvironmentVariables.ATO_HOME // empty' <<< "$config")
-                if [[ -n $other && $other != "$state_home" ]]; then
-                    label=$(jq -er '.Label' <<< "$config")
-                    if launchctl print "$domain/$label" >/dev/null 2>&1; then die "$label shares this launcher with a different ATO_HOME; coordinate both instances before upgrading"; fi
-                else add_agent "$file"; fi
-            elif jq -e --arg c "$pinned_cli" --arg w "$pinned_hook" "$args" <<< "$config" >/dev/null; then
-                label=$(jq -er '.Label' <<< "$config")
-                if launchctl print "$domain/$label" >/dev/null 2>&1; then die "$label uses a pinned release path; unload it and update its definition before activating"; fi
-            fi
+if [[ -n $skills_dir ]]; then
+    skill_source=$(cd -P "$skill_source" && pwd) || die 'cannot resolve skill source'
+    mkdir -p "$skills_dir"
+    skills_dir=$(cd -P "$skills_dir" && pwd)
+    skill_target=$skills_dir/ato
+    if [[ -d $skill_target && $(cd -P "$skill_target" && pwd) == "$skill_source" ]]; then
+        skills_dir=
+    else
+        case $skill_target/ in "$bindir/"*) die 'skill destination must be outside the launcher directory' ;; esac
+        case $bindir/ in "$skill_target/"*) die 'launcher directory must be outside the skill destination' ;; esac
+        [[ ! -L $skill_target && ( ! -e $skill_target || -d $skill_target ) ]] || die "unsafe skill destination: $skill_target"
+        [[ -f $skill_source/SKILL.md ]] || die 'skill source is missing SKILL.md'
+        for item in references templates scripts; do
+            [[ -d $skill_source/$item && ! -L $skill_source/$item ]] || die "skill source is missing $item"
         done
-    elif [[ $os == Linux && -n ${XDG_RUNTIME_DIR:-} && -S $XDG_RUNTIME_DIR/bus ]]; then
-        units=$(systemctl --user list-units --type=service --state=active --plain --no-legend --no-pager) || die 'cannot inventory systemd user services'
-        while read -r unit _; do
-            [[ -n $unit ]] || continue
-            command_line=$(systemctl --user show -p ExecStart --value "$unit") || die "cannot inspect $unit"
-            case "$command_line" in
-                *"path=$cli ;"*|*"path=$bindir/ato-webhook ;"*)
-                    environment=$(systemctl --user show -p Environment --value "$unit") || die "cannot inspect state home for $unit"
-                    if [[ " $environment " == *" ATO_HOME="* && " $environment " != *" ATO_HOME=$state_home "* ]]; then
-                        die "$unit shares this launcher with a different ATO_HOME; coordinate both instances before upgrading"
-                    fi
-                    add_unit "$unit" ;;
-                *"path=$pinned_cli ;"*|*"path=$pinned_hook ;"*) die "$unit uses a pinned release path; stop it and update its definition before activating" ;;
-            esac
-        done <<< "$units"
+        skill_lock=$skills_dir/.ato-skill-upgrade.lock
+        mkdir "$skill_lock" || die "skill upgrade is active or requires reconciliation: $skill_lock"
+        skill_locked=1
+        if [[ -d $skill_target ]]; then
+            skill_had_old=1
+            cp -pR "$skill_target" "$skill_lock/new"
+        else mkdir "$skill_lock/new"; fi
+        for item in SKILL.md references templates scripts; do
+            rm -rf -- "$skill_lock/new/$item"
+            cp -pR "$skill_source/$item" "$skill_lock/new/$item"
+        done
+        find "$skill_lock/new/SKILL.md" "$skill_lock/new/references" "$skill_lock/new/templates" "$skill_lock/new/scripts" -type f -exec chmod 0644 {} +
+        remember "skill backup: $skill_lock"
     fi
 fi
-state_root=${ATO_HOME:-$HOME/.local/share/ato}/v2
-[[ -x $cli || ( ! -e $state_root/ato.db && ! -e $state_root/tasks.db && ${#service_ids[@]} == 0 ) ]] ||
-    die "existing instance needs its previous CLI at $cli for handover"
 
-runtime() { run_json "$cli" system runtime-status; }
-idle() {
-    jq -e 'if has("Draining") then
-        (has("ActiveRuns") and has("Unresolved") and has("PendingCommands") and
-         (.ActiveRuns|length)==0 and (.Unresolved|length)==0 and (.PendingCommands|length)==0)
-        else .quiescent == true end' >/dev/null
-}
-draining() { jq -e 'if has("Draining") then .Draining else .maintenance.draining end' >/dev/null; }
-observer_state() {
-    runtime | jq -er '(.Observer // .observer) |
-        if has("Process") then (if .Process == null then "stopped" elif (.Process.PID | type) == "number" then "live" else error("unknown observer") end)
-        elif .state == "stopped" then "stopped" elif (.pid|type) == "number" then "live" else error("unknown observer") end'
-}
 if [[ -x $cli ]]; then
-    before=$(runtime) || die 'cannot inspect old runtime'
-    idle <<< "$before" || die 'active or unresolved work; finish or reconcile it, then retry'
-    if ! draining <<< "$before"; then
+    before=$(runtime "$cli") || die 'cannot inspect old runtime'
+    original=$(admission <<< "$before") || die 'cannot establish old admission state'
+    observer_state <<< "$before" >/dev/null || die 'cannot establish old Observer state'
+    check_idle "$before" "$cli" || die 'active or unresolved work, or incomplete runtime evidence; reconcile it before retrying'
+    remember "original admission: $original"
+    if [[ $original == open ]]; then
         restore_admission=1
+        remember 'draining'
         run_json "$cli" system drain --mode drain >/dev/null || die 'failed to drain old runtime'
     fi
-    after=$(runtime)
-    draining <<< "$after" && idle <<< "$after" || die 'old runtime did not drain cleanly'
+    verified_drained "$cli" || die 'old runtime did not drain cleanly'
     for ((i=0;i<${#service_ids[@]};i++)); do
         stopped+=("$i")
+        remember "stopping ${service_ids[i]}"
         unit_action stop "$i" || die "failed to unload ${service_ids[i]}"
     done
-    observed=$(observer_state) || die 'cannot inspect old Observer'
+    after=$(runtime "$cli") || die 'cannot inspect old Observer'
+    observed=$(observer_state <<< "$after") || die 'cannot inspect old Observer'
     if [[ $observed == live ]]; then
         old_observer=1
+        remember 'stopping Observer'
         run_json "$cli" system observer-stop >/dev/null || die 'failed to stop old Observer'
     fi
-    observed=$(observer_state) || die 'cannot verify old Observer'
-    [[ $observed == stopped ]] || die 'old Observer still live'
-    after=$(runtime)
-    draining <<< "$after" && idle <<< "$after" || die 'old runtime no longer quiescent'
+    after=$(runtime "$cli") || die 'cannot verify old Observer'
+    [[ $(observer_state <<< "$after") == stopped ]] || die 'old Observer still live'
+    verified_drained "$cli" || die 'old runtime no longer quiescent'
 fi
 
 for name in ato ato-webhook; do
-    mv -f "$lock/new-$name" "$bindir/$name"
     changed+=("$name")
+    remember "replacing $name"
+    mv -f "$lock/new-$name" "$bindir/$name"
 done
-[[ $("$cli" --version) == "$version" ]] || die 'installed CLI reports a different version'
+[[ $("$cli" --version) == "$version" ]] && cmp -s "$candidate" "$cli" && cmp -s "$webhook" "$hook" ||
+    die 'installed launchers differ from the candidates'
 if [[ -e $lock/old-ato || -L $lock/old-ato ]]; then
-    after=$(runtime)
-    draining <<< "$after" && idle <<< "$after" || die 'new runtime cannot verify drained state'
+    verified_drained "$cli" || die 'new runtime cannot verify drained state'
+fi
+if (( skill_locked )); then
+    skill_touched=1
+    remember 'replacing skill'
+    if (( skill_had_old )); then mv "$skill_target" "$skill_lock/old"; fi
+    mv "$skill_lock/new" "$skill_target"
 fi
 for ((n=${#stopped[@]}-1;n>=0;n--)); do
     i=${stopped[n]}
     started+=("$i")
+    remember "starting ${service_ids[i]}"
     unit_action start "$i" || die "failed to restart ${service_ids[i]}"
 done
 if ((old_observer)); then
     observer_started=1
+    remember 'starting Observer'
     run_json "$cli" system observer-start >/dev/null
-    [[ $(observer_state) == live ]] || die 'new Observer not ready'
+    after=$(runtime "$cli")
+    [[ $(observer_state <<< "$after") == live ]] || die 'new Observer not ready'
 fi
-if ((restore_admission)); then run_json "$cli" system drain --mode open >/dev/null; fi
-printf 'Activated %s in %s\n' "$version" "$bindir"
+if ((restore_admission)); then
+    opening=1
+    remember 'opening admission'
+    run_json "$cli" system drain --mode open >/dev/null
+    after=$(runtime "$cli")
+    [[ $(admission <<< "$after") == open ]] || die 'new runtime did not reopen admission'
+fi
+committed=1

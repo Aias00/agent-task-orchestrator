@@ -1,28 +1,50 @@
 #!/usr/bin/env bash
-# Exercise an actual activation with synthetic CLI state. Never operate on a host instance.
+# Exercise activation and source install with isolated state and service-manager fixtures.
 set -euo pipefail
 base=$(cd "$(dirname "$0")/.." && pwd)
-root=$(mktemp -d)
+repo=$(cd "$base/../.." && pwd)
+root=$(mktemp -d "${TMPDIR:-/tmp}/ato-upgrade-test.XXXXXXXX")
+root=$(cd "$root" && pwd -P)
 trap 'rm -rf -- "$root"' EXIT
-export HOME="$root/home" ATO_HOME="$root/state" XDG_RUNTIME_DIR="$root/no-user-bus"
-mkdir -p "$HOME" "$ATO_HOME" "$root/old" "$root/new" "$root/bin"
+export REAL_MV=$(command -v mv) REAL_CP=$(command -v cp) REAL_UNAME=$(command -v uname)
+export PATH="$root/shims:$PATH" UPGRADE_ROOT=$root
+unset ATO_INSTALL_REF
+mkdir -p "$root/shims" "$root/old" "$root/new"
 cat > "$root/template" <<'CLI'
 #!/usr/bin/env bash
 set -eu
 version=VERSION
 if [[ $1 == --version ]]; then echo "ato $version"; exit; fi
-echo "$version $*" >> "$ATO_HOME/log"
+state=${ATO_HOME:-$HOME/.local/share/ato}
+echo "$version $*" >> "$state/log"
 case "$2" in
 runtime-status)
-    if [[ $version == new && -f $ATO_HOME/fail ]]; then exit 1; fi
-    drain=false; active=null; process=null
-    [[ ! -f $ATO_HOME/drain ]] || drain=true
-    [[ ! -f $ATO_HOME/busy ]] || active='[{}]'
-    [[ ! -f $ATO_HOME/live ]] || process='{"PID":1234}'
-    printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,"PendingCommands":null,"Unresolved":null,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$process";;
-drain) if [[ $4 == open ]]; then rm -f "$ATO_HOME/drain"; else touch "$ATO_HOME/drain"; fi; echo '{"ok":true,"data":{}}';;
-observer-stop) rm -f "$ATO_HOME/live"; echo '{"ok":true,"data":{}}';;
-observer-start) touch "$ATO_HOME/live"; echo '{"ok":true,"data":{}}';;
+    if [[ $version == new && -f $state/fail ]]; then exit 1; fi
+    if [[ -f $state/query-fail ]]; then exit 1; fi
+    drain=false; active='[]'; pending='[]'; unresolved='[]'; process=null; fields=
+    [[ ! -f $state/drain ]] || drain=true
+    [[ ! -f $state/busy ]] || active='[{}]'
+    [[ ! -f $state/unresolved ]] || unresolved='[{}]'
+    [[ ! -f $state/pending ]] || pending='[{}]'
+    [[ ! -f $state/live ]] || process='{"PID":1234}'
+    if [[ $version == old && -f $state/legacy-null ]]; then pending=null; unresolved=null; fi
+    if [[ -f $state/bad-new && $version == new ]]; then pending=null; fi
+    if [[ ! -f $state/missing ]]; then fields="\"Unresolved\":$unresolved,"; fi
+    printf '{"ok":true,"data":{"Draining":%s,"ActiveRuns":%s,%s"PendingCommands":%s,"Observer":{"Process":%s}}}\n' "$drain" "$active" "$fields" "$pending" "$process";;
+drain)
+    if [[ $4 == open ]]; then
+        rm -f "$state/drain"
+        if [[ $version == new && ${FAULT:-} == open ]]; then touch "$state/busy"; kill -TERM "$PPID"; fi
+    else touch "$state/drain"; fi
+    echo '{"ok":true,"data":{}}';;
+observer-stop)
+    rm -f "$state/live"
+    if [[ $version == old && ${FAULT:-} == observer-stop ]]; then kill -TERM "$PPID"; fi
+    echo '{"ok":true,"data":{}}';;
+observer-start)
+    touch "$state/live"
+    if [[ $version == new && ${FAULT:-} == observer-start ]]; then kill -TERM "$PPID"; fi
+    echo '{"ok":true,"data":{}}';;
 *) exit 1 ;;
 esac
 CLI
@@ -31,24 +53,371 @@ for v in old new; do
     chmod +x "$root/$v/ato"
     cp "$root/$v/ato" "$root/$v/ato-webhook"
 done
-activate() { bash "$base/activate.sh" "$root/new/ato" "$root/new/ato-webhook" "$root/bin"; }
-ln -s ../old/ato "$root/bin/ato"
-ln -s ../old/ato-webhook "$root/bin/ato-webhook"
-touch "$ATO_HOME/busy" "$ATO_HOME/live"
-if activate; then exit 1; fi
-[[ ! -e $ATO_HOME/drain && -e $ATO_HOME/live && -L $root/bin/ato ]]
-! grep -q 'observer-stop' "$ATO_HOME/log" || exit 1
-rm "$ATO_HOME/busy"
-touch "$ATO_HOME/fail"
-if activate; then exit 1; fi
-[[ ! -e $ATO_HOME/drain && -e $ATO_HOME/live && -L $root/bin/ato && -L $root/bin/ato-webhook ]]
-[[ $("$root/bin/ato" --version) == 'ato old' ]]
-rm "$ATO_HOME/fail"
-: > "$ATO_HOME/log"
+
+cat > "$root/shims/uname" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == -s ]]; then echo "$TEST_OS"; else exec "$REAL_UNAME" "$@"; fi
+SH
+cat > "$root/shims/systemctl" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == --user && $TEST_OS == Linux ]]
+shift
+case $1 in
+list-units)
+    [[ -f $CASE/bus ]] || { echo 'Failed to connect to bus: fixture' >&2; exit 1; }
+    if [[ -f $CASE/unit ]]; then echo 'ato.service loaded active exited ATO fixture'; fi ;;
+show-environment)
+    [[ ! -f $CASE/manager-env-fail ]] || exit 1
+    printf 'HOME=%s\n' "$HOME"
+    if [[ -f $CASE/manager-state ]]; then cat "$CASE/manager-state"; fi ;;
+show)
+    prop=$3
+    case $prop in
+        ExecStart) printf '{ path=%s ; argv[]=%s serve ; }\n' "$CASE/bin/ato" "$CASE/bin/ato" ;;
+        ActiveState) if [[ -f $CASE/unit ]]; then echo active; else echo inactive; fi ;;
+        MainPID) echo 0 ;;
+        Environment) if [[ -f $CASE/unit-env ]]; then cat "$CASE/unit-env"; fi ;;
+        EnvironmentFiles) if [[ -f $CASE/env-file ]]; then echo '/opaque.env (ignore_errors=no)'; fi ;;
+        *) exit 1 ;;
+    esac ;;
+stop) rm -f "$CASE/unit"; echo stop >> "$CASE/service-log" ;;
+start) touch "$CASE/unit"; echo start >> "$CASE/service-log" ;;
+is-active) [[ -f $CASE/unit ]] ;;
+*) exit 1 ;;
+esac
+SH
+cat > "$root/shims/launchctl" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ $TEST_OS == Darwin ]]
+agent=$HOME/Library/LaunchAgents/test.ato.plist
+case $1 in
+getenv)
+    case $2 in HOME) echo "$HOME";; ATO_HOME) [[ ! -f $CASE/domain-state ]] || cat "$CASE/domain-state";; esac ;;
+print)
+    if [[ $2 != */test.ato ]]; then echo 'synthetic GUI domain'; exit 0; fi
+    [[ ! -f $CASE/agent-query-fail ]] || { echo 'Permission denied' >&2; exit 1; }
+    [[ -f $CASE/agent ]] || { echo 'Could not find service "test.ato" in domain' >&2; exit 113; }
+    program=$(jq -r '.Program // .ProgramArguments[0]' "$agent")
+    printf 'fixture = {\n\tpath = %s\n\tprogram = %s\n' "$agent" "$program"
+    printf '\targuments = {\n'
+    jq -r '.ProgramArguments[]' "$agent" | sed 's/^/        /'
+    printf '\t}\n\tdefault environment = {\n\t\tHOME => %s\n\t}\n' "$HOME"
+    printf '\tinherited environment = {\n'
+    if [[ -f $CASE/domain-state ]]; then printf '\t\tATO_HOME => %s\n' "$(cat "$CASE/domain-state")"; fi
+    printf '\t}\n\tenvironment = {\n'
+    jq -r '(.EnvironmentVariables // {}) | to_entries[] | "\t\t\(.key) => \(.value)"' "$agent"
+    printf '\t}\n'
+    if [[ -f $CASE/agent-pid ]]; then
+        if [[ -f $CASE/flap && $("$CASE/bin/ato" --version) == 'ato new' ]]; then
+            echo "$(( $(cat "$CASE/agent-pid") + 1 ))" > "$CASE/agent-pid"
+        fi
+        printf '\tstate = running\n\tpid = %s\n' "$(cat "$CASE/agent-pid")"
+    else printf '\tstate = not running\n'; fi
+    echo '}' ;;
+bootout)
+    [[ ! -f $CASE/deny-candidate-stop || $("$CASE/bin/ato" --version) != 'ato new' ]] || exit 1
+    rm -f "$CASE/agent" "$CASE/agent-pid"
+    echo bootout >> "$CASE/service-log"
+    if [[ ${FAULT:-} == bootout && ! -f $CASE/fault-hit ]]; then
+        touch "$CASE/fault-hit"
+        kill -TERM "$PPID"
+    fi ;;
+bootstrap)
+    touch "$CASE/agent"
+    version=$("$CASE/bin/ato" --version)
+    if [[ -f $CASE/continuous && ( ! -f $CASE/crash || $version != 'ato new' ) ]]; then echo 415 > "$CASE/agent-pid"; fi
+    printf 'bootstrap %s\n' "$version" >> "$CASE/service-log"
+    if [[ ${FAULT:-} == bootstrap && $version == 'ato new' ]]; then kill -TERM "$PPID"; fi ;;
+*) exit 1 ;;
+esac
+SH
+cat > "$root/shims/plutil" <<'SH'
+#!/usr/bin/env bash
+set -eu
+cat "$5"
+SH
+cat > "$root/shims/ps" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ -f $CASE/agent-pid && $2 == "$(cat "$CASE/agent-pid")" ]] || exit 1
+echo "fixture birth $2"
+SH
+cat > "$root/shims/dscacheutil" <<'SH'
+#!/usr/bin/env bash
+printf 'dir: %s\n' "$HOME"
+SH
+cat > "$root/shims/sleep" <<'SH'
+#!/bin/sh
+# Service readiness here is a deterministic series of manager observations.
+exit 0
+SH
+cat > "$root/shims/mv" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+    *"/.ato-upgrade.lock/new-ato-webhook "*) boundary=webhook ;;
+    *"/.ato-upgrade.lock/new-ato "*) boundary=cli ;;
+    *"/.ato-skill-upgrade.lock/new "*) boundary=skill-new ;;
+    *"/.ato-skill-upgrade.lock/old") boundary=skill-old ;;
+    *) boundary=other ;;
+esac
+if [[ ${FAULT:-} == "$boundary-before" ]]; then
+    touch "$CASE/fault-hit"; kill -TERM "$PPID"; exit 1
+fi
+if [[ ${FAULT:-} == skill-fail && $boundary == skill-new ]]; then exit 1; fi
+"$REAL_MV" "$@"
+if [[ ${FAULT:-} == "$boundary-after" ]]; then touch "$CASE/fault-hit"; kill -TERM "$PPID"; fi
+SH
+cat > "$root/shims/cp" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [[ ${FAULT:-} == skill-stage && "$*" == *'/new/SKILL.md' ]]; then exit 1; fi
+exec "$REAL_CP" "$@"
+SH
+cat > "$root/shims/go" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == build && $4 == -o ]]
+cp "$UPGRADE_ROOT/new/ato" "$5/ato"
+cp "$UPGRADE_ROOT/new/ato-webhook" "$5/ato-webhook"
+SH
+chmod +x "$root/shims/"*
+
+new_case() {
+    export CASE=$root/$1 TEST_OS=$2
+    export HOME=$CASE/home CODEX_HOME=$CASE/codex FIXTURE_STATE=$CASE/state
+    export ATO_HOME=$FIXTURE_STATE XDG_RUNTIME_DIR=$CASE/no-user-bus
+    unset FAULT
+    mkdir -p "$HOME/Library/LaunchAgents" "$CODEX_HOME" "$FIXTURE_STATE" "$CASE/bin"
+    ln -s "$root/old/ato" "$CASE/bin/ato"
+    ln -s "$root/old/ato-webhook" "$CASE/bin/ato-webhook"
+    touch "$CASE/bus"
+}
+activate() { bash "$base/activate.sh" "$root/new/ato" "$root/new/ato-webhook" "$CASE/bin" "$@"; }
+source_install() { sh "$repo/install.sh" --bin-dir "$CASE/bin" "$@"; }
+expect_fail() {
+    if "$@"; then printf 'Unexpected success in %s\n' "$CASE" >&2; exit 1; fi
+}
+expect_term() {
+    local rc
+    if "$@"; then rc=0; else rc=$?; fi
+    [[ $rc == 143 ]] || { printf 'Expected TERM in %s, received %s\n' "$CASE" "$rc" >&2; exit 1; }
+}
+pair() {
+    [[ $("$CASE/bin/ato" --version) == "ato $1" && $("$CASE/bin/ato-webhook" --version) == "ato $1" ]]
+}
+clean() { [[ ! -e $CASE/bin/.ato-upgrade.lock && ! -e $CASE/skills/.ato-skill-upgrade.lock ]]; }
+untouched() {
+    pair old
+    [[ ! -e $FIXTURE_STATE/drain && ! -e $CASE/service-log ]]
+    if [[ -f $FIXTURE_STATE/log ]]; then
+        ! grep -Eq 'system (drain|observer-stop)' "$FIXTURE_STATE/log" || exit 1
+    fi
+    clean
+}
+agent() {
+    local keep=$1 home=${2:-} wrapper=${3:-}
+    plist=$HOME/Library/LaunchAgents/test.ato.plist
+    jq -n --arg cli "$CASE/bin/ato" --arg home "$home" --arg wrapper "$wrapper" --argjson keep "$keep" '
+        {Label:"test.ato",KeepAlive:$keep,
+        ProgramArguments:(if $wrapper=="" then [$cli,"serve"] else ["/usr/bin/env","ATO_HOME="+$wrapper,$cli,"serve"] end)} +
+        (if $home=="" then {} else {EnvironmentVariables:{ATO_HOME:$home}} end)' > "$plist"
+    touch "$CASE/agent"
+    if [[ $keep == true ]]; then touch "$CASE/continuous"; echo 413 > "$CASE/agent-pid"; fi
+}
+skill_destination() {
+    mkdir -p "$CASE/skills/ato/scripts"
+    printf 'old skill\n' > "$CASE/skills/ato/SKILL.md"
+    printf 'operator file\n' > "$CASE/skills/ato/custom"
+    printf 'old script\n' > "$CASE/skills/ato/scripts/old"
+}
+old_skill() {
+    [[ $(cat "$CASE/skills/ato/SKILL.md") == 'old skill' &&
+       $(cat "$CASE/skills/ato/custom") == 'operator file' && -f $CASE/skills/ato/scripts/old ]]
+}
+
+for state in busy unresolved pending query-fail missing; do
+    new_case "$state" Linux
+    touch "$FIXTURE_STATE/$state" "$FIXTURE_STATE/live"
+    expect_fail activate
+    untouched
+done
+new_case legacy-pending Linux
+touch "$FIXTURE_STATE/legacy-null" "$FIXTURE_STATE/unresolved"
+expect_fail activate
+untouched
+new_case legacy-invalid Linux
+touch "$FIXTURE_STATE/legacy-null" "$FIXTURE_STATE/bad-new"
+expect_fail activate
+untouched
+new_case legacy-clear Linux
+touch "$FIXTURE_STATE/legacy-null" "$FIXTURE_STATE/live"
 activate
-[[ $("$root/bin/ato" --version) == 'ato new' && ! -e $ATO_HOME/drain && -e $ATO_HOME/live ]]
-awk '/old system observer-stop/{stop=NR} /new system runtime-status/{if(!stop)exit 1} /new system observer-start/{start=NR} END{if(!stop || start<=stop)exit 1}' "$ATO_HOME/log"
-rm "$ATO_HOME/live"
-touch "$ATO_HOME/drain"
+pair new
+[[ ! -e $FIXTURE_STATE/drain && -e $FIXTURE_STATE/live ]]
+clean
+new_case rollback Linux
+touch "$FIXTURE_STATE/fail" "$FIXTURE_STATE/live"
+expect_fail activate
+pair old
+[[ ! -e $FIXTURE_STATE/drain && -e $FIXTURE_STATE/live && -L $CASE/bin/ato && -L $CASE/bin/ato-webhook ]]
+clean
+new_case predrained Linux
+touch "$FIXTURE_STATE/drain"
 activate
-[[ -e $ATO_HOME/drain && ! -e $ATO_HOME/live && ! -e $root/bin/.ato-upgrade.lock ]]
+pair new
+[[ -e $FIXTURE_STATE/drain && ! -e $FIXTURE_STATE/live ]]
+clean
+
+new_case no-bus Linux
+rm "$CASE/bus"
+expect_fail activate
+untouched
+activate --no-services
+pair new
+clean
+new_case no-units Linux
+touch "$CASE/manager-env-fail"
+activate
+pair new
+clean
+new_case first-install Linux
+rm "$CASE/bus" "$CASE/bin/ato" "$CASE/bin/ato-webhook"
+activate
+pair new
+clean
+new_case old-db-no-launcher Linux
+rm "$CASE/bin/ato" "$CASE/bin/ato-webhook"
+touch "$FIXTURE_STATE/tasks.db"
+expect_fail activate
+[[ ! -e $CASE/bin/ato && ! -e $FIXTURE_STATE/drain ]]
+new_case implicit-default-mismatch Linux
+touch "$CASE/unit"
+expect_fail activate
+untouched
+new_case explicit-unit Linux
+touch "$CASE/unit"
+printf '"ATO_HOME=%s"\n' "$ATO_HOME" > "$CASE/unit-env"
+activate --user-unit ato.service
+pair new
+[[ -f $CASE/unit && $(cat "$CASE/service-log") == $'stop\nstart' ]]
+clean
+new_case systemd-env-file Linux
+touch "$CASE/unit" "$CASE/env-file"
+expect_fail activate --user-unit ato.service
+untouched
+new_case linux-explicit-mismatch Linux
+touch "$CASE/unit"
+printf '"ATO_HOME=%s"\n' "$CASE/other home" > "$CASE/unit-env"
+expect_fail activate --user-unit ato.service
+untouched
+new_case systemd-inherited Linux
+unset ATO_HOME
+export FIXTURE_STATE=$HOME/.local/share/ato
+mkdir -p "$FIXTURE_STATE"
+printf 'ATO_HOME=%s\n' "$CASE/other" > "$CASE/manager-state"
+touch "$CASE/unit"
+expect_fail activate
+untouched
+
+for boundary in cli-before cli-after webhook-before webhook-after observer-stop observer-start; do
+    new_case "$boundary" Linux
+    touch "$FIXTURE_STATE/live"
+    export FAULT=$boundary
+    expect_term activate
+    pair old
+    [[ -L $CASE/bin/ato && -L $CASE/bin/ato-webhook && -e $FIXTURE_STATE/live && ! -e $FIXTURE_STATE/drain ]]
+    case $boundary in *-before|*-after) [[ -f $CASE/fault-hit ]] ;; esac
+    clean
+done
+new_case reopened-with-work Linux
+touch "$FIXTURE_STATE/live"
+export FAULT=open
+expect_term activate
+pair new
+[[ -e $FIXTURE_STATE/drain && -e $CASE/bin/.ato-upgrade.lock/old-ato ]]
+new_case launchd-default-mismatch Darwin
+agent true
+expect_fail activate
+untouched
+new_case launchd-wrapper-mismatch Darwin
+agent true "$ATO_HOME" "$CASE/other"
+expect_fail activate --launch-agent "$plist"
+untouched
+new_case launchd-query-fail Darwin
+agent true "$ATO_HOME"
+touch "$CASE/agent-query-fail"
+expect_fail activate
+untouched
+new_case launchd-wrapper-match Darwin
+agent true '' "$ATO_HOME"
+activate --launch-agent "$plist"
+pair new
+[[ -f $CASE/agent-pid && $(cat "$CASE/service-log") == $'bootout\nbootstrap ato new' ]]
+clean
+new_case launchd-on-demand Darwin
+unset ATO_HOME
+export FIXTURE_STATE=$HOME/.local/share/ato
+mkdir -p "$FIXTURE_STATE"
+agent false
+activate
+pair new
+[[ -e $CASE/agent && ! -e $CASE/agent-pid ]]
+clean
+for fault in crash flap bootout bootstrap; do
+    new_case "launchd-$fault" Darwin
+    agent true "$ATO_HOME"
+    case $fault in
+        crash|flap) touch "$CASE/$fault"; expect_fail activate ;;
+        *) export FAULT=$fault; expect_term activate ;;
+    esac
+    pair old
+    [[ -e $CASE/agent-pid && ! -e $FIXTURE_STATE/drain ]]
+    clean
+done
+new_case launchd-uncertain-stop Darwin
+agent true "$ATO_HOME"
+touch "$CASE/crash" "$CASE/deny-candidate-stop"
+expect_fail activate
+pair new
+[[ -e $FIXTURE_STATE/drain && -L $CASE/bin/.ato-upgrade.lock/old-ato && -L $CASE/bin/.ato-upgrade.lock/old-ato-webhook ]]
+
+new_case legacy-flags Linux
+for option in --editable --venv-dir --server; do
+    expect_fail source_install "$option"
+    expect_fail bash "$base/install-source.sh" "$option"
+done
+untouched
+for fault in skill-stage skill-fail skill-old-after skill-new-after; do
+    new_case "$fault" Linux
+    skill_destination
+    touch "$FIXTURE_STATE/live"
+    export FAULT=$fault
+    case $fault in
+        *-after) expect_term source_install --skills-dir "$CASE/skills" ;;
+        *) expect_fail source_install --skills-dir "$CASE/skills" ;;
+    esac
+    pair old
+    old_skill
+    [[ -e $FIXTURE_STATE/live && ! -e $FIXTURE_STATE/drain ]]
+    if [[ $fault == skill-stage ]]; then untouched; fi
+    clean
+done
+new_case skill-install Linux
+skill_destination
+source_install --skills-dir "$CASE/skills"
+pair new
+cmp "$repo/skills/ato/SKILL.md" "$CASE/skills/ato/SKILL.md"
+[[ $(cat "$CASE/skills/ato/custom") == 'operator file' && ! -e $CASE/skills/ato/scripts/old ]]
+clean
+new_case skill-same-source Linux
+# A symlink to the source is a no-op for skill installation.
+mkdir "$CASE/skills"
+ln -s "$repo/skills/ato" "$CASE/skills/ato"
+source_install --skills-dir "$CASE/skills"
+pair new
+[[ -L $CASE/skills/ato ]]
+clean
+printf 'Synthetic upgrade cases passed.\n'

@@ -1,6 +1,6 @@
 # ATO Go 发行与并存安装
 
-本目录包含发行器 `release.sh`、安装器 `install.sh` 和共用校验逻辑 `common.sh`。三个文件置于同一可信目录。每个发行包同时包含主命令 `ato-go`（`./cmd/ato`）和消息网关 `ato-webhook`（`./cmd/ato-webhook`）。
+本目录包含构建器 `release.sh`、资产发布器 `release-assets.sh`、安装器 `install.sh` 和共用校验逻辑 `common.sh`。使用同一可信 checkout 中的脚本。每个发行包同时包含主命令 `ato-go`（`./cmd/ato`）和消息网关 `ato-webhook`（`./cmd/ato-webhook`）。
 
 ## 选择构建目标
 
@@ -36,16 +36,71 @@ packaging/go/install.sh "$VERSION" "$TRUSTED_MANIFEST_SHA256" "$BUNDLE" "$NEW_PR
 
 通过 `"$NEW_PREFIX/ato-go"` 直接调用主命令，通过 `"$NEW_PREFIX/ato-webhook" serve --config FILE` 启动消息网关。独立前缀可保留多个 Go 发行版本。系统命令、PATH、服务、AppArmor 配置和数据库均由独立操作处理。参见 [部署加固](../../docs/deployment-hardening.md) 和 [升级与回滚](../../docs/go/operator/go-release.md)。
 
-### v2.5.0 切换正在使用的本机安装
+### 切换正在使用的本机安装
 
-从源码运行根目录的 `sh ./install.sh` 会先编译两个新程序，再升级当前用户安装。已有安装需要 Bash、jq、可执行的旧 CLI 以及正确的 `HOME`、`ATO_HOME`。安装已核验的二进制包时，可在原四个参数后追加 `--activate "$HOME/.local/bin"`。只给四个参数仍只生成并存目录。已生成的目录可直接重试切换：
+从新版受维护源码运行 `sh ./install.sh` 会先编译两个 Go 程序。已有安装需要 Bash、jq、可执行的旧 CLI 和正确的 `HOME`、`ATO_HOME`。在二进制安装器的四个参数后追加 `--activate "$HOME/.local/bin"` 可同时切换稳定启动路径。单独调用已核验前缀内的切换器也可以重试：
 
 ```sh
 bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$HOME/.local/bin"
 ```
 
-切换器先核对旧 runtime 的工作清单。有正在执行或尚需对账的工作时，它退出并报告原因。空闲时它保存原 drain 状态、关闭准入、再次核对，停止本次选中的用户服务和当前实例的 Observer，核实停稳后替换两个启动文件。最后它用新版核对状态，重启原先已加载的服务并恢复原有准入状态。升级只操作本次选定的启动文件和服务，不删除任务库、工作树、配置或旧版本目录。
+切换先读取运行状态，要求 active runs、未决效果和命令均已结清。新版 Go 从本机任务、传输请求账本和现有节点 journal 读取证据。旧 Go v2.5.0 会把未填充的清单写成 `null`，切换器遇到这类报告时会用候选 CLI 对同一兼容数据库复查。清单不可读、候选版本无法打开旧 schema 或已有未决效果时，先按原任务、请求和 run 对账。切换器关闭准入后复查状态，停止同实例用户服务和旧 Observer，替换两个启动文件，再检查新版、恢复服务并恢复原准入状态。
 
-默认识别当前 macOS 用户 LaunchAgents 中直接引用所选启动路径的任务，以及 Linux 当前用户总线中直接执行该启动路径的活动 systemd 用户服务。使用自定义包装脚本的同实例服务须逐项追加 `--launch-agent /绝对路径/同实例.plist` 或 `--user-unit name.service`；包装脚本必须经过本次切换的稳定启动路径。先盘点服务的状态目录，确保所有选中的服务属于同一实例。固定旧发行目录的服务要先卸载并修改其配置。系统级服务、其他服务账号、容器和集群多节点按[运行手册](../../docs/go/operator/go-release.md)排空与停写，再逐实例切换。数据库迁移保持显式。
+默认检查当前用户的 `~/Library/LaunchAgents` 和当前 systemd 用户管理器中的活动 unit。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加核验对象。切换器核对默认 HOME、服务配置和加载状态中的 `ATO_HOME`。macOS 支持直接启动和带字面量环境赋值的 `/usr/bin/env`；对原来运行的持续型 job，至多观察约十秒，要求同一 PID 与启动时间连续稳定约两秒。原来已加载的按需 job 可以恢复到等待。Linux 对直接运行的 unit 还核对现有主进程的可执行文件和环境。遇到持有同一启动路径的另一实例、固定发行路径或无法核实的包装脚本、`EnvironmentFile` 和执行环境覆盖时，先独立排空、卸载这些服务，再按已核实配置切换。系统级服务、其他账号、容器和集群按[运行手册](../../docs/go/operator/go-release.md)停写与切换。
 
-升级锁和临时备份位于 `BIN_DIR/.ato-upgrade.lock`。普通失败时脚本撤销已完成的交换和服务变更；若中断或恢复失败，保留备份，核实实例、服务及 drain 后再人工恢复。可重试已经核验过的版本目录，无需重新生成包。
+Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总线不可用时，先恢复查询能力。独立核实当前账号没有运行或待自动重启的服务使用这些启动路径后，可以传 `--no-services` 记录这项确认。查询成功时切换器仍检查已发现的服务。没有旧启动文件、状态或显式服务的首次安装可在无总线环境进行。
+
+源码安装可加 `--skills-dir DIR`。切换器在关闭准入前完整暂存托管的 skill，保留目标中的用户文件，并在重启服务前一起切换。skill 目标与源是同一目录时沿用该目录。
+
+升级锁和备份位于 `BIN_DIR/.ato-upgrade.lock`。普通失败会恢复两个旧启动文件、原服务和准入状态。涉及 skill 时，`actions` 记录其独立备份锁的位置。若强制终止、候选已接收工作或恢复过程中无法确认停稳，保留锁与备份。人工处理时先核实当前 admission、PID 和两份启动文件，再从备份恢复对应文件。旧启动文件是相对软链接时，从原安装位置核实链接目标。待两份文件的版本与服务实例都确认后，再恢复原准入并清理锁。
+
+### 从已发布的 v2.5.0 或旧 Python 发行迁移
+
+v2.5.0 的历史 GitHub Release 没有 Go 二进制资产，GitHub 生成的源代码归档可用于审计旧版本。直接执行该标签的 `install.sh` 并带 `--editable`、`--venv-dir` 或 `--server` 会进入旧 Python 安装器。它会改写 venv、Python 包和启动文件，其路径没有 Go 切换器的排空、停服和回滚。历史标签的默认 Go 路径也随标签固定。传 `ATO_INSTALL_REF=v2.5.0` 会选用该标签的构建和切换代码。
+
+受维护的 Go 源码入口会拒绝这些旧参数。先用原部署的绝对命令路径识别是 Python 启动脚本还是 Go 二进制，盘点原服务、venv、状态目录和启动配置。已有兼容 Go 库的 v2.5.0 用户可使用受维护分支或新标签的安装入口，在同一 `ATO_HOME` 执行上面的切换。Python 用户先按[停写、备份和 schema 迁移步骤](../../docs/go/operator/go-release.md#停写与接管顺序)用旧 owner 排空并停服，保留原 venv、两套启动定义和一致性备份。将新版 Go 安装到独立前缀，使用副本验证兼容与显式迁移，再切换服务定义并按原准入状态恢复。旧实现接管前需要确认其能解释当前数据。
+
+## 维护者发布未来版本
+
+构建和发布共用 [.github/workflows/release-go.yml](../../.github/workflows/release-go.yml)。在待发布提交已进入目标分支、工作流也已进入默认分支之后，创建获准的新 `vX.Y.Z` 或 `vX.Y.Z-rc.N` 标签。选择该标签手动运行工作流，并传入标签解析出的完整提交 SHA：
+
+```sh
+TAG=vX.Y.Z
+SOURCE=$(git rev-parse "$TAG^{commit}")
+gh workflow run release-go.yml --ref "$TAG" -f source_commit="$SOURCE"
+```
+
+每个构建 job 核对事件 ref、事件 SHA、实际 checkout 和标签解析，然后从同一提交导出源码。macOS job 使用 Apple Silicon 原生 cgo，Linux 在 amd64 runner 上构建两种架构。全部三个 job 成功后，发布 job 重新核对清单、目标、提交、版本、许可文件和每个文件的 SHA256。每个目标的 `ato-go-VERSION-OS-ARCH.tar.gz` 包含两个可执行文件、切换脚本、清单和许可，Linux 包还包含 AppArmor profile。发布记录有三份归档、`SHA256SUMS` 和 `MANIFEST-SHA256SUMS`。RC 标签对应预发行版。
+
+发布先创建有标签与提交标记的草稿，只上传缺少的文件。五项资产全部由 GitHub 返回并通过摘要核对后，工作流再次确认远端标签指向原提交，再发布草稿。已有资产与预期 byte-for-byte 一致时可重用，已有完整发行重跑成功。构建或校验失败时，修复后重跑同一次工作流。上传中断时优先重跑失败的发布 job，沿用原构建产物。草稿包含冲突资产、已公开发行缺资产或标签已变化时，发布 job 会报错，须由维护者核对原草稿和运行记录。历史发行与历史标签保留原样。
+
+## 从 GitHub Release 安装
+
+从可信的发行记录取得目标归档、归档摘要和清单摘要，使用与标签对应的 `packaging/go/install.sh`。以下以 Apple Silicon 为例；Linux 根据 `uname -m` 选择 `linux-amd64`（`x86_64`）或 `linux-arm64`（`aarch64`）。
+
+```sh
+ASSET="ato-go-$VERSION-darwin-arm64"
+awk -v name="$ASSET.tar.gz" '$2 == name' SHA256SUMS | shasum -a 256 -c -
+mkdir "$BUNDLE"
+tar -xzf "$ASSET.tar.gz" -C "$BUNDLE"
+MANIFEST_SHA=$(awk -v name="$ASSET/MANIFEST" '$2 == name {print $1}' MANIFEST-SHA256SUMS)
+bash packaging/go/install.sh "$VERSION" "$MANIFEST_SHA" "$BUNDLE" "$NEW_PREFIX"
+```
+
+在 Linux 上可用 `sha256sum -c -` 核对归档。在进入下一条命令前确认归档摘要检查成功。选择受信任父目录下的绝对路径作为 `BUNDLE` 和 `NEW_PREFIX`，再按前面的激活步骤切换。已安装的独立前缀核验完好时，可以直接重试 `activate.sh`。
+
+### 交接演练记录
+
+2026-12-02 在 Darwin arm64 worker 上使用了临时 HOME、ATO_HOME、CODEX_HOME 和模拟服务管理器。可在执行宿主复查以下用例：
+
+| 检查 | 可复查结果 |
+| --- | --- |
+| `TestRuntimeStatusIncludesUnsettledLedgers` | 真实 Go CLI 读取合成 SQLite 库。无活动 run 时仍看到未确认的 dispatch、未完成的 transport request 和节点命令。对账完成后回到显式空清单，原有 drain 标志保持。 |
+| `bash packaging/go/tests/upgrade.sh` | 活动、未决、空旧清单无法补证、查询失败和状态目录冲突均在停服前退出。有可复查空清单、无服务首次安装和同实例自动/显式停启均能完成。 |
+| 同一升级脚本的故障注入 | 在两个文件替换前后、Observer 调用、LaunchAgent 停启和 skill 重命名处发送 TERM。正常回滚检查旧二进制对、原始软链接、skill、Observer 和准入。候选进程未能停稳或重开准入后出现新工作时保留恢复锁。 |
+| 同一升级脚本的就绪与 skill 用例 | 加载成功但进程始终缺席或 PID 不断变化时恢复旧版，合法按需 job 可恢复等待。skill 暂存失败、替换失败、同源和保留用户文件都有断言。 |
+| `bash packaging/go/tests/release.sh` | 在合成 Git 标签运行正式的 ref、collect、plan、publish 步骤。检查三份命名、归档的固定成员、权限和两套摘要。模拟缺包、提交不符、内容损坏、上传中断、草稿资产冲突、标签变化、补传和已发布重跑。模拟请求日志核对失败时没有发布调用。 |
+
+worker 的 `go vet ./...` 以及隔离 runner 中新增 CLI 回归和 `TestOperationMatrixLocalCLI` 的带 Git race 检查通过。冻结的全量 race 由 ATO 宿主独立执行。
+
+三目标真实构建和上传尚待 GitHub runner 验证。worker 直接调用原生构建入口时，macOS 沙箱限制了 `sysctl hw.optional.arm64`。实际 launchd/systemd 行为、目标架构二进制与安装 smoke test 需使用目标 OS 上的合成服务账户实测。宿主 PostgreSQL 测试需要 SysV 共享内存，worker 自检通过了 Unix socket 和 loopback。发布演练使用无凭据的本地 GitHub CLI fixture。
