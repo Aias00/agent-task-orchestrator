@@ -16,6 +16,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type NodeProxyHandlerConfig struct {
@@ -287,7 +288,7 @@ func (h *NodeProxyHandler) scopedParent(ctx context.Context, binding ports.NodeB
 }
 
 func parentWire(p ports.ParentSnapshot) proxyParentSnapshot {
-	return proxyParentSnapshot{p, p.Graph}
+	return proxyParentSnapshot{record.ExecutionParent(p), p.Graph}
 }
 
 func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequest) (any, error) {
@@ -593,6 +594,15 @@ func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBin
 // lease, placement, inputs and control snapshot before acknowledging it.
 func (h *NodeProxyHandler) remoteFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest, wait func(any) (ports.GitPublication, error)) (ports.GitPublication, error) {
 	var empty ports.GitPublication
+	if pins, ok := h.backend.(interface {
+		PinRemoteExecutionGrants(context.Context) (ports.FileLease, error)
+	}); ok && remoteExecutionEffect(r) {
+		lease, err := pins.PinRemoteExecutionGrants(ctx)
+		if err != nil {
+			return empty, err
+		}
+		defer lease.Release()
+	}
 	var snapshot any
 	_, err := h.runFence(ctx, binding, r, func(v any) (ports.GitPublication, error) {
 		snapshot = v
@@ -625,6 +635,21 @@ func (h *NodeProxyHandler) remoteFence(ctx context.Context, binding ports.NodeBi
 		}
 		return result, nil
 	})
+}
+
+func remoteExecutionEffect(r nodeAuthorityRequest) bool {
+	switch r.Operation {
+	case opTaskCommandInputs:
+		return true
+	case opTaskCommandFence:
+		q, err := decodeNodeAuthorityObject[ports.LeaseCommand](r.Arguments)
+		return err == nil && q.Prepare
+	case opParentFence:
+		q, err := decodeNodeAuthorityObject[proxyParentFence](r.Arguments)
+		return err == nil && q.Fence.Effect != ""
+	default:
+		return false
+	}
 }
 
 func (h *NodeProxyHandler) runFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest,

@@ -29,7 +29,7 @@ func TestBoardReceiptClockRejectsEventsAfterSourceSample(t *testing.T) {
 	sample := ports.BoardObservation{StageSince: &future, Questions: []ports.BoardQuestion{
 		{OpenedAt: &source}, {OpenedAt: &future},
 	}}
-	got := boardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source, source.Add(15*time.Second))[0]
+	got := record.BoardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source, source.Add(15*time.Second))[0]
 	if got.StageSince != nil || !record.Equal(got.Questions[0].OpenedAt, &source) || got.Questions[1].OpenedAt != nil ||
 		!record.Equal(sample.Questions[1].OpenedAt, &future) {
 		t.Fatalf("unexpected source event timestamps: %+v", got)
@@ -150,15 +150,15 @@ func TestInterventionNoticeStallReceiptClock(t *testing.T) {
 		ExpiresAt: source.Add(time.Minute),
 	}
 	sample := ports.BoardObservation{RunActive: true, Activity: "quiet", Stall: stall}
-	got := boardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source, receipt)[0].Stall
+	got := record.BoardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source, receipt)[0].Stall
 	if got == nil || !got.ObservedAt.Equal(receipt.Add(-time.Minute)) || !got.ExpiresAt.Equal(receipt.Add(time.Minute)) ||
 		!sample.Stall.ObservedAt.Equal(source.Add(-time.Minute)) {
 		t.Fatalf("clock normalization changed stall age or the source sample: %+v", got)
 	}
-	if stale := boardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source.Add(2*time.Minute), receipt)[0]; stale.Stall != nil {
+	if stale := record.BoardSamplesOnReceiptClock([]ports.BoardObservation{sample}, source.Add(2*time.Minute), receipt)[0]; stale.Stall != nil {
 		t.Fatalf("a new heartbeat refreshed stale stall evidence: %+v", stale)
 	}
-	if active := boardSamplesOnReceiptClock([]ports.BoardObservation{{RunActive: true, Activity: "progressing", Stall: stall}}, source, receipt)[0]; active.Stall != nil {
+	if active := record.BoardSamplesOnReceiptClock([]ports.BoardObservation{{RunActive: true, Activity: "progressing", Stall: stall}}, source, receipt)[0]; active.Stall != nil {
 		t.Fatalf("an active phase retained a stale stall: %+v", active)
 	}
 }

@@ -209,6 +209,11 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			if e := record.CheckSettlement(t.ClusterTask, prior, *c, func() error { return requireAdmission(ctx, tx) }); e != nil {
 				return e
 			}
+			if prior.State == ports.CommandPending && c.State == ports.CommandUnknown && record.RequiresDecisionGrant(prior.Kind) {
+				if e = s.checkTaskCommand(ctx, tx, t.ClusterTask, prior); e != nil {
+					return e
+				}
+			}
 			// STOP or a later control version can supersede a queued landing.
 			// Preserve unknown commands, which may already have a host effect.
 			if prior.Kind == ports.CommandLand && prior.State == ports.CommandPending && prior.Version != t.Version {
@@ -708,6 +713,28 @@ func (s *Store) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, 
 	return
 }
 
+// Read scopes from the same pinned authority row as the repository grants.
+func currentPrincipal(ctx context.Context, tx pgx.Tx, actor ports.PrincipalID) (record.PrincipalPolicy, error) {
+	var policy record.PrincipalPolicy
+	err := tx.QueryRow(ctx, `SELECT coalesce(policy->'principals'->$1::text,'{}'::jsonb)
+		FROM ato_cluster.meta WHERE singleton`, actor).Scan(&policy)
+	return policy, err
+}
+
+func (s *Store) checkTaskCommand(ctx context.Context, tx pgx.Tx, t ports.ClusterTask, cmd ports.CommandRecord) error {
+	if !record.RequiresDecisionGrant(cmd.Kind) {
+		return nil
+	}
+	policy, err := currentPrincipal(ctx, tx, cmd.Principal)
+	if err != nil {
+		return err
+	}
+	if err := policy.CheckCommand(cmd.Kind); err != nil {
+		return err
+	}
+	return requireParentGrant(ctx, tx, cmd.Principal, t.Placement.Node.Node, t.Placement.Repo)
+}
+
 // WithTaskCommandFence keeps the command and task bound while the execution
 // host records its local intent. The caller acquires its node task flock first.
 func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
@@ -732,6 +759,11 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		}
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {
 			return e
+		}
+		if l.Prepare {
+			if e = s.checkTaskCommand(ctx, tx, t.ClusterTask, c); e != nil {
+				return e
+			}
 		}
 		if record.NeedsStopReconciliation(t.ClusterTask, c) {
 			return fn(ctx, t.ClusterTask, c)
@@ -846,8 +878,7 @@ func (s *Store) WithHostCheckDispatch(ctx context.Context, taskLease *ports.Task
 // FenceHostCheckParent checks the source placement under the DAG lease.
 // The check-site operation separately authenticates the destination's token.
 func (s *Store) FenceHostCheckParent(ctx context.Context, f ports.ParentFence, source ports.NodeBinding) (ports.ParentSnapshot, error) {
-	authority := *s
-	authority.NodeTokenSHA = ""
+	authority := Store{Pool: s.Pool, Cluster: s.Cluster, Codec: s.Codec, Nodes: s.Nodes, PolicySHA: s.currentPolicySHA()}
 	return authority.FenceParent(ctx, f, source)
 }
 

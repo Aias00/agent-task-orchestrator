@@ -27,6 +27,11 @@ func (s *Controller) SettleCommand(ctx context.Context, w ports.ClusterSettlemen
 			if e := record.CheckSettlement(t.ClusterTask, prior, *c, tx.requireAdmission); e != nil {
 				return e
 			}
+			if prior.State == ports.CommandPending && c.State == ports.CommandUnknown && record.RequiresDecisionGrant(prior.Kind) {
+				if e = s.checkTaskCommand(tx, t.ClusterTask, prior); e != nil {
+					return e
+				}
+			}
 			// STOP or a later control version can supersede a queued landing.
 			// Preserve unknown commands, which may already have a host effect.
 			if prior.Kind == ports.CommandLand && prior.State == ports.CommandPending && prior.Version != t.Version {
@@ -199,7 +204,7 @@ func (s *Controller) repairLanding(tx controllerTx, t *controlTask) error {
 			Grants map[ports.NodeID][]ports.RepoAlias `json:"grants"`
 		} `json:"principals"`
 	}
-	if json.Unmarshal(s.Policy, &policy) != nil {
+	if json.Unmarshal(tx.policy, &policy) != nil {
 		return record.Error(ports.ErrStateCorrupt)
 	}
 	grant := policy.Principals[principal]

@@ -99,3 +99,76 @@ func TestExplicitControllerStorage(t *testing.T) {
 	delete(raw, "sqlite_path")
 	readWorkflowController(t, raw, false)
 }
+
+func TestControllerDestinationReload(t *testing.T) {
+	ctx := t.Context()
+	config := workflowControllerConfig(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "controller.json")
+	delete(config, "dsn_env")
+	config["sqlite_path"] = filepath.Join(dir, "authority.db")
+	p := config["principals"].(map[string]any)["bot"].(map[string]any)
+	p["personal"] = true
+	targets := func(key string) {
+		if key == "" {
+			delete(p, "notification_targets")
+		} else {
+			p["notification_targets"] = map[string]any{"codex": []string{key}}
+		}
+		writeReloadConfig(t, file, config)
+	}
+	targets("00000000-0000-4000-8900-555555555555")
+	initial, err := loadController(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer initial.close()
+	if _, err = initial.Local.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = initial.Local.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := loadController(ctx, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.close()
+	if err = stale.Local.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	live := initial.Local.Session()
+	for _, next := range []string{"", "00000000-0000-4000-8900-666666666666"} {
+		targets(next)
+		got, err := reloadCluster(ctx, file, initial)
+		expected := 0
+		if next != "" {
+			expected = 1
+		}
+		if err != nil || len(got.Principals["bot"].NotificationTargets[ports.ChannelCodex]) != expected {
+			t.Fatalf("reload %q: %v", next, err)
+		}
+		if _, err := live.Health(ctx, ports.Caller{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stale.Local.Health(ctx, ports.Caller{}); !ports.Is(err, ports.ErrBindingChanged) {
+			t.Fatalf("old grant survived: %v", err)
+		}
+		fresh, err := loadController(ctx, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = fresh.Local.Open(ctx); err != nil {
+			t.Fatal(err)
+		}
+		fresh.close()
+	}
+	p["grants"] = map[string]any{"edge": []string{}}
+	writeReloadConfig(t, file, config)
+	if _, err := reloadCluster(ctx, file, initial); err == nil {
+		t.Fatal("invalid grant changed the binding")
+	}
+	if _, err := live.Health(ctx, ports.Caller{}); err != nil {
+		t.Fatal(err)
+	}
+}

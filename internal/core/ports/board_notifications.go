@@ -48,6 +48,7 @@ const (
 	BoardNoticePending   BoardNoticeState = "pending"
 	BoardNoticeUncertain BoardNoticeState = "uncertain"
 	BoardNoticeSent      BoardNoticeState = "sent"
+	BoardNoticeCancelled BoardNoticeState = "cancelled"
 )
 
 // BoardNotice is a bounded disclosure. External consumers use ID as the
@@ -69,6 +70,9 @@ type BoardNotice struct {
 	Path          string                   `json:"path"`
 	UpdatedAt     *time.Time               `json:"updated_at,omitempty"`
 	DeliveryIssue ErrorCode                `json:"delivery_issue,omitempty"`
+	// The acknowledgement of an expiry summary belongs to the summary
+	// entry. The source notice retains its own cancelled disposition.
+	SummaryOf string `json:"summary_of,omitempty"`
 }
 
 // BoardNotificationStore persists routes and arbitrates transitions. Advance

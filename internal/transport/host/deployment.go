@@ -38,6 +38,8 @@ func (s *Services) openDeployment(ctx context.Context, caller ports.Caller, op p
 	}
 	b := NewClusterGateway(cp.Service, s.Gateway.Backend.Pricing, cp.Store.Ingress()).Backend
 	b.Codec = s.Gateway.Backend.Codec
+	b.Board, b.Notification = s.Gateway.Backend.Board, s.Gateway.Backend.Notification
+	b.PreviewOrigin = SubmissionOrigin
 	queries := deploymentQueries{Service: cp.Service, local: s, original: caller, guard: session.App.RejectMaterial}
 	b.Queries = &queries
 	b.IngressAuthority = ports.LocalAuthority
@@ -282,6 +284,52 @@ type deploymentCommands struct {
 	cluster.Service
 	host    *Services
 	release func() error
+}
+
+// The CLI also accepts a bare question ID. Resolve it before admission so
+// scoped answers and retries use the same command and occurrence fences.
+func (d deploymentCommands) Answer(ctx context.Context, c ports.Caller, r ports.AnswerRequest) (ports.ControlReceipt, error) {
+	if r.Target.TaskID != "" || r.Target.ChildTaskID != nil || r.Key == nil {
+		return d.Service.Answer(ctx, c, r)
+	}
+	operator := auth.LocalCaller()
+	operator.Authority = ports.ClusterAuthority
+	if c != operator {
+		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
+	}
+	id, err := d.host.Controller.AnswerTarget(ctx, c.Principal, *r.Key)
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	if id == "" {
+		var query ports.InboxRequest
+		for {
+			page, err := d.Service.Inbox(ctx, c, query)
+			if err != nil {
+				return ports.ControlReceipt{}, err
+			}
+			for _, question := range page.Items {
+				if question.ID == r.QuestionID {
+					if id != "" && id != question.TaskID {
+						return ports.ControlReceipt{}, contract.Error(ports.ErrBindingChanged, nil)
+					}
+					id = question.TaskID
+				}
+			}
+			if !page.HasMore {
+				if id == "" && len(page.Unavailable) != 0 {
+					return ports.ControlReceipt{}, contract.Error(ports.ErrNodeUnavailable, nil)
+				}
+				break
+			}
+			query.Page.Cursor = page.NextCursor
+		}
+	}
+	if id == "" {
+		return ports.ControlReceipt{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	r.Target.TaskID = id
+	return d.Service.Answer(ctx, c, r)
 }
 
 func (q deploymentQueries) Validate(ctx context.Context, c ports.Caller, src ports.SpecSource) (ports.ValidationReceipt, error) {

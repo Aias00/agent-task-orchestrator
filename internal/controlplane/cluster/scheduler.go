@@ -147,12 +147,25 @@ func (s *Scheduler) tick(ctx context.Context, claim func(context.Context, ports.
 		return true, err
 	}
 	*l = renewed
+	// A denied dispatch also settles the checkpoint. Preserve the fresh
+	// questions and run evidence observed under this lease.
+	t.Snapshot = &snapshot
 	return true, s.dispatch(ctx, *l, t, *command)
 }
 
 func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.ClusterTask, cmd ports.CommandRecord) error {
 	cmd.State = ports.CommandUnknown
 	if err := s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd}); err != nil {
+		if record.Is(err, ports.ErrForbidden) && record.RequiresDecisionGrant(cmd.Kind) {
+			// The pending-to-unknown transition was refused under the command
+			// lock. No node call has been made, so this is a definitive failure.
+			cmd.State = ports.CommandFailed
+			cmd.Result, err = record.DeniedCommandResult()
+			if err != nil {
+				return err
+			}
+			return s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd, Snapshot: t.Snapshot})
+		}
 		// Admission is serialized with marking dispatch unknown. During a
 		// drain the original queued identity is still visible for STOP and replay.
 		if cmd.Kind.LaunchesStandalone() && errorCode(err) == ports.ErrRuntimeDraining {

@@ -17,10 +17,15 @@ func (s *Services) PublishExecutionGrants(ctx context.Context, cfg auth.Config) 
 	}
 	grants := make(map[ports.PrincipalID]sqlite.EmbeddedGrant, len(cfg.Principals))
 	for id, p := range cfg.Principals {
-		if p.Name != id || p.Authority != ports.LocalAuthority || !p.HasScope(ports.OpSubmit) {
+		if p.Name != id || p.Authority != ports.LocalAuthority || (!p.HasScope(ports.OpSubmit) && !p.HasScope(ports.OpAnswer) && !p.HasScope(ports.OpRecheck) && !p.HasScope(ports.OpStatus)) {
 			continue
 		}
-		g := sqlite.EmbeddedGrant{Control: true, Remote: p.NodeGrants}
+		g := sqlite.EmbeddedGrant{Control: p.HasScope(ports.OpSubmit), Remote: p.NodeGrants,
+			Human: p.HasScope(ports.OpAnswer), Maintain: p.HasScope(ports.OpRecheck),
+			Read: p.HasScope(ports.OpStatus), ToolProfile: p.ToolProfile}
+		if p.HasScope(ports.OpBoardNotificationRoute) {
+			g.Codex = p.NotificationTargets[ports.ChannelCodex]
+		}
 		if p.HasScope(ports.OpStatus) && p.DSHSession.Valid() {
 			g.Session = p.DSHSession
 		}

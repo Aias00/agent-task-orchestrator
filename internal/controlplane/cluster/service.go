@@ -517,7 +517,11 @@ func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	}
 	b := ports.TaskBinding{ID: ports.TaskID(id), Kind: ports.StandaloneTask, Repository: v.Spec.Repo, Node: node, Owner: caller.Principal}
 	f := ports.ClusterTask{Task: b, Placement: ports.Placement{Node: *node, Repo: q.RepoAlias, LocalTaskID: b.ID, Reserved: true}, Spec: *v.Spec, RawSpec: q.RawSpec}
-	r, err := s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f, BusinessOrigin: origin.Kind})
+	admission := ports.ClusterAdmission{Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f, BusinessOrigin: origin.Kind}
+	if origin.Kind == "codex" && origin.SessionID != nil && caller.Origin == ports.OriginCLI {
+		admission.SubmissionTarget = origin.SessionID
+	}
+	r, err := s.Authority.AdmitCommand(ctx, admission)
 	if err != nil {
 		return out, err
 	}
@@ -746,8 +750,10 @@ func (s Service) queueControl(ctx context.Context, caller ports.Caller, op ports
 		if op == ports.OpResolve {
 			return out, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
 		}
-		if op == ports.OpAccept {
-			if _, found := args["product_id"]; found {
+		if op == ports.OpAccept && args["product_id"] != nil {
+			// Standalone CLI approvals pin a run and product. Generation
+			// and manifest bindings belong exclusively to workflow members.
+			if args["generation"] != ports.Generation(0) || args["input_sha256"] != ports.SHA256("") {
 				return out, contract.Error(ports.ErrUsage, &b.ID)
 			}
 		}
@@ -806,7 +812,7 @@ func (s Service) Recover(ctx context.Context, c ports.Caller, q ports.RecoverReq
 	return s.control(ctx, c, ports.OpRecover, q.Mutation, map[string]any{"run_id": q.RunID, "recovery_token": q.RecoveryToken, "evidence_sha256": q.EvidenceSHA256})
 }
 func (s Service) Accept(ctx context.Context, c ports.Caller, q ports.AcceptRequest) (ports.ControlReceipt, error) {
-	if q.Binding != nil && (!contract.ValidProduct(q.Binding.ProductID) || !contract.ValidID(string(q.Binding.RunID), "run")) {
+	if len(q.Note) > contract.MaxAcceptanceNoteBytes || q.Binding != nil && (!contract.ValidProduct(q.Binding.ProductID) || !contract.ValidID(string(q.Binding.RunID), "run")) {
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{"evidence": string(q.Note)}

@@ -42,6 +42,7 @@ func (s *Parents) SaveClusterMirror(ctx context.Context, snapshot ports.ParentSn
 	if e != nil {
 		return e
 	}
+	snapshot = record.ExecutionParent(snapshot)
 	p, e := record.DecodeParent(snapshot.Task.ID, "cluster-mirror", string(doc), record.Digest(doc), string(snapshot.Document), snapshot.Stop, snapshot.Epoch, record.Now())
 	if e != nil {
 		return e

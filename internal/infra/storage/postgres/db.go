@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -30,6 +31,9 @@ var inputsDDL string
 //go:embed runtime.sql
 var runtimeDDL string
 
+//go:embed decision_policy.sql
+var decisionPolicyDDL string
+
 //go:embed execution_board.sql
 var executionBoardDDL string
 
@@ -44,6 +48,7 @@ type Store struct {
 	Nodes        map[ports.NodeID]NodeConfig
 	Codec        ports.ContractCodec
 	lifecycle    bool
+	reloaded     atomic.Pointer[ports.SHA256]
 }
 
 func mapError(err error) error {
@@ -131,7 +136,7 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 				return mapError(err)
 			}
 		}
-		if _, err = s.checkMeta(ctx, tx, s.PolicySHA, false); err != nil {
+		if _, err = s.checkMeta(ctx, tx, s.currentPolicySHA(), false); err != nil {
 			return mapError(err)
 		}
 	}
@@ -144,6 +149,53 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 		}
 	}
 	return mapError(tx.Commit(ctx))
+}
+
+func (s *Store) currentPolicySHA() ports.SHA256 {
+	if sha := s.reloaded.Load(); sha != nil {
+		return *sha
+	}
+	return s.PolicySHA
+}
+
+// ReloadPolicy serializes publication with dispatch, node writes, graph
+// checkpoints and outbox intents, including those on other controllers.
+// A process still serving a different digest fails closed until its reload.
+func (s *Store) ReloadPolicy(ctx context.Context, next ports.JSONDocument) error {
+	if err := record.ReloadablePolicy(s.Policy, next); err != nil {
+		return err
+	}
+	raw, err := contract.CanonicalJSON(next)
+	if err != nil {
+		return err
+	}
+	from, to := s.currentPolicySHA(), record.Digest(raw)
+	err = s.tx(ctx, false, false, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", projectsql.PostgresClusterPolicyLock); err != nil {
+			return err
+		}
+		// A second listener can be processing the same SIGHUP.
+		if _, err := s.checkMeta(ctx, tx, to, false); err == nil {
+			return nil
+		} else if !record.Is(err, ports.ErrBindingChanged) {
+			return err
+		}
+		if _, err := s.checkMeta(ctx, tx, from, false); err != nil {
+			return err
+		}
+		var changed bool
+		if err := tx.QueryRow(ctx, "SELECT ato_cluster.reload_decision_policy($1,$2,$3)", from, string(raw), to).Scan(&changed); err != nil {
+			return err
+		}
+		if !changed {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		return s.cancelRevokedParentClaims(ctx, tx, raw)
+	})
+	if err == nil {
+		s.reloaded.Store(&to)
+	}
+	return err
 }
 
 func (s *Store) checkMeta(ctx context.Context, tx pgx.Tx, digest ports.SHA256, old bool) (int, error) {
@@ -232,7 +284,7 @@ func (s *Store) Initialize(ctx context.Context) (out ports.HealthView, err error
 			_, e := s.checkMeta(ctx, tx, s.PolicySHA, false)
 			return e
 		}
-		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); e != nil {
+		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL, decisionPolicyDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO ato_cluster.meta(version,cluster_id,policy_sha256,policy) VALUES($1,$2,$3,$4::jsonb)",
@@ -294,6 +346,9 @@ func (s *Store) Migrate(ctx context.Context, confirmed bool) (out ports.HealthVi
 
 // The caller holds the exclusive policy lock throughout migration.
 func migrateSchema(ctx context.Context, tx pgx.Tx, version int) error {
+	if err := execDDL(ctx, tx, decisionPolicyDDL); err != nil {
+		return err
+	}
 	if version == ports.PGSchemaVersion {
 		// The workflow command index was added after the v8 schema shipped.
 		var indexed bool

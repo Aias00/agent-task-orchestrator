@@ -202,19 +202,7 @@ func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.
 	if err = observation(node.Binding).Bind(ctx, authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	node.BoardObservations = func(ctx context.Context, after ports.TaskID) ([]ports.BoardObservation, error) {
-		rows, err := s.Local.BoardObservations(ctx, after)
-		if err != nil {
-			return nil, err
-		}
-		report, _ := s.Layout.ObserverStatus(ctx)
-		for i := range rows {
-			if stall := rows[i].Stall; stall != nil && !currentObserverSample(report, &stall.ObservedAt) {
-				rows[i].Stall = nil
-			}
-		}
-		return rows, nil
-	}
+	node.BoardObservations = s.boardSamples
 	if hasChecks {
 		checks.Env = s.LauncherEnvironment()
 		node.HostChecks = &cluster.NodeHostChecks{Store: s.Local, Git: s.Queries.Git, Checks: checks, ActionPolicy: cfg.actionPolicy,
@@ -243,4 +231,18 @@ func hostCheckCredentialValues(checks verification.Checks, protected []string) [
 		}
 	}
 	return values
+}
+
+func (s *Services) boardSamples(ctx context.Context, after ports.TaskID) ([]ports.BoardObservation, error) {
+	rows, err := s.Local.BoardObservations(ctx, after)
+	if err != nil {
+		return nil, err
+	}
+	report, _ := s.Layout.ObserverStatus(ctx)
+	for i := range rows {
+		if stall := rows[i].Stall; stall != nil && !currentObserverSample(report, &stall.ObservedAt) {
+			rows[i].Stall = nil
+		}
+	}
+	return rows, nil
 }

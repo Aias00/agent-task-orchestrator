@@ -549,7 +549,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 					Generation: ports.Generation(generation), InputSHA256: ports.SHA256(input)}
 			}
 			// The unbound network form predates acceptance attachments.
-			if req.Binding != nil || req.OccurrenceID != "" || caller == auth.LocalCaller() {
+			if req.Binding != nil || req.OccurrenceID != "" || caller == auth.LocalCaller() ||
+				caller.Origin == ports.OriginCLI && caller.Authority == ports.ClusterAuthority {
 				req.Note = []byte(note)
 			}
 			return c.Accept(ctx, caller, req)

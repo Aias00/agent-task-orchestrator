@@ -525,6 +525,9 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 		if e != nil {
 			return e
 		}
+		if e = s.checkTaskCommand(ctx, tx, t.ClusterTask, ports.CommandRecord{Kind: a.Kind, Principal: a.Request.Caller.Principal}); e != nil {
+			return e
+		}
 		id, e := record.ID("command")
 		if e != nil {
 			return e
@@ -563,6 +566,12 @@ func (s *Store) AdmitCommand(ctx context.Context, a ports.ClusterAdmission) (out
 			return e
 		}
 		if e = s.saveRequest(ctx, tx, a.Request, result); e != nil {
+			return e
+		}
+		if e = record.BindSubmissionRoute(a, func(query string, args ...any) error {
+			_, err := tx.Exec(ctx, record.PostgresNotificationSQL(query), args...)
+			return err
+		}); e != nil {
 			return e
 		}
 		if err := s.bindIngress(ctx, tx, t.Task, &cmd.ID); err != nil {

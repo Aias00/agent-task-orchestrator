@@ -192,6 +192,12 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 				return e
 			}
 		}
+		if e = record.BindParentRoute(p, func(query string, args ...any) error {
+			_, err := tx.Exec(ctx, record.PostgresNotificationSQL(query), args...)
+			return err
+		}); e != nil {
+			return e
+		}
 		if e = s.bindIngress(ctx, tx, p.Task, nil); e != nil {
 			return e
 		}
@@ -474,6 +480,9 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
+		if e = s.checkParentEffect(ctx, tx, p, m.Command); e != nil {
+			return e
+		}
 		state, additions, e = p.Transition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest)
 		if e != nil {
 			return e
@@ -636,6 +645,9 @@ func (s *Store) WithParentFence(ctx context.Context, f ports.ParentFence, node p
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		p, e := s.parentFence(ctx, tx, f, allowStop)
 		if e != nil {
+			return e
+		}
+		if e = s.checkParentEffect(ctx, tx, p, f.Effect); e != nil {
 			return e
 		}
 		if e = s.verifyParentNode(ctx, tx, p, f.ChildName, node); e != nil {

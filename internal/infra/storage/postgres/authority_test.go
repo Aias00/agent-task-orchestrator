@@ -37,9 +37,9 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 	return testAuthorityWithCapacity(t, 1)
 }
 
-func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Context) {
+func testAuthorityWithCapacity(t *testing.T, capacity int, principals ...map[ports.PrincipalID]any) (*Store, context.Context) {
 	t.Helper()
-	s, ctx := testUnboundAuthority(t, capacity)
+	s, ctx := testUnboundAuthority(t, capacity, principals...)
 	node := s.Nodes["node"]
 	now := time.Now()
 	observation := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Capacity: capacity,
@@ -50,7 +50,7 @@ func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Cont
 	return s, ctx
 }
 
-func testUnboundAuthority(t *testing.T, capacity int) (*Store, context.Context) {
+func testUnboundAuthority(t *testing.T, capacity int, principals ...map[ports.PrincipalID]any) (*Store, context.Context) {
 	t.Helper()
 	initDB, e := exec.LookPath("initdb")
 	if e != nil {
@@ -105,7 +105,11 @@ func testUnboundAuthority(t *testing.T, capacity int) (*Store, context.Context) 
 	token := record.Digest([]byte("synthetic-node-token"))
 	node := NodeConfig{Capacity: capacity, Repositories: []ports.RepoAlias{"fixture"}, TokenSHA: token}
 	nodes := map[ports.NodeID]NodeConfig{"node": node}
-	policy, e := record.JSON(map[string]any{"nodes": nodes})
+	policyDoc := map[string]any{"nodes": nodes}
+	if len(principals) > 0 {
+		policyDoc["principals"] = principals[0]
+	}
+	policy, e := record.JSON(policyDoc)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -214,7 +218,10 @@ func TestAdmissionFaultRollsBackPlacementAndCommand(t *testing.T) {
 }
 
 func TestResumeAdmissionReturnsTaskUpdateFault(t *testing.T) {
-	s, ctx := testAuthority(t)
+	s, ctx := testAuthorityWithCapacity(t, 1, map[ports.PrincipalID]any{"fixture": map[string]any{
+		"scopes": []ports.Scope{ports.ScopeControl},
+		"grants": map[ports.NodeID][]ports.RepoAlias{"node": {"fixture"}},
+	}})
 	const id = ports.TaskID("task-00000000000000000000000000000001")
 	if _, e := s.AdmitCommand(ctx, fixtureAdmission("submit", id)); e != nil {
 		t.Fatal(e)

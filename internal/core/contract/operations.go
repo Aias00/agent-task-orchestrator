@@ -296,6 +296,37 @@ var argumentPatterns = func() map[string]*regexp.Regexp {
 	return out
 }()
 
+// CommandScope returns the same scope used at admission. The controller
+// rechecks it against the command principal at the boundary of a new effect.
+func CommandScope(kind ports.CommandKind) ports.Scope {
+	if op, ok := operationByID[true][ports.Operation(kind)]; ok {
+		return op.scope
+	}
+	return operationByID[false][ports.Operation(kind)].scope
+}
+
+const ToolProfileRouter = "router"
+
+// ToolProfileAllows applies the operation allowlist at ingress and when a
+// retained command is about to execute under the current policy.
+func ToolProfileAllows(profile string, op ports.Operation) bool {
+	if profile != ToolProfileRouter {
+		return profile == ""
+	}
+	switch op {
+	case ports.OpRepositories, ports.OpNodes, ports.OpList, ports.OpActivity,
+		ports.OpStatus, ports.OpTaskSurface, ports.OpDiff, ports.OpReviews,
+		ports.OpTrace, ports.OpInputList, ports.OpReceipts, ports.OpInbox,
+		ports.OpActionItems, ports.OpEvidence, ports.OpBinding,
+		ports.OpArtifact, ports.OpArtifactRead,
+		ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent, ports.OpTaskGoal,
+		ports.OpWorktreeFacts, ports.OpValidate, ports.OpSubmit:
+		return true
+	default:
+		return false
+	}
+}
+
 // BooleanOperationField reports whether an operation takes a boolean argument.
 func BooleanOperationField(op ports.Operation, field string) bool {
 	rule, _ := operationByID[true][op].properties[field].(object)

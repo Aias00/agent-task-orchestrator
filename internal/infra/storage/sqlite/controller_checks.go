@@ -244,7 +244,7 @@ func (s *Controller) requireWorkflowGrant(tx controllerTx, owner ports.Principal
 			Grants map[ports.NodeID][]ports.RepoAlias `json:"grants"`
 		} `json:"principals"`
 	}
-	if owner == "" || json.Unmarshal(s.Policy, &policy) != nil || !slices.Contains(policy.Principals[owner].Grants[node], alias) {
+	if owner == "" || json.Unmarshal(tx.policy, &policy) != nil || !slices.Contains(policy.Principals[owner].Grants[node], alias) {
 		return record.Error(ports.ErrForbidden)
 	}
 	return nil

@@ -1,6 +1,11 @@
 package record
 
-import "github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+import (
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+)
 
 // CheckSettlement runs under the controller's lease and command locks. Only
 // the first dispatch can initiate a launch. Recovery of an unknown effect
@@ -35,4 +40,37 @@ func CheckSettlement(t ports.ClusterTask, prior, c ports.CommandRecord, requireA
 func NeedsStopReconciliation(t ports.ClusterTask, c ports.CommandRecord) bool {
 	return c.State == ports.CommandUnknown && t.Desired == "stop" && c.Version < t.Version &&
 		(c.Kind.LaunchesStandalone() || c.Kind == ports.CommandRecover || c.Kind == ports.CommandStop)
+}
+
+func DeniedCommandResult() (ports.JSONDocument, error) {
+	return json.Marshal(ports.Envelope[ports.JSONDocument]{
+		SchemaVersion: ports.EnvelopeVersion, OK: false, Error: contract.Error(ports.ErrForbidden, nil),
+	})
+}
+
+// BindStandaloneAcceptance freezes a bare CLI approval at admission. The
+// request digest still describes the caller's original arguments, so a retry
+// replays that same command. The execution host verifies the pair and the
+// actual worktree under its product lock immediately before writing.
+func BindStandaloneAcceptance(t ports.ClusterTask, args Object) error {
+	if Get[ports.ProductID](args, "product_id") != "" {
+		if Get[ports.RunID](args, "run_id") == "" {
+			return Error(ports.ErrUsage)
+		}
+		return nil
+	}
+	if t.Status != "completed" || t.Snapshot == nil {
+		return Error(ports.ErrChecksRequired)
+	}
+	var observation ClusterObservation
+	if err := json.Unmarshal(t.Snapshot.Document, &observation); err != nil {
+		return err
+	}
+	if !observation.CompletedRun() || observation.Product.ID == "" {
+		return Error(ports.ErrChecksRequired)
+	}
+	if err := args.Set("run_id", *observation.Execution.Run); err != nil {
+		return err
+	}
+	return args.Set("product_id", observation.Product.ID)
 }

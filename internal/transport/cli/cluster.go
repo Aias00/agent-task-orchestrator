@@ -562,14 +562,16 @@ func runClusterScheduler(ctx context.Context, opts Options, cfg controllerConfig
 	service cluster.Service, scheduler cluster.Scheduler, config string, parentNotices bool) int {
 	stopProjects := startProjectDispatch(ctx, opts, gw.Backend.Dispatch)
 	defer stopProjects()
+	// The scheduler also holds a pinned authority handle when its queue
+	// consumer is disabled. Join the same revision as the API listener.
+	notificationConfig := auth.NewConfigStore(cfg.Auth)
+	defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
+		return reloadCluster(ctx, config, cfg)
+	})()
 	if parentNotices {
 		layout := host.LayoutFromEnv()
 		fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
 		run := layout.ClusterParentObserver(cfg.Authority, fault, service.ParentActivity)
-		notificationConfig := auth.NewConfigStore(cfg.Auth)
-		defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
-			return reloadCluster(ctx, config, cfg)
-		})()
 		pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
 		release, err := cfg.Authority.AcquireParentObserver(ctx)
 		if err != nil {

@@ -1590,6 +1590,9 @@ func desktopFixture(t *testing.T, s *host.Services, ca string) {
 		root := filepath.Dir(ca)
 
 		if name == "" {
+			if _, err := os.Stat(filepath.Join(root, "offline-failure")); err == nil {
+				return ports.WorkerResult{Status: ports.WorkerFailed, Reported: true, Summary: "isolated failure"}, nil
+			}
 			if _, err := os.Stat(filepath.Join(root, "request-input")); err == nil {
 				return ports.WorkerResult{Status: ports.WorkerBlocked, Reported: true, Blocker: "decision required", NextStep: "respond", Summary: "waiting"}, nil
 			}

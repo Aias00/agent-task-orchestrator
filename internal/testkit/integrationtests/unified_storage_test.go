@@ -57,7 +57,13 @@ func controllerDispatch(t *testing.T, scenario string, shared bool) {
 	nodes := map[ports.NodeID]record.ClusterNodeConfig{
 		b.Node: {Capacity: 1, Repositories: []ports.RepoAlias{f.repo.Alias}, TokenSHA: contract.SHA256([]byte(fixtureNodeToken))},
 	}
-	policy, err := (contract.Codec{}).CanonicalJSON(ports.JSONDocument(jsonText(t, map[string]any{"nodes": nodes})))
+	policy, err := (contract.Codec{}).CanonicalJSON(ports.JSONDocument(jsonText(t, map[string]any{
+		"nodes": nodes,
+		"principals": map[string]any{"codex": map[string]any{
+			"scopes": []ports.Scope{ports.ScopeRead, ports.ScopeHuman, ports.ScopeControl, ports.ScopeMaintain},
+			"grants": map[ports.NodeID][]ports.RepoAlias{b.Node: {f.repo.Alias}},
+		}},
+	})))
 	must(t, err)
 	path := filepath.Join(t.TempDir(), "control.db")
 	config := func() *sqlite.Controller {

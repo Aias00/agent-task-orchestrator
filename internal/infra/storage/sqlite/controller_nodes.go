@@ -152,6 +152,9 @@ func (s *Controller) heartbeat(ctx context.Context, o ports.NodeObservation, rep
 		if err != nil {
 			return err
 		}
+		if err = tx.boardSamples(o, now); err != nil {
+			return err
+		}
 		return tx.exec("UPDATE nodes SET instance=?,repositories=?,observation=?,receipt=? WHERE id=?", b.Instance, fields, raw, now.UnixNano(), b.Node)
 	})
 }

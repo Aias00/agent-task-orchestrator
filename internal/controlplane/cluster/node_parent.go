@@ -698,6 +698,7 @@ func (n *Node) ResolveChild(ctx context.Context, b ports.NodeBinding, f ports.Pa
 		var args struct {
 			Commit ports.GitOID `json:"commit"`
 		}
+		f.Effect = key
 		err = n.withChild(ctx, f, true, false, false, func(c context.Context, _ ports.ParentSnapshot, ex ports.ChildExecution) error {
 			if err := verifyParentCommand(cmd, ex, ports.CommandResolve); err != nil {
 				return err
@@ -761,6 +762,9 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 		}
 		var j *ports.JournalEntry
 		var issue bool
+		if !reconcile {
+			f.Effect = id
+		}
 		err = n.withChild(ctx, f, false, reconcile, !reconcile, func(c context.Context, _ ports.ParentSnapshot, _ ports.ChildExecution) error {
 			var e error
 			j, e = n.Journal.ReadCommand(c, nf, cr)

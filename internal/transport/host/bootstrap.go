@@ -346,6 +346,10 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 }
 
 func (s *Services) configureExecutionBoard(trust LocalTrust) {
+	if s.Controller != nil {
+		s.configureDeploymentDecisions()
+		return
+	}
 	reader := sqlite.ExecutionBoard{Tasks: s.Local, Parents: s.Parents, Projects: s.ProjectStore, Auth: trust,
 		AuthorizeBinding: trust.authorizeExecutionBoardBinding, ProtectTitle: protectExecutionBoardTitle,
 		CursorKeyFor: newExecutionBoardCursorKey(),
@@ -356,7 +360,7 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	}
 	board := application.ExecutionBoard{Reader: reader}
 	s.Gateway.Backend.Board = board
-	if !s.App.NodeStore || s.Controller != nil {
+	if !s.App.NodeStore {
 		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
 		notifications.CodexReady = s.Layout.codexRouteReady
 		if s.Parents != nil {

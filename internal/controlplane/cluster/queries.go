@@ -264,8 +264,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		"control_epoch": p.Epoch, "stop_requested": p.Stop, "graph_revision": len(p.Graph), "children": statuses, "final_acceptance": describe(p.Final),
 		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
-	if history, ok := s.Authority.(record.ParentNoticeHistory); ok {
-		notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
+	if history, ok := s.Authority.(record.ControllerNoticeHistory); ok {
+		notices, err := history.ParentNoticeHistory(ctx, p.Task.ID, c)
 		if err != nil {
 			return out, err
 		}

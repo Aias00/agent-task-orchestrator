@@ -121,10 +121,13 @@ type ClusterTask struct {
 
 type ClusterAdmission struct {
 	BusinessOrigin string
-	Request        RequestIntent
-	Kind           CommandKind
-	Task           TaskBinding
-	Frozen         *ClusterTask // Only populated for a new submission.
+	// A verified submission channel is controller-private. It must never be
+	// serialized into a launch command, execution mirror or public receipt.
+	SubmissionTarget *string `json:"-"`
+	Request          RequestIntent
+	Kind             CommandKind
+	Task             TaskBinding
+	Frozen           *ClusterTask // Only populated for a new submission.
 }
 
 type ParentControlAdmission struct {
@@ -180,6 +183,9 @@ type ClusterAuthorityTx interface {
 }
 
 type ParentFence struct {
+	// Effect identifies the executing user command for a new member write.
+	// Evidence reads, STOP and journal reconciliation never issue that write.
+	Effect       CommandID `json:",omitempty"`
 	ParentID     TaskID
 	ChildName    string
 	Owner        OwnerID

@@ -7,18 +7,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -406,9 +407,39 @@ func testClusterDecisionReceipt(t *testing.T) {
 	f.app.Locks = platform.Locks{}
 	b := f.node.Binding
 	tokenSHA := contract.SHA256([]byte(fixtureNodeToken))
+	grants := map[ports.PrincipalID]cluster.PrincipalGrant{}
+	principals := map[ports.PrincipalID]auth.Principal{}
+	policyActors := map[ports.PrincipalID]any{}
+	for _, actor := range []auth.Principal{
+		{Name: "codex", Token: "codex-fixture", Scopes: map[ports.Scope]bool{ports.ScopeHuman: true, ports.ScopeRead: true, ports.ScopeControl: true}},
+		{Name: "dsh", Token: "dsh-fixture", DSHSession: decisionDSHSession, Scopes: map[ports.Scope]bool{ports.ScopeHuman: true, ports.ScopeRead: true}},
+		{Name: "reader", Token: "reader-fixture", Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
+		{Name: "outside", Token: "outside-fixture", Scopes: map[ports.Scope]bool{ports.ScopeHuman: true}},
+	} {
+		actor.Authority, actor.Repos = ports.ClusterAuthority, map[ports.RepoAlias]bool{f.repo.Alias: actor.Name != "outside"}
+		principals[actor.Name] = actor
+		grants[actor.Name] = cluster.PrincipalGrant{Scopes: actor.Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{b.Node: actor.Repos}}
+		// The authority rechecks the actor at dispatch. Use the listener's
+		// grants in the persisted policy, including the outside caller's denial.
+		repos := []ports.RepoAlias{}
+		if actor.Repos[f.repo.Alias] {
+			repos = append(repos, f.repo.Alias)
+		}
+		var scopes []ports.Scope
+		for scope, enabled := range actor.Scopes {
+			if enabled {
+				scopes = append(scopes, scope)
+			}
+		}
+		slices.Sort(scopes)
+		policyActors[actor.Name] = map[string]any{
+			"scopes": scopes,
+			"grants": map[ports.NodeID][]ports.RepoAlias{b.Node: repos},
+		}
+	}
 	policy, err := contract.Encode(map[string]any{"nodes": map[ports.NodeID]any{b.Node: map[string]any{
 		"url": "https://node.invalid", "capacity": 2, "repositories": []ports.RepoAlias{f.repo.Alias}, "token_sha256": tokenSHA,
-	}}})
+	}}, "principals": policyActors})
 	must(t, err)
 	authority := &postgres.Store{Pool: pool, Cluster: b.Cluster, Policy: policy, PolicySHA: contract.SHA256(policy), Codec: contract.Codec{},
 		Nodes: map[ports.NodeID]postgres.NodeConfig{b.Node: {Capacity: 2, Repositories: []ports.RepoAlias{f.repo.Alias}, TokenSHA: tokenSHA}}}
@@ -420,18 +451,6 @@ func testClusterDecisionReceipt(t *testing.T) {
 			Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}},
 		[]ports.Repository{f.repo}, tokenSHA))
 	f.node.Authority = authority
-	grants := map[ports.PrincipalID]cluster.PrincipalGrant{}
-	principals := map[ports.PrincipalID]auth.Principal{}
-	for _, actor := range []auth.Principal{
-		{Name: "codex", Token: "codex-fixture", Scopes: map[ports.Scope]bool{ports.ScopeHuman: true, ports.ScopeRead: true, ports.ScopeControl: true}},
-		{Name: "dsh", Token: "dsh-fixture", DSHSession: decisionDSHSession, Scopes: map[ports.Scope]bool{ports.ScopeHuman: true, ports.ScopeRead: true}},
-		{Name: "reader", Token: "reader-fixture", Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
-		{Name: "outside", Token: "outside-fixture", Scopes: map[ports.Scope]bool{ports.ScopeHuman: true}},
-	} {
-		actor.Authority, actor.Repos = ports.ClusterAuthority, map[ports.RepoAlias]bool{f.repo.Alias: actor.Name != "outside"}
-		principals[actor.Name] = actor
-		grants[actor.Name] = cluster.PrincipalGrant{Scopes: actor.Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{b.Node: actor.Repos}}
-	}
 	service, scheduler, err := cluster.NewController(authority, authority, authority, f.rpc, grants, "decision-scheduler", time.Minute, 5*time.Second)
 	must(t, err)
 	tick := func() {

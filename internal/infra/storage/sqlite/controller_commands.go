@@ -232,6 +232,11 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 				return e
 			}
 		}
+		if record.RequiresDecisionGrant(a.Kind) {
+			if e = s.requireCommandGrant(tx, i.Caller.Principal, a.Kind, t.Placement.Node.Node, t.Placement.Repo); e != nil {
+				return e
+			}
+		}
 		cmd, e := s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
 		if e != nil {
 			return e
@@ -256,6 +261,9 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 			return e
 		}
 		if e = tx.saveRequest(i, result); e != nil {
+			return e
+		}
+		if e = record.BindSubmissionRoute(a, tx.exec); e != nil {
 			return e
 		}
 		if e = tx.bindIngress(t.Task, &cmd.ID); e != nil {
@@ -382,6 +390,20 @@ func (s *Controller) land(tx controllerTx, t controlTask, binding ports.TaskBind
 	return payload, nil
 }
 
+// AnswerTarget recovers the original routing of a CLI request after the
+// question has closed. Admission still checks the request digest and grants.
+func (s *Controller) AnswerTarget(ctx context.Context, actor ports.PrincipalID, key ports.RequestKey) (id ports.TaskID, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		e := tx.QueryRowContext(ctx, `SELECT json_extract(data,'$.task_id') FROM receipts
+			WHERE principal=? AND operation=? AND key=?`, actor, ports.OpAnswer, key).Scan(&id)
+		if e == sql.ErrNoRows {
+			return nil
+		}
+		return e
+	})
+	return
+}
+
 // ReadSettledDecision returns only node-acknowledged decision receipts.
 func (s *Controller) ReadSettledDecision(ctx context.Context, task ports.TaskID, parent *ports.TaskID, occurrence string) (out *ports.DecisionReceipt, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
@@ -410,8 +432,8 @@ func (s *Controller) ReadSettledDecision(ctx context.Context, task ports.TaskID,
 
 func (tx controllerTx) bindDecision(t controlTask, args map[string]ports.JSONDocument) error {
 	occurrence := record.Get[string](args, "occurrence_id")
-	if occurrence == "" {
-		return nil
+	if occurrence == "" || record.Get[ports.ProductID](args, "product_id") != "" {
+		return record.BindStandaloneAcceptance(t.ClusterTask, args)
 	}
 	var snapshot *ports.DecisionOccurrence
 	if len(t.snapshot()) != 0 {

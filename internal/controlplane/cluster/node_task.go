@@ -288,25 +288,41 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		return err
 	})
 	if err != nil {
+		if entry == nil && record.RequiresDecisionGrant(command.Kind) && record.Is(err, ports.ErrForbidden) {
+			// No journal reservation exists and the node still holds its
+			// task lock. Persist the denial without leaving a dispatch unknown.
+			command.State = ports.CommandFailed
+			command.Result, err = record.DeniedCommandResult()
+			if err != nil {
+				return command, err
+			}
+			return command, n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: request.Lease, Command: &command, Snapshot: &status})
+		}
 		return command, err
 	}
 	if entry == nil {
 		return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
 	}
 	var admission StandaloneAdmission
+	refused := false
 	admission.Prepare = func(c context.Context, effect func(context.Context) error) error {
-		return n.Authority.WithTaskCommandFence(c, prepare, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+		entered := false
+		err := n.Authority.WithTaskCommandFence(c, prepare, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
 			if err := validate(fenced, current, cmd); err != nil {
 				return err
 			}
+			entered = true
 			return effect(fenced)
 		})
+		refused = !entered && record.Is(err, ports.ErrForbidden)
+		return err
 	}
 	admission.Launch = func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
 		if run == "" || issue == nil || entry.RunID != nil {
 			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
 		}
-		return n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
+		entered := false
+		err := n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
 			if err := validate(fenced, current, cmd); err != nil {
 				return err
 			}
@@ -318,8 +334,11 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 				return err
 			}
 			entry.RunID = &run
+			entered = true
 			return issue(fenced)
 		})
+		refused = !entered && record.Is(err, ports.ErrForbidden)
+		return err
 	}
 	var receipt ports.JSONDocument
 	if command.Kind.StandaloneMaintenance() && !command.Kind.LaunchesStandalone() {
@@ -349,10 +368,27 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		} else {
 			err = n.Authority.WithTaskCommandFence(ctx, request, apply)
 		}
+	} else if record.RequiresDecisionGrant(command.Kind) && !command.Kind.LaunchesStandalone() {
+		// A decision can be revoked between journal reservation and the
+		// host write. Keep journal reconciliation outside this effect fence.
+		err = admission.Prepare(ctx, func(c context.Context) error {
+			var effectErr error
+			receipt, effectErr = n.Runtime.ApplyStandalone(c, task, command, &admission)
+			return effectErr
+		})
 	} else {
 		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, &admission)
 	}
 	if err != nil {
+		if refused && record.RequiresDecisionGrant(command.Kind) {
+			// No final node write has started. Retain the negative receipt
+			// so renewed grants cannot turn this command into another attempt.
+			entry.Receipt, err = record.DeniedCommandResult()
+			if err != nil {
+				return command, err
+			}
+			return n.finish(ctx, request.Lease, task, *entry, ports.EffectNotIssued)
+		}
 		if command.Kind.LaunchesStandalone() && (errorCode(err) == ports.ErrRuntimeDraining || errorCode(err) == ports.ErrNotResumable) {
 			return n.settleRetained(ctx, request.Lease, task, *entry)
 		}

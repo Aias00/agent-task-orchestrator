@@ -19,10 +19,25 @@ import (
 // pinned checkout identity rather than treating the label as a path grant.
 type EmbeddedGrant struct {
 	Control      bool
+	Human        bool
+	Maintain     bool
+	Read         bool
+	Codex        []string
+	ToolProfile  string
 	Checkouts    []ports.Repository
 	WorkspaceDir string
 	Remote       map[ports.NodeID][]ports.RepoAlias
 	Session      ports.DSHSessionID
+}
+
+// PinRemoteExecutionGrants protects the authorization snapshot while the
+// node does its local write. The controller database writer remains free.
+func (s *Controller) PinRemoteExecutionGrants(ctx context.Context) (ports.FileLease, error) {
+	return s.lockExecutionGrants(ctx, false)
+}
+
+func (s *Controller) lockExecutionGrants(ctx context.Context, exclusive bool) (ports.FileLease, error) {
+	return lock(ctx, s.Path+".execution-grants.lock", exclusive, true)
 }
 
 // ReplaceExecutionGrants is called by the trusted listener at startup and
@@ -32,6 +47,11 @@ func (s *Controller) ReplaceExecutionGrants(ctx context.Context, grants map[port
 	if s.embedded == "" {
 		return record.Error(ports.ErrForbidden)
 	}
+	lease, err := s.lockExecutionGrants(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
 	return s.transaction(ctx, true, func(tx controllerTx) error {
 		if err := tx.exec("CREATE TABLE IF NOT EXISTS embedded_grants(principal TEXT PRIMARY KEY,policy BLOB NOT NULL)"); err != nil {
 			return err
@@ -79,6 +99,10 @@ func (s *Controller) embeddedGrant(tx controllerTx, owner ports.PrincipalID) (Em
 }
 
 func (s *Controller) executionGrant(tx controllerTx, owner ports.PrincipalID, node ports.NodeID, alias ports.RepoAlias) error {
+	return s.requireSiteCommand(tx, owner, node, alias, ports.CommandSubmit)
+}
+
+func (s *Controller) requireSiteCommand(tx controllerTx, owner ports.PrincipalID, node ports.NodeID, alias ports.RepoAlias, kind ports.CommandKind) error {
 	n, err := s.node(tx, node)
 	if err != nil {
 		return err
@@ -94,7 +118,10 @@ func (s *Controller) executionGrant(tx controllerTx, owner ports.PrincipalID, no
 	if err != nil {
 		return err
 	}
-	if !g.Control {
+	scope := contract.CommandScope(kind)
+	allowed := scope == ports.ScopeControl && g.Control || scope == ports.ScopeHuman && g.Human ||
+		scope == ports.ScopeMaintain && g.Maintain || scope == ports.ScopeRead && g.Read
+	if !allowed || !contract.ToolProfileAllows(g.ToolProfile, ports.Operation(kind)) {
 		return record.Error(ports.ErrForbidden)
 	}
 	if node != s.embedded {

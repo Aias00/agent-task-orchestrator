@@ -11,8 +11,10 @@ import (
 
 type controlTask struct {
 	ports.ClusterTask
-	Frozen json.RawMessage
-	Times  ports.TaskLifecycleTimes
+	Frozen          json.RawMessage
+	Times           ports.TaskLifecycleTimes
+	FailureMuted    bool         `json:"failure_muted,omitempty"`
+	MutedFailureRun *ports.RunID `json:"muted_failure_run,omitempty"`
 }
 
 const controllerTaskColumns = "id,node,repo,reserved,document,epoch,owner,lease_ns"
@@ -63,6 +65,22 @@ func (tx controllerTx) save(t controlTask) error {
 	now := controllerTime()
 	t.Times.UpdatedAt = &now
 	t.Lease = nil
+	if err := tx.exec(controllerBoardDDL); err != nil {
+		return err
+	}
+	var observation record.ClusterObservation
+	if t.Snapshot != nil && json.Unmarshal(t.Snapshot.Document, &observation) != nil {
+		return record.Error(ports.ErrStateCorrupt)
+	}
+	if t.FailureMuted && failedState(t.Status) {
+		t.MutedFailureRun = observation.Execution.Run
+		if t.MutedFailureRun == nil {
+			t.MutedFailureRun = new(ports.RunID(""))
+		}
+	}
+	if err := tx.boardPhase(t.Task.ID, t.Placement.LocalTaskID, t.Placement.Node.Node, t.Status, t.Desired == "stop", observation.Execution.Run, nil, now); err != nil {
+		return err
+	}
 	doc, err := json.Marshal(t)
 	if err != nil {
 		return err

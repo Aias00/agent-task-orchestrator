@@ -184,7 +184,13 @@ func (s *Controller) CreateParent(ctx context.Context, a ports.ParentAdmission) 
 				return e
 			}
 		}
+		if e = record.BindParentRoute(p, tx.exec); e != nil {
+			return e
+		}
 		if e = tx.bindIngress(p.Task, nil); e != nil {
+			return e
+		}
+		if e = tx.parentPhases(p.ParentSnapshot); e != nil {
 			return e
 		}
 		out = p.ParentSnapshot
@@ -452,6 +458,9 @@ func (s *Controller) saveParent(ctx context.Context, tx controllerTx, p record.P
 	if e != nil {
 		return e
 	}
+	if err := tx.parentPhases(p.ParentSnapshot); err != nil {
+		return err
+	}
 	return affectedRow(tx.Tx, ctx, ports.ErrLeaseLost, `UPDATE workflows SET state=?1,
 		updated_at=?4 WHERE id=?2 AND control_epoch=?3`, doc, p.Task.ID, p.Epoch, record.Unix(controllerTime()))
 }
@@ -464,6 +473,9 @@ func (s *Controller) SaveTransition(ctx context.Context, m ports.ParentTransitio
 		f := ports.ParentFence{ParentID: m.Before.Task.ID, ControlEpoch: m.Before.Epoch, Fence: m.Lease.Epoch, Owner: m.Lease.Owner}
 		p, e := s.parentFence(ctx, tx, f, true)
 		if e != nil {
+			return e
+		}
+		if e = s.checkParentEffect(ctx, tx, p, m.Command); e != nil {
 			return e
 		}
 		state, additions, e := p.Transition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest)
@@ -617,6 +629,9 @@ func (s *Controller) WithParentFence(ctx context.Context, f ports.ParentFence, n
 	return s.transaction(ctx, true, func(tx controllerTx) error {
 		p, e := s.parentFence(ctx, tx, f, allowStop)
 		if e != nil {
+			return e
+		}
+		if e = s.checkParentEffect(ctx, tx, p, f.Effect); e != nil {
 			return e
 		}
 		if e = s.verifyParentNode(ctx, tx, p, f.ChildName, node); e != nil {

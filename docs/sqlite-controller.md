@@ -101,6 +101,12 @@ remain available to authorized operators after an execution grant is removed.
    the same controller file and policy.
    Retry an interrupted submission with the same request key and arguments.
 
+For a Codex destination or tool profile change, update the controller
+configuration and send SIGHUP to both controller roles. The authority commits
+the new policy before the listener publishes it. A process that still has the
+previous policy must reload before it can access the updated authority. Use
+the updated configuration when reopening the same SQLite database.
+
 The controller retains placement, node incarnation, command receipts,
 reservations, input revisions, lease epochs and the latest witnessed execution
 checkpoint. The node retains execution evidence, worktrees and effect
@@ -152,5 +158,5 @@ upgrade before accepting new work.
 Use [explicit workflow placement](unified-sources.md) to choose more than one
 execution node. Each placement needs a grant for the repository alias and
 the same base commit. Standalone checks run on the execution node. Cluster
-project collaboration, lifecycle export and policy reconfiguration use
-PostgreSQL.
+project collaboration, lifecycle export and changes to the pinned node or
+repository policy for a separately configured controller use PostgreSQL.

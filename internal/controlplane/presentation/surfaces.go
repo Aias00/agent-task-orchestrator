@@ -90,6 +90,8 @@ func (p *Projector) InboxPageWithTotal(page ports.Page[ports.Question], total *i
 	}
 	if page.InboxTask != nil {
 		out["task_id"] = *page.InboxTask
+	}
+	if page.InboxTask != nil || len(page.Unavailable) != 0 {
 		unavailable := page.Unavailable
 		if unavailable == nil {
 			unavailable = []ports.InboxUnavailable{}

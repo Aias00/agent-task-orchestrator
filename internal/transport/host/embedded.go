@@ -153,6 +153,9 @@ func (l Layout) localController(binding ports.NodeBinding) (*sqlite.Controller, 
 	// In-process binding only. No listener or bearer token is published.
 	token := "in-process-" + string(binding.Instance)
 	db, err := sqlite.EmbeddedController(l.controllerPath(), codec, contract.SHA256([]byte(token)), embeddedCapacity)
+	if err == nil {
+		db.BindProjectBoard(l.TasksDB, LocalProjectControl())
+	}
 	return db, token, err
 }
 
@@ -240,33 +243,39 @@ func (s *Services) EmbeddedPlacement(node *cluster.Node) (ports.NodeRPC, map[por
 		return nil, nil, contract.Error(ports.ErrNodeIdentityMismatch, nil)
 	}
 	peers := db.EmbeddedPeers()
-	allowed := map[ports.RepoAlias]bool{}
-	for alias := range node.Repositories {
-		allowed[alias] = true
-	}
-	repos := map[ports.NodeID]map[ports.RepoAlias]bool{node.Binding.Node: allowed}
+	grants := embeddedOwnerGrant(node.Binding.Node, node.Repositories, peers)
 	endpoints := map[ports.NodeID]cluster.NodeEndpoint{}
 	for id, peer := range peers {
-		repos[id] = map[ports.RepoAlias]bool{}
-		for _, alias := range peer.Grants {
-			repos[id][alias] = true
-		}
 		// An absent credential is an unavailable endpoint. It cannot
 		// prevent dispatch on other nodes or select another placement.
 		if token := peerToken(peer); token != "" {
 			endpoints[id] = cluster.NodeEndpoint{URL: peer.URL, Token: token}
 		}
 	}
-	scopes := map[ports.Scope]bool{}
-	for _, scope := range sqlite.EmbeddedScopes() {
-		scopes[scope] = true
-	}
-	grants := map[ports.PrincipalID]cluster.PrincipalGrant{"@local": {Scopes: scopes, Repositories: repos}}
 	var nodes ports.NodeRPC = node
 	if len(peers) > 0 {
 		nodes = cluster.RPCClient{Cluster: db.Cluster, Local: node, Endpoints: endpoints}
 	}
 	return nodes, grants, nil
+}
+
+func embeddedOwnerGrant(local ports.NodeID, repositories map[ports.RepoAlias]ports.Repository, peers map[ports.NodeID]sqlite.EmbeddedPeer) map[ports.PrincipalID]cluster.PrincipalGrant {
+	allowed := map[ports.RepoAlias]bool{}
+	for alias := range repositories {
+		allowed[alias] = true
+	}
+	repos := map[ports.NodeID]map[ports.RepoAlias]bool{local: allowed}
+	for id, peer := range peers {
+		repos[id] = map[ports.RepoAlias]bool{}
+		for _, alias := range peer.Grants {
+			repos[id][alias] = true
+		}
+	}
+	scopes := map[ports.Scope]bool{}
+	for _, scope := range sqlite.EmbeddedScopes() {
+		scopes[scope] = true
+	}
+	return map[ports.PrincipalID]cluster.PrincipalGrant{"@local": {Scopes: scopes, Repositories: repos}}
 }
 
 func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
@@ -473,6 +482,12 @@ func (s *Services) driveEnrolled(ctx context.Context, id ports.TaskID) (ports.Cl
 	var cp *LocalController
 	defer func() {
 		if cp != nil {
+			// A private scheduler can settle a question or a manual gate and
+			// exit before the next periodic sample. Publish node evidence on
+			// that same binding. A telemetry failure cannot undo a settlement.
+			if ctx.Err() == nil {
+				_ = cp.Node.RecordHeartbeat(ctx, cp.Store)
+			}
 			cp.Close()
 		}
 	}()
@@ -499,6 +514,10 @@ func (s *Services) driveEnrolled(ctx context.Context, id ports.TaskID) (ports.Cl
 			if err != nil {
 				return task, err
 			}
+			// Desktop services may be driven solely by these short-lived
+			// schedulers. Keep the active execution sample current even when
+			// there is no API listener or observer running.
+			_ = cp.Node.RecordHeartbeat(ctx, cp.Store)
 			refresh = time.Now().Add(30 * time.Second)
 		}
 		if workflow {

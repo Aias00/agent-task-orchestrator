@@ -53,6 +53,17 @@ func (s *Controller) CheckSession(ctx context.Context) error {
 
 func (s *Controller) EmbeddedPolicyDigest() ports.SHA256 { return s.digest }
 
+// EmbeddedInventory returns the frozen host inventory for projections and
+// background delivery. A read cannot enroll a repository or refresh a site.
+func (s *Controller) EmbeddedInventory(ctx context.Context) (b ports.NodeBinding, repos map[ports.RepoAlias]ports.Repository, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		n, err := s.node(tx, s.embedded)
+		b, repos = n.Binding, n.repos
+		return err
+	})
+	return
+}
+
 func (s *Controller) EmbeddedPeers() map[ports.NodeID]EmbeddedPeer {
 	peers := maps.Clone(s.peers)
 	for id, p := range peers {
@@ -131,6 +142,11 @@ func (s *Controller) ConfigureEmbeddedPeers(ctx context.Context, expected ports.
 	if err != nil {
 		return err
 	}
+	lease, err := s.lockExecutionGrants(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
 	return s.transaction(ctx, true, func(tx controllerTx) error {
 		if reflect.DeepEqual(peers, s.peers) || len(peers) == 0 && len(s.peers) == 0 {
 			return nil
