@@ -8,6 +8,15 @@
 
 为每个候选产物记录编译提交和二进制 SHA-256。同一开发版本号可对应多个构建。
 
+## 执行工作台灰度与回退
+
+候选版本的静态包来自该提交的 `web/workbench/release/`，由 `packaging/go/release.sh` 嵌入 `ato-go`。平台包的 MANIFEST 同时校验该二进制和附带 Circle 与前端依赖声明的 `THIRD-PARTY-NOTICES.txt`。生成产物后，在无前端工具链的目标上按正常方式启动 Go 服务，并通过浏览器核对脚本、样式和字体均由同源服务提供。 [发行包构建](../../../packaging/go/README.md) · [前端重建](../../../web/workbench/README.md)
+
+- 在已授权的单机或集群配置中先设 `execution_board_enabled: true`、`execution_board_actions: false`，沿用现有项目和仓库授权。对于 `--base-path=/cluster`，从 `/cluster/workbench/board` 登录，并刷新带父任务、成员和 run 的完整深链。原协作入口位于 `/cluster/workbench`。按 [登记延迟与覆盖](../execution-workbench.md#登记延迟与覆盖) 记录回环演练和灰度数据。
+- 对现有 Go API 进程发送 SIGHUP 应用配置，检查日志中的重载结果，并以同一个个人会话复核页面和 API。需要演练个人答复及恢复时开启 `execution_board_actions`。使用授权飞书通知时，在接收器配置外部工作台 URL 和控制 API URL 的挂载前缀，先用合成任务核对链接与回执。 [飞书切换步骤](../../feishu-webhook.md#切换到授权通知)
+- 写动作故障时将 `execution_board_actions` 设为 `false`，页面或轮询故障时将 `execution_board_enabled` 设为 `false`。SIGHUP 后核对对应路由返回 404，原协作入口和 CLI 可用。重新启用只读工作台后核对原答复、运行和通知回执。飞书通知的消费开关和目的地授权在接收器与 ATO 通知配置中分别维护。关闭页面期间同步处理指向该页面的活动路由。
+- 预演自定义静态包时，保留上一完整、不可变的目录。使用 `--execution-board-dist` 的服务通过启动配置切换该目录并核对页面清单。使用内置包的服务通过本手册的二进制回退流程恢复上一候选版本。数据库回退依据当前数据与目标版本兼容性。
+
 基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。v2.5.0 源码默认值是 `2.5.0`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
 
 ## 盘点机器、状态与运行角色
@@ -36,7 +45,7 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 | 本地任务库 | `"$GO_ATO" system migrate --target local --confirm` 显式升级至 schema 7。跨版本要求持久 drain 和维护/Observer 锁。已到 7 时返回当前版本，不能据此证明数据兼容。 |
 | 本地通知 schema 退回 | `"$GO_ATO" system rollback --target local --confirm` 执行 7 → 5。维护事务隔离 pending/claimed，删除旧插入处理 trigger，保留额外列与送达证据。该入口处理本地 schema，旧版本能否安全接管须单独验证。 |
 | 父任务库 | `"$GO_ATO" system migrate --target parent --confirm` 执行 2 → 3，`system rollback --target parent --confirm` 执行 3 → 2，变更 active 索引。该事务以父库 schema 锁为界，操作员另行停止父调度器及其他 writer。 |
-| PG 集群 | `"$GO_ATO" cluster migrate --config "$CONTROLLER_CONFIG" --confirm` 显式迁至 PG schema 7。使用配置绑定的集群及策略，迁移事务使用 advisory lock 和 quiescence 检查。新库使用 `cluster init --config "$CONTROLLER_CONFIG"`。 |
+| PG 集群 | `"$GO_ATO" cluster migrate --config "$CONTROLLER_CONFIG" --confirm` 显式迁至 PG schema 7。使用配置绑定的集群及策略，迁移事务使用 advisory lock。低于 5 的库还会检查 quiescence。新库使用 `cluster init --config "$CONTROLLER_CONFIG"`。 |
 | 传输请求日志及节点 journal | 请求库 `transport-requests.db` 当前要求 user_version 0 且存在 requests 表；节点 `cluster-node/node-journal.db` 为 schema 1。没有独立 migrate/rollback 目标，必须验证既有请求回执和节点命令的兼容性。 |
 
 通常任务库为 `$ATO_HOME/v2/ato.db`。若该文件不存在且检测到 `$ATO_HOME/tasks.db`，Go 改用旧布局。父库同目录，以任务库去扩展名加 `-workflows.db` 命名。核对实际解析路径，尤其是两套布局并存、曾有不同工作目录或配置文件的部署。Go 通用入口要求任务库 schema 7 和可打开的传输请求库，可能还会打开现有父库。各库的初始化和独立维护均可能部分完成。遇到错误时保留现场，核对每个库的实际版本与事务结果，再决定能否重试。
@@ -57,7 +66,7 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 ## 回退
 
-二进制安装失败与数据库切换失败分别处置。旧版本只有在能解释且安全写入**当前**数据、配置、协议、归属和回执后才可重新接管；先重复 drain、停止自动重启、确认新 writer 及新 Observer 退出，再按真实路径决定是否需要显式 schema 回退。Go 的 local 6 → 5 仅供支持 5 的目标版本使用。父库退回 2 前也须核对目标 writer 对索引和父任务状态的要求。PG 或节点/请求日志无已验证降级路径时，保持停写并使用已证明可读的诊断入口，待兼容修复和对账方案明确。
+二进制安装失败与数据库切换失败分别处置。旧版本只有在能解释且安全写入**当前**数据、配置、协议、归属和回执后才可重新接管；先重复 drain、停止自动重启、确认新 writer 及新 Observer 退出，再按真实路径决定是否需要显式 schema 回退。Go 的 local 7 → 5 仅供支持 5 的目标版本使用。父库退回 2 前也须核对目标 writer 对索引和父任务状态的要求。PG 或节点/请求日志无已验证降级路径时，保持停写并使用已证明可读的诊断入口，待兼容修复和对账方案明确。
 
 备份用于隔离核验和事故取证。禁止用切换前备份覆盖已经推进的新库后恢复发送或重放任务、副作用、发布与原生输入。保留当前库，按原 operation ID、外部回执和见证对账；无法确认的效果继续保留 unknown。只有所有写入与已发生效果在目标 owner 下仍一致、且原 owner 确认退出，才能重开发送和执行。
 
@@ -65,8 +74,9 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 | 源 → 目标 | 维护接口与限制 |
 | --- | --- |
-| 1–4 → 5 | `cluster migrate --config … --confirm`。检查策略、租约、容量与未决命令，且保留旧记录。 |
-| 5 → 1–4 或其他版本 | 保留现有 PG 数据和版本。 |
+| 1–4 → 7 | `cluster migrate --config … --confirm`。检查策略、租约、容量与未决命令，且保留旧记录。 |
+| 5–6 → 7 | 同一迁移入口安装执行看板观测及通知表，版本随事务更新。 |
+| 7 → 旧版本 | 保留现有 PG 数据和版本。 |
 
 升级后按故障发生点决定恢复动作。
 

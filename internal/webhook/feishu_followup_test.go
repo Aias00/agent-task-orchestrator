@@ -220,9 +220,23 @@ func TestFeishuAuthorizedFollowupAssociation(t *testing.T) {
 
 func TestFeishuAuthorizedFollowupOutbox(t *testing.T) {
 	f := newFollowupFixture(t)
-	cfg := f.settings(t)
-	cfg.notificationOutbox = true
+	const basePath = "/cluster"
+	f.handler = (&rest.Service{ConfigSource: f.config.Current, Gateway: f.core.Gateway, BasePath: basePath,
+		Ops: catalog.ServerOperations(ports.LocalAuthority, false)}).NewHandler()
 	dir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("OUTBOX_ATO_TOKEN", fixtureBearer)
+	t.Setenv("OUTBOX_ENCRYPT_KEY", fixtureKey)
+	t.Setenv("OUTBOX_VERIFY_TOKEN", fixtureToken)
+	t.Setenv("OUTBOX_APP_SECRET", "fixture-app-secret")
+	cfg, err := compileSettings(config{StateDir: dir, ATOTokenEnv: "OUTBOX_ATO_TOKEN",
+		ATOURL: "http://127.0.0.1:8765" + basePath + "/", TaskWebURL: "https://fixture.example.invalid" + basePath,
+		Feishu: feishuConfig{TenantKey: "tenant_example", AppID: "cli_example", BotOpenID: "ou_bot", NotificationOutbox: true,
+			EncryptKeyEnv: "OUTBOX_ENCRYPT_KEY", VerificationTokenEnv: "OUTBOX_VERIFY_TOKEN", AppSecretEnv: "OUTBOX_APP_SECRET"},
+		Routes: map[string]routeConfig{"oc_example": {SenderOpenIDs: []string{"ou_sender"}, Repo: "demo", Spec: json.RawMessage(fixtureSpec)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	db := openFixtureStore(t, dir, cfg.endpoint)
 	ato := newSubmitter(cfg.endpoint, cfg.token)
 	ato.client.Transport = staticTransport(f.transport)
@@ -233,7 +247,7 @@ func TestFeishuAuthorizedFollowupOutbox(t *testing.T) {
 	subscribe := func(requestID string) ports.NotificationRoute {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"task_id": fixtureTaskID, "channel": "feishu", "target": followupChatTarget, "events": []string{"question", "stopped"}})
-		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765"+routeAPI, strings.NewReader(string(body)))
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765"+basePath+routeAPI, strings.NewReader(string(body)))
 		r.Header.Set("Authorization", "Bearer "+fixtureBearer)
 		r.Header.Set("Idempotency-Key", requestID)
 		result := httptest.NewRecorder()
@@ -305,7 +319,7 @@ func TestFeishuAuthorizedFollowupOutbox(t *testing.T) {
 		return f.transport(r)
 	})
 	poll()
-	if sent != 1 || !interrupted || !strings.Contains(lastText, "/workbench/board?") ||
+	if sent != 1 || !interrupted || !strings.Contains(lastText, "https://fixture.example.invalid/cluster/workbench/board?") ||
 		!strings.Contains(lastText, q.Occurrence.ID) || strings.Contains(lastText, "FIXTURE_PRIVATE") {
 		t.Fatalf("wrong question delivery: sends=%d text=%s", sent, lastText)
 	}

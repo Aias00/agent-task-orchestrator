@@ -17,6 +17,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	transporthttp "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
 
 const (
@@ -125,23 +126,24 @@ func compileSettings(cfg config) (settings, error) {
 	if !validStateDir(cfg.StateDir) {
 		return settings{}, errors.New("state_dir must be an absolute, dedicated directory")
 	}
-	endpoint, err := atoEndpoint(cfg.ATOURL)
+	base, err := serviceBaseURL(cfg.ATOURL, true)
 	if err != nil {
-		return settings{}, err
+		return settings{}, fmt.Errorf("ato_url %w", err)
 	}
-	var webOrigin string
+	var webBase string
 	if cfg.TaskWebURL != "" {
-		web, err := atoEndpoint(cfg.TaskWebURL)
+		web, err := serviceBaseURL(cfg.TaskWebURL, true)
 		if err != nil {
-			return settings{}, errors.New("task_web_url must be an HTTPS origin or a loopback HTTP origin")
+			return settings{}, fmt.Errorf("task_web_url %w", err)
 		}
-		webOrigin = strings.TrimSuffix(web, submitPath)
+		webBase = web.String()
 	}
 	token, err := secret(cfg.ATOTokenEnv, "ato_token_env")
 	if err != nil || strings.ContainsAny(token, " \t") {
 		return settings{}, errors.New("ato_token_env must name a bearer credential without whitespace")
 	}
-	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token, taskWebURL: webOrigin}
+	base.Path += submitPath
+	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: base.String(), token: token, taskWebURL: webBase}
 	if cfg.Telegram != nil {
 		out.telegram, err = compileTelegram(*cfg.Telegram)
 		if err != nil {
@@ -170,7 +172,7 @@ func compileSettings(cfg config) (settings, error) {
 			return settings{}, err
 		}
 	}
-	if cfg.Feishu.NotificationOutbox && (appSecret == "" || cfg.Feishu.TenantKey == "" || webOrigin == "") {
+	if cfg.Feishu.NotificationOutbox && (appSecret == "" || cfg.Feishu.TenantKey == "" || webBase == "") {
 		return settings{}, errors.New("notification_outbox requires app_secret_env, tenant_key and task_web_url")
 	}
 	out.notificationOutbox = cfg.Feishu.NotificationOutbox
@@ -355,17 +357,20 @@ func validPort(s string) bool {
 	return err == nil && p > 0
 }
 
-func atoEndpoint(raw string) (string, error) {
+func serviceBaseURL(raw string, allowBasePath bool) (*url.URL, error) {
+	bad := errors.New("must be an HTTPS or loopback HTTP origin with an optional ATO base path")
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil ||
-		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" ||
-		u.ForceQuery || strings.Contains(raw, "#") ||
+		u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") ||
 		(u.Port() != "" && !validPort(u.Port())) ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
-		return "", errors.New("ato_url must be an HTTPS origin or a loopback HTTP origin")
+		return nil, bad
 	}
-	u.Path = submitPath
-	return u.String(), nil
+	u.Path, err = transporthttp.NormalizeBasePath(u.Path)
+	if err != nil || !allowBasePath && u.Path != "" {
+		return nil, bad
+	}
+	return u, nil
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)

@@ -9,10 +9,10 @@ Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/t
 ```sh
 npm --prefix web/workbench ci
 npm --prefix web/workbench run build
-node --test web/workbench/tests/board.test.mjs
+npm --prefix web/workbench test
 ```
 
-交付目录为 [`release/`](release/)。把入口 HTML、Vite 清单、资产和许可声明作为同一版本交付。部署和回滚以整个目录为单位。部署和 smoke 测试只需已入库的文件，smoke 测试使用 Node 内置模块、合成响应和真实构建产物。Vite 发出的 JS、CSS、WOFF2 位于 `release/assets/`，文件名包含内容哈希。
+交付目录为 [`release/`](release/)。把入口 HTML、Vite 清单、资产和许可声明作为同一版本交付。Go 发行包嵌入该目录。`--execution-board-dist` 可挂载其他完整的版本目录。Node 测试使用合成响应和真实构建产物。Vite 发出的 JS、CSS、WOFF2 位于 `release/assets/`，文件名包含内容哈希。
 
 ## Go 托管契约
 
@@ -44,4 +44,6 @@ PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
   sh scripts/run_go_tests.sh -run '^TestExecutionBoardBrowser$' -v
 ```
 
-测试使用临时 SQLite 数据、临时 HOME 和回环网络上的 Go HTTP 服务，加载仓库发布包，并校验真实登录、父泳道、列表、键盘 Peek、ETag 刷新、运行证据、通知深链答复及会话撤销。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。
+测试使用临时 SQLite 数据、临时 HOME、回环网络上的 Go HTTP 服务及内置发布包。浏览器仅允许同源请求，校验真实登录、父泳道、列表、键盘 Peek、ETag 刷新、运行证据、通知深链答复及会话撤销。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。
+
+宿主可通过 `go test -count=1 ./internal/integrationtests -run '^TestExecutionWorkbenchFlow' -v` 核验实际 `ato serve`、静态包、SQLite 权威数据、父调度器和宿主执行器。夹具使用合成 worker 和临时 Git 仓库。带上同样的 Playwright 环境变量时，另核对真实浏览器渲染的 13/15 泳道和等待登记的成员深链。

@@ -2,7 +2,7 @@
 
 单机和集群控制端的配置都支持 `"execution_board_enabled": true`。启用后，用现有个人凭据登录 `/workbench/board`。普通独立任务可以直接进入该入口。配置中的 `"execution_board_actions": true` 开启答复、恢复、停止、输入修订和规格预检的浏览器路由，各操作沿用原任务授权。关闭任一开关后发送现有配置重载信号 SIGHUP 即可应用。原协作工作台继续使用 `/workbench`。
 
-`ato serve` 和 `ato cluster serve` 使用相同的发布参数，可同时指定 `--execution-board-dist=/path/to/dist` 与 `--base-path=/cluster`。发布目录由前端构建并随版本交付。未传发布目录时，已启用的查询接口仍可调用，已登录的页面入口返回 503。
+`ato serve` 和 `ato cluster serve` 默认从同一版本的 Go 二进制读取 Circle 静态包，两者都支持 `--base-path=/cluster`。预演自定义构建时，可通过 `--execution-board-dist=/path/to/release` 指定包含清单和全部资产的版本目录。覆盖目录的切换需要重新启动相应服务。 [灰度与回退](operator/go-release.md#执行工作台灰度与回退)
 
 ## Vite 发布包
 
@@ -21,3 +21,12 @@
 父任务详情展示冻结分工、可见交付声明、前置等待和 Worker 进程启动观测。展开成员可查冻结指令和输入记录。在任务详情可查看输入的存储、选用和采用等修订；启用动作且拥有任务控制权限时可追加、替换或撤回。派发预检通过现有 `validate` 接口展示计划交接和缺失声明。
 
 运行详情按所选 run 展示验证失败归因和价目估算。任务用量明细从权威执行源读取有效样本和任务累计，保留尝试覆盖、实测零、未知值及不同费用口径的币种。完整的跨节点历史回放仍取决于各节点的历史覆盖。
+
+## 登记延迟与覆盖
+
+用个人会话打开父任务泳道，持续查询同一个 `execution-board?root_task_id=task-…` 页面并携带上次的 ETag。按 `task_id + run_id + generation + product_id` 配对成员记录。保留首次返回匹配 `passed` 卡片的 200 响应到达时刻。需要测量实际可见时间时，在浏览器记录同一张卡片与父泳道计数首次渲染的时刻，并保留请求时间和轮询周期。
+
+1. **宿主检查通过 → 父登记**。从匹配卡片记录 `checks_passed_at`。父任务在该绑定进入 `passed` 后，取该卡的 `phase_since`。通过父任务下成员的 `evidence?section=manifest&child_task_id=…` 核对 `registered_receipt` 的产物、运行、代次和回执 ID。回执的 `at` 保留整秒精度。对具有可用阶段时间的记录用 `phase_since - checks_passed_at` 计算延迟，包含必要审阅与调度登记等待。
+2. **父登记 → 可见**。计算同一绑定首次可见时刻减去 `phase_since`。记录采样是 HTTP 响应还是浏览器渲染，并标出轮询间隔、304 次数和是否手动刷新。默认页面在上次请求结束后 15 秒轮询。304 沿用前一份快照。多页时连续查询包含该成员的同一授权页。
+
+灰度记录同时保留总样本、可配对样本、缺失的来源或时间及可配对样本的 p50/p95。跨主机减法需要已核对时钟偏差。时间缺失、绑定变更或出现负值时记录覆盖缺口。旧 PostgreSQL 心跳及历史 checkpoint 的覆盖应在有临时 PostgreSQL 和模拟节点的宿主上独立核验。全量历史回放还依赖各节点保留的 checkpoint、代次和可比较时钟。

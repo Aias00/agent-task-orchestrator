@@ -102,7 +102,9 @@ go build -o "$candidate_dir/ato-webhook" ./cmd/ato-webhook
 
 在本人和接收器的 ATO 主体上分别设置 `notification_targets.feishu`。以接收器身份为需要播报的任务登记显式订阅，目标仍须匹配 webhook 当前配置的群或用户。查询和追加关联不会创建订阅。普通问题发送本人 `/workbench/board` 深链，人工验收提示指向原 `/workbench`。[通知订阅与回执 API](go/board-notifications.md)
 
-在接收器配置 `task_web_url` 为用户可登录的工作台 origin，并将 `feishu.notification_outbox` 设为 `true`。此模式只消费授权通知，关闭旧完成轮询及待发旧完成回复。旧模式中已发送或结果不明的终态回执会抑制同一目标的重复播报。通知常规正文使用 ATO 的任务、状态、原因和产物引用；若同一白名单私聊派发的任务有与结算产物绑定的可分享摘要，则附上该摘要。发送结果不明时在 outbox 核对 `uncertain`，确认请求失败时接收器会用已保存的消息 ID 重试确认。
+将 `feishu.notification_outbox` 设为 `true`，并配置 `task_web_url` 为用户可登录的工作台基址。`ato_url` 用于接收器调用控制 API。两处分别使用对应入口的 origin 和可选挂载前缀。例如 Go 服务使用 `--base-path=/cluster` 时，可设 `ato_url` 为 `http://127.0.0.1:8788/cluster`，`task_web_url` 为 `https://tasks.example.invalid/cluster`。接收器追加 API 或页面路径。此模式只消费授权通知，关闭旧完成轮询及待发旧完成回复。旧模式中已发送或结果不明的终态回执会抑制同一目标的重复播报。通知常规正文使用 ATO 的任务、状态、原因和产物引用；若同一白名单私聊派发的任务有与结算产物绑定的可分享摘要，则附上该摘要。发送结果不明时在 outbox 核对 `uncertain`，确认请求失败时接收器会用已保存的消息 ID 重试确认。
+
+已有接收器状态绑定首次使用的 `ato_url` 和凭据。仅变更对用户发布的工作台地址时，更新 `task_web_url`。移动控制 API 时，先用原绑定对账，沿用原 URL 到同一权威服务的受控代理，或在有明确状态迁移方案的维护窗口切换。
 
 需临时恢复旧轮询时，可在同一新版接收器中关闭 `notification_outbox`。保留升级后的状态库以识别已发送和结果不明的 outbox 终态消息。旧版本二进制需要升级前的状态库，只有核对切换期间的回执后才可使用该备份回退。
 

@@ -12,7 +12,14 @@ const page = await browser.newPage({ reducedMotion: 'reduce' });
 const responses = [];
 const pageErrors = [];
 const consoleErrors = [];
+const externalRequests = [];
 try {
+   const origin = new URL(boardURL).origin;
+   await page.route('**/*', (route) => {
+      if (new URL(route.request().url()).origin === origin) return route.continue();
+      externalRequests.push(route.request().url());
+      return route.abort('blockedbyclient');
+   });
    page.on('response', (response) => responses.push([new URL(response.url()).pathname, response.status()]));
    page.setDefaultTimeout(8000);
    page.on('console', (entry) => { if (entry.type() === 'error') consoleErrors.push(entry.text()); });
@@ -103,7 +110,8 @@ try {
    await page.getByText('问题已落账', { exact: true }).waitFor({ state: 'hidden' });
    assert.equal(page.url(), notification.href);
    assert.deepEqual(pageErrors, []);
-   console.log('Go/Vite browser smoke passed: board and trace navigation, ETag, question notification and answer, session revocation.');
+   assert.deepEqual(externalRequests, []);
+   console.log('Go/Vite browser smoke passed with only same-origin requests: board and trace navigation, ETag, question notification and answer, session revocation.');
 } catch (error) {
    console.error('Smoke page:', page.url(), await page.locator('body').innerText(), responses.slice(-12), pageErrors, consoleErrors);
    throw error;

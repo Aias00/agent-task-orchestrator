@@ -519,7 +519,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
 	basePath := httpBasePathFlag(fs)
-	dist := fs.String("execution-board-dist", "", "serve a Vite execution board release from this directory")
+	dist := fs.String("execution-board-dist", "", "override the bundled execution board with a Vite release directory")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}

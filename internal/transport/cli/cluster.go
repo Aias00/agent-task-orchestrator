@@ -52,7 +52,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	var basePath, dist *string
 	if action == "serve" {
 		basePath = httpBasePathFlag(fs)
-		dist = fs.String("execution-board-dist", "", "serve a Vite execution board release from this directory")
+		dist = fs.String("execution-board-dist", "", "override the bundled execution board with a Vite release directory")
 	}
 	if action == "trace" {
 		fs.BoolVar(&full, "full", false, "")

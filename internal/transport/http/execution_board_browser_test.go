@@ -19,6 +19,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+	"github.com/Aias00/agent-task-orchestrator/web/workbench"
 )
 
 func TestExecutionBoardBrowser(t *testing.T) {
@@ -82,7 +83,9 @@ func TestExecutionBoardBrowser(t *testing.T) {
 
 	webRoot, err := filepath.Abs("../../../web/workbench")
 	must(err)
-	assets, err := rest.LoadExecutionBoardAssets(os.DirFS(filepath.Join(webRoot, "release")))
+	files, err := workbench.Release()
+	must(err)
+	assets, err := rest.LoadExecutionBoardAssets(files)
 	must(err)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	must(err)
