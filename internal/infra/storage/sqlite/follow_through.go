@@ -287,6 +287,9 @@ func (s *Local) resolveNoticeFollowThrough(ctx context.Context, tx *sql.Tx, id p
 }
 
 func (s *Local) AcknowledgeNoticeFollowThrough(ctx context.Context, actor ports.PrincipalID, req ports.ReceiptAckRequest) (out ports.ConsumerPosition, err error) {
+	if actor != "@local" {
+		return out, record.Error(ports.ErrForbidden)
+	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		t, err := s.task(ctx, tx, req.ParentID)
 		if err != nil {

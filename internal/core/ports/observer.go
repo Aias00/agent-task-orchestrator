@@ -258,6 +258,7 @@ type NoticeFollowThrough struct {
 	Responsible   ExecutionResponsible     `json:"responsible"`
 	Reason        ErrorCode                `json:"reason,omitempty"`
 	Since         *time.Time               `json:"since,omitempty"`
+	ReadAt        *time.Time               `json:"read_at,omitempty"`
 	ClaimedAt     *time.Time               `json:"claimed_at,omitempty"`
 	ProgressAt    *time.Time               `json:"progress_at,omitempty"`
 	Delivery      *InterventionDelivery    `json:"delivery,omitempty"`
@@ -289,6 +290,7 @@ type MemberNoticeRecovery struct {
 type FollowThroughAction string
 
 const (
+	FollowRead     FollowThroughAction = "read"
 	FollowTakeover FollowThroughAction = "claim"
 	FollowDiagnose FollowThroughAction = "diagnose"
 )
