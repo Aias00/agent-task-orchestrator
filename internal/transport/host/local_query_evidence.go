@@ -116,7 +116,8 @@ func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row po
 				event.Detail = nil
 			}
 		case ports.CheckExecutionStartedEvent, "worker_dispatch_open", "worker_handoff", "dependency_manifest", "native_input_grant", "runtime_incident",
-			ports.WorktreeArchiveIntentEvent, ports.WorktreeArchivedEvent, ports.WorktreeRestoreIntentEvent, ports.WorktreeRestoredEvent:
+			ports.WorktreeArchiveIntentEvent, ports.WorktreeArchivedEvent, ports.WorktreeRestoreIntentEvent, ports.WorktreeRestoredEvent,
+			ports.WorktreeRemovalIntentEvent, ports.WorktreeRemovalPreparedEvent:
 			// These internal records can contain private paths, inputs or
 			// provider metadata. Publish only the event reference in trace.
 			event.Detail = nil

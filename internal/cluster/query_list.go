@@ -18,6 +18,9 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 	if q.Limit != nil {
 		limit = *q.Limit
 	}
+	if q.HistoryView != ports.HistoryDefault {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	if q.LocalRepoPath != nil || limit < 1 || limit > 100 {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
