@@ -1,0 +1,20 @@
+[
+  {
+    "python_id": "test_postgres_fixture_cleanup.PostgresFixtureCleanupTests.test_keep_ambiguous_segment_and_report",
+    "status": "added-go",
+    "targets": ["internal/testfixture/postgres::TestIPCKeepAmbiguousSegmentAndReport"],
+    "reason": "Go cleanup reports the ambiguous shmid and never calls the removal recorder when the postmaster witness is missing or the owner or creator disagrees. The synthetic fixture uses no Python interpreter."
+  },
+  {
+    "python_id": "test_postgres_fixture_cleanup.PostgresFixtureCleanupTests.test_only_remove_verified_new_segment",
+    "status": "added-go",
+    "targets": ["internal/testfixture/postgres::TestIPCOnlyRemoveVerifiedNewSegment"],
+    "reason": "Go cleanup records exactly one removal for the verified new ID and checks its disappearance, even with a pre-existing ID on the same key and a new unrelated segment. The synthetic fixture uses no Python interpreter."
+  },
+  {
+    "python_id": "test_postgres_fixture_cleanup.PostgresFixtureCleanupTests.test_recheck_creator_before_removal",
+    "status": "added-go",
+    "targets": ["internal/testfixture/postgres::TestIPCRecheckCreatorBeforeRemoval"],
+    "reason": "Go cleanup checks the creator again after the inventory recheck, reports a changed identity when the PID is present again, and never calls the removal recorder. The synthetic fixture uses no Python interpreter."
+  }
+]
