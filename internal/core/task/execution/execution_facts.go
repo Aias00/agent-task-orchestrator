@@ -22,15 +22,20 @@ func StandaloneExecutionPhaseFacts(t ports.TaskRecord, currentRun *ports.RunID) 
 	if t.Summary.Blocker != nil {
 		f.RawReason = *t.Summary.Blocker
 	}
-	if p := t.Product; p != nil && sameExecutionRun(f.ExecutionBinding, executionRunBinding(p.Run)) && p.ID != "" {
+	if p := t.Product; p != nil && p.ID != "" && (sameExecutionRun(f.ExecutionBinding, executionRunBinding(p.Run)) ||
+		currentRun != nil && t.Summary.Task.Kind == ports.StandaloneTask && task.StandaloneDecisionRunMatches(t, *currentRun)) {
 		f.ProductID = p.ID
 		if p.InputSHA256 != nil {
 			f.InputSHA = *p.InputSHA256
 		}
-		if task.ManualActionPending(t) {
+		if currentRun != nil && task.ManualDecisionPending(t, *currentRun) {
 			pending := f.ExecutionProductBinding
 			f.ManualPending = &pending
 		}
+	}
+	if t.Summary.Task.Kind == ports.StandaloneTask && t.Summary.State == "completed" && t.Summary.Blocker == nil &&
+		!t.Stop && f.ManualPending == nil && task.HasManualCriteria(t.Spec) {
+		f.ManualUnverified = f.ProductID == "" || task.ManualActionPending(t)
 	}
 	return f
 }

@@ -316,10 +316,17 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if t.Product == nil || expected.Product == nil || t.Product.ID != expected.Product.ID || t.active == nil {
 			return record.Error(ports.ErrProductChanged)
 		}
-		if req.Binding != nil && req.Binding.RunID != *t.active {
+		if t.Stop || t.Summary.State != "completed" || t.Summary.Blocker != nil {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		current, e := s.standaloneDecisionCurrent(ctx, tx, t)
+		if e != nil {
+			return e
+		}
+		if !current || req.Binding != nil && req.Binding.RunID != *t.active {
 			return record.Error(ports.ErrProductChanged)
 		}
-		if t.Stop || t.Summary.State != "completed" || t.Summary.Blocker != nil {
+		if t.Acceptance != nil && task.ManualActionPending(t.TaskRecord) && !task.ManualDecisionPending(t.TaskRecord, *t.active) {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		note := acceptanceNote(req.Note)
@@ -393,6 +400,11 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		}
 		if standaloneFollowThrough(t) {
 			if e = s.resolveNoticeFollowThrough(ctx, tx, id); e != nil {
+				return e
+			}
+		}
+		if len(criteria) > 0 {
+			if e = s.enqueueCompletionOutcome(ctx, tx, id, nil); e != nil {
 				return e
 			}
 		}

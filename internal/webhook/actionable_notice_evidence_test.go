@@ -57,6 +57,9 @@ func TestActionableNoticeEvidenceFeishuManual(t *testing.T) {
 
 func TestActionableNoticeEvidenceFeishuIntent(t *testing.T) {
 	const target = "oc_example"
+	unverified := ports.NoticeOutcome{Stage: ports.NoticeRunFinished, Product: ports.ProductID("product-" + strings.Repeat("c", 64)),
+		Manual: ports.NoticeStepUnverified, ManualCount: 2}
+	summary := notice.Outcome(unverified)
 	msg := ports.BoardNotice{Kind: ports.BoardNoticeBlocked, Reason: "WORKER_BLOCKED"}
 	full := notice.RouteSummary(msg.Kind, msg.Reason, ports.NoticeEvidence{Reason: msg.Reason, Worker: "postgres_evidence"})
 	other := notice.RouteSummary(msg.Kind, msg.Reason, ports.NoticeEvidence{Reason: msg.Reason, Worker: "installer_scope"})
@@ -71,6 +74,8 @@ func TestActionableNoticeEvidenceFeishuIntent(t *testing.T) {
 		{"modified after begin", full, full, other, false, false},
 		{"lost after begin", full, full, "", false, false},
 		{"damaged confirmation", full, full, full, true, true},
+		{"missing acceptance receipt", summary, summary, summary, true, false},
+		{"partial acceptance coverage", summary, summary, summary, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const endpoint = "http://127.0.0.1:8765" + submitPath
@@ -85,6 +90,11 @@ func TestActionableNoticeEvidenceFeishuIntent(t *testing.T) {
 			notice := ports.BoardNotice{ID: strings.Repeat("b", 64), RouteID: route.ID, Kind: ports.BoardNoticeBlocked,
 				ExecutionBinding: ports.ExecutionBinding{TaskID: webhooktest.TaskID}, State: ports.BoardNoticePending}
 			notice.Reason, notice.Summary = msg.Reason, tc.listed
+			if tc.listed == summary {
+				route.Events = []ports.BoardNoticeKind{ports.BoardNoticeAcceptance}
+				notice.Kind, notice.Reason = ports.BoardNoticeAcceptance, ""
+				notice.ProductID, notice.Outcome = unverified.Product, &unverified
+			}
 			intent := notice
 			intent.Summary = tc.intent
 			intent.State, intent.Attempt = ports.BoardNoticeUncertain, "claim-"+strings.Repeat("c", 32)
@@ -190,6 +200,10 @@ func TestActionableNoticeEvidenceFeishuIntent(t *testing.T) {
 			}
 			if strings.Contains(bodyText, "PostgreSQL") != tc.detailed || strings.Contains(bodyText, "安装器") {
 				t.Fatalf("sent the wrong projection: %q", bodyText)
+			}
+			if tc.listed == summary && (!strings.Contains(bodyText, summary) || strings.Contains(bodyText, "等待人工验收") ||
+				strings.Contains(bodyText, "决定是否接受") || strings.Contains(bodyText, "人工验收已确认")) {
+				t.Fatalf("Feishu requested a decision over an incomplete receipt: %q", bodyText)
 			}
 		})
 	}

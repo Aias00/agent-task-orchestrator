@@ -282,7 +282,7 @@ func BuildTaskAttribution(in AttributionInput) ports.TaskAttributionView {
 		}
 		branch = row.Product.Branch
 	}
-	manualState := ManualAcceptanceState(row)
+	manualState := ManualAcceptanceState(row, in.Run)
 	deliveryStatus := ports.AttributionMissingEvidence
 	var reminders []ports.RemoteDeliveryReminder
 	if len(in.RemoteDeliveries) > 0 {

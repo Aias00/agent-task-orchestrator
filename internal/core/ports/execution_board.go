@@ -168,6 +168,7 @@ type ExecutionPhaseFacts struct {
 	StopRequested       bool
 	StopSettled         bool // The requested terminal settlement and cleanup are both complete.
 	ManualPending       *ExecutionProductBinding
+	ManualUnverified    bool // Current approval lacks evidence and cannot be repeated.
 	ParentCheckpoint    *ExecutionParentCheckpoint
 	BlockingMember      *ExecutionBinding
 	ConflictRepair      *ExecutionConflictRepair // Selected and checked against the current conflict by the reader.
@@ -205,6 +206,7 @@ type ExecutionQuestionRef struct {
 }
 
 type ExecutionCard struct {
+	NoticeOutcome        NoticeOutcome  `json:"-"`
 	NoticeEvidence       NoticeEvidence `json:"-"`
 	RootTaskID           TaskID         `json:"root_task_id"`
 	ControlEpoch         *Epoch         `json:"control_epoch,omitempty"`

@@ -38,6 +38,17 @@ func HasManualCriteria(spec ports.FrozenSpec) bool {
 	return slices.ContainsFunc(spec.Contract.Acceptance, func(c ports.Criterion) bool { return c.Kind == ports.ManualCriterion })
 }
 
+type manualApproval struct {
+	Disposition string          `json:"disposition"`
+	Product     ports.ProductID `json:"product_id"`
+	Run         ports.RunID     `json:"run_id"`
+	Base        ports.GitOID    `json:"base_commit"`
+	Receipt     string          `json:"receipt_id"`
+	Criteria    []string        `json:"criteria"`
+}
+
+// ManualActionPending is the conservative retention fence. A damaged receipt
+// keeps the worktree and unsent outcome available for evidence inspection.
 func ManualActionPending(t ports.TaskRecord) bool {
 	p := t.Product
 	if t.Stop || p == nil || p.Base != t.Spec.Base {
@@ -49,14 +60,36 @@ func ManualActionPending(t ports.TaskRecord) bool {
 	if t.Acceptance == nil {
 		return true
 	}
-	var approval struct {
-		Disposition string          `json:"disposition"`
-		Product     ports.ProductID `json:"product_id"`
-		Run         ports.RunID     `json:"run_id"`
-		Base        ports.GitOID    `json:"base_commit"`
+	run := p.Run.RunID
+	if t.Acceptance.RunID != nil && StandaloneDecisionRunMatches(t, *t.Acceptance.RunID) {
+		run = *t.Acceptance.RunID
 	}
+	var approval manualApproval
 	return json.Unmarshal(t.Acceptance.Detail, &approval) != nil || approval.Disposition != "accepted" ||
-		approval.Product != p.ID || approval.Run != p.Run.RunID || approval.Base != p.Base
+		approval.Product != p.ID || approval.Run != run || approval.Base != p.Base || approval.Receipt == "" ||
+		slices.ContainsFunc(t.Spec.Contract.Acceptance, func(c ports.Criterion) bool {
+			return c.Kind == ports.ManualCriterion && !slices.Contains(approval.Criteria, c.ID)
+		})
+}
+
+// ManualDecisionPending distinguishes a fresh decision from a damaged receipt.
+// Both still block cleanup. An earlier run or a replaced product has a
+// different decision binding, including a recheck of identical bytes.
+func ManualDecisionPending(t ports.TaskRecord, run ports.RunID) bool {
+	if t.Summary.Task.Kind != ports.StandaloneTask || t.Summary.State != "completed" {
+		return ManualActionPending(t)
+	}
+	if t.Summary.Blocker != nil || !StandaloneDecisionRunMatches(t, run) {
+		return false
+	}
+	if t.Acceptance == nil {
+		return ManualActionPending(t)
+	}
+	var saved manualApproval
+	return !t.Stop && t.Product.Base == t.Spec.Base && HasManualCriteria(t.Spec) &&
+		json.Unmarshal(t.Acceptance.Detail, &saved) == nil && saved.Disposition == "accepted" &&
+		contract.ValidID(string(saved.Run), "run") && contract.ValidProduct(saved.Product) &&
+		(saved.Run != run || saved.Product != t.Product.ID) && saved.Base == t.Spec.Base
 }
 
 func ActionItemBase(b ports.TaskBinding, repo ports.RepoAlias, node *ports.NodeBinding, o ports.ActionObservation, freshness string) ports.ActionItem {

@@ -230,7 +230,12 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 				}
 			}
 		}
-		if e = insertNotice(ctx, tx, notice); e != nil {
+		if notice.Kind == ports.NoticeCompletion && o.State == "completed" {
+			e = s.enqueueCompletionOutcome(ctx, tx, o.Run.Task.ID, &notice)
+		} else {
+			e = insertNotice(ctx, tx, notice)
+		}
+		if e != nil {
 			return r, e
 		}
 	}

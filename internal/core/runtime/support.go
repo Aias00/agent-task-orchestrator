@@ -116,12 +116,16 @@ func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, 
 		body += fmt.Sprintf("\n任务 %s · 运行 %s%s。请用 ato status 查看本轮回执。", id, run, round)
 	}
 	var deliveryReason *ports.ErrorCode
+	var category ports.NoticeCategory
 	if kind == ports.NoticeFailure && state == ports.NoticeUnsupported {
 		deliveryReason = new(ports.ErrorCode("NO_ORIGIN_DESTINATION"))
 	}
+	if kind == ports.NoticeFailure && evidence.ReviewBudget {
+		category = ports.NoticeDecisionCategory
+	}
 	return &ports.Notification{
 		TaskID: t.Summary.Task.ID, Kind: kind, DedupeKey: string(kind) + ":" + id + ":" + string(run),
-		Target: t.Origin.SessionID, Body: body, Origin: t.Origin, Repository: t.Summary.Task.Repository, State: state, Reason: deliveryReason,
+		Target: t.Origin.SessionID, Body: body, Origin: t.Origin, Repository: t.Summary.Task.Repository, State: state, Reason: deliveryReason, Category: category,
 	}
 }
 

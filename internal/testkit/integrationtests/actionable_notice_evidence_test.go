@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
@@ -423,6 +425,7 @@ func checkDecisionFence(t *testing.T, r *reviewRegression, when string, kind por
 	if len(rows) != 1 || rows[0].Kind != kind {
 		t.Fatalf("missing live decision: %+v", rows)
 	}
+	decisionID := rows[0].ID
 	if when == "before claim" {
 		decide()
 	}
@@ -465,6 +468,13 @@ func checkDecisionFence(t *testing.T, r *reviewRegression, when string, kind por
 	}
 	rows, err = outbox.Pending(r.ctx)
 	must(t, err)
+	if kind == ports.NoticeCompletion {
+		if len(rows) != 1 || rows[0].ID == decisionID || rows[0].Kind != ports.NoticeCompletion {
+			t.Fatalf("expected one result to replace the resolved decision: %+v", rows)
+		}
+		requireActionableBody(t, rows[0].Body, "人工验收已确认", "暂无需你决定")
+		return
+	}
 	if len(rows) != 0 {
 		t.Fatalf("answered decision returned to the pending queue: %+v", rows)
 	}
@@ -819,6 +829,168 @@ func TestActionableNoticeEvidencePublishedAcceptance(t *testing.T) {
 	requireActionableBody(t, rows[0].Body, "宿主检查通过", "待人工验收")
 }
 
+func TestActionableNoticeOutcomesPublicationCheckSource(t *testing.T) {
+	requireGitIntegration(t)
+	r := newPanelReviewRegression(t, nil, nil, true, false, manualNoticeContract)
+	base := r.engine.Products
+	r.engine.Products = retryPublicationFault{Products: base, beforePrepare: func(ports.Worktree) error {
+		return contract.Error(ports.ErrHostGitFailed, nil)
+	}}
+	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrHostGitFailed)
+	verified := r.prep.RunID
+	retryPrepareKind(t, r, ports.RunHostGit)
+	caller := auth.LocalCaller()
+	req := ports.StatusRequest{Target: ports.TaskTarget{TaskID: taskOne}}
+	check := func(reason ports.ErrorCode, bound bool) {
+		t.Helper()
+		view, err := r.queries.Status(r.ctx, caller, req)
+		must(t, err)
+		if view.Task.State != "blocked" || view.Task.Blocker == nil || *view.Task.Blocker != reason || view.Run == nil ||
+			view.Run.Kind != ports.RunHostGit || view.Run.Binding.RunID != r.prep.RunID || view.AcceptanceOccurrence != nil {
+			t.Fatalf("retry reason=%v want=%s, phase=%s run=%+v", view.Task.Blocker, reason, view.Task.State, view.Run)
+		}
+		if len(view.Criteria) != 2 {
+			t.Fatalf("missing status criteria: %+v", view.Criteria)
+		}
+		for _, c := range view.Criteria {
+			if c.Criterion.Kind == ports.CommandCriterion && bound {
+				if c.State != "passed" || c.Source == nil || c.Source.Event == nil ||
+					!ports.Equal(c.Source.Binding.RunID, &verified) || !ports.Equal(c.Source.Event.RunID, &verified) {
+					t.Fatalf("%s lost the original command source: %+v", reason, c)
+				}
+			} else if c.State == "passed" {
+				t.Fatalf("%s inherited ineligible evidence: %+v", reason, c)
+			}
+		}
+		assertNoPublicationDecision(t, r, view)
+	}
+	check(ports.ErrHostFinalizationPending, true)
+	// A failure before opening a candidate retains the pending publication.
+	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrHostGitFailed)
+	check(ports.ErrHostFinalizationPending, true)
+	retryPrepareKind(t, r, ports.RunHostGit)
+	git := fixtureGit(t, r.localFixture)
+	r.engine.Products = retryPublicationFault{Products: base, beforeCAS: func(c ports.GitCandidate) {
+		tree := string(git(r.repo.Root, "rev-parse", string(c.Expected)+"^{tree}"))
+		other := string(git(r.repo.Root, "commit-tree", tree, "-p", string(c.Expected), "-m", "synthetic competing ref"))
+		git(r.repo.Root, "update-ref", c.Ref, other, string(c.Expected))
+	}}
+	r.run(t, "blocked", ports.ErrHostGitConflict)
+	check(ports.ErrHostGitConflict, true)
+	row, err := r.store.Task(r.ctx, taskOne)
+	must(t, err)
+	for _, update := range []string{
+		"json_set(product_json,'$.host_finalization.verified_run_id',active_run_id)",
+		"json_set(product_json,'$.host_finalization.product_id','product-'||lower(hex(zeroblob(32))))",
+		"json_set(product_json,'$.host_finalization.run_id',json_extract(product_json,'$.run_id'))",
+		"json_set(product_json,'$.checks_sha256',lower(hex(zeroblob(32))))",
+	} {
+		fixtureSQL(t, r.localFixture, "UPDATE tasks SET product_json="+update+" WHERE id=?", taskOne)
+		check(ports.ErrHostGitConflict, false)
+		fixtureSQL(t, r.localFixture, "UPDATE tasks SET product_json=? WHERE id=?", string(row.Product.Document), taskOne)
+	}
+	fixtureSQL(t, r.localFixture, "UPDATE events SET detail_json=json_set(detail_json,'$.dispatch_id',0) WHERE run_id=? AND kind='checks_finished'", verified)
+	check(ports.ErrHostGitConflict, false)
+}
+
+func assertNoPublicationDecision(t *testing.T, r *reviewRegression, view ports.StatusView) {
+	t.Helper()
+	caller := auth.LocalCaller()
+	pending, err := r.queries.PendingAcceptance(r.ctx, caller, ports.TaskTarget{TaskID: taskOne}, view)
+	must(t, err)
+	items, err := r.queries.ActionItems(r.ctx, caller, ports.ActionItemsRequest{})
+	must(t, err)
+	if pending != nil || view.AcceptanceOccurrence != nil || slices.ContainsFunc(items.Items, func(i ports.ActionItem) bool { return i.Type == ports.ActionAcceptance }) {
+		t.Fatalf("unsettled or mismatched publication offered a decision: %+v %+v", pending, items.Items)
+	}
+}
+
+func TestActionableNoticeOutcomesPublicationDecisionBinding(t *testing.T) {
+	requireGitIntegration(t)
+	r := newPanelReviewRegression(t, nil, nil, true, false, manualNoticeContract)
+	base := r.engine.Products
+	r.engine.Products = retryPublicationFault{Products: base, beforePrepare: func(ports.Worktree) error {
+		return contract.Error(ports.ErrHostGitFailed, nil)
+	}}
+	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrHostGitFailed)
+	verified := r.prep.RunID
+	r.engine.Products = base
+	retryPrepareKind(t, r, ports.RunHostGit)
+	row := r.run(t, "completed", "")
+	r.app.Products, r.app.Locks = r.engine.Products, r.engine.Locks
+	target := ports.TaskTarget{TaskID: taskOne}
+	caller := auth.LocalCaller()
+	binding := ports.AcceptanceBinding{RunID: r.prep.RunID, ProductID: row.Product.ID}
+	req := ports.AcceptRequest{Mutation: ports.Mutation{Target: target}, Binding: &binding}
+	status := func() ports.StatusView {
+		t.Helper()
+		view, err := r.queries.Status(r.ctx, caller, ports.StatusRequest{Target: target})
+		must(t, err)
+		return view
+	}
+	for _, tc := range []struct{ name, change string }{
+		{"non-push wrong verification run", "json_set(product_json,'$.host_finalization.verified_run_id',active_run_id)"},
+		{"legacy wrong product", "json_set(json_remove(product_json,'$.host_finalization.landing','$.host_finalization.send'),'$.host_finalization.product_id','product-'||lower(hex(zeroblob(32))))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixtureSQL(t, r.localFixture, "UPDATE tasks SET product_json="+tc.change+" WHERE id=?", taskOne)
+			t.Cleanup(func() {
+				fixtureSQL(t, r.localFixture, "UPDATE tasks SET product_json=? WHERE id=?", string(row.Product.Document), taskOne)
+			})
+			o, err := r.store.ReadCompletionOutcome(r.ctx, ports.ExecutionBinding{TaskID: taskOne, RunID: &r.prep.RunID})
+			must(t, err)
+			if o.Manual != ports.NoticeStepUnverified || o.Commit == ports.NoticeStepPassed {
+				t.Fatalf("unbound host receipt offered acceptance: %+v", o)
+			}
+			view := status()
+			assertNoPublicationDecision(t, r, view)
+			assertManualDecisionReads(t, r, ports.NoticeStepUnverified)
+			for _, c := range view.Criteria {
+				if c.State == "passed" {
+					t.Fatalf("invalid binding reused check evidence: %+v", c)
+				}
+			}
+			_, err = r.app.Accept(r.ctx, caller, req)
+			requireCode(t, err, ports.ErrProductChanged)
+			if current, err := r.store.Task(r.ctx, taskOne); err != nil || current.Acceptance != nil {
+				t.Fatalf("invalid decision changed receipt: %+v %v", current.Acceptance, err)
+			}
+		})
+	}
+	fixtureSQL(t, r.localFixture, "UPDATE runs SET kind=? WHERE task_id=? AND id=?", ports.RunResume, taskOne, r.prep.RunID)
+	assertNoPublicationDecision(t, r, status())
+	assertManualDecisionReads(t, r, ports.NoticeStepUnverified)
+	_, err := r.app.Accept(r.ctx, caller, req)
+	requireCode(t, err, ports.ErrProductChanged)
+	fixtureSQL(t, r.localFixture, "UPDATE runs SET kind=? WHERE task_id=? AND id=?", ports.RunHostGit, taskOne, r.prep.RunID)
+	fixtureSQL(t, r.localFixture, "UPDATE tasks SET stop_requested=1 WHERE id=?", taskOne)
+	assertNoPublicationDecision(t, r, status())
+	if _, err = r.app.Accept(r.ctx, caller, req); err == nil {
+		t.Fatal("stop allowed a new decision")
+	}
+	fixtureSQL(t, r.localFixture, "UPDATE tasks SET stop_requested=0 WHERE id=?", taskOne)
+	binding.ProductID = ports.ProductID("product-" + strings.Repeat("a", 64))
+	_, err = r.app.Accept(r.ctx, caller, req)
+	requireCode(t, err, ports.ErrProductChanged)
+	binding.ProductID, binding.RunID = row.Product.ID, verified
+	_, err = r.app.Accept(r.ctx, caller, req)
+	requireCode(t, err, ports.ErrProductChanged)
+	binding.RunID = r.prep.RunID
+	assertManualDecisionReads(t, r, ports.NoticeStepPending)
+	_, err = r.app.Accept(r.ctx, caller, req)
+	must(t, err)
+	assertManualDecisionReads(t, r, ports.NoticeStepPassed)
+	for _, c := range status().Criteria {
+		expected := verified
+		if c.Criterion.Kind == ports.ManualCriterion {
+			expected = binding.RunID
+		}
+		if c.State != "passed" || c.Source == nil || !ports.Equal(c.Source.Binding.RunID, &expected) {
+			t.Fatalf("wrong evidence for %s: %+v", c.Criterion.ID, c)
+		}
+	}
+}
+
 func TestActionableNoticeEvidencePublicationRetry(t *testing.T) {
 	requireGitIntegration(t)
 	r := newPanelReviewRegression(t, nil, nil, true, false, manualNoticeContract)
@@ -846,6 +1018,50 @@ func TestActionableNoticeEvidencePublicationRetry(t *testing.T) {
 		t.Fatalf("expected one manual prompt, got %d", len(history))
 	}
 	requireActionableBody(t, history[0].Body, "第 2 轮宿主检查通过", "待人工验收", string(r.prep.RunID))
+	r.app.Products, r.app.Locks = r.engine.Products, r.engine.Locks
+	caller := auth.LocalCaller()
+	req := ports.StatusRequest{Target: ports.TaskTarget{TaskID: taskOne}}
+	status := func() ports.StatusView {
+		t.Helper()
+		view, err := r.queries.Status(r.ctx, caller, req)
+		must(t, err)
+		return view
+	}
+	view := status()
+	pending, err := r.queries.PendingAcceptance(r.ctx, caller, req.Target, view)
+	must(t, err)
+	items, err := r.queries.ActionItems(r.ctx, caller, ports.ActionItemsRequest{})
+	must(t, err)
+	if pending == nil || pending.Run != r.prep.RunID || pending.Product != row.Product.ID ||
+		len(items.Items) != 1 || items.Items[0].Type != ports.ActionAcceptance || !ports.Equal(items.Items[0].RunID, &r.prep.RunID) ||
+		items.Items[0].Occurrence == nil || items.Items[0].Occurrence.ID != pending.Occurrence {
+		t.Fatalf("manual action did not bind the publication run: status=%+v items=%+v", pending, items.Items)
+	}
+	binding := ports.AcceptanceBinding{RunID: verified, ProductID: row.Product.ID}
+	accept := ports.AcceptRequest{Mutation: ports.Mutation{Target: req.Target}, Binding: &binding}
+	_, err = r.app.Accept(r.ctx, caller, accept)
+	requireCode(t, err, ports.ErrProductChanged)
+	binding.RunID = r.prep.RunID
+	accept.OccurrenceID = pending.Occurrence
+	_, err = r.app.Accept(r.ctx, caller, accept)
+	must(t, err)
+	view = status()
+	for _, c := range view.Criteria {
+		want := verified
+		if c.Criterion.Kind == ports.ManualCriterion {
+			want = r.prep.RunID
+		}
+		if c.State != "passed" || c.Source == nil || !ports.Equal(c.Source.Binding.RunID, &want) {
+			t.Fatalf("status lost the evidence run for %s: %+v", c.Criterion.ID, c)
+		}
+	}
+	items, err = r.queries.ActionItems(r.ctx, caller, ports.ActionItemsRequest{})
+	must(t, err)
+	pending, err = r.queries.PendingAcceptance(r.ctx, caller, req.Target, view)
+	must(t, err)
+	if pending != nil || len(items.Items) != 0 {
+		t.Fatalf("recorded acceptance left a pending action: %+v %+v", pending, items.Items)
+	}
 }
 
 func TestActionableNoticeEvidenceRecheckPublication(t *testing.T) {

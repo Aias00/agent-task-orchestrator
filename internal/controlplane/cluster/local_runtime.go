@@ -209,7 +209,7 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	details := standaloneActionDetails{}
 	if row.Product != nil && runID != nil && row.Product.Run.RunID == *runID {
 		details.InputSHA = row.Product.InputSHA256
-		manual := task.ManualActionPending(row)
+		manual := task.ManualDecisionPending(row, *runID)
 		details.ManualPending = &manual
 	}
 	if row.Summary.Task.ID != "" && (state == "unknown" || task.UnknownActionState(string(out.Task.State), out.Task.Blocker)) {

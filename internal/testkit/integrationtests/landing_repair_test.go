@@ -136,6 +136,12 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 	if string(dirty) != "# unrelated primary work\n" {
 		t.Fatalf("repair overwrote unrelated work in the primary checkout: %q", dirty)
 	}
+	outcome, err := r.store.ReadCompletionOutcome(r.ctx, ports.ExecutionBinding{TaskID: taskOne, RunID: &row.Product.Run.RunID})
+	must(t, err)
+	if row.HostGit.Candidate.Expected == row.Spec.Base || outcome.Commit != ports.NoticeStepPassed ||
+		outcome.Landed != ports.NoticeStepPassed || outcome.Push != ports.NoticePushSent || outcome.CommitID != *row.HostGit.RefHead {
+		t.Fatalf("repaired publication lost a bound delivery receipt: %+v", outcome)
+	}
 }
 
 func TestLandingRepairUnresolvedTextIsBlocked(t *testing.T) {

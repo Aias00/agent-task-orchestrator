@@ -70,6 +70,59 @@ type Notification struct {
 	Reason      *ErrorCode
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	Category    NoticeCategory `json:"-"` // Recorded in the local enqueue event when kind alone is ambiguous.
+}
+
+type NoticeCategory string
+
+const (
+	NoticeDecisionCategory     NoticeCategory = "decision"
+	NoticeExceptionCategory    NoticeCategory = "exception"
+	NoticeDeliveryCategory     NoticeCategory = "delivery"
+	NoticeProgressCategory     NoticeCategory = "progress"
+	NoticeUnclassifiedCategory NoticeCategory = "unclassified"
+)
+
+type NoticeStage string
+type NoticeStep string
+type NoticePush string
+
+const (
+	NoticeRunFinished  NoticeStage = "run_finished"
+	NoticeMemberPassed NoticeStage = "member_passed"
+	NoticeParentPassed NoticeStage = "parent_passed"
+
+	NoticeStepPassed     NoticeStep = "passed"
+	NoticeStepFailed     NoticeStep = "failed"
+	NoticeStepPending    NoticeStep = "pending"
+	NoticeStepUnverified NoticeStep = "unverified"
+
+	NoticePushSent       NoticePush = "pushed"
+	NoticePushObserved   NoticePush = "observed"
+	NoticePushSkipped    NoticePush = "skipped"
+	NoticePushUnverified NoticePush = "unverified"
+)
+
+type NoticeOutcome struct {
+	Stage          NoticeStage `json:"stage"`
+	Product        ProductID   `json:"product_id,omitempty"`
+	Checks         NoticeStep  `json:"host_checks,omitempty"`
+	CheckAttempt   Attempt     `json:"check_attempt,omitempty"`
+	Review         NoticeStep  `json:"review,omitempty"`
+	Manual         NoticeStep  `json:"manual_acceptance,omitempty"`
+	ManualCount    int         `json:"manual_count,omitempty"`
+	Commit         NoticeStep  `json:"commit,omitempty"`
+	CommitID       GitOID      `json:"commit_id,omitempty"`
+	Landed         NoticeStep  `json:"local_landing,omitempty"`
+	LandingTarget  string      `json:"landing_target,omitempty"`
+	LandingHead    GitOID      `json:"landing_head,omitempty"`
+	LandingEvent   EventID     `json:"landing_event,omitempty"`
+	Push           NoticePush  `json:"push,omitempty"`
+	RemoteTargets  int         `json:"remote_targets,omitempty"`
+	RemoteVerified int         `json:"remote_verified,omitempty"`
+	RemoteMissing  int         `json:"remote_not_contained,omitempty"`
+	RemoteAbsent   int         `json:"remote_target_absent,omitempty"`
+	Update         EventID     `json:"update,omitempty"` // Latest material delivery observation for this product.
 }
 
 type NoticeClaim struct {

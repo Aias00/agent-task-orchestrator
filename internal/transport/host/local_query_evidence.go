@@ -274,7 +274,7 @@ func (q *LocalQueries) evidence(ctx context.Context, c ports.Caller, req ports.E
 		if q.App != nil && !q.App.NodeStore && q.App.RemoteDeliveryJournal != nil &&
 			!contract.IsWorkspace(q.App.WorkspaceDir, row.Summary.Task.Repository) {
 			if receipts, rErr := q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, row.Summary.Task.ID); rErr == nil && len(receipts) > 0 {
-				facts.DeliveryReminders = presentation.BuildDeliveryReminders(receipts, string(row.Summary.State), presentation.ManualAcceptanceState(row))
+				facts.DeliveryReminders = presentation.BuildDeliveryReminders(receipts, string(row.Summary.State), presentation.ManualAcceptanceState(row, run))
 			}
 		}
 		view.Document, err = json.Marshal(facts)

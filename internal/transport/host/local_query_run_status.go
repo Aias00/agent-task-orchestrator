@@ -109,9 +109,10 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if err != nil {
 		return ports.StatusView{}, err
 	}
+	outcome, _ := document["completion_outcome"].(ports.NoticeOutcome)
 	facts := task.StatusFacts{Task: view.Task, RunID: runID(view.Run), ReportedState: view.Execution.Explanation.State,
 		HasExecution: view.Run != nil, Current: true, Source: view.Execution.Source, ObservedAt: view.Execution.At, Inputs: view.Execution.Inputs,
-		Criteria: view.Criteria}
+		Criteria: view.Criteria, ManualUnverified: outcome.Manual == ports.NoticeStepUnverified}
 	view.Execution.Explanation = task.Explain(facts).Explanation
 	return view, nil
 }
@@ -384,6 +385,15 @@ func (q *LocalQueries) addStatusHistory(ctx context.Context, req ports.StatusReq
 		}
 	}
 	document["delivery"] = delivery
+	if run != nil && row.Summary.Task.Kind == ports.StandaloneTask {
+		outcome, err := q.Store.ReadCompletionOutcome(ctx, ports.ExecutionBinding{TaskID: id, RunID: runID(run)})
+		if err != nil {
+			return err
+		}
+		if outcome.Stage != "" {
+			document["completion_outcome"] = outcome
+		}
+	}
 	var sessionVerified *bool
 	if row.Origin.Kind == "codex" && row.Origin.SessionID != nil {
 		verified, verifyErr := verifyCodexSession(ctx, privateHome("CODEX_HOME", ".codex"), *row.Origin.SessionID)
@@ -473,6 +483,7 @@ func (q *LocalQueries) addStatusPublication(row ports.TaskRecord, run *ports.Run
 		document["host_finalization"] = finalization
 	}
 	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion
+	outcome, _ := document["completion_outcome"].(ports.NoticeOutcome)
 	if row.Product != nil && row.Product.Run.Task.ID == id &&
 		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {
 		commit := row.Product.Commit
@@ -489,8 +500,14 @@ func (q *LocalQueries) addStatusPublication(row ports.TaskRecord, run *ports.Run
 		}
 		document["product"] = product
 	}
-	if row.Summary.Task.Kind == ports.StandaloneTask {
-		if o := task.ProductDecision(row, runID(run)); o != nil {
+	if row.Summary.Task.Kind == ports.StandaloneTask && run != nil && row.Product != nil {
+		// A host retry can expose the occurrence only for the independently
+		// bound, settled product shown in this status response.
+		current := row.Product.Run.RunID == run.Binding.RunID
+		if run.Kind == ports.RunHostGit || !current {
+			current = run.Kind == ports.RunHostGit && outcome.Product == row.Product.ID
+		}
+		if o := task.ProductDecision(row, runID(run)); current && o != nil && outcome.Manual != ports.NoticeStepUnverified {
 			view.AcceptanceOccurrence = o
 			document["acceptance_occurrence"] = o
 		}
@@ -511,7 +528,13 @@ func (q *LocalQueries) addStatusPublication(row ports.TaskRecord, run *ports.Run
 			document["legacy_acceptance"] = history
 			document["acceptance"] = map[string]string{"disposition": "not_recorded"}
 		} else {
-			document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
+			var saved struct {
+				Run ports.RunID `json:"run_id"`
+			}
+			if run != nil && outcome.Manual != ports.NoticeStepUnverified &&
+				json.Unmarshal(row.Acceptance.Detail, &saved) == nil && saved.Run == run.Binding.RunID {
+				document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": saved.Run}
+			}
 		}
 	}
 	return nil

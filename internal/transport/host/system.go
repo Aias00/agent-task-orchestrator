@@ -110,6 +110,19 @@ func (s *Services) SystemStatus(ctx context.Context, caller ports.Caller) (map[s
 		"runtime": report, "observer": report.Observer, "notifications": counts, "expired_completion_notifications": expired}, nil
 }
 
+func (s *Services) NotificationStats(ctx context.Context, caller ports.Caller, since, until, now time.Time) (sqlite.NotificationStats, error) {
+	if caller != auth.LocalCaller() {
+		return sqlite.NotificationStats{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	if s.Local == nil || s.Queries == nil {
+		return sqlite.NotificationStats{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if err := s.Queries.authorize(ctx, caller, ports.OpRuntimeStatus, nil, nil); err != nil {
+		return sqlite.NotificationStats{}, err
+	}
+	return s.Local.NotificationStats(ctx, since, until, now)
+}
+
 func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.ProcessResult, error) {
 	var empty ports.ProcessResult
 	cfg, err := readSettings(layout)

@@ -100,12 +100,12 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		if err != nil {
 			return err
 		}
-		if standalone != nil && req.HistoryView == ports.HistoryPendingAcceptance && task.ManualActionPending(*standalone) {
-			run, err := q.Store.ActiveRunID(ctx, id)
+		if standalone != nil && req.HistoryView == ports.HistoryPendingAcceptance && standalone.Product != nil &&
+			(task.HasManualCriteria(standalone.Spec) || task.NeedsManualAcceptance(string(row.State), row.Blocker)) {
+			row.PendingAcceptance, err = q.Store.PendingManualDecision(ctx, id, nil)
 			if err != nil {
 				return err
 			}
-			row.PendingAcceptance = run != nil && *run == standalone.Product.Run.RunID && contract.ValidProduct(standalone.Product.ID)
 		}
 		if !task.MatchesHistoryView(row, req.HistoryView) {
 			return nil

@@ -18,6 +18,7 @@ import (
 
 type boardLocalRow struct {
 	taskRow
+	unboundRetry bool
 	run          *ports.ExecutionRunObservation
 	settled      bool
 	runs         int
@@ -261,6 +262,15 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 		}
 		now := time.Now()
 		for id, row := range out {
+			// A host retry uses a different decision run from its product.
+			// Check the independent verification ledger in this same snapshot.
+			if resultReady(row.taskRow) && row.Product != nil && *row.active != row.Product.Run.RunID && task.HasManualCriteria(row.Spec) {
+				current, err := s.standaloneDecisionCurrent(ctx, tx, row.taskRow)
+				if err != nil {
+					return err
+				}
+				row.unboundRetry = !current
+			}
 			if row.Spec.CheckFiles != nil && row.active != nil && row.check.Event != 0 && row.check.Receipt.Passed {
 				batch, err := s.readProtectedCheckBatch(ctx, tx, row.Spec, id, *row.active, row.check.Event)
 				if err != nil {
@@ -375,6 +385,9 @@ func boardBoundProduct(t taskRow, run *ports.RunID) *ports.Product {
 }
 
 func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
+	if f.Kind == ports.StandaloneTask && r.unboundRetry {
+		f.ManualPending, f.ManualUnverified = nil, true
+	}
 	f.Title = boardTitle(r.Spec.Contract.Objective)
 	f.HostCheck = r.hostCheck
 	if r.settled && !r.Stop && r.Summary.State == "blocked" && r.stage != nil &&

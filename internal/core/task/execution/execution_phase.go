@@ -78,6 +78,30 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 			card.NoticeEvidence.Checks = "passed"
 		}
 	}
+	if phase == ports.PhasePassed || phase == ports.PhaseAwaitingAcceptance || phase == ports.PhaseUnknown && f.ManualUnverified {
+		o := &card.NoticeOutcome
+		o.Stage, o.Product = ports.NoticeRunFinished, card.ProductID
+		if executionMember(f.Kind) && phase == ports.PhasePassed {
+			o.Stage = ports.NoticeMemberPassed
+		}
+		if phase == ports.PhaseAwaitingAcceptance {
+			o.Manual = ports.NoticeStepPending
+		} else if f.ManualUnverified {
+			o.Manual = ports.NoticeStepUnverified
+		}
+		if f.Technical != nil && len(f.Technical.CommandCriteria) > 0 {
+			o.Checks = ports.NoticeStepUnverified
+			if executionCommandsPassed(f) {
+				o.Checks = ports.NoticeStepPassed
+			}
+		}
+		if f.Technical != nil && f.Technical.ReviewerConfigured {
+			o.Review = ports.NoticeStepUnverified
+			if card.Review == "passed" {
+				o.Review = ports.NoticeStepPassed
+			}
+		}
+	}
 	// Require the effective reviewer configuration as well as a matching
 	// active stage. A retained stage with no review contract leaves
 	// verification with the execution host.
@@ -162,6 +186,8 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseRunning, ports.ResponsibleWorker, f.ConflictRepair.Reason, "Automatic conflict repair in progress"
 	case member && state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.State == "ready":
 		return ports.PhaseQueued, ports.ResponsibleParentScheduler, f.ConflictRepair.Reason, "Wait for the scheduler to apply the repair"
+	case f.ManualUnverified && !f.StopRequested && !f.StopSettled:
+		return ports.PhaseUnknown, ports.ResponsibleNone, reason, "Verify the current manual acceptance receipt"
 	case executionMemberPassed(f) || !member && state == "completed" && (f.Kind == ports.ParentTask || reason == ""):
 		return ports.PhasePassed, ports.ResponsibleNone, reason, ""
 	case state == "blocked" && reason == ports.ErrHostFinalizationPending && !f.StopRequested && !f.StopSettled &&

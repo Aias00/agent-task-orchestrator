@@ -117,7 +117,11 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 					state = ports.EffectPrepared
 				}
 			}
-			t.HostGit = &ports.GitPublication{Candidate: ports.GitCandidate{Run: ports.RunBinding{Task: t.Summary.Task, RunID: h.Run}, Product: *t.Product, Ref: "refs/heads/" + h.Branch,
+			// The publication names the product it verified independently of
+			// the retained product, which can later be rebound by a recheck.
+			verified := *t.Product
+			verified.ID, verified.Run.RunID, verified.Base = h.Product, h.Verified, h.Base
+			t.HostGit = &ports.GitPublication{Candidate: ports.GitCandidate{Run: ports.RunBinding{Task: t.Summary.Task, RunID: h.Run}, Product: verified, Ref: "refs/heads/" + h.Branch,
 				Expected: h.Expected, Tree: h.Tree, Commit: h.Commit}, State: state, RefHead: h.Published, Reason: h.Reason,
 				Conflict: h.Conflict, Landing: h.Landing, LegacyPushRun: h.LegacyPushRun, PushPending: h.Send != nil && !h.Send.Settled}
 		} else if hasHostFinalization(t.Product) {

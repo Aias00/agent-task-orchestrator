@@ -200,6 +200,13 @@ func RouteSummary(kind ports.BoardNoticeKind, code ports.ErrorCode, e ports.Noti
 // Legacy outbox rows and unrecognized text fall back to the typed reason.
 func DeliverySummary(n ports.BoardNotice) string {
 	base := RouteSummary(n.Kind, n.Reason, ports.NoticeEvidence{})
+	if o := n.Outcome; o != nil && !n.InvalidSummary && o.Product == n.ProductID {
+		if (n.Kind == ports.BoardNoticeCompleted && o.Manual != ports.NoticeStepPending ||
+			n.Kind == ports.BoardNoticeAcceptance && (o.Manual == ports.NoticeStepPending || o.Manual == ports.NoticeStepUnverified)) &&
+			n.Summary == Outcome(*o) {
+			return n.Summary
+		}
+	}
 	if n.Summary == "" || n.Summary == base {
 		return base
 	}

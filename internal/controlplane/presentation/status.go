@@ -297,6 +297,10 @@ func factsFromView(view ports.StatusView, fields, stage map[string]json.RawMessa
 		Source:       view.Execution.Source,
 		ObservedAt:   view.Execution.At,
 	}
+	if view.Task.Task.Kind == ports.StandaloneTask && view.Task.State == "completed" {
+		var outcome ports.NoticeOutcome
+		f.ManualUnverified = json.Unmarshal(fields["completion_outcome"], &outcome) == nil && outcome.Manual == ports.NoticeStepUnverified
+	}
 	if view.Run != nil {
 		rid := view.Run.Binding.RunID
 		f.RunID = &rid
@@ -571,6 +575,14 @@ func mergeLegacyDocument(dst map[string]any, extra map[string]json.RawMessage) {
 	}
 	// The read adapter supplies these already-sanitized section DTOs.
 	mergeHistoryDocument(dst, extra)
+	if raw := extra["completion_outcome"]; len(raw) != 0 {
+		outcome := publicObject(raw)
+		if len(outcome) != 0 {
+			dst["completion_outcome"] = selectEvidenceFields(outcome, "stage", "product_id", "host_checks", "check_attempt", "review",
+				"manual_acceptance", "manual_count", "commit", "commit_id", "local_landing", "landing_target", "landing_head",
+				"landing_event", "push", "remote_targets", "remote_verified", "remote_not_contained", "remote_target_absent", "update")
+		}
+	}
 	for _, key := range []string{"input", "runtime_evidence", "failure_evidence",
 		"recovery", "stage", "check_history", "review_panel",
 		"final_summary", "product", "commit_on_completion", "push_on_completion", "host_finalization", "acceptance", "acceptance_occurrence", "pending", "delivery", "worktree_state",

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -155,7 +154,11 @@ func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
 		return err
 	}
 	if changed == 1 {
-		facts, err := record.JSON(map[string]any{"notice_id": n.ID, "state": n.State})
+		detail := map[string]any{"notice_id": n.ID, "state": n.State}
+		if n.Category != "" {
+			detail["category"] = n.Category
+		}
+		facts, err := record.JSON(detail)
 		if err != nil {
 			return err
 		}
@@ -401,6 +404,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if row.Target == nil || !queueUUID.MatchString(*row.Target) || !knownNotice(row.Kind) {
 			return nil
 		}
+		body := row.Body
 		if row.Kind == ports.NoticeParent {
 			if row.Origin.Kind != "child_task" {
 				return nil
@@ -481,25 +485,27 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				if row.Kind == ports.NoticeStopped {
 					state = "stopped"
 				}
-				var current bool
-				e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?
-					AND status=? AND ?=?||COALESCE(':'||active_run_id, ''))`,
-					row.TaskID, state,
-					row.DedupeKey, prefix).Scan(&current)
-				if e != nil {
-					return e
+				t, err := s.task(ctx, tx, row.TaskID)
+				if err != nil {
+					return err
 				}
-				if !current {
-					return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
+				key := prefix
+				if t.active != nil {
+					key += ":" + string(*t.active)
 				}
-				if row.Kind == ports.NoticeCompletion {
-					t, err := s.task(ctx, tx, row.TaskID)
+				if row.Kind == ports.NoticeCompletion && resultReady(t) {
+					o, revision, err := s.completionOutcome(ctx, tx, t)
 					if err != nil {
 						return err
 					}
-					if t.Summary.Task.Kind == ports.StandaloneTask && task.HasManualCriteria(t.Spec) && !task.ManualActionPending(t.TaskRecord) {
-						return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
+					key = completionNoticeKey(row.TaskID, *t.active, revision)
+					body = completionNoticeBody(o, row.TaskID, *t.active)
+					if revision == 0 && o.Manual == ports.NoticeStepPassed {
+						key = "" // A legacy prompt can have an acceptance without an event.
 					}
+				}
+				if t.Summary.State != ports.TaskState(state) || row.DedupeKey != key || row.Kind == ports.NoticeCompletion && t.Stop {
+					return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
 				}
 			}
 		}
@@ -576,11 +582,19 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if e != nil {
 			return e
 		}
-		doc, e := record.JSON(delivery{Attempt: id, Binding: c.Binding})
+		binding := c.Binding
+		if body != row.Body {
+			row.Body = body
+			binding, e = s.noticeBinding(*row)
+			if e != nil {
+				return e
+			}
+		}
+		doc, e := record.JSON(delivery{Attempt: id, Binding: binding})
 		if e != nil {
 			return e
 		}
-		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='unknown',error='DELIVERY_UNCONFIRMED',updated_at=?,delivery_json=? WHERE id=? AND state='claimed'`, record.Unix(now), doc, row.ID); e != nil {
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='unknown',error='DELIVERY_UNCONFIRMED',updated_at=?,delivery_json=?,body=? WHERE id=? AND state='claimed'`, record.Unix(now), doc, body, row.ID); e != nil {
 			return e
 		}
 		if _, err := s.event(ctx, tx, row.TaskID, nil, "notification_dispatch_intent", map[string]any{"notice_id": row.ID, "state": "unknown"}); err != nil {
@@ -590,7 +604,7 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		reason := ports.ErrorCode("DELIVERY_UNCONFIRMED")
 		row.Reason = &reason
 		row.UpdatedAt = now
-		out = &ports.NoticeAttempt{Notice: row.Notification, AttemptID: id, Binding: c.Binding, StartedAt: now}
+		out = &ports.NoticeAttempt{Notice: row.Notification, AttemptID: id, Binding: binding, StartedAt: now}
 		return nil
 	})
 	if err != nil {
@@ -723,6 +737,18 @@ func (s *Local) disposeNotice(ctx context.Context, tx *sql.Tx, row *noticeRow, s
 // original local notice ID by its business dedupe key.
 func (s *Local) EnqueueNotice(ctx context.Context, n ports.Notification) (out ports.Notification, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
+		if n.Kind == ports.NoticeParent {
+			// A controller may have queued the same final product before an
+			// upgrade interrupted the notifying checkpoint. Keep that copy.
+			prior, err := scanNotice(tx.QueryRowContext(ctx, noticeSelect+" AND n.dedupe_key=?", n.DedupeKey))
+			if err == nil && prior.Kind == n.Kind && prior.TaskID == n.TaskID && record.Equal(prior.Target, n.Target) {
+				out = prior.Notification
+				return nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if e := insertNotice(ctx, tx, n); e != nil {
 			return e
 		}

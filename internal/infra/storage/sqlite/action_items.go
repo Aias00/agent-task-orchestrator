@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -17,6 +18,27 @@ type ActionItemTask struct {
 	Unknown bool
 	Follow  *ports.NoticeFollowThrough
 	ports.ActionObservation
+}
+
+// PendingManualDecision reads the product and its decision run in one snapshot.
+// A brief candidate also pins the run it discovered before authorization.
+func (s *Local) PendingManualDecision(ctx context.Context, id ports.TaskID, run *ports.RunID) (pending bool, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil || run != nil && !record.Equal(t.active, run) {
+			return err
+		}
+		pending, err = s.manualDecisionPending(ctx, tx, t)
+		return err
+	})
+	return
+}
+
+func (s *Local) manualDecisionPending(ctx context.Context, tx *sql.Tx, t taskRow) (bool, error) {
+	if t.active == nil || t.Product == nil || !contract.ValidProduct(t.Product.ID) || !task.ManualDecisionPending(t.TaskRecord, *t.active) {
+		return false, nil
+	}
+	return s.standaloneDecisionCurrent(ctx, tx, t)
 }
 
 // ActionItemTasks reads task, question and recovery facts in one short snapshot.
@@ -57,7 +79,10 @@ func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err
 					task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, id, id)
 				}
 			}
-			manual := task.ManualActionPending(t.TaskRecord) && t.active != nil && t.Product.Run.RunID == *t.active
+			manual, err := s.manualDecisionPending(ctx, tx, t)
+			if err != nil {
+				return err
+			}
 			if manual {
 				obs.ProductID, obs.InputSHA = t.Product.ID, t.Product.InputSHA256
 				obs.Acceptance = task.ProductDecision(t.TaskRecord, t.active)

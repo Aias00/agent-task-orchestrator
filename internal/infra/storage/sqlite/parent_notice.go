@@ -80,6 +80,18 @@ func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID)
 			if err != nil || signal.key == "" {
 				return err
 			}
+			if child.State == "awaiting_acceptance" {
+				var covered bool
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_outbox n JOIN notification_routes r ON r.id=n.route_id
+					WHERE r.root_id=? AND r.task_id=? AND r.channel='codex' AND r.target=? COLLATE NOCASE
+					AND (n.state='sent' AND n.receipt<>'' OR n.state='uncertain' AND n.attempt<>'')
+					AND json_extract(n.event,'$.kind')='manual_acceptance' AND json_extract(n.event,'$.run_id')=?
+					AND json_extract(n.event,'$.generation')=? AND json_extract(n.event,'$.product_id')=?)`,
+					p.Task.ID, id, *target, child.RunID, child.Generation, child.Artifact.ProductID).Scan(&covered)
+				if err != nil || covered {
+					return err
+				}
+			}
 			prefix := signal.legacy[:strings.LastIndexByte(signal.legacy, ':')+1]
 			var retained bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notifications
@@ -90,13 +102,14 @@ func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID)
 				id, *target, signal.key, prefix, prefix, prefix, signal.legacySince).Scan(&retained); err != nil || retained {
 				return err
 			}
-			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: signal.key, Body: signal.body})
+			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: signal.key, Body: signal.body, Category: signal.category})
 		})
 	})
 }
 
 type parentExceptionSignal struct {
 	key, legacy, body string
+	category          ports.NoticeCategory
 	// Legacy keys carried a task revision. Lease transitions can change
 	// the required action without advancing that revision.
 	legacySince float64
@@ -162,6 +175,9 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 				if facts.ReviewBudget {
 					facts.ReviewBudget, facts.Decision = false, "unconfirmed"
 				}
+			} else {
+				facts.Reason, facts.ReviewBudget = code, true
+				signal.category = ports.NoticeDecisionCategory
 			}
 		}
 		handoff, err := s.hostCheckLedger(ctx, tx, row, 0)
@@ -202,6 +218,53 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 	}
 	signal.key = legacy[:strings.LastIndexByte(legacy, ':')] + ":signal:" + string(record.Digest([]byte(raw)))
 	return signal, nil
+}
+
+// ParentResultCovered uses the retained origin receipt for the final product,
+// or the current local acceptance incident for a member of that parent.
+func (s LocalOutbox) ParentResultCovered(ctx context.Context, root ports.TaskID, b ports.ExecutionProductBinding, kind ports.BoardNoticeKind, target string) (covered bool, err error) {
+	err = s.Parents.read(ctx, func(tx *sql.Tx) error {
+		p, err := s.Parents.parent(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		origin := parentNoticeTarget(p)
+		if origin == nil || !strings.EqualFold(*origin, target) {
+			return nil
+		}
+		if kind == ports.BoardNoticeCompleted && p.Status == "completed" && p.Final.State == "passed" && memberOutcomeMatches(p.Final, b) {
+			noticeID := record.Get[ports.NoticeID](p.State, "notification")
+			key := "task-completed:" + string(root) + ":" + string(p.Final.Artifact.Commit)
+			return s.Local.read(ctx, func(tasks *sql.Tx) error {
+				return tasks.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notifications WHERE id=? AND task_id=? AND kind=?
+					AND dedupe_key=? AND target_session=? COLLATE NOCASE AND `+originResultRetained+`)`,
+					noticeID, b.TaskID, ports.NoticeParent, key, target).Scan(&covered)
+			})
+		}
+		if kind != ports.BoardNoticeAcceptance {
+			return nil
+		}
+		for _, child := range append(p.Children, p.Final) {
+			if child.State != "awaiting_acceptance" || child.Approval != nil || !memberOutcomeMatches(child, b) {
+				continue
+			}
+			if p.ParentNoticeRetained(child, ports.NoticeParentInput) {
+				covered = true
+				return nil
+			}
+			return s.Local.read(ctx, func(tasks *sql.Tx) error {
+				signal, err := s.parentExceptionNotice(ctx, tasks, p, child, ports.NoticeParentInput, target)
+				if err != nil || signal.key == "" {
+					return err
+				}
+				return tasks.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notifications WHERE task_id=? AND kind=?
+					AND target_session=? COLLATE NOCASE AND dedupe_key IN (?,?) AND `+originResultRetained+`)`,
+					b.TaskID, ports.NoticeParentInput, target, signal.key, signal.legacy).Scan(&covered)
+			})
+		}
+		return nil
+	})
+	return covered, err
 }
 
 func (s *Parents) withParentNotice(ctx context.Context, id ports.TaskID, action func(record.Parent, ports.ChildSnapshot) error) error {

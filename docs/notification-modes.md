@@ -210,3 +210,105 @@ task, and destination checks. For repository and task queries, use `repo_muted`
 and `task_failure_mute_reason` for the applicable mute evidence. Use status,
 trace, and the authorized outbox or route receipts to inspect execution or
 individual delivery outcomes. [Observer execution policy](observer-execution-policy.md)
+
+## Following a result through delivery
+
+A result can include the settled run, the current product, host checks and the
+review verdict. The host resolves those facts against the verifying run and
+product. A host-only publication retry can settle the checkout using an earlier
+run's verification receipts. Its manual decision binds the active publication
+run and the same product. A passed member stage leaves final acceptance to the
+parent checkpoint. The parent result uses the final stage's applicable checks,
+review and manual approval. Missing evidence appears as unverified.
+
+While a host retry is pending or blocked, status can still show applicable checks
+from the verification run. The manual decision opens only after a matching
+publication settles successfully. Each successful recheck needs its own decision,
+including a checks-only recheck of the same published product. An incomplete
+receipt for the current run asks the controller to verify the evidence.
+For example, a missing receipt ID or an uncovered manual criterion keeps the
+task out of the pending acceptance list and the brief's acceptance actions.
+Status points to the evidence, the board shows an unknown phase, and delivery
+reminders show manual acceptance as unknown. The existing receipt still
+protects the worktree and the unsent result while the controller investigates.
+
+Use `ato status TASK_ID` for the product, checks, review and manual decision.
+The `completion_outcome` section includes the latest local landing target, head
+and event when available. Use `ato trace TASK_ID` for receipt history. A local Git publication receipt
+can establish a task commit and local landing. A bound push receipt can also
+confirm the push or an observed remote result. An existing `ato project land`
+command can record a later landing or push. For targets previously registered
+with `ato project remote-delivery intent`, a reconciliation can establish that
+the target contains the product, lacks the commit, or is absent. The first
+conclusive observation and later changes can update the notice while manual
+acceptance is still open. A transport failure leaves the previous conclusive
+observation in the notice and appears separately in the reconciliation history.
+
+Only configured Git steps and explicitly recorded delivery actions appear. Remote
+ancestry establishes presence on the target branch. Hosted PR merge, push, and
+deployment each require their own evidence. The task contract has no deployment
+step. Keep deployment receipts in the system that performed the deployment.
+These notices initiate no publication action. [Local remote delivery receipts](go/remote-delivery.md)
+
+Example before the change
+
+> ATO task finished. Check status for artifacts and results.
+
+Example with a pending decision
+
+> Run settled. Host checks and review passed for the current product. One manual acceptance item remains. Delivery is pending. An authorized reviewer needs to accept the product. Use `ato status TASK_ID` for the receipt.
+
+Example after a later reconciliation
+
+> Manual acceptance recorded. The registered remote target contains the product's commit. No decision is needed. Use `ato status TASK_ID` for the product and delivery history.
+
+Polling again with the same material result retains one delivery per route. The
+native Codex origin and a subscription to that session share coverage for the
+same parent result or member decision. An unsent old prompt can become stale
+after acceptance, a new run, or a delivery update. A receipt for an already
+issued send can still settle that attempt. Legacy rows remain readable and their
+recorded delivery states are retained. A Feishu receipt from polling covers the
+original result and later delivery updates have their own send intents.
+If a landing or remote update arrives during manual acceptance, a destination
+subscribed to both events can receive the prompt and the subsequent accepted
+result once each. A late receipt still belongs to its original attempt.
+
+## Measuring notification activity
+
+```sh
+ato system notification-stats
+ato system notification-stats --since 2027-01-01T00:00:00Z --until 2027-01-02T00:00:00Z
+```
+
+The read-only command uses the current local task notification outbox. It counts
+retained rows once, by their latest disposition in the half-open UTC interval
+`[since, until)`. The default is seven days through the current time. The
+figures cover the local SQLite ledger, with no aggregation of board routes,
+external delivery journals, cluster authorities, or other hosts. `sent` requires
+a stored channel receipt. It measures channel confirmation. `read` and
+`controller_takeover` are null in this report.
+
+Categories cover decisions, exceptions, delivery, progress, and unclassified
+legacy rows. An open, run-bound request for more review rounds counts as a
+decision for local parent members and the final stage. An old completion row without its decision category
+is unclassified. `confirmed_duplicate_suppressions` counts retained explicit
+cancellations due to a coalesced failure or an already covered origin delivery.
+It is null when the window has no such evidence. Suppressions that left no
+disposition are outside the measure, including progress candidates coalesced
+before enqueue. Expirations and mutes retain their own dispositions.
+
+In the synthetic result replay, an acceptance is replayed twice and the same
+remote result is observed twice. The opened decision, the accepted result and
+the remote result each have one origin outbox row. The decision is cancelled
+before send when acceptance arrives, and the two material results are retained.
+Five follow-up inputs yield two result updates. Forwarding every input in this
+fixture would yield five messages, including one with no decisive evidence.
+The comparison measures fixture behavior. Historical savings require separate
+delivery evidence.
+
+`reconcile_uncertain_delivery_receipts` points to uncertain channel evidence.
+Open the affected task's status or its authorized route receipts before retrying.
+`consider_milestone_or_quiet_mode` appears when confirmed progress is at least
+as frequent as all other confirmed notices combined. Compare `notification-policy`
+with the intended audience and select `normal` for milestone summaries or
+`quiet` for decisions and results. The command leaves settings as they are.

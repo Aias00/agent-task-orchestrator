@@ -54,7 +54,10 @@ func (s *Local) followThrough(ctx context.Context, tx *sql.Tx, t taskRow, now ti
 	var responsibility []any
 	switch t.Summary.State {
 	case "blocked", "failed", "waiting_input", "awaiting_acceptance", "unknown", "completed":
-		manual := task.ManualActionPending(t.TaskRecord) && t.Product != nil && record.Equal(&t.Product.Run.RunID, t.active)
+		manual, err := s.manualDecisionPending(ctx, tx, t)
+		if err != nil {
+			return nil, err
+		}
 		if t.Summary.State == "completed" && !manual {
 			return nil, nil
 		}
@@ -249,8 +252,12 @@ func followThroughWatchdogResolved(ctx context.Context, tx *sql.Tx, f ports.Noti
 // transaction so a later verification run cannot change its attribution.
 func (s *Local) resolveNoticeFollowThrough(ctx context.Context, tx *sql.Tx, id ports.TaskID) error {
 	t, err := s.task(ctx, tx, id)
-	if err != nil || !standaloneFollowThrough(t) || t.Summary.State != "completed" || t.Product == nil ||
-		!record.Equal(&t.Product.Run.RunID, t.active) || task.ManualActionPending(t.TaskRecord) {
+	if err != nil || !standaloneFollowThrough(t) || !resultReady(t) || t.Product == nil ||
+		task.ManualActionPending(t.TaskRecord) || task.ManualDecisionPending(t.TaskRecord, *t.active) {
+		return err
+	}
+	current, err := s.standaloneDecisionCurrent(ctx, tx, t)
+	if err != nil || !current {
 		return err
 	}
 	rows, err := noticeFollowThroughReceipts(ctx, tx, id)

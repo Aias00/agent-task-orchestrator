@@ -506,7 +506,7 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 		if o.Notify.TaskID != t.Summary.Task.ID {
 			return record.Error(ports.ErrBindingChanged)
 		}
-		return insertNotice(ctx, tx, *o.Notify)
+		return s.enqueueCompletionOutcome(ctx, tx, t.Summary.Task.ID, o.Notify)
 	}
 	return nil
 }

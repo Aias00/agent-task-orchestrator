@@ -69,6 +69,11 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		return waitFlags(ctx, opts.withDefaults(), argv[1:]), true
 	case "trace":
 		return traceFlags(ctx, opts.withDefaults(), argv[1:]), true
+	case "system":
+		if len(argv) > 1 && argv[1] == "notification-stats" {
+			return runNotificationStats(ctx, opts.withDefaults(), argv[2:]), true
+		}
+		return 0, false
 	case "decision-receipt", "receipts":
 		if routedReceipt(argv[1:]) {
 			return runTaskCommand(ctx, opts.withDefaults(), argv), true

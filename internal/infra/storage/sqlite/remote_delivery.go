@@ -19,9 +19,12 @@ type remoteDeliveryEvent struct {
 }
 
 type remoteDeliveryHistory struct {
-	receipt  ports.RemoteDeliveryReceipt
-	requests map[ports.SHA256]*ports.RemoteDeliveryReceipt
-	pending  int
+	receipt      ports.RemoteDeliveryReceipt
+	requests     map[ports.SHA256]*ports.RemoteDeliveryReceipt
+	pending      int
+	noticeState  string
+	noticeUpdate ports.EventID
+	noticeOpened ports.EventID
 }
 
 func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.RemoteDeliveryScope, error) {
@@ -29,6 +32,17 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 	if err != nil {
 		return ports.RemoteDeliveryScope{}, err
 	}
+	return s.deliverySourceForTask(ctx, tx, t)
+}
+
+func (s *Local) deliverySourceForTask(ctx context.Context, tx *sql.Tx, t taskRow) (ports.RemoteDeliveryScope, error) {
+	return s.publicationSource(ctx, tx, t, true)
+}
+
+// Registration keeps its original base restriction. Outcome notices can
+// attest to the completed publication of a verified repaired candidate.
+func (s *Local) publicationSource(ctx context.Context, tx *sql.Tx, t taskRow, forRegistration bool) (ports.RemoteDeliveryScope, error) {
+	id := t.Summary.Task.ID
 	if t.Summary.Task.Kind != ports.StandaloneTask || t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" || t.Origin.Kind == "cluster_workflow" {
 		return ports.RemoteDeliveryScope{}, record.Error(ports.ErrTaskControlUnsupported)
 	}
@@ -54,7 +68,8 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 	if raw := doc["host_finalization"]; len(raw) != 0 && string(raw) != "null" {
 		h, err := receiptFromProduct(p)
 		if err != nil || h.State != "completed" || h.Reason != nil || h.Published == nil || *h.Published != h.Commit ||
-			h.Product != p.ID || h.Spec != t.Spec.Digest || h.Base != p.Base || (h.Expected != "" && h.Expected != p.Base) ||
+			h.Product != p.ID || h.Spec != t.Spec.Digest || h.Base != p.Base ||
+			(h.Expected != "" && (forRegistration && h.Expected != p.Base || !contract.ValidOID(h.Expected) || len(h.Expected) != len(p.Base))) ||
 			h.Branch == "" || h.Branch != ports.BranchName(p.Branch) || !contract.ValidID(string(h.Verified), "run") ||
 			!contract.ValidOID(h.Tree) || (p.Tree != nil && *p.Tree != h.Tree) || (p.Commit != nil && *p.Commit != *h.Published) {
 			return ports.RemoteDeliveryScope{}, invalid
@@ -63,7 +78,7 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 		case h.Run == *t.active && h.Verified == p.Run.RunID && (h.Verified == *t.active || run.Kind == ports.RunHostGit):
 		case run.Kind == ports.RunRecheck && p.Run.RunID == *t.active && h.Run != *t.active:
 			var matched bool
-			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN runs publisher
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN runs publisher
 				ON publisher.task_id=e.task_id AND publisher.id=? AND publisher.phase='settled' AND publisher.outcome='completed'
 				WHERE e.task_id=? AND e.run_id=? AND e.kind='recheck_completed'
 				AND json_extract(e.detail_json,'$.passed')=1 AND json_extract(e.detail_json,'$.product_id')=?)`,
@@ -77,6 +92,20 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 		default:
 			return ports.RemoteDeliveryScope{}, invalid
 		}
+		if h.Expected != "" && h.Expected != p.Base {
+			var settled bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
+				AND json_extract(detail_json,'$.state')='completed' AND json_extract(detail_json,'$.verified_run_id')=?
+				AND json_extract(detail_json,'$.product_id')=? AND json_extract(detail_json,'$.expected_ref')=?
+				AND json_extract(detail_json,'$.tree')=? AND json_extract(detail_json,'$.commit')=?)`,
+				id, h.Run, h.Verified, h.Product, h.Expected, h.Tree, h.Published).Scan(&settled)
+			if err != nil {
+				return ports.RemoteDeliveryScope{}, err
+			}
+			if !settled {
+				return ports.RemoteDeliveryScope{}, invalid
+			}
+		}
 		source = *h.Published
 	} else if p.Run.RunID == *t.active && p.Commit != nil {
 		// Cleanup only records retained_commit. It cannot supply this proof.
@@ -89,7 +118,7 @@ func (s *Local) deliverySource(ctx context.Context, tx *sql.Tx, id ports.TaskID)
 }
 
 func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*remoteDeliveryHistory, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT kind,detail_json FROM events WHERE task_id=?
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,detail_json FROM events WHERE task_id=?
 		AND kind IN (?,?,?) ORDER BY id`, id, ports.RemoteDeliveryIntentEvent, ports.RemoteDeliveryOpenedEvent, ports.RemoteDeliveryObservedEvent)
 	if err != nil {
 		return nil, err
@@ -99,7 +128,8 @@ func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*re
 	scopes := make(map[ports.RemoteDeliveryScope]*remoteDeliveryHistory)
 	for rows.Next() {
 		var kind, detail string
-		if err := rows.Scan(&kind, &detail); err != nil {
+		var event ports.EventID
+		if err := rows.Scan(&event, &kind, &detail); err != nil {
 			return nil, err
 		}
 		e, err := record.Decode[remoteDeliveryEvent](detail)
@@ -113,7 +143,7 @@ func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*re
 				return nil, record.Error(ports.ErrStateCorrupt)
 			}
 			h = &remoteDeliveryHistory{receipt: ports.RemoteDeliveryReceipt{RemoteDeliveryScope: e.Scope, State: "intent_recorded"},
-				requests: make(map[ports.SHA256]*ports.RemoteDeliveryReceipt)}
+				requests: make(map[ports.SHA256]*ports.RemoteDeliveryReceipt), noticeOpened: event}
 			scopes[e.Scope] = h
 			histories = append(histories, h)
 		case ports.RemoteDeliveryOpenedEvent:
@@ -132,19 +162,27 @@ func readRemoteDelivery(ctx context.Context, tx *sql.Tx, id ports.TaskID) ([]*re
 			if previous, exists := h.requests[e.Request]; !exists || previous != nil {
 				return nil, record.Error(ports.ErrStateCorrupt)
 			}
-			h.observe(e.Request, e.Observation)
+			h.observe(e.Request, e.Observation, event)
 		}
 	}
 	return histories, rows.Err()
 }
 
-func (h *remoteDeliveryHistory) observe(key ports.SHA256, observation *ports.RemoteDeliveryObservation) {
+func (h *remoteDeliveryHistory) observe(key ports.SHA256, observation *ports.RemoteDeliveryObservation, event ports.EventID) {
 	h.pending--
 	// The operator holds the per-task delivery lease across the read and
 	// settlement. Journal order survives wall-clock changes.
 	h.receipt.Latest, h.receipt.State = observation, observation.State
 	if observation.State == "verified" {
 		h.receipt.LastVerified = observation
+	}
+	// A transport failure or a different head that still contains the same
+	// source does not establish a change in delivery.
+	switch observation.State {
+	case "verified", "not_contained", "target_absent":
+		if observation.State != h.noticeState {
+			h.noticeState, h.noticeUpdate = observation.State, event
+		}
 	}
 	snapshot := h.receipt
 	h.requests[key] = &snapshot
@@ -246,10 +284,16 @@ func (s *Local) FinishRemoteDelivery(ctx context.Context, scope ports.RemoteDeli
 				return record.Error(ports.ErrInvalidEvidence)
 			}
 			e := remoteDeliveryEvent{Scope: scope, Request: key, Observation: &observation}
-			if _, err := s.event(ctx, tx, scope.Task, &scope.Run, ports.RemoteDeliveryObservedEvent, e); err != nil {
+			ref, err := s.event(ctx, tx, scope.Task, &scope.Run, ports.RemoteDeliveryObservedEvent, e)
+			if err != nil {
 				return err
 			}
-			h.observe(key, &observation)
+			h.observe(key, &observation, ref.ID)
+			if h.noticeUpdate == ref.ID {
+				if err := s.enqueueCompletionOutcome(ctx, tx, scope.Task, nil); err != nil {
+					return err
+				}
+			}
 		}
 		out = h.result(key)
 		return nil
