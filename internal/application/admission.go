@@ -37,6 +37,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if err != nil {
 		return out, err
 	}
+	if err := requireSubmissionRepository(repo, req.ExpectedRepository); err != nil {
+		return out, err
+	}
 	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
 	if req.RepoAlias == "" {
 		args["repo"] = repo.Root
