@@ -55,7 +55,11 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 			"state":   string(view.Run.State),
 			"attempt": int64(view.Run.Binding.Attempt),
 		}
-		doc["execution_evidence"] = ExecutionEvidence(view.Run.Binding.RunID, view.Execution.Inputs, view.Execution.Handoff)
+		evidence := ExecutionEvidence(view.Run.Binding.RunID, view.Execution.Inputs, view.Execution.Handoff)
+		if environment := publicRunEnvironment(view.Run.Binding.RunID, view.Execution.Environment); environment != nil {
+			evidence["execution_environment"] = environment
+		}
+		doc["execution_evidence"] = evidence
 	}
 	if view.Criteria != nil {
 		doc["criterion_evidence"] = p.VerificationRows(view.Criteria)

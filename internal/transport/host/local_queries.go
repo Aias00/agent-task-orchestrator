@@ -349,12 +349,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		} else {
 			view.Execution.Explanation.State = string(run.State)
 		}
-		inputs, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		inputs, handoff, environment, err := runtime.ReadExecutionView(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
 			return ports.StatusView{}, err
 		}
 		view.Execution.Inputs = inputs
 		view.Execution.Handoff = handoff
+		view.Execution.Environment = environment
 		if handoff != nil {
 			bound := *run
 			bound.Binding.Attempt = handoff.Binding.Attempt
@@ -694,7 +695,12 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
-	return q.evidence(ctx, req, row, run)
+	view, err := q.evidence(ctx, req, row, run)
+	if child != nil && (!record.Equal(runID(run), child.RunID) ||
+		!record.Equal(row.Summary.Task.Generation, &child.Generation) || !record.Equal(row.Summary.Task.ParentID, child.Task.ParentID)) {
+		view.Environment = nil
+	}
+	return view, err
 }
 
 func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.EvidenceView, error) {
@@ -742,10 +748,11 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 		if run == nil {
 			return view, nil
 		}
-		inputs, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		inputs, handoff, environment, err := runtime.ReadExecutionView(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
 			return view, err
 		}
+		view.Environment = environment
 		view.Document, _ = contract.Encode(presentation.ExecutionEvidence(run.Binding.RunID, inputs, handoff))
 	default:
 		if section == ports.EvidenceTrace {

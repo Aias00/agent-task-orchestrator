@@ -112,6 +112,7 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		if req.Status == nil {
 			break
 		}
+		row.Summary.Task.Node, row.Summary.Task.Generation = b.Node, b.Generation
 		row.Summary.Task.Repository.Alias = b.Repository.Alias
 		v, err := h.Queries.status(ctx, *req.Status, row, run)
 		v.Task.Task = b

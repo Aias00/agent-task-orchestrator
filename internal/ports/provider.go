@@ -63,9 +63,11 @@ type WorkerAdapter interface {
 }
 
 type ProviderHooks struct {
-	Exec  ExecHooks
-	Event func(context.Context, ProviderEvent) error
-	Usage func(context.Context, UsageSample) error
+	WorkerStarted func(ProcessGroup, WorkerLaunchEnvironment) error
+	WorkerWitness func(context.Context, ProcessGroup, WorkerEnvironmentWitness) error
+	Exec          ExecHooks
+	Event         func(context.Context, ProviderEvent) error
+	Usage         func(context.Context, UsageSample) error
 }
 
 type ProviderEvent struct {
