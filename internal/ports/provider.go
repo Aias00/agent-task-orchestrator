@@ -66,6 +66,8 @@ type WorkerResult struct {
 	Metadata              JSONDocument
 	TempCleanupFailure    *TempCleanupFailure
 	BlockerDetails        *WorkerBlockerDetails
+
+	PreExecutionDiagnostic string // Adapter-authored public text, independent of worker output.
 }
 
 type FailureCause string

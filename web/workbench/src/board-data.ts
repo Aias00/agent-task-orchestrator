@@ -44,7 +44,8 @@ export class BoardRequestError extends WorkbenchError {
    constructor(status: number, code?: string, serverMessage?: string) {
       super(status === 401 || status === 403 ? 'signInRequired'
          : status === 404 ? 'taskInaccessible'
-         : status === 409 ? 'requestConflict' : 'requestFailed');
+         : isUnresolvedCode(code) ? 'requestUncertain'
+         : status === 409 && (!code || issueConflictCodes.has(code)) ? 'requestConflict' : 'requestFailed');
       this.name = 'BoardRequestError';
       this.status = status;
       this.code = code;
@@ -58,11 +59,19 @@ export function isAccessDenied(error: unknown) {
 
 const issueConflictCodes = new Set([
    'CONFLICT', 'ISSUE_CONFLICT', 'STALE_REQUEST', 'DECISION_CONFLICT', 'PRODUCT_CHANGED',
-   'IDEMPOTENCY_CONFLICT', 'BINDING_CHANGED', 'STOPPED',
+   'IDEMPOTENCY_CONFLICT', 'BINDING_CHANGED', 'STOPPED', 'BUSY',
 ]);
 
+function isUnresolvedCode(code?: string) {
+   return code === 'REQUEST_UNRESOLVED' || code === 'EXECUTION_UNKNOWN' || code === 'NODE_TIMEOUT';
+}
+
+export function isUncertainWrite(error: unknown) {
+   return !(error instanceof BoardRequestError) || error.status >= 500 || isUnresolvedCode(error.code);
+}
+
 export function isIssueConflict(error: unknown) {
-   return error instanceof BoardRequestError && (error.status === 409 || issueConflictCodes.has(error.code ?? ''));
+   return error instanceof BoardRequestError && (error.code ? issueConflictCodes.has(error.code) : error.status === 409);
 }
 
 export function canKeepPreviousPage(error: unknown) {
@@ -107,21 +116,25 @@ interface DecisionReceipt {
 interface ControlReceipt {
    Task: { ID: string };
    State: 'applied' | 'prepared';
-   Detail?: { decision?: DecisionReceipt };
+   Detail?: { decision?: DecisionReceipt; answer_recorded_by_request?: boolean };
 }
 
 export interface QuestionRef {
    id: string;
    occurrenceId: string;
+   runId?: string | null;
+   generation?: number | null;
 }
 
-type DecisionLookup = { occurrenceId: string; id?: string };
+type DecisionLookup = Omit<QuestionRef, 'id'> & { id?: string };
 
 function checkReceipt(receipt: DecisionReceipt, target: Target, question: DecisionLookup) {
    if (receipt.version !== 1 || receipt.state !== 'recorded' || !receipt.receipt_id ||
        receipt.occurrence?.kind !== 'answer' || receipt.occurrence.task_id !== target.task_id ||
        receipt.occurrence.occurrence_id !== question.occurrenceId || !receipt.occurrence.question_id ||
-       question.id && receipt.occurrence.question_id !== question.id) {
+       question.id && receipt.occurrence.question_id !== question.id ||
+       question.runId !== undefined && (receipt.occurrence.run_id ?? null) !== question.runId ||
+       question.generation !== undefined && (receipt.occurrence.generation ?? null) !== question.generation) {
       throw new WorkbenchError('wrongDecision');
    }
    return receipt;
@@ -293,7 +306,10 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
             { answer, occurrence_id: question.occurrenceId }, key, signal);
          if (receipt.State === 'prepared') return undefined;
          if (!receipt.Detail?.decision) throw new WorkbenchError('missingDecision');
-         return checkReceipt(receipt.Detail.decision, target, question);
+         return {
+            decision: checkReceipt(receipt.Detail.decision, target, question),
+            recordedByRequest: receipt.Detail.answer_recorded_by_request === true,
+         };
       },
       async readDecision(target: Target, question: DecisionLookup, signal: AbortSignal) {
          const response = await get(taskPath(target) + '/decisions/' + encodeURIComponent(question.occurrenceId),

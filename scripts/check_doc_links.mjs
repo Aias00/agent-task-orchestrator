@@ -1,12 +1,23 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+function* markdownFiles(directory) {
+  for (const entry of readdirSync(resolve(root, directory), { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules') yield* markdownFiles(path);
+    } else if (entry.name.endsWith('.md')) {
+      yield path;
+    }
+  }
+}
+
 const files = [
   ...readdirSync(root).filter(name => /^README.*\.md$/.test(name)),
-  ...readdirSync(resolve(root, 'docs'), { recursive: true })
-    .filter(name => name.endsWith('.md')).map(name => 'docs/' + name),
+  ...markdownFiles('docs'),
   'examples/cluster/README.md',
   'packaging/go/README.md',
 ];

@@ -10,9 +10,15 @@ const mount = '/workbench/board/';
 const task = 'task-fixture';
 const run = 'run-fixture';
 
-test('task drawer, review decision, input, stop, resume and read-only controls in Chromium', {
-   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium',
-}, async () => {
+const preparedScenarios = ['prepared answer', 'run switch', 'permission revoked', 'other entry recorded'];
+const inputScenarios = ['unresolved input', 'input after completion', 'changed input', 'input conflict', 'input rejection'];
+for (const scenario of ['original', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios]) {
+   test('task controls in Chromium / ' + scenario, {
+      skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium',
+   }, () => checkTaskControls(scenario));
+}
+
+async function checkTaskControls(scenario) {
    const { chromium } = await import(pathToFileURL(playwright).href);
    const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
    try {
@@ -21,44 +27,88 @@ test('task drawer, review decision, input, stop, resume and read-only controls i
       const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/');
       const writes = [];
       const occurrence = { version: 1, kind: 'answer', task_id: task, run_id: run, question_id: 'question', occurrence_id: 'occurrence' };
+      let decisionReads = 0;
+      const decision = { version: 1, receipt_id: 'decision', state: 'recorded', occurrence };
       let enabled = true;
       let state = 'blocked';
       let question = true;
       let runID = run;
-      await page.route(origin + '/**', (route) => {
+      let permissionRevoked = false;
+      let delayedDetail;
+      let releaseDetail;
+      let snapshot = 1;
+      const currentOccurrence = () => runID === run ? occurrence : { ...occurrence, run_id: runID, occurrence_id: 'new-occurrence' };
+      await page.route(origin + '/**', async (route) => {
          const req = route.request();
          const { pathname } = new URL(req.url());
          const ok = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+         const fail = (status, code) => route.fulfill({ status, json: { ok: false, error: { code } } });
          const control = { Task: { ID: task }, State: 'applied' };
+         if (pathname.endsWith('/decisions/occurrence')) {
+            decisionReads++;
+            if (scenario === 'decision conflict') return fail(404, 'NOT_FOUND');
+            return ok(decision);
+         }
          if (req.method() === 'POST') {
             const body = req.postDataJSON();
             writes.push({ pathname, key: req.headers()['idempotency-key'], body });
             if (pathname.endsWith('/board/tasks')) return ok({ task_id: task });
             if (pathname.endsWith('/answer')) {
+               if (scenario === 'decision conflict') {
+                  return fail(409, 'DECISION_CONFLICT');
+               }
                question = false;
-               return ok({ ...control, Detail: { decision: { version: 1, receipt_id: 'decision', state: 'recorded', occurrence } } });
+               if (preparedScenarios.includes(scenario) && writes.length === 2) {
+                  if (scenario === 'prepared answer') delayedDetail = new Promise(resolve => { releaseDetail = resolve; });
+                  if (scenario === 'run switch') { runID = 'run-replaced'; question = true; }
+                  if (scenario === 'permission revoked') permissionRevoked = true;
+                  snapshot++;
+                  return ok({ ...control, State: 'prepared' });
+               }
+               if (scenario === 'unresolved answer' && writes.length === 2) return fail(409, 'REQUEST_UNRESOLVED');
+               return ok({ ...control, Detail: { decision, answer_recorded_by_request: scenario !== 'other entry recorded' } });
             }
             if (pathname.endsWith('/stop')) state = 'stopped';
-            if (pathname.endsWith('/resume')) { state = 'running'; runID = 'run-' + writes.length; }
+            if (pathname.endsWith('/resume')) {
+               if (scenario === 'unresolved resume' && !writes.slice(0, -1).some(w => w.pathname.endsWith('/resume'))) {
+                  return fail(409, 'REQUEST_UNRESOLVED');
+               }
+               state = 'running';
+               runID = 'run-' + writes.length;
+            }
+            if (inputScenarios.includes(scenario) && pathname.endsWith('/inputs') && writes.length === 4) {
+               if (scenario === 'input conflict') return fail(409, 'IDEMPOTENCY_CONFLICT');
+               if (scenario === 'input rejection') return fail(409, 'INPUT_LIMIT');
+               if (scenario === 'input after completion') state = 'completed';
+               return fail(409, 'REQUEST_UNRESOLVED');
+            }
             if (pathname.endsWith('/inputs')) return ok({ TaskID: task, ID: 'input', Revision: 1 });
             return ok(control);
          }
          if (pathname.endsWith('/execution-board')) {
             const card = { task_id: task, root_task_id: task, run_id: runID, title: 'Browser fixture', kind: 'standalone',
-               raw_status: state, display_phase: question ? 'needs_input' : state, assigned_to_me: question, can_resume_after_answer: question && enabled,
-               questions: question ? [{ question_id: 'question', occurrence_id: 'occurrence' }] : [],
-               allowed_actions: enabled ? question ? ['answer', 'stop', 'input_add'] : state === 'stopped' ? ['resume'] : ['stop', 'input_add'] : ['inspect'] };
-            return ok({ groups: [{ root: card, members: [], summary: {} }], filters: {}, assigned_count: Number(question && enabled), snapshot_sequence: writes.length + 1 });
+               raw_status: state, display_phase: question ? 'needs_input' : state === 'completed' ? 'passed' : state,
+               assigned_to_me: question, can_resume_after_answer: question && enabled,
+               questions: question ? [{ question_id: 'question', occurrence_id: currentOccurrence().occurrence_id }] : [],
+               allowed_actions: enabled && state !== 'completed'
+                  ? question ? ['answer', 'stop', 'input_add'] : state === 'stopped' ? ['resume'] : ['resume', 'stop', 'input_add'] : ['inspect'] };
+            return ok({ groups: [{ root: card, members: [], summary: {} }], filters: {}, assigned_count: Number(question && enabled), snapshot_sequence: snapshot });
          }
          if (pathname.endsWith('/repositories')) return ok({ repositories: [{ alias: 'demo' }] });
          if (pathname.endsWith('/inbox')) return ok({ task_id: task, requests: [
-            { request_id: 'question', task_id: task, question: 'Round 1 of 1. Latest review has 2 findings.', kind: 'review_budget', occurrence },
+            { request_id: 'question', task_id: task, question: 'Round 1 of 1. Latest review has 2 findings.', kind: 'review_budget', occurrence: currentOccurrence() },
          ] });
          if (pathname.endsWith('/inputs')) return ok({ task_id: task, stored_revision: 0, inputs: [] });
          if (pathname.endsWith('/trace')) return ok({ task_id: task, run_id: runID, trace_version: 1, source_instance: 'fixture', events: [] });
          if (pathname.endsWith('/activity/stream')) return route.fulfill({ status: 503, body: '' });
          if (pathname.endsWith('/activity')) return ok({ summary: { status: state, current_action: 'Review fixture', review_trend: [] }, events: [], has_more: false });
-         if (pathname.includes('/api/')) return ok({ task_id: task, run_id: runID, status: state, role: 'standalone' });
+         if (pathname.includes('/api/')) {
+            if (pathname.endsWith('/tasks/' + task)) {
+               if (permissionRevoked) return fail(403, 'FORBIDDEN');
+               if (delayedDetail) await delayedDetail;
+            }
+            return ok({ task_id: task, run_id: runID, status: state, role: 'standalone' });
+         }
          if (pathname.startsWith(mount + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(mount.length), release)) });
          const flags = ['actions', 'submit'].map((key) => '<meta name="ato-board-' + key + '" content="' + enabled + '">').join('');
          return route.fulfill({ contentType: 'text/html', body: html.replace('</head>', flags + '</head>') });
@@ -85,7 +135,66 @@ test('task drawer, review decision, input, stop, resume and read-only controls i
       await page.getByText('Round 1 of 1. Latest review has 2 findings.').waitFor();
       await button('Stop rework').waitFor();
       await page.getByRole('textbox', { name: 'Answer', exact: true }).fill('+2');
+      const resume = ['prepared answer', 'unresolved answer', 'unresolved resume'].includes(scenario)
+         ? page.waitForResponse(res => res.url().endsWith('/resume') && res.ok(), { timeout: 7000 }).catch(() => null)
+         : undefined;
+      const reload = scenario === 'decision conflict'
+         ? page.waitForResponse(res => res.url().includes('/execution-board'))
+         : undefined;
       await button('Grant rounds and resume').click();
+      await reload;
+      if (scenario === 'decision conflict') {
+         const answer = page.getByRole('textbox', { name: 'Answer', exact: true });
+         await page.getByRole('button', { name: /^(Confirm again|Grant rounds and resume)$/ }).waitFor();
+         assert.equal(await answer.inputValue(), '+2');
+         await page.waitForFunction(() => [...document.querySelectorAll('button')].some(el => el.textContent === 'Confirm again' && !el.disabled));
+         assert.ok(decisionReads > 0);
+         assert.equal(writes.length, 2);
+         return;
+      }
+      if (scenario === 'run switch') {
+         const answer = page.getByRole('textbox', { name: 'Answer', exact: true });
+         await page.waitForFunction(() => document.querySelector('textarea[aria-label="Answer"]')?.value === '+1');
+         assert.equal(await answer.inputValue(), '+1');
+         assert.equal(writes.length, 2);
+         assert.equal(decisionReads, 0);
+         return;
+      }
+      if (scenario === 'permission revoked') {
+         await page.getByText('Sign in or check your workbench permissions.', { exact: true }).waitFor();
+         assert.equal(writes.length, 2);
+         assert.equal(decisionReads, 0);
+         return;
+      }
+      if (scenario === 'other entry recorded') {
+         await page.getByText(/^The decision was already recorded by another request/).waitFor();
+         assert.ok(decisionReads > 0);
+         assert.equal(writes[1].key, writes[2].key);
+         assert.equal(writes.length, 3);
+         return;
+      }
+      if (scenario === 'prepared answer') {
+         await button('Retry original request').waitFor();
+         assert.equal(await button('Retry original request').isDisabled(), true);
+         assert.equal(writes.length, 2);
+         releaseDetail();
+      }
+      if (resume) {
+         assert.ok((await resume)?.ok(), 'expected a resume after confirmed answer');
+         assert.ok(decisionReads > 0, 'expected a decision lookup before replay');
+         const answers = writes.filter(w => w.pathname.endsWith('/answer'));
+         const resumes = writes.filter(w => w.pathname.endsWith('/resume'));
+         assert.ok(answers.length >= 2);
+         assert.ok(answers.every(w => w.key === answers[0].key && w.body.answer === '+2'));
+         assert.notEqual(resumes[0].key, answers[0].key);
+         assert.deepEqual(resumes[0].body.expected_binding, { run_id: run, generation: null, control_epoch: null, only_if_blocked: true });
+         if (scenario === 'unresolved resume') {
+            assert.equal(resumes.length, 2);
+            assert.equal(resumes[0].key, resumes[1].key);
+            assert.deepEqual(resumes[0].body, resumes[1].body);
+         }
+         return;
+      }
       await button('Stop task').waitFor();
       assert.equal(writes[1].body.answer, '+2');
       assert.deepEqual(writes[2].body.expected_binding, { run_id: run, generation: null, control_epoch: null, only_if_blocked: true });
@@ -95,6 +204,50 @@ test('task drawer, review decision, input, stop, resume and read-only controls i
       assert.equal(await input.evaluate((el) => el === document.activeElement), true);
       await input.fill('Check the fixture again');
       await button('Append input').click();
+      if (['unresolved input', 'input after completion', 'changed input'].includes(scenario)) {
+         await page.getByText(/^The input may already be stored/).waitFor();
+         await button('Refresh task status').click();
+         if (scenario === 'changed input') {
+            await input.fill('A distinct input');
+            await button('Append input').click();
+            await page.waitForFunction(() => document.querySelector('textarea[id^="input-"]')?.value === '');
+            assert.notEqual(writes[3].key, writes[4].key);
+            assert.equal(writes[4].body.text, 'A distinct input');
+            return;
+         }
+         if (scenario === 'input after completion') {
+            await page.waitForFunction(() => document.querySelector('textarea[id^="input-"]')?.readOnly);
+            assert.equal(await button('Append input').count(), 0);
+         }
+         await button('Retry original request').click();
+         await page.getByText('Stored input revision 1', { exact: true }).waitFor();
+         if (scenario === 'unresolved input') {
+            assert.equal(await input.inputValue(), '');
+         } else {
+            assert.equal(await input.count(), 0);
+         }
+         assert.deepEqual(writes[3].body, writes[4].body);
+         assert.equal(writes[3].key, writes[4].key, 'unresolved request requires the original key');
+         return;
+      }
+      if (scenario === 'input conflict' || scenario === 'input rejection') {
+         if (scenario === 'input conflict') {
+            await page.getByRole('alert').filter({ hasText: 'conflicted with the current state' }).waitFor();
+            await button('Confirm again').click();
+         } else {
+            await page.getByText('The input was rejected (INPUT_LIMIT).', { exact: true }).waitFor();
+            assert.equal(await button('Confirm again').count(), 0);
+            assert.equal(await button('Retry original request').count(), 0);
+            assert.equal(await button('Append input').isDisabled(), true);
+            await input.fill('Different input after rejection');
+            await button('Append input').click();
+         }
+         await page.waitForFunction(() => document.querySelector('textarea[id^="input-"]')?.value === '');
+         if (scenario === 'input conflict') assert.deepEqual(writes[3].body, writes[4].body);
+         else assert.equal(writes[4].body.text, 'Different input after rejection');
+         assert.notEqual(writes[3].key, writes[4].key);
+         return;
+      }
       await page.waitForFunction(() => document.querySelector('textarea[id^="input-"]')?.value === '');
       assert.equal(writes.at(-1).body.text, 'Check the fixture again');
       await button('Stop task').click();
@@ -115,4 +268,4 @@ test('task drawer, review decision, input, stop, resume and read-only controls i
    } finally {
       await browser.close();
    }
-});
+}

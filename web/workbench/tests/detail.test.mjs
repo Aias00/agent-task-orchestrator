@@ -139,7 +139,7 @@ function mountAnswer(question) {
    return mount((hooks) => {
       const react = { ...hooks, useEffect: stub, useRef: () => ({ current: null }), useState: () => [[], stub] };
       const { TaskActions } = loadDetail('task-actions', { react });
-      const tree = TaskActions({ detail: { questions: [question] }, actions: true, target });
+      const tree = TaskActions({ detail: { questions: [question] }, actions: true, ready: true, target });
       const answer = find(tree, 'div', ({ children }) => isValidElement(children) && children.type.name === 'Answer').props.children;
       Object.assign(react, hooks);
       return (props) => answer.type({ ...answer.props, ...props });
@@ -158,7 +158,7 @@ test('answer conflicts keep drafts through refresh and require an explicit new s
          async answer(_target, _question, text, key) {
             sends.push({ text, key });
             if (sends.length === 1) throw new boardData.BoardRequestError(409, code);
-            return { receipt_id: 'new-receipt' };
+            return { decision: { receipt_id: 'new-receipt' }, recordedByRequest: true };
          },
          async readDecision() {
             receiptReads++;

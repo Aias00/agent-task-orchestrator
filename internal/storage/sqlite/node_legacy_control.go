@@ -8,6 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 // LegacyNodeControlReceipt observes an effect committed by a v1 writer that
@@ -54,6 +55,8 @@ func (s *Local) LegacyNodeControlReceipt(ctx context.Context, b ports.TaskBindin
 			detail := map[string]any{"request_id": q.ID, "task_id": b.ID, "state": "answered", "answered_at": record.Unix(*q.ResolvedAt)}
 			if q.Decision != nil {
 				detail["decision"] = q.Decision
+				key := ports.RequestKey(j.Command.ID)
+				detail["answer_recorded_by_request"] = task.AnswerRecordedBy(q, j.Command.Principal, &key)
 			}
 			raw, err := record.JSON(detail)
 			if err != nil {

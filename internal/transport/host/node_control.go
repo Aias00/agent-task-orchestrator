@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -64,7 +65,7 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 	if kind.StandaloneMaintenance() {
 		result, err = h.applyMaintenance(ctx, b, row, kind, id, payload)
 	} else {
-		result, err = h.applyNodeEffect(ctx, b, row, op, actor, payload)
+		result, err = h.applyNodeEffect(ctx, b, row, op, actor, intent.Key, payload)
 	}
 	if err != nil {
 		return empty, err
@@ -147,7 +148,7 @@ func (h *RuntimeHost) ReconcileLegacyControl(ctx context.Context, b ports.TaskBi
 	return h.Queries.Store.LegacyNodeControlReceipt(ctx, b, j)
 }
 
-func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, row ports.TaskRecord, op ports.Operation, actor ports.PrincipalID, raw ports.JSONDocument) (ports.ControlReceipt, error) {
+func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, row ports.TaskRecord, op ports.Operation, actor ports.PrincipalID, key ports.RequestKey, raw ports.JSONDocument) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
 	var args struct {
 		Question         ports.RequestID   `json:"question_id"`
@@ -191,8 +192,9 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 				return out, contract.Error(ports.ErrStaleRequest, &b.ID)
 			}
 		}
-		q, err = h.App.Control.RecordAnswer(ctx, b.ID, ports.AnswerRequest{Mutation: m, QuestionID: args.Question, Answer: args.Answer,
-			Actor: caller, OccurrenceID: args.Occurrence})
+		m.Key = &key
+		answer := ports.AnswerRequest{Mutation: m, QuestionID: args.Question, Answer: args.Answer, Actor: caller, OccurrenceID: args.Occurrence}
+		q, err = h.App.Control.RecordAnswer(ctx, b.ID, answer)
 		if err != nil {
 			return out, err
 		}
@@ -204,6 +206,7 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		receipt := map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "answered_at": at}
 		if q.Decision != nil {
 			receipt["decision"] = q.Decision
+			receipt["answer_recorded_by_request"] = task.AnswerRecordedBy(q, actor, &key)
 		}
 		detail, err := json.Marshal(receipt)
 		return ports.ControlReceipt{Task: b, RunID: q.RunID, State: ports.EffectApplied, Detail: detail}, err

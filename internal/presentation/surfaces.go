@@ -171,6 +171,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		fields := publicObject(event.Detail)
 		delete(fields, "decision")
 		delete(fields, "decision_result")
+		delete(fields, "answer_request_sha256")
 		data, _ := json.Marshal(fields)
 		return data
 	case ports.WorktreeArchiveIntentEvent, ports.WorktreeArchivedEvent, ports.WorktreeRestoreIntentEvent, ports.WorktreeRestoredEvent,

@@ -34,12 +34,6 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"checks":      checkSummaries(view.Checks),
 		"review":      reviewSummary(view.Review),
 	}
-	if facts.Task.State == "blocked" && !facts.Stop {
-		switch explanation.Reason {
-		case string(ports.ErrProviderExecutableMismatch), string(ports.ErrProviderProbeFailed), string(ports.ErrProviderProbeTimeout):
-			doc["next_step"] = "Run ato agent doctor on the execution host. Correct PATH or set ATO_CURSOR_BIN to the Cursor CLI."
-		}
-	}
 	if view.Execution.HostCheck != nil {
 		doc["host_check_execution"] = view.Execution.HostCheck
 	}
@@ -175,6 +169,12 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = watchdogDelivery(watched.Watchdog, view.Intervention)
 	}
 	mergeLegacyDocument(doc, view.Document)
+	if doc["next_step"] == nil && facts.Task.State == "blocked" && !facts.Stop {
+		switch explanation.Reason {
+		case string(ports.ErrProviderExecutableMismatch), string(ports.ErrProviderProbeFailed), string(ports.ErrProviderProbeTimeout):
+			doc["next_step"] = "Run ato agent doctor on the execution host to verify the configured worker executable."
+		}
+	}
 	if receipt := WorkerBlocker(view); receipt != nil {
 		doc["worker_blocker"] = receipt
 	}

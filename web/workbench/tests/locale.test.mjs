@@ -55,8 +55,12 @@ test('time, counts and stored errors use the selected UI language', () => {
    const error = new BoardRequestError(409, 'BINDING_CHANGED', 'Opaque server message');
    const message = errorNotice(error, 'boardLoadFailed');
    assert.equal(message.key, 'requestConflict');
-   assert.match(en(message.key), /awaiting reconciliation/);
-   assert.match(zh(message.key), /对账/);
+   assert.match(en(message.key), /conflicted/);
+   assert.match(zh(message.key), /冲突/);
+   const uncertain = errorNotice(new BoardRequestError(409, 'REQUEST_UNRESOLVED'), 'boardLoadFailed');
+   assert.equal(uncertain.key, 'requestUncertain');
+   assert.match(en(uncertain.key), /unconfirmed/);
+   assert.match(zh(uncertain.key), /尚未确认/);
    assert.equal(error.serverMessage, 'Opaque server message');
    assert.equal(error.code, 'BINDING_CHANGED');
 });

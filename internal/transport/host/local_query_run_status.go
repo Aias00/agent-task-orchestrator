@@ -239,8 +239,12 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if acp != nil {
 		document["acpx_reviewer"] = acp
 	}
-	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "INVALID_PROTOCOL" {
-		detail, err := q.Store.ReviewFailureDetail(ctx, id, run.Binding.RunID)
+	if run != nil && row.Summary.State == "blocked" && row.Summary.Blocker != nil {
+		readDetail := q.Store.WorkerPreExecutionDetail
+		if *row.Summary.Blocker == "INVALID_PROTOCOL" {
+			readDetail = q.Store.ReviewFailureDetail
+		}
+		detail, err := readDetail(ctx, id, run.Binding.RunID)
 		if err != nil {
 			return ports.StatusView{}, err
 		}

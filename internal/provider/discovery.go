@@ -143,9 +143,13 @@ func (a Adapter) ResolveExecutable(kind ports.ProviderKind) string {
 
 func (a Adapter) selectWorker(ctx context.Context, kind ports.ProviderKind, transport ports.WorkerTransport, probe bool) workerSelection {
 	_, override := a.executableOverride(kind)
-	correction := " Correct PATH or set ATO_" + strings.ToUpper(string(kind)) + "_BIN."
+	setting := "ATO_" + strings.ToUpper(string(kind)) + "_BIN"
+	correction := " Correct PATH or set " + setting + "."
 	if override != "" {
 		correction = " Correct or remove the explicit " + override + " override."
+		if override != setting {
+			correction += " After removing it, set " + setting + " to pin the worker executable."
+		}
 	}
 	result := workerSelection{code: noExecutable, detail: "Worker executable is unavailable." + correction}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)

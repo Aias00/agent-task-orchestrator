@@ -479,6 +479,8 @@ type Question struct {
 	ResolvedAt   *time.Time
 	Occurrence   *DecisionOccurrence `json:",omitempty"`
 	Decision     *DecisionReceipt    `json:",omitempty"`
+
+	AnswerRequestSHA256 SHA256 `json:"-"` // Private binding to the request that recorded the answer.
 }
 
 type Operation string

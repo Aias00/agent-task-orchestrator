@@ -57,6 +57,12 @@ func NewDecision(o ports.DecisionOccurrence, actor ports.Caller, at float64) *po
 		State: "recorded", Occurrence: o, Actor: actor.Principal, Origin: actor.Origin, RecordedAt: at}
 }
 
+// AnswerRecordedBy distinguishes the original writer from an identical answer replay.
+func AnswerRecordedBy(q ports.Question, actor ports.PrincipalID, key *ports.RequestKey) bool {
+	return q.Decision != nil && q.Decision.Actor == actor && key != nil &&
+		q.AnswerRequestSHA256 == contract.RequestKeyDigest(*key)
+}
+
 func DecisionRejection(err error) bool {
 	switch contract.PublicError(err).Code {
 	case ports.ErrDecisionConflict, ports.ErrStaleRequest, ports.ErrProductChanged, ports.ErrNotFound, ports.ErrStopped:

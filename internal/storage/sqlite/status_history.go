@@ -138,6 +138,24 @@ func (s *Local) ReviewFailureDetail(ctx context.Context, task ports.TaskID, run 
 	return detail, err
 }
 
+// WorkerPreExecutionDetail reads public guidance witnessed by the active run's failure evidence.
+func (s *Local) WorkerPreExecutionDetail(ctx context.Context, task ports.TaskID, run ports.RunID) (detail string, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		e := tx.QueryRowContext(ctx, `SELECT t.next_step FROM tasks t
+			WHERE t.id=? AND t.active_run_id=? AND t.status='blocked' AND t.stop_requested=0
+			AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.run_id=t.active_run_id
+				AND e.kind='worker_failure_evidence' AND json_extract(e.detail_json,'$.code')=t.reason
+				AND json_extract(e.detail_json,'$.phase')='pre_execution'
+				AND json_extract(e.detail_json,'$.execution')='none' AND json_extract(e.detail_json,'$.side_effects')='none'
+				AND json_extract(e.detail_json,'$.detail')=t.next_step)`, task, run).Scan(&detail)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		return e
+	})
+	return detail, err
+}
+
 func publicCode(code *ports.ErrorCode) any {
 	if code != nil && noticeReason.MatchString(string(*code)) {
 		return *code

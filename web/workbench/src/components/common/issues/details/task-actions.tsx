@@ -1,7 +1,7 @@
 import { errorNotice, notice, type Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { BoardRequestError, isAccessDenied, isIssueConflict, type QuestionRef, type WorkbenchData } from '@/board-data';
+import { BoardRequestError, isAccessDenied, isIssueConflict, isUncertainWrite, type QuestionRef, type WorkbenchData } from '@/board-data';
 import type { Target } from '@/board-model';
 import type { CurrentQuestion, TaskDetail } from '@/task-data';
 import { Button } from '@/components/ui/button';
@@ -17,33 +17,44 @@ function requestKey() {
    return 'workbench-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function Answer({ question, current, retain, target, data, refresh, onDenied }: ActionProps & {
+interface AnswerAttempt {
+   key: string;
+   text: string;
+   needsLookup: boolean;
+   resume?: { key: string; binding: NonNullable<CurrentQuestion['resumeBinding']> };
+}
+
+function Answer({ question, current, retain, target, data, refresh, onDenied, ready, canResumeReview }: ActionProps & {
    question: QuestionRef;
    current?: CurrentQuestion;
    retain: (ref: QuestionRef) => void;
+   ready: boolean;
+   canResumeReview: boolean;
 }) {
    const { t, formatNotice } = useLocale();
-   const resumeBinding = useRef(current?.resumeBinding);
    const [text, setText] = useState(current?.kind === 'review_budget' ? '+1' : '');
    const [state, setState] = useState<'prepared' | 'recorded' | 'uncertain' | 'conflict'>();
    const [error, setError] = useState<Notice>();
    const [busy, setBusy] = useState(false);
    const [receipt, setReceipt] = useState<'checking' | 'missing' | 'unavailable' | { id: string }>();
-   const attempt = useRef<{ key: string; text: string }>(null);
+   const attempt = useRef<AnswerAttempt>(null);
    const operation = useRef<AbortController>(null);
    useEffect(() => () => operation.current?.abort(), []);
 
-   const recorded = useCallback(async (key: string, signal: AbortSignal) => {
+   const recorded = useCallback(async (sent: AnswerAttempt, recordedByRequest: boolean, signal: AbortSignal) => {
       let message: Notice | undefined;
-      if (resumeBinding.current) {
+      if (sent.resume && !recordedByRequest) {
+         message = notice('reviewAnswerAlreadyRecorded');
+      } else if (sent.resume && !canResumeReview) {
+         message = notice('reviewResumeDeclined');
+      } else if (sent.resume) {
          try {
-            await data.resume(target, key + '-resume', signal, resumeBinding.current);
+            await data.resume(target, sent.resume.key, signal, sent.resume.binding);
             message = notice('resumeSubmitted');
          } catch (caught) {
             // A definite refusal to resume does not undo the recorded decision.
             // Retry an uncertain delivery with the same request key.
-            if (!(caught instanceof BoardRequestError) || caught.status >= 500 ||
-               ['REQUEST_UNRESOLVED', 'EXECUTION_UNKNOWN'].includes(caught.code ?? '')) throw caught;
+            if (isUncertainWrite(caught) || isAccessDenied(caught)) throw caught;
             message = notice('reviewResumeDeclined');
          }
       }
@@ -53,7 +64,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
       setError(message);
       setText('');
       refresh();
-   }, [data, target, refresh]);
+   }, [canResumeReview, data, target, refresh]);
 
    const handleError = useCallback((caught: unknown) => {
       if (caught instanceof BoardRequestError && [401, 403].includes(caught.status)) onDenied(caught);
@@ -62,33 +73,34 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
          setState('conflict');
          setReceipt('checking');
          refresh();
-      } else if (caught instanceof BoardRequestError && caught.status === 400) {
+      } else if (!isUncertainWrite(caught)) {
          attempt.current = null;
          setState(undefined);
-         setError(notice('invalidAnswer'));
+         setError(caught instanceof BoardRequestError && caught.status === 400 ? notice('invalidAnswer') : errorNotice(caught, 'requestFailed'));
       } else setState('uncertain');
    }, [onDenied, refresh]);
 
    useEffect(() => {
-      if (state !== 'conflict' || receipt !== 'checking') return;
+      if (!ready || state !== 'conflict' || receipt !== 'checking') return;
       const controller = new AbortController();
       void data.readDecision(target, question, controller.signal).then((existing) => {
          if (!controller.signal.aborted) setReceipt({ id: existing.receipt_id });
       }, (caught) => {
          if (controller.signal.aborted) return;
-         if (caught instanceof BoardRequestError && caught.status === 401) onDenied(caught);
+         if (caught instanceof BoardRequestError && [401, 403].includes(caught.status)) onDenied(caught);
          setReceipt(caught instanceof BoardRequestError && caught.status === 404 ? 'missing' : 'unavailable');
       });
       return () => controller.abort();
-   }, [state, receipt, data, target, question, onDenied]);
+   }, [ready, state, receipt, data, target, question, onDenied]);
 
    useEffect(() => {
-      if (busy || state !== 'prepared' && state !== 'uncertain') return;
+      if (!ready || busy || state !== 'prepared' && state !== 'uncertain') return;
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout>;
       async function read() {
+         let receiptID: string;
          try {
-            await data.readDecision(target, question, controller.signal);
+            receiptID = (await data.readDecision(target, question, controller.signal)).receipt_id;
          } catch (caught) {
             if (controller.signal.aborted || operation.current) return;
             if (caught instanceof BoardRequestError && [401, 403].includes(caught.status)) {
@@ -104,13 +116,13 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
             return;
          }
          const sent = attempt.current;
-         if (!sent || controller.signal.aborted || operation.current) return;
+         if (!sent || controller.signal.aborted || operation.current || sent.resume && !canResumeReview) return;
          try {
             // Prove that the recorded decision agrees with this delivery. An
             // answer from another entry point can race this one.
-            const receipt = await data.answer(target, question, sent.text, sent.key, controller.signal);
+            const result = await data.answer(target, question, sent.text, sent.key, controller.signal);
             if (controller.signal.aborted || attempt.current !== sent) return;
-            if (receipt) await recorded(sent.key, controller.signal);
+            if (result) await recorded(sent, result.recordedByRequest && result.decision.receipt_id === receiptID, controller.signal);
             else timer = setTimeout(read, 3000);
          } catch (caught) {
             if (controller.signal.aborted || attempt.current !== sent) return;
@@ -120,16 +132,20 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
       }
       void read();
       return () => { controller.abort(); clearTimeout(timer); };
-   }, [busy, state, data, target, question, recorded, handleError, onDenied]);
+   }, [ready, busy, state, data, target, question, recorded, handleError, onDenied, canResumeReview]);
 
    const conflict = state === 'conflict';
-   const canConfirm = Boolean(current && (!conflict || receipt === 'missing'));
+   const canConfirm = ready && Boolean(current && (!conflict || receipt === 'missing'));
+   const canRetry = ready && (!attempt.current?.resume || canResumeReview);
    const valid = current?.kind === 'review_budget' ? /^\+([1-9]|[1-4][0-9]|50)$/.test(text)
       : Boolean(text.trim() && new TextEncoder().encode(text).length <= 8192);
    async function submit(event: FormEvent) {
       event.preventDefault();
-      if (busy || operation.current || state === 'recorded' || (!attempt.current && (!canConfirm || !valid))) return;
-      const sent = attempt.current ?? { key: requestKey(), text };
+      if (busy || operation.current || state === 'recorded' || (attempt.current ? !canRetry : !canConfirm || !valid)) return;
+      const sent: AnswerAttempt = attempt.current ?? {
+         key: requestKey(), text, needsLookup: false,
+         ...(current?.resumeBinding && { resume: { key: requestKey(), binding: current.resumeBinding } }),
+      };
       attempt.current = sent;
       retain(question);
       const controller = new AbortController();
@@ -137,10 +153,21 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
       setBusy(true);
       setError(undefined);
       try {
+         let receiptID: string | undefined;
+         if (sent.needsLookup) {
+            try {
+               receiptID = (await data.readDecision(target, question, controller.signal)).receipt_id;
+            } catch (caught) {
+               if (caught instanceof BoardRequestError && caught.status === 404) return;
+               throw caught;
+            }
+         }
+         if (controller.signal.aborted) return;
          const result = await data.answer(target, question, sent.text, sent.key, controller.signal);
          if (controller.signal.aborted) return;
-         if (result) await recorded(sent.key, controller.signal);
+         if (result) await recorded(sent, result.recordedByRequest && (!receiptID || result.decision.receipt_id === receiptID), controller.signal);
          else {
+            sent.needsLookup = true;
             setState('prepared');
             refresh();
          }
@@ -165,13 +192,13 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
       {current && (!state || conflict) && <p className="whitespace-pre-wrap break-words text-sm">{current.text}</p>}
       {(current && !state || conflict) && <>
          <textarea aria-label={t('answer')} value={text} onChange={(event) => {
-            if (!text && event.target.value) retain(question);
+            retain(question);
             setText(event.target.value);
          }} required readOnly={!current || typeof receipt === 'object'}
             disabled={busy} maxLength={8192} className="w-full rounded border bg-background p-2 text-sm" />
-         {current && <Button size="xs" disabled={busy || !canConfirm || !valid}>{t(conflict ? 'confirmAgain' : resumeBinding.current ? 'continueReview' : 'submitAnswer')}</Button>}
+         {current && <Button size="xs" disabled={busy || !canConfirm || !valid}>{t(conflict ? 'confirmAgain' : current.resumeBinding ? 'continueReview' : 'submitAnswer')}</Button>}
       </>}
-      {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy}>{t('retryRequest')}</Button>}
+      {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy || !canRetry}>{t('retryRequest')}</Button>}
       {state && state !== 'conflict' && <p role="status" className="text-sm">
          {state === 'prepared' ? t('answerSubmitted') : state === 'recorded' ? t('answerRecorded') : t('answerUncertain')}
       </p>}
@@ -179,7 +206,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    </form>;
 }
 
-function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { detail?: TaskDetail }) {
+function Resume({ target, data, detail, refresh, onDenied, ready }: ActionProps & { detail?: TaskDetail; ready: boolean }) {
    const { t, formatNotice } = useLocale();
    const [attempt, setAttempt] = useState<{ key: string; run?: string | null; status?: string }>();
    const [state, setState] = useState<'prepared' | 'applied' | 'uncertain'>();
@@ -202,7 +229,7 @@ function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { det
    }, [state, changed, refresh]);
 
    async function resume() {
-      if (busy || (!eligible && !attempt)) return;
+      if (!ready || busy || (!eligible && !attempt)) return;
       const sent = attempt && !changed ? attempt : { key: requestKey(), run: card?.run_id, status: card?.raw_status };
       setAttempt(sent);
       const controller = new AbortController();
@@ -223,11 +250,10 @@ function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { det
             setState(undefined);
             setConflict(true);
          }
-         else if (caught instanceof BoardRequestError && caught.code && caught.status < 500 &&
-             !['REQUEST_UNRESOLVED', 'EXECUTION_UNKNOWN'].includes(caught.code)) {
+         else if (!isUncertainWrite(caught)) {
             setAttempt(undefined);
             setState(undefined);
-            setError(caught.code === 'NOT_RESUMABLE' ? notice('notResumable') : errorNotice(caught, 'requestFailed'));
+            setError(caught instanceof BoardRequestError && caught.code === 'NOT_RESUMABLE' ? notice('notResumable') : errorNotice(caught, 'requestFailed'));
          } else setState('uncertain');
       } finally {
          if (!controller.signal.aborted) {
@@ -240,8 +266,8 @@ function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { det
    if (!eligible && !state && !error && !busy && !conflict) return null;
    return <div className="space-y-2">
       {conflict && <p role="alert" className="rounded border border-amber-500/50 p-2 text-sm">{t('reviewConflict')}</p>}
-      {eligible && (!state || changed) && <Button size="xs" variant="outline" disabled={busy} onClick={resume}>{t(conflict ? 'confirmResumeAgain' : 'resume')}</Button>}
-      {state === 'uncertain' && !changed && <Button size="xs" variant="outline" disabled={busy} onClick={resume}>{t('retryResume')}</Button>}
+      {eligible && (!state || changed) && <Button size="xs" variant="outline" disabled={busy || !ready} onClick={resume}>{t(conflict ? 'confirmResumeAgain' : 'resume')}</Button>}
+      {state === 'uncertain' && !changed && eligible && <Button size="xs" variant="outline" disabled={busy || !ready} onClick={resume}>{t('retryResume')}</Button>}
       {state && !changed && <p role="status" className="text-sm">
          {state === 'uncertain' ? t('resumeUncertain') : t('resumeSubmitted')}
       </p>}
@@ -264,7 +290,7 @@ function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 't
    return <p role="status" className="text-sm">{t(message)}</p>;
 }
 
-export function TaskActions({ detail, actions, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean }) {
+export function TaskActions({ detail, actions, ready, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; ready: boolean }) {
    const { t } = useLocale();
    const [retained, setRetained] = useState<QuestionRef[]>([]);
    const questions = detail?.questions ?? [];
@@ -286,7 +312,7 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
    const canAddInput = actions && currentRun && card.allowed_actions?.includes('input_add') &&
       !['passed', 'stopping', 'stopped'].includes(card.display_phase);
    async function stop() {
-      if (!canStop || stopState === 'busy') return;
+      if (!ready || !canStop || stopState === 'busy') return;
       stopKey.current ||= requestKey();
       setStopState('busy');
       try {
@@ -301,10 +327,10 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
    return <section className="space-y-4 has-[>*]:mt-6">
       {!actions && <p className="text-xs text-muted-foreground">{t('boardReadOnly')}</p>}
       <div className="flex flex-wrap items-start gap-2 empty:hidden">
-         {canStop && <Button size="xs" variant="outline" disabled={stopState === 'busy' || stopState === 'done'} onClick={stop}>
+         {canStop && <Button size="xs" variant="outline" disabled={!ready || stopState === 'busy' || stopState === 'done'} onClick={stop}>
             {t(questions.some((q) => q.kind === 'review_budget') ? 'stopRework' : 'stopTask')}
          </Button>}
-         {actions && <Resume {...props} detail={detail} />}
+         {actions && <Resume {...props} detail={detail} ready={ready} />}
          {canAddInput && <Button size="xs" variant="outline" onClick={() => document.getElementById('input-' + props.target.task_id)?.focus()}>
             {t('supplementalInput')}
          </Button>}
@@ -315,12 +341,15 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
       {oldLink && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
       {[...known.values()].map((question) => {
          const current = questions.find((q) => q.occurrenceId === question.occurrenceId);
+         const canResumeReview = currentRun && card.raw_status === 'blocked' && (current
+            ? Boolean(current.resumeBinding)
+            : card.allowed_actions?.includes('resume') && !card.questions?.some((ref) => ref.occurrence_id !== question.occurrenceId));
          const focused = selected === question.occurrenceId;
          return <div key={question.occurrenceId} ref={focused ? focus : undefined} tabIndex={focused ? -1 : undefined}
             className={focused ? 'rounded border p-3' : undefined}>
-            {actions ? <Answer {...props} question={question} current={current}
-               retain={(ref) => setRetained((prior) => prior.some((q) => q.occurrenceId === ref.occurrenceId)
-                  ? prior : [...prior, { id: ref.id, occurrenceId: ref.occurrenceId }])} />
+            {actions ? <Answer {...props} question={question} current={current} ready={ready} canResumeReview={Boolean(canResumeReview)}
+               retain={({ id, occurrenceId, runId, generation }) => setRetained((prior) => prior.some((q) => q.occurrenceId === occurrenceId)
+                  ? prior : [...prior, { id, occurrenceId, runId, generation }])} />
                : <p className="whitespace-pre-wrap break-words text-sm">{current?.text}</p>}
          </div>;
       })}

@@ -319,10 +319,7 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 			binding = result.FailureBinding
 		}
 	}
-	detail := ""
-	if r.agent.Kind == ports.ProviderCursor && d.effect == ports.EffectNotIssued {
-		detail = r.text(result.NextStep, 2000)
-	}
+	detail := r.preExecutionDiagnostic(d, result)
 	return r.event(ctx, "worker_failure_evidence", struct {
 		failureEvidence
 		Provider    ports.ProviderKind    `json:"provider"`
@@ -335,6 +332,13 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 		Cause       ports.FailureCause    `json:"failure_cause,omitempty"`
 		Binding     ports.SHA256          `json:"failure_binding_sha256,omitempty"`
 	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, detail, cause, binding})
+}
+
+func (r *execution) preExecutionDiagnostic(d workerDecision, result ports.WorkerResult) string {
+	if d.effect != ports.EffectNotIssued {
+		return ""
+	}
+	return r.text(result.PreExecutionDiagnostic, 2000)
 }
 
 func (r *execution) resolveWorker(ctx context.Context, intent ports.DispatchIntent, state ports.EffectState, reason *ports.ErrorCode) error {

@@ -23,6 +23,9 @@ try {
    const ended = board.getByRole('region', { name: '已结束', exact: true });
    const passed = ended.getByRole('button', { name: /^预览 member-(0[1-9]|1[0-3])$/ });
    await passed.first().waitFor();
+   const expand = ended.getByRole('button', { name: /^展开其余/ });
+   assert.equal(await expand.getAttribute('aria-expanded'), 'false');
+   await expand.click();
    assert.equal(await passed.count(), 13);
    const heading = await ended.getByRole('heading').boundingBox();
    assert.ok(await ended.locator(':scope > div').evaluate((stack) => {
@@ -36,7 +39,8 @@ try {
    await page.getByLabel('分组', { exact: true }).selectOption('parent');
    await page.keyboard.press('Escape');
    const lane = page.getByRole('region', { name: 'flow-large' });
-   await lane.getByText('计划子任务 15 · 已通过 13', { exact: true }).waitFor();
+   const header = lane.locator(':scope > div').filter({ has: page.getByRole('button', { name: 'flow-large', exact: true }) });
+   await header.getByText('计划子任务 15 · 已通过 13', { exact: true }).waitFor();
    await lane.getByRole('button', { name: '预览 member-14' }).waitFor();
    await lane.getByRole('button', { name: '预览 member-15' }).waitFor();
    assert.equal((await page.goto(memberLink)).status(), 200);

@@ -89,11 +89,8 @@ func Error(code ports.ErrorCode, task *ports.TaskID) *ports.APIError {
 // ErrorDetail takes a caller-provided public message. Keep raw process output,
 // database errors and filesystem paths out of this field.
 func ErrorDetail(code ports.ErrorCode, task *ports.TaskID, detail string) *ports.APIError {
-	d, ok := errorDescriptions[code]
-	if !ok {
-		code = ports.ErrInternal
-		d = errorDescriptions[code]
-	}
+	code = SafeErrorCode(code)
+	d := errorDescriptions[code]
 	if d.exit == 3 || task == nil || !ValidID(string(*task), "task") {
 		task = nil
 	}
@@ -101,6 +98,14 @@ func ErrorDetail(code ports.ErrorCode, task *ports.TaskID, detail string) *ports
 		detail = d.message
 	}
 	return &ports.APIError{Code: code, Message: detail, TaskID: task}
+}
+
+// SafeErrorCode bounds public classifications to the contract's error table.
+func SafeErrorCode(code ports.ErrorCode) ports.ErrorCode {
+	if _, ok := errorDescriptions[code]; ok {
+		return code
+	}
+	return ports.ErrInternal
 }
 
 func PublicError(err error) *ports.APIError {
@@ -122,7 +127,8 @@ func HTTPStatus(err error) int {
 	if err == nil {
 		return 200
 	}
-	switch PublicError(err).Code {
+	code := PublicError(err).Code
+	switch code {
 	case ports.ErrAuthRequired:
 		return 401
 	case ports.ErrForbidden:
@@ -134,7 +140,7 @@ func HTTPStatus(err error) int {
 	case ports.ErrBodyTooLarge:
 		return 413
 	}
-	return [...]int{0, 0, 400, 403, 409, 500}[ExitCode(err)]
+	return [...]int{0, 0, 400, 403, 409, 500}[errorDescriptions[code].exit]
 }
 
 func Result[T any](data T, err error) ports.Envelope[T] {

@@ -353,6 +353,7 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 	if selection.code != ok {
 		out := workerFailure(ports.WorkerBlocked, selection.code, selection.detail, nil)
 		out.NextStep = selection.detail
+		out.PreExecutionDiagnostic = selection.detail
 		return out, nil
 	}
 	exe := selection.path
