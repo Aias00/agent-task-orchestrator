@@ -2,7 +2,7 @@ import { errorNotice, type Notice } from './i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { lazy, Suspense, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
-import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './model/board-model';
+import { canAppearInInbox, hasAnswerableQuestion, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './model/board-model';
 import { BoardRequestError, isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
 import { insightsPanelID } from './model/board-insights';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
@@ -51,7 +51,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const [deniedReview, setDeniedReview] = useState<string>();
    const [denied, setDenied] = useState<Notice>();
    const [insightsOpen, setInsightsOpen] = useState(false);
-   const [briefOpen, setBriefOpen] = useState(false);
+   const [briefView, setBriefView] = useState<'default' | 'acceptance' | 'changes'>();
+   const briefOpen = Boolean(briefView);
    const [dark, setDark] = useState(() => {
       try {
          const saved = window.localStorage.getItem('ato-workbench-theme');
@@ -124,6 +125,11 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
          }
       }
    }
+   const inboxGaps = inbox ? [
+      ...activePage?.missing_sources ?? [],
+      ...activePage?.groups.flatMap(lane => [...lane.missing_sources ?? [],
+         ...[lane.root, ...lane.cards].flatMap(card => card.missing_sources ?? [])]) ?? [],
+   ] : [];
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
    const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence, temporalSort);
    const task = useTask(data, denied || accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
@@ -181,7 +187,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
          setSelection(undefined);
          setDenied(undefined);
          setDeniedReview(undefined);
-         setBriefOpen(false);
+         setBriefView(undefined);
       };
       window.addEventListener('popstate', readLocation);
       return () => window.removeEventListener('popstate', readLocation);
@@ -198,10 +204,16 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       else document.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')?.focus({ preventScroll: true });
    }
 
+   function questionTarget(card: Card): Target {
+      const refs = hasAnswerableQuestion(card) ? card.questions?.filter(ref => ref.occurrence_id) : undefined;
+      return { root_task_id: card.root_task_id, task_id: card.task_id,
+         ...(refs?.length === 1 && { occurrence_id: refs[0].occurrence_id }) };
+   }
+
    function openPeek(card: Card, trigger: HTMLButtonElement) {
       peekTrigger.current = trigger;
       if (view === 'inbox') {
-         navigate({ view, filters, target: { root_task_id: card.root_task_id, task_id: card.task_id } }, false);
+         navigate({ view, filters, target: questionTarget(card) }, false);
          return;
       }
       setSelection({ root_task_id: card.root_task_id, task_id: card.task_id });
@@ -219,7 +231,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       setDenied(undefined);
       setDeniedReview(undefined);
       setSelection(undefined);
-      setBriefOpen(false);
+      setBriefView(undefined);
    }
 
    function clickLink(event: MouseEvent) {
@@ -235,7 +247,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       return routeHref(base, { view, filters, target: task });
    }
 
-   function originalTaskHref(card: Card) {
+   function originalTaskHref(card: Pick<Target, 'task_id'>) {
       const mount = '/workbench/board/';
       if (base.endsWith(mount)) {
          return base.slice(0, -mount.length) + '/tasks/' + encodeURIComponent(card.task_id);
@@ -243,7 +255,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }
 
    function actionLink(card: Card) {
-      if (effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
+      if (effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(questionTarget(card)), label: t(hasAnswerableQuestion(card) ? 'answerQuestion' : 'viewTask') };
    }
 
    function showGaps(gaps: Gap[], lanes: Lane[]) {
@@ -381,7 +393,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                collection={view === 'projects' ? undefined : collection} displayContent={displayContent}
                briefControl={briefData && <Button ref={briefTrigger} type="button" size="xs" className="shrink-0"
                   variant="ghost" title={t('goalsBrief')} aria-label={t('goalsBrief')} aria-haspopup="dialog"
-                  aria-expanded={briefOpen} aria-controls={briefOpen ? 'goals-brief' : undefined} onClick={() => setBriefOpen(true)}>
+                  aria-expanded={briefOpen} aria-controls={briefOpen ? 'goals-brief' : undefined} onClick={() => setBriefView('default')}>
                   <ClipboardList aria-hidden="true" className="size-4" /><span className="hidden lg:inline">{t('goalsBrief')}</span>
                </Button>}
                insightsControl={insightsAvailable && <Button ref={insightsTrigger} type="button" size="xs" className="size-7"
@@ -438,6 +450,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   {view !== 'projects' && data &&
                      <GroupedIssuesView key={collection} showGaps={showGaps} actionLink={actionLink} groups={groups}
                         display={display} projects={projects} pageLoaded={Boolean(page)}
+                        filters={filters} inboxCoverageGap={Boolean(error || continued.error || stale || continued.stale || inboxGaps.length || gaps.length)}
+                        sourceUnavailable={inboxGaps.some(gap => gap.code === 'source_unavailable')}
+                        openAcceptance={() => setBriefView('acceptance')}
                         expandPassedTasks={() => changeDisplay(collection, { hide_passed: false })}
                         selectedPhase={filters.display_phase} inbox={inbox} onPeek={openPeek}
                         onMembers={paginateMembers} memberPage={memberActive && member ? {
@@ -460,6 +475,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={effectiveControl} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
+               openGoal={() => setBriefView('default')} openChanges={() => setBriefView('changes')}
                section={detailSection} onSection={setDetailSection}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
                   detailError ? <Status>{formatNotice(detailError)}</Status>
@@ -470,7 +486,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                {detailReady && detail?.reviewSelection && data && <ReviewEvidence data={data} detail={detail} onDenied={onReviewDenied}
                   denied={deniedReview === reviewKey} key={reviewKey} />}
                {data && !denied && !accessDenied && (!deniedReview || detail) && <TaskActions
-                  key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail}
+                  key={JSON.stringify([detail?.card.run_id, detail?.card.generation, detail?.card.product_id, effectiveAnswer, effectiveControl])} detail={detail}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
                   ready={detailReady}
                   onJumpToInput={() => setDetailSection('overview')}
@@ -478,8 +494,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
             </IssueDetails>}
             {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
                loading={peek.loading} href={linkFor(selectedCard)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
-            {briefOpen && briefData && <Suspense fallback={null}><GoalsBrief data={briefData} initialTask={target}
-               refreshVersion={refreshVersion} refresh={refresh} close={() => setBriefOpen(false)}
+            {briefOpen && briefData && <Suspense fallback={null}><GoalsBrief data={briefData} initialTask={target} entry={briefView} originalTaskHref={originalTaskHref}
+               refreshVersion={refreshVersion} refresh={refresh} close={() => setBriefView(undefined)}
                restoreFocus={() => briefTrigger.current?.focus({ preventScroll: true })}
                openTask={task => navigate({ view, filters, target: task }, false)} /></Suspense>}
          </MainLayout>

@@ -101,3 +101,13 @@ node --test --test-reporter=tap web/workbench/tests/review-evidence-browser.test
 ```
 
 回放拦截构建包的网络请求，使用合成子任务与审阅回执。覆盖中英文、窄屏键盘操作、两条阻塞和四条建议、预算暂缓、单人和多人分页、历史和不完整记录、产物切换与绑定冲突。回放还验证跨产物后续轮次、目标来源、上轮原文的阻塞数量、只读预算说明及历史栏 404。比对返回 401 或 404 时，回放核对整页清除预算正文、草稿和操作入口。404 后用原任务 GET 核对权限，区分任务隐藏和仅历史记录缺失。单人和多人回放也核对新运行的较高记录 ID、状态重读期间保留的原文，以及旧运行较低 ID 的对照。独立宿主验收要求本文件有实际通过的用例且零跳过。
+
+## 待办与通知证据回放
+
+`attention-evidence-browser.test.mjs` 从构建包加载工作台，通过 Playwright 路由提供合成 API 回执。四个场景覆盖上轮通过而本轮检查未知、进程静默时的访问诊断、节点失联时的空待办与待验收项，以及父组两个成员中仅一项答复落账。用例核对轮次、来源、时间、责任方、成员选择器、问题实例和实际写请求。在第 3 轮回放中，看板缺少产物号时还会核对同一运行的状态产物，排除其他产物的通过回执、运行观测和上轮记录。它们使用现有的 `ATO_BOARD_PLAYWRIGHT` 与 `PLAYWRIGHT_BROWSERS_PATH`，可单独运行。
+
+```sh
+node --test --test-reporter=tap web/workbench/tests/attention-evidence-browser.test.mjs
+```
+
+工作台的 `questions_only` 接口和看板计数各自沿用原有范围。空态中的待验收入口使用授权历史视图。[执行工作台指南](../../docs/zh/go/execution-workbench.md#从待我处理核对阻塞证据)

@@ -15,8 +15,11 @@ import { ContentBlocks } from './content-blocks';
 
 export function CheckEvidence({ detail }: { detail: TaskDetail }) {
    const { t, formatTime, formatList } = useLocale();
-   const { card, checks, selectedRun, registeredReceipt } = detail;
+   const { card, checks, selectedRun, registeredReceipt, verifyAttempt, priorCheck, timeline } = detail;
    const current = selectedRun && selectedRun === card.run_id;
+   const priorEvent = priorCheck?.result && timeline?.events?.find(event =>
+      event.kind === 'checks_finished' && event.id === priorCheck.result?.event_id &&
+      event.id === event.evidence_ref.event_id && event.evidence_ref.source_instance === priorCheck.source_instance);
    return (
       <section className="space-y-2">
          <h3 className="font-medium">{t('hostChecksAndRegistration')}</h3>
@@ -28,7 +31,12 @@ export function CheckEvidence({ detail }: { detail: TaskDetail }) {
             ].filter(Boolean).join(' · ')}</li>
             {checks.result && <li>Trace #{checks.result.event_id} · {formatList(checks.result.receipt_ids ?? [])}</li>}
          </ul> : <p className="text-xs text-muted-foreground">{t('checkReceiptUnavailable')}</p>}
-         {current && card.checks_passed_at && <p className="text-xs">{t('checksPassedTime', { time: formatTime(card.checks_passed_at) })}</p>}
+         {priorCheck?.result && <p className="break-words text-xs">
+            {t(verifyAttempt === null ? 'unboundCheckReceipt' : 'priorCheckReceipt', { attempt: priorCheck.attempt, result: t(priorCheck.result.passed ? 'passed' : 'failed') })}
+            {' · '}{[priorCheck.source_instance, priorCheck.check_id, 'Trace #' + priorCheck.result.event_id,
+               ...(priorCheck.result.receipt_ids ?? []), formatTime(priorEvent?.created_at)].filter(Boolean).join(' · ')}
+         </p>}
+         {current && verifyAttempt === undefined && card.checks_passed_at && <p className="text-xs">{t('checksPassedTime', { time: formatTime(card.checks_passed_at) })}</p>}
          {registeredReceipt ? <p className="text-xs break-all">
             {t('parentReceipt', {
                receipt: registeredReceipt.receipt_id, time: formatTime(registeredReceipt.at), product: registeredReceipt.product_id,

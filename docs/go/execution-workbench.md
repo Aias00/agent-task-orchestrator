@@ -11,3 +11,11 @@ The reader uses the existing same-origin task reviews GET, with the parent path 
 Inspectors can read the effect of an open budget question when its occurrence matches the task, run and generation.
 
 **Leave budget undecided** closes the reader and leaves the question open. Granting `+N` rounds and resuming still use the task's existing authorized controls. The packaged [offline Chromium replay](../../web/workbench/tests/review-evidence-browser.test.mjs) checks the request methods and the evidence shown on screen.
+
+## Tracing an item in My inbox
+
+My inbox covers answerable questions and assigned interventions on the visible page under the selected filters. The sidebar badge comes from the board’s assigned count. A node outage can leave this page empty while acceptance is still pending. **View pending acceptance** opens the existing history view on demand. Select an item to read the original criteria and their evidence, or use **View original task page**. A partial brief reports its coverage separately.
+
+Open a member to see who is handling it and what it needs. **Original objective** and **Recent changes** in the task summary open that member’s authorized projections. When the brief identifies a latest change, open it for its event, run, attempt and recorded time. During verify, a passing receipt for attempt 2 is historical evidence if the task is on attempt 3. The current host check stays unknown until there is a matching observation or receipt. If the board omits the product or the task row, the workbench uses the product identified by task status for the same run to match both current and earlier checks. Watchdog samples describe process activity. A provider access failure can have its own terminal diagnostic and event time. A system prompt or a human question needs separate evidence.
+
+Intervention notices show the queue or channel state for each destination. A sent receipt confirms channel delivery. Read status remains unknown. Controller execution time requires independent timing evidence. A question link identifies the member and its `occurrence_id`. A prepared answer awaits a decision receipt. A recorded answer identifies the receipt and its time when available. Check the task status for actual recovery. An old link looks up its own decision even if another question is open.

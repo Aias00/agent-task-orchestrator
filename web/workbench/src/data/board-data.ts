@@ -145,7 +145,8 @@ interface Occurrence {
    generation?: number | null;
 }
 
-interface DecisionReceipt {
+export interface DecisionReceipt {
+   recorded_at?: number;
    version: number;
    receipt_id: string;
    state: 'recorded';

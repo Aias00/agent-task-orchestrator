@@ -75,13 +75,15 @@ export function WorkerActivitySummary({ observation }: { observation?: WorkerAct
    return <details className="mt-6 min-w-0 rounded border bg-container/40 p-3 text-sm">
       <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">
          {t('workerActivityEvidence')} · {ready ? t(evidenceLabel(activityStates, state.state) ?? 'unknown') : t('unknown')}
+         {ready && observation.current === false && ' · ' + t('lastSample')}
          {ready && latestTool && ' · ' + t(latestTool)}
          {ready && ' · ' + formatTime(at)}
       </summary>
       <div className="space-y-2 pt-2 text-xs">
          {ready ? <>
-            <p>{t('workerSampleTime', { at: formatTime(at) })}</p>
+            <p>Watchdog · {t('workerSampleTime', { at: formatTime(at) })}</p>
             <p>{[basis && t(basis), t(evidenceLabel(coverage, state.coverage) ?? 'unknown')].filter(Boolean).join(' · ')}</p>
+            {state.state === 'live_quiet' && <p>{t('quietProcessOnly')}</p>}
             {reason && <p>{t('workerWaitReason', { reason: t(reason) })}</p>}
             {next && <p>{t('workerNextStep', { step: t(next) })}</p>}
             {state.coverage === 'open' && typeof state.pending_tools === 'number' &&
