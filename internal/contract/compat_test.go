@@ -1,0 +1,415 @@
+package contract
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+func fixture(t *testing.T, lane, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", lane, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func expectedSHA(data []byte) ports.SHA256 {
+	sum := sha256.Sum256(data)
+	return ports.SHA256(hex.EncodeToString(sum[:]))
+}
+
+func TestCanonicalReferenceVectors(t *testing.T) {
+	type vector struct {
+		ID          string
+		Input       string
+		InputHex    string `json:"input_hex"`
+		Prefix      string
+		Suffix      string
+		Repeat      string
+		RepeatCount int    `json:"repeat_count"`
+		Expected    string `json:"expected_utf8"`
+		Code        ports.ErrorCode
+	}
+	var vectors struct {
+		Canonical  []vector
+		Rejected   []vector
+		DigestOnly []vector `json:"digest_only"`
+	}
+	if err := json.Unmarshal(fixture(t, "contracts", "vectors.json"), &vectors); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vectors.Canonical {
+		t.Run(v.ID, func(t *testing.T) {
+			doc, err := (Codec{}).StrictObject([]byte(v.Input), ports.ErrInvalidJSON)
+			if err != nil || string(doc) != v.Input {
+				t.Fatalf("strict object = %q, %v", doc, err)
+			}
+			b, err := CanonicalJSON(doc)
+			if err != nil || string(b) != v.Expected || SHA256(b) != expectedSHA([]byte(v.Expected)) {
+				t.Fatalf("canonical = %q, %v; want %q", b, err, v.Expected)
+			}
+		})
+	}
+	for _, v := range vectors.Rejected {
+		t.Run(v.ID, func(t *testing.T) {
+			input := []byte(v.Input)
+			if v.InputHex != "" {
+				var err error
+				input, err = hex.DecodeString(v.InputHex)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if v.RepeatCount != 0 {
+				input = []byte(v.Prefix + strings.Repeat(v.Repeat, v.RepeatCount) + v.Suffix)
+			}
+			_, err := (Codec{}).StrictObject(input, ports.ErrInvalidJSON)
+			if err == nil || PublicError(err).Code != v.Code {
+				t.Fatalf("error = %v; want %q", err, v.Code)
+			}
+		})
+	}
+	for _, v := range vectors.DigestOnly {
+		t.Run(v.ID, func(t *testing.T) {
+			digest, err := Digest(ports.JSONDocument(v.Expected))
+			if err != nil || digest != expectedSHA([]byte(v.Expected)) {
+				t.Fatalf("digest = %q, %v", digest, err)
+			}
+		})
+	}
+}
+
+const fixtureBase = ports.GitOID("0000000000000000000000000000000000000001")
+const fixtureTree = ports.GitOID("0000000000000000000000000000000000000002")
+
+func TestNormalizeSpecGolden(t *testing.T) {
+	input := fixture(t, "core", "spec-input.json")
+	tests := []struct {
+		name       string
+		historical bool
+		worker     *int64
+	}{
+		{"current", false, nil},
+		{"legacy", true, ptr(int64(600))},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := parseObject(input, ports.ErrInvalidJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.historical {
+				raw = legacyDefaults(raw)
+			}
+			repo := ports.Repository{Alias: "demo", Root: "/fixture/repo", Key: "/fixture/repository.git"}
+			spec, err := freezeTask(raw, repo, fixtureBase, fixtureTree, false, tc.historical, func(path string) (ports.SHA256, error) {
+				if path != "docs/规则.md" {
+					t.Fatalf("unexpected blob lookup of %q", path)
+				}
+				return "000000000000000000000000000000000000000000000000000000000000000b", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := bytes.TrimSuffix(fixture(t, "core", "spec-"+tc.name+".golden.json"), []byte("\n"))
+			if !bytes.Equal(spec.Document, expected) || spec.Digest != expectedSHA(expected) {
+				t.Fatalf("normalized = %s, %s", spec.Document, spec.Digest)
+			}
+			if !same(spec.Contract.LegacyTimeoutSeconds, tc.worker) || spec.Legacy != tc.historical ||
+				spec.Contract.Agent.Transport != ports.WorkerAppServer || spec.BaseTree != fixtureTree {
+				t.Fatalf("bad typed contract: %#v", spec)
+			}
+			stored := append([]byte(" \n"), expected...)
+			old, err := ReadFrozenTask(stored, spec.Digest, repo, fixtureTree)
+			if err != nil || !bytes.Equal(old.Document, stored) {
+				t.Fatalf("frozen reload = %s, %v", old.Document, err)
+			}
+			view, err := WorkerContractView(spec, ports.StandaloneTask)
+			if err != nil || !bytes.Contains(view, []byte(`["fixture-check","name with spaces","--literal=$X"]`)) {
+				t.Fatalf("worker view = %s, %v", view, err)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func same[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+type fixtureExec struct{ root, common string }
+
+func (f fixtureExec) Start(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
+	return nil, Error(ports.ErrInternal, nil)
+}
+
+func (f fixtureExec) Run(_ context.Context, request ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+	if request.Role != ports.ProcessProbe || request.Directory != f.root {
+		return ports.ProcessResult{}, Error(ports.ErrInvalidRepo, nil)
+	}
+	var output string
+	switch {
+	case slices.Contains(request.Argv, "--show-toplevel"):
+		output = f.root + "\n" + f.common + "\n"
+	case slices.Contains(request.Argv, "worktree"):
+		output = "worktree " + f.root + "\x00\x00"
+	case slices.Contains(request.Argv, string(fixtureBase)+"^{commit}"):
+		output = string(fixtureBase) + "\n"
+	case slices.Contains(request.Argv, string(fixtureBase)+"^{tree}"):
+		output = string(fixtureTree) + "\n"
+	case slices.Contains(request.Argv, string(fixtureBase)+":docs/规则.md"):
+		output = "0000000000000000000000000000000000000003\n"
+	case slices.Contains(request.Argv, "cat-file"):
+		output = "synthetic design doc\n"
+	default:
+		return ports.ProcessResult{ExitCode: ptr(1)}, nil
+	}
+	return ports.ProcessResult{ExitCode: ptr(0), Stdout: []byte(output)}, nil
+}
+
+func fixtureCodec(t *testing.T) (Codec, ports.Repository) {
+	t.Helper()
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(root, ".git")
+	if err := os.Mkdir(common, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return Codec{Exec: fixtureExec{root, common}, ATOHome: t.TempDir()}, ports.Repository{Alias: "demo", Root: root, Key: ports.RepoKey(common)}
+}
+
+func TestReplayFrozenTask(t *testing.T) {
+	c, repo := fixtureCodec(t)
+	node := ports.NodeID("fixture")
+	req := ports.SpecNormalization{Source: ports.SpecSource{RepoAlias: "demo", Node: &node,
+		RawSpec: fixture(t, "core", "spec-input.json")}, Repository: repo, Historical: true}
+	frozen, err := c.NormalizeTask(context.Background(), req)
+	if err != nil || !same(frozen.Contract.LegacyTimeoutSeconds, ptr(int64(600))) {
+		t.Fatalf("normalization = %#v, %v", frozen, err)
+	}
+	preview, err := ValidationPreview(frozen, req)
+	if err != nil || !bytes.Contains(preview, []byte(`"execution_deadline":null`)) ||
+		!bytes.Contains(preview, []byte(`"reviewer_timeout_source":"default"`)) {
+		t.Fatalf("preview = %s, %v", preview, err)
+	}
+	replayed, err := c.ReplayTask(context.Background(), req, frozen.Document, frozen.Digest)
+	if err != nil || replayed.Digest != frozen.Digest {
+		t.Fatalf("replay = %#v, %v", replayed, err)
+	}
+	req.Historical = false
+	_, err = c.ReplayTask(context.Background(), req, frozen.Document, frozen.Digest)
+	if err == nil || PublicError(err).Code != ports.ErrBindingChanged {
+		t.Fatalf("wrong replay mode accepted: %v", err)
+	}
+}
+
+func TestNormalizedTaskTimeoutSources(t *testing.T) {
+	c, repo := fixtureCodec(t)
+	raw, err := parseObject(fixture(t, "core", "spec-input.json"), ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw["reviewer"] = object{"members": []object{
+		{"id": "specified", "agent": object{"kind": "codex"}, "timeout_seconds": 275},
+		{"id": "defaulted", "agent": object{"kind": "agy"}},
+	}}
+	doc, err := Encode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ports.SpecNormalization{Source: ports.SpecSource{RepoAlias: "demo", RawSpec: doc}, Repository: repo}
+	for _, historical := range []bool{false, true} {
+		request.Historical = historical
+		frozen, err := c.NormalizeTask(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := ports.TaskRecord{Spec: frozen}
+		if err := PopulateTaskTimeoutSources(&record, request); err != nil {
+			t.Fatal(err)
+		}
+		if record.LegacyReviewerSources["specified"] != "spec" || record.LegacyReviewerSourcesRaw != nil {
+			t.Fatalf("reviewer sources = %#v, raw = %s", record.LegacyReviewerSources, record.LegacyReviewerSourcesRaw)
+		}
+		if historical {
+			if !same(record.LegacySpecTimeoutSource, ptr("default")) || record.LegacyReviewerSources["defaulted"] != "default" {
+				t.Fatalf("historical source projection = %#v", record)
+			}
+			preview, err := ValidationPreview(frozen, request)
+			if err != nil || !bytes.Contains(preview, []byte(`"timeout_seconds":300,"timeout_source":"default"`)) ||
+				!bytes.Contains(preview, []byte(`"execution_deadline":null`)) {
+				t.Fatalf("historical preview = %s, %v", preview, err)
+			}
+		} else if record.LegacySpecTimeoutSource != nil || len(record.LegacyReviewerSources) != 1 {
+			t.Fatalf("current source projection = %#v", record)
+		}
+		if record.Spec.Digest != frozen.Digest || !bytes.Equal(record.Spec.Document, frozen.Document) {
+			t.Fatal("source projection changed the frozen spec")
+		}
+	}
+}
+
+func TestParentNormalizeAndReload(t *testing.T) {
+	c, repo := fixtureCodec(t)
+	worker := ports.JSONDocument(`{"objective":"fixtures","scope":"parent scope","authorization":"Read fixture","permissions":{"network_access":true},"acceptance":[{"id":"proof","kind":"manual","description":"Inspect fixture"}]}`)
+	child := ports.JSONDocument(`{"objective":"child objective","scope":"child scope","authorization":"Read fixture","acceptance":[{"id":"proof","kind":"manual","description":"Inspect fixture"}]}`)
+	raw, err := Encode(object{"schema_version": 1, "repo": "demo", "base_ref": fixtureBase, "max_parallel": 3, "worker_contract": worker,
+		"children": []object{
+			{"child_key": "first", "depends_on": []string{"start"}, "worker_contract": child},
+			{"child_key": "start", "depends_on": []string{}, "worker_contract": child},
+			{"child_key": "unrelated", "depends_on": []string{}, "worker_contract": child},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := c.NormalizeParent(context.Background(), ports.SpecNormalization{
+		Source: ports.SpecSource{RepoAlias: "demo", RawSpec: raw}, Repository: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.Spec.Contract.MaxAttempts != 1 || parent.Children[0].Name != "start" ||
+		parent.Children[1].Name != "unrelated" || parent.Children[2].Name != "first" ||
+		!isEnabled(parent.Children[2].Spec.Contract.Sandbox.NetworkAccess) ||
+		parent.Children[2].Spec.Contract.Scope != "Parent objective: fixtures\nParent scope: parent scope\nChild scope: child scope" {
+		t.Fatalf("invalid normalized parent: %#v", parent)
+	}
+	stored, err := ReadFrozenParent(parent.Document, parent.Digest, repo)
+	if err != nil || len(stored.Children) != 3 || stored.Children[2].Spec.Digest != parent.Children[2].Spec.Digest {
+		t.Fatalf("stored parent = %#v, %v", stored, err)
+	}
+}
+
+func TestLegacyJournalAndJSONBCompatibility(t *testing.T) {
+	var vectors struct {
+		Request struct {
+			Operation            ports.Operation
+			Arguments            string
+			Root                 string
+			Key                  ports.RepoKey
+			CanonicalArguments   string `json:"canonical_arguments"`
+			CanonicalDigestInput string `json:"canonical_digest_input"`
+		}
+		JSONB struct {
+			Original  string
+			Canonical string
+			Same      string `json:"has_original_meaning"`
+			Lost      string `json:"lost_negative_zero"`
+		} `json:"jsonb_history"`
+	}
+	if err := json.Unmarshal(fixture(t, "core", "digests.json"), &vectors); err != nil {
+		t.Fatal(err)
+	}
+	r := vectors.Request
+	args, err := ValidateArguments(r.Operation, ports.JSONDocument(r.Arguments), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, digest, err := LocalRequestDigest(r.Operation, args, &ports.Repository{Root: r.Root, Key: r.Key})
+	if err != nil || string(doc) != r.CanonicalArguments || digest != expectedSHA([]byte(r.CanonicalDigestInput)) {
+		t.Fatalf("request digest = %s, %s, %v", doc, digest, err)
+	}
+	old := vectors.JSONB
+	expected := expectedSHA([]byte(old.Canonical))
+	for _, source := range []string{old.Original, old.Same} {
+		retained, err := VerifyDocument(ports.JSONDocument(source), expected)
+		if err != nil || string(retained) != source {
+			t.Fatalf("verify document = %q, %v", retained, err)
+		}
+	}
+	if _, err = VerifyDocument(ports.JSONDocument(old.Lost), expected); err == nil || PublicError(err).Code != ports.ErrStateCorrupt {
+		t.Fatalf("lost numeric meaning admitted: %v", err)
+	}
+}
+
+func TestOperationAndReceiptBoundaries(t *testing.T) {
+	id := ports.TaskID("task-00000000000000000000000000000001")
+	args := ports.JSONDocument(`{"task_id":"task-00000000000000000000000000000001","command_cursor":0,"command_limit":100}`)
+	doc, err := ValidateArguments(ports.OpStatus, args, true)
+	if err != nil || string(doc) != `{"check_history":false,"command_cursor":0,"command_limit":100,"task_id":"task-00000000000000000000000000000001"}` {
+		t.Fatalf("status arguments = %q, %v", doc, err)
+	}
+	if _, err := ValidateArguments(ports.OpStatus, args, false); err == nil {
+		t.Fatal("accepted cluster-only paging fields in local operation")
+	}
+	if err := Error(ports.ErrNotFound, &id); err.TaskID != nil || ExitCode(err) != 3 || HTTPStatus(err) != 404 {
+		t.Fatalf("invalid public not-found error: %#v", err)
+	}
+	invocations := []ports.CheckInvocation{{Argv: []string{"fixture-check", "name with spaces", "中文/<&>", "--literal=$X"}, Passed: true}}
+	digest, err := CheckReceiptDigest(id, "snapshot", "passed", invocations)
+	expected := `{"criterion_id":"snapshot","invocations":[{"argv":["fixture-check","name with spaces","中文/<&>","--literal=$X"],"passed":true,"returncode":0}],"state":"passed","task_id":"task-00000000000000000000000000000001"}`
+	if err != nil || digest != expectedSHA([]byte(expected)) {
+		t.Fatalf("receipt digest = %q, %v", digest, err)
+	}
+	invocations = append(invocations, ports.CheckInvocation{Argv: []string{"fixture-missing"}, ExitCode: -1})
+	digest, err = CheckReceiptDigest(id, "snapshot", "failed", invocations)
+	expected = `{"criterion_id":"snapshot","invocations":[{"argv":["fixture-check","name with spaces","中文/<&>","--literal=$X"],"passed":true,"returncode":0},{"argv":["fixture-missing"],"passed":false,"returncode":-1}],"state":"failed","task_id":"task-00000000000000000000000000000001"}`
+	if err != nil || digest != expectedSHA([]byte(expected)) {
+		t.Fatalf("failed receipt digest = %q, %v", digest, err)
+	}
+	a, _ := ProductChecksDigest([]string{"receipt-a", "receipt-b"})
+	b, _ := ProductChecksDigest([]string{"receipt-b", "receipt-a"})
+	if a != expectedSHA([]byte(`["receipt-a","receipt-b"]`)) || a == b {
+		t.Fatalf("ordered product checks: %s %s", a, b)
+	}
+}
+
+func TestClusterParentPlacementAssembly(t *testing.T) {
+	worker := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","acceptance":[{"id":"proof","kind":"manual","description":"Inspect fixture"}]}`)
+	raw, err := Encode(object{"schema_version": 1, "repo": "demo", "base_ref": fixtureBase, "max_parallel": 2, "worker_contract": worker,
+		"integration_node_id": "integration", "final_node_id": "integration",
+		"children": []object{{"child_key": "generate", "depends_on": []string{}, "worker_contract": worker, "execution_node_id": "worker"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := ports.SpecSource{RepoAlias: "demo", RawSpec: raw}
+	placement, err := ClusterParentPlacement(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := map[ports.NodeID]ports.ParentDefinition{}
+	caps := map[ports.NodeID]ports.JSONDocument{}
+	for _, node := range []ports.NodeID{"integration", "worker"} {
+		c, repo := fixtureCodec(t)
+		source.Node = &node
+		spec, err := c.NormalizeParent(context.Background(), ports.SpecNormalization{Source: source, Repository: repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sites[node], err = ReadNodeParent(spec.Document, repo, placement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caps[node] = ports.JSONDocument(`{"runtime":{"execution_policy":"observer_only"},"fixture":true}`)
+	}
+	parent, err := AssembleClusterParent("demo", placement, sites, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.Spec.Repo != sites["integration"].Spec.Repo || parent.Children[0].Spec.Repo != sites["worker"].Spec.Repo ||
+		!bytes.Contains(parent.Document, []byte(`"repo_root":"demo"`)) {
+		t.Fatalf("invalid placement: %#v", parent)
+	}
+	reloaded, err := ReadFrozenParent(parent.Document, parent.Digest, ports.Repository{Alias: "demo"})
+	if err != nil || !bytes.Equal(parent.Document, reloaded.Document) {
+		t.Fatalf("cluster reload = %#v, %v", reloaded, err)
+	}
+	caps["worker"] = ports.JSONDocument(`{"runtime":{}}`)
+	_, err = AssembleClusterParent("demo", placement, sites, caps)
+	if err == nil || PublicError(err).Code != ports.ErrRuntimeHandoverIncompatible {
+		t.Fatalf("missing run policy error = %v", err)
+	}
+}

@@ -1,0 +1,110 @@
+package contract
+
+import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+
+const nonblankPattern = `^(?=[\s\S]*\S)[^\u0000]+$`
+const relativePathPattern = `^(?![/\\-])(?!.*\\)(?!\.{1,2}(?:/|$))(?!.*\/\.{1,2}(?:/|$))[^\u0000/]+(?:/[^\u0000/]+)*$`
+
+func boundedRule(max int) object                { return stringRule(1, max, nonblankPattern) }
+func defaultRule(rule object, value any) object { return combine(rule, object{"default": value}) }
+func nullable(rule object) object {
+	return combine(rule, object{"type": []string{rule["type"].(string), "null"}})
+}
+
+func SubmissionSchema(cluster bool) (ports.JSONDocument, error) {
+	return Encode(submissionSchema(cluster))
+}
+
+func submissionSchema(cluster bool) object {
+	fields := specProperties()
+	if cluster {
+		fields["base_ref"] = commitRule
+	}
+	single := schema(fields, taskRequired...)
+	worker := fields["worker_contract"].(object)
+	dagWorker := combine(worker, object{"properties": combine(worker["properties"].(object),
+		object{"commit_on_completion": object{"type": "boolean", "const": false, "default": false}})})
+	childProps := object{"child_key": memberRule, "depends_on": combine(arrayRule(memberRule, 0, 64), object{"uniqueItems": true}),
+		"worker_contract": dagWorker, "reviewer": fields["reviewer"]}
+	childReq := []string{"child_key", "depends_on", "worker_contract"}
+	parentProps := object{"schema_version": fields["schema_version"], "repo": fields["repo"], "base_ref": fields["base_ref"],
+		"worker_contract": dagWorker, "reviewer": fields["reviewer"], "guardrails": fields["guardrails"],
+		"max_parallel": intRule(1, 16)}
+	parentReq := parentRequired
+	if cluster {
+		childProps["execution_node_id"] = aliasRule
+		childReq = append(childReq, "execution_node_id")
+		parentProps["integration_node_id"], parentProps["final_node_id"] = aliasRule, aliasRule
+		parentReq = append(append([]string{}, parentReq...), "integration_node_id", "final_node_id")
+	}
+	parentProps["children"] = arrayRule(schema(childProps, childReq...), 1, 64)
+	parent := schema(parentProps, parentReq...)
+	return combine(schema(combine(parentProps, fields), taskRequired...), object{"oneOf": []object{single, parent},
+		"description": "A standalone or parent task using the Observer-only execution policy."})
+}
+
+func specProperties() object {
+	argv := arrayRule(stringRule(1, MaxSpecBytes, `^[^\u0000]+$`), 1, 128)
+	falsy := object{"enum": []any{nil, false, 0, "", []any{}, object{}}}
+	criterion := schema(object{"id": memberRule, "kind": choice("command", "manual"), "description": boundedRule(4096),
+		"checks": object{"anyOf": []object{arrayRule(argv, 1, 32), falsy}}}, "id", "kind", "description")
+	criterion["allOf"] = []object{{"if": object{"properties": object{"kind": object{"const": "command"}}},
+		"then": object{"required": []string{"checks"}, "properties": object{"checks": object{"type": "array", "minItems": 1}}},
+		"else": object{"properties": object{"checks": falsy}}}}
+	model := nullable(stringRule(1, 256, pattern(modelPattern)))
+	agent := schema(object{"kind": choice(workerKinds...), "model": model, "transport": object{"type": "string", "const": "app_server"}}, "kind")
+	perms := nullable(schema(object{"network_access": booleanRule, "writable_roots": arrayRule(object{"type": "string"}, 0, 0)}))
+	worker := schema(object{"objective": boundedRule(32768), "scope": boundedRule(16384), "authorization": boundedRule(16384),
+		"acceptance": arrayRule(criterion, 1, 64), "agent": defaultRule(nullable(agent), object{"kind": "codex"}),
+		"model": model, "sandbox": defaultRule(choice("workspace-write", "read-only"), "workspace-write"),
+		"permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),
+		"max_attempts": defaultRule(intRule(1, 10), 3), "max_no_progress_rounds": defaultRule(intRule(1, 10), 2),
+		"timeout_seconds": legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
+	pathRule := stringRule(1, 1024, relativePathPattern)
+	guardPath := stringRule(1, 1025, relativePathPattern[:len(relativePathPattern)-1]+"/?$")
+	guardPaths := combine(defaultRule(arrayRule(guardPath, 0, 128), []string{}), object{"uniqueItems": true})
+	guard := nullable(schema(object{"protected_paths": guardPaths, "forbid_delete_paths": guardPaths}))
+	links := combine(defaultRule(arrayRule(choice(".venv", "node_modules", "venv"), 0, 3), []string{}), object{"uniqueItems": true})
+	return object{"schema_version": object{"type": "integer", "const": 1}, "repo": aliasRule,
+		"base_ref":        stringRule(1, 255, "^(?!-)[^\\s\\u0000-\\u001f\\u007f$`\\\\;&|<>()]+$"),
+		"worker_contract": worker, "reviewer": reviewerSchema(model, pathRule), "guardrails": guard,
+		"worktree": nullable(schema(object{"shared_env_links": links}))}
+}
+
+func reviewerSchema(model, pathRule object) object {
+	effortChoices := []any{nil}
+	for _, effort := range efforts {
+		effortChoices = append(effortChoices, effort)
+	}
+	fields := object{
+		"agent": schema(object{"kind": choice(reviewerKinds...), "model": model,
+			"effort": object{"type": []string{"string", "null"}, "enum": effortChoices}}, "kind"),
+		"allowed_kinds":   combine(arrayRule(choice(reviewerKinds...), 1, len(reviewerKinds)), object{"uniqueItems": true}),
+		"session_mode":    defaultRule(choice(sessionModes...), "fresh_only"),
+		"timeout_seconds": legacyTimeoutRule, "checklist": defaultRule(arrayRule(boundedRule(4096), 0, 128), []string{}),
+	}
+	rounds := defaultRule(intRule(1, 50), 10)
+	docs := defaultRule(arrayRule(pathRule, 0, 128), []string{})
+	constraints := []object{{"if": object{"type": "object", "required": []string{"agent"}, "properties": object{
+		"agent": object{"required": []string{"kind"}, "properties": object{"kind": object{"const": "codex_acpx"}}}}},
+		"then": object{"properties": object{"session_mode": object{"const": "fresh_only"}, "agent": object{"properties": object{
+			"model": object{"type": "null"}, "effort": object{"type": "null"}}}}}}}
+	single := nullable(schema(combine(fields, object{"max_review_rounds": rounds, "design_docs": docs}), "agent"))
+	single["allOf"] = constraints
+	member := schema(combine(fields, object{"id": memberRule}), "id", "agent")
+	member["allOf"] = constraints
+	panel := schema(object{"policy": defaultRule(choice("all"), "all"), "max_review_rounds": rounds, "design_docs": docs,
+		"checklist": fields["checklist"], "cross_review": defaultRule(booleanRule, false), "members": arrayRule(member, 2, 8)}, "members")
+	contains := make([]object, 0, 2)
+	for _, kind := range []string{"agy", "codex"} {
+		contains = append(contains, object{"contains": object{"properties": object{"agent": object{"properties": object{"kind": object{"const": kind}}}}}})
+	}
+	panel["allOf"] = []object{{"if": object{"required": []string{"cross_review"}, "properties": object{"cross_review": object{"const": true}}},
+		"then": object{"properties": object{"members": object{"minItems": 2, "maxItems": 2, "allOf": contains}}}}}
+	return object{"oneOf": []object{single, panel}}
+}
+
+func WorkerResultSchema() (ports.JSONDocument, error) {
+	return Encode(schema(object{"status": choice("completed", "blocked", "needs_input"), "summary": stringRule(1, 8192, ""),
+		"blocker": stringRule(0, 4096, ""), "next_step": stringRule(0, 4096, "")}, "status", "summary", "blocker", "next_step"))
+}
