@@ -35,6 +35,9 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 	if !slices.ContainsFunc(r.task.Spec.Contract.Acceptance, func(c ports.Criterion) bool { return c.RequiresLoopback }) {
 		return false, nil
 	}
+	if err := r.engine.ActionPolicy.Require(ports.PolicyHostCheck, &r.binding.Task.ID); err != nil {
+		return false, err
+	}
 	if r.workerDispatch.ID == 0 || r.task.Spec.CheckFiles != nil {
 		return r.probeCheckOnlyHost(ctx)
 	}
@@ -216,6 +219,9 @@ func (r *execution) importHostReceipt(ctx context.Context, h ports.HostCheckHand
 }
 
 func (r *execution) executeHostHandoff(ctx context.Context, h ports.HostCheckHandoff, site ports.HostCheckSite, actor ports.HostCheckActor, probe ports.HostCheckProbe) (ports.HostCheckReceipt, error) {
+	if err := r.engine.ActionPolicy.Require(ports.PolicyHostCheck, &r.binding.Task.ID); err != nil {
+		return ports.HostCheckReceipt{}, err
+	}
 	tx := r.engine.HostCheckHandoffs
 	ref := ports.HostCheckHandoffRef{Task: r.binding.Task.ID, Open: h.Open.ID}
 	lease, fresh, err := tx.ClaimHostCheckHandoff(ctx, actor, ref, ports.HostCheckClaim{

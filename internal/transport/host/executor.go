@@ -23,6 +23,8 @@ var Version = "2.10.1"
 var probePath = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 
 type settings struct {
+	ActionPolicy      json.RawMessage `json:"action_policy"`
+	actionPolicy      contract.ActionPolicy
 	WorkerReleases    provider.WorkerReleaseConfig `json:"worker_versions"`
 	WorktreeStorage   gitops.WorktreeStorage       `json:"worktree_storage"`
 	Guest             *platform.GuestSettings      `json:"macos_test_guest"`
@@ -50,7 +52,27 @@ func readSettings(layout Layout) (settings, error) {
 	if err != nil || json.Unmarshal(raw, &cfg) != nil {
 		return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
+	if cfg.ActionPolicy != nil {
+		object, err := contract.ParseObject(raw, ports.ErrInvalidServerConfig)
+		if err != nil || object["action_policy"] == nil {
+			return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
+		}
+		for key := range object {
+			if key != "action_policy" && strings.EqualFold(key, "action_policy") {
+				return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
+			}
+		}
+		cfg.actionPolicy, err = contract.ParseActionPolicy(cfg.ActionPolicy)
+		if err != nil {
+			return cfg, err
+		}
+	}
 	return cfg, nil
+}
+
+func ReadActionPolicy(layout Layout) (contract.ActionPolicy, error) {
+	cfg, err := readSettings(layout)
+	return cfg.actionPolicy, err
 }
 
 func (s settings) muted(root string) bool {
@@ -149,8 +171,8 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 		adapter.Config.ManagedWorktreePath = git.LocalStorage.Contains
 	}
 	workers := make(map[ports.ProviderKind]ports.WorkerAdapter)
-	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi, ports.ProviderDSH} {
-		workers[kind] = adapter
+	for _, capability := range contract.WorkerCapabilities() {
+		workers[capability.Provider] = adapter
 	}
 	reviewers := make(map[ports.ProviderKind]ports.ReviewAdapter)
 	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderAGY, ports.ProviderACPX} {

@@ -182,6 +182,10 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
+	service.ActionPolicy, err = host.ReadActionPolicy(host.LayoutFromEnv())
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, true)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))

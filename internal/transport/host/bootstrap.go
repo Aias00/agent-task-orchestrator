@@ -192,10 +192,23 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		RejectMaterial:  materialGuard(nil),
 		FollowupVersion: Version, WorkspaceDir: workspaces, CreateWorkspace: gitops.CreateWorkspace,
 	}
+	if cfg.actionPolicy.Decide(ports.PolicyTaskAdmission) != ports.PolicyAllow {
+		app.Origin = func(ctx context.Context, caller ports.Caller) (ports.SubmissionOrigin, error) {
+			if err := cfg.actionPolicy.Require(ports.PolicyTaskAdmission, nil); err != nil {
+				return ports.SubmissionOrigin{}, err
+			}
+			return SubmissionOrigin(ctx, caller)
+		}
+	}
+	if cfg.actionPolicy.Decide(ports.PolicyGitPublication) != ports.PolicyAllow {
+		app.Products = landingProducts{Repository: git, policy: cfg.actionPolicy}
+		app.Journal = landingJournal{Requests: journal, policy: cfg.actionPolicy}
+	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
 	services.App, services.Queries, services.Runtime = app, queries, runtimeHost
 	services.Executor = newExecutor(store, layout, git, providerAdapter(layout, cfg))
+	services.Executor.ActionPolicy = cfg.actionPolicy
 	services.Executor.GuestTestConfigured = cfg.Guest != nil
 	services.Executor.HostCheckLauncher = app.Launcher
 	app.Executor = services.Executor
@@ -220,6 +233,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 			app.Authorization, queries.Auth, auth = trust, trust, trust
 			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive, AdvanceHostCheck: services.Executor.AdvanceMemberHostCheck}, git, store)
 			fallback := *app
+			if cfg.actionPolicy.Decide(ports.PolicyTaskAdmission) != ports.PolicyAllow {
+				fallback.Codec = parentAdmissionCodec{ContractCodec: app.Codec, policy: cfg.actionPolicy}
+			}
 			commands := &application.ParentCommands{Local: &fallback, Service: parent.Service{Authority: parents, Auth: trust}, Engine: services.ParentEngine}
 			app.Parent = commands
 			queries.Parent = commands

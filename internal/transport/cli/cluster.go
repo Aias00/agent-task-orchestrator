@@ -38,7 +38,11 @@ func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Ser
 		return cluster.Service{}, cluster.Scheduler{}, err
 	}
 	service, scheduler, err := cluster.NewController(cfg.Store, cfg.Store, cfg.Store, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
+	if err != nil {
+		return service, scheduler, err
+	}
 	service.ProtectedValues = cfg.Secrets
+	service.ActionPolicy, err = host.ReadActionPolicy(host.LayoutFromEnv())
 	return service, scheduler, err
 }
 

@@ -83,6 +83,9 @@ func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]po
 		}
 		return nil
 	}
+	if err := s.ActionPolicy.Require(ports.PolicyHostCheck, &transfer.Key.Task); err != nil {
+		return err
+	}
 	if err := s.reserve(*transfer); err != nil {
 		return err
 	}

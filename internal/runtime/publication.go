@@ -74,6 +74,10 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		}
 		return invalid(ports.ErrBindingChanged)
 	}
+	policyErr := r.engine.ActionPolicy.Require(ports.PolicyGitPublication, &r.binding.Task.ID)
+	if policyErr != nil && (!t.Spec.PushEnabled() || !t.HostGit.PushPending) {
+		return policyErr
+	}
 	snap := ports.InputSnapshot{}
 	if t.Product.InputRevision != nil && t.Product.InputSHA256 != nil {
 		snap.Revision, snap.Digest = *t.Product.InputRevision, *t.Product.InputSHA256
@@ -159,6 +163,9 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 			return git.ObservePublicationLanding(ctx, c, receipt)
 		}
 		intent, start, revision, err := pushes.BeginPublicationPush(ctx, c, outcome, func(ctx context.Context, legacy ports.RunID) (ports.GitPublication, *ports.LandingPush, error) {
+			if policyErr != nil {
+				return ports.GitPublication{}, nil, policyErr
+			}
 			if err := verification.RequireCheckFiles(ctx, r.engine.Products, r.wt, t.Spec); err != nil {
 				return ports.GitPublication{}, nil, err
 			}
@@ -175,6 +182,9 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		})
 		if err != nil || intent.ID == "" {
 			return ports.GitPublication{}, err
+		}
+		if start && policyErr != nil {
+			return ports.GitPublication{}, policyErr
 		}
 		receipt, err := git.DeliverPublication(ctx, c, intent, start)
 		if err != nil {

@@ -48,17 +48,20 @@ func (r *execution) recordWorkerWitness(ctx context.Context, group ports.Process
 
 type environmentEvidence struct {
 	view           ports.RunEnvironment
+	runKind        ports.RunKind
 	groups         map[ports.EventID]int
 	workerForStart map[ports.EventID]int
 	current        ports.EventID
 	fingerprint    ports.SHA256
 	policyObserved bool
+	snapshotError  error
 }
 
 func newEnvironment(task ports.TaskRecord, run ports.RunRecord) *environmentEvidence {
 	declared := contract.DeclaredRunEnvironment(task.Spec.Contract)
 	sha := contract.RunEnvironmentPolicySHA(declared)
 	return &environmentEvidence{
+		runKind: run.Kind,
 		view: ports.RunEnvironment{
 			Scope: contract.RunEnvironmentScope(task.Summary.Task, run.Binding.RunID),
 			Evidence: ports.RunEnvironmentEvidence{Version: 1, RunID: run.Binding.RunID, Declared: declared,
@@ -81,6 +84,9 @@ func ReadRunEnvironment(ctx context.Context, rows ports.TaskRows, task ports.Tas
 	if err != nil {
 		return nil, err
 	}
+	if evidence.snapshotError != nil {
+		return nil, evidence.snapshotError
+	}
 	if historical && !evidence.policyObserved {
 		return nil, contract.Error(ports.ErrNotFound, nil)
 	}
@@ -88,6 +94,19 @@ func ReadRunEnvironment(ctx context.Context, rows ports.TaskRows, task ports.Tas
 }
 
 func (r *environmentEvidence) observe(event ports.Event) {
+	if event.Kind == ports.RunEnvironmentSnapshotEvent {
+		receipt, err := contract.ReadRunEnvironmentSnapshot(event.Detail, r.view.Scope, r.view.Evidence.RunID)
+		if err != nil || r.view.Evidence.Snapshot != nil || receipt.Snapshot.Kind != r.runKind {
+			r.snapshotError = invalid(ports.ErrInvalidEvidence)
+			return
+		}
+		view := &r.view.Evidence
+		view.Snapshot, view.SnapshotSHA256 = &receipt.Snapshot, receipt.Digest
+		view.Declared = receipt.Snapshot.Declared
+		view.PolicySHA256 = contract.RunEnvironmentPolicySHA(view.Declared)
+		r.policyObserved = true
+		return
+	}
 	switch event.Kind {
 	case ports.RunEnvironmentSamplingEvent, ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent, ports.WorkerEnvironmentEvent:
 	default:
@@ -100,7 +119,7 @@ func (r *environmentEvidence) observe(event ports.Event) {
 	view := &r.view.Evidence
 	switch event.Kind {
 	case ports.RunEnvironmentSamplingEvent:
-		if detail.Declared != nil {
+		if detail.Declared != nil && view.Snapshot == nil {
 			view.Declared = *detail.Declared
 			view.PolicySHA256 = contract.RunEnvironmentPolicySHA(view.Declared)
 			r.policyObserved = true

@@ -194,7 +194,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	}
 	if hasChecks {
 		checks.Env = s.LauncherEnvironment()
-		node.HostChecks = &cluster.NodeHostChecks{Store: s.Local, Git: s.Queries.Git, Checks: checks,
+		node.HostChecks = &cluster.NodeHostChecks{Store: s.Local, Git: s.Queries.Git, Checks: checks, ActionPolicy: cfg.actionPolicy,
 			Root: root, Locks: platform.Locks{}, Inspector: inspector, Lifetime: ctx, Continue: s.App.ContinueHostCheck}
 	}
 	node.WorkerVersions = versions

@@ -15,6 +15,9 @@ func (s Service) PrepareProjectSubmission(ctx context.Context, caller ports.Call
 	if err := s.checkSubmissionDocument(source.RawSpec); err != nil {
 		return nil, err
 	}
+	if err := s.ActionPolicy.Require(ports.PolicyTaskAdmission, nil); err != nil {
+		return nil, err
+	}
 	// Native cluster admission owns its configuration, repository and node
 	// bindings. The outbox retains the requested alias and placement.
 	_, _, err := s.normalize(ctx, caller, ports.OpSubmit, source)

@@ -30,6 +30,7 @@ type RunProcessEvidenceTx interface {
 }
 
 const (
+	RunEnvironmentSnapshotEvent = "run_environment_snapshot"
 	RunEnvironmentSamplingEvent = "run_environment_sampling"
 	RunChildStartedEvent        = "run_process_started"
 	RunChildCleanupEvent        = "run_process_cleanup"
@@ -72,15 +73,38 @@ type RunEnvironment struct {
 }
 
 type RunEnvironmentEvidence struct {
-	Version        int                  `json:"version"`
-	RunID          RunID                `json:"run_id"`
-	Declared       RunEnvironmentPolicy `json:"declared"`
-	PolicySHA256   SHA256               `json:"policy_sha256"`
-	SamplingStatus string               `json:"sampling_status"`
-	ObservedScope  string               `json:"observed_scope"`
-	Attempts       []WorkerEnvironment  `json:"worker_attempts"`
-	Cleanup        string               `json:"cleanup"`
-	CleanupGroups  []ProcessCleanup     `json:"process_groups"`
+	Version        int                     `json:"version"`
+	RunID          RunID                   `json:"run_id"`
+	Declared       RunEnvironmentPolicy    `json:"declared"`
+	PolicySHA256   SHA256                  `json:"policy_sha256"`
+	Snapshot       *RunEnvironmentSnapshot `json:"snapshot,omitempty"`
+	SnapshotSHA256 SHA256                  `json:"snapshot_sha256,omitempty"`
+	SamplingStatus string                  `json:"sampling_status"`
+	ObservedScope  string                  `json:"observed_scope"`
+	Attempts       []WorkerEnvironment     `json:"worker_attempts"`
+	Cleanup        string                  `json:"cleanup"`
+	CleanupGroups  []ProcessCleanup        `json:"process_groups"`
+}
+
+// RunEnvironmentSnapshot captures the frozen execution contract and the host
+// platform at run preparation. Actual process observations are separate.
+type RunEnvironmentSnapshot struct {
+	Version          int                  `json:"version"`
+	RunID            RunID                `json:"run_id"`
+	Kind             RunKind              `json:"run_kind"`
+	SpecSHA256       SHA256               `json:"spec_sha256"`
+	ExecutionPolicy  string               `json:"execution_policy"`
+	Platform         string               `json:"platform"`
+	Architecture     string               `json:"architecture"`
+	ChecksOnly       bool                 `json:"checks_only"`
+	VerificationOnly bool                 `json:"verification_only"`
+	Declared         RunEnvironmentPolicy `json:"declared"`
+}
+
+type RunEnvironmentSnapshotReceipt struct {
+	Scope    SHA256                 `json:"scope_sha256"`
+	Digest   SHA256                 `json:"snapshot_sha256"`
+	Snapshot RunEnvironmentSnapshot `json:"snapshot"`
 }
 
 type RunEnvironmentPolicy struct {

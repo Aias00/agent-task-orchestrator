@@ -17,6 +17,7 @@ import (
 )
 
 type Executor struct {
+	ActionPolicy        contract.ActionPolicy
 	Rows                ports.TaskRows
 	Runs                ports.LocalRunTx
 	Control             ports.LocalControlTx
@@ -253,7 +254,8 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		guidance = format.detail
 	}
 	var api *ports.APIError
-	if errors.As(err, &api) && (api.Code == ports.ErrLandingRepairBlocked || t.Spec.CheckFiles != nil && api.Code == ports.ErrGuardrailViolation) {
+	if errors.As(err, &api) && (api.Code == ports.ErrForbidden || api.Code == ports.ErrLandingRepairBlocked ||
+		t.Spec.CheckFiles != nil && api.Code == ports.ErrGuardrailViolation) {
 		guidance = api.Message
 	}
 	return x.block(ctx, codeOf(err, ports.ErrInternal), guidance)

@@ -10,22 +10,29 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-var declarations = []ports.CapabilityDeclaration{
-	{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
-	{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true},
-	{Name: "live_input", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true},
-	{Name: "worker", Provider: ports.ProviderClaude, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
-	{Name: "worker", Provider: ports.ProviderCursor, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
-	{Name: "worker", Provider: ports.ProviderPi, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
-	{Name: "worker", Provider: ports.ProviderDSH, Role: ports.ProcessWorker, Protocol: "headless_ndjson", Supported: true},
-	{Name: "reviewer", Provider: ports.ProviderCodex, Role: ports.ProcessReviewer, Protocol: "batch", Supported: true},
-	{Name: "reviewer", Provider: ports.ProviderClaude, Role: ports.ProcessReviewer, Protocol: "batch", Supported: true},
-	{Name: "reviewer", Provider: ports.ProviderAGY, Role: ports.ProcessReviewer, Protocol: "headless_json", Supported: true},
-	{Name: "reviewer", Provider: ports.ProviderACPX, Role: ports.ProcessReviewer, Protocol: "acp", Supported: true},
-}
+var declarations = func() []ports.CapabilityDeclaration {
+	var out []ports.CapabilityDeclaration
+	for _, capability := range contract.WorkerCapabilities() {
+		declaration := ports.CapabilityDeclaration{Name: "worker", Provider: capability.Provider,
+			Role: ports.ProcessWorker, Protocol: string(capability.Protocol), Supported: true}
+		out = append(out, declaration)
+		if capability.LiveInput {
+			declaration.Name = "live_input"
+			out = append(out, declaration)
+		}
+	}
+	return append(out,
+		ports.CapabilityDeclaration{Name: "reviewer", Provider: ports.ProviderCodex, Role: ports.ProcessReviewer, Protocol: "batch", Supported: true},
+		ports.CapabilityDeclaration{Name: "reviewer", Provider: ports.ProviderClaude, Role: ports.ProcessReviewer, Protocol: "batch", Supported: true},
+		ports.CapabilityDeclaration{Name: "reviewer", Provider: ports.ProviderAGY, Role: ports.ProcessReviewer, Protocol: "headless_json", Supported: true},
+		ports.CapabilityDeclaration{Name: "reviewer", Provider: ports.ProviderACPX, Role: ports.ProcessReviewer, Protocol: "acp", Supported: true},
+	)
+}()
 
 func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
-	return a.diagnose(ctx, req, declarations, !req.InspectOnly, nil)
+	report, err := a.diagnose(ctx, req, declarations, !req.InspectOnly, nil)
+	report.WorkerCapabilities = contract.WorkerCapabilities()
+	return report, err
 }
 
 func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration, probeIdentity bool, workerPolicy *ports.SandboxPolicy) (ports.DoctorReport, error) {
@@ -312,9 +319,11 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 	}
 	if !verificationOnly {
 		worker := contract.EffectiveWorker(spec.Contract)
-		protocol := string(worker.Transport)
+		capability, ok := contract.WorkerCapabilityFor(worker.Kind, worker.Transport)
+		if !ok {
+			return contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
 		if worker.Kind == ports.ProviderDSH {
-			protocol = "headless_ndjson"
 			policy := spec.Contract.Sandbox
 			if policy.NetworkAccess != nil && !*policy.NetworkAccess {
 				return contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -334,7 +343,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 				return contract.Error(ports.ErrUnsupportedCapability, nil)
 			}
 		}
-		if err := check(worker.Kind, ports.ProcessWorker, protocol); err != nil {
+		if err := check(worker.Kind, ports.ProcessWorker, string(capability.Protocol)); err != nil {
 			return err
 		}
 	}

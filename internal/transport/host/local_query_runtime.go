@@ -80,6 +80,9 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 	// Their inventory is only available to the local operator.
 	if c == auth.LocalCaller() {
 		journal, ok := q.App.Journal.(*sqlite.Requests)
+		if gated, hasPolicy := q.App.Journal.(landingJournal); hasPolicy {
+			journal, ok = gated.Requests, true
+		}
 		if !ok || journal == nil {
 			return ports.RuntimeReport{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}

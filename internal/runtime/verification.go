@@ -51,6 +51,14 @@ func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.Gua
 
 func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, ports.CheckSet, error) {
 	var set ports.CheckSet
+	for _, criterion := range r.task.Spec.Contract.Acceptance {
+		if criterion.Kind == ports.CommandCriterion {
+			if err := r.engine.ActionPolicy.Require(ports.PolicyHostCheck, &r.binding.Task.ID); err != nil {
+				return p, set, err
+			}
+			break
+		}
+	}
 	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
 		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec, Handoff: r.hostCheckReceipt}
 	if m := r.task.Spec.CheckFiles; m != nil {

@@ -43,6 +43,7 @@ func (h *RuntimeHost) Inspect(ctx context.Context, b ports.TaskBinding) (ports.S
 	if err != nil {
 		return ports.StatusView{}, false, err
 	}
+	row.Summary.Task.Node = b.Node
 	req := ports.StatusRequest{Target: ports.TaskTarget{TaskID: b.ID}}
 	view, err := h.Queries.status(ctx, req, row, run)
 	if err != nil {

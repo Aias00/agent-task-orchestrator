@@ -10,7 +10,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-var workerKinds = []string{"codex", "claude", "cursor", "pi", "dsh"}
 var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
 var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
@@ -20,16 +19,16 @@ var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_a
 func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
 	var out ports.AgentSelection
 	raw, _ := value.(object)
-	kinds, option := workerKinds, "transport"
+	option := "transport"
 	if reviewer {
-		kinds, option = reviewerKinds, "effort"
+		option = "effort"
 	}
 	bad := Error(invalidSpec, nil)
 	if !hasFields(raw, []string{"kind"}, []string{"model", option}) {
 		return out, nil, bad
 	}
 	kind, _ := raw["kind"].(string)
-	if !slices.Contains(kinds, kind) {
+	if reviewer && !slices.Contains(reviewerKinds, kind) {
 		return out, nil, bad
 	}
 	out.Kind = ports.ProviderKind(kind)
@@ -49,13 +48,17 @@ func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, err
 			}
 			out.Effort, doc["effort"] = &effort, effort
 		}
-	} else if transport, exists := raw["transport"]; exists {
-		if out.Kind != ports.ProviderCodex || transport != string(ports.WorkerAppServer) {
-			return out, nil, bad
-		}
-		out.Transport, doc["transport"] = ports.WorkerAppServer, transport
 	} else {
 		out.Transport = ports.WorkerBatch
+		if transport, exists := raw["transport"]; exists {
+			if transport != string(ports.WorkerAppServer) {
+				return out, nil, bad
+			}
+			out.Transport, doc["transport"] = ports.WorkerAppServer, transport
+		}
+		if _, ok := WorkerCapabilityFor(out.Kind, out.Transport); !ok {
+			return out, nil, bad
+		}
 	}
 	return out, doc, nil
 }
@@ -118,7 +121,8 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 	}
 	if value, exists := raw["quota_recovery"]; exists {
 		enabled, ok := value.(bool)
-		if !ok || enabled && (selection.Kind != ports.ProviderCodex || selection.Transport != ports.WorkerAppServer || selection.Model == nil) {
+		capability, _ := WorkerCapabilityFor(selection.Kind, selection.Transport)
+		if !ok || enabled && (!capability.QuotaRecovery || selection.Model == nil) {
 			return out, nil, ErrorDetail(invalidSpec, nil, "quota_recovery requires Codex app_server and an explicit agent model.")
 		}
 		out.QuotaRecovery, doc["quota_recovery"] = enabled, enabled

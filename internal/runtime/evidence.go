@@ -42,6 +42,11 @@ func ReadExecutionView(ctx context.Context, rows ports.TaskRows, material ports.
 	if err != nil {
 		return inputs, handoff, nil, err
 	}
+	if environment.snapshotError != nil {
+		// A bad environment receipt cannot authenticate an environment,
+		// but the independently bound run and input state remain readable.
+		return inputs, handoff, nil, nil
+	}
 	return inputs, handoff, environment.finish(run), nil
 }
 
