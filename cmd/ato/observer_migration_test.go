@@ -17,13 +17,11 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
-const observerFixtureHome = "observer-fixture-ato"
-
 func TestObserverDaemonStartStatusStop(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	requireNoError(t, err)
 	t.Setenv("HOME", root)
-	t.Setenv("ATO_HOME", filepath.Join(root, observerFixtureHome))
+	bindDetachedFixtureOwner(t, root)
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
 	for _, key := range []string{"ATO_REPO_ROOT", "ATO_REPO_ALIAS", "ATO_REPO_KEY", "ATO_ACTOR_FILE"} {
 		t.Setenv(key, "")

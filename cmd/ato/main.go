@@ -15,10 +15,10 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
-func main() { os.Exit(run()) }
+func main() { os.Exit(run(context.Background())) }
 
-func run() int {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+func run(ctx context.Context) int {
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
 	if code, handled := cli.RunStandalone(ctx, cli.Options{}, os.Args[1:]); handled {

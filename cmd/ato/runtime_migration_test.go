@@ -42,7 +42,8 @@ func newRuntimeCLI(t *testing.T, script string) runtimeCLI {
 	requireNoError(t, err)
 	repo := filepath.Join(root, "repo")
 	provider := filepath.Join(root, "fixture-codex")
-	for k, v := range map[string]string{"HOME": root, "ATO_HOME": filepath.Join(root, "ato"), "CODEX_HOME": filepath.Join(root, "codex"),
+	bindDetachedFixtureOwner(t, root)
+	for k, v := range map[string]string{"HOME": root, "CODEX_HOME": filepath.Join(root, "codex"),
 		"ATO_SUBMISSION_KIND": "agy", "ATO_REPO_ROOT": repo, "ATO_REPO_ALIAS": "fixture", "ATO_REPO_KEY": "", "ATO_CODEX_BIN": provider,
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "ATO_FIXTURE_ROOT": root} {
 		t.Setenv(k, v)
