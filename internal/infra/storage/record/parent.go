@@ -65,7 +65,7 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	if !strings.HasPrefix(string(id), "task-") {
 		return p, Error(ports.ErrLegacyTaskState)
 	}
-	if err := json.Unmarshal([]byte(state), &p.State); err != nil || p.State == nil || !json.Valid(p.SpecDoc) {
+	if err := json.Unmarshal([]byte(state), &p.State); err != nil || p.State == nil {
 		return p, Error(ports.ErrStateCorrupt)
 	}
 	if Get[int](p.State, "format_version") != 1 {
@@ -146,13 +146,17 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 			Instance ports.InstanceID `json:"instance_id"`
 		} `json:"capabilities"`
 		Order       []string      `json:"order"`
-		Max         int           `json:"max_parallel"`
 		Integration *ports.NodeID `json:"integration_node_id"`
 		Final       *ports.NodeID `json:"final_node_id"`
+	}
+	limit, auto, err := ports.FrozenParentParallelism(p.SpecDoc)
+	if err != nil {
+		return p, Error(ports.ErrStateCorrupt)
 	}
 	if err := json.Unmarshal(p.SpecDoc, &specWire); err != nil {
 		return p, Error(ports.ErrStateCorrupt)
 	}
+	p.Definition.MaxParallel, p.Definition.AutoParallel = limit, auto
 	p.Task.Repository = ports.Repository{Alias: specWire.Alias, Root: specWire.Root, Key: specWire.Key}
 	if p.Task.Repository.Root == "" {
 		var embedded struct {
@@ -187,7 +191,6 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	if e != nil {
 		return p, e
 	}
-	p.Definition.MaxParallel = specWire.Max
 	p.Definition.Integration, p.Definition.FinalExecution = specWire.Integration, specWire.Final
 	for _, n := range specWire.Nodes {
 		repo := p.Task.Repository
