@@ -326,7 +326,15 @@ func (p *Projector) Binding(b ports.AgentBinding) map[string]any {
 		out["worker"].(map[string]any)["model"] = *b.Worker.Model
 	}
 	if b.Reviewer != nil {
-		out["reviewer"] = map[string]any{"kind": string(b.Reviewer.Agent.Kind)}
+		agent := b.Reviewer.Agent
+		selection := map[string]any{"kind": agent.Kind}
+		if agent.Effort != nil {
+			selection["effort"] = *agent.Effort
+		}
+		if agent.Model != nil {
+			selection["model"] = *agent.Model
+		}
+		out["reviewer"] = map[string]any{"kind": string(agent.Kind), "agent": selection}
 	}
 	return out
 }

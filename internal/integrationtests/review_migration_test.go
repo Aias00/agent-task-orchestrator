@@ -40,11 +40,20 @@ type reviewRegression struct {
 
 func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any) *reviewRegression {
 	t.Helper()
+	return newPanelReviewRegression(t, reviewer, guardrails, false, false)
+}
+
+func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, published, designDoc bool) *reviewRegression {
+	t.Helper()
 	f := newLocal(t)
 	rr := &reviewRegression{localFixture: f}
 	must(t, os.Mkdir(f.repo.Root, 0700))
 	git := fixtureGit(t, f)
 	git(f.repo.Root, "init", "--object-format=sha1")
+	if designDoc {
+		must(t, os.WriteFile(filepath.Join(f.repo.Root, "README.md"), []byte("# Demo design\n"), 0600))
+		git(f.repo.Root, "add", "README.md")
+	}
 	git(f.repo.Root, "commit", "--allow-empty", "-m", "fixture base")
 	base := string(git(f.repo.Root, "rev-parse", "HEAD"))
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}
@@ -52,6 +61,9 @@ func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[s
 		"objective": "verify review settlement", "scope": "fixture", "authorization": "temporary files only", "max_attempts": 2,
 		"acceptance": []map[string]any{{"id": "fixture", "kind": "command", "description": "fixture check", "checks": [][]string{{"fixture-check"}}}},
 	}}
+	if published {
+		raw["worker_contract"].(map[string]any)["commit_on_completion"] = true
+	}
 	if reviewer != nil {
 		raw["reviewer"] = reviewer
 	}
@@ -185,6 +197,7 @@ func (r *reviewRegression) prepareRecheck(t *testing.T) {
 	id, err := contract.NewID("run")
 	must(t, err)
 	r.prep.ExpectedRowRevision, r.prep.RunID, r.prep.Kind = row.Revision, ports.RunID(id), ports.RunRecheck
+	r.prep.VerificationOnly = true
 	_, err = r.store.PrepareRun(r.ctx, r.prep)
 	must(t, err)
 }

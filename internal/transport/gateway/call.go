@@ -286,11 +286,7 @@ func missing(name string) error {
 }
 
 func mutationFromArgs(args map[string]any) ports.Mutation {
-	m := ports.Mutation{Target: ports.TaskTarget{TaskID: ports.TaskID(args["task_id"].(string))}}
-	if child, ok := args["child_task_id"].(string); ok {
-		c := ports.TaskID(child)
-		m.Target.ChildTaskID = &c
-	}
+	m := ports.Mutation{Target: targetFromArgs(args)}
 	if rid, ok := args["request_id"].(string); ok {
 		k := ports.RequestKey(rid)
 		m.Key = &k
@@ -308,7 +304,8 @@ func (g *Gateway) controlMutation(ctx context.Context, caller ports.Caller, fn c
 }
 
 func targetFromArgs(args map[string]any) ports.TaskTarget {
-	t := ports.TaskTarget{TaskID: ports.TaskID(args["task_id"].(string))}
+	id, _ := args["task_id"].(string)
+	t := ports.TaskTarget{TaskID: ports.TaskID(id)}
 	if child, ok := args["child_task_id"].(string); ok {
 		c := ports.TaskID(child)
 		t.ChildTaskID = &c
@@ -417,7 +414,7 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 	if err != nil {
 		return nil, err
 	}
-	return g.presentReviews(page), nil
+	return g.presentReviews(page, req), nil
 }
 
 func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {

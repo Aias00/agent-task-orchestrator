@@ -103,7 +103,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	fs.StringVar(&childID, "child-task-id", "", "")
 	fs.StringVar(&requestID, "request-id", "", "")
-	fs.StringVar(&questionID, "question-id", "", "")
+	fs.StringVar(&questionID, "question-id", questionID, "")
 	fs.StringVar(&answer, "answer", "", "")
 	fs.StringVar(&text, "text", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")

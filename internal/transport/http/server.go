@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -104,13 +107,15 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 		args[k] = v
 	}
 	if r.Method == "GET" {
-		seen := map[string]bool{}
-		for key, vals := range r.URL.Query() {
-			if len(vals) != 1 || seen[key] {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return nil, &ports.APIError{Code: ports.ErrUsage}
+		}
+		for key, vals := range query {
+			if _, bound := vars[key]; len(vals) != 1 || bound {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
-			seen[key] = true
-			if vals[0] == "true" || vals[0] == "false" {
+			if rt.Operation != ports.OpReviews && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]
@@ -173,7 +178,11 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request) {
 		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
 		return
 	}
-	doc := minimalOpenAPI(s.Ops)
+	doc, err := openAPIDocument(s.Ops)
+	if err != nil {
+		write(w, envelope.FromError(err))
+		return
+	}
 	write(w, envelope.OK(doc))
 }
 
@@ -189,12 +198,54 @@ func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-func minimalOpenAPI(ops map[ports.Operation]catalog.OperationMeta) map[string]any {
+func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta) (map[string]any, error) {
+	_, cluster := ops[ports.OpNodes]
+	operations, err := contract.Operations(cluster, false)
+	if err != nil {
+		return nil, err
+	}
+	schemas := make(map[ports.Operation]json.RawMessage)
+	for _, operation := range operations {
+		schemas[operation.Operation] = operation.Schema
+	}
 	paths := map[string]any{}
 	for _, rt := range catalog.RoutesFor(ops) {
 		entry := map[string]any{
 			"operationId": string(rt.Operation),
 			"description": ops[rt.Operation].Description,
+		}
+		switch rt.Operation {
+		case ports.OpSubmit, ports.OpValidate:
+			var schema map[string]any
+			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
+				return nil, err
+			}
+			if rt.Operation == ports.OpSubmit {
+				entry["parameters"] = []any{map[string]any{"name": "Idempotency-Key", "in": "header", "required": true,
+					"schema": schema["properties"].(map[string]any)["request_id"]}}
+				delete(schema["properties"].(map[string]any), "request_id")
+				schema["required"] = []string{"repo", "spec"}
+			}
+			entry["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": schema}}}
+		case ports.OpReviews:
+			var schema struct{ Properties map[string]json.RawMessage }
+			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
+				return nil, err
+			}
+			names := make([]string, 0, len(schema.Properties))
+			for name := range schema.Properties {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			params := make([]map[string]any, 0, len(names))
+			for _, name := range names {
+				location := "query"
+				if name == "task_id" {
+					location = "path"
+				}
+				params = append(params, map[string]any{"name": name, "in": location, "required": location == "path", "schema": schema.Properties[name]})
+			}
+			entry["parameters"] = params
 		}
 		method := strings.ToLower(rt.Method)
 		if block, ok := paths[rt.Path].(map[string]any); ok {
@@ -208,5 +259,5 @@ func minimalOpenAPI(ops map[ports.Operation]catalog.OperationMeta) map[string]an
 		"info":       map[string]any{"title": "ATO REST API", "version": "1"},
 		"paths":      paths,
 		"components": map[string]any{"securitySchemes": map[string]any{"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"}}},
-	}
+	}, nil
 }

@@ -180,6 +180,11 @@ func (a *Local) boundSubmission(ctx context.Context, c ports.Caller, id ports.Ta
 		return ports.TaskBinding{}, api(ports.ErrBindingChanged)
 	}
 	b.Repository.Alias = repo.Alias
+	// The authorized request journal is keyed by the submitting principal.
+	// Historical standalone task rows do not carry that principal.
+	if b.Owner == "" {
+		b.Owner = c.Principal
+	}
 	return b, nil
 }
 

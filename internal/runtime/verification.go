@@ -216,11 +216,11 @@ func wireVerdict(v *ports.ReviewVerdict) map[string]any {
 			"lines": f.Lines, "title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
 	}
 	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": findings,
-		"checked_items": v.CheckedItems, "residual_risks": v.Risks}
+		"checked_items": append([]string{}, v.CheckedItems...), "residual_risks": append([]string{}, v.Risks...)}
 	if v.Assessments != nil {
 		a := v.Assessments
 		verdict["assessments"] = map[string]any{"requirements": map[string]string{"conclusion": a.Requirements.Conclusion, "summary": a.Requirements.Summary},
-			"code_quality": map[string]string{"conclusion": a.CodeQuality.Conclusion, "summary": a.CodeQuality.Summary}, "missing_evidence": a.MissingEvidence}
+			"code_quality": map[string]string{"conclusion": a.CodeQuality.Conclusion, "summary": a.CodeQuality.Summary}, "missing_evidence": append([]string{}, a.MissingEvidence...)}
 	}
 	return verdict
 }

@@ -428,7 +428,8 @@ func (r *execution) drive(ctx context.Context) error {
 	}
 	r.dependency = receipt
 
-	if r.prep.Kind == ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {
+	if r.prep.Kind == ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion &&
+		(!r.prep.ChecksOnly || r.task.HostGit == nil || r.task.HostGit.State != ports.EffectApplied) {
 		return invalid(ports.ErrNotResumable)
 	}
 	maxAttempts := max(1, r.task.Spec.Contract.MaxAttempts)
