@@ -1,0 +1,211 @@
+package application
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+func intentFor(c ports.Caller, op ports.Operation, key *ports.RequestKey, args map[string]any, repo *ports.Repository,
+	task *ports.TaskBinding) (*ports.RequestIntent, error) {
+	if key == nil {
+		if !trustedLocal(c) {
+			return nil, api(ports.ErrUsage)
+		}
+		return nil, nil
+	}
+	if !contract.ValidRequestKey(string(*key)) {
+		return nil, api(ports.ErrUsage)
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	doc, digest, err := contract.LocalRequestDigest(op, raw, repo)
+	if err != nil {
+		return nil, err
+	}
+	i := ports.RequestIntent{Caller: c, Operation: op, Key: *key, Arguments: doc, Digest: digest, Binding: task}
+	if task != nil {
+		i.TaskID = &task.ID
+	}
+	return &i, nil
+}
+
+type retained[T any] struct {
+	Schema int             `json:"schema_version"`
+	OK     bool            `json:"ok"`
+	Data   T               `json:"data"`
+	Error  *ports.APIError `json:"error"`
+}
+
+func readRetained[T any](r ports.RequestRecord, legacy func(ports.JSONDocument) (T, error)) (T, error) {
+	var zero T
+	if r.State != ports.EffectApplied {
+		return zero, api(ports.ErrRequestUnresolved)
+	}
+	var out retained[T]
+	if err := json.Unmarshal(r.Result, &out); err != nil || out.Schema != ports.EnvelopeVersion {
+		return zero, api(ports.ErrStateCorrupt)
+	}
+	if !out.OK {
+		if out.Error == nil {
+			return zero, api(ports.ErrStateCorrupt)
+		}
+		return zero, out.Error
+	}
+	if legacy != nil {
+		return legacy(r.Result)
+	}
+	return out.Data, nil
+}
+
+func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, preflight func(context.Context) error,
+	effect func(context.Context) (T, error), recover func(context.Context, ports.RequestRecord) (T, error),
+	decode func(ports.JSONDocument) (T, error)) (T, error) {
+	var zero T
+	replay := func(ctx context.Context, r ports.RequestRecord) (T, error) {
+		if r.State == ports.EffectApplied {
+			return readRetained(r, decode)
+		}
+		if recover != nil {
+			return recover(ctx, r)
+		}
+		return zero, api(ports.ErrRequestUnresolved)
+	}
+	if i != nil {
+		if a.Journal == nil {
+			return zero, api(ports.ErrUnsupportedCapability)
+		}
+		old, err := a.Journal.FindRequest(ctx, *i)
+		if err != nil {
+			return zero, err
+		}
+		if old != nil {
+			return replay(ctx, *old)
+		}
+	}
+	if preflight != nil {
+		if err := preflight(ctx); err != nil {
+			if i != nil {
+				old, lookupErr := a.Journal.FindRequest(ctx, *i)
+				if lookupErr != nil {
+					return zero, lookupErr
+				}
+				if old != nil {
+					return replay(ctx, *old)
+				}
+			}
+			return zero, err
+		}
+	}
+	if i == nil {
+		return effect(ctx)
+	}
+	old, created, err := a.Journal.BeginRequest(ctx, *i)
+	if err != nil {
+		return zero, err
+	}
+	if !created {
+		return replay(ctx, old)
+	}
+	out, err := effect(ctx)
+	if err != nil {
+		return out, api(ports.ErrRequestUnresolved)
+	}
+	return retain(ctx, a, *i, out)
+}
+
+func retain[T any](ctx context.Context, a *Local, i ports.RequestIntent, out T) (T, error) {
+	raw, err := json.Marshal(retained[T]{Schema: ports.EnvelopeVersion, OK: true, Data: out})
+	if err != nil {
+		return out, err
+	}
+	call, cancel := rpc(context.WithoutCancel(ctx))
+	defer cancel()
+	if _, err = a.Journal.FinishRequest(call, i, raw); err != nil {
+		return out, api(ports.ErrRequestUnresolved)
+	}
+	return out, nil
+}
+
+func mutationIntent(c ports.Caller, op ports.Operation, m ports.Mutation, t ports.TaskRecord, args map[string]any) (*ports.RequestIntent, error) {
+	b := t.Summary.Task
+	args["task_id"] = b.ID
+	var repo *ports.Repository
+	if op == ports.OpInputAdd {
+		repo = &b.Repository
+	}
+	return intentFor(c, op, m.Key, args, repo, &b)
+}
+
+func decodeSubmit(binding ports.TaskBinding) func(ports.JSONDocument) (ports.SubmissionReceipt, error) {
+	return func(doc ports.JSONDocument) (ports.SubmissionReceipt, error) {
+		var wire struct {
+			Data struct {
+				Task      ports.TaskBinding
+				RunID     *ports.RunID
+				LegacyID  ports.TaskID `json:"task_id"`
+				LegacyRun *ports.RunID `json:"run_id"`
+				ActiveRun *ports.RunID `json:"active_run_id"`
+				Detail    ports.JSONDocument
+			}
+		}
+		if err := json.Unmarshal(doc, &wire); err != nil {
+			return ports.SubmissionReceipt{}, api(ports.ErrStateCorrupt)
+		}
+		w := wire.Data
+		id := w.Task.ID
+		if id == "" {
+			id = w.LegacyID
+		}
+		if id == "" || id != binding.ID {
+			return ports.SubmissionReceipt{}, api(ports.ErrBindingChanged)
+		}
+		run := w.RunID
+		if run == nil {
+			run = w.LegacyRun
+		}
+		if run == nil {
+			run = w.ActiveRun
+		}
+		return ports.SubmissionReceipt{Task: binding, RunID: run, Detail: w.Detail}, nil
+	}
+}
+
+func decodeControl(binding ports.TaskBinding) func(ports.JSONDocument) (ports.ControlReceipt, error) {
+	return func(doc ports.JSONDocument) (ports.ControlReceipt, error) {
+		var wire struct{ Data json.RawMessage }
+		if err := json.Unmarshal(doc, &wire); err != nil {
+			return ports.ControlReceipt{}, api(ports.ErrStateCorrupt)
+		}
+		var out ports.ControlReceipt
+		var legacy struct {
+			TaskID ports.TaskID `json:"task_id"`
+			Run    *ports.RunID `json:"run_id"`
+			Active *ports.RunID `json:"active_run_id"`
+		}
+		if json.Unmarshal(wire.Data, &out) != nil || json.Unmarshal(wire.Data, &legacy) != nil {
+			return out, api(ports.ErrStateCorrupt)
+		}
+		if out.Task.ID != "" && out.Task.ID != binding.ID || legacy.TaskID != "" && legacy.TaskID != binding.ID {
+			return ports.ControlReceipt{}, api(ports.ErrBindingChanged)
+		}
+		out.Task = binding
+		if out.State == "" {
+			out.State = ports.EffectApplied
+		}
+		if out.RunID == nil {
+			out.RunID = legacy.Run
+		}
+		if out.RunID == nil {
+			out.RunID = legacy.Active
+		}
+		if out.Detail == nil {
+			out.Detail = wire.Data
+		}
+		return out, nil
+	}
+}
