@@ -38,20 +38,38 @@ type reviewRegression struct {
 	onCheck     func(ports.ExecRequest) int
 }
 
-func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any) *reviewRegression {
+func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, workerOptions ...func(map[string]any)) *reviewRegression {
+	t.Helper()
+	return newPanelReviewRegression(t, reviewer, guardrails, false, false, workerOptions...)
+}
+
+func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, published, designDoc bool, workerOptions ...func(map[string]any)) *reviewRegression {
 	t.Helper()
 	f := newLocal(t)
 	rr := &reviewRegression{localFixture: f}
 	must(t, os.Mkdir(f.repo.Root, 0700))
 	git := fixtureGit(t, f)
 	git(f.repo.Root, "init", "--object-format=sha1")
-	git(f.repo.Root, "commit", "--allow-empty", "-m", "fixture base")
+	must(t, os.WriteFile(filepath.Join(f.repo.Root, "app.py"), []byte("# fixture baseline\n"), 0600))
+	readme := "# fixture\n"
+	if designDoc {
+		readme = "# Demo design\n"
+	}
+	must(t, os.WriteFile(filepath.Join(f.repo.Root, "README.md"), []byte(readme), 0600))
+	git(f.repo.Root, "add", "app.py", "README.md")
+	git(f.repo.Root, "commit", "-m", "fixture base")
 	base := string(git(f.repo.Root, "rev-parse", "HEAD"))
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: os.Getenv("ATO_HOME")}
 	raw := map[string]any{"schema_version": 1, "repo": f.repo.Alias, "base_ref": base, "worker_contract": map[string]any{
 		"objective": "verify review settlement", "scope": "fixture", "authorization": "temporary files only", "max_attempts": 2,
 		"acceptance": []map[string]any{{"id": "fixture", "kind": "command", "description": "fixture check", "checks": [][]string{{"fixture-check"}}}},
 	}}
+	if published {
+		raw["worker_contract"].(map[string]any)["commit_on_completion"] = true
+	}
+	for _, apply := range workerOptions {
+		apply(raw["worker_contract"].(map[string]any))
+	}
 	if reviewer != nil {
 		raw["reviewer"] = reviewer
 	}
@@ -85,7 +103,7 @@ func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[s
 		}
 		return result, nil
 	})}
-	rr.engine = runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Control: f.store, Verify: f.store, Proof: f.store, Inspector: f.process, Worktrees: repository, Products: repository,
+	rr.engine = runtime.Executor{Rows: f.store, Runs: f.store, Publication: f.store, Material: f.store, Control: f.store, Verify: f.store, Proof: f.store, Inspector: f.process, Worktrees: repository, Products: repository,
 		Locks: platform.Locks{}, Codec: codec, Checks: checks, Packages: verification.Packages{Git: repository, Exec: platform.Executor{}, Env: []string{}},
 		Workers:   map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: fixtureWorkerFunc(func(req ports.WorkerRequest) ports.WorkerResult { rr.workerCalls++; return rr.onWorker(req) })},
 		Reviewers: map[ports.ProviderKind]ports.ReviewAdapter{ports.ProviderCodex: adapter, ports.ProviderClaude: adapter, ports.ProviderAGY: adapter},
@@ -185,12 +203,13 @@ func (r *reviewRegression) prepareRecheck(t *testing.T) {
 	id, err := contract.NewID("run")
 	must(t, err)
 	r.prep.ExpectedRowRevision, r.prep.RunID, r.prep.Kind = row.Revision, ports.RunID(id), ports.RunRecheck
+	r.prep.VerificationOnly = true
 	_, err = r.store.PrepareRun(r.ctx, r.prep)
 	must(t, err)
 }
 
 func TestReviewGuardrailsPrecedeHostChecksOnRunAndRecheck(t *testing.T) {
-	rr := newReviewRegression(t, nil, map[string]any{"protected_paths": []string{"app.py"}})
+	rr := newReviewRegression(t, nil, map[string]any{"protected_paths": []string{"app.py"}}, func(c map[string]any) { c["max_attempts"] = 1 })
 	rr.onCheck = func(ports.ExecRequest) int { t.Fatal("protected edit reached check"); return 0 }
 	for i := range 2 {
 		if i != 0 {

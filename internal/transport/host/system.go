@@ -62,15 +62,6 @@ func GuestTest(ctx context.Context, layout Layout, argv []string) (ports.Process
 		return empty, err
 	}
 	exec := platform.Executor{Inspector: platform.Inspector{}}
-	result, err := exec.Run(ctx, ports.ExecRequest{Role: ports.ProcessCheck, Directory: cwd,
-		NewSession: true, Env: []string{"PATH=/usr/bin:/bin", "LC_ALL=C"},
-		Argv: []string{"/usr/bin/git", "rev-parse", "--show-prefix"}}, ports.ExecHooks{})
-	if err != nil {
-		return empty, err
-	}
-	if result.Code != platform.OK || string(result.Stdout) != "\n" {
-		return empty, contract.Error(ports.ErrUsage, nil)
-	}
 	tester := platform.GuestTester{ATOHome: layout.Home, Settings: cfg.Guest, Exec: exec}
 	return tester.RunGuestTest(ctx, ports.GuestTestRequest{Worktree: filepath.Clean(cwd), Argv: argv}, ports.ExecHooks{})
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
@@ -345,7 +346,7 @@ func (h *RuntimeHost) Finalize(ctx context.Context, row ports.TaskRecord, fence 
 
 // NewLauncher builds the durable child-process launcher used by local admission.
 func NewLauncher(store *sqlite.Local, layout Layout, exe string) *runtime.Launcher {
-	env := os.Environ()
+	env := provider.ControllerEnvironment(os.Environ(), credentialNames())
 	return &runtime.Launcher{
 		Rows:        store,
 		Runs:        store,

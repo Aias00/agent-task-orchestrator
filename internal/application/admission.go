@@ -51,6 +51,17 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if err != nil {
 		return out, err
 	}
+	if parent, ok := a.Parent.(*ParentCommands); ok && intent != nil {
+		// Parent rows also reserve keys for submissions written before the
+		// shared journal covered the local DAG.
+		prior, err := parent.Service.Authority.FindParentRequest(call, *intent)
+		if err != nil {
+			return out, err
+		}
+		if prior != nil {
+			return out, api(ports.ErrRequestConflict)
+		}
+	}
 	var task ports.TaskRecord
 	var prep ports.RunPreparation
 
@@ -81,18 +92,22 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		id := *old.Intent.TaskID
 		b, err := a.boundSubmission(ctx, c, id, repo)
 		if isCode(err, ports.ErrNotFound) {
-			return out, api(ports.ErrRequestUnresolved)
+			// An interrupted submit may reserve its ID before a task exists.
+			// A retained task must still pass the current task grant.
+			if _, lookupErr := a.Rows.Task(ctx, id); isCode(lookupErr, ports.ErrNotFound) {
+				return out, contract.Error(ports.ErrRequestUnresolved, &id)
+			}
 		}
 		if err != nil {
 			return out, err
 		}
 		run, err := a.preparedRequest(ctx, b, old)
 		if err != nil || run.Kind != ports.RunInitial {
-			return out, api(ports.ErrRequestUnresolved)
+			return out, contract.Error(ports.ErrRequestUnresolved, &id)
 		}
 		l, err := a.reconcileLaunch(ctx, run)
 		if err != nil {
-			return out, err
+			return out, contract.Error(ports.ErrRequestUnresolved, &id)
 		}
 		return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b, RunID: &run.Binding.RunID, Detail: launchDetail(l)})
 	}
@@ -180,6 +195,11 @@ func (a *Local) boundSubmission(ctx context.Context, c ports.Caller, id ports.Ta
 		return ports.TaskBinding{}, api(ports.ErrBindingChanged)
 	}
 	b.Repository.Alias = repo.Alias
+	// The authorized request journal is keyed by the submitting principal.
+	// Historical standalone task rows do not carry that principal.
+	if b.Owner == "" {
+		b.Owner = c.Principal
+	}
 	return b, nil
 }
 
@@ -192,6 +212,9 @@ func canWait(doc ports.JSONDocument) bool {
 
 func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
+	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
+		return out, api(ports.ErrUsage)
+	}
 	call, cancel := rpc(ctx)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
@@ -203,9 +226,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	if req.Foreground && !trustedLocal(c) {
 		return out, api(ports.ErrForbidden)
-	}
-	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
-		return out, api(ports.ErrUsage)
 	}
 	args := map[string]any{}
 	if req.LegacyTimeoutSeconds != nil {
@@ -224,6 +244,19 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
+		active, err := a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
+		if err != nil {
+			return err
+		}
+		if active != nil {
+			run, err := a.Rows.Run(ctx, *active)
+			if err != nil {
+				return err
+			}
+			if run.State != ports.RunSettled || run.Child != nil {
+				return api(ports.ErrBusy)
+			}
+		}
 		if t.Worktree == nil || t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input" {
 			return api(ports.ErrNotResumable)
 		}
@@ -266,12 +299,11 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if err != nil {
 			return err
 		}
-		frozen := t.Spec
-		if req.LegacyTimeoutSeconds != nil && kind == ports.RunResume {
-			frozen.Contract.LegacyTimeoutSeconds = req.LegacyTimeoutSeconds
-		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
-			Frozen: frozen, Worktree: &wt, Request: intent}
+			Frozen: t.Spec, Worktree: &wt, Request: intent}
+		if kind == ports.RunResume {
+			prep.LegacyTimeoutOverride = req.LegacyTimeoutSeconds
+		}
 		return nil
 	}
 	effect := func(ctx context.Context) (ports.ControlReceipt, error) {

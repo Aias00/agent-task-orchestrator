@@ -1,0 +1,538 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+)
+
+type runtimeCLI struct {
+	root, repo, bin string
+	store           *sqlite.Local
+}
+
+func newRuntimeCLI(t *testing.T, script string) runtimeCLI {
+	t.Helper()
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	requireNoError(t, err)
+	exe, err := os.Executable()
+	requireNoError(t, err)
+	repo := filepath.Join(root, "repo")
+	provider := filepath.Join(root, "fixture-codex")
+	for k, v := range map[string]string{"HOME": root, "ATO_HOME": filepath.Join(root, "ato"), "CODEX_HOME": filepath.Join(root, "codex"),
+		"ATO_SUBMISSION_KIND": "agy", "ATO_REPO_ROOT": repo, "ATO_REPO_ALIAS": "fixture", "ATO_REPO_KEY": "", "ATO_CODEX_BIN": provider,
+		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "ATO_FIXTURE_ROOT": root} {
+		t.Setenv(k, v)
+	}
+	// The subprocess helper receives this through the process environment,
+	// and every provider path points to the synthetic command.
+	requireNoError(t, os.WriteFile(provider, []byte("#!/bin/sh\n"+script), 0700))
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+	}
+	git("init", "--quiet", "--template=", "--object-format=sha1", repo)
+	requireNoError(t, os.WriteFile(filepath.Join(repo, "README.md"), []byte("fixture\n"), 0600))
+	git("-C", repo, "add", "README.md")
+	git("-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@invalid", "commit", "--quiet", "-m", "initial")
+	f := runtimeCLI{root: root, repo: repo, bin: exe}
+	f.call(t, "system", "initialize", "--confirm")
+	store, err := sqlite.OpenLocal(t.Context(), host.LayoutFromEnv().TasksDB, contract.Codec{}, "fixture", false)
+	requireNoError(t, err)
+	t.Cleanup(func() { requireNoError(t, store.Close()) })
+	f.store = store
+	return f
+}
+
+func (f runtimeCLI) call(t *testing.T, args ...string) json.RawMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--ato-cli-fixture"}, args...)...)
+	cmd.Dir = f.root
+	raw, err := cmd.Output()
+	var reply envelope.Result
+	if unmarshal := json.Unmarshal(raw, &reply); err != nil || unmarshal != nil || !reply.OK {
+		t.Fatalf("ato %q: %v: %s", args, err, raw)
+	}
+	return reply.Data
+}
+
+func (f runtimeCLI) spec(t *testing.T, worker, reviewer string) []string {
+	t.Helper()
+	name := filepath.Join(f.root, "spec.json")
+	doc := fmt.Sprintf(`{"schema_version":1,"repo":%q,"base_ref":"HEAD","worker_contract":%s%s}`, f.repo, worker, reviewer)
+	requireNoError(t, os.WriteFile(name, []byte(doc), 0600))
+	return []string{"--repo", f.repo, "--spec", name}
+}
+
+const fixtureWorkerOK = `printf '%s\n' '{"status":"completed","summary":"fixture","blocker":"","next_step":""}' > "$destination"`
+const fixtureFindOutput = `while [ "$#" -gt 0 ]; do
+ if [ "$1" = "-o" ]; then destination="$2"; shift; fi
+ shift
+done
+`
+
+func value[T any](t *testing.T, raw json.RawMessage) T {
+	t.Helper()
+	var v T
+	requireNoError(t, json.Unmarshal(raw, &v))
+	return v
+}
+
+func runtimeTaskID(t *testing.T, raw json.RawMessage) ports.TaskID {
+	t.Helper()
+	id := value[struct {
+		ID ports.TaskID `json:"task_id"`
+	}](t, raw).ID
+	if !contract.ValidID(string(id), "task") {
+		t.Fatalf("missing task ID: %s", raw)
+	}
+	return id
+}
+
+func requireRuntimeState(t *testing.T, f runtimeCLI, id ports.TaskID, state ports.TaskState, reason ports.ErrorCode) ports.TaskRecord {
+	t.Helper()
+	row, err := f.store.Task(t.Context(), id)
+	requireNoError(t, err)
+	var blocker ports.ErrorCode
+	if row.Summary.Blocker != nil {
+		blocker = *row.Summary.Blocker
+	}
+	if row.Summary.State != state || blocker != reason {
+		t.Fatalf("state=%s/%s, want %s/%s", row.Summary.State, blocker, state, reason)
+	}
+	return row
+}
+
+func TestRuntimeCLILifecycle(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+`printf 'hi\n' > hello.txt
+`+fixtureWorkerOK)
+	args := f.spec(t, `{"objective":"Produce hello.txt","scope":"hello.txt","authorization":"local fixture",
+	"acceptance":[{"id":"hello","kind":"command","description":"hello exists","checks":[["/bin/sh","-c","test \"$(cat hello.txt)\" = hi"]]},
+	{"id":"user-ok","kind":"manual","description":"User sign-off"}]}`, "")
+	preview := f.call(t, append([]string{"project", "validate"}, args...)...)
+	task := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
+	row := requireRuntimeState(t, f, task, "completed", "")
+	if !strings.Contains(string(preview), string(row.Spec.Digest)) {
+		t.Fatalf("validate digest differed: %s", preview)
+	}
+	run, err := f.store.ActiveRunID(t.Context(), task)
+	requireNoError(t, err)
+	checks, err := f.store.CurrentChecks(t.Context(), task, run)
+	requireNoError(t, err)
+	if len(checks) != 1 || checks[0].State != "passed" {
+		t.Fatalf("check receipts: %+v", checks)
+	}
+	status := f.call(t, "status", string(task))
+	if !strings.Contains(string(status), `"origin":"agy"`) || !strings.Contains(string(status), `"state":"unsupported"`) {
+		t.Fatalf("AGY notice: %s", status)
+	}
+	if listed := f.call(t, "list", "--repo", f.repo); !strings.Contains(string(listed), string(task)) {
+		t.Fatalf("list missed task: %s", listed)
+	}
+	diff := f.call(t, "project", "diff", string(task), "--stat")
+	if !strings.Contains(string(diff), "hello.txt") || strings.Contains(string(diff), "+hi") {
+		t.Fatalf("stat diff: %s", diff)
+	}
+	trace := f.call(t, "project", "trace", string(task))
+	if !strings.Contains(string(trace), "checks_finished") {
+		t.Fatalf("missing check settlement: %s", trace)
+	}
+	f.call(t, "project", "recheck", string(task), "--checks-only")
+	requireRuntimeState(t, f, task, "completed", "")
+	f.call(t, "accept", string(task))
+	row = requireRuntimeState(t, f, task, "completed", "")
+	if row.Acceptance == nil || !strings.Contains(string(row.Acceptance.Detail), `"disposition":"accepted"`) {
+		t.Fatalf("acceptance missing: %+v", row.Acceptance)
+	}
+	path := row.Worktree.Path
+	f.call(t, "project", "cleanup", string(task), "--confirm")
+	row = requireRuntimeState(t, f, task, "completed", "")
+	if _, err := os.Stat(path); row.WorktreeState != "removed" || !os.IsNotExist(err) {
+		t.Fatalf("cleanup state=%s, stat=%v", row.WorktreeState, err)
+	}
+}
+
+func TestRuntimeCLIGuardrailStopResume(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+`if [ -e "$ATO_FIXTURE_ROOT/repair" ]; then
+ printf 'fixture\n' > README.md
+ printf 'repair\n' > app.py
+else
+ printf 'protected edit\n' > README.md
+fi
+`+fixtureWorkerOK)
+	args := f.spec(t, `{"objective":"Edit app.py without touching README","scope":"app.py","authorization":"local fixture","max_attempts":1,
+		"acceptance":[{"id":"check","kind":"command","description":"pass","checks":[["/usr/bin/true"]]}]}`, `,"guardrails":{"protected_paths":["README.md"]}`)
+	task := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
+	blocked := requireRuntimeState(t, f, task, "blocked", ports.ErrGuardrailViolation)
+	f.call(t, "stop", string(task))
+	requireRuntimeState(t, f, task, "stopped", ports.ErrStopped)
+	requireNoError(t, os.WriteFile(filepath.Join(f.root, "repair"), nil, 0600))
+	f.call(t, "resume", string(task), "--foreground")
+	done := requireRuntimeState(t, f, task, "completed", "")
+	if blocked.Spec.Digest != done.Spec.Digest || blocked.Worktree.Path != done.Worktree.Path {
+		t.Fatal("resume changed frozen binding")
+	}
+}
+
+func TestRuntimeBackgroundGroups(t *testing.T) {
+	for _, kind := range []string{"worker", "reviewer", "check", "sigterm", "fast"} {
+		t.Run(kind, func(t *testing.T) {
+			// Both the leader and a descendant ignore TERM so group escalation
+			// is observable. The real CLI owns the executor in its own session.
+			const linger = `trap '' TERM
+/bin/sleep 60 &
+descendant=$!
+printf '%s %s\n' "$$" "$descendant" > "$ATO_FIXTURE_ROOT/pids"
+wait "$descendant"
+`
+			script := fixtureFindOutput + fixtureWorkerOK
+			switch kind {
+			case "worker", "sigterm":
+				script = linger
+			case "reviewer":
+				script = `if [ "$2" = "--sandbox" ] && [ "$3" = "read-only" ]; then
+` + linger + `else
+` + script + `
+fi`
+			}
+			f := newRuntimeCLI(t, script)
+			base := `{"objective":"Fixture","scope":"local","authorization":"synthetic only","max_attempts":1,
+				"acceptance":[{"id":"check","kind":"command","description":"fixture","checks":%s}]}`
+			checks := "[[\"/usr/bin/true\"]]"
+			reviewer := ""
+			if kind == "reviewer" {
+				reviewer = `,"reviewer":{"agent":{"kind":"codex"}}`
+			}
+			if kind == "check" {
+				check := filepath.Join(f.root, "fixture-check")
+				requireNoError(t, os.WriteFile(check, []byte("#!/bin/sh\n"+linger), 0700))
+				checks = fmt.Sprintf("[[%q]]", check)
+			}
+			if kind == "worker" {
+				system := f.call(t, "system", "status")
+				policy := f.call(t, "system", "notification-policy", "--repo", f.repo)
+				doctor := f.call(t, "agent", "doctor")
+				if !strings.Contains(string(system), `"schema_version":2`) || !strings.Contains(string(policy), `"repo_muted":false`) ||
+					!strings.Contains(string(policy), `"notifications_enabled":true`) || !strings.Contains(string(doctor), `"codex"`) {
+					t.Fatalf("unexpected system, policy or doctor output: %s %s %s", system, policy, doctor)
+				}
+			}
+			args := f.spec(t, fmt.Sprintf(base, checks), reviewer)
+			id := runtimeTaskID(t, f.call(t, append([]string{"run"}, args...)...))
+			active, err := f.store.ActiveRunID(t.Context(), id)
+			requireNoError(t, err)
+			if active == nil {
+				t.Fatal("no active run")
+			}
+			var run ports.RunRecord
+			var pids [2]int
+			inspector := platform.Inspector{}
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				raw, _ := os.ReadFile(filepath.Join(f.root, "pids"))
+				if len(strings.Fields(string(raw))) == 2 {
+					for i, field := range strings.Fields(string(raw)) {
+						pids[i], err = strconv.Atoi(field)
+						requireNoError(t, err)
+					}
+				}
+				run, err = f.store.Run(t.Context(), *active)
+				requireNoError(t, err)
+				if kind == "fast" && run.State == ports.RunSettled || run.Child != nil && run.Child.PID == pids[0] && pids[1] > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					raw, _ := os.ReadFile(filepath.Join(host.LayoutFromEnv().RuntimeRoot, string(id), string(*active), "runner.log"))
+					t.Fatalf("fixture did not start: %+v; %q", run, raw)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if kind == "fast" {
+				// Parent can retry the original registration after a rapid
+				// settlement. It must not put the run back into running.
+				err = f.store.MarkRunStarted(t.Context(), ports.RunClaim{TaskID: id, RunID: *active, Identity: *run.Executor, LaunchToken: run.Launch.Intent.Token})
+				if err == nil {
+					t.Fatal("late startup was accepted")
+				}
+				requireRuntimeState(t, f, id, "completed", "")
+				return
+			}
+			identities := []ports.ProcessIdentity{*run.Child}
+			descendant, err := inspector.Identify(t.Context(), pids[1])
+			requireNoError(t, err)
+			identities = append(identities, descendant)
+			group := ports.ProcessGroup{Leader: *run.Child, PGID: run.Child.PID, Witnesses: identities}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, _ = inspector.StopOwnedGroup(ctx, group, time.Millisecond)
+			})
+			childGroup, err := syscall.Getpgid(run.Child.PID)
+			requireNoError(t, err)
+			executorGroup, err := syscall.Getpgid(run.Executor.PID)
+			requireNoError(t, err)
+			if childGroup != run.Child.PID || childGroup == executorGroup {
+				t.Fatal("child is not in a separate group")
+			}
+			if kind == "worker" {
+				q := f.call(t, "agent", "ask", string(id), "--kind", "clarification", "--question", "Confirm?", "--reason", "fixture")
+				if !strings.Contains(string(q), `"state":"open"`) {
+					t.Fatalf("question missing: %s", q)
+				}
+			}
+			if kind == "sigterm" {
+				requireNoError(t, syscall.Kill(run.Executor.PID, syscall.SIGTERM))
+			} else {
+				f.call(t, "stop", string(id))
+			}
+			deadline = time.Now().Add(9 * time.Second)
+			for {
+				run, err = f.store.Run(t.Context(), *active)
+				requireNoError(t, err)
+				if run.State == ports.RunSettled {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("run did not settle: %+v", run)
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			want, reason := ports.TaskState("stopped"), ports.ErrStopped
+			if kind == "worker" || kind == "sigterm" {
+				want, reason = "blocked", ports.ErrExecutionUnknown
+			}
+			row := requireRuntimeState(t, f, id, want, reason)
+			recovery, err := f.store.RecoveryEvidence(t.Context(), id, *active)
+			requireNoError(t, err)
+			if !row.Stop || run.Child != nil || (len(recovery) > 0) != (want == "blocked") {
+				t.Fatalf("stop evidence: %+v run=%+v recovery=%s", row.Summary, run, recovery)
+			}
+			for _, identity := range identities {
+				observed, err := inspector.Inspect(t.Context(), identity)
+				requireNoError(t, err)
+				if observed.Disposition == ports.ProcessLive || observed.Disposition == ports.ProcessUnknown {
+					t.Fatalf("unreaped fixture: %+v", observed)
+				}
+			}
+		})
+	}
+}
+
+func TestRuntimeCLISpecGuardrailAndReviewerNormalization(t *testing.T) {
+	f := newRuntimeCLI(t, fixtureFindOutput+fixtureWorkerOK)
+	worker := `{"objective":"Fixture","scope":"local","authorization":"fixture","acceptance":[{"id":"check","kind":"command","description":"check","checks":[["/usr/bin/true"]]}]}`
+	args := f.spec(t, worker, `,"guardrails":{"protected_paths":["README.md"],"forbid_delete_paths":["app.py"]},"reviewer":{"agent":{"kind":"codex"},"design_docs":["README.md"],"checklist":["Check tests"]}`)
+	raw := f.call(t, append([]string{"project", "validate"}, args...)...)
+	preview := value[map[string]any](t, raw)
+	if !contract.ValidSHA(ports.SHA256(fmt.Sprint(preview["spec_sha256"]))) || preview["repo"] != f.repo {
+		t.Fatalf("invalid preview: %s", raw)
+	}
+	data, err := os.ReadFile(args[3])
+	requireNoError(t, err)
+	codec := contract.Codec{Exec: platform.Executor{}}
+	spec, err := codec.NormalizeTask(t.Context(), ports.SpecNormalization{Source: ports.SpecSource{LocalRepoPath: f.repo, SpecDirectory: f.root, RawSpec: data}})
+	requireNoError(t, err)
+	if preview["spec_sha256"] != string(spec.Digest) || !slices.Equal(spec.Guardrails.ProtectedPaths, []string{"README.md"}) ||
+		!slices.Equal(spec.Guardrails.ForbidDeletePaths, []string{"app.py"}) || spec.Reviewer == nil ||
+		!strings.Contains(string(spec.Reviewer.Document), `"path":"README.md"`) {
+		t.Fatalf("CLI preview differs from normalized guardrails or reviewer: %s / %s", raw, spec.Document)
+	}
+	for _, tc := range []struct {
+		replace, with string
+		code          ports.ErrorCode
+	}{
+		{`"schema_version":1`, `"schema_version":99`, ports.ErrUnsupportedVersion},
+		{`"protected_paths":["README.md"]`, `"protected_paths":["../escape"]`, ports.ErrInvalidSpec},
+	} {
+		requireNoError(t, os.WriteFile(args[3], []byte(strings.Replace(string(data), tc.replace, tc.with, 1)), 0600))
+		cmd := exec.CommandContext(t.Context(), f.bin, append([]string{"--ato-cli-fixture", "project", "validate"}, args...)...)
+		cmd.Dir = f.root
+		raw, err := cmd.Output()
+		repl := value[envelope.Result](t, raw)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || repl.Error == nil || repl.Error.Code != tc.code {
+			t.Fatalf("invalid spec: exit=%v output=%s", err, raw)
+		}
+	}
+}
+
+type timeoutReceipt struct {
+	Run             ports.RunID `json:"run_id"`
+	Seconds         *int64      `json:"timeout_seconds"`
+	Source          *string     `json:"timeout_source"`
+	ExecutionPolicy string      `json:"execution_policy"`
+	Deadline        *float64    `json:"execution_deadline"`
+}
+
+func TestRuntimeCLILegacyTimeoutReceiptsAndBackground(t *testing.T) {
+	for _, mode := range []string{"omitted", "explicit600", "explicit42", "legacy_background"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRuntimeCLI(t, fixtureFindOutput+`/bin/cat > "$ATO_FIXTURE_ROOT/prompt"
+printf '%s\n' '{"status":"blocked","summary":"fixture blocked","blocker":"FIXTURE","next_step":""}' > "$destination"
+`)
+			worker := `{"objective":"Fixture","scope":"local","authorization":"fixture","max_attempts":1,
+				"acceptance":[{"id":"check","kind":"command","description":"check sequence","checks":[["fixture"," two words ","世界"],["fixture","--order","β"]]}]%s}`
+			var duration *int64
+			var source *string
+			field := ""
+			switch mode {
+			case "explicit600", "explicit42", "legacy_background":
+				seconds := int64(600)
+				if mode == "explicit42" {
+					seconds = 42
+				}
+				duration = &seconds
+				label := "spec"
+				source = &label
+				field = fmt.Sprintf(`,"timeout_seconds":%d`, seconds)
+			}
+			args := f.spec(t, fmt.Sprintf(worker, field), `,"guardrails":{"protected_paths":["README.md"]}`)
+			preview := f.call(t, append([]string{"project", "validate"}, args...)...)
+			var options []string
+			options = append([]string{"run", "--foreground"}, args...)
+			id := runtimeTaskID(t, f.call(t, options...))
+			frozen := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
+			if !strings.Contains(string(preview), string(frozen.Spec.Digest)) {
+				t.Fatalf("preview digest mismatch: %s", preview)
+			}
+			db, err := sql.Open("sqlite", host.LayoutFromEnv().TasksDB)
+			requireNoError(t, err)
+			defer db.Close()
+			if mode == "legacy_background" {
+				_, err = db.Exec("UPDATE tasks SET spec_timeout_source=NULL WHERE id=?", id)
+				requireNoError(t, err)
+				_, err = db.Exec("UPDATE runs SET timeout_seconds=NULL,timeout_source=NULL WHERE task_id=?", id)
+				requireNoError(t, err)
+				legacy := "legacy"
+				source = &legacy
+			}
+			requireNoError(t, os.WriteFile(args[3], []byte("{}"), 0600))
+			pairs := []struct {
+				seconds *int64
+				source  *string
+			}{{duration, source}}
+			assertReceipt := func(pair struct {
+				seconds *int64
+				source  *string
+			}, isResume bool) {
+				t.Helper()
+				raw := f.call(t, "status", string(id))
+				status := value[struct {
+					Execution timeoutReceipt
+					History   []timeoutReceipt `json:"run_history"`
+				}](t, raw)
+				if status.Execution.ExecutionPolicy != ports.ObserverOnly || status.Execution.Deadline != nil ||
+					!reflect.DeepEqual(status.Execution.Seconds, pair.seconds) || !reflect.DeepEqual(status.Execution.Source, pair.source) {
+					t.Fatalf("wrong execution receipt: %s", raw)
+				}
+				if len(status.History) != len(pairs) {
+					t.Fatalf("missing history: %s", raw)
+				}
+				for i, r := range status.History {
+					if !reflect.DeepEqual(r.Seconds, pairs[i].seconds) || !reflect.DeepEqual(r.Source, pairs[i].source) {
+						t.Fatalf("wrong history row %d: %+v", i, r)
+					}
+				}
+				prompt, err := os.ReadFile(filepath.Join(f.root, "prompt"))
+				requireNoError(t, err)
+				for _, s := range []string{`["fixture"," two words ","世界"],["fixture","--order","β"]`, `"protected_paths":["README.md"]`,
+					"The ATO host runs independent acceptance checks."} {
+					if !strings.Contains(string(prompt), s) {
+						t.Fatalf("frozen material lost %q: %s", s, prompt)
+					}
+				}
+				if strings.Contains(string(prompt), "ATO handoff") != isResume {
+					t.Fatal("wrong run handoff")
+				}
+			}
+			assertReceipt(pairs[0], false)
+			overridden := "resume_override"
+			for i, flag := range []string{"3600", "", "0", "86400"} {
+				argv := []string{"resume", string(id)}
+				if mode != "legacy_background" || i > 1 {
+					argv = append(argv, "--foreground")
+				}
+				pair := pairs[0]
+				if flag != "" {
+					argv = append(argv, "--timeout-seconds="+flag)
+					sec, err := strconv.ParseInt(flag, 10, 64)
+					requireNoError(t, err)
+					pair.seconds, pair.source = &sec, &overridden
+				}
+				f.call(t, argv...)
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					current, err := f.store.Task(t.Context(), id)
+					requireNoError(t, err)
+					if current.Summary.State == "blocked" {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("background resume did not settle: %+v", current.Summary)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				pairs = append(pairs, pair)
+				assertReceipt(pair, true)
+			}
+			current := requireRuntimeState(t, f, id, "blocked", "WORKER_BLOCKED")
+			if !reflect.DeepEqual(current.Spec.Document, frozen.Spec.Document) || current.Spec.Digest != frozen.Spec.Digest ||
+				current.Worktree.Path != frozen.Worktree.Path || current.Worktree.Ref != frozen.Worktree.Ref || current.Spec.Base != frozen.Spec.Base {
+				t.Fatal("legacy timeout changed frozen task")
+			}
+			runs, err := f.store.Runs(t.Context(), id)
+			requireNoError(t, err)
+			events, err := f.store.Events(t.Context(), id, nil, 200)
+			requireNoError(t, err)
+			count := 0
+			for _, event := range events {
+				if event.Kind != "task_submitted" && event.Kind != "task_resumed" {
+					continue
+				}
+				ref := event.Ref.RunID
+				if ref == nil || *ref != runs[len(runs)-count-1].Binding.RunID {
+					t.Fatalf("unbound timeout event: %+v", event)
+				}
+				var detail struct {
+					Seconds *int64  `json:"legacy_timeout_seconds"`
+					Source  *string `json:"legacy_timeout_source"`
+				}
+				requireNoError(t, json.Unmarshal(event.Detail, &detail))
+				if !(count == 0 && mode == "legacy_background") && (!reflect.DeepEqual(detail.Seconds, pairs[count].seconds) || !reflect.DeepEqual(detail.Source, pairs[count].source)) {
+					t.Fatalf("wrong timeout provenance event: %s", event.Detail)
+				}
+				count++
+			}
+			if count != len(pairs) {
+				t.Fatalf("events %d, receipts %d", count, len(pairs))
+			}
+		})
+	}
+}

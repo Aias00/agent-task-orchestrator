@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       regression_audit:
-        description: Validate the full Python-to-Go regression map against the Go run
+        description: Include an isolated PostgreSQL run in the regression audit
         type: boolean
         default: false
 permissions:
@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -26,28 +26,45 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Run native Go tests and isolated Git integration
-        if: ${{ !inputs.regression_audit }}
-        env:
-          GOTOOLCHAIN: local
-          ATO_INTEGRATION_GIT: '1'
-        run: sh scripts/run_go_tests.sh
-      - name: Record Go test events for the regression audit
-        if: inputs.regression_audit
+        id: native
         shell: bash
         env:
           GOTOOLCHAIN: local
           ATO_INTEGRATION_GIT: '1'
         run: sh scripts/run_go_tests.sh -json | tee "$RUNNER_TEMP/go-events.jsonl"
+      - name: Record isolated PostgreSQL regression events
+        id: postgres
+        if: inputs.regression_audit && matrix.os == 'ubuntu-24.04'
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          postgres_bin=$(pg_config --bindir)
+          test -x "$postgres_bin/initdb"
+          test -x "$postgres_bin/pg_ctl"
+          PATH="$postgres_bin:$PATH" sh scripts/run_go_tests.sh -json \
+            -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' \
+            | tee "$RUNNER_TEMP/go-postgres-events.jsonl"
       - uses: actions/upload-artifact@v4
-        if: inputs.regression_audit
+        if: ${{ !cancelled() && (steps.native.outcome == 'success' || steps.native.outcome == 'failure') }}
         with:
           name: go-events-${{ matrix.os }}
           path: ${{ runner.temp }}/go-events.jsonl
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.postgres.outcome == 'success' || steps.postgres.outcome == 'failure') }}
+        with:
+          name: go-postgres-linux
+          path: ${{ runner.temp }}/go-postgres-events.jsonl
+          if-no-files-found: error
+          retention-days: 1
   regression-map:
-    if: inputs.regression_audit
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     needs: go
     steps:
@@ -55,13 +72,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -B -m unittest discover -s tests/audit
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
-          pattern: go-events-*
-          path: ${{ runner.temp }}/go-results
-      - name: Validate references against both successful platform runs
+          name: go-events-macos-latest
+          path: ${{ runner.temp }}/go-results/darwin
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: go-events-ubuntu-24.04
+          path: ${{ runner.temp }}/go-results/linux
+      - uses: actions/download-artifact@v4
+        if: inputs.regression_audit
+        continue-on-error: true
+        with:
+          name: go-postgres-linux
+          path: ${{ runner.temp }}/go-results/postgres
+      - name: Validate exact Go pass events by platform and fixture
+        shell: bash
+        env:
+          AUDIT_POSTGRES: ${{ inputs.regression_audit && 'true' || 'false' }}
         run: |
-          python -B scripts/check_regression_map.py "$RUNNER_TEMP/go-results"/go-events-*/go-events.jsonl
+          postgres_results=()
+          if [[ "$AUDIT_POSTGRES" == true ]]; then
+            postgres_results=(--postgres-results "linux=$RUNNER_TEMP/go-results/postgres/go-postgres-events.jsonl")
+          fi
+          python -B scripts/check_regression_map.py --require-both-platforms \
+            "darwin=$RUNNER_TEMP/go-results/darwin/go-events.jsonl" \
+            "linux=$RUNNER_TEMP/go-results/linux/go-events.jsonl" \
+            "${postgres_results[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
   macos:
     runs-on: macos-latest
     timeout-minutes: 20

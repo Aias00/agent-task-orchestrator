@@ -128,11 +128,17 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 	if other != nil {
 		return other.Answer(ctx, c, req)
 	}
-	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, t, map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
+	return a.answer(call, c, req, t.Summary.Task, nil)
+}
+
+func (a *Local) answer(call context.Context, c ports.Caller, req ports.AnswerRequest, binding ports.TaskBinding, expected *ports.RunID) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}},
+		map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
 	if err != nil {
 		return out, err
 	}
-	id := t.Summary.Task.ID
+	id := binding.ID
 	preflight := func(ctx context.Context) error {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
 		if err != nil {
@@ -140,6 +146,9 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 		}
 		if q.TaskID != id {
 			return api(ports.ErrNotFound)
+		}
+		if expected != nil && (q.RunID == nil || *q.RunID != *expected) {
+			return api(ports.ErrStaleRequest)
 		}
 		if q.State == "answered" {
 			if q.Answer == nil || *q.Answer != req.Answer {
@@ -155,7 +164,7 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 		if err != nil {
 			return out, err
 		}
-		return answered(t.Summary.Task, q)
+		return answered(binding, q)
 	}
 	return perform(call, a, intent, preflight, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
@@ -165,12 +174,12 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 		if q.TaskID != id || q.State != "answered" || q.Answer == nil || *q.Answer != req.Answer {
 			return out, api(ports.ErrRequestUnresolved)
 		}
-		retained, err := answered(t.Summary.Task, q)
+		retained, err := answered(binding, q)
 		if err != nil {
 			return retained, err
 		}
 		return retain(ctx, a, *intent, retained)
-	}, decodeControl(t.Summary.Task))
+	}, decodeControl(binding))
 }
 
 func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
@@ -236,6 +245,9 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 	// before advancing the revision. Retrying this transaction cannot append
 	// another record for the same request.
 	preflight := func(context.Context) error {
+		if t.Summary.State == "completed" {
+			return api(ports.ErrInputTaskCompleted)
+		}
 		if a.RejectMaterial == nil {
 			return api(ports.ErrUnsupportedCapability)
 		}
@@ -373,7 +385,7 @@ func (a *Local) SetReviewer(ctx context.Context, c ports.Caller, req ports.Revie
 	if err = a.Control.SetReviewer(call, t, *cfg); err != nil {
 		return out, err
 	}
-	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest})
+	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest, "reviewer": cfg.Document})
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, doc), err
 }
 
@@ -437,7 +449,13 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 	if err != nil {
 		return nil, err
 	}
-	return contract.ReadFrozenReviewer(doc, "")
+	reviewer, err := contract.ReadFrozenReviewer(doc, "")
+	if isCode(err, ports.ErrStateCorrupt) {
+		// doc contains the proposed selection. The existing config was
+		// already validated when the task row was loaded.
+		return nil, api(ports.ErrInvalidSpec)
+	}
+	return reviewer, err
 }
 
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {
@@ -457,7 +475,9 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !ok || a.Worktrees == nil || a.Products == nil {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	if err = tx.RemoveAndRecord(call, t, a.cleanupEffect(t)); err != nil {
+	// The effect performs several local Git operations under one durable
+	// removal intent. Keep the short authorization budget out of that effect.
+	if err = tx.RemoveAndRecord(ctx, t, a.cleanupEffect(t)); err != nil {
 		return ports.ControlReceipt{}, err
 	}
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, nil), nil

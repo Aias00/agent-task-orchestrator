@@ -1,0 +1,240 @@
+[
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_post_write_drop_is_blocked_even_after_stop_and_has_no_replay",
+    "python_behavior": "A synthetic transport loss after prompt write leaves ACPX_DELIVERY_UNKNOWN after STOP. Resume, checks-only recheck, and worktree cleanup all return that same code and never replay.",
+    "go_behavior": "The same loss leaves ACPX_DELIVERY_UNKNOWN after STOP, resume and checks-only recheck. Cleanup refuses the blocked worktree with CLEANUP_BLOCKED. The prompt count and run count remain one and the worktree remains present.",
+    "evidence": "internal/integrationtests/acpx_provider_migration_test.go::TestProviderMigrationACPReview/drop. internal/storage/sqlite/control.go::Local.removable rejects the blocked task state before idleWithRemoval checks the ACPX journal. internal/storage/sqlite/runs.go::blockers resolves the task uncertainty for the other control paths.",
+    "decision": "A: Keep CLEANUP_BLOCKED as the cleanup operation's general state refusal and direct callers to the task's detailed status. B: Give a pending ACPX dispatch precedence in cleanup's refusal and return ACPX_DELIVERY_UNKNOWN, aligning the Python wire code while keeping the same refusal and no replay. Choose the public error precedence."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_rejected_authorization_leaves_no_dispatch_record",
+    "python_behavior": "When authorize_acpx_dispatch returns false, the bridge does not prompt, the dispatch record is absent, delivery is unsent, and the task reports ACPX_DISPATCH_REJECTED.",
+    "go_behavior": "An injected definite binding rejection yields no dispatch record, no ACK/prompt, cleanup verified and public delivery unsent. The run also reports ACPX_DELIVERY_UNKNOWN because the adapter conservatively marks the authorization attempt uncertain before calling the journal.",
+    "evidence": "internal/integrationtests/acpx_provider_migration_test.go::TestProviderMigrationACPReview/reject. internal/provider/acpx.go::acpExchange.onDispatch stores the candidate in memory before AuthorizeACPDispatch, and Adapter.runACP classifies an unreceipted candidate as unknown.",
+    "decision": "A: Keep the current conservative task blocker for all authorization errors, including witnessed rejections. B: Define and propagate a durable definitely-rejected journal result as ACPX_DISPATCH_REJECTED, retaining unknown for commit ambiguity. B aligns the user-facing diagnosis for certain rejections and requires a journal contract distinguishing them from uncertain writes."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_stop_revokes_ack_even_after_dispatch_commit",
+    "python_behavior": "STOP is injected after the ACPX dispatch commit and before the bridge ACK. The task stops, the committed dispatch is shown as unsent, and the bridge performs no prompt.",
+    "go_behavior": "STOP after commit revokes the ACK and the bridge performs no prompt. Cleanup is verified and the dispatch stays recorded. Without a durable correlated unsent receipt, the run is blocked with ACPX_DELIVERY_UNKNOWN.",
+    "evidence": "internal/integrationtests/acpx_provider_migration_test.go::TestProviderMigrationACPReview/revoke injects STOP after AuthorizeACPDispatch commits. internal/storage/sqlite/acp.go::Local.WithACPAck revalidates ownership before the write; Adapter.runACP and sqlite blockers retain committed dispatches with no receipt as unknown.",
+    "decision": "A: Keep the current recovery fence until a correlated unsent receipt exists, accepting a false unknown if the bridge exits after a definite pre-write STOP. B: Permit a witnessed pre-write revocation to send one negative ACK and settle only on a matching unsent receipt, preserving unknown if the write or receipt is ambiguous. Choose the journal semantics for a definitely unissued ACK."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_parent_evidence_options_and_partial_inbox_preserve_cluster_authority",
+    "python_behavior": "A two-question member and an unavailable sibling return a page of one with count=2 and an unavailable entry. Revoked pair grants block the RPC, valid review selectors reach the member, and a direct child STOP is refused.",
+    "go_behavior": "The page retains the authorized question and unavailable member, but count is null whenever at least one member is unavailable. Review selectors and direct child STOP protection otherwise have synthetic coverage.",
+    "evidence": "internal/cluster/queries.go Service.Inbox assigns InboxTotal only when Unavailable is empty; internal/presentation/surfaces.go InboxPageWithTotal emits it as count. TestClusterParentEvidencePreservesAuthorizationAndPartialInbox in internal/cluster and TestClusterQueryPaginatesCommandsAndForwardsReviewSelectors in internal/integrationtests exercise the distinction, grant revocation before RPC, filtering by member/run, the review arguments and STOP rejection.",
+    "decision": "A. Keep null for incomplete totals, which preserves the Go API guarantee that a numeric count describes all authorized members. B. Count observed questions when members are unavailable, matching Python and relying on clients to interpret unavailable alongside the partial count. Existing consumers of null would need to handle the new meaning."
+  },
+  {
+    "python_id": "test_code_slimming.ProjectionTests.test_diff_retains_cli_status_and_same_metadata_without_extra_server_fields",
+    "python_behavior": "CLI shows blocked for legacy advisory completion and includes the patch, base, branch, worktree state, summary and files. REST omits status while retaining the other fields. Stat omits patch collection.",
+    "go_behavior": "CLI and REST share the bounded diff projection (task_id, base, truncated, optional files and patch_bytes). The stat switch disables the patch. Neither surface exposes patch contents or status, branch, worktree_state or summary in this operation.",
+    "evidence": "tests/test_code_slimming.py:62; internal/transport/host/local_queries.go LocalQueries.Diff; internal/presentation/surfaces.go Projector.Diff; internal/integrationtests::TestServiceDiffKeepsBoundedGoProjection runs both public paths on a synthetic Git worktree.",
+    "decision": "Keep the current bounded projection and use the status/evidence operations for their current metadata, which leaves Python diff clients dependent on Python. Alternatively add a legacy projection with approved fields. Returning patch contents across the network would disclose source text for every authorized reader and needs an explicit policy; a CLI-only compatibility path would migrate only the CLI assertion."
+  },
+  {
+    "python_id": "test_code_slimming.ProjectionTests.test_inbox_is_global_in_cli_and_task_scoped_after_server_authorization",
+    "python_behavior": "Trusted CLI sees all three open questions and the network sees only its authorized task, with exactly requests, count and next_cursor. The row omits purpose_ref. Answering the question empties the task inbox.",
+    "go_behavior": "The same task isolation, closed-question filtering and private row-field omission hold. The network wire shape additionally reports task_id and an unavailable array, also used by the parent/member inbox contract.",
+    "evidence": "tests/test_code_slimming.py:80; internal/application/reads.go Local.Inbox; internal/presentation/surfaces.go InboxPageWithTotal and InboxRow; internal/integrationtests::TestServiceScopedInboxProjection (three repositories/tasks, hidden owner, answer, exact CLI/REST keys).",
+    "decision": "Keep the Go scope/availability fields and preserve clients that read them, with Python JSON unchanged. Alternatively provide an explicit legacy serialization for standalone inbox results, preserving the existing parent/member shape and offering exact Python compatibility to opt-in clients."
+  },
+  {
+    "python_id": "test_code_slimming.ProjectionTests.test_task_list_applies_parent_ownership_to_materialized_children",
+    "python_behavior": "A same-repository controller that does not own the parent sees only the standalone task and gets NOT_FOUND filtering by that parent. A human principal sees parent and materialized child.",
+    "go_behavior": "Go local REST list and parent filtering authorize standalone and parent/member reads using repository grants. A different read principal granted the same repository sees the parent and child.",
+    "evidence": "tests/test_code_slimming.py:44; internal/transport/host/local_auth.go LocalTrust.Authorize; internal/transport/host/local_queries.go LocalQueries.List; internal/integrationtests::TestServiceListUsesRepositoryGrantForParentMembers materializes a child in an isolated Git fixture.",
+    "decision": "Keep existing repository-level visibility and retain the Python owner-based filter on the Python service. Alternatively change local parent/member network reads to owner plus a designated human grant, narrowing current readers' access and requiring clear treatment of historical owners and every direct child/evidence endpoint."
+  },
+  {
+    "python_id": "test_code_slimming.ProjectionTests.test_task_list_keeps_path_alias_and_legacy_field_distinctions",
+    "python_behavior": "CLI filters by local path and emits that path plus standalone identity fields. REST emits the configured alias. Both show historical CHECKS_FAILED completions as blocked, with the CLI alone adding legacy_advisory_completion.",
+    "go_behavior": "The correct local path/REST alias and repository isolation hold, but Go list shows completed for those rows and omits standalone role/backend/parent/node and legacy flag. Go status has a legacy adjustment independently.",
+    "evidence": "tests/test_code_slimming.py:26; internal/storage/sqlite/tasks.go scanTask records the legacy advisory flag; internal/presentation/surfaces.go Projector.TaskSummary; internal/presentation/status.go legacyStatus; internal/integrationtests::TestServiceListLegacyProjection compares exact CLI/REST fields on ordinary and historical rows.",
+    "decision": "Keep current list status and fields, with status as a separate lookup. Alternatively add a versioned compatibility projection with Python's legacy status and standalone identity, which changes how clients count completed tasks if made the default."
+  },
+  {
+    "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_outer_capabilities_distinguish_roles_modes_and_network_on_protocol_one",
+    "python_behavior": "Protocol 1 health distinguishes installed CLI, outer sandbox availability per mode, and a separate network-disabled result with its rejection reason. The Python node check can use those network-specific facts or fall back to a historical boolean capability.",
+    "go_behavior": "Go protocol 1 health represents worker/reviewer roles, CLI installation and ordinary sandbox mode availability. Its outer non-DSH modes lack a network_disabled field and a separate sandbox availability/rejection reason. DSH alone advertises an explicit offline refusal.",
+    "evidence": "internal/transport/node/provider_migration_test.go::TestProviderMigrationV1OuterFacts supplies a missing Pi, read-only-only Cursor and AGY reviewer to the real protocol 1 health route. internal/transport/node/legacy_capabilities.go::legacyCapabilities emits available for outer modes and explicit network_disabled only for DSH. internal/provider/doctor.go::Adapter.Diagnose probes the default network policy.",
+    "decision": "A: Keep the Go protocol 1 observation shape and require modern consumers to use the Go task authorization path for policy validation. B: Expose independently observed network-disabled and sandbox facts in legacy health and qualify older consumers on each host; B adds local sandbox probes and a public capability contract. Choose the supported legacy negotiation surface."
+  },
+  {
+    "python_id": "test_core_and_store.CoreAndStoreTests.test_existing_v2_schema_migration_is_idempotent_and_lossless",
+    "python_behavior": "Opening a schema-2 database implicitly adds missing timeout provenance columns. Repeated opens preserve historical rows and leave absent metadata NULL.",
+    "go_behavior": "Opening schema 2 returns LOCAL_SCHEMA_MISMATCH. Initialization rejects a nonempty non-WAL journal as STATE_CORRUPT and a version-2 WAL journal as a schema mismatch. Explicit Go migration requires the drain marker. The supplied legacy drain command accepts schema 5. Drained schema 5 migrates repeatedly with task, run and event data intact and absent identity and timeout columns left NULL.",
+    "evidence": "tests/test_core_and_store.py::test_existing_v2_schema_migration_is_idempotent_and_lossless; internal/storage/sqlite/db.go::initialize; internal/storage/sqlite/schema.go::localMaintenance and DrainLegacyLocal; internal/storage/sqlite::TestRuntimeLegacySchemaDecisions/schema2, /schema2_wal and /drained_schema5 exercise both modes, retained rows, integrity_check and foreign_key_check.",
+    "decision": "Keep the explicit schema-5 bridge and require operators to upgrade older state with a compatible predecessor first, preserving the current maintenance boundary. Or authorize an explicit offline schema-2 importer that validates the legacy layout and creates or upgrades only a drained, backed-up database, adding direct old-state support and a new maintenance contract. Opening state implicitly would remove the existing authorization boundary."
+  },
+  {
+    "python_id": "test_core_and_store.CoreAndStoreTests.test_sqlite_store_crud_and_notification_dedupe",
+    "python_behavior": "Inserting a queued task and enqueueing a second notification with the same key but a different body returns the original notification ID and retains a single pending row.",
+    "go_behavior": "Task creation and exact notification replays succeed. Reusing the key with a different body returns REQUEST_CONFLICT and leaves the original pending notice intact.",
+    "evidence": "tests/test_core_and_store.py::test_sqlite_store_crud_and_notification_dedupe; internal/storage/sqlite/outbox.go::insertNotice and EnqueueNotice; internal/storage/sqlite::TestRuntimeNotificationDedupeConflictPreservesFirst.",
+    "decision": "Keep exact replay checking and report producer conflicts explicitly. Or accept body drift for an otherwise identical notification and return the first receipt, matching Python while suppressing this producer diagnostic. Cross-task, recipient and kind binding checks remain required in either design."
+  },
+  {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_completed_macos_without_ubuntu_evidence_then_snapshot_changes",
+    "python_behavior": "未执行的 Ubuntu 人工条件一直待确认。status 现场重新核验 checkout 或保留分支，漂移即显示 snapshot_mismatch，保留检查历史。重新检查及人工接收建立新绑定。",
+    "go_behavior": "Go status 通过单次 SQLite 读事务展示已持久化的产品证据。未确认的人工条件保持待确认，工作树编辑后 status 仍显示上一已持久化快照，Accept 现场比较当前产品并返回 PRODUCT_CHANGED，recheck 才能更新聚合证据。",
+    "evidence": "internal/storage/sqlite/check_sources.go::VerificationSnapshot 明确不访问工作树；internal/application/control.go::Accept 现场调用 Products.Snapshot。internal/integrationtests/retry_evidence_migration_test.go::TestRetryStatusEvidenceUsesPersistedSnapshotAndAcceptanceFencesDrift 在同一临时工作树验证当前/过往证据、人工确认、外部编辑、Accept 拒绝及复验更新。",
+    "decision": "保留持久快照语义并为查询标明观察时间，status 继续在无 Git 访问时返回保留历史，外部编辑需由复验或接收边界发现。也可给显式 status 查询增加 Git 当场核验和 snapshot_mismatch，代价是查询延时及 checkout 不可达时新增未知状态。"
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_blocked_results_propagate_without_retry",
+    "python_behavior": "An auth failure, quota failure and missing executable respectively produce AUTH_BLOCKED, PROVIDER_UNAVAILABLE and EXECUTABLE_UNAVAILABLE, with no automatic retry.",
+    "go_behavior": "Go preserves auth and missing-executable blockers and suppresses all automatic retries. The Cursor adapter detects quota as PROVIDER_UNAVAILABLE, but the task retains EXECUTION_UNKNOWN since the process launched without authoritative no-effect evidence. Explicit resume of that uncertain run is refused.",
+    "evidence": "internal/integrationtests/provider_migration_test.go::TestProviderMigrationCursorTaskOutcomes/{auth,quota,missing}. internal/provider/batch.go::Adapter.runBatch marks Cursor quota as submitted with unknown execution/side effects. internal/runtime/worker.go::classifyWorker only surfaces a distinct known auth witness or witnessed pre-execution failure.",
+    "decision": "A: Retain EXECUTION_UNKNOWN as the task blocker and inspect the provider evidence for the quota diagnostic. B: Expose the provider reason as the primary public blocker while retaining unknown execution and the existing no-replay/recovery fence. Choose the public status contract for a post-launch provider limit."
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_drift_and_host_failure_resume_only_the_verified_product",
+    "python_behavior": "产品内容在发布前变化时拒绝，恢复原字节后 resume 可重新尝试发布；合成宿主失败以后也可继续同一验收产物，无新检查或 worker。",
+    "go_behavior": "候选持久化之前的已知故障可恢复原产品。打开候选后即使旧 ref 仍在 base 且产品已恢复，也只能对账；已开始但无法证明未提交的 CAS 返回 REQUEST_UNRESOLVED。",
+    "evidence": "internal/runtime/publication.go::publishFenced 区分 EffectPrepared 和 EffectUnknown；internal/storage/sqlite/git.go::OpenPublication 持久化候选后返回 EffectUnknown。internal/integrationtests/retry_host_migration_test.go::TestRetryHostGitUncertainCandidateDoesNotReissueCAS 在真实临时 Git 中于候选落盘后注入产品漂移并恢复字节，核对实际 ref、一次 CAS 调用、原候选和单次 worker。同文件 TestRetryHostGitResumesOnlyVerifiedProduct 证明候选打开前已知失败可恢复。",
+    "decision": "保留仅对账路径，未知候选需获明确恢复授权，避免重复外部作用。也可记录先于 ref 更新且已证明未发出的错误，再允许带授权的 resume 重试同一候选；这需要持久 not-issued 见证，不能仅凭旧 ref 自动解锁。"
+  },
+  {
+    "python_id": "test_observer_execution_policy.ObservationPolicyTests.test_rpc_timeout_preserves_remote_reservation_and_last_sample",
+    "python_behavior": "A NODE_TIMEOUT records an unreachable observation and releases only the scheduler lease. The controller returns watchdog.observation.state=node_unreachable and current=false while retaining last_sample.",
+    "go_behavior": "A reconcile timeout produces a fenced fault-only settlement and leaves the stored reservation and snapshot in place. Go exposes NODE_TIMEOUT and a non-current cluster execution view. Its nested watchdog observation is the node-authored checkpoint, including the saved active/current=true values.",
+    "evidence": "tests/test_observer_execution_policy.py and ato/cluster/service.py::node_observation define the controller qualification. internal/cluster/scheduler.go::Tick sends Fault without Snapshot or Command, and internal/storage/postgres/control.go::SettleCommand updates only status/error in this branch. internal/cluster/queries.go::Service.Status and internal/presentation/status.go::Status pass through the watchdog checkpoint. internal/cluster::TestObserverNodeTimeoutPreservesReservationAndCheckpoint exercises a synthetic scheduler and status RPC timeout with a reserved task, validates the lease-only release and verbatim watchdog observation, and uses an in-memory authority fixture rather than a live PostgreSQL instance.",
+    "decision": "Option 1: keep the Go watchdog object as a verbatim node checkpoint and require clients to consult top-level fault and execution currentness. Existing checkpoint readers retain their interpretation. Option 2: qualify watchdog observations in the controller, reporting node_unreachable and current=false during a timeout while preserving last_sample. This matches Python and prevents a stale true from being interpreted as present observation, but changes the cluster status contract for clients reading the watchdog fields."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_child_columns_migrate_idempotently",
+    "python_behavior": "Opening an unversioned non-WAL database with historical tables but without child_pid or child_pid_identity implicitly adds both columns. Reopening is idempotent.",
+    "go_behavior": "Go initialization rejects the nonempty rollback-journal database; ordinary open refuses the unrecognized version. An explicitly drained schema-5 WAL fixture with the same missing columns migrates idempotently while preserving existing rows and NULL child identity.",
+    "evidence": "tests/test_p0_regressions.py::test_child_columns_migrate_idempotently; internal/storage/sqlite/db.go::initialize pre-DDL WAL check; internal/storage/sqlite/schema.go::localMaintenance; internal/storage/sqlite::TestRuntimeLegacySchemaDecisions/unversioned_child and /drained_schema5.",
+    "decision": "Preserve current behavior and require the operator to establish version and journal provenance with the compatible predecessor. Or authorize a single explicit offline legacy import after validating the historical layout and confirming that no old process is writing it, enabling direct recovery while adding detection and backup requirements. Implicit conversion at open would change the journal without confirmed ownership."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_retention_keeps_detached_and_switched_commits_clean_and_dirty",
+    "python_behavior": "Cleanup retention installs a detached or switched worker commit on the original task branch. It adds a child commit for dirty changes and preserves the worker commit itself when clean.",
+    "go_behavior": "Local retention with updateBranch=true requires the task worktree to remain attached to the bound task branch. It returns BINDING_CHANGED for detached or switched HEAD both clean and dirty and leaves the task ref and worker commit intact.",
+    "evidence": "tests/test_p0_regressions.py::test_retention_keeps_detached_and_switched_commits_clean_and_dirty; internal/gitops/publication.go::Repository.RetainProduct; internal/gitops/worktree.go::Repository.branchHead; internal/gitops::TestRuntimeRetentionFencesSwitchedOrDetachedBranch.",
+    "decision": "Keep the branch-attachment fence and require explicit operator reconciliation. Or authorize a bound import of the reviewed detached or switched product with a frozen expected task ref, ancestry and product checks, and CAS, retaining worker commits with a new ref-publication authorization and conflict policy."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_stop_pid_group_kills_survivors_after_leader_exit",
+    "python_behavior": "Python continues group cleanup after observing the leader exit, including when the first observation finds only descendants. The fixture permits group-wide TERM and KILL with no separately bound descendant identity.",
+    "go_behavior": "Go can clean a group with a current leader birth witness or a recorded member witness, including after the leader has been reaped. A reaped leader and an unwitnessed surviving group return unknown without signaling.",
+    "evidence": "tests/test_process_regressions.py::test_stop_pid_group_kills_survivors_after_leader_exit; internal/platform/process.go::Inspector.stopGroup; internal/platform::TestRuntimeGroupSurvivorsNeedIdentityEvidence/live_leader and /reaped_leader test a real isolated stubborn descendant with and without the required witness.",
+    "decision": "Keep the exact-identity requirement and route unwitnessed groups to operator recovery. Or authorize capturing additional bounded descendant witnesses during execution and retaining them with the run, allowing more recovery after leader exit at the cost of new durable evidence and lifecycle rules. Group-wide signaling without identity evidence would violate the PID-reuse constraint."
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_effective_reviewer_limit_and_kind_change_reset_session",
+    "python_behavior": "worker 运行中直接更新任务 reviewer 与轮数，随后用新上限执行。provider 变化清空会话，新 provider 后续继续自己的会话。",
+    "go_behavior": "Go 执行器使用进入本次执行时绑定的 reviewer 配置。正常 SetReviewer 必须取得独占工作树锁且任务无活动运行；运行中修改返回 BUSY。",
+    "evidence": "internal/storage/sqlite/control.go::SetReviewer 使用 worktreeLock 与 idle；internal/runtime/review.go::review 按绑定的 digest 和 provider 延续。internal/integrationtests/retry_tracks_migration_test.go::TestRetryReviewerOverrideIsFencedDuringActiveRound 从真实 worker 回调提交另一 provider 和 3 轮配置，原一轮只执行已冻结的 Claude。",
+    "decision": "继续要求结算后显式更新 reviewer 并重新验证，让运行期间的 provider、会话及回执绑定保持可追溯。也可增加经授权的轮次边界替换，届时须重新绑定 config digest、审核轮数和新 provider 会话，活动 worker 不再完全冻结后续 reviewer。"
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_repositories_skips_task_database_and_service_reuses_store",
+    "python_behavior": "The service can list configured repository aliases before the task DB exists, then lazily instantiates one task store shared by subsequent task requests.",
+    "go_behavior": "The repositories query does not require a task store and repeated lists use the configured open store. The actual standalone serve composition requires initialized SQLite and journal before the HTTP listener starts, so a fresh state root cannot serve repositories.",
+    "evidence": "tests/test_server_service.py:314; internal/transport/cli/cli.go runServe uses host.Bootstrap before serveRole; internal/transport/host/bootstrap.go Bootstrap checks TasksDB before wiring; internal/transport/host/local_queries.go Repositories; internal/integrationtests::TestServiceRepositoryReadsUseConfiguredStore.",
+    "decision": "Keep the explicit initialization prerequisite and the current readiness contract. Alternatively support a listener with config-only repositories and lazy task-store readiness, which would expose the existing authenticated repository inventory earlier and needs an explicit error/readiness contract for uninitialized task operations."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_standalone_accept_rejections_leave_key_reusable",
+    "python_behavior": "CLI and REST reject missing checks or changed product without reserving a key, then record the same accepted evidence. Missing evidence file fails with INVALID_EVIDENCE; changing an existing evidence note fails with DECISION_CONFLICT.",
+    "go_behavior": "The shared CLI/REST product checks and retry behavior are verified. The Go CLI has no --evidence flag. REST currently accepts an evidence string but the gateway does not map it to a standalone note; successful acceptance lacks attachment_sha256 and a different supplied string can replay under the same key.",
+    "evidence": "tests/test_server_service.py:264; internal/transport/cli/cli.go runTaskCommand; internal/transport/gateway/call.go OpAccept; internal/ports/application.go AcceptRequest.Note; internal/integrationtests::TestServiceAcceptRequiresBoundProductAndKeepsKey compares snapshots, journal, retained acceptance and ignored notes.",
+    "decision": "Keep note-free standalone acceptance and explicitly define the unsupported argument behavior, preserving existing note-free receipts. Alternatively expose CLI evidence files and authorized REST evidence with a bound digest, and decide how to replay historical Go requests whose supplied notes were ignored and never persisted. Their old digests cannot distinguish a changed note from an exact retry."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_bad_ca_path_is_an_rpc_error",
+    "python_behavior": "Configuration can be used with a missing CA file; the first RPC for that endpoint returns NODE_UNAVAILABLE.",
+    "go_behavior": "Controller configuration loads and validates its trust roots before it creates the pool or serves RPC. The same missing file causes INVALID_SERVER_CONFIG and prevents the controller from starting.",
+    "evidence": "ato/cluster/transport.py NodeClient.call establishes TLS inside the call. internal/transport/cli/cluster_config.go loadController loads each CA file before pgxpool.New. internal/transport/cli TestClusterMissingCARejectsControllerConfiguration asserts eager INVALID_SERVER_CONFIG with an absent synthetic file and an unused local DSN.",
+    "decision": "A. Keep eager failure, making a broken trust root visible at startup and requiring configuration repair before any endpoint is available. B. Quarantine only the affected endpoint with NODE_UNAVAILABLE and allow service of the others, which changes startup behavior and requires clients to handle partial controller availability."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_capabilities_probe_is_cached_until_expiry",
+    "python_behavior": "The node probes on demand, caches a defensive copy for a TTL, and repeats the probe when a synthetic clock passes the expiry.",
+    "go_behavior": "The v2 node collects its diagnostic baseline once when binding, then projects recorded facts and bound durable witnesses on health and heartbeat. A health read has no implicit provider probing or TTL refresh.",
+    "evidence": "ato/cluster/node.py NodeService.capabilities drives cache expiry. internal/transport/host/node.go Services.BindNode calls Doctor once and closes over report; internal/cluster/capability.go NodeObserver.Observe projects without a live probe. internal/cluster TestClusterHealthProjectsOnlyRecordedCapabilityFacts checks defensive projection and redaction, not a TTL.",
+    "decision": "A. Keep diagnostics pinned to the current node service binding, making health passive and requiring a new observation strategy or node restart to reflect installation changes. B. Reintroduce periodic local diagnostics with concurrent refresh and explicit expiry, improving freshness while changing readiness and observability semantics for a bound node."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_terminal_apply_errors_settle_and_transport_errors_preserve_code",
+    "python_behavior": "After reconciliation, FORBIDDEN, STALE_REQUEST and STOPPED from apply reject the intent terminally. BUSY preserves the unknown command and its code.",
+    "go_behavior": "A direct RPC error for any of the four codes keeps the dispatch unknown and preserves the original fault. A matching command receipt, or later durable reconciliation evidence, settles the effect.",
+    "evidence": "ato/cluster/scheduler.py Scheduler.tick classifies the returned RPC code. internal/cluster/scheduler.go Scheduler.dispatch marks the command unknown before calling Apply and uses a fault-only settlement for direct errors. internal/storage/postgres/control.go Store.SettleCommand preserves the command state for fault-only calls. internal/cluster TestClusterSchedulerKeepsDirectApplyErrorsUnknown exercises all four codes after successful reconciliation.",
+    "decision": "A. Keep current conservative reconciliation and its capacity reservation until a terminal receipt or negative witness exists. B. Add an explicit fenced pre-effect rejection witness for terminal errors and update the controller to release them immediately only with that witness. This improves convergence but requires a coordinated wire and settlement change; using a raw error as evidence could settle a command that actually ran."
+  },
+  {
+    "python_id": "test_task_collaboration.MaterialServiceTests.test_receipt_consumer_requires_parent_control_and_matching_cursor",
+    "python_behavior": "Receipt polling and acknowledgment require control of the parent. A read-capable human principal is hidden even with the repository grant. The receipt ID and cursor must match, and acknowledgment is consumer-local.",
+    "go_behavior": "A principal with read scope and the parent repository grant may poll the projection. Acknowledgment requires control scope, rejects stale cursors and member targets, and advances only the caller/consumer pair.",
+    "evidence": "tests/test_task_collaboration.py:74; internal/transport/catalog/catalog.go (OpReceipts and OpReceiptAck); internal/parent/service.go (Receipts and ReceiptAck); internal/storage/record/parent.go (consumerKey and Acknowledge); internal/integrationtests::TestWorkflowReceiptConsumerAndCursorBinding",
+    "decision": "Keep current read/control scope separation and let authorized auditors poll, or require parent control for polling and hide the feed from humans with read scope. Both retain exact receipt/cursor fencing."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_modes_cleanup_and_concurrent_ownership_per_path",
+    "python_behavior": "Python creates a 0660 socket and a 0600 persistent lock. A second independent path listens, same path is BUSY, connections work and normal shutdown unlinks only sockets owned by the listener.",
+    "go_behavior": "With the ownership lease wired into the CLI, the selected socket mode remains 0600 and the lock mode is 0600. The platform helper still supports its existing 0660 mode when called directly.",
+    "evidence": "tests/test_unix_listener.py:59; internal/platform/socket.go ListenUnix and ListenUnixOwnerOnly set the selected mode before recording ownership; internal/transport/cli/listen.go serveRole; internal/transport/cli::TestServiceUnixOwnershipLifecycle asserts modes, per-path concurrency, wire response, BUSY and cleanup. Baseline mode and cleanup independently reproduced in parallel-prep.zpilie/service-external-results.log. Post-fix live fixture skips on worker AF_UNIX EPERM/EACCES.",
+    "decision": "Keep owner-only CLI sockets at 0600 and the existing narrower connection policy. Alternatively approve 0660 for explicitly controlled directories and groups, which would permit other group users to connect and requires deployment to choose the intended group and parent directory."
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_recheck_keeps_reviewer_rejection_and_mutation_distinct",
+    "python_behavior": "checks-only 复验保留历史 request_changes 的原因。之后的真实审核写入触发 MUTATION_VIOLATION，下一次 checks-only 可开始并要求新审核。",
+    "go_behavior": "Go 的 checks-only 遇到不具备适用批准的历史拒绝返回 REVIEW_REQUIRED。真实审核写入仍明确落盘 MUTATION_VIOLATION，不记录批准；之后的准备由未决验证 dispatch 围栏拒绝。",
+    "evidence": "internal/storage/sqlite/recheck.go::recheckSingleApproval 要求匹配的 approve；internal/runtime/review.go::reviewTurn 在只读 tripwire 失败时先于 dispatch resolved 退出；internal/storage/sqlite/runs.go::idleWithRemoval 检查未决执行。internal/integrationtests/retry_verification_migration_test.go::TestRetryReviewerMutationRemainsARecoveryFence 以真实 checkout 位移验证独立的三个结果及只有初次拒绝进入历史。",
+    "decision": "保留未知执行围栏，管理员先核验退出和变更再恢复，避免把未经清理的突变当成普通拒绝。也可新增验证进程已退出且变更范围可见证后的专门复验入口；这会扩大恢复权限，需要明确授权和独立回执。"
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_repo_and_owner_controls_cannot_be_bypassed_with_child_task_id",
+    "python_behavior": "A repository grant does not by itself provide visibility to a parent and its members owned by another actor. Child STOP is parent-scoped and specifying a standalone timeout does not override frozen DAG execution.",
+    "go_behavior": "Go local parent reads currently permit another read-capable actor with the repo grant. An absent repo grant hides both the parent and its child, and direct child STOP is still rejected.",
+    "evidence": "tests/test_workflow_service.py:129; internal/transport/host/local_auth.go (Authorize and visible); internal/task/parent.go (ParentTarget); internal/integrationtests::TestWorkflowServiceRepositoryAndOwnerScope; internal/integrationtests::TestWorkflowServiceStopRevalidatesTargetAndGrants",
+    "decision": "Keep repository-scoped local visibility and existing cross-owner access, or introduce a parent-owner restriction with an explicit human/auditor exception. The latter narrows existing status, list and member visibility and requires specifying the exception."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_invalidation_is_durable_even_if_cleanup_is_unresolved",
+    "python_behavior": "Foreground examination of an already completed parent notices changed upstream bytes, removes the published product and completion reference, and keeps affected members invalidating while cleanup is unresolved.",
+    "go_behavior": "A terminal background tick keeps the published DAG untouched. During active reconciliation, Go persists invalidation before cleanup and holds capacity only for members with outstanding execution; idle members become invalidated immediately.",
+    "evidence": "tests/test_workflows.py:496; internal/parent/engine.go (tick and observe); internal/parent/control.go (invalidate and cleanup); internal/integrationtests::TestWorkflowActiveDriftPersistsBeforeCleanup; internal/integrationtests::TestWorkflowPublishedProductAndExplicitRecheck",
+    "decision": "Keep the explicit recheck boundary and stop only members with outstanding execution, or introduce foreground revalidation and invalidate previously published work on source drift. The latter changes when product and approval history become stale and what cleanup is attempted."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_notification_checks_current_product_before_sending",
+    "python_behavior": "Immediately before delivery, loss of current source bytes cancels the completion notice and withdraws the current product.",
+    "go_behavior": "At the send fence, Go checks parent completion, exact retained final commit, epoch, target and member status. Mutable upstream checkout bytes alone do not cancel delivery for a retained product.",
+    "evidence": "tests/test_workflows.py:568; internal/observer/delivery.go (parentWitness); internal/storage/sqlite/outbox.go (Begin); internal/integrationtests::TestWorkflowNotificationUsesDurableProductWitness; internal/integrationtests::TestC10ParentStopInvalidatesClaimedCompletion",
+    "decision": "Keep receipts for immutable published products until explicitly superseded, or require live source revalidation before notification and cancel stale notices. The second option changes published-product lifetime and adds worktree dependence to delivery."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_failed_launch_is_bounded_across_restarts_and_releases_sibling_capacity",
+    "python_behavior": "The Python scheduler retries several launch-failure scenarios across restarts and eventually releases capacity when there is no start marker, including a successful spawn without that marker.",
+    "go_behavior": "Go retries only with positive durable dispatch-not-issued evidence up to its limit, and releases that slot. A bare prepared/absent response remains unknown, consumes capacity and requires explicit STOP plus bound settlement before resume.",
+    "evidence": "tests/test_workflows.py:839; ato/workflows/engine.py (launch_attempts); internal/parent/engine.go (observe and maxLaunchAttempts); internal/integrationtests::TestWorkflowLaunchRetriesRequirePositiveEvidence",
+    "decision": "Keep the existing unknown-execution fence and its capacity cost, or design a positive process-exit/never-started witness that lets additional scenarios retry. An automatic retry based on marker absence alone can duplicate execution and would weaken the current fence."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_prepared_accept_publishes_neither_state_nor_ref_until_applied",
+    "python_behavior": "The exact product's workflow Git ref is absent before the prepared human acceptance is applied. Applying creates the workflow pin and transitions the child to passed.",
+    "go_behavior": "The engine pins the verified artifact before entering awaiting_acceptance, but it cannot authorize a dependent. Preparing acceptance leaves the existing ref and DAG state unchanged, and apply adds the explicitly bound approval.",
+    "evidence": "tests/test_workflows.py:755; internal/parent/engine.go (observe exports before manual gate); internal/gitops/workflow.go (RetainWorkflowProduct); internal/parent/control.go (accept); internal/integrationtests::TestWorkflowPreparedAcceptanceKeepsGateAndExistingArtifact",
+    "decision": "Keep early immutable retention with the separate DAG authorization gate, or defer pin creation until apply. Deferral changes recovery/inspection of candidates and requires an acceptance-time Git/authority consistency design."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_stop_preserves_idle_reasons_and_settles_failed_verified_snapshot",
+    "python_behavior": "STOP leaves blocked/waiting members' original reasons and attempts evidence export for a verified active member. An invalid snapshot becomes INVALID_EVIDENCE while the parent finishes stopping.",
+    "go_behavior": "STOP preserves the reasons of idle children and settles a durably stopped child, including a formerly verified one, as STOPPED without export during STOP.",
+    "evidence": "tests/test_workflows.py:808; internal/parent/control.go (Engine.stop); internal/integrationtests::TestWorkflowStopPreservesIdleReasons",
+    "decision": "Keep STOP strictly focused on conservative execution cleanup, or retain a read-only failed export diagnostic without granting approval or publishing during STOP. The latter changes the visible terminal reason and introduces Git operations during STOP."
+  },
+  {
+    "python_id": "test_workflows.WorkflowTests.test_external_product_change_invalidates_dependents_and_manual_receipts",
+    "python_behavior": "An explicit foreground tick on a completed parent revalidates the mutable source worktrees, invalidates dependents and clears manual approvals on drift.",
+    "go_behavior": "A normal terminal tick returns its existing checkpoint and immutable publication. Explicit local final recheck reopens the workflow and the following DAG tick rejects drift, clears the stale approval and does not start a new final run.",
+    "evidence": "tests/test_workflows.py:335 and :730; internal/parent/engine.go (tick); internal/parent/control.go (RecheckFinalLocal and invalidate); internal/integrationtests::TestWorkflowPublishedProductAndExplicitRecheck; internal/integrationtests::TestWorkflowCompletedTickHasNoEffects",
+    "decision": "Keep explicit recheck as the publication boundary, or introduce a separately authorized foreground drift reconciliation that invalidates published products while retaining the background fast skip. The latter changes when downstream use and approvals become stale."
+  }
+]

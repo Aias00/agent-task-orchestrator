@@ -50,6 +50,10 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["input"] = inputProgress(view.Execution.Inputs)
 	}
 	if view.Run != nil {
+		if view.Execution.Source == "local_task" {
+			execution["timeout_seconds"] = view.Run.LegacyTimeoutSeconds
+			execution["timeout_source"] = historyTimeoutSource(view.Run.LegacyTimeoutSource)
+		}
 		doc["active_run"] = map[string]any{
 			"run_id":  string(view.Run.Binding.RunID),
 			"state":   string(view.Run.State),
@@ -236,7 +240,7 @@ func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
 	return out
 }
 
-func reviewSummary(r *ports.ReviewReceipt) map[string]any {
+func reviewSummary(r *ports.ReviewReceipt) any {
 	if r == nil {
 		return nil
 	}
@@ -265,7 +269,7 @@ func publicStage(view ports.StatusView) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage)
 	for _, key := range []string{"stage_id", "category", "state", "turn", "attempts", "max_attempts",
 		"elapsed_seconds", "execution_failures", "verification_failures", "review_rework_rounds",
-		"no_progress_streak", "remaining_stage_ids"} {
+		"no_progress_streak", "max_no_progress", "progress_made", "repeated_kind", "max_execution_failures", "max_review_rounds", "remaining_stage_ids"} {
 		if fields[key] != nil {
 			out[key] = fields[key]
 		}
@@ -345,7 +349,7 @@ func mergeLegacyDocument(dst map[string]any, doc ports.JSONDocument) {
 	extra := publicObject(doc)
 	if dst["review"] == nil && extra["review"] != nil {
 		review := publicObject(extra["review"])
-		dst["review"] = selectEvidenceFields(review, "run_id", "product_id", "reviewer_kind", "verdict", "round", "current")
+		dst["review"] = selectEvidenceFields(review, "run_id", "product_id", "reviewer_kind", "verdict", "round", "current", "assessments")
 	}
 	// The read adapter supplies these already-sanitized section DTOs.
 	mergeHistoryDocument(dst, extra)

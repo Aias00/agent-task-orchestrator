@@ -140,16 +140,32 @@ func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control)
 	if ctl.Kind == ports.CommandStop {
 		return e.RequestStop(ctx, id)
 	}
+	apply, release, err := e.PrepareControlLocal(ctx, id, ctl)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return apply(ctx)
+}
+
+// PrepareControlLocal holds the parent lease through the application journal
+// reservation. The apply callback still fences against concurrent STOP.
+func (e *Engine) PrepareControlLocal(ctx context.Context, id ports.TaskID, ctl Control) (func(context.Context) error, func(), error) {
 	l, err := e.LocalLeases.AcquireParentLease(ctx, id, true)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	defer l.Release()
 	c, err := e.checkpoint(ctx, id, nil)
-	if err != nil {
-		return err
+	if err == nil {
+		err = e.prepareControl(ctx, c, ctl)
 	}
-	return e.control(ctx, c, ctl)
+	if err != nil {
+		l.Release()
+		return nil, nil, err
+	}
+	return func(ctx context.Context) error {
+		return c.save(ctx, e.Authority, ctl.Kind == ports.CommandResume)
+	}, func() { _ = l.Release() }, nil
 }
 
 func (e *Engine) ControlLeased(ctx context.Context, lease ports.TaskLease, ctl Control) error {
@@ -157,17 +173,18 @@ func (e *Engine) ControlLeased(ctx context.Context, lease ports.TaskLease, ctl C
 	if err != nil {
 		return err
 	}
-	return e.control(ctx, c, ctl)
+	if ctl.Command != "" && record.Get[ports.CommandID](c.state, "last_dag_control") == ctl.Command {
+		return nil
+	}
+	if err := e.prepareControl(ctx, c, ctl); err != nil {
+		return err
+	}
+	return c.save(ctx, e.Authority, ctl.Kind == ports.CommandResume)
 }
 
-func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error {
-	if ctl.Command != "" {
-		if record.Get[ports.CommandID](c.state, "last_dag_control") == ctl.Command {
-			return nil
-		}
-		if ctl.Fence.ControlEpoch != c.snapshot.Epoch {
-			return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
-		}
+func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control) error {
+	if ctl.Command != "" && ctl.Fence.ControlEpoch != c.snapshot.Epoch {
+		return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
 	}
 	name := ctl.Fence.ChildName
 	ch := c.child(name)
@@ -222,7 +239,7 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	if ctl.Command != "" {
 		_ = c.state.Set("last_dag_control", ctl.Command)
 	}
-	return c.save(ctx, e.Authority, ctl.Kind == ports.CommandResume)
+	return nil
 }
 
 func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
@@ -231,6 +248,9 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 	}
 	for _, n := range c.order {
 		ch := c.child(n)
+		if c.lease == nil && (ch.State == "invalidating" || ch.State == "resetting") {
+			return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
+		}
 		if occupies(ch.State) && (ch.State == "unknown" || ch.State == "invalidating" || ch.State == "resetting" || c.snapshot.Stop) {
 			return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
 		}

@@ -22,6 +22,8 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	validateArgs := validate.Arguments
 	if caller == auth.LocalCaller() {
 		validateArgs = validate.LocalCLIArguments
+	} else if caller.Authority == ports.ClusterAuthority {
+		validateArgs = validate.ClusterArguments
 	}
 	normalized, err := validateArgs(op, args)
 	if err != nil {
@@ -235,10 +237,28 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		})
 	case ports.OpInputAdd:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
-			return c.InputAdd(ctx, caller, ports.InputAddRequest{
+			req := ports.InputAddRequest{
 				Mutation: mutationFromArgs(args),
 				Text:     args["text"].(string),
-			})
+			}
+			if raw, ok := args["materials"]; ok {
+				refs, err := materialRefs(raw)
+				if err != nil {
+					return nil, err
+				}
+				req.Materials = refs
+			}
+			if raw, ok := args["source_ref"]; ok {
+				doc, err := contract.Encode(raw)
+				if err != nil {
+					return nil, err
+				}
+				req.SourceRef, err = contract.ValidateSourceReference(doc)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return c.InputAdd(ctx, caller, req)
 		})
 	case ports.OpReceiptAck:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
@@ -265,6 +285,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			if product, ok := args["product_id"].(string); ok {
 				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
 					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
+				if note, ok := args["evidence"].(string); ok {
+					req.Note = []byte(note)
+				}
 			}
 			return c.Accept(ctx, caller, req)
 		})
@@ -281,16 +304,45 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	}
 }
 
+func materialRefs(raw any) ([]ports.MaterialRef, error) {
+	bad := contract.Error(ports.ErrUsage, nil)
+	items, ok := raw.([]any)
+	if !ok || len(items) > 8 {
+		return nil, bad
+	}
+	refs := make([]ports.MaterialRef, 0, len(items))
+	for _, item := range items {
+		fields, ok := item.(map[string]any)
+		if !ok || len(fields) == 0 {
+			return nil, bad
+		}
+		var ref ports.MaterialRef
+		for key, value := range fields {
+			text, ok := value.(string)
+			if !ok {
+				return nil, bad
+			}
+			switch key {
+			case "path":
+				ref.Path = &text
+			case "commit":
+				oid := ports.GitOID(text)
+				ref.Commit = &oid
+			default:
+				return nil, bad
+			}
+		}
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
 func missing(name string) error {
 	return &ports.APIError{Code: ports.ErrInternal, Message: "Backend " + name + " is not wired."}
 }
 
 func mutationFromArgs(args map[string]any) ports.Mutation {
-	m := ports.Mutation{Target: ports.TaskTarget{TaskID: ports.TaskID(args["task_id"].(string))}}
-	if child, ok := args["child_task_id"].(string); ok {
-		c := ports.TaskID(child)
-		m.Target.ChildTaskID = &c
-	}
+	m := ports.Mutation{Target: targetFromArgs(args)}
 	if rid, ok := args["request_id"].(string); ok {
 		k := ports.RequestKey(rid)
 		m.Key = &k
@@ -308,7 +360,8 @@ func (g *Gateway) controlMutation(ctx context.Context, caller ports.Caller, fn c
 }
 
 func targetFromArgs(args map[string]any) ports.TaskTarget {
-	t := ports.TaskTarget{TaskID: ports.TaskID(args["task_id"].(string))}
+	id, _ := args["task_id"].(string)
+	t := ports.TaskTarget{TaskID: ports.TaskID(id)}
 	if child, ok := args["child_task_id"].(string); ok {
 		c := ports.TaskID(child)
 		t.ChildTaskID = &c
@@ -325,6 +378,13 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		req.CheckHistory = v
 	}
 	req.Overview, _ = args["overview"].(bool)
+	if v, ok := args["command_cursor"].(int64); ok {
+		req.Commands.Cursor = &v
+	}
+	if v, ok := args["command_limit"].(int64); ok {
+		n := int(v)
+		req.Commands.Limit = &n
+	}
 	if req.Overview && req.Target.ChildTaskID != nil {
 		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
 	}
@@ -417,7 +477,7 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 	if err != nil {
 		return nil, err
 	}
-	return g.presentReviews(page), nil
+	return g.presentReviews(page, req), nil
 }
 
 func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -441,6 +501,19 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	}
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
+	}
+	if v, ok := args["group_id"].(int64); ok {
+		req.GroupID = &v
+	}
+	if v, ok := args["review_id"].(int64); ok {
+		req.ReviewID = &v
+	}
+	if v, ok := args["member_id"].(string); ok {
+		req.MemberID = &v
+	}
+	if v, ok := args["review_section"].(string); ok {
+		section := ports.ReviewSection(v)
+		req.ReviewSection = &section
 	}
 	view, err := g.Backend.Queries.Evidence(ctx, caller, req)
 	if err != nil {

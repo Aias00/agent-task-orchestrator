@@ -173,7 +173,8 @@ type TraceRequest struct {
 // Nil paging input selects legacy recent-200. The codec emits page metadata
 // only for an explicit cursor or limit. The event ID is scoped to the task.
 type TraceView struct {
-	TaskID     TaskID `json:",omitempty"`
+	TaskID     TaskID       `json:",omitempty"`
+	Member     *TaskBinding `json:"-"`
 	RunID      *RunID
 	Execution  *ExecutionView
 	Events     []Event
@@ -258,10 +259,11 @@ type TaskState string
 type RunState string
 
 type TaskSummary struct {
-	Task    TaskBinding
-	State   TaskState
-	Blocker *ErrorCode
-	Updated time.Time
+	Task         TaskBinding
+	State        TaskState
+	Blocker      *ErrorCode
+	Updated      time.Time
+	Dependencies []TaskID `json:"-"`
 }
 
 type StatusView struct {

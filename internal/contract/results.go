@@ -87,11 +87,19 @@ func reviewText(v any, max int) (string, bool) {
 }
 
 func reviewList(v any, field string) ([]string, error) {
-	items, ok := textList(v, 128, func(s string) bool { _, ok := reviewText(s, 8192); return ok }, false)
-	if !ok {
-		return nil, reviewErr(field, "must contain at most 128 nonblank text items")
+	items, ok := v.([]any)
+	if !ok || len(items) > 128 {
+		return nil, reviewErr(field, "must be an array of at most 128 items")
 	}
-	return items, nil
+	out := make([]string, 0, len(items))
+	for i, item := range items {
+		s, ok := reviewText(item, 8192)
+		if !ok {
+			return nil, reviewErr(fmt.Sprintf("%s[%d]", field, i), "must be nonblank text of 1..8192 characters")
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 func reviewVerdict(raw object, assessmentsRequired bool) (ports.ReviewVerdict, error) {
@@ -102,7 +110,7 @@ func reviewVerdict(raw object, assessmentsRequired bool) (ports.ReviewVerdict, e
 		fields = append(slices.Clone(fields), "assessments")
 	}
 	if !hasFields(raw, fields, nil) {
-		return out, reviewErr("receipt", "must contain exactly "+strings.Join(fields, ", "))
+		return out, reviewErr("receipt", "must contain exactly these fields: "+strings.Join(fields, ", "))
 	}
 	out.Verdict, _ = raw["verdict"].(string)
 	if !slices.Contains(verdictChoices, out.Verdict) {
@@ -140,15 +148,24 @@ func reviewVerdict(raw object, assessmentsRequired bool) (ports.ReviewVerdict, e
 			}
 			*fields[j] = s
 		}
-		if !ValidToken(finding.ID) || seen[finding.ID] {
-			return out, reviewErr(prefix+".id", "must be a unique finding ID")
+		if !ValidToken(finding.ID) {
+			return out, reviewErr(prefix+".id", "must be a valid finding ID")
+		}
+		if seen[finding.ID] {
+			return out, reviewErr(prefix+".id", "duplicate id")
 		}
 		seen[finding.ID] = true
-		if !slices.Contains(severityChoices, finding.Severity) || !slices.Contains(categoryChoices, finding.Category) {
-			return out, reviewErr(prefix, "invalid severity or category")
+		if !slices.Contains(severityChoices, finding.Severity) {
+			return out, reviewErr(prefix+".severity", "must be one of: "+strings.Join(severityChoices, ", "))
 		}
-		if !cleanReviewPath(finding.File) || !lineRE.MatchString(finding.Lines) {
-			return out, reviewErr(prefix, "invalid repository path or line range")
+		if !slices.Contains(categoryChoices, finding.Category) {
+			return out, reviewErr(prefix+".category", "must be one of: "+strings.Join(categoryChoices, ", "))
+		}
+		if !cleanReviewPath(finding.File) {
+			return out, reviewErr(prefix+".file", "must be a repository-relative path")
+		}
+		if !lineRE.MatchString(finding.Lines) {
+			return out, reviewErr(prefix+".lines", "must use L1 or L1-L2 format with positive line numbers")
 		}
 		var err error
 		finding.Document, err = Encode(f)

@@ -148,7 +148,7 @@ func (n NativeDelivery) Offer(ctx context.Context, run ports.RunBinding, native 
 			return nil, err
 		}
 		return &ports.LiveInputOffer{Run: run, Native: native, Records: rows, Through: record.Revision,
-			PayloadSHA: contract.SHA256([]byte(prompt))}, nil
+			PayloadSHA: contract.SHA256([]byte(prompt)), Authority: jsonData(grant)}, nil
 	}
 	return nil, nil
 }
@@ -164,16 +164,9 @@ func (n NativeDelivery) BeginDelivery(ctx context.Context, offer ports.LiveInput
 	if wanted == nil || !reflect.DeepEqual(*wanted, offer) {
 		return ports.LiveInputReceipt{}, contract.Error(ports.ErrStaleRequest, nil)
 	}
-	grant, prior, err := n.grant(ctx, offer.Run)
-	if err != nil {
-		return ports.LiveInputReceipt{}, err
-	}
 	input := offer.Records[0]
-	if grant == nil || prior[input.ID] || offer.Through > field[ports.Revision](grant, "revision") {
-		return ports.LiveInputReceipt{}, contract.Error(ports.ErrStaleRequest, nil)
-	}
 	ref, err := n.Tx.AppendProviderEvent(ctx, ports.ProviderEvent{Kind: "native_input_offered", Run: offer.Run, Native: &offer.Native,
-		Detail: jsonData(map[string]any{"input_id": input.ID, "revision": input.Revision, "authority": grant,
+		Detail: jsonData(map[string]any{"input_id": input.ID, "revision": input.Revision, "authority": json.RawMessage(offer.Authority),
 			"thread_id": offer.Native.ThreadID, "turn_id": offer.Native.TurnID})})
 	if err != nil {
 		return ports.LiveInputReceipt{}, err
@@ -212,12 +205,22 @@ func (n NativeDelivery) SettleDelivery(ctx context.Context, receipt ports.LiveIn
 	event := rows[0]
 	detail, err := decode(event.Detail)
 	if err != nil || field[ports.Revision](detail, "revision") != o.Through ||
-		field[ports.Attempt](detail, "attempt") != o.Run.Attempt || field[string](detail, "input_id") != o.Records[0].ID {
+		field[ports.Attempt](detail, "attempt") != o.Run.Attempt || field[string](detail, "input_id") != o.Records[0].ID ||
+		!sameGrant(detail["authority"], o.Authority) {
 		return contract.Error(ports.ErrInputDeliveryUnknown, nil)
 	}
 	_, err = n.Tx.AppendProviderEvent(ctx, ports.ProviderEvent{Kind: kind, Run: o.Run, Native: &o.Native,
 		Input: &receipt, Detail: event.Detail})
 	return err
+}
+
+func sameGrant(a, b []byte) bool {
+	left, err := contract.CanonicalJSON(a)
+	if err != nil {
+		return false
+	}
+	right, err := contract.CanonicalJSON(b)
+	return err == nil && string(left) == string(right)
 }
 
 // JournalHooks binds activity, native lifecycle and usage to the same durable

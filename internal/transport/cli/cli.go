@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -87,12 +88,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
 	var text, consumer, receipt, parentID string
-	var timeout int64
+	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, overview bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
+	fs.StringVar(&questionID, "question-id", "", "")
 	if len(argv) > 1 && !strings.HasPrefix(argv[1], "-") && argv[0] != "run" && argv[0] != "list" {
 		if argv[0] == "answer" && contract.ValidID(argv[1], "request") {
 			questionID = argv[1]
@@ -103,13 +105,23 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	fs.StringVar(&childID, "child-task-id", "", "")
 	fs.StringVar(&requestID, "request-id", "", "")
-	fs.StringVar(&questionID, "question-id", "", "")
 	fs.StringVar(&answer, "answer", "", "")
 	fs.StringVar(&text, "text", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "")
 	fs.StringVar(&parentID, "parent-task-id", "", "")
-	fs.Int64Var(&timeout, "timeout-seconds", -1, "")
+	if argv[0] == "resume" {
+		fs.Func("timeout-seconds", "", func(value string) error {
+			if timeout != nil || value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
+				return fmt.Errorf("expected one nonnegative decimal timeout")
+			}
+			seconds, err := strconv.ParseInt(value, 10, 64)
+			if err == nil {
+				timeout = &seconds
+			}
+			return err
+		})
+	}
 	fs.StringVar(&commit, "commit", "", "")
 	fs.StringVar(&product, "product-id", "", "")
 	fs.StringVar(&inputDigest, "input-sha256", "", "")
@@ -168,8 +180,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			args[key] = value
 		}
 	}
-	if timeout != -1 {
-		args["timeout_seconds"] = timeout
+	if timeout != nil {
+		args["timeout_seconds"] = *timeout
 	}
 	if generation >= 0 {
 		args["generation"] = generation
@@ -368,17 +380,28 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var host, port, uds, configPath string
-	fs.StringVar(&host, "host", "127.0.0.1", "")
+	var address, port, uds, configPath string
+	fs.StringVar(&address, "host", "127.0.0.1", "")
 	fs.StringVar(&port, "port", "8787", "")
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
-	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if err := validateServeUnixFlags(fs); err != nil {
+		return emit(opts, envelope.FromError(err))
 	}
 	cfg, err := LoadServerConfig(ctx, configPath)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
+	}
+	if opts.Host == nil {
+		services, err := host.Bootstrap(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer services.Close()
+		opts.Host, opts.Gateway = services, services.Gateway
 	}
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -390,7 +413,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
-	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
+	return serveRole(ctx, opts, netJoin(address, port), uds, "", "", handler)
 }
 
 func runMCP(ctx context.Context, opts Options, argv []string) int {
@@ -417,7 +440,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal); err != nil && err != context.Canceled {
+	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0

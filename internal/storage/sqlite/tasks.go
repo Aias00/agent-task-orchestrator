@@ -161,7 +161,7 @@ func (s *Local) ActiveRunID(ctx context.Context, id ports.TaskID) (run *ports.Ru
 	return
 }
 
-const runColumns = `id,kind,phase,pid,pid_identity,child_pid,child_pid_identity,outcome,error_code,created_at,settled_at,timeout_seconds`
+const runColumns = `id,kind,phase,pid,pid_identity,child_pid,child_pid_identity,outcome,error_code,created_at,settled_at,timeout_seconds,timeout_source`
 
 func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
 	run := ports.RunRecord{Binding: ports.RunBinding{Task: t.Summary.Task}, Stop: t.Stop}
@@ -169,12 +169,26 @@ func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
 	var birth, childBirth *string
 	var started float64
 	var finished *float64
-	err := row.Scan(&run.Binding.RunID, &run.Kind, &run.State, &pid, &birth, &child, &childBirth, &run.Outcome, &run.Reason, &started, &finished, &run.LegacyTimeoutSeconds)
+	err := row.Scan(&run.Binding.RunID, &run.Kind, &run.State, &pid, &birth, &child, &childBirth, &run.Outcome, &run.Reason, &started, &finished, &run.LegacyTimeoutSeconds, &run.LegacyTimeoutSource)
 	if err != nil {
 		return run, err
 	}
-	if run.LegacyTimeoutSeconds == nil && run.Kind != ports.RunHostGit {
-		run.LegacyTimeoutSeconds = t.Spec.Contract.LegacyTimeoutSeconds
+	run.LegacyTimeoutSource = knownTimeoutSource(run.LegacyTimeoutSource)
+	if run.Kind == ports.RunHostGit {
+		run.LegacyTimeoutSeconds = nil
+		source := "not_applicable"
+		run.LegacyTimeoutSource = &source
+	} else {
+		if run.LegacyTimeoutSeconds == nil {
+			run.LegacyTimeoutSeconds = t.Spec.Contract.LegacyTimeoutSeconds
+		}
+		if run.LegacyTimeoutSeconds != nil && run.LegacyTimeoutSource == nil {
+			run.LegacyTimeoutSource = knownTimeoutSource(t.LegacySpecTimeoutSource)
+			if run.LegacyTimeoutSource == nil {
+				legacy := "legacy"
+				run.LegacyTimeoutSource = &legacy
+			}
+		}
 	}
 	if pid != nil {
 		run.Executor = &ports.ProcessIdentity{PID: *pid}

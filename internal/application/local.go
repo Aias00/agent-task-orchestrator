@@ -183,9 +183,32 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		return ports.ValidationReceipt{}, err
 	}
 	request := ports.SpecNormalization{Source: src, Repository: repo}
+	isParent, err := contract.IsParentSpec(src.RawSpec)
+	if err != nil {
+		return ports.ValidationReceipt{}, err
+	}
+	if isParent {
+		definition, err := a.Codec.NormalizeParent(call, request)
+		if err != nil {
+			return ports.ValidationReceipt{}, err
+		}
+		location := repo.Root
+		if repo.Alias != "" {
+			location = string(repo.Alias)
+		}
+		preview, err := contract.Encode(map[string]any{"valid": true, "role": "parent", "backend": "local", "repo": location,
+			"base_commit": definition.Spec.Base, "spec_sha256": definition.Digest, "max_parallel": definition.MaxParallel,
+			"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+		return ports.ValidationReceipt{Parent: &definition, Preview: preview}, err
+	}
 	spec, err := a.Codec.NormalizeTask(call, request)
 	if err != nil {
 		return ports.ValidationReceipt{}, err
+	}
+	// Reject the unsupported policy without consulting installed providers.
+	if spec.Contract.Agent.Kind == ports.ProviderDSH &&
+		spec.Contract.Sandbox.NetworkAccess != nil && !*spec.Contract.Sandbox.NetworkAccess {
+		return ports.ValidationReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
 	preview, err := contract.ValidationPreview(spec, request)
 	return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -211,7 +210,8 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		gaps, patch = append(gaps, "patch_contains_redactions"), clean
 	}
 	instructions := fmt.Sprintf("Read visible files and inspect %s with git --no-pager diff --no-ext-diff --no-textconv %s -- [path] where permitted. "+
-		"Inspect links without following external targets. Compare assume-unchanged or skip-worktree files directly with the baseline and report unreadable evidence.", pkg.Worktree.Base, pkg.Worktree.Base)
+		"List untracked files with git ls-files --others --exclude-standard. Inspect links without following external targets. "+
+		"Compare assume-unchanged or skip-worktree files directly with the baseline and report unreadable evidence.", pkg.Worktree.Base, pkg.Worktree.Base)
 	if contractText.CommitOnCompletion {
 		instructions += " The host publishes selected raw bytes. Inspect the changed files directly when Git attributes could normalize content."
 	}
@@ -235,6 +235,9 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 	}
 	if len(body) > budget {
 		body = "\nInline diff is unavailable within the prompt limit. " + instructions
+		if len(prompt)+len(body) >= reviewPromptLimit-2 {
+			body = ""
+		}
 	}
 	if patch != "" {
 		body += "\n\nCumulative patch\n" + patch
@@ -277,21 +280,8 @@ func wireJSON(value any) string {
 	return string(data)
 }
 
-var reviewCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;"']+`)
-var hostPath = regexp.MustCompile(`(?:file://)?/(?:Users|home|private/tmp|var/folders|tmp)/[^\s"'<>\x60]+`)
-
 func public(value string, secrets, paths []string) string {
-	value = string(provider.Redact([]byte(value), secrets))
-	paths = slices.Clone(paths)
-	slices.SortFunc(paths, func(a, b string) int { return len(b) - len(a) })
-	for _, path := range paths {
-		if filepath.IsAbs(path) && path != "/" {
-			value = strings.ReplaceAll(value, "file://"+path, "[host-path]")
-			value = strings.ReplaceAll(value, path, "[host-path]")
-		}
-	}
-	value = reviewCredential.ReplaceAllString(value, "${1}[redacted]")
-	return hostPath.ReplaceAllString(value, "[host-path]")
+	return provider.RedactReviewEvidence(value, secrets, paths)
 }
 
 func reviewInputs(records []ports.InputRecord) (string, error) {
