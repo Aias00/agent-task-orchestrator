@@ -26,6 +26,7 @@ type settings struct {
 	WorkerReleases    provider.WorkerReleaseConfig `json:"worker_versions"`
 	WorktreeStorage   gitops.WorktreeStorage       `json:"worktree_storage"`
 	Guest             *platform.GuestSettings      `json:"macos_test_guest"`
+	NotificationMode  json.RawMessage              `json:"notification_mode"`
 	ProgressMinutes   json.RawMessage              `json:"progress_notification_interval_minutes"`
 	StallMinutes      json.RawMessage              `json:"stall_notification_minutes"`
 	SampleSeconds     int                          `json:"observer_sample_seconds"`

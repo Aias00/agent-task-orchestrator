@@ -92,6 +92,9 @@ func notificationPolicyView(cfg settings) map[string]any {
 	}
 	policy := cfg.noticePolicy()
 	return map[string]any{"notifications_enabled": policy.Enabled,
+		"notification_mode":                      policy.Mode,
+		"notification_mode_source":               policy.ModeSource,
+		"progress_notifications_enabled":         policy.ProgressEnabled(),
 		"progress_notification_interval_minutes": int64(policy.ProgressInterval / time.Minute),
 		"stall_notification_minutes":             int64(policy.StallInterval / time.Minute),
 		"muted_repos":                            muted, "repo": nil, "repo_muted": nil}

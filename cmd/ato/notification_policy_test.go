@@ -57,6 +57,11 @@ func TestTaskFailureMuteCLI(t *testing.T) {
 		}
 	}
 	defaultPolicy := f.call(t, "system", "notification-policy")
+	defaultView := value[map[string]any](t, defaultPolicy)
+	if defaultView["notification_mode"] != "verbose" || defaultView["notification_mode_source"] != "legacy_default" ||
+		defaultView["progress_notifications_enabled"] != true {
+		t.Fatalf("default policy: %v", defaultView)
+	}
 	assertPolicy(a, false, nil)
 	assertPolicy(a, true, "TASK_FAILURE_MUTED", "--mute-failures")
 	assertPolicy(a, true, "TASK_FAILURE_MUTED", "--mute-failures")
@@ -72,12 +77,16 @@ func TestTaskFailureMuteCLI(t *testing.T) {
 	}
 
 	settings := filepath.Join(layout.StateRoot, "settings.json")
-	cfg, err := json.Marshal(map[string]any{"muted_repos": []string{repo.Root}})
+	cfg, err := json.Marshal(map[string]any{"notification_mode": "quiet", "muted_repos": []string{repo.Root}})
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(settings, cfg, 0600))
 	assertPolicy(a, false, "REPOSITORY_MUTED", "--unmute-failures")
 	assertPolicy(a, false, "REPOSITORY_MUTED", "--unmute-failures")
 	assertPolicy(b, false, "REPOSITORY_MUTED")
+	quiet := value[map[string]any](t, f.call(t, "system", "notification-policy", "--task-id", string(a)))
+	if quiet["notification_mode"] != "quiet" || quiet["notification_mode_source"] != "settings" || quiet["progress_notifications_enabled"] != false {
+		t.Fatalf("quiet task policy: %v", quiet)
+	}
 	requireNoError(t, os.WriteFile(settings, []byte(`{"notifications_enabled":false}`), 0600))
 	assertPolicy(a, false, "NOTIFICATIONS_DISABLED")
 

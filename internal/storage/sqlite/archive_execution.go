@@ -18,6 +18,10 @@ func validArchiveEvidence(task ports.TaskID, proof *ports.ArchiveExecutionEnd) b
 }
 
 func (s *Local) archiveIdle(ctx context.Context, tx *sql.Tx, t taskRow, intent archiveRecord) error {
+	return s.checkoutExecutionEnded(ctx, tx, t, intent, false)
+}
+
+func (s *Local) checkoutExecutionEnded(ctx context.Context, tx *sql.Tx, t taskRow, intent archiveRecord, ownRemoval bool) error {
 	id := t.Summary.Task.ID
 	if t.active == nil {
 		return record.Error(ports.ErrInvalidEvidence)
@@ -26,10 +30,10 @@ func (s *Local) archiveIdle(ctx context.Context, tx *sql.Tx, t taskRow, intent a
 		return record.Error(ports.ErrCleanupBlocked)
 	}
 	var pending bool
-	if err := tx.QueryRowContext(ctx, "SELECT "+pendingWorktreeRemoval+" OR EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND "+acpUnresolved+`)
+	if err := tx.QueryRowContext(ctx, "SELECT (NOT ? AND "+pendingWorktreeRemoval+") OR EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND "+acpUnresolved+`)
 		OR EXISTS(SELECT 1 FROM runs WHERE task_id=? AND
 			(pid IS NULL AND pid_identity IS NOT NULL OR child_pid IS NULL AND child_pid_identity IS NOT NULL))`,
-		id, id, id).Scan(&pending); err != nil {
+		ownRemoval, id, id, id).Scan(&pending); err != nil {
 		return err
 	}
 	if pending {

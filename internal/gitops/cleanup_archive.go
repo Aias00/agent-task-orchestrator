@@ -34,6 +34,7 @@ type CleanupSnapshot struct {
 	admin   fs.FileInfo
 	root    fs.FileInfo
 	marker  fs.FileInfo
+	locked  bool
 	staged  []byte
 	objects []string
 }
@@ -84,7 +85,7 @@ func (r *Repository) InspectCleanup(ctx context.Context, wt ports.Worktree) (Cle
 			return s, nil
 		}
 	}
-	s.Present = true
+	s.Present, s.locked = true, fact.Locked
 	if err != nil || !bound || fact.Prunable || !s.root.IsDir() {
 		return s, failure(ports.ErrCleanupBlocked, "cleanup checkout is missing or has an unverified registration")
 	}
@@ -548,6 +549,10 @@ func rejectSharedCleanupIndex(dirs ...string) error {
 }
 
 func (r *Repository) RemoveArchivedCheckout(ctx context.Context, wt ports.Worktree, s CleanupSnapshot, registration *ports.CleanupRegistration) error {
+	return r.removeArchivedCheckout(ctx, wt, s, registration, false)
+}
+
+func (r *Repository) removeArchivedCheckout(ctx context.Context, wt ports.Worktree, s CleanupSnapshot, registration *ports.CleanupRegistration, strict bool) error {
 	current, err := r.InspectCleanup(ctx, wt)
 	if err != nil {
 		return err
@@ -562,7 +567,7 @@ func (r *Repository) RemoveArchivedCheckout(ctx context.Context, wt ports.Worktr
 			return cleanupRegistrationChanged()
 		}
 	}
-	if err = r.Remove(ctx, wt); err != nil {
+	if err = r.remove(ctx, wt, strict); err != nil {
 		return err
 	}
 	after, err := r.InspectCleanup(ctx, wt)

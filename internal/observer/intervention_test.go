@@ -44,13 +44,13 @@ func TestInterventionNoticeStallContinuity(t *testing.T) {
 		sample(o.s.Sample, 0)
 		sample(o.s.Sample, 1)
 		notice := ledger.notices[0]
-		fresh, err := o.watchdogNoticeState(t.Context(), notice)
+		fresh, err := o.watchdogNoticeState(t.Context(), notice, ports.NotificationVerbose)
 		if err != nil || fresh != ports.NoticeClaimed {
 			t.Fatalf("fresh stall cannot dispatch: %s %v", fresh, err)
 		}
 
 		time.Sleep(10 * time.Minute)
-		stale, err := o.watchdogNoticeState(t.Context(), notice)
+		stale, err := o.watchdogNoticeState(t.Context(), notice, ports.NotificationVerbose)
 		if err != nil || stale != ports.NoticePending {
 			t.Fatalf("stale stall could dispatch: %s %v", stale, err)
 		}

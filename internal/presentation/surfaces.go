@@ -49,6 +49,12 @@ func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
 		}
 		out["dependencies"] = dependencies
 	}
+	if t.History != nil {
+		out["history"] = t.History
+	}
+	if t.PendingAcceptance {
+		out["pending_acceptance"] = true
+	}
 	applyForegroundClosure(out, t.ForegroundClosure)
 	return out
 }
@@ -181,6 +187,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		data, _ := json.Marshal(fields)
 		return data
 	case ports.WorktreeArchiveIntentEvent, ports.WorktreeArchivedEvent, ports.WorktreeRestoreIntentEvent, ports.WorktreeRestoredEvent,
+		ports.WorktreeRemovalIntentEvent, ports.WorktreeRemovalPreparedEvent,
 		ports.RunEnvironmentSamplingEvent, ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent, ports.WorkerEnvironmentEvent, ports.DescendantObservationEvent,
 		"worker_handoff", "worker_dispatch_open", ports.AttemptBeforeEvent, ports.AttemptAfterEvent, "dependency_manifest", "task_input_snapshot",
 		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident", "feishu_final_result":

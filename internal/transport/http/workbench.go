@@ -39,7 +39,7 @@ func (s *Service) projectWorkbenchAvailable() bool {
 
 func workbenchTaskOperation(op ports.Operation) bool {
 	switch op {
-	case ports.OpList, ports.OpSubmit, ports.OpArtifact, ports.OpArtifactRead:
+	case ports.OpList, ports.OpSubmit, ports.OpArtifact, ports.OpArtifactRead, ports.OpTaskGoal, ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
 		return true
 	default:
 		return false

@@ -17,6 +17,12 @@ import (
 )
 
 func TestProgressNoticeChecksAndManualFinish(t *testing.T) {
+	for _, mode := range []ports.NotificationMode{ports.NotificationNormal, ports.NotificationVerbose} {
+		t.Run(string(mode), func(t *testing.T) { testProgressNoticeChecksAndManualFinish(t, mode) })
+	}
+}
+
+func testProgressNoticeChecksAndManualFinish(t *testing.T, mode ports.NotificationMode) {
 	r := newReviewRegression(t, nil, nil, func(c map[string]any) {
 		c["acceptance"] = []map[string]any{
 			{"id": "race", "kind": "command", "description": "synthetic race check", "checks": [][]string{{"go", "test", "-race", "./..."}}},
@@ -74,7 +80,7 @@ func TestProgressNoticeChecksAndManualFinish(t *testing.T) {
 				if enabled.Load() {
 					interval = time.Minute
 				}
-				return ports.NotificationPolicy{Enabled: true, ProgressInterval: interval}, nil
+				return ports.NotificationPolicy{Enabled: true, Mode: mode, ProgressInterval: interval}, nil
 			}}, observer.Schedule{Poll: 15 * time.Millisecond, Sample: 500 * time.Millisecond, ReadTimeout: time.Second, SendTimeout: time.Second})
 		must(t, err)
 		_, err = o.StartObserver(r.ctx)
@@ -109,7 +115,11 @@ func TestProgressNoticeChecksAndManualFinish(t *testing.T) {
 	}
 	enabled.Store(true)
 	n := receive(ports.NoticeProgress)
-	for _, fragment := range []string{string(runOne), "第 2 轮，阶段 verify", "quiet", "进程 存活", "本轮宿主检查 running", "第 1 轮 failed"} {
+	fragments := []string{string(runOne), "第 2 轮，阶段 verify", "quiet", "进程 存活", "本轮宿主检查 running", "第 1 轮 failed"}
+	if mode == ports.NotificationNormal {
+		fragments = []string{string(runOne), "阶段 verify", "当前第 2 轮", "第 1 轮宿主检查 failed"}
+	}
+	for _, fragment := range fragments {
 		if !strings.Contains(n.Body, fragment) {
 			t.Fatalf("missing %q in %q", fragment, n.Body)
 		}

@@ -413,7 +413,7 @@ func startProgressObserver(t *testing.T, f *gitGraphFixture, interval time.Durat
 		},
 		ParentProgress: func(ctx context.Context) error {
 			for range 2 {
-				if err := f.authority.SampleParentProgress(ctx, f.parentID, interval, nil, sample); err != nil {
+				if err := f.authority.SampleParentProgress(ctx, f.parentID, interval, ports.NotificationVerbose, nil, sample); err != nil {
 					return err
 				}
 			}

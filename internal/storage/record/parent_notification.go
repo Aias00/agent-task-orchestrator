@@ -304,25 +304,54 @@ func (n ParentNotification) binding() ports.SHA256 {
 	return Digest(raw)
 }
 
-func (p *Parent) progressWindow(created, now time.Time, interval time.Duration) (ports.NoticeID, string) {
+func (p *Parent) progressWindow(created, now time.Time, interval time.Duration, mode ports.NotificationMode) (ports.NoticeID, string) {
 	origin := p.noticeOrigin()
-	if origin.Kind != "codex" || p.Status != "running" || p.Stop {
+	if mode == ports.NotificationQuiet || origin.Kind != "codex" || p.Status != "running" || p.Stop {
 		return "", ""
 	}
-	key := ports.ProgressKey(string(p.Task.ID), created, now, interval)
+	window := ports.ProgressKey(string(p.Task.ID), created, now, interval)
+	if window == "" {
+		return "", ""
+	}
+	var milestone ports.SHA256
+	if mode == ports.NotificationNormal {
+		milestone = Digest([]byte(p.progressMilestone()))
+	}
+	key := ports.NextProgressKey(window, milestone, func(yield func(ports.Notification) bool) {
+		for _, n := range p.Notifications {
+			if !yield(n.Notice) {
+				return
+			}
+		}
+	})
 	if key == "" {
 		return "", ""
 	}
 	id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
-	if _, exists := p.Notifications[id]; exists {
-		return "", ""
-	}
 	return id, key
 }
 
-func (p *Parent) ProgressDue(created, now time.Time, interval time.Duration) bool {
-	id, _ := p.progressWindow(created, now, interval)
+func (p *Parent) ProgressDue(created, now time.Time, interval time.Duration, mode ports.NotificationMode) bool {
+	id, _ := p.progressWindow(created, now, interval, mode)
 	return id != ""
+}
+
+func (p *Parent) progressMilestone() string {
+	summary := parentactivity.Summary(p.ParentSnapshot, nil, time.Time{})
+	unknown := 0
+	for _, child := range p.Children {
+		if child.State == "unknown" {
+			unknown++
+		}
+	}
+	final := p.Final.State
+	switch final {
+	case "pending", "queued", "running", "awaiting_acceptance", "passed", "blocked", "stopped":
+	default:
+		final = "unknown"
+	}
+	return fmt.Sprintf("ATO 父任务 %s。子任务已通过 %d/%d，运行 %d，排队 %d，受阻或待处理 %d，未知 %d。最终验收 %s。",
+		p.Task.ID, summary.Passed, summary.ChildCount, summary.Running, summary.Queued, summary.Blocked-unknown, unknown, final)
 }
 
 func (p *Parent) progressBody(progress ParentProgress, now time.Time, render ParentProgressRenderer) string {
@@ -376,14 +405,14 @@ func (p *Parent) progressBody(progress ParentProgress, now time.Time, render Par
 }
 
 // CaptureProgress records one aggregate snapshot per due window on the owning authority.
-func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration, render ParentProgressRenderer, samples ...ports.MemberActivity) bool {
-	id, key := p.progressWindow(created, now, interval)
+func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration, mode ports.NotificationMode, render ParentProgressRenderer, samples ...ports.MemberActivity) bool {
+	id, key := p.progressWindow(created, now, interval, mode)
 	if id == "" {
 		return false
 	}
 	origin := p.noticeOrigin()
 	progress := &ParentProgress{Created: created, Samples: samples[:min(len(samples), ports.ActivityMaxMembers)]}
-	body := p.progressBody(*progress, now, render)
+	body := p.renderProgress(*progress, now, key, render)
 	if body == "" {
 		return false
 	}
@@ -397,11 +426,23 @@ func (p *Parent) CaptureProgress(created, now time.Time, interval time.Duration,
 	return true
 }
 
+func (p *Parent) renderProgress(progress ParentProgress, now time.Time, key string, render ParentProgressRenderer) string {
+	checkpoint := ports.ProgressMilestone(key)
+	if checkpoint == "" {
+		return p.progressBody(progress, now, render)
+	}
+	body := p.progressMilestone()
+	if Digest([]byte(body)) != checkpoint || render != nil && render(p.ParentSnapshot, now) == "" {
+		return ""
+	}
+	return body
+}
+
 type ParentProgressRenderer func(ports.ParentSnapshot, time.Time) string
 
 type ParentProgressStore interface {
 	ActiveParents(context.Context, *ports.TaskID, int) ([]ports.TaskID, error)
-	SampleParentProgress(context.Context, ports.TaskID, time.Duration, ParentProgressRenderer, ...ports.ParentActivityReader) error
+	SampleParentProgress(context.Context, ports.TaskID, time.Duration, ports.NotificationMode, ParentProgressRenderer, ...ports.ParentActivityReader) error
 }
 
 type ParentNoticeStore interface {
@@ -477,7 +518,7 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 		if row.Progress != nil && row.Notice.Kind == ports.NoticeProgress {
 			// Generation, run and freshness can change between capture and the
 			// durable delivery fence. Use the current checkpoint at that fence.
-			body := p.progressBody(*row.Progress, now, o.Render)
+			body := p.renderProgress(*row.Progress, now, row.Notice.DedupeKey, o.Render)
 			if body == "" {
 				row.setState(ports.NoticeCancelled, now)
 				p.Notifications[n.ID] = row
@@ -609,7 +650,7 @@ func (p Parent) PublicParentNotices() []map[string]any {
 			reason = "DELIVERY_UNCONFIRMED"
 		} else if n.Notice.Reason != nil {
 			switch *n.Notice.Reason {
-			case "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET":
+			case ports.NotificationModeSuppressed, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET":
 				reason = *n.Notice.Reason
 			}
 		}
