@@ -113,7 +113,7 @@ func readSmall(file *os.File, limit int64) ([]byte, error) {
 }
 
 func runSandboxProbe(args []string) error {
-	if len(args) != 5 {
+	if len(args) != 5 && len(args) != 6 {
 		return errors.New("invalid sandbox probe arguments")
 	}
 	work, run, outside := args[0], args[1], args[2]
@@ -128,6 +128,14 @@ func runSandboxProbe(args []string) error {
 	}
 	if err := os.WriteFile(filepath.Join(run, "runtime-ok"), []byte("ok"), 0600); err != nil {
 		return err
+	}
+	if len(args) == 6 {
+		if data, err := os.ReadFile(outside); err != nil || string(data) != "probe" {
+			return errors.New("read-only probe file is unavailable")
+		}
+		if _, err := os.Lstat(args[5]); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("unauthorized host probe path is visible")
+		}
 	}
 	if err := deny(os.WriteFile(outside, []byte("denied"), 0600)); err != nil {
 		return err

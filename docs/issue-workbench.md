@@ -1,0 +1,38 @@
+# 项目工作台
+
+Go 控制端提供项目工作台。可以从 `/workbench` 登录，在「等我处理」查看提及、未指派事项、待答、验收和退修。项目支持列表、看板和执行依赖视图。任务详情继续使用 `/tasks/<task-id>`，并与工作台共用个人会话。飞书任务深链会定位到相应任务或问题。
+
+项目与事项提供用量、费用和故障信息，事项时间线支持续读任务执行事件。订阅状态由控制端保存，打开事项时按当前权限和游标续读协作事件。单人和团队配置、手机访问与 Telegram 接入参见[自托管工作台](workbench-self-hosting.md)。
+
+## 启用
+
+在已初始化的本机任务库上运行以下命令。Collaboration 使用独立 SQLite 文件。`--config` 指定现有 Go 服务配置并登记其中的主体。配置启用 `personal: true` 的个人凭据需要 `read`，执行权限沿用 `control`、`human` 和仓库授权。
+
+```sh
+ato project migrate --confirm --config server.json
+ato serve --config server.json
+```
+
+监听配置须包含浏览器访问的确切 Host 及同源 Origin。环回地址可使用 HTTP。团队入口使用 HTTPS。浏览器会话保留八小时，退出或服务进程重启后重新登录。个人凭据通过登录表单提交，浏览器后续使用 HttpOnly 会话 Cookie。配置中的服务主体可以按授权调用 REST 或 MCP。
+
+本机迁移命令返回 `@local` 的默认项目。使用默认项目时，通过本机 CLI 授予个人主体项目角色。个人主体也可以在工作台创建自己的工作区和项目。
+
+```sh
+ato project call project-member '{"project_id":"<project-id>","request_id":"invite-alice-1","principal":"alice","role":"member","active":true}'
+ato project call issue-find '{"search":"接口迁移"}'
+```
+
+在已初始化的集群控制端运行 `ato cluster project-migrate --config controller.json --confirm`，再运行同一配置的 `ato cluster serve`。协作记录存在该控制端 PostgreSQL 的独立 schema。通过 `ato cluster issue-find --config controller.json --args '{"search":"接口迁移"}'` 可使用配置中的 CLI 主体。控制端在正常监听和调度入口处理待派发记录。
+
+## 从草稿到验收
+
+1. 从项目模板或私有请求建立草稿。可以修改仓库、位置、目标和任务规范。提交时选择要共享的私有消息。勾选派发后，事项和派发意图同事务保存。
+2. 在事项中查询派发状态。控制端通过原有任务入口验证并受理规范，按持久请求键重试。已有任务可用根任务 ID 关联，原任务记录和入口继续可用。
+3. 在事项内查看子任务、依赖和输入修订。评论、提及和文本附件写入事项。补充材料会写入所选任务的原生输入接口。本机与团队控制端支持固定 Git 提交或提交中普通文件的文本快照，需同时具备项目与仓库访问权限。
+4. 在任务对应的卡片回答问题、按当前运行绑定恢复，或填写人工验收说明。DAG 验收使用当前产物、运行、代次和输入清单摘要。看板阶段用于协作跟踪，技术验收结果由任务控制端记录。
+
+## 同一组操作
+
+REST 在 `/api/v1/workspaces`、`/api/v1/projects`、`/api/v1/issues` 和 `/api/v1/me` 下提供接口。`/api/v1/openapi.json` 列出当前已启用的路由。MCP 提供同名的 `ato_*` 工具，例如 `ato_issue_find` 和 `ato_draft_publish`。本机 CLI 使用 `ato project call OPERATION JSON_OR_@FILE`。
+
+REST 修改使用 `Idempotency-Key`，CLI 和 MCP 使用 `request_id`。事项编辑要提供当前 `revision`。批量编辑按项提交修订和请求键并返回每项回执。时间线与搜索可携带返回的游标继续读取。附件、关联事项、提醒和任务证据按当前身份及项目授权读取。以 `active:false` 取消成员资格时，访客分享同步撤销。

@@ -7,23 +7,26 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 type control struct {
 	message
 	key, repo, state, taskID string
 	admittedAt               int64
+	project                  ports.ProjectID
+	node                     string
 }
 
 func (s *store) dueControl(ctx context.Context, now time.Time) (control, error) {
 	var c control
 	err := s.db.QueryRowContext(ctx, `
 SELECT key,provider,tenant,app,message_id,chat_id,sender_id,kind,repo,parent_id,root_id,explicit_id,direct,
-       request,state,task_id,admitted_at
+       request,state,task_id,admitted_at,project_id,route_node
 FROM jobs WHERE kind<>'' AND state IN ('pending','in_flight') AND next_at<=?
 ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.provider, &c.tenant, &c.app,
 		&c.id, &c.chat, &c.sender, &c.kind, &c.repo, &c.parent, &c.root, &c.target, &c.direct,
-		&c.material, &c.state, &c.taskID, &c.admittedAt)
+		&c.material, &c.state, &c.taskID, &c.admittedAt, &c.project, &c.node)
 	if errors.Is(err, sql.ErrNoRows) {
 		return control{}, nil
 	}
@@ -33,6 +36,8 @@ ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.prov
 type binding struct {
 	taskID, state, replyState string
 	nextAt                    int64
+	issue                     ports.IssueID
+	dispatch                  ports.DispatchID
 }
 
 func (b binding) accepted() bool {
@@ -46,15 +51,16 @@ func (b binding) waiting() bool {
 // A successful status or input inherits the task selected by its direct parent
 // or explicit ID. A pending control can delay a child but cannot select a task.
 const referenceableJob = `(kind='' OR (kind IN ('status','input') AND (
-    state IN ('pending','in_flight') OR (state='done' AND outcome IN ('status_read','input_stored')))))`
+    state IN ('pending','in_flight') OR (state='done' AND
+    (outcome IN ('status_read','input_stored') OR (outcome='status_surface' AND reply_state='sent'))))))`
 
 // Explicit IDs resolve through the original submission. Additional messages
 // in the same conversation must not make this lookup ambiguous.
 func (s *store) bindings(ctx context.Context, c control, id string, explicit bool) ([]binding, error) {
-	const scoped = `SELECT task_id,state,reply_state,next_at FROM jobs
-WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `
+	const scoped = `SELECT task_id,state,reply_state,next_at,issue_id,dispatch_id FROM jobs
+WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND project_id=? AND (project_id='' OR route_node=?) AND `
 	var clause string
-	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, id}
+	args := []any{c.provider, c.tenant, c.app, c.chat, c.repo, c.project, c.node, id}
 	if explicit {
 		clause = `kind='' AND task_id=? AND state IN ('submitted','dispatch_failed')`
 	} else {
@@ -69,7 +75,7 @@ WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND repo=? AND `
 	var matches []binding
 	for rows.Next() {
 		var b binding
-		if err := rows.Scan(&b.taskID, &b.state, &b.replyState, &b.nextAt); err != nil {
+		if err := rows.Scan(&b.taskID, &b.state, &b.replyState, &b.nextAt, &b.issue, &b.dispatch); err != nil {
 			return nil, err
 		}
 		matches = append(matches, b)
@@ -93,7 +99,7 @@ WHERE key=? AND state=? AND (task_id='' OR task_id=?)`, c.taskID, now.UnixMilli(
 
 func (s *store) finishControl(ctx context.Context, c control, result controlResult, now time.Time) error {
 	replyState := ""
-	if result.text != "" {
+	if result.text != "" || result.code == "status_surface" {
 		replyState = pending
 	}
 	written, err := s.db.ExecContext(ctx, `
@@ -105,15 +111,17 @@ WHERE key=? AND state=?`, result.state, result.code, c.taskID, result.state == u
 
 type replyIntent struct {
 	message
-	key, repo, text string
+	key, repo, text, taskID, outcome string
+	project                          ports.ProjectID
+	node                             string
 }
 
 func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,provider,tenant,app,message_id,chat_id,sender_id,repo,reply_text
+SELECT key,provider,tenant,app,message_id,chat_id,sender_id,repo,reply_text,task_id,outcome,project_id,route_node
 FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
-		&r.app, &r.id, &r.chat, &r.sender, &r.repo, &r.text)
+		&r.app, &r.id, &r.chat, &r.sender, &r.repo, &r.text, &r.taskID, &r.outcome, &r.project, &r.node)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil
 	}

@@ -3,7 +3,9 @@ package presentation
 import (
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // MemberEvidence builds the historical status/manifest and spec envelopes from
@@ -76,4 +78,31 @@ func selectEvidenceFields(fields map[string]json.RawMessage, keys ...string) map
 		}
 	}
 	return out
+}
+
+// MemberHistory pages DAG evidence retained by the controller independently
+// of the node that ran the previous generation.
+func MemberHistory(binding ports.TaskBinding, member ports.ChildSnapshot, req ports.EvidenceRequest) (ports.EvidenceView, error) {
+	view := ports.EvidenceView{Target: binding, Section: ports.EvidenceHistory}
+	fields := record.Get[record.Object](record.Object{"child": member.Document}, "child")
+	history := record.Get[[]ports.JSONDocument](fields, "history")
+	cursor, limit := int64(0), 5
+	if req.Cursor != nil {
+		cursor = *req.Cursor
+	}
+	if req.Limit != nil {
+		limit = *req.Limit
+	}
+	if cursor < 0 || limit <= 0 {
+		return view, contract.Error(ports.ErrUsage, &binding.ID)
+	}
+	start := int(min(cursor, int64(len(history))))
+	end := start + min(limit, len(history)-start)
+	var next *int
+	if end < len(history) {
+		next = &end
+	}
+	var err error
+	view.Document, err = contract.Encode(map[string]any{"items": history[start:end], "next_cursor": next})
+	return view, err
 }
