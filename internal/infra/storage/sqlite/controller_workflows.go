@@ -101,10 +101,21 @@ func (s *Controller) parentRequest(ctx context.Context, tx controllerTx, i ports
 func (s *Controller) FindParentRequest(ctx context.Context, i ports.RequestIntent) (out *ports.ParentSnapshot, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		p, e := s.parentRequest(ctx, tx, i)
-		if p != nil && e == nil {
-			out = &p.ParentSnapshot
+		if e != nil {
+			return e
 		}
-		return e
+		if p == nil {
+			doc, err := tx.request(i)
+			if err != nil {
+				return err
+			}
+			if doc != nil {
+				return record.Error(ports.ErrRequestConflict)
+			}
+			return nil
+		}
+		out = &p.ParentSnapshot
+		return nil
 	})
 	return
 }
@@ -148,6 +159,11 @@ func (s *Controller) CreateParent(ctx context.Context, a ports.ParentAdmission) 
 		p, ids, e := record.NewParentForStore(s.Codec, a, "cluster", s.Cluster)
 		if e != nil {
 			return e
+		}
+		for id := range p.Definition.NodeRepositories {
+			if e = s.verifyParentBinding(ctx, tx, p, id, ""); e != nil {
+				return e
+			}
 		}
 		for _, id := range ids {
 			if e = checkClusterTaskCollision(ctx, tx, id); e != nil {
@@ -369,19 +385,21 @@ func (s *Controller) verifyParentNode(ctx context.Context, tx controllerTx, p cl
 	if node.Cluster != s.Cluster || node.Node != assigned || node.Instance == "" {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	n, e := s.node(tx, node.Node)
+	return s.verifyParentBinding(ctx, tx, p.Parent, node.Node, node.Instance)
+}
+
+func (s *Controller) verifyParentBinding(ctx context.Context, tx controllerTx, p record.Parent, id ports.NodeID, expected ports.InstanceID) error {
+	n, e := s.node(tx, id)
 	if e != nil {
 		return e
 	}
-	if n.Binding != node {
+	if n.Binding.Instance == "" || expected != "" && n.Binding.Instance != expected {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	spec := record.Get[record.Object](record.Object{"spec": p.SpecDoc}, "spec")
-	capabilities := record.Get[map[ports.NodeID]record.Object](spec, "capabilities")
-	if frozenInstance := record.Get[ports.InstanceID](capabilities[node.Node], "instance_id"); frozenInstance != "" && frozenInstance != node.Instance {
+	if frozenInstance := p.Instances[id]; frozenInstance != "" && frozenInstance != n.Binding.Instance {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	pinned, ok := p.Definition.NodeRepositories[node.Node]
+	pinned, ok := p.Definition.NodeRepositories[id]
 	if !ok || pinned.Root == "" || pinned.Key == "" || n.repos[pinned.Alias] != pinned {
 		return record.Error(ports.ErrBindingChanged)
 	}

@@ -2,10 +2,12 @@ package record
 
 import (
 	"encoding/json"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 type ClusterObservation struct {
+	Worktree  string           `json:"worktree_state"`
 	Status    ports.TaskState  `json:"status"`
 	Reason    *ports.ErrorCode `json:"reason"`
 	Pending   json.RawMessage  `json:"pending"`
@@ -37,11 +39,47 @@ type ClusterCheckpoint struct {
 	QueueLandingRepair bool
 }
 
+// Resumable requires positive evidence that the previous execution is
+// idle. Older snapshots may omit the checkout state.
+func (o ClusterObservation) Resumable() bool {
+	return o.Worktree != "removed" && o.Execution.State == "idle" && o.Execution.Verified &&
+		(len(o.Pending) == 0 || string(o.Pending) == "null" || string(o.Pending) == "[]")
+}
+
 // CompletedRun is the verified terminal observation for which a STOP has
 // no remaining process effect. The input fence still applies to this run.
 func (o ClusterObservation) CompletedRun() bool {
 	return o.Status == "completed" && o.Execution.State == "idle" &&
 		o.Execution.Verified && o.Execution.Run != nil && !o.Execution.Stop
+}
+
+// MissingLaunch narrows the historical receipt lookup to a verified
+// missing run with no outstanding launch, stop or recovery operation.
+func (o ClusterObservation) MissingLaunch(t ports.ClusterTask, command *ports.CommandState) bool {
+	return command == nil && o.Execution.State == "idle" && o.Execution.Verified &&
+		o.Status == "queued" && o.Execution.Run == nil && t.Desired == "run"
+}
+
+// MarkLaunchFailure preserves the last definitive no-launch receipt through
+// the bare idle observation that follows reconciliation.
+func (o *ClusterObservation) MarkLaunchFailure(fields Object) (ports.JSONDocument, error) {
+	o.Status = "blocked"
+	reason := ports.ErrLaunchFailed
+	o.Reason = &reason
+	if err := fields.Set("status", o.Status); err != nil {
+		return nil, err
+	}
+	if err := fields.Set("reason", reason); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
+}
+
+func StopAcknowledgement(id ports.TaskID) (ports.JSONDocument, error) {
+	return json.Marshal(ports.Envelope[map[string]any]{
+		SchemaVersion: ports.EnvelopeVersion, OK: true,
+		Data: &map[string]any{"stop_acknowledged": true, "local_task_id": id},
+	})
 }
 
 func ProjectClusterCheckpoint(t ports.ClusterTask, doc ports.JSONDocument, snapshot ClusterObservation,

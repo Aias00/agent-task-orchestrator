@@ -62,10 +62,7 @@ func (s *Controller) WithTaskCommandFence(ctx context.Context, l ports.LeaseComm
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {
 			return e
 		}
-		// Unknown effects survive a newer STOP. The node may inspect the
-		// original journal identity, but launch still requires current inputs
-		// and the exact control version in WithTaskCommandInputs.
-		if c.State == ports.CommandUnknown && t.Desired == "stop" && c.Version < t.Version && (c.Kind.LaunchesStandalone() || c.Kind == ports.CommandRecover || c.Kind == ports.CommandStop) {
+		if record.NeedsStopReconciliation(t.ClusterTask, c) {
 			return fn(ctx, t.ClusterTask, c)
 		}
 		switch c.Kind {
