@@ -23,7 +23,8 @@
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
 | `ato project recheck TASK_ID [--checks-only]` | Re-run frozen host checks (and reviewer unless `--checks-only`) |
-| `ato project cleanup TASK_ID --confirm` | Retain product commit on branch and remove worktree |
+| `ato project cleanup PARENT_ID [--confirm]` | Preview parent-owned worktrees, or archive and remove eligible worktrees after confirmation |
+| `ato project cleanup TASK_ID --confirm` | Retain the standalone task product and remove its worktree |
 | `ato agent doctor [--probe-versions]` | Inspect local Codex, Claude, Cursor, AGY, and Pi CLI availability |
 | `ato agent binding TASK_ID` | Inspect task origin, worker adapter, and reviewer config |
 | `ato agent reviewer TASK_ID --kind KIND [--reviewer-id ID] [--model M] [--effort E]` | Select or change task reviewer |
@@ -40,6 +41,24 @@ manifest, history, spec, execution, checks, diff, reviews or trace. Use the chil
 Use `ato cluster validate` and `ato cluster submit` for the shared cluster, plus
 `ato cluster status/list/stop/resume/inbox/answer/accept/resolve/evidence`.
 [Parent submissions and control examples](parent-child-tasks.md) cover both backends.
+
+For a local parent, `ato project cleanup PARENT_ID` lists execution, integration,
+and repair worktrees with their generations, committed paths, pending changes,
+recorded products, and planned actions. Stop a parent before cleaning up
+worktrees it can still schedule. Worktrees with active execution or unverified
+ownership remain listed with a reason.
+
+Add `--confirm` to archive eligible checkouts. Each receipt gives the path to
+a private, standalone Git checkout containing the worktree files, raw index,
+and Git objects needed for recovery. Copy the archive directory, including
+`.git`, to a new location to recover it, then inspect `git status` and
+`git diff --cached` there. The archive includes untracked and ignored files.
+The original repository retains bound product commits and historical reads.
+Run the confirmed command again after a partial failure to settle prepared
+receipts. A checkout that changes after its archive was prepared is kept
+alongside the existing receipt. The preview also shows completed receipts.
+Cleanup of a current generation supersedes resuming that parent's existing
+checkouts.
 
 An `--after` submission freezes its own spec and base at submission. The local
 Observer admits it after the predecessor has verified and settled, and after

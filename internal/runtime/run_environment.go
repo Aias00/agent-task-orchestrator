@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -29,6 +30,7 @@ func (r *execution) recordChildStart(ctx context.Context, group ports.ProcessGro
 		return err
 	}
 	r.group, r.launched = &group, true
+	r.descendants.next = time.Time{}
 	r.verificationUnissued = false
 	return nil
 }

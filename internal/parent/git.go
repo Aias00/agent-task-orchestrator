@@ -86,8 +86,12 @@ func integrationInput(ex ports.ChildExecution) (ports.IntegrationManifest, recor
 	return m, fields, initial, nil
 }
 
+func integrationCheckoutID(parent ports.TaskID, name string, gen ports.Generation) ports.TaskID {
+	return record.StableTaskID(parent, fmt.Sprintf("input/%s/%d", name, gen))
+}
+
 func (g GitIntegration) checkout(ctx context.Context, ex ports.ChildExecution, initial ports.GitOID) (ports.Worktree, error) {
-	id := record.StableTaskID(ex.Parent, fmt.Sprintf("input/%s/%d", ex.Child.Task.ChildName, ex.Child.Generation))
+	id := integrationCheckoutID(ex.Parent, ex.Child.Task.ChildName, ex.Child.Generation)
 	spec := ex.Frozen
 	spec.Base, spec.SharedEnvironmentLinks = initial, nil
 	task := ports.TaskBinding{ID: id, Repository: spec.Repo}
@@ -139,7 +143,7 @@ func (g GitIntegration) ResolveIntegration(ctx context.Context, ex ports.ChildEx
 
 func (g GitIntegration) boundIntegration(ctx context.Context, ex ports.ChildExecution, initial ports.GitOID, fields record.Object) (ports.Worktree, error) {
 	saved := record.Get[record.Object](fields, "integration")
-	wt := ports.Worktree{Task: ports.TaskBinding{ID: record.StableTaskID(ex.Parent, fmt.Sprintf("input/%s/%d", ex.Child.Task.ChildName, ex.Child.Generation)), Repository: ex.Frozen.Repo},
+	wt := ports.Worktree{Task: ports.TaskBinding{ID: integrationCheckoutID(ex.Parent, ex.Child.Task.ChildName, ex.Child.Generation), Repository: ex.Frozen.Repo},
 		Path: record.Get[string](saved, "worktree_path"), Ref: record.Get[string](saved, "branch"), Base: initial}
 	if record.Get[ports.TaskID](saved, "id") != wt.Task.ID ||
 		record.Get[string](saved, "repo_root") != wt.Task.Repository.Root ||

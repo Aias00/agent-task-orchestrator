@@ -152,7 +152,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		delete(fields, "decision_result")
 		data, _ := json.Marshal(fields)
 		return data
-	case ports.RunEnvironmentSamplingEvent, ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent, ports.WorkerEnvironmentEvent,
+	case ports.RunEnvironmentSamplingEvent, ports.RunChildStartedEvent, ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent, ports.WorkerEnvironmentEvent, ports.DescendantObservationEvent,
 		"worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
 		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident", "feishu_final_result":
 		return nil

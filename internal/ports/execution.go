@@ -84,8 +84,9 @@ type LaunchObservation struct {
 }
 
 type RunPreparationMode struct {
-	ChecksOnly       bool `json:"checks_only"`
-	VerificationOnly bool `json:"verification_only"`
+	ChecksOnly       bool        `json:"checks_only"`
+	VerificationOnly bool        `json:"verification_only"`
+	Generation       *Generation `json:"generation,omitempty"`
 }
 
 const (

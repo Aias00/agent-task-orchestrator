@@ -136,6 +136,10 @@ func writeOverviewMember(table io.Writer, name string, row presentation.MemberOv
 	if name != "" && row.TaskID != "" {
 		fmt.Fprintf(table, "  %s\n", row.TaskID)
 	}
+	if cleanup := row.DescendantCleanup; cleanup != nil {
+		fmt.Fprintf(table, "  Go test descendants (%s)  %d exited, %d PID reused, %d unverified\n",
+			strings.ReplaceAll(cleanup.Coverage, "_", " "), cleanup.Exited, cleanup.Replaced, cleanup.Unverified)
+	}
 }
 
 func overviewLabel(category string) string {

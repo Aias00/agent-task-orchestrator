@@ -24,6 +24,21 @@ type ObservedGoTest struct {
 // process groups created by its shells. An unrelated member of the original
 // group alone is insufficient proof.
 func (p Inspector) ObserveGoTests(ctx context.Context, leader ports.ProcessIdentity, worktree string) (string, []ObservedGoTest, bool) {
+	return p.observeGoTests(ctx, leader, worktree, nil)
+}
+
+// ObserveGoTestProcesses also follows the subprocesses of verified Go tests.
+// Ownership follows the parent chain, even across process-group boundaries.
+func (p Inspector) ObserveGoTestProcesses(ctx context.Context, leader ports.ProcessIdentity, worktree string) ([]ports.ProcessIdentity, bool) {
+	var processes []ports.ProcessIdentity
+	root, _, complete := p.observeGoTests(ctx, leader, worktree, &processes)
+	if root == "" {
+		return nil, false
+	}
+	return processes, complete
+}
+
+func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdentity, worktree string, processes *[]ports.ProcessIdentity) (string, []ObservedGoTest, bool) {
 	if !p.activityLeader(ctx, leader) || !filepath.IsAbs(worktree) {
 		return "", nil, false
 	}
@@ -37,10 +52,22 @@ func (p Inspector) ObserveGoTests(ctx context.Context, leader ports.ProcessIdent
 	}
 	children, complete := activityChildren(ctx, leader.PID)
 	type process struct {
-		id     ports.ProcessIdentity
-		parent int
+		id        ports.ProcessIdentity
+		parent    int
+		underTest bool
 	}
 	witnesses := map[int]process{}
+	bound := func(pid int) bool {
+		for current := pid; current != leader.PID; {
+			step := witnesses[current]
+			after, err := p.Inspect(ctx, step.id)
+			if err != nil || after.Disposition != ports.ProcessLive || after.ParentPID == nil || *after.ParentPID != step.parent {
+				return false
+			}
+			current = step.parent
+		}
+		return true
+	}
 	pending := []int{leader.PID}
 	var checks []ObservedGoTest
 	for len(pending) > 0 {
@@ -71,7 +98,17 @@ func (p Inspector) ObserveGoTests(ctx context.Context, leader ports.ProcessIdent
 			complete = false
 			continue
 		}
-		witnesses[pid] = process{id, info.parent}
+		underTest := pid != leader.PID && witnesses[info.parent].underTest
+		witnesses[pid] = process{id, info.parent, underTest}
+		if underTest {
+			if bound(pid) {
+				*processes = append(*processes, id)
+				pending = append(pending, children[pid]...)
+			} else {
+				complete = false
+			}
+			continue
+		}
 		args, cwd, err := activityGoCommand(pid)
 		if err != nil {
 			// An opaque process can conceal a Go command. Omit its
@@ -98,18 +135,15 @@ func (p Inspector) ObserveGoTests(ctx context.Context, leader ports.ProcessIdent
 		if kind == "" {
 			continue
 		}
-		bound := true
-		for current := pid; current != leader.PID; {
-			step := witnesses[current]
-			after, err := p.Inspect(ctx, step.id)
-			if err != nil || after.Disposition != ports.ProcessLive || after.ParentPID == nil || *after.ParentPID != step.parent {
-				bound = false
-				break
-			}
-			current = step.parent
-		}
-		if bound {
+		if bound(pid) {
 			checks = append(checks, ObservedGoTest{Identity: id, Kind: kind})
+			if processes != nil {
+				if id != leader {
+					*processes = append(*processes, id)
+				}
+				witnesses[pid] = process{id, info.parent, true}
+				pending = append(pending, children[pid]...)
+			}
 		} else {
 			complete = false
 		}

@@ -57,34 +57,40 @@ func runForegroundClose(ctx context.Context, opts Options, argv []string) int {
 func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	caller := auth.LocalCaller()
 	store := opts.Gateway.Backend.Ingress
-	op := ports.OpRecheck
-	if argv[0] == "cleanup" {
-		op = ports.OpCleanup
+	action := argv[0]
+	var attempt *ports.IngressAttempt
+	if action == "recheck" {
+		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.OpRecheck)
 	}
-	ctx, attempt := ingress.Start(ctx, store, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
 		return emit(opts, ingress.Finish(ctx, store, attempt, res))
 	}
 	if opts.Host == nil || opts.Host.App == nil || len(argv) < 2 || !contract.ValidID(argv[1], "task") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	action, id := argv[0], ports.TaskID(argv[1])
+	id := ports.TaskID(argv[1])
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var yes bool
-	if action == "recheck" {
-		fs.BoolVar(&yes, "checks-only", false, "")
-	} else {
-		fs.BoolVar(&yes, "confirm", false, "")
+	option := "checks-only"
+	if action == "cleanup" {
+		option = "confirm"
 	}
+	yes := fs.Bool(option, false, "")
 	if err := fs.Parse(argv[2:]); err != nil || fs.NArg() != 0 {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if action == "cleanup" {
+		if !*yes {
+			value, err := opts.Host.App.ProjectCleanup(ctx, caller, ports.CleanupRequest{TaskID: id})
+			return emitValue(opts, value, err)
+		}
+		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.OpCleanup)
 	}
 	if ingress.Unavailable(ctx) {
 		return finish(envelope.Fail(ports.ErrBusy, "", nil))
 	}
 	if action == "recheck" {
-		value, err := opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: yes})
+		value, err := opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: *yes})
 		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
 		if err != nil {
 			return finish(envelope.FromError(err))
@@ -92,11 +98,10 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 		contract.NoteUnkeyed(ctx)
 		return finish(envelope.OK(value))
 	}
-	if !yes {
-		return finish(envelope.Fail(ports.ErrUsage, "", nil))
+	value, err := opts.Host.App.ProjectCleanup(ctx, caller, ports.CleanupRequest{TaskID: id, Confirm: true})
+	if receipt, ok := value.(ports.ControlReceipt); ok {
+		ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
 	}
-	value, err := opts.Host.App.Cleanup(ctx, caller, ports.CleanupRequest{TaskID: id, Confirm: true})
-	ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
 	if err != nil {
 		return finish(envelope.FromError(err))
 	}

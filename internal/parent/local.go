@@ -567,6 +567,27 @@ func (b LocalBackend) StopChild(ctx context.Context, ex ports.ChildExecution) er
 	return nil
 }
 
+func (b LocalBackend) StopDescendants(ctx context.Context, ex ports.ChildExecution) (*ports.DescendantCleanup, error) {
+	runtime, ok := b.Runtime.(interface {
+		StopDescendants(context.Context, ports.TaskBinding, ports.RunID) (*ports.DescendantCleanup, error)
+	})
+	if !ok || ex.Child.RunID == nil {
+		return nil, nil
+	}
+	t, err := b.Store.Task(ctx, ex.Child.Task.ID)
+	if isAbsent(err) {
+		return &ports.DescendantCleanup{Run: *ex.Child.RunID, Generation: ex.Child.Generation, Coverage: "unobserved"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if t.Origin.Kind != "child_task" || t.Worktree == nil || t.Summary.Task.Repository.Key != ex.Frozen.Repo.Key ||
+		filepath.Base(t.Worktree.Path) != string(generationCheckout(ex, ex.Child.Generation)) {
+		return &ports.DescendantCleanup{Run: *ex.Child.RunID, Generation: ex.Child.Generation, Coverage: "binding_mismatch"}, nil
+	}
+	return runtime.StopDescendants(ctx, ex.Child.Task, *ex.Child.RunID)
+}
+
 func (b LocalBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) (ports.DependencyProduct, error) {
 	var a ports.DependencyProduct
 	r, err := b.QueryChild(ctx, ex)
