@@ -6,11 +6,12 @@ import type { Filters } from '@/board-model';
 import type { View } from '@/board-routes';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useDisplay } from '@/display-store';
+import { namedDisplay, type BrowserDisplay } from '@/display-preferences';
 import { openSavedView, saveView, type SavedView, type ViewPage } from '@/insights-data';
 
-export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
+export function SavedViews({ data, project, view, filters, display, canSave, onOpen }: {
    data: WorkbenchData; project: string; view: View; filters: Filters; canSave: boolean;
+   display: BrowserDisplay;
    onOpen: (view: ReturnType<typeof openSavedView>) => void;
 }) {
    const { t, formatNotice } = useLocale();
@@ -21,6 +22,7 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
    const [busy, setBusy] = useState(false);
    const lifetime = useRef<AbortController>(null);
    const request = useRef<{ body: string; key: string }>(null);
+   const sharedDisplay = namedDisplay(display);
 
    useEffect(() => {
       const controller = new AbortController();
@@ -50,8 +52,8 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
 
    async function save(existing?: SavedView) {
       const signal = lifetime.current?.signal;
-      if (!signal || busy || !name.trim()) return;
-      const draft = saveView(project, name.trim(), view, filters, useDisplay.getState(), existing);
+      if (!signal || busy || !name.trim() || !sharedDisplay) return;
+      const draft = saveView(project, name.trim(), view, filters, sharedDisplay, existing);
       const body = JSON.stringify(draft);
       if (request.current?.body !== body) request.current = { body, key: crypto.randomUUID() };
       setBusy(true);
@@ -89,10 +91,11 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
          if (lifetime.current) void load(lifetime.current.signal);
       }}>{t('refreshViews')}</Button>
       {canSave && page && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+         {!sharedDisplay && <p className="text-xs text-muted-foreground">{t('savedViewGrouping')}</p>}
          <Input aria-label={t('viewName')} placeholder={t('viewName')} value={name} maxLength={256} onChange={(event) => setName(event.target.value)} />
          <div className="flex gap-2">
-            <Button size="xs" variant="outline" type="submit" disabled={busy || !name.trim()}>{t('saveViewAs')}</Button>
-            {selected && <Button size="xs" variant="outline" type="button" disabled={busy || !name.trim()}
+            <Button size="xs" variant="outline" type="submit" disabled={busy || !name.trim() || !sharedDisplay}>{t('saveViewAs')}</Button>
+            {selected && <Button size="xs" variant="outline" type="button" disabled={busy || !name.trim() || !sharedDisplay}
                onClick={() => void save(selected)}>{t('updateSelectedView')}</Button>}
          </div>
       </form>}

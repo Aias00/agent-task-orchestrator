@@ -1,6 +1,8 @@
 # ATO 执行工作台
 
-Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/common/issues/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/headers/issues/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行。默认连续排列，显示菜单可切换父任务泳道，已保存的显式分组优先。可从连续看板空白处拖动圈选卡片，点击空白处或按 Esc 清除。
+Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/common/issues/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/headers/issues/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行。可从连续看板空白处拖动圈选卡片，点击空白处或按 Esc 清除。
+
+「显示」面板沿用 Circle 的 `components/layout/headers/display-options.tsx` 层级。工具栏和面板共用列表／看板布局。执行任务、已选项目、独立任务和待我处理各自记住浏览器设置，待我处理默认为列表，其他任务集合默认为连续看板。打开个人保存视图时会应用其布局、分组、排序、已通过项可见性和卡片属性。按项目、按责任方、子任务可见性、运行 ID 和最近观测只保存在浏览器里。保存个人视图时须选择无分组或按父任务分组。「重置显示」恢复当前集合的显示默认值并保留筛选。
 
 详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
 
@@ -41,6 +43,8 @@ npm --prefix web/workbench test
 ## 浏览器 smoke
 
 使用本机已安装的 Playwright Chromium，从仓库根目录运行。将 `ATO_BOARD_PLAYWRIGHT` 指向 Playwright 的 ESM 入口。如浏览器安装在用户缓存中，设置 `PLAYWRIGHT_BROWSERS_PATH` 为其绝对路径。
+
+`npm --prefix web/workbench test` 在设置 `ATO_BOARD_PLAYWRIGHT` 时也运行打包界面的显示面板测试。该测试拦截合成的只读和个人视图响应，在浏览器中校验布局、分组、刷新、重置与历史导航。
 
 ```sh
 ATO_BOARD_PLAYWRIGHT=/path/to/playwright-core/index.mjs \

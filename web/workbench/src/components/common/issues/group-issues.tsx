@@ -1,7 +1,7 @@
 import { useLocale } from '@/locale-provider';
 import { CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleGauge } from 'lucide-react';
 import { boardColumns, type Card, type LaneSummary } from '@/board-model';
-import { IssueGrid, type IssueProps } from './issue-grid';
+import { IssueGrid, type CardDisplay, type IssueProps } from './issue-grid';
 
 type Column = (typeof boardColumns)[number][0];
 
@@ -33,19 +33,20 @@ export function GroupHeader({ column, name, count, children }: {
 
 export type ActionLink = (card: Card) => { href: string; label: string } | undefined;
 
-export function IssueGridList({ issues, onPeek, actionLink, parentSummaries, selected }: {
+export function IssueGridList({ issues, onPeek, actionLink, parentSummaries, selected, display }: {
    issues: Card[];
    onPeek: IssueProps['onPeek'];
    actionLink: ActionLink;
    parentSummaries?: ReadonlyMap<string, LaneSummary>;
    selected?: ReadonlySet<string>;
+   display: CardDisplay;
 }) {
    return (
       <div data-board-card-stack={selected ? '' : undefined} className="relative h-full min-h-0 flex-1 space-y-2 overflow-y-auto bg-zinc-50/50 p-2 dark:bg-zinc-900/50">
          {issues.map((card) => {
             const action = actionLink(card);
             return <div key={card.task_id}>
-               <IssueGrid card={card} onPeek={onPeek} summary={parentSummaries?.get(card.task_id)} selected={selected?.has(card.task_id)} />
+               <IssueGrid card={card} onPeek={onPeek} display={display} summary={parentSummaries?.get(card.task_id)} selected={selected?.has(card.task_id)} />
                {action && <a href={action.href} className="inline-block px-2 py-1 text-xs underline underline-offset-2">{action.label}</a>}
             </div>;
          })}

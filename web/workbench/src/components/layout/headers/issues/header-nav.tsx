@@ -7,11 +7,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 
-export default function HeaderNav({ title, search, onSearch, showSearch, children }: {
+export default function HeaderNav({ title, search, onSearch, showSearch, detail, children }: {
    title: string;
    search: string;
    onSearch: (value: string) => void;
    showSearch: boolean;
+   detail: boolean;
    children: React.ReactNode;
 }) {
    const { t } = useLocale();
@@ -29,7 +30,7 @@ export default function HeaderNav({ title, search, onSearch, showSearch, childre
             <span className="flex shrink-0 items-center gap-1 text-xs font-semibold md:hidden">
                <AtoLogo className="size-5" /> ATO
             </span>
-            {showSearch ? <h1 className="truncate text-sm font-semibold">{title}</h1>
+            {!detail ? <h1 className="truncate text-sm font-semibold">{title}</h1>
                : <span className="truncate text-sm font-semibold">{title}</span>}
          </div>
          <div className="flex min-w-0 items-center gap-1 sm:gap-2">

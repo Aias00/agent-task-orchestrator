@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
+const release = new URL('../release/', import.meta.url);
+const base = '/local/workbench/board/';
+const origin = 'https://ato.invalid';
+const alpha = 'project-alpha';
+const beta = 'project-beta';
+const run = 'run-compile-fixture';
+const answer = { assigned_to_me: true, allowed_actions: ['answer'], questions: [{ question_id: 'q', occurrence_id: 'occ' }] };
+const task = (task_id, title, kind, display_phase, responsible, extra) => ({
+   task_id, root_task_id: kind === 'standalone' ? task_id : 'parent', title, kind, display_phase, responsible, ...extra,
+});
+const parent = task('parent', 'Coordinator', 'parent', 'running', 'controller');
+const compile = task('compile', 'Compile', 'child', 'running', 'worker', { run_id: run, last_observed_at: '2026-12-05T12:00:00Z' });
+const handoff = task('question', 'Awaiting input', 'child', 'needs_input', 'human', answer);
+const acceptance = task('acceptance', 'Acceptance fixture', 'final', 'awaiting_acceptance', 'human', answer);
+const isolated = task('solo', 'Standalone', 'standalone', 'queued', 'worker');
+const summary = { child_count: 2, passed: 0, max_parallel: 2, matched_count: 4, total_count: 4, observed_members: 1, active_workers: 1, execution_count: 1 };
+const named = { id: 'view-fixture', name: 'Saved parent list', project_id: alpha, revision: 1, layout: 'list', execution: {
+   view: 'board', group_by: 'parent', sort: 'authority', properties: ['id'], hide_passed: false,
+} };
+
+test('packaged Display controls work with passwordless reads and the existing named-view contract', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to run the listener-free browser fixture',
+}, async () => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   try {
+      const page = await browser.newPage({ locale: 'en-GB', viewport: { width: 1600, height: 900 } });
+      page.setDefaultTimeout(4000);
+      const writes = [];
+      const errors = [];
+      let withViews = false;
+      page.on('pageerror', (error) => errors.push(error.message));
+      const wrap = (route, data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+      await page.route(origin + '/**', (route) => {
+         const request = route.request();
+         const { pathname, searchParams } = new URL(request.url());
+         if (pathname.includes('/api/v1/')) {
+            if (request.method() !== 'GET') {
+               const { view } = request.postDataJSON();
+               writes.push({ path: pathname, view });
+               return wrap(route, { ...view, id: 'view-new', revision: 1 });
+            }
+            if (pathname.endsWith('/views')) return wrap(route, { items: [named], has_more: false });
+            if (!pathname.endsWith('/execution-board')) return wrap(route, {});
+            const project = searchParams.get('project_id');
+            const inbox = searchParams.get('assigned_to_me') === 'true';
+            const groups = [
+               { project_id: alpha, root: inbox ? { ...parent, ...answer, display_phase: 'needs_input' } : parent,
+                  root_matched: !inbox, members: [compile, handoff], final_acceptance: acceptance, summary },
+               { project_id: beta, root: isolated, root_matched: true, members: [], summary },
+            ];
+            return wrap(route, {
+               groups: searchParams.has('search') ? [] : groups.filter((group) => !project || group.project_id === project),
+               snapshot_sequence: 1, assigned_count: 1, next_cursor: null,
+               filters: { projects: [alpha, beta], display_phases: ['running', 'queued', 'needs_input'], responsible: ['human', 'controller', 'worker'] },
+            });
+         }
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         if (!pathname.startsWith(base)) return route.fulfill({ status: 404 });
+         const caps = withViews ? '<meta name="ato-board-read-views" content="true"><meta name="ato-board-save-views" content="true">' : '';
+         return route.fulfill({ contentType: 'text/html', body: html.replace('</head>', caps + '</head>') });
+      });
+
+      const board = page.getByRole('region', { name: 'Execution phases board' });
+      const list = page.getByRole('region', { name: 'Task list' });
+      const menu = page.getByRole('dialog', { name: 'Display' });
+      const togglePanel = () => page.getByRole('button', { name: 'Display', exact: true }).click();
+      const layout = (name) => page.getByRole('tab', { name, exact: true });
+      const card = (scope, title) => scope.getByRole('button', { name: 'Preview ' + title, exact: true });
+      const group = (name) => page.getByRole('region', { name, exact: true });
+      const columns = () => board.getByTitle('Cards on this page').allTextContents();
+
+      await page.goto(origin + base);
+      await card(board, 'Compile').waitFor();
+      assert.deepEqual(await columns(), ['1', '2', '0', '2', '0']);
+      await togglePanel();
+      await menu.getByRole('button', { name: 'List', exact: true }).click();
+      assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
+      await menu.getByLabel('Group by', { exact: true }).selectOption('project');
+      await card(group(alpha), 'Compile').waitFor();
+      await card(group(beta), 'Standalone').waitFor();
+      assert.equal(await card(group(beta), 'Compile').count(), 0);
+      await menu.getByRole('button', { name: 'Run ID', exact: true }).click();
+      await menu.getByRole('button', { name: 'Last observed', exact: true }).click();
+      await card(list, 'Compile').getByText('Run ID · ' + run).waitFor();
+      await card(list, 'Compile').locator('[title^="Last observed · "]').waitFor();
+      await menu.getByLabel('Sort current page', { exact: true }).selectOption('title');
+      assert.deepEqual(await group(alpha).getByRole('button', { name: /^Preview / }).evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),
+         ['Preview Final acceptance · Acceptance fixture', 'Preview Awaiting input', 'Preview Compile', 'Preview Coordinator']);
+      await menu.getByLabel('Show subtasks', { exact: false }).uncheck();
+      await card(list, 'Compile').waitFor({ state: 'hidden' });
+      await card(list, 'Coordinator').waitFor();
+      await list.getByRole('button', { name: /Preview .*Acceptance fixture/ }).waitFor();
+      await page.reload();
+      await card(list, 'Coordinator').waitFor();
+      assert.equal(await card(list, 'Compile').count(), 0);
+      await togglePanel();
+      await menu.getByLabel('Show subtasks', { exact: false }).check();
+      await menu.getByLabel('Group by', { exact: true }).selectOption('responsible');
+      await card(group('Worker'), 'Compile').waitFor();
+      await card(group('Human'), 'Awaiting input').waitFor();
+      await page.keyboard.press('Escape');
+      await layout('Board').click();
+      await card(group('Worker'), 'Compile').getByText('Run ID · ' + run).waitFor();
+      await card(group('Worker'), 'Compile').locator('[title^="Last observed · "]').waitFor();
+      assert.deepEqual(await columns(), ['1', '2', '0', '2', '0']);
+      await togglePanel();
+      assert.equal(await menu.getByRole('button', { name: 'Board', exact: true }).getAttribute('aria-pressed'), 'true');
+      await menu.getByLabel('Group by', { exact: true }).selectOption('project');
+      await page.keyboard.press('Escape');
+      await page.reload();
+      await card(group(alpha), 'Compile').getByText('Run ID · ' + run).waitFor();
+      await card(group(beta), 'Standalone').waitFor();
+      assert.equal(await card(group(alpha), 'Standalone').count(), 0);
+
+      await page.getByRole('button', { name: 'Projects', exact: true }).click();
+      assert.equal(await page.getByRole('button', { name: 'Display', exact: true }).count(), 0);
+      await page.getByRole('link', { name: alpha, exact: true }).click();
+      await page.getByRole('heading', { name: alpha, exact: true }).waitFor();
+      await card(board, 'Compile').waitFor();
+      assert.equal(await card(board, 'Standalone').count(), 0);
+      await layout('List').click();
+      await card(list, 'Coordinator').waitFor();
+      await page.goBack();
+      await page.getByRole('heading', { name: 'Projects', exact: true }).waitFor();
+      await page.goForward();
+      await card(list, 'Coordinator').waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('project_id'), alpha);
+
+      const inbox = page.getByRole('button', { name: /My inbox/ });
+      await inbox.click();
+      await inbox.getByLabel('1 current question').waitFor();
+      await card(list, 'Awaiting input').waitFor();
+      assert.equal(await list.getByRole('button', { name: /^Preview / }).count(), 1);
+      await togglePanel();
+      await menu.getByRole('button', { name: 'Board', exact: true }).click();
+      await menu.getByLabel('Group by', { exact: true }).selectOption('parent');
+      await card(group('Parent task parent'), 'Awaiting input').waitFor();
+      const byParent = group('Board by parent task');
+      assert.deepEqual(await byParent.getByTitle('Cards on this page').allTextContents(), ['0', '0', '0', '1', '0']);
+      assert.equal(await byParent.getByRole('button', { name: /^Preview / }).count(), 1);
+      await page.reload();
+      await card(group('Parent task parent'), 'Awaiting input').click();
+      assert.equal(new URL(page.url()).pathname, base + 'tasks/parent/question');
+      await page.goBack();
+      await card(byParent, 'Awaiting input').waitFor();
+      await page.getByRole('button', { name: 'Search', exact: true }).click();
+      const search = page.getByRole('searchbox', { name: 'Search tasks' });
+      await search.fill('missing');
+      await search.press('Enter');
+      await page.getByText('No questions currently available to answer.').waitFor();
+      assert.deepEqual(await byParent.getByTitle('Cards on this page').allTextContents(), ['0', '0', '0', '0', '0']);
+      const filteredURL = page.url();
+      await togglePanel();
+      await menu.getByRole('button', { name: 'Reset display' }).click();
+      assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
+      assert.equal(page.url(), filteredURL);
+      await page.reload();
+      await page.getByText('No questions currently available to answer.').waitFor();
+      assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
+      await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
+      await page.getByRole('button', { name: '显示', exact: true }).click();
+      await page.getByRole('dialog', { name: '显示' }).getByRole('button', { name: '重置显示', exact: true }).waitFor();
+      assert.deepEqual(writes, []);
+
+      withViews = true;
+      await page.goto(origin + base + '?project_id=' + alpha);
+      await page.getByRole('combobox', { name: '界面语言' }).selectOption('en');
+      await togglePanel();
+      await menu.getByRole('button', { name: named.name }).click();
+      await card(group('Coordinator'), 'Compile').waitFor();
+      assert.equal(await layout('List').getAttribute('aria-selected'), 'true');
+      await menu.getByRole('button', { name: 'Run ID' }).click();
+      await menu.getByLabel('Group by', { exact: true }).selectOption('responsible');
+      const save = menu.getByRole('button', { name: 'Save current view as new' });
+      await menu.getByText('Choose no grouping or parent task grouping to save this view.').waitFor();
+      assert.equal(await save.isDisabled(), true);
+      assert.deepEqual(writes, []);
+      await menu.getByLabel('Group by', { exact: true }).selectOption('parent');
+      await save.click();
+      await menu.getByText('Saved revision 1', { exact: false }).waitFor();
+      assert.deepEqual(writes, [{ path: '/local/workbench/api/v1/projects/' + alpha + '/views', view: {
+         project_id: alpha, name: named.name, layout: 'list',
+         execution: { view: 'board', hide_passed: false, group_by: 'parent', sort: 'authority', properties: ['id'] },
+      } }]);
+      assert.deepEqual(errors, []);
+   } finally {
+      await browser.close();
+   }
+});

@@ -1,12 +1,13 @@
 import { executionStatus } from '@/execution-labels';
 import type { Notice } from '@/locale';
 import { useLocale } from '@/locale-provider';
+import { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
-import { boardColumn, boardColumns, phaseInfo, type Card, type Gap, type Lane } from '@/board-model';
+import { boardColumn, boardColumns, phaseInfo, sameTask, type Card, type Gap, type Lane, type Option } from '@/board-model';
 import { Button } from '@/components/ui/button';
-import { useDisplay } from '@/display-store';
-import { cardOrder } from '@/insights-data';
+import type { BrowserDisplay } from '@/display-preferences';
+import { displayPage } from '@/display-model';
 import { GroupHeader, GroupIssues, IssueGridList, type ActionLink } from './group-issues';
 import { PhaseBadge, type IssueProps } from './issue-grid';
 import { IssueLine } from './issue-line';
@@ -40,66 +41,63 @@ function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
    );
 }
 
-export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink }: {
+export function GroupedIssuesView({ groups, projects, display, selectedPhase, inbox, onPeek, onMembers, memberPage, showGaps, actionLink, expandPassedTasks, pageLoaded }: {
    showGaps: ShowGaps;
    groups: Lane[];
+   projects: Option[];
+   display: BrowserDisplay;
    actionLink: ActionLink;
    selectedPhase?: string;
    inbox: boolean;
+   pageLoaded: boolean;
+   expandPassedTasks: () => void;
    onPeek: IssueProps['onPeek'];
    onMembers: (root: string, next?: string) => void;
    memberPage?: { root: string; loading: boolean; error?: Notice };
 }) {
    const { t, formatNotice } = useLocale();
-   const { layout, hide_passed, setHidePassed, collapsed, toggleLane, group_by, sort } = useDisplay();
-   const board = layout === 'board' && !inbox;
-   const collapsePassed = hide_passed && !inbox && !selectedPhase;
-   const compare = (a: Card, b: Card) => cardOrder(a, b, sort);
-   const visibleCards = (cards: Card[]) => cards.filter((card) => !collapsePassed || card.display_phase !== 'passed').sort(compare);
-   const flat = group_by === 'none' && !inbox;
-   const orderedGroups = [...groups].sort((a, b) => compare(a.root, b.root));
-   const parentSummaries = new Map<string, Lane['summary']>();
-   const pageCards = orderedGroups.flatMap((lane) => {
-      if (!flat || lane.kind !== 'parent' || !lane.root_matched) return lane.cards;
-      parentSummaries.set(lane.root.task_id, lane.summary);
-      return [lane.root, ...lane.cards];
-   });
-   const shown = visibleCards(pageCards);
+   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+   const { group_by, layout } = display;
+   const board = layout === 'board';
+   const flat = group_by === 'none';
+   const { cards: shown, sections, ordered, showMembers, parentSummaries, collapsedCount } = displayPage(groups, display, inbox, selectedPhase);
    const columns = boardColumns.map(([column, name]) => ({
       column, name: t(name), issues: shown.filter((card) => boardColumn(card) === column),
    }));
    const passed = shown.filter((card) => card.display_phase === 'passed').length;
    const stopped = shown.filter((card) => card.display_phase === 'stopped').length;
-   const notifying = shown.filter((card) => card.display_phase === 'notifying');
-   const memberPages = orderedGroups.filter((lane) => lane.next_member_cursor || memberPage?.root === lane.root_task_id);
-   const collapsedCount = pageCards.length - shown.length;
+   const outsideColumns = (cards: Card[]) => cards.filter((card) =>
+      card.display_phase === 'notifying' || inbox && boardColumn(card) === null);
+   const memberPages = showMembers ? ordered.filter((lane) => lane.next_member_cursor || memberPage?.root === lane.root_task_id) : [];
+   const sectionLanes = new Set(sections.flatMap(({ lane }) => lane ? [lane.root_task_id] : []));
    const endedCounts = (passed > 0 || stopped > 0) &&
       <span className="shrink-0 text-xs text-muted-foreground">{t('endedCounts', { passed, stopped })}</span>;
-
-   function renderNotifying(cards: Card[]) {
-      return cards.map((card) =>
-         <div key={card.task_id} className="flex items-center gap-2 border-b px-3 py-1">
-            <Button size="xs" variant="ghost" aria-haspopup="dialog" onClick={(event) => onPeek(card, event.currentTarget)}>{card.title}</Button>
-            <PhaseBadge phase={card.display_phase} />
-         </div>);
-   }
+   const cardAction = (card: Card) => inbox ? undefined : actionLink(card);
+   const emptyState = pageLoaded && !shown.length && !collapsedCount && (
+      <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{t(inbox ? 'noAnswerableQuestions' : 'noTasks')}</p>
+   );
 
    function renderLines(cards: Card[]) {
       return cards.map((card) => {
-         const action = inbox ? undefined : actionLink(card);
+         const action = cardAction(card);
          return <div key={card.task_id} className="flex items-center">
-            <IssueLine card={card} onPeek={onPeek} />
+            <IssueLine card={card} onPeek={onPeek} display={display} />
             {action && <a href={action.href} className="shrink-0 px-2 text-xs underline underline-offset-2">{action.label}</a>}
          </div>;
       });
    }
 
-   function renderMemberNavigation(lane: Lane) {
+   function laneLabel(lane: Lane) {
+      return inbox && !lane.cards.some((card) => sameTask(card, lane.root))
+         ? t('parentTaskGroup', { id: lane.root_task_id }) : lane.title;
+   }
+
+   function renderMemberNavigation(lane: Lane, showTitle = true) {
       const member = memberPage?.root === lane.root_task_id ? memberPage : undefined;
-      if (!lane.next_member_cursor && !member) return null;
+      const title = laneLabel(lane);
       return (
-         <nav aria-label={t('memberPagination', { title: lane.title })} className="flex flex-wrap items-center gap-2 px-3 py-2">
-            {flat && <span className="text-xs">{lane.title}</span>}
+         <nav aria-label={t('memberPagination', { title })} className="flex flex-wrap items-center gap-2 px-3 py-2">
+            {showTitle && <span className="text-xs">{title}</span>}
             {member && <Button size="xs" variant="outline" onClick={() => onMembers(lane.root_task_id)}>{t('previousMembers')}</Button>}
             {lane.next_member_cursor && <Button size="xs" variant="outline" disabled={member?.loading}
                onClick={() => onMembers(lane.root_task_id, lane.next_member_cursor!)}>{t('nextMembers')}</Button>}
@@ -110,7 +108,7 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
 
    const expandPassed = collapsedCount > 0 && (
       <div className="border-b px-3 py-1.5">
-         <Button size="xs" variant="ghost" onClick={() => setHidePassed(false)}>
+         <Button size="xs" variant="ghost" onClick={expandPassedTasks}>
             {t('expandPassed', { count: collapsedCount })}
          </Button>
       </div>
@@ -120,12 +118,13 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
       return (
          <div className="flex min-h-0 flex-1 flex-col">
             {expandPassed}
-            {notifying.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto">{renderNotifying(notifying)}</div>}
+            {emptyState}
+            {outsideColumns(shown).length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto">{renderLines(outsideColumns(shown))}</div>}
             <BoardSelection>{(selected) => (
                <div className="flex h-full min-w-max gap-3 px-2 py-2">
                   {columns.map(({ column, name, issues }) => (
                      <GroupIssues key={column} column={column} name={name} issues={issues}
-                        onPeek={onPeek} actionLink={actionLink} parentSummaries={parentSummaries} selected={selected}>
+                        onPeek={onPeek} actionLink={cardAction} display={display} parentSummaries={parentSummaries} selected={selected}>
                         {column === 'ended' && endedCounts}
                      </GroupIssues>
                   ))}
@@ -138,8 +137,24 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
       );
    }
 
+   function sectionName(key: string | null, lane?: Lane) {
+      if (lane) return laneLabel(lane);
+      if (key === null) return undefined;
+      if (group_by === 'project') return key ? projects.find(({ id }) => id === key)?.label ?? key : t('noProject');
+      return key ? responsibleLabel(key, t) : t('unknown');
+   }
+
+   function toggleLane(id: string) {
+      setCollapsed((current) => {
+         const next = new Set(current);
+         if (!next.delete(id)) next.add(id);
+         return next;
+      });
+   }
+
    return (
-      <div className="min-h-0 flex-1 overflow-auto" role="region" aria-label={board ? t('parentBoard') : t('taskList')} tabIndex={0}>
+      <div className="min-h-0 flex-1 overflow-auto" role="region"
+         aria-label={t(!board ? 'taskList' : group_by === 'parent' ? 'parentBoard' : 'phaseBoard')} tabIndex={0}>
          <div className={board ? 'min-w-max' : 'w-full'}>
             {expandPassed}
             {board && (
@@ -151,29 +166,32 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
                   </div>)}
                </div>
             )}
-            {flat ? <>
-               {renderLines(shown)}
-               {memberPages.map((lane) => <div key={lane.root_task_id}>{renderMemberNavigation(lane)}</div>)}
-            </> : orderedGroups.map((lane) => {
-               const closed = !inbox && collapsed.has(lane.root_task_id);
-               const cards = visibleCards(lane.cards);
+            {emptyState}
+            {sections.map(({ key, lane, cards }) => {
+               const name = key !== null ? sectionName(key, lane) : undefined;
+               const parent = lane?.kind === 'parent' && !inbox ? lane : undefined;
+               const closed = parent && collapsed.has(parent.root_task_id);
                return (
-                  <section key={lane.root_task_id} aria-label={lane.title}>
-                     {!inbox && lane.kind === 'parent' && <LaneHeader showGaps={showGaps} lane={lane} collapsed={closed}
-                        toggle={() => toggleLane(lane.root_task_id)} onPeek={onPeek} />}
+                  <section key={lane?.root_task_id ?? key ?? 'flat'} aria-label={name}>
+                     {parent ? <LaneHeader showGaps={showGaps} lane={parent} collapsed={Boolean(closed)}
+                        toggle={() => toggleLane(parent.root_task_id)} onPeek={onPeek} /> : name &&
+                        <h3 className="border-b bg-container px-3 py-2 text-xs font-medium">{name}</h3>}
                      {!closed && (board ? <>
-                        {renderNotifying(cards.filter((card) => card.display_phase === 'notifying'))}
+                        {renderLines(outsideColumns(cards))}
                         {cards.some(boardColumn) && <div className="flex gap-3 px-2">
                            {boardColumns.map(([column]) => <div className="w-64 shrink-0" key={column}>
                               <IssueGridList issues={cards.filter((card) => boardColumn(card) === column)}
-                                 onPeek={onPeek} actionLink={actionLink} />
+                                 onPeek={onPeek} actionLink={cardAction} display={display} parentSummaries={parentSummaries} />
                            </div>)}
                         </div>}
                      </> : renderLines(cards))}
-                     {!closed && renderMemberNavigation(lane)}
+                     {!closed && lane && memberPages.includes(lane) && renderMemberNavigation(lane, false)}
                   </section>
                );
             })}
+            {memberPages.filter(({ root_task_id }) => !sectionLanes.has(root_task_id)).map((lane) => (
+               <div key={lane.root_task_id}>{renderMemberNavigation(lane)}</div>
+            ))}
          </div>
       </div>
    );

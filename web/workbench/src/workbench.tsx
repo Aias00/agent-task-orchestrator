@@ -18,7 +18,8 @@ import { AppSidebar } from './components/layout/sidebar/app-sidebar';
 import { Button } from './components/ui/button';
 import { useBoard } from './use-board';
 import { useTask } from './use-task';
-import { useDisplay } from './display-store';
+import { displayCollection } from './display-preferences';
+import { changeDisplay, useDisplay } from './display-store';
 import type { openSavedView } from './insights-data';
 
 function Status({ children }: { children: React.ReactNode }) {
@@ -39,6 +40,8 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
    const { view, filters, target } = route;
+   const collection = displayCollection(view, filters.project_id);
+   const display = useDisplay(collection);
    const browseHref = routeHref(base, { view, filters });
    const { page, loading, error, accessDenied } = useBoard(data, filters, { cursor: cursors.at(-1) }, refreshVersion, viewVersion);
    const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
@@ -48,11 +51,13 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const activePage = page && memberActive && memberLane
       ? { ...page, groups: page.groups.map((lane) => lane.root_task_id === member.root ? memberLane : lane) } : page;
    const groups = visibleGroups(activePage, view);
-   const gaps = [...(page?.missing_sources ?? [])];
+   const inbox = view === 'inbox';
+   const inboxTaskIDs = inbox ? new Set(groups.flatMap(({ cards }) => cards.map(({ task_id }) => task_id))) : undefined;
+   const gaps = (page?.missing_sources ?? []).filter(({ task_id }) => !inboxTaskIDs || inboxTaskIDs.has(task_id));
    const gapKey = (gap: Gap) => JSON.stringify([gap.source, gap.task_id, gap.code, gap.observed_at]);
    const knownGaps = new Set(gaps.map(gapKey));
    for (const lane of groups) {
-      const cards = lane.kind === 'parent' && lane.root_matched ? [lane.root, ...lane.cards] : lane.cards;
+      const cards = !inbox && lane.kind === 'parent' && lane.root_matched ? [lane.root, ...lane.cards] : lane.cards;
       for (const card of cards) {
          if (card.display_phase !== 'unknown') continue;
          const missing = card.missing_sources?.length ? card.missing_sources : [{
@@ -68,7 +73,11 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
    const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence);
    const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence);
-   const heading = target ? t('taskDetails') : t(viewTitles[view]);
+   const projects = page?.filters?.projects ?? [];
+   const title = view === 'board' && filters.project_id
+      ? projects.find(({ id }) => id === filters.project_id)?.label ?? filters.project_id
+      : t(viewTitles[view]);
+   const heading = target ? t('taskDetails') : title;
 
    useEffect(() => {
       document.documentElement.classList.toggle('dark', dark);
@@ -183,11 +192,10 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
 
    const detailError = denied || task.error || error;
    const detail = !denied && !accessDenied ? task.detail : undefined;
-   const projects = page?.filters?.projects ?? [];
    const displayContent = data && readViews && (filters.project_id
-      ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters}
+      ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
          canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
-            useDisplay.getState().setPreferences(display);
+            changeDisplay(displayCollection(route.view, route.filters.project_id), display);
             navigate(route);
             setViewVersion((version) => version + 1);
          }} />
@@ -197,11 +205,11 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       <div className="contents" onClick={clickLink}>
          <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
             header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
-               showLayout={view !== 'projects' && view !== 'inbox'} displayContent={(view === 'board' || view === 'inbox') && displayContent}
+               collection={view === 'projects' ? undefined : collection} displayContent={displayContent}
                utility={validate && data && view !== 'inbox' && <Preflight data={data} />}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
-                     <a href={browseHref}><ArrowLeft className="size-3.5" />{t('backToView', { view: t(viewTitles[view]) })}</a>
+                     <a href={browseHref}><ArrowLeft className="size-3.5" />{t('backToView', { view: title })}</a>
                   </Button>
                </div>}
             </Header>}>
@@ -225,14 +233,14 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                      ))}
                   </ul> : <Status>{t('noProjects')}</Status>
                )}
-               {view !== 'projects' && data && <>
-                  <GroupedIssuesView showGaps={showGaps} actionLink={actionLink} groups={groups}
-                     selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
+               {view !== 'projects' && data &&
+                  <GroupedIssuesView key={collection} showGaps={showGaps} actionLink={actionLink} groups={groups}
+                     display={display} projects={projects} pageLoaded={Boolean(page)}
+                     expandPassedTasks={() => changeDisplay(collection, { hide_passed: false })}
+                     selectedPhase={filters.display_phase} inbox={inbox} onPeek={openPeek}
                      onMembers={paginateMembers} memberPage={memberActive && member ? {
                         root: member.root, loading: continued.loading, error: continued.error,
-                     } : undefined} />
-                  {page && !groups.length && <Status>{view === 'inbox' ? t('noAnswerableQuestions') : t('noTasks')}</Status>}
-               </>}
+                     } : undefined} />}
                {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
                   <nav aria-label={t('taskPagination')} className="flex shrink-0 gap-2 border-t px-4 py-2">
                      <Button size="xs" variant="outline" disabled={loading || !cursors.length}

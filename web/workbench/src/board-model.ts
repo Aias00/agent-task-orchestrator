@@ -227,12 +227,15 @@ export function gapText({ source, task_id, code, observed_at }: Gap, t: Translat
 
 export function visibleGroups(page: BoardPage | undefined, view: string) {
    return (page?.groups ?? []).flatMap((lane) => {
-      const cards = lane.cards.filter((card) => {
-         if (view === 'inbox') return canAppearInInbox(card);
-         if (view === 'standalone') return lane.kind === 'standalone' && !card.project_id;
-         return true;
-      });
-      return cards.length || view === 'board' ? [{ ...lane, cards }] : [];
+      if (view === 'inbox') {
+         const rootMatches = lane.root_matched !== false && canAppearInInbox(lane.root);
+         const members = lane.cards.filter((card) => !sameTask(card, lane.root) && canAppearInInbox(card));
+         const cards = rootMatches ? [lane.root, ...members] : members;
+         // Keep the lane cursor even when this slice has no eligible cards.
+         return [{ ...lane, cards }];
+      }
+      if (view === 'standalone' && (lane.kind !== 'standalone' || lane.root.project_id)) return [];
+      return [lane];
    });
 }
 

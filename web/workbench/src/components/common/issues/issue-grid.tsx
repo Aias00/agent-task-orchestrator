@@ -4,11 +4,26 @@ import { useLocale } from '@/locale-provider';
 import { ArrowRight, CircleDot } from 'lucide-react';
 import { hostCheckProgress, phaseInfo, type Card, type LaneSummary } from '@/board-model';
 import { responsibleLabel } from '@/board-data';
-import { useDisplay } from '@/display-store';
+import { localCardProperties, type BrowserDisplay } from '@/display-preferences';
 
 export interface IssueProps {
    card: Card;
    onPeek: (card: Card, trigger: HTMLButtonElement) => void;
+}
+
+export type CardDisplay = Pick<BrowserDisplay, 'properties' | 'local_properties'>;
+
+export function ExtraCardProperties({ card, display }: { card: Card; display: CardDisplay }) {
+   const { t, formatTime } = useLocale();
+   if (!localCardProperties.some(([id]) => display.local_properties.includes(id) && card[id])) return null;
+   return <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {localCardProperties.map(([id, label]) => {
+         const value = card[id];
+         if (!display.local_properties.includes(id) || !value) return null;
+         const text = t(label) + ' · ' + (id === 'last_observed_at' ? formatTime(value) : value);
+         return <span key={id} title={text} className="min-w-0 truncate">{text}</span>;
+      })}
+   </span>;
 }
 
 export function issueTitle(card: Card, t: Translate) {
@@ -39,15 +54,15 @@ export function ProjectBadge({ project }: { project: string }) {
    return <span className="inline-block max-w-full truncate rounded-md border border-border/60 px-1.5 py-0.5 text-xs text-muted-foreground">{project}</span>;
 }
 
-export function IssueGrid({ card, onPeek, summary, selected }: IssueProps & { summary?: LaneSummary; selected?: boolean }) {
+export function IssueGrid({ card, onPeek, summary, selected, display }: IssueProps & { summary?: LaneSummary; selected?: boolean; display: CardDisplay }) {
    const { t, formatList, formatNumber } = useLocale();
-   const properties = useDisplay((state) => state.properties);
+   const { properties } = display;
    const host = hostCheckProgress(card, t, formatList);
    const title = issueTitle(card, t);
    const waiting = waitingDependencySummary(card, t, formatList);
    const since = card.display_phase === 'awaiting_parent_receipt' && (card.checks_passed_at || card.phase_since);
    const waitMinutes = since ? Math.floor((Date.now() - Date.parse(since)) / 60000) : NaN;
-   const responsible = card.responsible && (properties.includes('responsible') || card.responsible !== 'none') && responsibleLabel(card.responsible, t);
+   const responsible = properties.includes('responsible') && card.responsible && responsibleLabel(card.responsible, t);
    const node = properties.includes('node') && card.node;
    const project = properties.includes('project') && card.project_id;
 
@@ -84,6 +99,7 @@ export function IssueGrid({ card, onPeek, summary, selected }: IssueProps & { su
                </span>}
             </span>
          )}
+         <ExtraCardProperties card={card} display={display} />
       </button>
    );
 }
