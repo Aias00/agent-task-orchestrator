@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -189,43 +190,58 @@ func (s *Scheduler) Run(ctx context.Context, interval time.Duration, onError fun
 	if interval <= 0 || onError == nil {
 		return contract.Error(ports.ErrUsage, nil)
 	}
-	observer, stopObserver := context.WithCancel(ctx)
-	observerDone := make(chan struct{})
-	go func() {
-		defer close(observerDone)
-		s.runLifecycle(observer, interval)
-	}()
-	defer func() {
-		stopObserver()
-		<-observerDone
-	}()
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			var worked bool
-			if s.Parents != nil {
-				parentWorked, err := s.Parents.Tick(ctx)
-				worked = worked || parentWorked
+	// Do not put a remote workflow's reconciliation timeout on the
+	// critical path of an unrelated standalone dispatch. Each cursor has
+	// exactly one driver. The authority still arbitrates shared slots.
+	var workers sync.WaitGroup
+	workers.Go(func() { s.runLifecycle(ctx, interval) })
+	var report sync.Mutex
+	poll := func(tick func(context.Context) (bool, error)) {
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				worked, err := tick(ctx)
 				if err != nil && ctx.Err() == nil {
+					report.Lock()
 					onError(err)
+					report.Unlock()
 				}
-			}
-			taskWorked, err := s.Tick(ctx)
-			worked = worked || taskWorked
-			if err != nil && ctx.Err() == nil {
-				onError(err)
-			}
-			if worked {
-				timer.Reset(0)
-			} else {
-				timer.Reset(interval)
+				if worked && err == nil {
+					timer.Reset(0)
+				} else {
+					timer.Reset(interval)
+				}
 			}
 		}
 	}
+	if s.Parents != nil {
+		workers.Go(func() { poll(s.Parents.Tick) })
+	}
+	// A disconnected peer can consume its entire RPC timeout. On a
+	// mixed host, keep the in-process queue independently claimable.
+	rpc, mixed := s.Nodes.(RPCClient)
+	sites, scoped := s.Authority.(interface {
+		ClaimSiteTask(context.Context, ports.NodeID, bool, ports.OwnerID, time.Duration) (*ports.TaskLease, error)
+	})
+	if mixed && rpc.Local != nil && scoped {
+		lane := func(local bool) {
+			poll(func(ctx context.Context) (bool, error) {
+				return s.tick(ctx, func(c context.Context, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+					return sites.ClaimSiteTask(c, rpc.Local.Binding.Node, local, owner, d)
+				})
+			})
+		}
+		workers.Go(func() { lane(false) })
+		lane(true)
+	} else {
+		poll(s.Tick)
+	}
+	workers.Wait()
+	return ctx.Err()
 }
 
 func (s *Scheduler) settleHostCheckRecovery(ctx context.Context, lease ports.TaskLease, snapshot ports.StatusView, key hostCheckKey, cause ports.ErrorCode) error {

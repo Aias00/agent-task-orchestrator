@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
@@ -176,28 +180,30 @@ func (s *Services) openLocalController(ctx context.Context, repo *ports.Reposito
 		return nil, err
 	}
 	defer lock.Release()
-	db, token := s.Controller, s.localToken
-	closeNode, err := s.bindNode(ctx, NodeConfig{ID: "local", Capacity: embeddedCapacity, Backend: db, Token: token}, db, repo)
+	db, token := s.Controller.Session(), s.localToken
+	peers := db.EmbeddedPeers()
+	cfg := NodeConfig{ID: "local", Capacity: embeddedCapacity, Backend: db, Token: token}
+	for _, p := range peers {
+		cfg.Boundary.CredentialNames = append(cfg.Boundary.CredentialNames, p.TokenEnv)
+	}
+	closeNode, err := s.bindNode(ctx, cfg, db, repo)
 	if err != nil {
 		return nil, err
 	}
 	local := &LocalController{Store: db, Node: s.Node, closeNode: closeNode}
-	allowed := map[ports.RepoAlias]bool{}
-	for alias := range s.Node.Repositories {
-		allowed[alias] = true
-	}
-	grants := map[ports.PrincipalID]cluster.PrincipalGrant{"@local": {
-		Scopes:       map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true, ports.ScopeHuman: true, ports.ScopeMaintain: true},
-		Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{s.Node.Binding.Node: allowed},
-	}}
 	owner, err := contract.NewID("controller")
 	if err != nil {
 		return nil, errors.Join(err, local.Close())
 	}
-	local.Service, local.Scheduler, err = cluster.NewController(db, db, db, s.Node, grants, ports.OwnerID(owner), time.Minute, 15*time.Second)
+	nodes, grants, err := s.EmbeddedPlacement(s.Node)
 	if err != nil {
 		return nil, errors.Join(err, local.Close())
 	}
+	local.Service, local.Scheduler, err = cluster.NewController(db, db, db, nodes, grants, ports.OwnerID(owner), time.Minute, 15*time.Second)
+	if err != nil {
+		return nil, errors.Join(err, local.Close())
+	}
+	local.Service.Wake = s.wakeScheduler
 	local.Service.ActionPolicy = s.App.ActionPolicy
 	local.Service.ProtectedValues = provider.Secrets(os.Environ(), nil)
 	local.Service.Origin = SubmissionOrigin
@@ -205,9 +211,46 @@ func (s *Services) openLocalController(ctx context.Context, repo *ports.Reposito
 	return local, nil
 }
 
+// EmbeddedPlacement freezes dispatch and authorization from the same
+// open policy. Binding enrollment and subsequent leases remain store-owned.
+func (s *Services) EmbeddedPlacement(node *cluster.Node) (ports.NodeRPC, map[ports.PrincipalID]cluster.PrincipalGrant, error) {
+	db := s.Controller
+	if db == nil || node == nil || node.Binding.Cluster != db.Cluster || node.Binding.Node != "local" || node.Binding.Instance == "" {
+		return nil, nil, contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	peers := db.EmbeddedPeers()
+	allowed := map[ports.RepoAlias]bool{}
+	for alias := range node.Repositories {
+		allowed[alias] = true
+	}
+	repos := map[ports.NodeID]map[ports.RepoAlias]bool{node.Binding.Node: allowed}
+	endpoints := map[ports.NodeID]cluster.NodeEndpoint{}
+	for id, peer := range peers {
+		repos[id] = map[ports.RepoAlias]bool{}
+		for _, alias := range peer.Grants {
+			repos[id][alias] = true
+		}
+		// An absent credential is an unavailable endpoint. It cannot
+		// prevent dispatch on other nodes or select another placement.
+		if token := peerToken(peer); token != "" {
+			endpoints[id] = cluster.NodeEndpoint{URL: peer.URL, Token: token}
+		}
+	}
+	scopes := map[ports.Scope]bool{}
+	for _, scope := range sqlite.EmbeddedScopes() {
+		scopes[scope] = true
+	}
+	grants := map[ports.PrincipalID]cluster.PrincipalGrant{"@local": {Scopes: scopes, Repositories: repos}}
+	var nodes ports.NodeRPC = node
+	if len(peers) > 0 {
+		nodes = cluster.RPCClient{Cluster: db.Cluster, Local: node, Endpoints: endpoints}
+	}
+	return nodes, grants, nil
+}
+
 func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
 	var empty ports.SubmissionReceipt
-	if caller != auth.LocalCaller() || req.Node != nil {
+	if caller != auth.LocalCaller() {
 		return empty, contract.Error(ports.ErrForbidden, nil)
 	}
 	if req.RetryFrom != nil || req.After != "" {
@@ -228,6 +271,35 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 	}
 	if s.App.RejectMaterial != nil && s.App.RejectMaterial(req.RawSpec) {
 		return empty, contract.Error(ports.ErrInvalidSpec, nil)
+	}
+	// Parse placement before resolving a host repository. A delegated graph
+	// can be entirely remote. Its source directory is CLI metadata only.
+	parent, err := contract.IsParentSpec(req.RawSpec)
+	if err != nil {
+		return empty, err
+	}
+	if parent {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(req.RawSpec, &fields) != nil {
+			return empty, contract.Error(ports.ErrInvalidSpec, nil)
+		}
+		if fields["integration_node_id"] != nil || fields["final_node_id"] != nil {
+			return s.submitPlacedGraph(ctx, caller, req, fields)
+		}
+	}
+	// Named placements and distributed graphs must use the authenticated
+	// alias-only admission path. Never forward a host path to another site.
+	if req.Node != nil {
+		if req.ExpectedRepository != nil || req.SpecDirectory != "" || req.LocalRepoPath != "" || req.Foreground {
+			return empty, contract.Error(ports.ErrUsage, nil)
+		}
+		cp, err := s.OpenLocalController(ctx)
+		if err != nil {
+			return empty, err
+		}
+		caller.Authority = ports.ClusterAuthority
+		result, err := cp.Service.Submit(ctx, caller, req)
+		return s.scheduleSubmission(ctx, cp, result, err, false)
 	}
 	repo, err := s.App.LocalRepository(ctx, caller, req.SpecSource)
 	if err != nil {
@@ -266,24 +338,35 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 	}
 	caller.Authority = ports.ClusterAuthority
 	result, err := cp.Service.SubmitLocal(ctx, caller, req, cp.Node)
-	if err != nil {
-		return result, errors.Join(err, cp.Close())
-	}
-	if result.Command == nil {
-		_, err := cp.Scheduler.Parents.Tick(ctx)
-		return result, errors.Join(err, cp.Close())
-	}
-	if err = cp.Close(); err != nil {
+	return s.scheduleSubmission(ctx, cp, result, err, req.Foreground)
+}
+
+func (s *Services) scheduleSubmission(ctx context.Context, cp *LocalController, result ports.SubmissionReceipt, err error, foreground bool) (ports.SubmissionReceipt, error) {
+	if err = errors.Join(err, cp.Close()); err != nil {
 		return result, err
 	}
-	return s.dispatch(ctx, result, req.Foreground)
+	if result.Task.Kind == ports.ParentTask {
+		err = s.wakeScheduler(ctx, result.Task.ID)
+		return result, err
+	}
+	return s.dispatch(ctx, result, foreground)
 }
 
 const EmbeddedSchedulerArgument = "__embedded-scheduler"
 
-// A private CLI child owns the scheduler until this reservation is settled.
-// Start it before dispatch, so even failure before the executor claims its
-// launch can be observed. Only the existing scheduler may issue a command.
+// Replays only need a process when a durable command or observation
+// is still outstanding. A concurrent admission sends its own wakeup.
+func (s *Services) wakeScheduler(ctx context.Context, id ports.TaskID) error {
+	active, err := s.Controller.HasWork(ctx, id)
+	if err != nil || !active {
+		return err
+	}
+	_, err = s.startScheduler(id)
+	return err
+}
+
+// Start before dispatch so even failure before the executor claims
+// the launch can be observed. Only the scheduler may issue a command.
 func (s *Services) startScheduler(id ports.TaskID) (<-chan error, error) {
 	launcher, ok := s.App.Launcher.(*runtime.Launcher)
 	if !ok || launcher == nil {
@@ -291,6 +374,13 @@ func (s *Services) startScheduler(id ports.TaskID) (<-chan error, error) {
 	}
 	cmd := exec.Command(launcher.Executable, EmbeddedSchedulerArgument, string(id))
 	cmd.Env = s.LauncherEnvironment()
+	// This child is a controller. The execution launcher keeps its own
+	// credential-filtered environment.
+	for _, p := range s.Controller.EmbeddedPeers() {
+		if token := peerToken(p); token != "" {
+			cmd.Env = append(cmd.Env, p.TokenEnv+"="+token)
+		}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
@@ -316,6 +406,44 @@ func (s *Services) driveEmbedded(ctx context.Context, id ports.TaskID) (ports.Cl
 		return ports.ClusterTask{}, err
 	}
 	defer lock.Release()
+	for {
+		task, err := s.driveEnrolled(ctx, id)
+		// A release can report the policy fence after an RPC already failed.
+		// Inspect the session itself rather than the first cause in a join.
+		if err == nil || !ports.Is(s.Controller.CheckSession(ctx), ports.ErrBindingChanged) {
+			return task, err
+		}
+		if err = s.reloadEnrollment(ctx); err != nil {
+			return task, err
+		}
+	}
+}
+
+// Used only after the private driver or daemon has drained the old node.
+// Open checks the original installation and pinned local execution identity.
+func (s *Services) reloadEnrollment(ctx context.Context) error {
+	binding, err := s.Layout.localBinding(ctx)
+	if err != nil {
+		return err
+	}
+	db, token, err := s.Layout.localController(binding)
+	if err != nil {
+		return err
+	}
+	if err = db.Open(ctx); err != nil {
+		return err
+	}
+	prior := s.Controller
+	s.Controller, s.localToken = db, token
+	return prior.Close()
+}
+
+func (s *Services) driveEnrolled(ctx context.Context, id ports.TaskID) (ports.ClusterTask, error) {
+	_, err := s.Controller.Parent(ctx, id)
+	workflow := err == nil
+	if !workflow && !ports.Is(err, ports.ErrNotFound) {
+		return ports.ClusterTask{}, err
+	}
 	var cp *LocalController
 	defer func() {
 		if cp != nil {
@@ -326,9 +454,16 @@ func (s *Services) driveEmbedded(ctx context.Context, id ports.TaskID) (ports.Cl
 	defer ticker.Stop()
 	var refresh time.Time
 	for {
-		task, err := s.Controller.ClusterTask(ctx, id)
-		if err != nil || !task.Placement.Reserved {
-			return task, err
+		var task ports.ClusterTask
+		if !workflow {
+			task, err = s.Controller.ClusterTask(ctx, id)
+			if err != nil {
+				return task, err
+			}
+			active, err := s.Controller.TaskActive(ctx, id)
+			if err != nil || !active {
+				return task, err
+			}
 		}
 		if cp == nil || time.Now().After(refresh) {
 			if cp != nil {
@@ -340,11 +475,22 @@ func (s *Services) driveEmbedded(ctx context.Context, id ports.TaskID) (ports.Cl
 			}
 			refresh = time.Now().Add(30 * time.Second)
 		}
-		_, err = cp.Scheduler.TickTask(ctx, id)
-		if err != nil && !ports.Is(err, ports.ErrBusy) && !ports.Is(err, ports.ErrLeaseLost) && !ports.Is(err, ports.ErrBindingChanged) {
+		if workflow {
+			var active bool
+			active, err = cp.Scheduler.Parents.TickParent(ctx, id)
+			if err == nil && !active {
+				return task, nil
+			}
+		} else {
+			_, err = cp.Scheduler.TickTask(ctx, id)
+		}
+		if err != nil && !ports.Is(err, ports.ErrNodeUnavailable) && !ports.Is(err, ports.ErrNodeTimeout) && !ports.Is(err, ports.ErrBusy) && !ports.Is(err, ports.ErrLeaseLost) && !ports.Is(err, ports.ErrStaleRequest) && !ports.Is(err, ports.ErrBindingChanged) {
 			return task, err
 		}
 		if ports.Is(err, ports.ErrBindingChanged) {
+			if check := s.Controller.CheckSession(ctx); check != nil {
+				return task, check
+			}
 			refresh = time.Time{}
 		}
 		select {
@@ -386,8 +532,14 @@ func (s *Services) dispatch(ctx context.Context, r ports.SubmissionReceipt, fore
 		}
 	}
 	var done <-chan error
-	if !foreground && task.Placement.Reserved {
-		done, err = s.startScheduler(r.Task.ID)
+	if !foreground {
+		active, e := s.Controller.TaskActive(ctx, r.Task.ID)
+		if e != nil {
+			return r, e
+		}
+		if active {
+			done, err = s.startScheduler(r.Task.ID)
+		}
 		if err != nil {
 			return r, err
 		}
@@ -482,4 +634,104 @@ func (l Layout) localBinding(ctx context.Context) (ports.NodeBinding, error) {
 	}
 
 	return binding, nil
+}
+
+var embeddedSecretName = regexp.MustCompile("^(?:" + credential.ClusterSecretEnvNamePattern + ")$")
+
+func peerToken(p sqlite.EmbeddedPeer) string {
+	if !embeddedSecretName.MatchString(p.TokenEnv) {
+		return ""
+	}
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Scheme != "https" || u.Path != "" && u.Path != "/" {
+		return ""
+	}
+	token := os.Getenv(p.TokenEnv)
+	if len(token) < 32 || len(token) > 4096 || contract.SHA256([]byte(token)) != p.TokenSHA ||
+		strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return ""
+	}
+	return token
+}
+
+// ConfigureExecutionNodes is the trusted host enrollment boundary. A
+// successful policy change fences this handle. Reopen before serving RPC.
+func (s *Services) ConfigureExecutionNodes(ctx context.Context, expected ports.SHA256, peers map[ports.NodeID]sqlite.EmbeddedPeer) error {
+	if s.Controller == nil {
+		return contract.Error(ports.ErrClusterUnavailable, nil)
+	}
+	prior := s.Controller.EmbeddedPeers()
+	for id, p := range peers {
+		old, exists := prior[id]
+		if exists && old.URL == p.URL && old.TokenEnv == p.TokenEnv && old.TokenSHA == p.TokenSHA {
+			continue
+		}
+		if peerToken(p) == "" {
+			return contract.Error(ports.ErrInvalidServerConfig, nil)
+		}
+	}
+	return s.Controller.ConfigureEmbeddedPeers(ctx, expected, peers)
+}
+
+// EmbeddedProxy exposes only enrolled remote nodes on the existing
+// authenticated node-authority handler. Local execution needs no listener.
+func (s *Services) EmbeddedProxy(hosts map[string]bool) (*cluster.NodeProxyHandler, error) {
+	if s.Controller == nil {
+		return nil, contract.Error(ports.ErrClusterUnavailable, nil)
+	}
+	tokens := map[ports.NodeID]string{}
+	for id, p := range s.Controller.EmbeddedPeers() {
+		if token := peerToken(p); token != "" {
+			tokens[id] = token
+		}
+	}
+	return cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: s.Controller, AllowedHosts: hosts, NodeTokens: tokens})
+}
+
+// The trusted CLI has already read and bounded the document. Parse the
+// alias-only grammar (including children) before discarding the file origin.
+// Each selected node will independently freeze its own repository and base.
+func (s *Services) submitPlacedGraph(ctx context.Context, caller ports.Caller, req ports.SubmitRequest, fields map[string]json.RawMessage) (ports.SubmissionReceipt, error) {
+	var empty ports.SubmissionReceipt
+	if req.Node != nil || req.Foreground || req.ExpectedRepository != nil {
+		return empty, contract.Error(ports.ErrUsage, nil)
+	}
+	var label string
+	if json.Unmarshal(fields["repo"], &label) != nil || !contract.ValidAlias(label) ||
+		req.RepoAlias != "" && req.RepoAlias != ports.RepoAlias(label) {
+		return empty, contract.Error(ports.ErrInvalidRepo, nil)
+	}
+	req.RepoAlias = ports.RepoAlias(label)
+	placement, err := contract.ClusterParentPlacement(req.SpecSource)
+	if err != nil {
+		return empty, err
+	}
+	here := *placement.Integration == "local" || *placement.FinalExecution == "local"
+	for _, child := range placement.Children {
+		here = here || *child.Execution == "local"
+	}
+	var enroll *ports.Repository
+	if here {
+		source := req.SpecSource
+		if source.LocalRepoPath != "" {
+			source.RepoAlias = ""
+		}
+		repo, err := s.App.LocalRepository(ctx, caller, source)
+		if err != nil {
+			return empty, err
+		}
+		repo.Alias = req.RepoAlias
+		enroll = &repo
+	} else if req.LocalRepoPath != "" {
+		return empty, contract.Error(ports.ErrInvalidRepo, nil)
+	}
+	req.SpecDirectory, req.LocalRepoPath = "", ""
+	cp, err := s.openLocalController(ctx, enroll)
+	if err != nil {
+		return empty, err
+	}
+	caller.Authority = ports.ClusterAuthority
+	result, err := cp.Service.Submit(ctx, caller, req)
+	return s.scheduleSubmission(ctx, cp, result, err, false)
 }

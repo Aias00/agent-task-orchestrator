@@ -233,12 +233,12 @@ func (s *Controller) memberCheckSite(tx controllerTx, p clusterParent, site port
 }
 
 func (s *Controller) requireWorkflowGrant(tx controllerTx, owner ports.PrincipalID, node ports.NodeID, alias ports.RepoAlias) error {
-	if s.embedded != "" {
+	if node == s.embedded && s.embedded != "" {
 		n, err := s.node(tx, node)
 		if err != nil {
 			return err
 		}
-		if _, ok := n.repos[alias]; !ok || node != s.embedded || owner != "@local" {
+		if _, ok := n.repos[alias]; !ok || owner != "@local" {
 			return record.Error(ports.ErrForbidden)
 		}
 		return nil

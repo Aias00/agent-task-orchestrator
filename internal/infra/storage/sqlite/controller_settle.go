@@ -203,7 +203,14 @@ func (s *Controller) repairLanding(tx controllerTx, t *controlTask) error {
 		return record.Error(ports.ErrStateCorrupt)
 	}
 	grant := policy.Principals[principal]
-	if !slices.Contains(grant.Scopes, ports.ScopeControl) || !slices.Contains(grant.Grants[t.Placement.Node.Node], t.Placement.Repo) {
+	if s.embedded != "" && t.Placement.Node.Node == s.embedded {
+		if err := s.requireWorkflowGrant(tx, principal, s.embedded, t.Placement.Repo); err != nil {
+			if record.Is(err, ports.ErrForbidden) {
+				return nil
+			}
+			return err
+		}
+	} else if !slices.Contains(grant.Scopes, ports.ScopeControl) || !slices.Contains(grant.Grants[t.Placement.Node.Node], t.Placement.Repo) {
 		return nil
 	}
 	if e := tx.requireAdmission(); e != nil {

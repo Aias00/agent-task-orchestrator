@@ -264,12 +264,12 @@ func (s *Controller) workflowIDs(ctx context.Context, cursor *ports.TaskID, limi
 }
 
 func (s *Controller) ClaimParent(ctx context.Context, owner ports.OwnerID, cursor *ports.TaskID, duration time.Duration) (*ports.TaskLease, error) {
-	return s.claimWorkflow(ctx, owner, cursor, false, duration)
+	return s.claimParent(ctx, owner, cursor, false, duration, nil)
 }
 
 // ClaimGraphRepair also accepts a terminal workflow whose product is being replaced.
 func (s *Controller) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owner ports.OwnerID, duration time.Duration) (ports.TaskLease, error) {
-	lease, err := s.claimWorkflow(ctx, owner, &id, true, duration)
+	lease, err := s.claimParent(ctx, owner, &id, true, duration, nil)
 	if err != nil {
 		return ports.TaskLease{}, err
 	}
@@ -279,7 +279,15 @@ func (s *Controller) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owne
 	return *lease, nil
 }
 
-func (s *Controller) claimWorkflow(ctx context.Context, owner ports.OwnerID, cursor *ports.TaskID, exact bool, duration time.Duration) (out *ports.TaskLease, err error) {
+// ClaimActiveParent retains the normal claim predicate for a private
+// scheduler. Graph repairs alone may take leases on terminal workflows.
+func (s *Controller) ClaimActiveParent(ctx context.Context, id ports.TaskID, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, bool, error) {
+	var active bool
+	lease, err := s.claimParent(ctx, owner, &id, true, d, &active)
+	return lease, active, err
+}
+
+func (s *Controller) claimParent(ctx context.Context, owner ports.OwnerID, cursor *ports.TaskID, exact bool, duration time.Duration, active *bool) (out *ports.TaskLease, err error) {
 	if owner == "" || duration <= 0 {
 		return nil, record.Error(ports.ErrUsage)
 	}
@@ -289,6 +297,12 @@ func (s *Controller) claimWorkflow(ctx context.Context, owner ports.OwnerID, cur
 		candidate := "SELECT w.id FROM workflows w WHERE w.id LIKE 'task-%' AND (?1 IS NULL OR w.id>?1) AND " + parentActive
 		if exact {
 			candidate = "SELECT w.id FROM workflows w WHERE w.id=?1"
+			if active != nil {
+				candidate += " AND " + parentActive
+				if e := tx.QueryRowContext(ctx, "SELECT "+parentActive+" FROM workflows w WHERE w.id=?", cursor).Scan(active); e != nil || !*active {
+					return e
+				}
+			}
 		}
 		e := tx.QueryRowContext(ctx, `UPDATE workflows SET lease_owner=?2,fence=fence+1,lease_until=?3 WHERE id=(`+candidate+`
  AND (w.lease_until IS NULL OR w.lease_until<=?4) ORDER BY w.id LIMIT 1) RETURNING id,fence`, cursor, owner, l.Until.UnixNano(), now.UnixNano()).Scan(&l.TaskID, &l.Epoch)

@@ -66,6 +66,26 @@ func (s *ParentScheduler) Tick(ctx context.Context) (worked bool, err error) {
 		return false, err
 	}
 	s.cursor = &l.TaskID
+	return s.advance(ctx, l)
+}
+
+// TickParent drives only the requested embedded workflow. A busy lease
+// means another controller is already observing it, not that it is settled.
+func (s *ParentScheduler) TickParent(ctx context.Context, id ports.TaskID) (bool, error) {
+	a, ok := s.Authority.(interface {
+		ClaimActiveParent(context.Context, ports.TaskID, ports.OwnerID, time.Duration) (*ports.TaskLease, bool, error)
+	})
+	if !ok || id == "" || s.Owner == "" || s.RPCTimeout <= 0 || s.LeaseDuration <= s.RPCTimeout {
+		return false, contract.Error(ports.ErrUsage, nil)
+	}
+	lease, active, err := a.ClaimActiveParent(ctx, id, s.Owner, s.LeaseDuration)
+	if err != nil || lease == nil {
+		return active, err
+	}
+	return s.advance(ctx, lease)
+}
+
+func (s *ParentScheduler) advance(ctx context.Context, l *ports.TaskLease) (worked bool, err error) {
 	defer func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.RPCTimeout)
 		defer cancel()

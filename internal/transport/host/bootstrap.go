@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
@@ -582,12 +583,19 @@ func (s *Services) stripLauncherCredentials(configured []string, extraValues ...
 
 func (s *Services) ServeParentScheduler(ctx context.Context, report func(error)) error {
 	if s.Controller != nil {
-		local, err := s.OpenLocalController(ctx)
-		if err != nil {
-			return err
+		if report == nil {
+			return contract.Error(ports.ErrUsage, nil)
 		}
-		defer local.Close()
-		return local.Scheduler.Run(ctx, 2*time.Second, report)
+		for ctx.Err() == nil {
+			err := s.serveEnrolled(ctx, report)
+			if !ports.Is(err, ports.ErrBindingChanged) {
+				return err
+			}
+			if err = s.reloadEnrollment(ctx); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
 	}
 	if s.ParentEngine == nil {
 		return contract.Error(ports.ErrLocalSchemaMismatch, nil)
@@ -602,4 +610,50 @@ func (s *Services) ServeParentScheduler(ctx context.Context, report func(error))
 	cancel()
 	<-done
 	return err
+}
+
+// Cancel and join all pollers before replacing their frozen placement,
+// credentials and authority. The next claim reconciles outstanding dispatches.
+func (s *Services) serveEnrolled(ctx context.Context, report func(error)) error {
+	local, err := s.OpenLocalController(ctx)
+	if err != nil {
+		return err
+	}
+	defer local.Close()
+	loop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	var reporting sync.Mutex
+	notify := func(err error) {
+		reporting.Lock()
+		defer reporting.Unlock()
+		report(err)
+	}
+	go func() { result <- local.Scheduler.Run(loop, 2*time.Second, notify) }()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	heartbeat := time.NewTicker(30 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case err := <-result:
+			return err
+		case <-tick.C:
+			repos, e := local.Store.EmbeddedRepositories(loop, local.Node.Binding, nil)
+			if e == nil && len(repos) != len(local.Node.Repositories) {
+				e = contract.Error(ports.ErrBindingChanged, nil)
+			}
+			err = e
+		case <-heartbeat.C:
+			err = local.Node.RecordHeartbeat(loop, local.Store)
+		}
+		if ports.Is(err, ports.ErrBindingChanged) {
+			cancel()
+			<-result
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
+			notify(err)
+		}
+	}
 }

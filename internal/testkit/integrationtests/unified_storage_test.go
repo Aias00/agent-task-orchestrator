@@ -1250,20 +1250,60 @@ func sqliteHandoff(t *testing.T, f *localFixture, n *cluster.Node, scheduler *cl
 	ctx, node := f.ctx, n.Binding
 	token := contract.SHA256([]byte(fixtureNodeToken))
 	config := record.ClusterNodeConfig{Capacity: 1, Repositories: []ports.RepoAlias{f.repo.Alias}, TokenSHA: token}
-	policy := jsonText(t, map[string]any{"nodes": map[ports.NodeID]record.ClusterNodeConfig{node.Node: config}, "principals": map[ports.PrincipalID]any{b.Owner: map[string]any{"grants": map[ports.NodeID][]ports.RepoAlias{node.Node: {f.repo.Alias}}}}})
+	policy := jsonText(t, map[string]any{"nodes": map[ports.NodeID]record.ClusterNodeConfig{node.Node: config, "local": config}, "principals": map[ports.PrincipalID]any{b.Owner: map[string]any{"grants": map[ports.NodeID][]ports.RepoAlias{node.Node: {f.repo.Alias}}}}})
 	store := &sqlite.Controller{Cluster: node.Cluster, Path: filepath.Join(t.TempDir(), "checks.db"), Codec: contract.Codec{}, Policy: ports.JSONDocument(policy)}
 	_, err := store.Initialize(ctx)
 	must(t, err)
 	must(t, store.Open(ctx))
 	t.Cleanup(func() { must(t, store.Close()) })
+	// The execution site's HTTP handler owns a separate, pinned pool.
+	// The scheduling instance is closed and reopened during the transfer.
+	backend := &sqlite.Controller{Cluster: store.Cluster, Path: store.Path, Codec: store.Codec, Policy: store.Policy}
+	must(t, backend.Open(ctx))
+	t.Cleanup(func() { must(t, backend.Close()) })
 	server := httptest.NewUnstartedServer(nil)
-	h, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: store, AllowedHosts: map[string]bool{server.Listener.Addr().String(): true}, NodeTokens: map[ports.NodeID]string{node.Node: fixtureNodeToken}})
+	h, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: backend, AllowedHosts: map[string]bool{server.Listener.Addr().String(): true}, NodeTokens: map[ports.NodeID]string{node.Node: fixtureNodeToken}})
 	must(t, err)
-	server.Config.Handler = h
+	var gate atomic.Bool
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var request struct{ Operation string }
+		if err != nil || json.Unmarshal(body, &request) != nil {
+			panic(http.ErrAbortHandler)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if request.Operation != "begin_host_check_dispatch_fence" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		// Withhold delivery of the granted session so finish cannot arrive.
+		// The unrelated site must acquire the same SQLite writer now.
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, r)
+		if out.Code == http.StatusOK {
+			if err := claimDuringCheck(r.Context(), backend, node, f.repo, spec, raw, b); err != nil {
+				t.Errorf("independent task at dispatch gate: %v", err)
+			} else {
+				gate.Store(true)
+			}
+		}
+		for k, v := range out.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(out.Code)
+		_, _ = w.Write(out.Body.Bytes())
+	})
 	server.Start()
 	proxy, err := cluster.NewNodeProxyClient(cluster.NodeProxyClientConfig{Cluster: node.Cluster, Node: node.Node, ControllerURL: server.URL, Token: fixtureNodeToken, AllowHTTP: true})
 	must(t, err)
-	t.Cleanup(func() { must(t, proxy.Close()); server.Close(); must(t, h.Close()) })
+	t.Cleanup(func() {
+		must(t, proxy.Close())
+		server.Close()
+		must(t, h.Close())
+		if !gate.Load() {
+			t.Error("host dispatch gate not observed")
+		}
+	})
 	n.Authority = proxy
 	now := time.Now().UTC()
 	obs := ports.NodeObservation{Binding: node, Capacity: 1, Repositories: config.Repositories, Ready: true, Current: true, ObservedAt: &now, Runtime: &ports.RuntimeInstance{Binding: &node, Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}}
@@ -1282,6 +1322,29 @@ func sqliteHandoff(t *testing.T, f *localFixture, n *cluster.Node, scheduler *cl
 	must(t, store.ReleaseLease(ctx, *lease))
 	scheduler.Authority = store
 	return store
+}
+
+func claimDuringCheck(ctx context.Context, db *sqlite.Controller, node ports.NodeBinding, repo ports.Repository, spec ports.FrozenSpec, raw ports.JSONDocument, b ports.TaskBinding) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	node.Node = "local"
+	now := time.Now().UTC()
+	obs := ports.NodeObservation{Binding: node, Capacity: 1, Repositories: []ports.RepoAlias{repo.Alias}, Ready: true, Current: true, ObservedAt: &now, Runtime: &ports.RuntimeInstance{Binding: &node, Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}}
+	if err := db.BindNodeHeartbeat(ctx, obs, []ports.Repository{repo}, contract.SHA256([]byte(fixtureNodeToken))); err != nil {
+		return err
+	}
+	b.ID, b.Node = taskTwo, &node
+	task := ports.ClusterTask{Task: b, Spec: spec, RawSpec: raw, Placement: ports.Placement{Node: node, Repo: repo.Alias, LocalTaskID: b.ID}}
+	_, err := db.AdmitCommand(ctx, ports.ClusterAdmission{Kind: ports.CommandSubmit, Frozen: &task, Request: ports.RequestIntent{Operation: ports.OpSubmit, Caller: ports.Caller{Principal: b.Owner, Authority: ports.ClusterAuthority}, Key: "during-host-check", Digest: contract.SHA256(raw)}})
+	if err != nil {
+		return err
+	}
+	// Keep this row leased so the handoff loop only polls the source.
+	lease, err := db.ClaimTaskByID(ctx, b.ID, "independent", time.Minute)
+	if err == nil && lease == nil {
+		return contract.Error(ports.ErrLeaseLost, &b.ID)
+	}
+	return err
 }
 
 func sqliteCheckMode(mode string) bool {

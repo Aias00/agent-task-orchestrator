@@ -186,7 +186,7 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		if e != nil {
 			return e
 		}
-		if a.Kind == ports.CommandSubmit && s.embedded != "" && t.Spec.Base == contract.WorkspaceBase {
+		if a.Kind == ports.CommandSubmit && s.embedded != "" && t.Placement.Node.Node == s.embedded && t.Spec.Base == contract.WorkspaceBase {
 			if e = s.seedMaterials(tx, t.ClusterTask, i.Caller); e != nil {
 				return e
 			}

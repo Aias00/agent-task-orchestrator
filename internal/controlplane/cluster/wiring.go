@@ -87,6 +87,19 @@ func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index P
 	if a == nil || index == nil || nodes == nil || owner == "" || timeout <= 0 || lease <= timeout {
 		return Service{}, Scheduler{}, contract.Error(ports.ErrUsage, nil)
 	}
+	// Keep the authority and the grants on the same enrollment generation.
+	if sessions, ok := a.(interface {
+		ControllerSession() ports.ControllerAuthority
+	}); ok {
+		session := sessions.ControllerSession()
+		if schedulerAuthority, ok := session.(ParentSchedulerAuthority); ok && any(parents) == a {
+			parents = schedulerAuthority
+		}
+		if parentsIndex, ok := session.(ParentIndex); ok && any(index) == a {
+			index = parentsIndex
+		}
+		a = session
+	}
 	service := Service{StandaloneOnly: parents == nil, Authority: a, Auth: Grants{Authority: a, Principals: grants}, NodesRPC: nodes, RPCTimeout: timeout, Index: index}
 	scheduler := Scheduler{Authority: a, Nodes: nodes, Owner: owner, LeaseDuration: lease, RPCTimeout: timeout}
 	grant := func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {

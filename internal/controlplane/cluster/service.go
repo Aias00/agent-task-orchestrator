@@ -23,6 +23,9 @@ type ParentIndex interface {
 }
 
 type Service struct {
+	// Wake schedules the root after durable admission on hosts without a
+	// resident scheduler. Replays retry a failed handoff under the same ID.
+	Wake            func(context.Context, ports.TaskID) error
 	StandaloneOnly  bool
 	ActionPolicy    contract.ActionPolicy
 	Authority       ServiceAuthority
@@ -594,6 +597,14 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 }
 
 func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.AdmissionReceipt, error) {
+	receipt, err := s.queueControl(ctx, caller, op, m, args)
+	if err == nil && s.Wake != nil {
+		err = s.Wake(ctx, receipt.Task.RootID())
+	}
+	return receipt, err
+}
+
+func (s Service) queueControl(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.AdmissionReceipt, error) {
 	var out ports.AdmissionReceipt
 	b, p, ch, err := s.target(ctx, caller, op, m.Target, "")
 	if err != nil {
@@ -814,10 +825,16 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	}
 	contract.NoteIntent(ctx, intent)
 	ports.BindIngress(ctx, b, nil, nil)
+	var input ports.InputRecord
 	if p != nil {
-		return s.Authority.AppendParentInput(ctx, b, intent, q)
+		input, err = s.Authority.AppendParentInput(ctx, b, intent, q)
+	} else {
+		input, err = s.Authority.AppendClusterInput(ctx, b, intent, q)
 	}
-	return s.Authority.AppendClusterInput(ctx, b, intent, q)
+	if err == nil && s.Wake != nil {
+		err = s.Wake(ctx, b.RootID())
+	}
+	return input, err
 }
 func (s Service) ReceiptAck(ctx context.Context, c ports.Caller, q ports.ReceiptAckRequest) (ports.ConsumerPosition, error) {
 	return (parent.Service{Authority: s.Authority, Auth: s.Auth}).ReceiptAck(ctx, c, q)
