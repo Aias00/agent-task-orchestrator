@@ -3,9 +3,11 @@ import { BoardRequestError, type QuestionRef, type WorkbenchData } from './board
 import { currentIntervention, evaluateCardActions, hasAnswerableQuestion, sameTask, type Card, type Dependency, type InterventionNotice, type Lane, type ProductBinding, type Target, type TemporalSort } from '../model/board-model.ts';
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
-import { readStandaloneDelivery, type StandaloneDelivery } from '../model/standalone-delivery.ts';
+import { readStandaloneDelivery, type RemoteDeliveryReceipt, type StandaloneDelivery } from '../model/standalone-delivery.ts';
 import { positiveInt, type WorkerActivityFact, type WorkerActivityObservation } from '../model/worker-evidence.ts';
 import { bindReview, type ReviewSummary, type ReviewSelection } from './review-data.ts';
+
+import { witnessedRelease, type AcceptanceEvidence, type CriterionRow, type ProcessEvidence } from './acceptance-data.ts';
 
 interface RunRef {
    run_id: string;
@@ -77,6 +79,10 @@ interface StatusData {
    } };
    authentication_evidence?: AuthenticationEvidence;
    pending?: InboxData['requests'];
+   criterion_evidence?: CriterionRow[];
+   reviewer_configured?: boolean;
+   worktree_state?: string;
+   remote_delivery?: RemoteDeliveryReceipt[];
    review?: ReviewSummary;
    review_panel?: ReviewSummary;
    product?: { product_id?: string; run_id?: string; commit?: string };
@@ -93,9 +99,9 @@ interface StatusData {
    generation?: number;
    run_id?: string;
    active_run?: RunRef;
-   execution?: RunRef;
+   execution?: { run_id: string | null };
    run_history?: RunRef[];
-   execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
+   execution_evidence?: { run_id: string; handoff?: ExecutionHandoff; execution_environment?: ProcessEvidence };
    input?: InputProgress;
    stage?: { stage_id?: string; turn?: number };
    host_check_progress?: { current?: HostCheck; last_settled?: HostCheck };
@@ -254,6 +260,7 @@ export interface TaskDetail {
    launchCommand?: LaunchCommand;
    uncertainty?: StatusData['execution_uncertainty'];
    recoveryEvent?: number;
+   acceptanceEvidence?: AcceptanceEvidence;
    acceptanceOccurrence?: ProductOccurrence;
    productDecision?: { receipt: string; at?: number };
 
@@ -282,6 +289,7 @@ export interface TaskDetail {
    workerObservation?: WorkerActivityObservation;
    verification?: VerificationDisposition;
    delivery?: StandaloneDelivery;
+   remoteDelivery?: RemoteDeliveryReceipt[];
    parentLane?: Lane;
    parentSnapshotSequence?: number;
    parentLaneUnavailable?: boolean;
@@ -290,12 +298,12 @@ export interface TaskDetail {
    unavailable: MessageKey[];
 }
 
-async function optional<T>(promise: Promise<T>, field: MessageKey, unavailable: MessageKey[]) {
+async function optional<T>(promise: Promise<T>, field: MessageKey, unavailable: MessageKey[], forbidden?: 'throw' | MessageKey) {
    try {
       return await promise;
    } catch (error) {
-      if (!(error instanceof BoardRequestError) || error.status === 401 || error.status === 403) throw error;
-      unavailable.push(field);
+      if (!(error instanceof BoardRequestError) || error.status === 401 || forbidden === 'throw' && error.status === 403) throw error;
+      unavailable.push(error.status === 403 && forbidden && forbidden !== 'throw' ? forbidden : field);
    }
 }
 
@@ -337,6 +345,13 @@ export function currentRunTrace(detail: TaskDetail) {
        timeline.task_id !== card.task_id || (timeline.generation ?? null) !== (card.generation ?? null) ||
        card.node && timeline.source !== card.node) return;
    return timeline;
+}
+
+export function runEnvironmentRef(detail: TaskDetail) {
+   const trace = currentRunTrace(detail);
+   const env = trace?.execution_environment_ref;
+   if (trace?.source_instance && !trace.gap && !trace.resync_required && env?.section === 'execution' &&
+       env.run_id === detail.selectedRun && env.task_id === detail.card.task_id && env.source_instance === trace.source_instance) return env;
 }
 
 interface ContextItem {
@@ -427,7 +442,7 @@ export function handoffs(planned: Dependency[], waiting: Dependency[], pins: Dep
    }
    for (const pin of pins) {
       const edge = edges.get(pin.task_id);
-      if (edge) edges.set(pin.task_id, { ...edge, pin });
+      if (edge && (!edge.upstream_key || edge.upstream_key === pin.node)) edges.set(pin.task_id, { ...edge, pin });
    }
    return [...edges.values()];
 }
@@ -466,7 +481,11 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
 export async function readTaskStatus(data: WorkbenchData, target: Target, signal: AbortSignal, history = false) {
    const status = await data.readTaskData<StatusData>(target, '', history ? { check_history: 'true' } : {}, signal);
    if ((status.parent_task_id || status.task_id) !== target.root_task_id) throw new WorkbenchError('wrongRoot');
-   return { status, run: status.run_id || status.active_run?.run_id || status.execution?.run_id };
+   // Only the review reader redacts assessment bodies. Status contributes identifiers and verdicts.
+   if (status.review) delete status.review.assessments;
+   if (status.review_panel) delete status.review_panel.assessments;
+   const run = status.run_id || status.active_run?.run_id || status.execution?.run_id || undefined;
+   return { status, run };
 }
 
 function readTargetBoard(data: WorkbenchData, target: Target, signal: AbortSignal, sort?: TemporalSort) {
@@ -506,7 +525,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const { board, lane, projected } = await optional(readTargetBoard(data, target, signal, sort).catch((error: unknown) => {
       boardReadFailed = error instanceof BoardRequestError && (error.status >= 500 || error.status === 429);
       throw error;
-   }), 'currentBoardSummary', unavailable) ?? {};
+   }), 'currentBoardSummary', unavailable, 'throw') ?? {};
    if (projected?.kind === 'parent') {
       const status = projected.display_phase === 'blocked' && await data.readTaskData<StatusData>(target, '', {}, signal);
       const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
@@ -562,7 +581,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       inspectRun ? optional(readUsage(data, target, signal), 'tokenUsage', unavailable) : undefined,
       selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), 'hostChecks', unavailable) : undefined,
       inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'trace', unavailable) : undefined,
-      inspectQuestions ? optional(readQuestions(data, target, card, signal), 'questionDetails', unavailable) : undefined,
+      inspectQuestions ? optional(readQuestions(data, target, card, signal), 'questionDetails', unavailable, 'questionDetailsDenied') : undefined,
       member && !preview ? readCheckpoint(data, card, signal) : undefined,
       !preview && card.kind === 'standalone' && card.root_task_id === card.task_id
          ? readStandaloneDelivery(data, target, selectedRun, signal) : undefined,
@@ -625,8 +644,22 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const launchCommand = Array.isArray(status.commands) ? status.commands.filter(c =>
       c?.TaskID === card.task_id && typeof c.ID === 'string' && c.ID && positiveInt(c.Sequence) && ['submit', 'resume', 'recheck'].includes(c.Kind))
       .sort((a, b) => b.Sequence - a.Sequence)[0] : undefined;
+   const review = bindReview(card, selectedRun, status);
+   const acceptanceEvidence = !preview && selectedRun === statusRun && (selectedCurrent || !run) ? {
+      criteria: Array.isArray(status.criterion_evidence) ? status.criterion_evidence.filter(row =>
+         row && typeof row.criterion_id === 'string' && typeof row.kind === 'string') : undefined,
+      review,
+      earlierReviews: [status.review, status.review_panel].filter((r): r is ReviewSummary =>
+         !!r?.product_id && !!r.run_id && positiveInt(r.round) &&
+         (card.product_id && r.product_id !== card.product_id || r.run_id !== selectedRun || r.current === false)),
+      reviewerConfigured: status.reviewer_configured,
+      released: !!selectedRun && status.execution_evidence?.run_id === selectedRun &&
+         witnessedRelease(status.execution_evidence.execution_environment, selectedRun),
+      worktree: status.worktree_state,
+   } : undefined;
    return {
-      launchCommand, repository: status.repo, acceptanceOccurrence: occurrence, productDecision,
+      remoteDelivery: Array.isArray(status.remote_delivery) ? status.remote_delivery.filter(r => r?.task_id === card.task_id && r.target_ref) : undefined,
+      acceptanceEvidence, launchCommand, repository: status.repo, acceptanceOccurrence: occurrence, productDecision,
       uncertainty: selectedCurrent && status.execution_uncertainty?.run_id === selectedRun ? status.execution_uncertainty : undefined,
       recoveryEvent: selectedCurrent && status.recovery?.run_id === selectedRun ? status.recovery?.worker_event_id : undefined,
       card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
@@ -634,8 +667,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       nextUsageCursor: usage?.next_cursor, timeline, checks, verifyAttempt, checkSource, priorCheck, accessBlock, registeredReceipt, questions, checkpoint, delivery,
       reviewBudgetOccurrence,
       reviewSelection: !preview && (status.reason === 'REVIEW_CHANGES_REQUESTED' || card.reason === 'REVIEW_CHANGES_REQUESTED' ||
-         card.raw_reason === 'REVIEW_CHANGES_REQUESTED' || reviewBudgetOccurrence)
-         ? bindReview(card, selectedRun, status) : undefined,
+         card.raw_reason === 'REVIEW_CHANGES_REQUESTED' || reviewBudgetOccurrence || acceptanceEvidence?.review.summary)
+         ? review : undefined,
       statusEvidence: status.explanation?.evidence, unavailable,
       executionResult: selectedCurrent && status.execution_result?.task_id === target.task_id &&
          status.execution_result.run_id === selectedRun &&

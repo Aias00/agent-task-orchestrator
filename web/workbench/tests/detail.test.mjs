@@ -9,6 +9,7 @@ import ts from 'typescript';
 import * as boardData from '../src/data/board-data.ts';
 import * as boardModel from '../src/model/board-model.ts';
 import * as locale from '../src/i18n/locale.ts';
+import * as acceptanceData from '../src/data/acceptance-data.ts';
 import * as taskData from '../src/data/task-data.ts';
 import * as standaloneDelivery from '../src/model/standalone-delivery.ts';
 import * as workerEvidence from '../src/model/worker-evidence.ts';
@@ -32,11 +33,13 @@ function loadDetail(name, imports) {
    const dependencies = {
       '@/data/board-data': boardData,
       '@/data/task-data': taskData,
+      '@/data/acceptance-data': acceptanceData,
       '@/model/board-model': boardModel,
       '@/model/worker-evidence': workerEvidence,
       '@/i18n/locale': locale,
       '@/i18n/locale-provider': { useLocale: () => localeContext },
       '@/components/ui/button': { Button },
+      './product-acceptance': { ProductAcceptance: stub },
       './preflight': { PlannedHandoffs: stub },
       './execution-result': { ExecutionResultPanel: stub },
       './content-blocks': { ContentBlocks: stub },
@@ -353,6 +356,7 @@ test('run evidence refresh replaces stale first-page data and preserves explicit
    const render = mount((react) => loadDetail('run-evidence', {
       react,
       '@/data/task-data': taskData,
+      '@/data/acceptance-data': acceptanceData,
       '@/model/execution-labels': {},
       '@/data/insights-data': { money: stub },
       './activity-feed': { ActivityFeed },
@@ -405,6 +409,7 @@ test('run evidence retries the saved cursor after automatic and explicit source 
    const render = mount((react) => loadDetail('run-evidence', {
       react,
       '@/data/task-data': taskData,
+      '@/data/acceptance-data': acceptanceData,
       '@/model/execution-labels': {},
       '@/data/insights-data': { money: stub },
       './activity-feed': { ActivityFeed },
@@ -481,7 +486,11 @@ test('W6-3 delivery shows independent evidence and reloads the authorized report
          });
       }
       if (pathname.endsWith('/evidence')) return wrap({ task_id, runs: [] });
-      return wrap({ task_id, run_id, role: 'standalone', status: 'completed', run_history: [{ run_id: older }] });
+      return wrap({ task_id, run_id, role: 'standalone', status: 'completed', run_history: [{ run_id: older }],
+         product: { run_id, product_id: host.product_id }, criterion_evidence: host.checks.map(c => ({
+            criterion_id: c.criterion_id, kind: 'command', state: 'passed', evidence: { source: 'host_check',
+               run_id, product_id: host.product_id, base_commit: 'a'.repeat(40), receipt_id: c.receipt_id },
+         })) });
    });
 
    function render(detail, language = 'en') {

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { ArrowUpRight, Link2 } from 'lucide-react';
 import { gapText, type Target, type TemporalSort } from '@/model/board-model';
 import type { WorkbenchData } from '@/data/board-data';
-import type { TaskDetail } from '@/data/task-data';
+import { runEnvironmentRef, type TaskDetail } from '@/data/task-data';
 import { LiveActivity } from './live-activity';
 import { ExecutionResultPanel } from './execution-result';
 import { WorkerContext } from './worker-context';
@@ -138,6 +138,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
    const { t } = useLocale();
    const card = detail?.card;
    const selectedRun = detail?.selectedRun;
+   const environment = detail && runEnvironmentRef(detail);
    const show = (tab: 'overview' | 'activity' | 'evidence' | 'delivery') => section === 'all' || section === tab;
    const sectionTabs = [
       ['all', 'detailTabAll'],
@@ -189,7 +190,9 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                {children}
                {detail && <div className={show('overview') ? 'mt-6' : 'hidden'}><DetailNotices detail={detail} /></div>}
                {detail && card && data && <>
-                  {detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} selectedRun={selectedRun} target={target} data={data} /></div>}
+                  {ready && detail.delivery && <div className={show('delivery') ? undefined : 'hidden'}><StandaloneDeliveryEvidence delivery={detail.delivery} detail={detail} selectedRun={selectedRun}
+                     selectedProduct={selectedRun === card.run_id ? card.product_id : undefined} selectedCommit={detail.acceptanceEvidence?.review.commit}
+                     target={target} data={data} /></div>}
                   {detail.parentLane && <div className={show('overview') ? 'mt-8' : 'hidden'}>
                      <ParentAssignments key={sort ?? 'authority'} lane={detail.parentLane} data={data} linkFor={linkFor}
                         actions={actions} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion}
@@ -199,13 +202,27 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                      <div className={show('activity') ? undefined : 'hidden'}><LiveActivity key={JSON.stringify([target.task_id, card.run_id, card.generation, card.product_id])} data={data} target={card} /></div>}
                   {card.kind !== 'parent' && selectedRun && <div className={show('activity') ? undefined : 'hidden'}><WorkerActivitySummary observation={detail.workerObservation} /></div>}
                   <div className={show('overview') ? 'mt-8' : 'hidden'}>
-                     <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
+                     <Assignment detail={ready && card.kind !== 'parent' ? detail : undefined} card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
                         run={selectedRun} actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh}
                         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
                      <div className={show('overview') ? undefined : 'hidden'}><ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} /></div>
-                     <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} /></div>
+                     <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} />
+                        {ready && <div className="mt-3 space-y-2 text-xs [overflow-wrap:anywhere]">
+                           <button type="button" className="underline" onClick={() => showEvidence('overview', 'product-acceptance')}>{t('productAcceptance')}</button>
+                           <p>{t(card.kind === 'child' ? 'criterionMemberDecision' : card.kind === 'final' ? 'criterionFinalDecision' : 'deliveryAcceptanceDecision')}
+                              {' · '}{detail.productDecision ? t('deliveryManualAccepted') + ' · ' + detail.productDecision.receipt :
+                                 t('criterionUnverified')}</p>
+                           {detail.registeredReceipt && <p>{t('registeredProduct', { receipt: detail.registeredReceipt.receipt_id })}</p>}
+                           {card.kind === 'child' && <a className="underline" href={linkFor({ task_id: card.root_task_id, root_task_id: card.root_task_id })}>{t('inspectFinalMember')}</a>}
+                           <p>{t(detail.acceptanceEvidence?.released ? 'processReleaseWitnessed' : 'processReleaseUnknown')}</p>
+                           {environment && <a className="underline" href={data.taskReadHref(card, '/evidence', {
+                              section: environment.section, run_id: environment.run_id, source_instance: environment.source_instance,
+                           })}>{t('takeoverRunEnvironment')}</a>}
+                           {card.kind !== 'standalone' && <p>{t('deliveryWorktree')} · {detail.acceptanceEvidence?.worktree || t('unknown')} · {t('memberDeliveryEndpoint')}</p>}
+                        </div>}
+                     </div>
                      <section aria-label={t('runEvidence')} className={show('evidence') ? 'mt-8 border-t border-border/60 pt-4 text-sm' : 'hidden'}>
                         {selectedRun ? <RunEvidence key={JSON.stringify([selectedRun, card.product_id, card.generation, card.node, actions, canAnswer])} run={selectedRun} detail={detail} data={data}
                            target={target} linkFor={linkFor} onDenied={onDenied} session={session} />

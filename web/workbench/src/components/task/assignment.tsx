@@ -10,9 +10,12 @@ import { PlannedHandoffs } from './preflight';
 import { PhaseBadge } from '../board/issue-grid';
 import { InputDeliverySummary, InputReceiptHistory } from './input-receipts';
 
+import type { TaskDetail } from '@/data/task-data';
+import { ProductAcceptance } from './product-acceptance';
+
 type Reject = (error: unknown) => void;
 
-function Instructions({ data, target, onDenied }: { data: WorkbenchData; target: Target; onDenied: Reject }) {
+function Instructions({ data, target, onDenied, detail }: { data: WorkbenchData; target: Target; onDenied: Reject; detail?: TaskDetail }) {
    const { t, formatNotice } = useLocale();
    const [worker, setWorker] = useState<FrozenInstructions>();
    const [message, setMessage] = useState<Notice>();
@@ -37,10 +40,11 @@ function Instructions({ data, target, onDenied }: { data: WorkbenchData; target:
          <p className="whitespace-pre-wrap break-words text-sm">{worker.objective}</p>
          {worker.scope && <p className="whitespace-pre-wrap break-words text-xs">{t('scopeSummary', { scope: worker.scope })}</p>}
          {worker.authorization && <p className="whitespace-pre-wrap break-words text-xs">{t('authorizationSummary', { authorization: worker.authorization })}</p>}
-         {!!worker.acceptance?.length && <ul aria-label={t('frozenCriteria')} className="list-inside list-disc text-xs">
+         {!detail && !!worker.acceptance?.length && <ul aria-label={t('frozenCriteria')} className="list-inside list-disc text-xs">
             {worker.acceptance.map((row) => <li key={row.id}>{row.id} {row.description}</li>)}
          </ul>}
       </>}
+      {detail && <ProductAcceptance detail={detail} worker={worker} data={data} />}
    </section>;
 }
 
@@ -86,7 +90,11 @@ function InputRevisions({ data, target, product, progress, selectedRevision, run
    }
 
    useEffect(() => {
-      if (!active) return;
+      if (!active) {
+         setLoaded(undefined);
+         setTrail(previous => previous.length ? [] : previous);
+         return;
+      }
       const controller = new AbortController();
       setReading(true);
       void data.readInputs(target, controller.signal, cursor).then((result) => {
@@ -198,6 +206,12 @@ function InputRevisions({ data, target, product, progress, selectedRevision, run
             {row.supersedes_input_id && <p className="break-all">{t('replacesInput', { input: row.supersedes_input_id })}</p>}
             {row.withdraw_input_id && <p className="break-all">{t('withdrawsInput', { input: row.withdraw_input_id })}</p>}
             {row.text && <p className="whitespace-pre-wrap break-words">{row.text}</p>}
+            {Array.isArray(row.materials) && row.materials.map((material, i) => {
+               const path = typeof material?.path === 'string' && /^[\p{L}\p{M}\p{N}_ ().-]+(?:\/[\p{L}\p{M}\p{N}_ ().-]+)*$/u.test(material.path) &&
+                  !material.path.split('/').includes('..') ? material.path : undefined;
+               const commit = typeof material?.commit === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(material.commit) ? material.commit : undefined;
+               return <p key={i} className="break-all">{t('inputMaterialRef')} · {[path, commit].filter(Boolean).join(' · ') || t('materialRefUnavailable')}</p>;
+            })}
             {writable && !row.withdraw_input_id && !amended.has(row.id) && <div className="flex gap-2">
                <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setAmend({ id: row.id, kind: 'replace' }); setConfirmWithdrawID(undefined); setText(row.text ?? ''); }}>{t('replaceRevision')}</Button>
                <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setAmend({ id: row.id, kind: 'withdraw' }); setConfirmWithdrawID(undefined); setText(''); }}>{t('withdrawRevision')}</Button>
@@ -241,13 +255,14 @@ function canAddInput(card: Card, actions: boolean) {
       !['stopped', 'stopping', 'passed'].includes(card.display_phase);
 }
 
-export function Assignment({ card, data, progress, selectedRevision, run, actions, refresh, refreshVersion, snapshotSequence, onDenied }: {
-   card: Card; data: WorkbenchData; progress?: InputProgress; selectedRevision?: number; actions: boolean; refresh: () => void; refreshVersion: number; onDenied: Reject;
+export function Assignment({ card, data, detail, progress, selectedRevision, run, actions, refresh, refreshVersion, snapshotSequence, onDenied }: {
+   card: Card; data: WorkbenchData; detail?: TaskDetail; progress?: InputProgress; selectedRevision?: number; actions: boolean; refresh: () => void; refreshVersion: number; onDenied: Reject;
    snapshotSequence?: number;
    run?: string;
 }) {
    return <div className="space-y-4">
-      <Instructions data={data} target={card} onDenied={onDenied} />
+      <Instructions key={JSON.stringify([card.task_id, card.node, run, card.generation, card.product_id, actions, refreshVersion])}
+         data={data} target={card} onDenied={onDenied} detail={detail} />
       <InputRevisions key={JSON.stringify([card.node, card.generation, card.product_id, run, actions])} data={data} target={card} product={card.product_id} progress={progress} selectedRevision={selectedRevision}
          run={run} generation={card.generation} current={!run || run === card.run_id}
          writable={canAddInput(card, actions)} retryCompleted={actions && card.raw_status === 'completed'} refresh={refresh}
@@ -261,7 +276,7 @@ export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDen
 }) {
    const { t, formatNotice, formatNumber } = useLocale();
    const [trail, setTrail] = useState<string[]>([]);
-   const [expanded, setExpanded] = useState<Target>();
+   const [expanded, setExpanded] = useState<Card>();
    const [reloadMembers, setReloadMembers] = useState(false);
    const fetchMembers = reloadMembers || trail.length > 0;
    const continuation = useBoard(fetchMembers ? data : undefined, sort ? { sort } : {},
@@ -310,7 +325,10 @@ export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDen
          {memberIDs.map((id) => {
             const card = members.get(id);
             if (expanded?.task_id !== id) return card && memberRow(card);
-            return <InputRevisions key={id} target={expanded} product={card?.product_id} active={Boolean(card)} data={data}
+            const binding = card ?? expanded;
+            const editorKey = JSON.stringify([id, binding.node, binding.run_id, binding.generation, binding.product_id,
+               actions, [...binding.allowed_actions ?? []].sort(), binding.control_epoch]);
+            return <InputRevisions key={editorKey} target={binding} product={card?.product_id} active={Boolean(card)} data={data}
                run={card?.run_id} generation={card?.generation}
                writable={Boolean(card && canAddInput(card, actions))} retryCompleted={actions && card?.raw_status === 'completed'}
                refresh={refresh} refreshVersion={refreshVersion} snapshotSequence={memberSnapshotSequence} onDenied={onDenied}

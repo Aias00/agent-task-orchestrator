@@ -15,6 +15,11 @@ export interface ReviewSummary {
    product_id?: string;
    round?: number;
    verdict?: string;
+   assessments?: {
+      requirements?: { conclusion: string; summary: string };
+      code_quality?: { conclusion: string; summary: string };
+      missing_evidence?: string[];
+   };
    finding_count?: number;
    members?: { member_id: string; state: string; response_state?: string; finding_count?: number }[];
 }
@@ -52,7 +57,10 @@ export function bindReview(card: Card, selected: string | undefined, status: {
    const summary = candidates.length === 1 ? candidates[0] : undefined;
    const historical = !summary && [status.review, status.review_panel].some(row => row &&
       (row.current === false || row.run_id && row.run_id !== selected || id && row.product_id && row.product_id !== id));
-   return { product: id || summary?.product_id, commit: product?.commit, summary, historical };
+   const past = historical && panel && (panel.current === false || panel.run_id && panel.run_id !== selected ||
+      id && panel.product_id && panel.product_id !== id)
+      ? { ...panel, current: false } : undefined;
+   return { product: id || summary?.product_id, commit: product?.commit, summary: summary ?? past, historical };
 }
 
 export interface Finding {
@@ -79,6 +87,7 @@ interface Page<T> extends ReviewSummary {
 async function reviewPages<T>(data: WorkbenchData, target: Target, query: Record<string, string>,
    signal: AbortSignal, bound?: ReviewSummary) {
    const items: T[] = [];
+   let assessments: ReviewSummary['assessments'];
    let cursor = 0;
    for (;;) {
       const page = await data.readTaskData<Page<T>>(target, '/reviews', { ...query, cursor: String(cursor), limit: bound ? '5' : '20' }, signal);
@@ -89,12 +98,13 @@ async function reviewPages<T>(data: WorkbenchData, target: Target, query: Record
       if (bound && ((query.review_id || page.run_id != null) && page.run_id !== bound.run_id ||
          (query.review_id || page.product_id != null) && page.product_id !== bound.product_id ||
          !query.member_id && page.verdict != null && page.verdict !== bound.verdict)) throw new WorkbenchError('reviewBindingMissing');
+      if (cursor === 0) assessments = page.assessments;
       items.push(...page.items);
       const next = page.next_cursor;
       if (next == null) {
          if (page.has_more || page.total != null && items.length !== page.total ||
             page.total == null && page.has_more !== false && page.next_cursor === undefined) throw new WorkbenchError('reviewPagesIncomplete');
-         return items;
+         return { items, assessments };
       }
       if (!positiveInt(next) || next <= cursor || !page.items.length || page.has_more === false ||
          bound && next !== items.length) throw new WorkbenchError('reviewPagesIncomplete');
@@ -104,17 +114,18 @@ async function reviewPages<T>(data: WorkbenchData, target: Target, query: Record
 
 export async function readReviewRounds(data: WorkbenchData, target: Target, summary: ReviewSummary, signal: AbortSignal) {
    const panel = positiveInt(summary.group_id);
-   const records = await reviewPages<ReviewSummary>(data, target, { section: panel ? 'groups' : 'legacy' }, signal);
+   const { items: records } = await reviewPages<ReviewSummary>(data, target, { section: panel ? 'groups' : 'legacy' }, signal);
    const sequenceOf = (row: ReviewSummary) => panel ? row.config_sha256 : row.reviewer_kind;
    const idOf = (row: ReviewSummary) => panel ? row.group_id : row.review_id;
-   const inRun = records.filter(r => r && r.run_id === summary.run_id && positiveInt(r.round) &&
-      positiveInt(idOf(r)));
-   const matches = inRun.filter(r => r.product_id && r.product_id === summary.product_id && r.round === summary.round &&
-      (!sequenceOf(summary) || sequenceOf(r) === sequenceOf(summary)) &&
-      (panel ? r.group_id === summary.group_id && r.complete === summary.complete :
-         !summary.review_id || r.review_id === summary.review_id) && (r.verdict ?? null) === (summary.verdict ?? null));
+   const matches = records.filter(r => r && positiveInt(idOf(r)) && r.run_id && r.product_id && positiveInt(r.round) &&
+      (!summary.run_id || r.run_id === summary.run_id) && (!summary.product_id || r.product_id === summary.product_id) &&
+      (!summary.round || r.round === summary.round) && (!sequenceOf(summary) || sequenceOf(r) === sequenceOf(summary)) &&
+      (panel ? r.group_id === summary.group_id && (summary.complete == null || r.complete === summary.complete) :
+         !summary.review_id || r.review_id === summary.review_id) &&
+      (panel && summary.current === false && summary.verdict == null || (r.verdict ?? null) === (summary.verdict ?? null)));
    if (matches.length !== 1) throw new WorkbenchError('reviewBindingMissing');
    const record = matches[0];
+   const inRun = records.filter(r => r && r.run_id === record.run_id && positiveInt(r.round) && positiveInt(idOf(r)));
    // IDs are ordered within this task's legacy or group list. Round numbers
    // are only comparable within one run and reviewer sequence.
    const selectedID = idOf(record)!;
@@ -138,7 +149,7 @@ export function reviewQuery(record: ReviewSummary, member?: string, section = 'f
 
 export async function readFindings(data: WorkbenchData, target: Target, record: ReviewSummary, member: string | undefined,
    section: string, signal: AbortSignal) {
-   const rows = await reviewPages<Finding>(data, target, reviewQuery(record, member, section), signal, record);
+   const { items: rows, assessments } = await reviewPages<Finding>(data, target, reviewQuery(record, member, section), signal, record);
    const expected = member ? section === 'findings' ? record.members?.find(m => m.member_id === member)?.finding_count : undefined : record.finding_count;
    if (expected != null && rows.length !== expected ||
       rows.some(r => !r || typeof r !== 'object' ||
@@ -148,7 +159,20 @@ export async function readFindings(data: WorkbenchData, target: Target, record: 
    }
    const ids = rows.flatMap(r => r.id ? [r.id] : []);
    if (new Set(ids).size !== ids.length) throw new WorkbenchError('reviewPagesIncomplete');
-   return rows.sort((a, b) => Number(b.severity === 'blocker') - Number(a.severity === 'blocker'));
+   return { rows: rows.sort((a, b) => Number(b.severity === 'blocker') - Number(a.severity === 'blocker')), assessments };
+}
+
+export async function readCheckedItems(data: WorkbenchData, target: Target, record: ReviewSummary,
+   member: string | undefined, revised: boolean, signal: AbortSignal) {
+   const query = reviewQuery(record, member, revised ? 'revised_checked_items' : 'checked_items');
+   const { items } = await reviewPages<string | { text?: string; member_id?: string }>(data, target, query, signal, record);
+   return items.map(item => {
+      const text = typeof item === 'string' ? item : item?.text;
+      if (typeof text !== 'string' || !text.trim()) throw new WorkbenchError('reviewPagesIncomplete');
+      const owner = typeof item === 'object' ? item.member_id : member;
+      if (owner != null && (typeof owner !== 'string' || member && member !== owner)) throw new WorkbenchError('reviewBindingMissing');
+      return { text, member: owner };
+   });
 }
 
 interface ReworkRound {

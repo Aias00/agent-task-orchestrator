@@ -5,7 +5,7 @@ import type { WorkbenchData } from '@/data/board-data';
 import type { Target } from '@/model/board-model';
 import { executionStatus } from '@/model/execution-labels';
 import { eventOwner, historyViews, type ChangeEvent, type HistoryView } from '@/data/goals-brief-data';
-import { deliveryReminderGuidance } from '@/model/standalone-delivery';
+import { observedGuidance } from '@/model/standalone-delivery';
 import { localizedLabel, type MessageKey } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { GoalView, historyLabels } from './goal-view';
@@ -42,7 +42,7 @@ const eventLabels = {
 } as const satisfies Record<string, MessageKey>;
 
 function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }) {
-   const { t } = useLocale();
+   const { t, formatTime } = useLocale();
    const [expand, setExpand] = useState(false);
    const read = useCallback((signal: AbortSignal) => data.readBrief(expand, signal), [data, expand]);
    const { value: brief, error } = useProjection(read);
@@ -78,9 +78,12 @@ function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }
                   </p>}
                   {!!row.delivery_reminders?.length && <ul className="space-y-0.5 text-xs text-muted-foreground">
                      {row.delivery_reminders.map((reminder, idx) => {
-                        const view = deliveryReminderGuidance(reminder);
+                        const view = observedGuidance(reminder);
                         return <li key={`${reminder.target_ref}-${idx}`}>
-                           {reminder.target_ref} · {t(view.stateKey)} · {t(view.guidanceKey)}
+                           {reminder.target_ref} · {t(view.stateKey === 'deliveryRemoteVerified' ? 'deliveryContainmentAtObservation' : view.stateKey)} · {t(view.guidanceKey)}
+                           {reminder.source_commit && ' · ' + reminder.source_commit}
+                           {reminder.latest_observation?.observed_at && ' · ' + formatTime(reminder.latest_observation.observed_at)}
+                           {' · '}{t('deliveryScopeMissing')}
                         </li>;
                      })}
                   </ul>}

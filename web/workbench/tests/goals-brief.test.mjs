@@ -283,3 +283,25 @@ test('packaged Workbench isolates delayed and denied reads, reconnects, and supp
       assert.equal(await mobile.getByText(unpublished).count(), 0);
    }, { viewport: { width: 390, height: 760 } })
 );
+
+test('brief qualifies recorded containment with its commit, time and scope, and downgrades incomplete proof', options, () =>
+   withBoard(async ({ page, handleWith }) => {
+      const source_commit = 'a'.repeat(40);
+      const observed_at = '2026-01-02T12:00:00Z';
+      const observation = { state: 'verified', remote_head: 'b'.repeat(40), observed_at };
+      const reminder = { source_commit, target_ref: 'refs/heads/docs', state: 'verified', guidance: 'verified' };
+      handleWith(path => path === 'brief' ? result({ tasks: [{ task_id: standalone, state: 'completed',
+         delivery_reminders: [{ ...reminder, latest_observation: observation }, { ...reminder, target_ref: 'refs/heads/release',
+            latest_observation: { ...observation, observed_at: undefined } }] }] }) : { status: 404 });
+      await page.goto(origin + base);
+      await page.getByRole('button', { name: 'Goals & brief' }).press('Enter');
+      const brief = page.getByRole('dialog', { name: 'Goals & brief' });
+      const complete = brief.locator('li').filter({ hasText: 'refs/heads/docs' }).last();
+      await complete.getByText(/Stored observation recorded containment/).waitFor();
+      assert.match(await complete.innerText(), new RegExp(source_commit));
+      assert.match(await complete.innerText(), /2026/);
+      assert.match(await complete.innerText(), /Current run, product and remote binding unverified/);
+      const partial = brief.locator('li').filter({ hasText: 'refs/heads/release' }).last();
+      assert.match(await partial.innerText(), /Delivery proof insufficient/);
+      assert.doesNotMatch(await partial.innerText(), /Contained in target branch/);
+   }));

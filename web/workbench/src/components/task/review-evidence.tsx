@@ -3,8 +3,9 @@ import { useLocale } from '@/i18n/locale-provider';
 import { useProjection, ProjectionStatus } from '@/components/board/projection-read';
 import { Button } from '@/components/ui/button';
 import { BoardRequestError, type WorkbenchData } from '@/data/board-data';
-import { readTaskStatus, type TaskDetail } from '@/data/task-data';
-import { readFindings, readReviewComparison, readReviewRounds, reviewQuery, type Finding, type ReviewSummary } from '@/data/review-data';
+import { useReviewRound, Assessments } from './review-round';
+import { type TaskDetail } from '@/data/task-data';
+import { readCheckedItems, readFindings, readReviewComparison, reviewQuery, type Finding, type ReviewSummary } from '@/data/review-data';
 import type { Notice } from '@/i18n/locale';
 import type { Card } from '@/model/board-model';
 
@@ -88,7 +89,7 @@ function Findings({ member, section, ...props }: FindingsProps & { member?: stri
    const read = useCallback((signal: AbortSignal) => readFindings(data, detail.card, record, member, section, signal),
       [data, detail.card, record, member, section]);
    const { value, error } = useProjection(read, onDenied);
-   return value ? <FindingReader {...props} rows={value} /> : <ProjectionStatus error={error} />;
+   return value ? <><Assessments assessments={value.assessments} /><FindingReader {...props} rows={value.rows} /></> : <ProjectionStatus error={error} />;
 }
 
 function isAdvisory(row: Finding) {
@@ -128,6 +129,20 @@ function FindingReader({ data, detail, record, compare, onDenied, rows }: Findin
    </>;
 }
 
+function CheckedItems({ data, detail, record, onDenied, member, revised }: FindingsProps & { member?: string; revised: boolean }) {
+   const { t } = useLocale();
+   const [open, setOpen] = useState(false);
+   const read = useCallback(async (signal: AbortSignal) =>
+      open ? readCheckedItems(data, detail.card, record, member, revised, signal) : null,
+   [open, data, detail.card, record, member, revised]);
+   const { value, error } = useProjection(read, onDenied);
+   return <details onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-medium">{t('reviewCheckedItems')}</summary>
+      {open && (value ? value.length ? <ul className="list-inside list-disc">{value.map((item, i) => <li key={i}>{item.member && 'member_id ' + item.member + ' · '}{item.text}</li>)}</ul>
+         : <p>{t('reviewCheckedEmpty')}</p> : <ProjectionStatus error={error} />)}
+   </details>;
+}
+
 function Round({ data, detail, record, title, compare, aggregate, onDenied }: ReadProps & {
    record: ReviewSummary; title: 'reviewCurrentRound' | 'reviewHistoricalRound' | 'reviewPastReceipt' | 'reviewUnconfirmedReceipt';
    compare?: ComparedRound; aggregate?: { value?: Finding[] | null; error?: Notice };
@@ -153,6 +168,8 @@ function Round({ data, detail, record, title, compare, aggregate, onDenied }: Re
             ])}
          </select>
       </label>}
+      {(!incomplete || member) && <CheckedItems key={'items-' + source} data={data} detail={detail} record={record}
+         onDenied={onDenied} member={member} revised={section === 'revised_findings'} />}
       {(!incomplete || member) && (aggregate && !member
          ? aggregate.value ? <FindingReader data={data} detail={detail} record={record} rows={aggregate.value} onDenied={onDenied} />
             : <ProjectionStatus error={aggregate.error} />
@@ -161,18 +178,9 @@ function Round({ data, detail, record, title, compare, aggregate, onDenied }: Re
    </section>;
 }
 
-function VerifyReceiptRun({ data, detail, record, onDenied }: FindingsProps) {
-   const read = useCallback(async (signal: AbortSignal) =>
-      (await readTaskStatus(data, detail.card, signal)).run || null, [data, detail.card]);
-   const { value: run } = useProjection(read, onDenied);
-   return <Round data={data} detail={detail} record={record} onDenied={onDenied}
-      title={run && run !== record.run_id ? 'reviewPastReceipt' : 'reviewUnconfirmedReceipt'} />;
-}
-
-function Records({ data, detail, summary, onDenied }: ReadProps & { summary: ReviewSummary }) {
+function Records({ data, detail, onDenied }: ReadProps) {
    const { t } = useLocale();
-   const read = useCallback((signal: AbortSignal) => readReviewRounds(data, detail.card, summary, signal), [data, detail.card, summary]);
-   const { value, error } = useProjection(read, onDenied);
+   const { value, error } = useReviewRound(true);
    const [compare, setCompare] = useState(false);
    const previous = value?.previous;
    const readPrevious = useCallback(async (signal: AbortSignal) => {
@@ -180,12 +188,11 @@ function Records({ data, detail, summary, onDenied }: ReadProps & { summary: Rev
       return readFindings(data, detail.card, previous, undefined, 'findings', signal);
    }, [compare, value, previous, data, detail.card]);
    const aggregate = useProjection(readPrevious, onDenied);
-   const priorRows = aggregate.value;
+   const priorRows = aggregate.value?.rows;
    const priorBlockers = priorRows?.every(row => row.severity === 'blocker' || isAdvisory(row))
       ? priorRows.filter(row => row.severity === 'blocker').length : undefined;
    if (!value) return <ProjectionStatus error={error} />;
    const { record: current, position } = value;
-   if (value.recheckRun) return <VerifyReceiptRun data={data} detail={detail} record={current} onDenied={onDenied} />;
    if (position !== 'current') return <Round data={data} detail={detail} record={current}
       title={position === 'historical' ? 'reviewPastReceipt' : 'reviewUnconfirmedReceipt'} onDenied={onDenied} />;
    const check = detail.checks;
@@ -201,7 +208,7 @@ function Records({ data, detail, summary, onDenied }: ReadProps & { summary: Rev
       </Button> : <p className="text-muted-foreground">{t('reviewNoPrevious')}</p>}
       <div className={'grid gap-2 ' + (compare ? 'sm:grid-cols-2' : '')}>
          <Round data={data} detail={detail} record={current} title="reviewCurrentRound" compare={compare && previous ? { previous, priorBlockers } : undefined} onDenied={onDenied} />
-         {compare && previous && <Round data={data} detail={detail} record={previous} title="reviewHistoricalRound" aggregate={aggregate} onDenied={onDenied} />}
+         {compare && previous && <Round data={data} detail={detail} record={previous} title="reviewHistoricalRound" aggregate={{ value: priorRows, error: aggregate.error }} onDenied={onDenied} />}
       </div>
    </>;
 }
@@ -213,7 +220,7 @@ export function ReviewEvidence({ data, detail, onDenied, denied }: ReadProps & {
    const budget = detail.reviewBudgetOccurrence;
    const selected = detail.reviewSelection;
    if (!selected) return null;
-   return <details ref={disclosure} open={open} className="min-w-0 rounded border p-3 text-sm [overflow-wrap:anywhere]" onToggle={e => setOpen(e.currentTarget.open)}>
+   return <details id="task-review-evidence" ref={disclosure} open={open} className="min-w-0 rounded border p-3 text-sm [overflow-wrap:anywhere]" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary className="cursor-pointer font-medium">{t('reviewDetails')}</summary>
       {open && denied && <p role="status">{t('workerEvidenceDenied')}</p>}
       {open && !denied && <div className="mt-3 space-y-3">
@@ -221,9 +228,10 @@ export function ReviewEvidence({ data, detail, onDenied, denied }: ReadProps & {
          <p>{t('product')} · {selected.product || t('unknown')}</p>
          {selected.commit && <p>{t('commitSummary', { commit: selected.commit })}</p>}
          {selected.summary?.receipt_id && <p>{t('receiptSummary', { receipt: selected.summary.receipt_id })}</p>}
-         {selected.summary ? <Records data={data} detail={detail} summary={selected.summary} onDenied={onDenied} /> :
+         {selected.summary ? <Records data={data} detail={detail} onDenied={onDenied} /> :
             <p role="status">{t(selected.historical ? 'reviewHistoricalOnly' : 'reviewBindingMissing')}</p>}
-         <p className="text-muted-foreground">{t(budget ? 'reviewBudgetEffect' : 'reviewReworkEffect')}</p>
+         {(budget || detail.card.reason === 'REVIEW_CHANGES_REQUESTED') &&
+            <p className="text-muted-foreground">{t(budget ? 'reviewBudgetEffect' : 'reviewReworkEffect')}</p>}
          {budget && <Button size="xs" variant="outline" type="button" onClick={() => {
             if (!disclosure.current) return;
             disclosure.current.open = false;

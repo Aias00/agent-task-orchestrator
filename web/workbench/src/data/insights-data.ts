@@ -113,10 +113,11 @@ export interface FrozenInstructions {
    authorization?: string;
    agent?: { kind?: string; model?: string };
    validation_scope?: string;
-   acceptance?: { id: string; description?: string }[];
+   acceptance?: { id: string; kind?: string; description?: string }[];
 }
 
 interface InputRevision {
+   materials?: { path?: string; commit?: string }[];
    id: string;
    revision: number;
    actor: string;

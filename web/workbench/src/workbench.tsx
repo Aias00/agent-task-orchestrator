@@ -8,6 +8,7 @@ import { insightsPanelID } from './model/board-insights';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
 import { ObservationGaps } from './components/board/observation-gaps';
 import { GroupedIssuesView } from './components/board/grouped-issues-view';
+import { ReviewRoundProvider } from './components/task/review-round';
 import { ReviewEvidence } from './components/task/review-evidence';
 import IssueDetails, { type DetailSection } from './components/task/issue-details';
 import { Peek } from './components/task/peek';
@@ -476,7 +477,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   onPhase={(display_phase) => onFilter({ ...filters, display_phase })}
                   close={closeInsights} restoreFocus={restoreInsightsFocus} /></Suspense>}
             </div>
-            {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
+            {target && <ReviewRoundProvider detail={detailReady ? detail : undefined} data={data} denied={deniedReview === reviewKey} onDenied={onReviewDenied}>
+            <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={effectiveControl} ready={detailReady} cluster={cluster} canAnswer={effectiveAnswer} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
                openGoal={() => setBriefView('default')} openChanges={() => setBriefView('changes')}
@@ -490,12 +492,12 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                {detailReady && detail?.reviewSelection && data && <ReviewEvidence data={data} detail={detail} onDenied={onReviewDenied}
                   denied={deniedReview === reviewKey} key={reviewKey} />}
                {data && !denied && !accessDenied && (!deniedReview || detail) && <TaskActions
-                  key={JSON.stringify([detail?.card.node, detail?.executionResult?.node_instance, detail?.timeline?.source_instance, detail?.card.run_id, detail?.card.generation, detail?.card.product_id, effectiveAnswer, effectiveControl])} detail={detail}
+                  key={JSON.stringify([detail?.card.node, detail?.executionResult?.node_instance, detail?.timeline?.source_instance, detail?.card.run_id, detail?.card.generation, detail?.card.product_id, detail?.unavailable.includes('questionDetailsDenied'), effectiveAnswer, effectiveControl])} detail={detail}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
                   ready={detailReady}
                   onJumpToInput={() => setDetailSection('overview')}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
-            </IssueDetails>}
+            </IssueDetails></ReviewRoundProvider>}
             {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
                loading={peek.loading} href={linkFor(selectedCard)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
             {briefOpen && briefData && <Suspense fallback={null}><GoalsBrief data={briefData} initialTask={target} entry={briefView} originalTaskHref={originalTaskHref}

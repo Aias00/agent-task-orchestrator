@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { QuestionRef, WorkbenchData } from '@/data/board-data';
-import { currentRunTrace, type ContextAttempt, type TaskDetail } from '@/data/task-data';
+import { currentRunTrace, runEnvironmentRef, type ContextAttempt, type TaskDetail } from '@/data/task-data';
 import type { MessageKey } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { evaluateCardActions } from '@/model/board-model';
@@ -49,9 +49,7 @@ export function TakeoverEvidence({ detail, data, row, session }: {
       e.worker_activity && row && e.worker_activity.attempt === row.attempt && e.worker_activity.dispatch_id === row.dispatch_event_id &&
       e.id > row.dispatch_event_id && ['app_server', 'batch'].includes(e.worker_activity.transport) &&
       ['stream_started', 'stream_ended', 'started', 'waiting', 'completed', 'failed'].includes(e.worker_activity.phase));
-   const env = bound?.execution_environment_ref;
-   const environment = env?.section === 'execution' && env.run_id === run && env.task_id === card.task_id &&
-      env.source_instance === bound?.source_instance ? env : undefined;
+   const environment = runEnvironmentRef(detail);
    const event = positiveInt(uncertainty?.event_id) ? uncertainty.event_id : recoveryEvent;
    const reason = card.raw_reason || card.reason;
    const executionUnknown = uncertainty?.execution === 'unknown' || reason === 'EXECUTION_UNKNOWN' ||
