@@ -45,7 +45,7 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 			"id": alert.ID, "code": alert.Kind, "state": alert.State, "run_id": alert.RunID,
 			"first_seen": publicTime(&alert.FirstSeenAt), "last_seen": publicTime(&alert.LastSeenAt),
 			"resolved_at": publicTime(alert.ResolvedAt), "evidence": watchdogAlertEvidence(alert),
-			"notification": map[string]any{"state": alert.NotificationState, "error": notificationError(alert)},
+			"notification": map[string]any{"state": watchdogNotificationState(alert), "error": notificationError(alert)},
 		})
 	}
 	sampleError := watchdogError(raw["sample_error"], "SAMPLE_UNAVAILABLE", "SAMPLE_START_FAILED", "SAMPLE_FAILED", "MONITOR_RECORD_UNAVAILABLE")
@@ -164,7 +164,7 @@ func watchdogObservation(raw, legacy map[string]json.RawMessage, sample *ports.W
 		out["state"] = "unknown"
 	}
 	if _, ok := out["execution_verified"]; !ok {
-		out["execution_verified"] = out["state"] != "unknown"
+		out["execution_verified"] = out["state"] != "unknown" && !boolField(sample.Detail, "execution_unverified")
 	}
 	return out
 }
@@ -188,6 +188,14 @@ func watchdogAlertEvidence(alert ports.WatchdogAlert) map[string]any {
 		out["remaining_stage_ids"] = remaining
 	}
 	return out
+}
+
+func watchdogNotificationState(alert ports.WatchdogAlert) string {
+	if alert.NoticeID == nil && (alert.NotificationState == "" || alert.NotificationState == "pending") &&
+		boolField(alert.Detail, "baseline_only") {
+		return "baseline_only"
+	}
+	return alert.NotificationState
 }
 
 func notificationError(alert ports.WatchdogAlert) any {
