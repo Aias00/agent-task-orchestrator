@@ -2,6 +2,10 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"strings"
 	"time"
 )
 
@@ -19,15 +23,98 @@ type DeliverableConsumption struct {
 	Deliverable string `json:"deliverable"`
 }
 
+const (
+	ParentParallelLimit = 16
+	ParentParallelAuto  = "auto"
+)
+
 type ParentDefinition struct {
 	Spec             FrozenSpec
 	Children         []ChildDefinition
-	MaxParallel      int
+	MaxParallel      int  // Protocol ceiling when AutoParallel is set.
+	AutoParallel     bool `json:"-"`
 	Integration      *NodeID
 	FinalExecution   *NodeID
 	NodeRepositories map[NodeID]Repository
 	Document         JSONDocument
 	Digest           SHA256
+}
+
+type parentFields ParentDefinition
+
+// The typed cluster snapshot uses the same discriminator as the frozen
+// document so an integer-only peer rejects automatic scheduling.
+type parentWire struct {
+	parentFields
+	MaxParallel json.RawMessage
+}
+
+const parentAutoJSON = `"` + ParentParallelAuto + `"`
+
+func (d ParentDefinition) MarshalJSON() ([]byte, error) {
+	if !d.AutoParallel {
+		return json.Marshal(parentFields(d))
+	}
+	return json.Marshal(parentWire{parentFields(d), json.RawMessage(parentAutoJSON)})
+}
+
+var errParentParallelism = errors.New("invalid parent parallelism")
+
+func readParallelism(raw json.RawMessage) (int, bool, error) {
+	if len(raw) > 0 && raw[0] == '"' {
+		var mode string
+		if json.Unmarshal(raw, &mode) == nil && mode == ParentParallelAuto {
+			return ParentParallelLimit, true, nil
+		}
+	} else {
+		var limit int
+		if json.Unmarshal(raw, &limit) == nil && limit >= 1 && limit <= ParentParallelLimit {
+			return limit, false, nil
+		}
+	}
+	return 0, false, errParentParallelism
+}
+
+// FrozenParentParallelism reads the exact, unique top-level discriminator
+// before a snapshot or storage projection can overwrite it by field folding.
+func FrozenParentParallelism(doc JSONDocument) (int, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := jsonv2.Unmarshal(doc, &fields); err != nil {
+		return 0, false, err
+	}
+	for name := range fields {
+		if name != "max_parallel" && strings.EqualFold(name, "max_parallel") {
+			return 0, false, errParentParallelism
+		}
+	}
+	return readParallelism(fields["max_parallel"])
+}
+
+func (d *ParentDefinition) UnmarshalJSON(data []byte) error {
+	var wire parentWire
+	if err := jsonv2.Unmarshal(data, &wire, json.FormatDurationAsNano(true)); err != nil {
+		return err
+	}
+	out := ParentDefinition(wire.parentFields)
+	frozen := out.Digest != "" || (len(out.Document) != 0 && string(out.Document) != "null")
+	// A zero-value definition also appears in replies without a frozen plan.
+	if !frozen && (len(wire.MaxParallel) == 0 || string(wire.MaxParallel) == "0") {
+		*d = out
+		return nil
+	}
+	limit, auto, err := readParallelism(wire.MaxParallel)
+	if err != nil {
+		return err
+	}
+	if frozen {
+		max, automatic, err := FrozenParentParallelism(out.Document)
+		if err != nil || limit != max || auto != automatic {
+			return errParentParallelism
+		}
+	}
+	out.MaxParallel, out.AutoParallel = limit, auto
+	*d = out
+	return nil
 }
 
 // NotificationRepository resolves policy against the frozen placement. The
