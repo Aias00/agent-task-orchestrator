@@ -184,6 +184,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
 		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
+		RemoteDeliveryJournal: store, RemoteDeliveryOrigin: gitops.RemoteDeliveryOrigin,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
 		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeStore,

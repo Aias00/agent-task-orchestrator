@@ -36,6 +36,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 	if group == "system" && action == "check-worker-test-env" {
 		return runWorkerProbe(ctx, opts, argv[2:]), true
 	}
+	if group == "project" && action == "remote-delivery" && len(argv) == 3 && (argv[2] == "--help" || argv[2] == "-h") {
+		return runRemoteDelivery(ctx, opts, argv[2:]), true
+	}
 	if group == "project" && action == "archive" {
 		return runWorktreeArchive(ctx, opts, argv[2:]), true
 	}

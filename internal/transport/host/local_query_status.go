@@ -177,6 +177,12 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 	view, err := q.status(ctx, req, row, active)
 	if err == nil {
 		q.acceptanceSources(ctx, c, &view, row.Spec)
+		if c == auth.LocalCaller() && q.App != nil && !q.App.NodeStore && q.App.RemoteDeliveryJournal != nil {
+			view.RemoteDelivery, err = q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, req.Target.TaskID)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+		}
 		var lineage ports.RetryLineage
 		lineage, err = q.Store.RetryLineage(ctx, req.Target.TaskID)
 		if lineage.Predecessor != nil && q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: lineage.Predecessor.Source.Task}, nil) != nil {

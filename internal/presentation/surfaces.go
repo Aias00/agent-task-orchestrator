@@ -147,6 +147,16 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued",
 		"retry_failure_delivery", "retry_predecessor", "retry_replacement":
 		return nil
+	case ports.RemoteDeliveryIntentEvent, ports.RemoteDeliveryOpenedEvent, ports.RemoteDeliveryObservedEvent:
+		var detail struct {
+			Scope       ports.RemoteDeliveryScope        `json:"scope"`
+			Observation *ports.RemoteDeliveryObservation `json:"observation,omitempty"`
+		}
+		if json.Unmarshal(event.Detail, &detail) != nil {
+			return nil
+		}
+		body, _ := json.Marshal(detail)
+		return body
 	case "host_check_handoff_opened", "host_check_handoff_received":
 		return HostCheckTraceDetail(event)
 	case "worker_failure_evidence":

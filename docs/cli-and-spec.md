@@ -22,6 +22,8 @@
 | `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](host-validation-handoff.md#登记前台接管结案) |
 | `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest, declared validation scopes, and the parent evidence plan |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
+| `ato project remote-delivery intent TASK_ID refs/heads/BRANCH` | Record an accepted local standalone product and its delivery target. [Remote delivery receipts](go/remote-delivery.md) |
+| `ato project remote-delivery reconcile TASK_ID refs/heads/BRANCH REQUEST_ID` | Observe configured origin and record whether the accepted source is in the target branch history |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
 | `ato project recheck TASK_ID [--checks-only]` | Re-run frozen host checks (and reviewer unless `--checks-only`) |

@@ -32,6 +32,9 @@ type Local struct {
 	CreateWorkspace func(context.Context, ports.Repository) error
 	FollowupVersion string
 
+	RemoteDeliveryJournal ports.RemoteDeliveryJournal
+	RemoteDeliveryOrigin  func(context.Context, ports.Repository) (ports.SHA256, ports.RemoteDeliveryProbe, error)
+
 	Parent  ports.TaskCommands
 	Cluster ports.TaskCommands
 	// ResolveRepository establishes the canonical Git primary root and

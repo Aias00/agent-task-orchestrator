@@ -357,6 +357,7 @@ type StatusView struct {
 	HostCheckHandoff          *HostCheckGuidance          `json:",omitempty"`
 	Intervention              *InterventionNotice         `json:"-"`
 	RetryLineage              *RetryLineage               `json:"retry_lineage,omitempty"`
+	RemoteDelivery            []RemoteDeliveryReceipt     `json:"remote_delivery,omitempty"`
 
 	Task            TaskSummary
 	Run             *RunRecord

@@ -10,6 +10,7 @@
 - [父子任务合同](parent-child-tasks.md)
 - [Worker 交付与宿主验收](host-validation-handoff.md)
 - [宿主 Git 收尾](host-git-finalization.md)
+- [远端交付回执](go/remote-delivery.md)
 - [运行可靠性](runtime-reliability.md)
 - [Observer 执行策略](observer-execution-policy.md)
 - [Go 操作手册](go/operator/README.md)
