@@ -240,6 +240,9 @@ type NodeEvidenceRequest struct {
 	Evidence       *EvidenceRequest
 	Artifact       *ArtifactReadRequest
 	LegacyWorkflow bool `json:"-"`
+
+	TimelinePrincipal PrincipalID  `json:",omitempty"`
+	TimelineTask      *TaskBinding `json:"-"`
 }
 
 type NodeEvidence struct {

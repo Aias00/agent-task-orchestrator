@@ -377,7 +377,7 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.TraceRequest{Target: targetFromArgs(args)}
+	req := ports.TraceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["cursor"].(int64); ok {
 		c := ports.EventID(v)
 		req.Cursor = &c
@@ -429,7 +429,7 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.EvidenceRequest{Target: targetFromArgs(args)}
+	req := ports.EvidenceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["section"].(string); ok {
 		s := ports.EvidenceSection(v)
 		req.Section = &s

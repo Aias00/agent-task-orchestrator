@@ -480,5 +480,8 @@ func (n *Node) Evidence(ctx context.Context, binding ports.NodeBinding, r ports.
 	if err = n.checkPlacement(t); err != nil {
 		return ports.NodeEvidence{}, err
 	}
+	if err := n.bindRunTimeline(&r, t.Task); err != nil {
+		return ports.NodeEvidence{}, err
+	}
 	return n.Runtime.EvidenceStandalone(ctx, t, r)
 }

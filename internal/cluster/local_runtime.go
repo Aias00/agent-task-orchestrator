@@ -499,6 +499,9 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 	}
 
 	if _, err := r.localTask(ctx, t); err != nil {
+		if q.TimelineOptions() != nil && missing(err) {
+			return unobservedTimeline(q)
+		}
 		if q.Status != nil && missing(err) {
 			view, err := r.InspectStandalone(ctx, t)
 			if err != nil {
@@ -535,6 +538,13 @@ func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.C
 }
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	q.TaskID = ex.Child.Task.ID
+	if q.TimelineOptions() != nil {
+		if _, err := r.Store.Task(ctx, q.TaskID); missing(err) {
+			return unobservedTimeline(q)
+		} else if err != nil {
+			return ports.NodeEvidence{}, err
+		}
+	}
 	out, err := r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
 	if err != nil || q.Status == nil || out.Status == nil {
 		return out, err

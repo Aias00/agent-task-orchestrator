@@ -646,6 +646,9 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 	if r.TaskID != ex.Child.Task.ID {
 		return ports.NodeEvidence{}, contract.Error(ports.ErrNotFound, nil)
 	}
+	if err := n.bindRunTimeline(&r, ex.Child.Task); err != nil {
+		return ports.NodeEvidence{}, err
+	}
 	return n.Parent.Runtime.ReadMemberEvidence(ctx, ex, r)
 }
 
