@@ -26,6 +26,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	if section == string(ports.EvidenceMergePreview) {
+		return s.mergeEvidence(ctx, c, q, b, p, ch)
+	}
 	if section == string(ports.EvidenceStallDiagnosis) {
 		return s.stallEvidence(ctx, c, q, b, p, ch)
 	}
@@ -394,4 +397,66 @@ func mergeStallAuthority(f *task.StallFacts, row ports.ClusterTask) {
 		f.Question = nil
 		f.RepairEligible = false
 	}
+}
+
+// Route through the frozen integration placement. A preview never transfers
+// bundles or fetches objects to compensate for missing node inputs.
+func (s Service) mergeEvidence(ctx context.Context, c ports.Caller, q ports.EvidenceRequest, b ports.TaskBinding, p *ports.ParentSnapshot, ch *ports.ChildSnapshot) (ports.EvidenceView, error) {
+	if q.Preview == nil {
+		return ports.EvidenceView{}, contract.Error(ports.ErrUsage, nil)
+	}
+	query := *q.Preview
+	if err := parent.AuthorizePreview(ctx, s.Auth, c, p, ch, query); err != nil {
+		return ports.EvidenceView{}, err
+	}
+	if query.Mode == "scope" && p != nil {
+		return presentation.ScopeEvidence(ctx, s.Auth, c, publicTask(b), *p)
+	}
+	if s.NodesRPC == nil || query.Mode == "scope" {
+		return presentation.MergeEvidence(publicTask(b), nil, query.Cached, false)
+	}
+	target := ch
+	if p != nil && target == nil {
+		target = &p.Final
+	}
+	bound := b
+	if target != nil {
+		bound = target.Task
+	}
+	out, err := s.readBound(ctx, bound, p, target, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	if err != nil || out.Evidence == nil || out.Evidence.Target.ID != bound.ID || out.Evidence.Section != ports.EvidenceMergePreview {
+		return presentation.MergeEvidence(publicTask(b), nil, query.Cached, query.Cached)
+	}
+	next, fresh, member, err := s.target(ctx, c, ports.OpEvidence, q.Target, string(ports.EvidenceMergePreview))
+	if err != nil {
+		return ports.EvidenceView{}, err
+	}
+	if err := parent.AuthorizePreview(ctx, s.Auth, c, fresh, member, query); err != nil {
+		return ports.EvidenceView{}, err
+	}
+	if !reflect.DeepEqual(b, next) || (p == nil) != (fresh == nil) || p != nil && (p.Task.ID != fresh.Task.ID || p.Definition.Digest != fresh.Definition.Digest || !bytes.Equal(p.Document, fresh.Document)) {
+		return presentation.MergeEvidence(publicTask(b), nil, query.Cached, true)
+	}
+	var standaloneBase ports.GitOID
+	if fresh == nil && query.Base == "" {
+		row, err := s.Authority.ClusterTask(ctx, b.ID)
+		if err != nil || !reflect.DeepEqual(row.Task, next) || row.Spec.Repo != next.Repository {
+			return presentation.MergeEvidence(publicTask(b), nil, query.Cached, true)
+		}
+		standaloneBase = row.Spec.Base
+	}
+	// The controller's child binding describes the execution checkout.
+	// The node calculated Git evidence at the frozen integration placement.
+	if fresh != nil && fresh.Definition.Integration != nil {
+		if member == nil {
+			member = &fresh.Final
+		}
+		site := fresh.Definition.Placement(member.Task.ChildName, true)
+		next.Repository = fresh.Definition.NodeRepositories[site]
+	}
+	expected, err := parent.PreviewInput(next, fresh, member, standaloneBase, query)
+	if err != nil {
+		return presentation.MergeEvidence(publicTask(b), nil, query.Cached, true)
+	}
+	return presentation.RelayMergeEvidence(publicTask(b), out.Evidence.Document, expected, query.Cached)
 }

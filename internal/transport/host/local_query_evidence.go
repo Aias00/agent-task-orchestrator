@@ -163,6 +163,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	if section == ports.EvidenceMergePreview {
+		return q.mergeEvidence(ctx, c, req, binding, workflow, child)
+	}
 	if section == ports.EvidenceStallDiagnosis {
 		return q.stallEvidence(ctx, c, req, binding, workflow, child)
 	}

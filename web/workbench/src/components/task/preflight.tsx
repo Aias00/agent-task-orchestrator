@@ -2,6 +2,7 @@ import { errorNotice, notice, type MessageKey, type Notice } from '@/i18n/locale
 import { useLocale } from '@/i18n/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import { BoardRequestError, isIssueConflict, type WorkbenchData } from '@/data/board-data';
+import { ScopeComparisons } from './merge-preview';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -116,6 +117,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       {result && <section className="space-y-2 text-xs">
          <h3 className="font-medium">{result.valid ? t('specValid') : t('specInvalid')}</h3>
          {result.preflight && <PreflightSummaryPanel summary={result.preflight} />}
+         <ScopeComparisons rows={result.scope_comparisons} />
          {result.dependency_graph && <>
             <ul>{result.dependency_graph.nodes.map((row) => <li className="break-words" key={row.child_key}>
                {row.child_key}{row.execution_node_id && ' · ' + row.execution_node_id}

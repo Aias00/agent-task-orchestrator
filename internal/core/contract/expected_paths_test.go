@@ -89,6 +89,14 @@ func TestParentExpectedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	preview, err := ParentValidationPreview(stored)
+	if err != nil || !bytes.Contains(preview, []byte(`"scope_unknown"`)) {
+		t.Fatalf("preview %s %v", preview, err)
+	}
+	expanded, err := AttachPreflightPreview(preview, ports.PreflightSummary{})
+	if err != nil || bytes.Count(expanded, []byte(`"scope_unknown"`)) != 2 || !bytes.Contains(expanded, []byte(`"preflight"`)) {
+		t.Fatalf("dispatch preflight %v %s", err, expanded)
+	}
 	if !slices.Equal(*stored.Spec.Contract.ExpectedWritePaths, []string{"src/"}) ||
 		!slices.Equal(*stored.Children[0].Spec.Contract.ExpectedWritePaths, []string{"docs/"}) ||
 		stored.Children[0].Spec.Contract.ExpectedReadPaths == nil || stored.Children[1].Spec.Contract.ExpectedWritePaths != nil {
@@ -158,6 +166,24 @@ func TestCompareScopesDirectoryPriority(t *testing.T) {
 			if !slices.Equal(result.Overlaps, tc.want) {
 				t.Errorf("got %+v want %+v", result, tc.want)
 			}
+		}
+	}
+}
+
+func TestCompareChildrenTransitive(t *testing.T) {
+	children := []ports.ChildDefinition{{Name: "a"}, {Name: "b", DependsOn: []string{"a"}}, {Name: "c", DependsOn: []string{"b"}}, {Name: "other"}}
+	for i := range children {
+		spec := &children[i].Spec
+		spec.Contract.Scope = "free text src/"
+		spec.Contract.Objective = "src/"
+	}
+	rows := CompareChildren(children)
+	if len(rows) != 3 {
+		t.Fatalf("included serial dependencies %v", rows)
+	}
+	for i, row := range rows {
+		if row.Left != children[i].Name || row.Right != "other" || row.Status != "scope_unknown" || len(row.Overlaps) != 0 {
+			t.Fatal(row)
 		}
 	}
 }

@@ -67,6 +67,11 @@ type workbenchArgs struct {
 	Spec         json.RawMessage       `json:"spec"`
 	Dispatch     ports.DispatchID      `json:"dispatch_id"`
 	Operation    ports.Operation       `json:"operation"`
+	PreviewMode  string                `json:"preview_mode"`
+	PreviewCache string                `json:"preview_cache"`
+	Left         string                `json:"left"`
+	Right        string                `json:"right"`
+	BaseOID      string                `json:"base_oid"`
 	Section      ports.EvidenceSection `json:"section"`
 	Agent        string                `json:"agent"`
 	Run          ports.RunID           `json:"run_id"`
@@ -105,6 +110,10 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 		}
 		if s, ok := value.(string); ok {
 			switch name {
+			case "preview_mode", "preview_cache", "left", "right", "base_oid":
+				if s == "" || args["section"] != string(ports.EvidenceMergePreview) {
+					return envelope.Fail(ports.ErrUsage, "", nil)
+				}
 			case "run_id":
 				if s == "" && args["section"] == string(ports.EvidenceStallDiagnosis) {
 					return envelope.Fail(ports.ErrUsage, "", nil)
@@ -130,13 +139,21 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 		catalog.RequiresRequestKey(op) && !contract.ValidRequestKey(string(q.Key)) {
 		return envelope.Fail(ports.ErrUsage, "", nil)
 	}
-	if q.Section == ports.EvidenceStallDiagnosis {
+	if q.Section == ports.EvidenceStallDiagnosis || q.Section == ports.EvidenceMergePreview {
 		if op != catalog.IssueTaskRead || q.Operation != ports.OpEvidence {
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
 		for name := range normalized {
 			switch name {
-			case "issue_id", "root_task_id", "child_task_id", "operation", "section", "run_id":
+			case "issue_id", "root_task_id", "child_task_id", "operation", "section":
+			case "run_id":
+				if q.Section != ports.EvidenceStallDiagnosis {
+					return envelope.Fail(ports.ErrUsage, "", nil)
+				}
+			case "preview_mode", "preview_cache", "left", "right", "base_oid":
+				if q.Section != ports.EvidenceMergePreview {
+					return envelope.Fail(ports.ErrUsage, "", nil)
+				}
 			default:
 				return envelope.Fail(ports.ErrUsage, "", nil)
 			}
@@ -500,7 +517,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	args := map[string]any{"task_id": string(q.Root)}
 	if q.Child != nil {
-		if q.Section == ports.EvidenceStallDiagnosis {
+		if q.Section == ports.EvidenceStallDiagnosis || q.Section == ports.EvidenceMergePreview {
 			args["child_task_id"] = string(*q.Child)
 		} else {
 			args["task_id"] = string(*q.Child)
@@ -515,7 +532,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
 	if q.Section != "" {
-		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceStallDiagnosis && q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
+		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceMergePreview && q.Section != ports.EvidenceStallDiagnosis && q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
 			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceDiff && q.Section != ports.EvidenceAttempts && q.Section != ports.EvidenceVersionDiff && q.Section != ports.EvidenceManifest && q.Section != ports.EvidenceReviews && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
@@ -527,7 +544,13 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		}
 		args["limit"] = q.Limit
 	}
-	if q.Section == ports.EvidenceStallDiagnosis && q.Attempt == nil {
+	if q.Section == ports.EvidenceMergePreview {
+		for key, val := range map[string]string{"preview_mode": q.PreviewMode, "preview_cache": q.PreviewCache, "left": q.Left, "right": q.Right, "base_oid": q.BaseOID} {
+			if val != "" {
+				args[key] = val
+			}
+		}
+	} else if q.Section == ports.EvidenceStallDiagnosis && q.Attempt == nil {
 		if q.Run != "" {
 			args["run_id"] = string(q.Run)
 		}

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"path"
 	"slices"
 	"strings"
@@ -105,5 +106,56 @@ func CompareScopes(a, b ports.WorkerContract) ScopeComparison {
 	match(a.ExpectedWritePaths, b.ExpectedReadPaths, mixed)
 	match(a.ExpectedReadPaths, b.ExpectedWritePaths, mixed)
 	match(a.ExpectedReadPaths, b.ExpectedReadPaths, reads)
+	return out
+}
+
+type ChildComparison struct {
+	Left            string `json:"left"`
+	Right           string `json:"right"`
+	OmittedOverlaps int    `json:"omitted_overlaps,omitempty"`
+	ScopeComparison
+}
+
+// CompareChildren only compares siblings that can run concurrently. The
+// validation preview is also the dispatch preflight for the frozen graph.
+func CompareChildren(children []ports.ChildDefinition) []ChildComparison {
+	ancestors := make(map[string]map[string]bool)
+	var out []ChildComparison
+	for i, child := range children {
+		deps := make(map[string]bool)
+		for _, dep := range child.DependsOn {
+			deps[dep] = true
+			for name := range ancestors[dep] {
+				deps[name] = true
+			}
+		}
+		ancestors[child.Name] = deps
+		for _, other := range children[:i] {
+			if !deps[other.Name] {
+				out = append(out, ChildComparison{Left: other.Name, Right: child.Name})
+			}
+		}
+	}
+	// Keep every pair and its strongest finding. Bound the escaped JSON size
+	// of path samples across the graph, including when preflight repeats them.
+	const pathBudget = 512 << 10
+	contracts := make(map[string]ports.WorkerContract, len(children))
+	for _, child := range children {
+		contracts[child.Name] = child.Spec.Contract
+	}
+	for i := range out {
+		row := &out[i]
+		row.ScopeComparison = CompareScopes(contracts[row.Left], contracts[row.Right])
+		remaining := pathBudget / len(out)
+		for j, hit := range row.Overlaps {
+			data, err := json.Marshal(hit)
+			remaining -= len(data) + 1
+			if err != nil || remaining < 0 {
+				row.OmittedOverlaps = len(row.Overlaps) - j
+				row.Overlaps = slices.Clone(row.Overlaps[:j])
+				break
+			}
+		}
+	}
 	return out
 }

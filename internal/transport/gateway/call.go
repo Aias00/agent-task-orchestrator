@@ -22,8 +22,8 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 		op = ports.OpGithubPRRefresh
 	}
 	ctx = ingress.WithEvidenceSection(ctx, op, args["section"])
-	diagnosis := (op == ports.OpEvidence || op == catalog.IssueTaskRead) && args["section"] == string(ports.EvidenceStallDiagnosis)
-	if op == ports.OpGithubPREvidence || op == ports.OpGithubPRRefresh || diagnosis {
+	observational := (op == ports.OpEvidence || op == catalog.IssueTaskRead) && (args["section"] == string(ports.EvidenceStallDiagnosis) || args["section"] == string(ports.EvidenceMergePreview))
+	if op == ports.OpGithubPREvidence || op == ports.OpGithubPRRefresh || observational {
 		defer func() {
 			if result.OK && !auth.PolicyCurrent(ctx) {
 				result = envelope.Fail(ports.ErrForbidden, "", nil)
@@ -752,7 +752,15 @@ func attemptSelector(args map[string]any) *ports.AttemptSelector {
 
 func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
 	req := ports.EvidenceRequest{Target: targetFromArgs(args), Attempt: attemptSelector(args)}
-	if args["section"] == string(ports.EvidenceStallDiagnosis) {
+	if args["section"] == string(ports.EvidenceMergePreview) {
+		preview := &ports.MergePreviewQuery{Cached: args["preview_cache"] == "only"}
+		preview.Mode, _ = args["preview_mode"].(string)
+		preview.Left, _ = args["left"].(string)
+		preview.Right, _ = args["right"].(string)
+		base, _ := args["base_oid"].(string)
+		preview.Base = ports.GitOID(base)
+		req.Preview = preview
+	} else if args["section"] == string(ports.EvidenceStallDiagnosis) {
 		if raw, ok := args["run_id"].(string); ok {
 			run := ports.RunID(raw)
 			req.Run = &run

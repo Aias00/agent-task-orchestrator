@@ -253,6 +253,13 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 			return ports.NodeEvidence{Evidence: &v}, err
 		}
 		row.Summary.Task = b
+		if req.Evidence.Section != nil && *req.Evidence.Section == ports.EvidenceMergePreview && req.Evidence.Preview != nil {
+			query := *req.Evidence.Preview
+			v, err := h.Queries.runPreview(ctx, b, query, func(bool) (previewPlan, error) {
+				return h.Queries.previewPlan(ctx, b, nil, nil, query)
+			})
+			return ports.NodeEvidence{Evidence: &v}, err
+		}
 		v, err := h.Queries.evidence(ctx, ports.Caller{}, *req.Evidence, row, run)
 		out.Evidence = &v
 		return out, err

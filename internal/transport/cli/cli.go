@@ -45,6 +45,27 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 	switch argv[0] {
 	case "run":
 		return 0, runHelp(opts.withDefaults().Err, argv[1:])
+	case "merge-preview":
+		return runMergePreview(ctx, opts.withDefaults(), argv[1:]), true
+	case "project":
+		if len(argv) >= 4 && argv[1] == "call" && strings.ReplaceAll(argv[len(argv)-2], "-", "_") == string(catalog.IssueTaskRead) {
+			return callWorkbench(ctx, opts.withDefaults(), argv[2:]), true
+		}
+		if len(argv) >= 3 && argv[1] == "evidence" {
+			for i, arg := range argv[2:] {
+				name, value, inline := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+				if name != "section" {
+					continue
+				}
+				if !inline && i+3 < len(argv) {
+					value = argv[i+3]
+				}
+				if value == string(ports.EvidenceMergePreview) {
+					return runTaskStyle(ctx, opts.withDefaults(), ports.OpEvidence, argv[2:]), true
+				}
+			}
+		}
+		return 0, false
 	case "brief", "evidence":
 		return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 	case "status":
@@ -526,6 +547,9 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 		fs.String("section", "", "")
 	}
 	if op == ports.OpEvidence {
+		for _, key := range []string{"preview-mode", "preview-cache", "left", "right", "base-oid"} {
+			fs.String(key, "", "")
+		}
 		fs.Bool("check-history", false, "")
 		fs.String("review-section", "", "")
 		fs.String("check-id", "", "")
@@ -544,6 +568,9 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 	fs.Visit(func(f *flag.Flag) {
 		args[strings.ReplaceAll(f.Name, "-", "_")] = f.Value.(flag.Getter).Get()
 	})
+	if op == ports.OpEvidence && args["section"] == string(ports.EvidenceMergePreview) {
+		return readLocalEvidence(ctx, opts, "", args)
+	}
 	res := opts.Gateway.Call(ctx, auth.LocalCaller(), op, args)
 	return emit(opts, res)
 }
@@ -693,7 +720,7 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|list|brief|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|list|brief|merge-preview|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench with ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url].")
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")

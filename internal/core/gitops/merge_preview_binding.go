@@ -2,6 +2,10 @@ package gitops
 
 import (
 	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -95,6 +99,50 @@ func mergePolicy(ctx context.Context, repo ports.Repository, branch string) (por
 				return "", errPreviewInput
 			}
 		}
+	}
+	// Tracked attributes are pinned by the snapshots. External attributes
+	// can change in place without changing any config string.
+	paths := []string{filepath.Join(string(repo.Key), "info", "attributes")}
+	for _, variable := range []string{"GIT_ATTR_SYSTEM", "GIT_ATTR_GLOBAL"} {
+		raw, code, err := gitLimit(ctx, repo.Root, nil, nil, 1<<16, "var", variable)
+		if code == 1 && variable == "GIT_ATTR_GLOBAL" && !strings.Contains(strings.ToLower(string(data)), "core.attributesfile\n") {
+			continue // no global file in the isolated Git environment
+		}
+		name := strings.TrimSuffix(string(raw), "\n")
+		if err != nil || !filepath.IsAbs(name) {
+			return "", errPreviewInput
+		}
+		paths = append(paths, name)
+	}
+	policy := string(contract.SHA256(data))
+	for _, path := range paths {
+		digest, err := attributeDigest(path)
+		if err != nil {
+			return "", err
+		}
+		policy += "\n" + string(digest)
+	}
+	return contract.SHA256([]byte(policy)), nil
+}
+
+func attributeDigest(path string) (ports.SHA256, error) {
+	const limit = 4 << 20
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return "", errPreviewInput
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", errPreviewInput
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, limit+1))
+	end, statErr := f.Stat()
+	if f.Close() != nil || readErr != nil || statErr != nil || !os.SameFile(info, end) ||
+		int64(len(data)) != info.Size() || info.Size() != end.Size() || !info.ModTime().Equal(end.ModTime()) {
+		return "", errPreviewInput
 	}
 	return contract.SHA256(data), nil
 }

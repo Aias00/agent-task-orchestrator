@@ -113,6 +113,40 @@ func checkCombinations(op ports.Operation, args map[string]any) error {
 }
 
 func diffArguments(op ports.Operation, args map[string]any) error {
+	if op == ports.OpEvidence {
+		if args["section"] == string(ports.EvidenceMergePreview) {
+			for key := range args {
+				switch key {
+				case "task_id", "child_task_id", "section", "preview_mode", "preview_cache", "left", "right", "base_oid":
+				default:
+					return usage()
+				}
+			}
+			if v, ok := args["base_oid"].(string); ok && !contract.ValidOID(ports.GitOID(v)) {
+				return usage()
+			}
+			if args["preview_mode"] == "pair" {
+				for _, key := range []string{"left", "right"} {
+					value, ok := args[key].(string)
+					if !ok || !contract.ValidID(value, "task") && !contract.ValidOID(ports.GitOID(value)) {
+						return usage()
+					}
+				}
+				if args["left"] == args["right"] {
+					return usage()
+				}
+			} else if args["left"] != nil || args["right"] != nil || args["base_oid"] != nil ||
+				args["preview_mode"] == "scope" && args["preview_cache"] != nil {
+				return usage()
+			}
+			return nil
+		}
+		for _, key := range []string{"preview_mode", "preview_cache", "left", "right", "base_oid"} {
+			if args[key] != nil {
+				return usage()
+			}
+		}
+	}
 	run, attempt := args["run_id"] != nil, args["attempt"] != nil
 	if op == ports.OpDiff || args["section"] == "diff" {
 		if run != attempt {

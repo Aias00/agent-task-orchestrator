@@ -3,6 +3,7 @@ package contract
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -41,6 +42,13 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 		return nil, err
 	}
 	preview["dependency_graph"] = graph
+	if hints := CompareChildren(d.Children); len(hints) > 0 {
+		raw, err := json.Marshal(hints)
+		if err != nil {
+			return nil, err
+		}
+		preview["scope_comparisons"] = json.RawMessage(raw)
+	}
 	if d.Integration == nil {
 		order := make([]string, 0, len(d.Children))
 		for _, child := range d.Children {

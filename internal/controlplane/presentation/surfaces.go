@@ -364,6 +364,8 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	}
 	var keys []string
 	switch view.Section {
+	case ports.EvidenceMergePreview:
+		keys = []string{"merge_preview", "scope_comparisons", "members"}
 	case ports.EvidenceStallDiagnosis:
 		keys = []string{"stall_diagnosis", "takeover_brief", "takeover_text", "exportable", "members"}
 	case ports.EvidenceChecks:

@@ -29,7 +29,7 @@ func WithEvidenceSection(ctx context.Context, op ports.Operation, section any) c
 		return context.WithValue(ctx, observationalContext{}, true)
 	}
 	name, ok := section.(string)
-	if ok && name == string(ports.EvidenceStallDiagnosis) && (op == ports.OpEvidence || op == catalog.IssueTaskRead) {
+	if ok && (name == string(ports.EvidenceStallDiagnosis) || name == string(ports.EvidenceMergePreview)) && (op == ports.OpEvidence || op == catalog.IssueTaskRead) {
 		return context.WithValue(ctx, observationalContext{}, true)
 	}
 	return ctx

@@ -36,7 +36,22 @@ Branch merge options, enforced signature verification and checkout-specific
 configuration can prevent faithful replay. In those cases the engine reports
 `unavailable`. Before reusing evidence, rebuild the authorized plan and call
 `CurrentPreviewInput` to refresh the effective Git policy. Pass the refreshed
-input to `Stale`, or pass nil if the binding cannot be verified.
+input to `Stale`, or pass nil if the binding cannot be verified. The task evidence
+query also checks the persistent snapshots of actual intermediate bases
+before publishing a cached result. The private commit chain is rebuilt from
+the current authorized parents using the persistent base tree for ancestry
+checks. The replay never reopens a cached temporary object.
+
+```sh
+sh scripts/run_go_tests.sh -run 'Test(.*Preview|OrderedCacheIntermediateBase)' \
+  -- ./internal/transport/cli ./internal/transport/host ./internal/controlplane/cluster \
+     ./internal/infra/github ./internal/transport/http
+```
+
+These fixtures cover the CLI, HTTP and MCP selectors, cluster grants, missing
+objects and invalidation after a registered product changes. The packaged
+Workbench browser fixture is `web/workbench/tests/merge-preview-browser.test.mjs`.
+See the [Workbench browser setup](../web/workbench/README.md#浏览器-smoke).
 
 ## Execution Workbench frontend (`web/workbench`)
 

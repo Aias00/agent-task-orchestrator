@@ -52,6 +52,64 @@ func TestDependencyPreviewManifest(t *testing.T) {
 			t.Fatalf("step %d %+v", i, c)
 		}
 	}
+	// Reconstruct the same plan before reservation without writing a manifest.
+	prospective := snapshot
+	prospective.Children = append([]ports.ChildSnapshot(nil), snapshot.Children...)
+	prospective.Children[2].Manifest = nil
+	prospective.Final.Task.ChildName = Final
+	prospective.Definition.MaxParallel = 2
+	prospective.Document = []byte(`{"nodes":{"later":{},"earlier":{},"target":{},"__final__":{}}}`)
+	for i := range prospective.Children[:2] {
+		pin := *prospective.Children[i].Artifact
+		pin.RunID = ports.RunID("run-" + strings.Repeat("a", 32))
+		prospective.Children[i].RunID = &pin.RunID
+		prospective.Children[i].Artifact = &pin
+	}
+	before, err := PreviewExecution(prospective, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := DependencyPreviewInput(before)
+	if err != nil || len(input.Candidates) != 2 || input.Candidates[0].Child != "later" || input.Resolution != "" || prospective.Children[2].Manifest != nil {
+		t.Fatalf("prospective plan mutated state or order %+v %v", input, err)
+	}
+	if candidate, err := PreviewProduct(prospective, input.Candidates[0].TaskID); err != nil || candidate != input.Candidates[0] {
+		t.Fatal("pair and ordered pins differ", err)
+	}
+	prospective.Children[0].Generation++
+	if _, err := PreviewProduct(prospective, input.Candidates[0].TaskID); err == nil {
+		t.Fatal("old product accepted")
+	}
+	// The final verifier may run on a different checkout from integration.
+	finalPlacement, integrationPlacement := ports.NodeID("final"), ports.NodeID("integration")
+	clusterPlan := prospective
+	clusterPlan.Definition.Integration = &integrationPlacement
+	clusterPlan.Definition.FinalExecution = &finalPlacement
+	verificationRepo := ports.Repository{Root: t.TempDir(), Key: "final-fixture"}
+	clusterPlan.Definition.Spec.Repo = verificationRepo
+	clusterPlan.Definition.NodeRepositories = map[ports.NodeID]ports.Repository{integrationPlacement: repo, finalPlacement: verificationRepo}
+	clusterPlan.Children = append([]ports.ChildSnapshot(nil), snapshot.Children[:2]...)
+	clusterPlan.Definition.Children = snapshot.Definition.Children[:2]
+	clusterPlan.Document = []byte(`{"nodes":{"later":{},"earlier":{},"__final__":{}}}`)
+	for i := range clusterPlan.Children {
+		pin := *clusterPlan.Children[i].Artifact
+		pin.RunID = ports.RunID("run-" + strings.Repeat("a", 32))
+		clusterPlan.Children[i].RunID = &pin.RunID
+		clusterPlan.Children[i].Artifact = &pin
+	}
+	clusterPlan.Final.Task.ID = target.Task.ID
+	final, err := PreviewExecution(clusterPlan, Final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final.Frozen.Repo = repo
+	if in, err := DependencyPreviewInput(final); err != nil || in.Repository != repo.Key || len(in.Candidates) != 2 {
+		t.Fatalf("integration repo selection %+v %v", in, err)
+	}
+	final.Frozen.Repo = verificationRepo
+	if _, err := DependencyPreviewInput(final); err == nil {
+		t.Fatal("preview used final execution checkout")
+	}
 	up := &snapshot.Children[0]
 	prior := *up.Artifact
 	up.Generation++

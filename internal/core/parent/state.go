@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -317,4 +318,34 @@ func EncodeManifest(m ports.IntegrationManifest, integrated *ports.BundleManifes
 		delete(fields, "integrated_bundle")
 	}
 	return manifestFrom(fields)
+}
+
+// PreviewExecution uses a frozen manifest when present. Before reservation
+// derive the same prospective plan in memory, leaving the checkpoint intact.
+func PreviewExecution(p ports.ParentSnapshot, name string) (ports.ChildExecution, error) {
+	c, err := load(p, nil)
+	if err != nil {
+		return ports.ChildExecution{}, err
+	}
+	if c.nodes[name] == nil {
+		return ports.ChildExecution{}, contract.Error(ports.ErrNotFound, nil)
+	}
+	if c.child(name).Manifest == nil {
+		m, err := c.plan(name)
+		if err != nil {
+			return ports.ChildExecution{}, err
+		}
+		if name == Final {
+			c.snapshot.Final.Manifest = &m
+		} else {
+			c.snapshot.Children = slices.Clone(p.Children)
+			for i, child := range c.snapshot.Children {
+				if child.Task.ChildName == name {
+					c.snapshot.Children[i].Manifest = &m
+					break
+				}
+			}
+		}
+	}
+	return c.execution(name)
 }

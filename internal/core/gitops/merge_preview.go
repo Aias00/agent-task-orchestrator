@@ -118,15 +118,27 @@ func (r *Repository) PreviewMerge(ctx context.Context, repo ports.Repository, in
 	}
 	defer func() {
 		if os.RemoveAll(g.root) != nil || ctx.Err() != nil {
-			out.Status, out.Complete, out.PathsComplete = PreviewUnavailable, false, false
+			out.unavailable()
 		}
 	}()
 	err = g.run(&out)
 	current, refreshErr := r.CurrentPreviewInput(ctx, repo, *bound)
 	if err != nil || refreshErr != nil || out.Stale(current) {
-		out.Status, out.Complete, out.PathsComplete = PreviewUnavailable, false, false
+		out.unavailable()
 	}
 	return out
+}
+
+func (out *MergePreviewResult) unavailable() {
+	out.Status, out.Complete = PreviewUnavailable, false
+	out.PreviewFiles = PreviewFiles{}
+	for i := range out.Steps {
+		step := &out.Steps[i]
+		if step.Status == PreviewUnavailable {
+			step.PreviewFiles = PreviewFiles{}
+			step.Commit, step.Tree = "", ""
+		}
+	}
 }
 
 func (out *MergePreviewResult) prepareSteps() error {
@@ -194,38 +206,8 @@ func (g previewGit) verifyCommit(base, commit, tree ports.GitOID) error {
 }
 
 func (g previewGit) run(out *MergePreviewResult) error {
-	if err := g.verifyCommit(out.Base, out.Base, ""); err != nil {
-		return err
-	}
-	head := out.Base
-	if out.Resolution != "" {
-		if err := g.verifyCommit(out.Base, out.Resolution, ""); err != nil {
-			return err
-		}
-		head = out.Resolution
-	}
-	commits := make([]ports.GitOID, len(out.Candidates))
-	for i, c := range out.Candidates {
-		switch c.Source {
-		case "product":
-			if !contract.ValidID(string(c.TaskID), "task") || c.Generation < 0 || !contract.ValidProduct(c.ProductID) || !contract.ValidOID(c.Tree) {
-				return errPreviewInput
-			}
-		case "explicit":
-			if c.TaskID != "" || c.Generation != 0 || c.ProductID != "" {
-				return errPreviewInput
-			}
-		default:
-			return errPreviewInput
-		}
-		if err := g.verifyCommit(out.Base, c.Commit, c.Tree); err != nil {
-			return err
-		}
-		commits[i] = c.Commit
-	}
-	// ort can reuse a one-sided change without reading the blob. Check all
-	// input snapshots together, without walking unrelated commit history.
-	if err := g.verifySnapshots(append(commits, out.Base, head)...); err != nil {
+	head, commits, err := g.verifyInputs(out.MergePreviewInput)
+	if err != nil {
 		return err
 	}
 	if out.Resolution != "" {
@@ -265,15 +247,9 @@ func (g previewGit) run(out *MergePreviewResult) error {
 			}
 			// With multiple best bases ort synthesizes a virtual base. A
 			// single arbitrary base would give misleading path evidence.
-			base, err := gitText(g.ctx, g.root, g.env, "merge-base", "--all", string(head), string(step.Right))
-			if err != nil || !contract.ValidOID(ports.GitOID(base)) {
-				return errPreviewInput
-			}
-			step.Base = ports.GitOID(base)
-			if step.Base != out.Base && step.Base != head && step.Base != step.Right {
-				if err := g.verifySnapshots(step.Base); err != nil {
-					return err
-				}
+			step.Base, err = g.dependencyBase(out.Base, head, step.Right)
+			if err != nil {
+				return err
 			}
 		}
 		if err := g.merge(step, out.Mode); err != nil {
@@ -337,4 +313,102 @@ func (g previewGit) merge(step *PreviewStep, mode PreviewMode) error {
 		step.Status = PreviewAutomatic
 	}
 	return nil
+}
+
+func (g previewGit) dependencyBase(initial, head, right ports.GitOID) (ports.GitOID, error) {
+	value, err := gitText(g.ctx, g.root, g.env, "merge-base", "--all", string(head), string(right))
+	base := ports.GitOID(value)
+	if err != nil || !contract.ValidOID(base) {
+		return "", errPreviewInput
+	}
+	if base != initial && base != head && base != right {
+		return base, g.verifySnapshots(base)
+	}
+	return base, nil
+}
+
+// CheckPreviewSnapshots derives each actual base from the authorized inputs.
+// Cached object IDs are compared as evidence, never passed to Git.
+func (r *Repository) CheckPreviewSnapshots(ctx context.Context, repo ports.Repository, in MergePreviewInput, steps ...PreviewStep) error {
+	g, err := openPreviewGit(ctx, repo)
+	if err != nil {
+		return err
+	}
+	return g.checkSnapshots(in, steps)
+}
+
+func (g previewGit) checkSnapshots(in MergePreviewInput, steps []PreviewStep) (err error) {
+	defer func() { err = errors.Join(err, os.RemoveAll(g.root), g.ctx.Err()) }()
+	head, commits, err := g.verifyInputs(in)
+	if err != nil || in.Mode == PreviewPair {
+		return err
+	}
+	if len(steps) != 0 && len(steps) != len(commits) {
+		return errPreviewInput
+	}
+	// Coverage and merge-base depend only on ancestry. Recreate that DAG
+	// with the initial persistent tree; virtual trees disappeared at teardown.
+	tree, err := gitText(g.ctx, g.root, g.env, "rev-parse", "--verify", string(in.Base)+"^{tree}")
+	if err != nil || !contract.ValidOID(ports.GitOID(tree)) {
+		return errPreviewInput
+	}
+	for i, right := range commits {
+		covered, err := dependencyCovered(g.ctx, g.root, g.env, head, commits, i)
+		if err != nil || len(steps) != 0 && covered != (steps[i].Status == PreviewCovered) {
+			return errPreviewInput
+		}
+		if covered {
+			continue
+		}
+		base, err := g.dependencyBase(in.Base, head, right)
+		if err != nil || len(steps) != 0 && steps[i].Base != base {
+			return errPreviewInput
+		}
+		if i == len(commits)-1 || len(steps) != 0 && steps[i].Status == PreviewConflict {
+			break
+		}
+		head, err = commitTreeParents(g.ctx, g.root, g.env, ports.GitOID(tree), []ports.GitOID{head, right}, "ATO preview ancestry", true)
+		if err != nil || !contract.ValidOID(head) {
+			return errPreviewInput
+		}
+	}
+	return nil
+}
+
+func (g previewGit) verifyInputs(out MergePreviewInput) (ports.GitOID, []ports.GitOID, error) {
+	if err := g.verifyCommit(out.Base, out.Base, ""); err != nil {
+		return "", nil, err
+	}
+	head := out.Base
+	if out.Resolution != "" {
+		if err := g.verifyCommit(out.Base, out.Resolution, ""); err != nil {
+			return "", nil, err
+		}
+		head = out.Resolution
+	}
+	commits := make([]ports.GitOID, len(out.Candidates))
+	for i, c := range out.Candidates {
+		switch c.Source {
+		case "product":
+			if !contract.ValidID(string(c.TaskID), "task") || c.Generation < 0 || !contract.ValidProduct(c.ProductID) || !contract.ValidOID(c.Tree) {
+				return "", nil, errPreviewInput
+			}
+		case "explicit":
+			if c.TaskID != "" || c.Generation != 0 || c.ProductID != "" {
+				return "", nil, errPreviewInput
+			}
+		default:
+			return "", nil, errPreviewInput
+		}
+		if err := g.verifyCommit(out.Base, c.Commit, c.Tree); err != nil {
+			return "", nil, err
+		}
+		commits[i] = c.Commit
+	}
+	// ort can reuse a one-sided change without reading the blob. Check all
+	// input snapshots together, without walking unrelated commit history.
+	if err := g.verifySnapshots(append(commits, out.Base, head)...); err != nil {
+		return "", nil, err
+	}
+	return head, commits, nil
 }

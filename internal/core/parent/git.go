@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
@@ -18,6 +19,8 @@ import (
 
 type GitIntegration struct {
 	Git *gitops.Repository
+	// Observe runs outside the ledger and has no integration vote.
+	Observe func(ports.TaskID, gitops.MergePreviewResult)
 }
 
 // DependencyPreviewInput reconstructs the exact order and initial head from
@@ -54,7 +57,11 @@ func DependencyPreviewInput(ex ports.ChildExecution) (gitops.MergePreviewInput, 
 			}
 		}
 	}
-	if definition.Spec.Repo.Key != ex.Frozen.Repo.Key || definition.Spec.Repo.Root != ex.Frozen.Repo.Root ||
+	repo := definition.Spec.Repo
+	if d := ex.Authority.Definition; d.Integration != nil {
+		repo = d.NodeRepositories[d.Placement(target.Task.ChildName, true)]
+	}
+	if repo.Key != ex.Frozen.Repo.Key || repo.Root != ex.Frozen.Repo.Root ||
 		len(definition.DependsOn) != len(m.Dependencies) {
 		return gitops.MergePreviewInput{}, invalid
 	}
@@ -133,6 +140,12 @@ func (g GitIntegration) Integrate(ctx context.Context, ex ports.ChildExecution) 
 	root := ex.Frozen.Repo.Root
 	head := initial
 	if len(m.Dependencies) > 0 {
+		if g.Observe != nil {
+			preview, cancel := context.WithTimeout(ctx, 3*time.Second)
+			report := g.PreviewDependencies(preview, ex)
+			cancel()
+			g.Observe(ex.Child.Task.ID, report)
+		}
 		wt, err := g.checkout(ctx, ex, initial)
 		if err != nil {
 			return m, err
@@ -270,4 +283,16 @@ func localGit(ctx context.Context, root string, args ...string) (string, error) 
 func exitCode(err error, n int) bool {
 	var status *exec.ExitError
 	return errors.As(err, &status) && status.ExitCode() == n
+}
+
+// PreviewProduct accepts only a current registered pin from this workflow.
+func PreviewProduct(p ports.ParentSnapshot, id ports.TaskID) (gitops.PreviewCandidate, error) {
+	for _, child := range p.Children {
+		if child.Task.ID != id || child.State != "passed" || child.Artifact == nil || !artifactMatches(child, *child.Artifact) {
+			continue
+		}
+		pin := child.Artifact
+		return gitops.PreviewCandidate{Source: "product", Child: pin.ChildName, TaskID: id, Generation: child.Generation, ProductID: pin.ProductID, Commit: pin.Commit, Tree: pin.Tree}, nil
+	}
+	return gitops.PreviewCandidate{}, contract.Error(ports.ErrInvalidEvidence, nil)
 }

@@ -98,7 +98,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		c, ctx = auth.NetworkCaller(p, ports.OriginMCP, ports.ClusterAuthority), auth.WithPrincipal(ctx, p)
-		projects, err := openClusterProjects(ctx, cc, service, scheduler, true)
+		projects, err := openClusterProjects(ctx, cc, service, scheduler, true, false)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}

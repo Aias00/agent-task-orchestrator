@@ -532,6 +532,44 @@ func TestMergePreviewPolicy(t *testing.T) {
 	}
 }
 
+func TestPreviewAttributePolicy(t *testing.T) {
+	f := newPreviewFixture(t)
+	left := f.commit(f.wt.Base, map[string]string{"shared": "left\n"})
+	right := f.commit(f.wt.Base, map[string]string{"shared": "right\n"})
+	for _, external := range []bool{false, true} {
+		path := filepath.Join(string(f.repo.Key), "info", "attributes")
+		if external {
+			path = filepath.Join(t.TempDir(), "attributes")
+			f.git(f.repo.Root, "config", "core.attributesFile", path)
+		}
+		write := func(rule string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte("shared "+rule+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, mode := range []PreviewMode{PreviewPair, PreviewOrdered} {
+			write("merge=union")
+			in := previewInput(f.repo, mode, f.wt.Base, left, right)
+			before := f.r.PreviewMerge(t.Context(), f.repo, in)
+			if before.Status != PreviewAutomatic {
+				t.Fatalf("union %s %+v", mode, before)
+			}
+			write("-merge")
+			current, err := f.r.CurrentPreviewInput(t.Context(), f.repo, in)
+			if err != nil || !before.Stale(current) {
+				t.Fatalf("unchanged policy %s %v", mode, err)
+			}
+			if after := f.r.PreviewMerge(t.Context(), f.repo, in); after.Status != PreviewConflict {
+				t.Fatalf("binary %s %+v", mode, after)
+			}
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestMergePreviewMissingIntermediateBase(t *testing.T) {
 	f := newPreviewFixture(t)
 	base := f.wt.Base
@@ -557,5 +595,24 @@ func TestMergePreviewMissingIntermediateBase(t *testing.T) {
 			resolution != "" && got.Steps[0].Status != PreviewCovered {
 			t.Fatalf("prefix lost: %+v", got)
 		}
+	}
+}
+
+func TestCachedPreviewCleanupFailure(t *testing.T) {
+	f := newPreviewFixture(t)
+	in := previewInput(f.repo, PreviewPair, f.wt.Base, f.wt.Base, f.wt.Base)
+	g, err := openPreviewGit(t.Context(), f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(g.root)
+	if _, _, err := g.verifyInputs(in); err != nil {
+		t.Fatal(err)
+	}
+	// RemoveAll rejects a final dot, even though Git can read the directory.
+	g.root += string(os.PathSeparator) + "."
+	var cleanup *os.PathError
+	if err := g.checkSnapshots(in, nil); !errors.As(err, &cleanup) || cleanup.Op != "RemoveAll" {
+		t.Fatalf("cleanup failure lost: %v", err)
 	}
 }

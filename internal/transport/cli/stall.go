@@ -55,11 +55,54 @@ func runStatusDiagnosis(ctx context.Context, opts Options, argv []string) int {
 	if _, err := validate.LocalCLIArguments(ports.OpEvidence, args); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	return readLocalEvidence(ctx, opts, *config, args)
+}
+
+func runMergePreview(ctx context.Context, opts Options, argv []string) int {
+	fs := flag.NewFlagSet("merge-preview", flag.ContinueOnError)
+	fs.SetOutput(opts.Err)
+	id := ""
+	if len(argv) > 0 && !strings.HasPrefix(argv[0], "-") {
+		id, argv = argv[0], argv[1:]
+	}
+	fs.StringVar(&id, "task-id", id, "Authorized task or parent")
+	config := fs.String("config", "", "Use the configured evidence principal")
+	fs.String("child-task-id", "", "Workflow integration target")
+	fs.String("mode", "ordered_dependencies", "pair, ordered_dependencies or scope")
+	fs.String("left", "", "First member ID or full commit OID")
+	fs.String("right", "", "Second member ID or full commit OID")
+	fs.String("base-oid", "", "Explicit common ancestor for pair")
+	cached := fs.Bool("cached", false, "Revalidate the last report without recomputing")
+	if err := fs.Parse(argv); err == flag.ErrHelp {
+		return 0
+	} else if err != nil || fs.NArg() != 0 {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	args := map[string]any{"task_id": id, "section": string(ports.EvidenceMergePreview)}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "config", "cached", "task-id":
+		case "mode":
+			args["preview_mode"] = f.Value.String()
+		default:
+			args[strings.ReplaceAll(f.Name, "-", "_")] = f.Value.String()
+		}
+	})
+	if *cached {
+		args["preview_cache"] = "only"
+	}
+	if _, err := validate.LocalCLIArguments(ports.OpEvidence, args); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	return readLocalEvidence(ctx, opts, *config, args)
+}
+
+func readLocalEvidence(ctx context.Context, opts Options, configPath string, args map[string]any) int {
 	caller := auth.LocalCaller()
 	var cfg auth.Config
-	if *config != "" {
+	if configPath != "" {
 		var err error
-		cfg, err = LoadServerConfig(ctx, *config)
+		cfg, err = LoadServerConfig(ctx, configPath)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
@@ -71,13 +114,13 @@ func runStatusDiagnosis(ctx context.Context, opts Options, argv []string) int {
 		caller = auth.NetworkCaller(principal, ports.OriginREST, ports.LocalAuthority)
 	}
 	g := opts.Gateway
-	if *config != "" || g.Backend.Queries == nil {
+	if configPath != "" || g.Backend.Queries == nil {
 		services, err := host.BootstrapReadOnly(ctx)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
 		defer services.Close()
-		if *config != "" {
+		if configPath != "" {
 			services.ConfigureTaskReads(cfg)
 			services.Gateway.Backend.Authorizer = services.Queries.Auth
 		}

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { MergePreview } from './merge-preview';
 import { Button } from '@/components/ui/button';
 import { BoardRequestError, isAccessDenied, type WorkbenchData } from '@/data/board-data';
 import { readStallDiagnosis, type Diagnosis, type EvidenceRef, type GraphState, type Blocker } from '@/data/stall-diagnosis';
@@ -279,11 +280,13 @@ export function StallDiagnosis({ data, detail, session }: ReaderProps) {
    const [open, setOpen] = useState(false);
    const { card, selectedRun } = detail;
    const binding = [card.root_task_id, card.task_id, card.generation, card.run_id, selectedRun, card.product_id, card.node, session.revision];
-   return <details className="min-w-0 rounded border bg-container/40 p-3 [overflow-wrap:anywhere]"
+   return <>
+      {!selectedRun || selectedRun === card.run_id ? <MergePreview key={JSON.stringify(binding)} data={data} card={card} signal={session.contextSignal} onDenied={session.onEvidenceDenied} /> : null}
+      <details className="min-w-0 rounded border bg-container/40 p-3 [overflow-wrap:anywhere]"
       onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-sm font-medium">{t('stallTitle')}</summary>
       {open && (card.kind === 'parent' && selectedRun
          ? <p role="status">{t('stallParentRun')}</p>
          : <DiagnosisReader key={JSON.stringify(binding)} data={data} detail={detail} session={session} />)}
-   </details>;
+   </details></>;
 }

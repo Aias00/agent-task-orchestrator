@@ -64,6 +64,7 @@ async function fixture(t, ask = false) {
             if (path !== answerPath || method !== 'POST' || !state.answer) return fail(405, 'UNEXPECTED_WRITE');
             return state.answer({ device, ok, fail, key, body });
          }
+         if (state.preview && query.section === 'merge_preview') return state.preview({ path, query, ok, fail });
          if (state.read && query.section === 'stall_diagnosis') return state.read({ path, query, ok, fail });
          const allowed = write && state.scope;
          if (path === 'execution-board' && query.root_task_id && state.boardError) return fail(state.boardError, 'UNAVAILABLE');

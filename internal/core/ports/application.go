@@ -312,8 +312,18 @@ const (
 
 const EvidenceStallDiagnosis EvidenceSection = "stall_diagnosis"
 
+const EvidenceMergePreview EvidenceSection = "merge_preview"
+
+type MergePreviewQuery struct {
+	Mode        string
+	Left, Right string
+	Base        GitOID
+	Cached      bool
+}
+
 type EvidenceRequest struct {
-	Attempt        *AttemptSelector `json:",omitempty"`
+	Preview        *MergePreviewQuery `json:",omitempty"`
+	Attempt        *AttemptSelector   `json:",omitempty"`
 	Target         TaskTarget
 	Section        *EvidenceSection
 	Run            *RunID // Optional exact run selection for run usage, delivery and stall diagnosis.

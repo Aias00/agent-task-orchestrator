@@ -139,7 +139,8 @@ func (s *Service) NewHandler() http.Handler {
 			}
 			cfg := s.currentConfig()
 			if board || s.legacyWorkbenchAvailable() || cfg.ExecutionBoardEnabled && workbenchAPI {
-				browser.serveWorkbench(w, r.WithContext(auth.WithConfig(r.Context(), cfg)))
+				ctx := auth.WithPolicySource(auth.WithConfig(r.Context(), cfg), s.currentConfig)
+				browser.serveWorkbench(w, r.WithContext(ctx))
 				return
 			}
 		}
