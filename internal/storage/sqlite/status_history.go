@@ -62,6 +62,10 @@ func (s *Local) StatusHistory(ctx context.Context, row ports.TaskRecord) (histor
 				input[snap.run] = map[string]any{"revision": *snap.rev, "sha256": *snap.digest, "at": snap.at}
 			}
 		}
+		deliveries, err := retryNoticeHistory(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		for _, r := range runs {
 			timeout, source := r.timeout, timeoutSource(r.source)
 			if r.kind == ports.RunHostGit {
@@ -77,9 +81,22 @@ func (s *Local) StatusHistory(ctx context.Context, row ports.TaskRecord) (histor
 					}
 				}
 			}
-			history = append(history, map[string]any{"run_id": r.id, "kind": r.kind, "phase": r.phase,
+			entry := map[string]any{"run_id": r.id, "kind": r.kind, "phase": r.phase,
 				"outcome": r.outcome, "error_code": publicCode(r.code), "created_at": r.created, "settled_at": r.settled,
-				"timeout_seconds": timeout, "timeout_source": source, "worker_timed_out": r.timedOut, "input_snapshot": input[r.id]})
+				"timeout_seconds": timeout, "timeout_source": source, "worker_timed_out": r.timedOut, "input_snapshot": input[r.id]}
+			if r.code != nil && *r.code == ports.ErrExecutionUnknown {
+				cause, _, err := retryFailure(ctx, tx, id, r.id)
+				if err != nil {
+					return err
+				}
+				if cause != "" {
+					entry["failure_cause"] = cause
+				}
+			}
+			if len(deliveries[r.id]) != 0 {
+				entry["failure_notices"] = deliveries[r.id]
+			}
+			history = append(history, entry)
 		}
 		repeated = repeatedTimeout(runs)
 		return nil

@@ -444,6 +444,9 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				return s.disposeNotice(ctx, tx, row, *competing, reason)
 			}
 		}
+		if coalesced, e := s.coalesceRetryNotice(ctx, tx, *row); e != nil || coalesced {
+			return e
+		}
 		id, e := record.ID("claim")
 		if e != nil {
 			return e

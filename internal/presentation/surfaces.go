@@ -144,13 +144,15 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		}
 		body, _ := json.Marshal(mode)
 		return body
-	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued":
+	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued",
+		"retry_failure_delivery", "retry_predecessor", "retry_replacement":
 		return nil
 	case "host_check_handoff_opened", "host_check_handoff_received":
 		return HostCheckTraceDetail(event)
 	case "worker_failure_evidence":
 		fields := publicObject(event.Detail)
 		delete(fields, "quota_binding")
+		delete(fields, "failure_binding_sha256")
 		data, _ := json.Marshal(fields)
 		return data
 	case "worker_finished":

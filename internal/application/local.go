@@ -230,7 +230,13 @@ func (a *Local) workspaceSpec(src ports.SpecSource, repo ports.Repository) (port
 func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSource) (ports.ValidationReceipt, error) {
 	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
+	if err := a.retryAccess(c, src.RetryFrom); err != nil {
+		return ports.ValidationReceipt{}, err
+	}
 	if a.workspaceSource(c, src) {
+		if src.RetryFrom != nil {
+			return ports.ValidationReceipt{}, api(ports.ErrUsage)
+		}
 		if err := a.workspaceAuthorized(call, c, ports.OpValidate, src); err != nil {
 			return ports.ValidationReceipt{}, err
 		}
@@ -251,6 +257,9 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		return ports.ValidationReceipt{}, err
 	}
 	if isParent {
+		if src.RetryFrom != nil {
+			return ports.ValidationReceipt{}, api(ports.ErrUsage)
+		}
 		definition, err := a.Codec.NormalizeParent(call, request)
 		if err != nil {
 			return ports.ValidationReceipt{}, err
@@ -271,6 +280,9 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		return ports.ValidationReceipt{}, err
 	}
 	if err := validateLocalTaskPolicy(spec); err != nil {
+		return ports.ValidationReceipt{}, err
+	}
+	if err := a.validateRetrySource(call, c, spec, src.RetryFrom); err != nil {
 		return ports.ValidationReceipt{}, err
 	}
 	preview, err := contract.ValidationPreview(spec, request)

@@ -34,6 +34,9 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	spec := fs.String("spec", "", "")
 	request := fs.String("request-id", "", "")
 	foreground := fs.Bool("foreground", false, "")
+	retryTask := fs.String("retry-from-task", "", "predecessor standalone task ID")
+	retryRun := fs.String("retry-from-run", "", "settled predecessor run ID")
+	retryCommit := fs.String("retry-from-commit", "", "optional run-witnessed handoff commit")
 	var after string
 	if submit {
 		fs.Func("after", "queue after an existing standalone task in this repository", func(value string) error {
@@ -80,6 +83,9 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		return finish(envelope.FromError(err))
 	}
 	src.SpecDirectory, src.RawSpec = filepath.Dir(path), raw
+	if *retryTask != "" || *retryRun != "" || *retryCommit != "" {
+		src.RetryFrom = &ports.RetrySource{Task: ports.TaskID(*retryTask), Run: ports.RunID(*retryRun), Commit: ports.GitOID(*retryCommit)}
+	}
 	if !submit {
 		result, err := opts.Host.Queries.Validate(ctx, caller, src)
 		if err == nil && len(result.Preview) > 0 {
