@@ -24,8 +24,18 @@ type configPrincipal struct {
 }
 
 func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
+	return loadServerConfig(ctx, path, nil)
+}
+
+// LoadStdioServerConfig accepts the historical stdio template, which omits the HTTP host policy.
+func LoadStdioServerConfig(ctx context.Context, path string) (auth.Config, error) {
+	return loadServerConfig(ctx, path, []string{"127.0.0.1:8765", "localhost:8765"})
+}
+
+func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (auth.Config, error) {
 	bad := &ports.APIError{Code: ports.ErrInvalidServerConfig}
-	var file configFile
+	// Decode over the defaults so explicit null and empty host lists still fail validation.
+	file := configFile{listenerPolicy: listenerPolicy{AllowedHosts: defaultHosts}}
 	if err := readConfig(path, &file); err != nil || len(file.Repositories) == 0 || len(file.Principals) == 0 {
 		return auth.Config{}, bad
 	}
