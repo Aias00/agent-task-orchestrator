@@ -25,6 +25,11 @@ func TestRepositoryProvisionAuthorizationAndNodeFence(t *testing.T) {
 		}
 	}
 	r.Caller = c
+	if _, err := (Service{Auth: a}).ProvisionRepository(t.Context(), c, ports.RepositoryProvision{
+		Node: node, Key: "fixture", Remote: "https://example.invalid/ghp_synthetictestvalue/repo.git",
+	}); errorCode(err) != ports.ErrInvalidRepo {
+		t.Fatalf("credential-shaped URL path returned %v", err)
+	}
 	ungranted := ports.NodeID("other")
 	r.Node = &ungranted
 	if _, err := a.Authorize(t.Context(), r); errorCode(err) != ports.ErrForbidden {

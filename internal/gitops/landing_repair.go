@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"golang.org/x/sys/unix"
 )
 
 type landingRepair struct {
@@ -138,7 +140,9 @@ func (r *Repository) RepairLanding(ctx context.Context, wt ports.Worktree, prior
 		return false, failure(ports.ErrHostGitConflict, "task branch moved outside the repair intent")
 	}
 
-	target, err := r.readLanding(ctx, wt, ports.GitCandidate{Commit: wt.Base, Expected: wt.Base}, false)
+	// Select the live primary. The frozen base can be a different task's
+	// candidate with a landing witness for a former fallback branch.
+	target, err := r.readLanding(ctx, wt, ports.GitCandidate{}, false)
 	if err != nil {
 		return false, err
 	}
@@ -435,6 +439,33 @@ func (r *Repository) RequireLandingResolution(ctx context.Context, wt ports.Work
 	if err != nil || plan == nil || len(plan.Conflicts) == 0 {
 		return err
 	}
+	blocked := failure(ports.ErrLandingRepairBlocked, "worker left unresolved landing conflict markers")
+	// Diff attributes can suppress Git's marker diagnostics. Check the raw
+	// files for the two immutable labels used by merge-tree as well.
+	fd, err := worktreeFD(wt.Path)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	for _, path := range plan.Conflicts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		file, err := readVisible(fd, path, -1)
+		if err != nil {
+			return err
+		}
+		if file == nil || file.kind != unix.S_IFREG {
+			continue
+		}
+		for line := range bytes.Lines(file.data) {
+			marker, label, _ := bytes.Cut(bytes.TrimRight(line, "\r\n"), []byte(" "))
+			if len(marker) != 0 && ((string(label) == string(plan.Target) && len(bytes.Trim(marker, "<")) == 0) ||
+				(string(label) == string(plan.Source) && len(bytes.Trim(marker, ">")) == 0)) {
+				return blocked
+			}
+		}
+	}
 	env, err := checkoutEnv(ctx, wt.Path)
 	if err != nil {
 		return err
@@ -445,7 +476,7 @@ func (r *Repository) RequireLandingResolution(ctx context.Context, wt ports.Work
 		return err
 	}
 	if strings.Contains(string(raw), "leftover conflict marker") {
-		return failure(ports.ErrLandingRepairBlocked, "worker left unresolved landing conflict markers")
+		return blocked
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"golang.org/x/sys/unix"
 )
 
 const managedOriginFile = "ato-managed-origin"
@@ -27,7 +28,7 @@ func ManagedRepositoryRoot(root string) error {
 		return bad
 	}
 	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
 		return bad
 	}
 	return nil
@@ -51,19 +52,31 @@ func OpenManagedRepository(ctx context.Context, root string, alias ports.RepoAli
 	if err != nil || !gitdir.IsDir() {
 		return empty, failure(ports.ErrBindingChanged, "managed repository Git directory changed")
 	}
-	marker, err := readRegular(filepath.Join(string(repo.Key), managedOriginFile), 4096)
+	_, _, err = managedRepositoryEndpoint(ctx, repo)
 	if err != nil {
-		return empty, failure(ports.ErrBindingChanged, "managed repository origin witness is unavailable")
-	}
-	var witness ports.ManagedRepository
-	if json.Unmarshal(marker, &witness) != nil || witness.Alias != alias || !validManagedIdentity(witness) {
-		return empty, failure(ports.ErrBindingChanged, "managed repository origin witness is invalid")
-	}
-	address, _, err := remoteDeliveryEndpoint(ctx, repo)
-	if err != nil || address != witness.Remote {
-		return empty, failure(ports.ErrBindingChanged, "managed repository origin changed")
+		return empty, err
 	}
 	return repo, nil
+}
+
+func managedRepositoryEndpoint(ctx context.Context, repo ports.Repository) (string, string, error) {
+	marker, err := readRegular(filepath.Join(string(repo.Key), managedOriginFile), 4096)
+	if err != nil {
+		return "", "", failure(ports.ErrBindingChanged, "managed repository origin witness is unavailable")
+	}
+	var witness ports.ManagedRepository
+	if json.Unmarshal(marker, &witness) != nil || witness.Alias != repo.Alias || !validManagedIdentity(witness) {
+		return "", "", failure(ports.ErrBindingChanged, "managed repository origin witness is invalid")
+	}
+	config, err := os.Lstat(filepath.Join(string(repo.Key), "config"))
+	if err != nil || !config.Mode().IsRegular() {
+		return "", "", failure(ports.ErrBindingChanged, "managed repository config changed")
+	}
+	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
+	if err != nil || address != witness.Remote {
+		return "", "", failure(ports.ErrBindingChanged, "managed repository origin changed")
+	}
+	return address, protocol, nil
 }
 
 func validManagedIdentity(q ports.ManagedRepository) bool {
@@ -133,12 +146,17 @@ func provisionManagedRepository(ctx context.Context, root string, q ports.Manage
 	if err := ManagedRepositoryRoot(root); err != nil {
 		return empty, err
 	}
-	// A competing successful clone leaves a nonempty destination. Both calls
-	// reconcile by verifying the same durable origin and checkout.
-	if err := os.Rename(dir, path); err == nil {
-		if err := syncCleanupPath(root); err != nil {
-			return empty, err
-		}
+	fd, err := openAbsoluteDirectory(root)
+	if err != nil {
+		return empty, err
+	}
+	defer unix.Close(fd)
+	// Install exactly once, even if a competitor creates an empty directory.
+	if err := renameArchive(fd, filepath.Base(dir), fd, string(q.Alias)); err != nil && !errors.Is(err, unix.EEXIST) {
+		return empty, failure(ports.ErrInvalidRepo, "managed checkout could not be installed")
+	}
+	if err := unix.Fsync(fd); err != nil {
+		return empty, err
 	}
 	return open()
 }

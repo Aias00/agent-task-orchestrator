@@ -83,6 +83,8 @@ the request key with the same arguments returns the original registration.
 Other principals continue to use their own grants. A managed checkout uses
 its bound origin under the default auto-fetch policy. An explicit
 `auto_fetch.repositories` list still restricts fetches to its listed aliases.
+The [rollout and backout checklist](go/operator/managed-repository-rollout.md)
+covers the controller, execution nodes, PostgreSQL roles, and default CLI.
 
 For a local parent, `ato project cleanup PARENT_ID` lists execution, integration,
 and repair worktrees with their generations, committed paths, pending changes,

@@ -4,11 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 )
 
 type repairRaceRepository struct {
@@ -24,6 +27,27 @@ func (r *repairRaceRepository) PublishRefCAS(ctx context.Context, c ports.GitCan
 	return r.Repository.PublishRefCAS(ctx, c)
 }
 
+func landingRepairAdapter(t *testing.T, root string, worker func(ports.ExecRequest)) provider.Adapter {
+	t.Helper()
+	executable := filepath.Join(root, "codex-landing-fixture")
+	must(t, os.WriteFile(executable, []byte("#!/bin/sh\nexit 1\n"), 0700))
+	return provider.Adapter{
+		Exec: fixtureExec(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+			if req.Role == ports.ProcessProbe {
+				return fixtureCodexBatchHelp(), nil
+			}
+			worker(req)
+			output := slices.Index(req.Argv, "-o")
+			if output < 0 || output+1 >= len(req.Argv) {
+				t.Fatal("Codex batch adapter omitted its result path")
+			}
+			err := os.WriteFile(req.Argv[output+1], []byte(`{"status":"completed","summary":"Fixture product","blocker":"","next_step":""}`), 0600)
+			return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited}, err
+		}),
+		Config: provider.Config{Executables: map[ports.ProviderKind]string{ports.ProviderCodex: executable}, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + root}},
+	}
+}
+
 func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires isolated real Git repositories")
@@ -37,6 +61,8 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 	git(r.root, "clone", "--bare", "--", r.repo.Root, bare)
 	git(r.repo.Root, "remote", "add", "origin", bare)
 	git(r.root, "clone", "--", bare, peer)
+	dirtyPath := filepath.Join(r.repo.Root, "README.md")
+	must(t, os.WriteFile(dirtyPath, []byte("# unrelated primary work\n"), 0600))
 
 	var upstream string
 	r.engine.Products = &repairRaceRepository{Repository: r.engine.Products.(*gitops.Repository), beforeFirstPush: func() {
@@ -47,20 +73,21 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 		upstream = string(git(peer, "rev-parse", "HEAD"))
 		git(peer, "push", "origin", "main")
 	}}
-	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+	r.engine.Workers[ports.ProviderCodex] = landingRepairAdapter(t, r.root, func(req ports.ExecRequest) {
+		r.workerCalls++
 		content := "# task\n"
 		if r.workerCalls == 2 {
-			data, err := os.ReadFile(filepath.Join(req.Worktree, "app.py"))
+			data, err := os.ReadFile(filepath.Join(req.Directory, "app.py"))
 			must(t, err)
-			if !strings.Contains(req.Prompt, "Resolve any text conflict markers") ||
+			if !strings.Contains(string(req.Stdin), "Resolve any text conflict markers") ||
+				!strings.Contains(string(req.Stdin), "temporary files only") ||
 				!strings.Contains(string(data), "<<<<<<<") || !strings.Contains(string(data), "# upstream") {
 				t.Fatalf("provider did not receive the staged conflict: %q", data)
 			}
 			content = "# task and upstream\n"
 		}
-		must(t, os.WriteFile(filepath.Join(req.Worktree, "app.py"), []byte(content), 0600))
-		return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
-	}
+		must(t, os.WriteFile(filepath.Join(req.Directory, "app.py"), []byte(content), 0600))
+	})
 	checks, reviews := 0, 0
 	r.onCheck = func(req ports.ExecRequest) int {
 		checks++
@@ -106,12 +133,23 @@ func TestConflictRecoveryChecksAndReviewsRemoteRace(t *testing.T) {
 	if got := string(git(bare, "show", "main:app.py")); got != "# task and upstream" {
 		t.Fatalf("published tree differs from repaired product: %q", got)
 	}
+	dirty, err := os.ReadFile(dirtyPath)
+	must(t, err)
+	if string(dirty) != "# unrelated primary work\n" {
+		t.Fatalf("repair overwrote unrelated work in the primary checkout: %q", dirty)
+	}
 }
 
 func TestLandingRepairUnresolvedTextIsBlocked(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires isolated real Git repositories")
 	}
+	t.Run("ordinary", func(t *testing.T) { unresolvedLanding(t, false) })
+	t.Run("diff disabled by attributes", func(t *testing.T) { unresolvedLanding(t, true) })
+}
+
+func unresolvedLanding(t *testing.T, disableDiff bool) {
+	t.Helper()
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
 	git(r.repo.Root, "branch", "-M", "main")
@@ -124,11 +162,84 @@ func TestLandingRepairUnresolvedTextIsBlocked(t *testing.T) {
 		if r.workerCalls == 1 {
 			return worker(req)
 		}
+		if disableDiff {
+			must(t, os.WriteFile(filepath.Join(req.Worktree, ".gitattributes"), []byte("app.py -diff\n"), 0600))
+		}
 		return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
 	}
 	r.onCheck = func(ports.ExecRequest) int { t.Fatal("unresolved conflict reached checks"); return 1 }
 	r.run(t, "blocked", ports.ErrLandingRepairBlocked)
 	if r.workerCalls != 2 || string(git(r.repo.Root, "rev-parse", "main")) != upstream {
 		t.Fatalf("repair stopped after %d workers, primary %q, original %q", r.workerCalls, git(r.repo.Root, "rev-parse", "main"), upstream)
+	}
+}
+
+func TestLandingRepairBudgetAcrossRestarts(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires isolated real Git repositories")
+	}
+	r := newReviewRegression(t, nil, nil, retryOptIn, func(c map[string]any) {
+		c["push_on_completion"], c["max_attempts"] = true, 1
+	})
+	git := fixtureGit(t, r.localFixture)
+	git(r.repo.Root, "branch", "-M", "main")
+	remote, peer := filepath.Join(r.root, "remote.git"), filepath.Join(r.root, "peer")
+	git(r.root, "clone", "--bare", "--", r.repo.Root, remote)
+	git(r.root, "clone", "--", remote, peer)
+	git(r.repo.Root, "remote", "add", "origin", remote)
+
+	advance := func(content string) {
+		must(t, os.WriteFile(filepath.Join(peer, "app.py"), []byte(content), 0600))
+		git(peer, "add", "app.py")
+		git(peer, "commit", "-m", "competing change")
+		git(peer, "push", "origin", "main")
+	}
+	repo := r.engine.Products.(*gitops.Repository)
+	r.engine.Products = &repairRaceRepository{Repository: repo, beforeFirstPush: func() { advance("# upstream first\n") }}
+	r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+		content := "# task\n"
+		if r.workerCalls == 2 {
+			if !strings.Contains(req.Prompt, "Resolve any text conflict markers") {
+				t.Fatal("repair worker did not receive conflict instructions")
+			}
+			content = "# upstream first plus task\n"
+		}
+		must(t, os.WriteFile(filepath.Join(req.Worktree, "app.py"), []byte(content), 0600))
+		return ports.WorkerResult{Reported: true, Status: ports.WorkerCompleted}
+	}
+	var launches, checks int
+	r.onCheck = func(ports.ExecRequest) int { checks++; return 0 }
+	r.engine.HostCheckLauncher = launchFunc{launch: func(ctx context.Context, prep ports.RunPreparation) (ports.LaunchReceipt, error) {
+		launches++
+		restarted, reopened := r.engine, *repo
+		restarted.Products = &reopened
+		if launches == 1 {
+			restarted.Products = &repairRaceRepository{Repository: &reopened, beforeFirstPush: func() { advance("# upstream second\n") }}
+		}
+		return ports.LaunchReceipt{State: ports.EffectApplied}, restarted.Execute(ctx, prep)
+	}}
+	r.run(t, "blocked", ports.ErrLandingRepairBlocked)
+	if launches != 2 || r.workerCalls != 2 || checks != 2 {
+		t.Fatalf("budget was reset across runs: launches=%d workers=%d checks=%d", launches, r.workerCalls, checks)
+	}
+	if got := string(git(remote, "show", "main:app.py")); got != "# upstream second" {
+		t.Fatalf("remote history was overwritten after the repair budget: %q", got)
+	}
+}
+
+func TestLandingRepairSelectsCurrentPrimary(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires isolated real Git repositories")
+	}
+	r := newReviewRegression(t, nil, nil, retryOptIn)
+	git := fixtureGit(t, r.localFixture)
+	git(r.repo.Root, "branch", "-M", "main")
+	base := string(r.prep.Frozen.Base)
+	git(r.repo.Root, "branch", "old-primary", base)
+	git(r.repo.Root, "update-ref", "refs/ato/landed/"+base+"/refs/heads/old-primary", base)
+	row := r.run(t, "completed", "")
+	if string(git(r.repo.Root, "rev-parse", "main")) != string(row.HostGit.Candidate.Commit) ||
+		string(git(r.repo.Root, "rev-parse", "old-primary")) != base || r.workerCalls != 1 {
+		t.Fatal("new publication selected another task's historical primary")
 	}
 }

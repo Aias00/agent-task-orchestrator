@@ -32,9 +32,8 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ato_cluster TO ato_controller;
 -- Runtime drain may change these fields. Policy, cluster ID and version are
 -- writable only by the migrator.
 GRANT UPDATE (draining, maintenance_changed_at) ON ato_cluster.meta TO ato_controller;
--- Controller admission locks node rows. The node writes its own heartbeat
--- and capabilities, so the controller needs only one column for the lock.
-GRANT UPDATE (heartbeat) ON ato_cluster.nodes TO ato_controller;
+-- Admission locks node rows, and managed repository registration writes binding.
+GRANT UPDATE (heartbeat, binding) ON ato_cluster.nodes TO ato_controller;
 GRANT INSERT, UPDATE ON ato_cluster.tasks, ato_cluster.commands,
     ato_cluster.workflows, ato_cluster.workflow_commands, ato_cluster.runtime_instances,
     ato_cluster.lifecycle_stream, ato_cluster.board_observation,
@@ -48,7 +47,7 @@ GRANT INSERT, UPDATE, DELETE ON ato_cluster.lifecycle_ingress TO ato_controller;
 -- publication, parent fencing/command reads, board observations, and lifecycle stream verification.
 GRANT SELECT (singleton, version, cluster_id, policy_sha256, policy, draining)
     ON ato_cluster.meta TO ato_node;
-GRANT SELECT (node_id, capacity, repositories, binding, instance_id, capabilities)
+GRANT SELECT (node_id, capacity, repositories, binding, instance_id, heartbeat, capabilities)
     ON ato_cluster.nodes TO ato_node;
 GRANT UPDATE (binding, instance_id, heartbeat, capabilities) ON ato_cluster.nodes TO ato_node;
 GRANT SELECT ON ato_cluster.tasks, ato_cluster.commands, ato_cluster.task_inputs,

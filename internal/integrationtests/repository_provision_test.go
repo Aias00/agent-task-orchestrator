@@ -33,7 +33,9 @@ func TestRepositoryProvisionControllerGrantAndReplay(t *testing.T) {
 	managed := map[ports.NodeID]bool{node.Node: true}
 	scopes := map[ports.Scope]bool{ports.ScopeControl: true, ports.ScopeMaintain: true, ports.ScopeRead: true}
 	policy, err := contract.Encode(map[string]any{
-		"nodes": map[ports.NodeID]postgres.NodeConfig{node.Node: config},
+		"nodes": map[ports.NodeID]any{node.Node: map[string]any{
+			"capacity": config.Capacity, "repositories": config.Repositories, "token_sha256": config.TokenSHA,
+		}},
 		"principals": map[string]any{
 			"operator": map[string]any{"managed_repository_nodes": managed, "scopes": []string{"control", "maintain", "read"}},
 			"tenant":   map[string]any{"grants": map[ports.NodeID][]ports.RepoAlias{node.Node: {known.Alias}}, "scopes": []string{"read"}},

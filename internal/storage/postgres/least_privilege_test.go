@@ -29,6 +29,8 @@ func TestLeastPrivilegeRolesCoversSchemaV7AndCollaboration(t *testing.T) {
 		"ato_cluster.notification_outbox",
 		"GRANT INSERT, UPDATE ON ato_cluster.board_observation TO ato_node;",
 		"GRANT USAGE ON SEQUENCE ato_cluster.board_revision TO ato_node;",
+		"GRANT UPDATE (heartbeat, binding) ON ato_cluster.nodes TO ato_controller;",
+		"GRANT SELECT (node_id, capacity, repositories, binding, instance_id, heartbeat, capabilities) ON ato_cluster.nodes TO ato_node;",
 		"GRANT UPDATE (receipt) ON ato_collaboration.collab_requests TO ato_controller;",
 		"GRANT INSERT, DELETE ON ato_collaboration.collab_resource_pending TO ato_controller;",
 	} {

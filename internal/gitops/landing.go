@@ -49,7 +49,7 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 	// linear commit. The primary checkout can switch branches before recovery.
 	prefix := "refs/ato/landed/" + string(c.Commit) + "/"
 	var record string
-	if mainOnly {
+	if c.Commit != "" && mainOnly {
 		// A prior automatic landing can target a fallback branch. Preserve
 		// its receipt for recheck when the operator later lands on main.
 		ref := prefix + "refs/heads/main"
@@ -68,7 +68,7 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 		if oid != "" {
 			record = ref + " " + string(oid)
 		}
-	} else {
+	} else if c.Commit != "" {
 		record, err = gitText(ctx, root, nil, "for-each-ref", "--count=2", "--format=%(refname) %(objectname)", prefix)
 		if err != nil {
 			return t, err
@@ -123,6 +123,9 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 	}
 	if err := directRef(ctx, root, t.ref); err != nil {
 		return t, err
+	}
+	if c.Commit == "" {
+		return t, nil
 	}
 	t.receiptRef = prefix + t.ref
 	t.syncRef = "refs/worktree/ato-pending-sync/" + string(c.Commit) + "/" + t.ref

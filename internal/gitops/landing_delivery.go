@@ -131,13 +131,17 @@ func nonFastForwardPush(raw []byte, ref string) bool {
 }
 
 func initLandingRemote(ctx context.Context, oid ports.GitOID) (string, error) {
-	root, err := os.MkdirTemp("", "ato-landing-remote-")
-	if err != nil {
-		return "", err
-	}
 	format := "sha1"
 	if len(oid) == 64 {
 		format = "sha256"
+	}
+	return initDeliveryRepository(ctx, format)
+}
+
+func initDeliveryRepository(ctx context.Context, format string) (string, error) {
+	root, err := os.MkdirTemp("", "ato-landing-remote-")
+	if err != nil {
+		return "", err
 	}
 	if _, err = git(ctx, root, nil, nil, "init", "--bare", "--template=", "--object-format="+format, "."); err != nil {
 		os.RemoveAll(root)

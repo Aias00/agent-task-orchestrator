@@ -337,6 +337,13 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			(snapshot.Reason == nil || *snapshot.Reason != ports.ErrHostFinalizationPending)
 		handoffPending := t.Desired == "run" && snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostCheckHandoffPending
 		release := idle && command == nil && !gitPending && !handoffPending && (t.PublishRun == nil || clear) && (t.Desired != "stop" || snapshot.Execution.Stop)
+		repair := t.Placement.Reserved && release && clear && t.Desired == "run" && snapshot.Status == "blocked" &&
+			snapshot.Reason != nil && *snapshot.Reason == ports.ErrLandingRepairRequired && t.Spec.Contract.CommitOnCompletion
+		if repair && w.Command != nil {
+			// A node may settle the launch command. Keep the publishing run and
+			// reservation available for the scheduler to authorize the repair.
+			clear, release = false, false
+		}
 		status := snapshot.Status
 		if gitPending || (t.PublishRun != nil && !clear) || snapshot.Execution.State == "unknown" {
 			status = "reconciling"
@@ -353,8 +360,7 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=$1::jsonb,observed_at=clock_timestamp(),status=$2,
 			reserved=CASE WHEN $3 THEN false ELSE reserved END,error=$4,input_publish_run=CASE WHEN $5 THEN NULL ELSE input_publish_run END,
 			updated_at=clock_timestamp() WHERE task_id=$6`, string(doc), status, release, w.Fault, clear, t.Task.ID)
-		if e == nil && release && clear && t.Desired == "run" && snapshot.Status == "blocked" &&
-			snapshot.Reason != nil && *snapshot.Reason == ports.ErrLandingRepairRequired && t.Spec.Contract.CommitOnCompletion {
+		if e == nil && repair && w.Command == nil {
 			queued, err := s.queueLandingRepair(ctx, tx, t, *snapshot.Execution.Run)
 			if err != nil {
 				return err

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -31,6 +32,9 @@ func (s Service) ProvisionRepository(ctx context.Context, caller ports.Caller, q
 	if err != nil {
 		return out, err
 	}
+	if credential.Contains(remote) {
+		return out, contract.Error(ports.ErrInvalidRepo, nil)
+	}
 	for _, secret := range s.protectedValues() {
 		if secret != "" && contains(remote, secret) {
 			return out, contract.Error(ports.ErrInvalidRepo, nil)
@@ -49,14 +53,14 @@ func (s Service) ProvisionRepository(ctx context.Context, caller ports.Caller, q
 	if err != nil {
 		return out, err
 	}
-	if !node.Current || !node.Ready {
-		return out, contract.Error(ports.ErrNodeUnavailable, nil)
-	}
 	contract.NoteIntent(ctx, intent)
 	request := ports.ManagedRepository{Owner: caller.Principal, Alias: contract.ManagedRepoAlias(caller.Principal, remote), Remote: remote}
 	call, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	return store.ProvisionRepository(call, intent, node.Binding, request, func(c context.Context) (ports.Repository, error) {
+		if !node.Current || !node.Ready {
+			return ports.Repository{}, contract.Error(ports.ErrNodeUnavailable, nil)
+		}
 		return rpc.ProvisionRepository(c, node.Binding, request)
 	})
 }

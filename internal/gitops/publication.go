@@ -155,8 +155,10 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 		}
 	}
 	c.Ref, c.Expected, c.Tree, c.Commit = branchRef(taskID(wt.Task)), expected, tree, commit
-	if err == nil && plan != nil {
-		err = r.writeLandingRepair(wt, string(c.Commit)+".repair", *plan)
+	if plan != nil {
+		if err := r.writeLandingRepair(wt, string(c.Commit)+".repair", *plan); err != nil {
+			return c, err
+		}
 	}
 	return c, nil
 }
