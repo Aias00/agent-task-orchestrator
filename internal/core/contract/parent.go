@@ -42,12 +42,21 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 		return nil, err
 	}
 	preview["dependency_graph"] = graph
-	if hints := CompareChildren(d.Children); len(hints) > 0 {
+	hints := CompareChildren(d.Children)
+	if len(hints) > 0 {
 		raw, err := json.Marshal(hints)
 		if err != nil {
 			return nil, err
 		}
 		preview["scope_comparisons"] = json.RawMessage(raw)
+	}
+	if d.AutoParallel {
+		plan, err := parallelPlanPreview(d, hints)
+		if err != nil {
+			return nil, err
+		}
+		preview["max_parallel"] = ports.ParentParallelAuto
+		preview["parallel_plan"] = plan
 	}
 	if d.Integration == nil {
 		order := make([]string, 0, len(d.Children))
