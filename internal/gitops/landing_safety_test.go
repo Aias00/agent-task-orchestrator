@@ -12,6 +12,37 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+func TestLandingCheckoutConflictEvidence(t *testing.T) {
+	target := landingTarget{
+		candidate: "0123456789012345678901234567890123456789",
+		ref:       "refs/heads/main",
+		head:      "1111111111111111111111111111111111111111",
+		witness:   "2222222222222222222222222222222222222222",
+	}
+	for _, test := range []struct {
+		name, category, recovery string
+	}{
+		{name: "target moved", category: landingConflictTargetMoved, recovery: "reconcile_landing_receipt"},
+		{name: "dirty worktree", category: landingConflictDirty, recovery: "preserve_host_worktree"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := landingCheckoutConflict(target, test.category, "checkout conflict", "3333333333333333333333333333333333333333")
+			var api *ports.APIError
+			if !errors.As(err, &api) || api.Conflict == nil || api.Conflict.Category != test.category ||
+				api.Conflict.Candidate != target.candidate || api.Conflict.TargetRef != target.ref ||
+				api.Conflict.TargetHead != "3333333333333333333333333333333333333333" ||
+				api.Conflict.Receipt == nil || api.Conflict.Recovery != test.recovery {
+				t.Fatalf("checkout conflict evidence: %+v", err)
+			}
+		})
+	}
+	err := landingIndexRecoveryConflict(candidateIndexLockPrefix + string(target.candidate))
+	var api *ports.APIError
+	if !errors.As(err, &api) || api.Conflict == nil || api.Conflict.Category != landingConflictDirty || api.Conflict.Candidate != target.candidate {
+		t.Fatalf("index recovery evidence: %+v", err)
+	}
+}
+
 func TestManualEmptyProductStillRequiresEligibleMain(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires Git fixtures")

@@ -422,7 +422,9 @@ func TestPublishPrimaryBranch(t *testing.T) {
 			if dirty {
 				var api *ports.APIError
 				data, readErr := os.ReadFile(filepath.Join(f.root, "hello.txt"))
-				if !errors.As(err, &api) || api.Code != ports.ErrHostGitConflict || pub.State != ports.EffectRejected ||
+				if !errors.As(err, &api) || api.Code != ports.ErrHostGitConflict || api.Conflict == nil ||
+					api.Conflict.Category != landingConflictDirty || api.Conflict.Candidate != f.c.Commit ||
+					api.Conflict.TargetRef != "refs/heads/main" || api.Conflict.TargetHead != f.c.Expected || pub.State != ports.EffectRejected ||
 					f.git("rev-parse", "HEAD") != string(f.c.Expected) || readErr != nil || string(data) != "mine\n" {
 					t.Fatalf("dirty branch switch: %+v, %v", pub, err)
 				}
