@@ -16,6 +16,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func fixtureCodexBatchHelp() ports.ProcessResult {
+	return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited,
+		Stdout: []byte("Usage: codex exec [OPTIONS] --sandbox --json --output-schema --output-last-message")}
+}
+
 func TestC17ProviderPolicyAndPreExecFailure(t *testing.T) {
 	root := isolated(t)
 	work, run := filepath.Join(root, "work"), filepath.Join(root, "run")
@@ -24,6 +29,9 @@ func TestC17ProviderPolicyAndPreExecFailure(t *testing.T) {
 	must(t, os.WriteFile(binary, []byte("fixture, never executed"), 0700))
 	calls := 0
 	executor := fixtureExec(func(_ context.Context, r ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+		if r.Role == ports.ProcessProbe {
+			return fixtureCodexBatchHelp(), nil
+		}
 		calls++
 		for _, v := range []string{binary, "--sandbox", "workspace-write", "mcp_servers.configured.enabled=false", "sandbox_workspace_write.network_access=false"} {
 			if !slices.Contains(r.Argv, v) {

@@ -394,7 +394,12 @@ func fixtureEnvironmentExecutable(t *testing.T, root, mode string) string {
 	must(t, err)
 	path := filepath.Join(root, "fixture-"+mode)
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	script := "#!/bin/sh\nexport ATO_RUN_ENVIRONMENT_FIXTURE=" + quote(mode) +
+	script := `#!/bin/sh
+if [ "$1" = app-server ] && [ "$2" = --help ]; then
+    printf '%s\n' 'Usage: codex app-server [OPTIONS] --listen stdio://'
+    exit 0
+fi
+export ATO_RUN_ENVIRONMENT_FIXTURE=` + quote(mode) +
 		"\nexec " + quote(binary) + " -test.run='^TestRunEnvironment$'\n"
 	must(t, os.WriteFile(path, []byte(script), 0700))
 	return path

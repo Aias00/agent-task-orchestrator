@@ -120,7 +120,7 @@ func TestProviderMigrationBatchStreamsAndVendorTerminal(t *testing.T) {
 						return ports.ProcessResult{Code: code, ExitCode: &exit, Cleanup: ports.ProcessExited, Stdout: []byte(stdout), Stderr: []byte(stderr)}, processErr
 					}
 					a := Adapter{Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{kind: fixtureExecutable(t)}},
-						Exec: recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+						Exec: recordedExec{workerHelp: kind, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 							return run(cmd)
 						}},
 						Sandbox: migrationSandbox{run: func(q ports.SandboxRequest, cmd ports.ExecRequest) (ports.ProcessResult, error) {
@@ -172,7 +172,7 @@ func TestProviderMigrationReviewStreamsAndReadOnly(t *testing.T) {
 				return ports.ProcessResult{ExitCode: &exit, Cleanup: ports.ProcessExited, Stdout: []byte(secret), Stderr: []byte("timeout")}, context.DeadlineExceeded
 			}
 			a := Adapter{Config: Config{Env: []string{"ATO_TEST_API_KEY=" + secret}, Executables: map[ports.ProviderKind]string{kind: fixtureExecutable(t)}},
-				Exec: recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+				Exec: recordedExec{workerHelp: kind, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 					return run(cmd)
 				}},
 				Sandbox: migrationSandbox{run: func(q ports.SandboxRequest, cmd ports.ExecRequest) (ports.ProcessResult, error) {
@@ -442,7 +442,7 @@ func TestProviderMigrationCodexFrozenFlags(t *testing.T) {
 				"-c", "sandbox_workspace_write.network_access=true", "-c", `sandbox_workspace_write.writable_roots=["/"]`,
 				"--dangerously-bypass-approvals-and-sandbox", "-c", `model="o3"`}
 			a := Adapter{Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}},
-				Exec: recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+				Exec: recordedExec{workerHelp: ports.ProviderCodex, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 					if argValue(cmd.Argv, "--sandbox") != string(mode) || !slices.Contains(cmd.Argv, `approval_policy="never"`) ||
 						!slices.Contains(cmd.Argv, `model="o3"`) || (slices.Contains(cmd.Argv, "sandbox_workspace_write.network_access=false") != (mode == ports.SandboxWorkspaceWrite)) ||
 						(slices.Contains(cmd.Argv, "sandbox_workspace_write.writable_roots=[]") != (mode == ports.SandboxWorkspaceWrite)) || slices.Contains(cmd.Argv, "danger-full-access") {

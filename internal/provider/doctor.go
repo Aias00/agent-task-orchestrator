@@ -2,9 +2,9 @@ package provider
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -32,6 +32,11 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), selected...),
 		Diagnostics: []ports.CapabilityDiagnostic{}, Witnesses: []ports.CapabilityWitness{}}
 	versions := map[string]*string{}
+	type workerProtocol struct {
+		kind      ports.ProviderKind
+		transport ports.WorkerTransport
+	}
+	selections := map[workerProtocol]workerSelection{}
 	for _, d := range out.Declarations {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -39,6 +44,7 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 		now := timeNow()
 		report := ports.CapabilityDiagnostic{Declaration: d, At: &now}
 		exe := ""
+		var worker *workerSelection
 		switch d.Provider {
 		case ports.ProviderACPX:
 			if host, configured := a.acpHost(""); configured {
@@ -49,8 +55,15 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 			}
 		case ports.ProviderDSH:
 			cfg, err := a.dshSettings("", "")
-			if err == nil {
+			if err != nil {
+				report.Detail = "DSH worker is unconfigured or its explicit installation settings are invalid."
+			} else {
 				exe = cfg.Executable
+				if probeIdentity && !req.ProbeVersions {
+					available := false
+					report.Available = &available
+					report.Detail = "DSH requires a matching package fingerprint, configured model and credential, and a verified sandbox mode. Run doctor with version probing."
+				}
 				if req.ProbeVersions {
 					fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{}, nil)
 					if err == nil {
@@ -58,8 +71,9 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 						report.Version = &version
 						report.Detail = dshFingerprintDetail(fingerprint)
 						available := false
+						hasCredential := a.dshCredential(cfg) != ""
 						for _, mode := range []ports.SandboxMode{ports.SandboxReadOnly, ports.SandboxWorkspaceWrite} {
-							if cfg.VerifiedModes[mode] != fingerprint || a.dshCredential(cfg) == "" || a.Sandbox == nil || a.Inspector == nil {
+							if cfg.VerifiedModes[mode] != fingerprint || !hasCredential || a.Sandbox == nil || a.Inspector == nil {
 								continue
 							}
 							sandbox, err := a.Sandbox.Diagnose(ctx, ports.SandboxRequest{Role: d.Role, Provider: d.Provider,
@@ -79,18 +93,30 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 				}
 			}
 		default:
-			exe = a.ResolveExecutable(d.Provider)
+			if d.Role == ports.ProcessWorker {
+				key := workerProtocol{d.Provider, ports.WorkerTransport(d.Protocol)}
+				selection, checked := selections[key]
+				if !checked {
+					selection = a.selectWorker(ctx, key.kind, key.transport, probeIdentity)
+					selections[key] = selection
+				}
+				worker = &selection
+				exe, report.Detail = worker.path, worker.detail
+			} else {
+				exe = a.ResolveExecutable(d.Provider)
+			}
 		}
 		installed := exe != ""
-		report.Installed = &installed
-		if d.Provider == ports.ProviderCursor && probeIdentity {
-			if code, detail := a.cursorPreflight(ctx, exe); code != ok {
+		if worker != nil {
+			installed = worker.installed
+			if worker.code != ok {
 				available := false
-				report.Available, report.Reason, report.Detail = &available, &code, detail
+				report.Installed, report.Available, report.Reason = &installed, &available, &worker.code
 				out.Diagnostics = append(out.Diagnostics, report)
 				continue
 			}
 		}
+		report.Installed = &installed
 		if !installed {
 			reason := noExecutable
 			if d.Provider == ports.ProviderACPX || d.Provider == ports.ProviderDSH {
@@ -99,20 +125,13 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 			available := false
 			report.Available, report.Reason = &available, &reason
 		} else {
-			report.Path = &exe
-			if d.Provider == ports.ProviderCodex && d.Role == ports.ProcessWorker {
-				if component := codexWorkerComponent(exe); component != "" {
-					available, reason := false, noExecutable
-					report.Available, report.Reason = &available, &reason
-					report.Detail = "Missing or invalid standalone Codex worker component: " + filepath.Base(component)
-					out.Diagnostics = append(out.Diagnostics, report)
-					continue
-				}
+			if !containsSecret([]byte(exe), a.secrets()) && !strings.ContainsFunc(exe, unicode.IsControl) {
+				report.Path = &exe
 			}
 			if req.ProbeVersions && d.Provider != ports.ProviderDSH && d.Provider != ports.ProviderACPX {
 				version, done := versions[exe]
 				if !done {
-					version = a.version(ctx, exe)
+					version = a.version(ctx, exe, d.Provider)
 					versions[exe] = version
 				}
 				report.Version = version
@@ -161,18 +180,10 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 	return out, ctx.Err()
 }
 
-func (a Adapter) version(ctx context.Context, exe string) *string {
-	if a.Exec == nil {
-		return nil
-	}
-	short, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := command(ports.ProcessProbe, filepath.Dir(exe), Environment(a.environment(), a.Config.TransportCredentialNames, a.Config.TransportCredentialValues),
-		[]string{exe, "--version"}, "")
-	cmd.MaxOutputBytes = 4096
-	r, err := a.Exec.Run(short, cmd, ports.ExecHooks{})
-	version := strings.TrimSpace(string(r.Stdout))
-	if executionCode(r, err) != ok || r.Truncated || len(version) > 512 || version == "" ||
+func (a Adapter) version(ctx context.Context, exe string, kind ports.ProviderKind) *string {
+	stdout, _, code := a.probeExecutable(ctx, exe, kind, []string{"--version"}, 4096)
+	version := strings.TrimSpace(string(stdout))
+	if code != ok || len(version) > 512 || version == "" || strings.ContainsFunc(version, unicode.IsControl) ||
 		containsSecret([]byte(version), a.secrets()) {
 		return nil
 	}
@@ -267,7 +278,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 					verified[decl] = true
 					return nil
 				}
-				if kind == ports.ProviderCodex && role == ports.ProcessWorker && d.Path != nil && d.Reason != nil && *d.Reason == noExecutable {
+				if kind == ports.ProviderCodex && role == ports.ProcessWorker && d.Installed != nil && *d.Installed && d.Reason != nil && *d.Reason == noExecutable {
 					return contract.ErrorDetail(ports.ErrUnsupportedCapability, nil, d.Detail)
 				}
 			}

@@ -111,7 +111,7 @@ func TestRuntimeAppServerSyntheticPeer(t *testing.T) {
 			off := false
 			req.Sandbox.NetworkAccess = &off
 			binary := filepath.Join(t.TempDir(), "fixture-codex")
-			if err := os.WriteFile(binary, append([]byte("#!"+node+"\n"), script...), 0700); err != nil {
+			if err := os.WriteFile(binary, append([]byte("#!"+node+"\nif (process.argv.includes('--help')) { console.log('Usage: codex app-server [OPTIONS] --listen stdio://'); process.exit(0); }\n"), script...), 0700); err != nil {
 				t.Fatal(err)
 			}
 			home := t.TempDir()

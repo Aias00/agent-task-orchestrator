@@ -117,7 +117,7 @@ func TestObserverNativeTurnDeadlinePolicy(t *testing.T) {
 					}
 					return nil
 				}}
-				a := Adapter{Exec: recordedExec{start: func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
+				a := Adapter{Exec: recordedExec{workerHelp: ports.ProviderCodex, start: func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
 					return child, nil
 				}},
 					Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: exe},

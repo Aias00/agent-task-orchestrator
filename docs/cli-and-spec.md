@@ -144,16 +144,9 @@ Omit legacy timeout metadata on new runs. Inspect historical values in `ato stat
 
 The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [internal/provider/assets/pi-path-guard.mjs](../internal/provider/assets/pi-path-guard.mjs)).
 
-Cursor is supported only as a worker (`"agent": {"kind": "cursor"}`), with no
-Cursor coordinator/controller or reviewer. Executable lookup uses `ATO_CURSOR_BIN`,
-then `CTASK_CURSOR_BIN`, then `cursor-agent` on PATH or in the managed CLI directory;
-it does not select a generic `agent` binary or shell alias. The worker and
-`ato agent doctor` check Cursor identity and batch support using `--help`. If the
-resolved executable identifies another provider, the task blocks before prompt
-delivery with `PROVIDER_EXECUTABLE_MISMATCH`. Correct PATH on the execution host
-or set `ATO_CURSOR_BIN` to the Cursor CLI. Unavailable executables report
-`EXECUTABLE_UNAVAILABLE`. Unverified or timed-out probes report
-`PROVIDER_PROBE_FAILED` or `PROVIDER_PROBE_TIMEOUT`.
+Cursor is supported as a worker (`"agent": {"kind": "cursor"}`). See
+[worker executable discovery](workers.md#worker-executable-discovery) for lookup,
+pinning, and diagnostics.
 
 Set `ATO_SUBMISSION_KIND=cursor` for Cursor submissions to suppress ambient Codex origin IDs.
 Optional model names support parameter lists, for example

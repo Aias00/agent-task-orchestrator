@@ -175,47 +175,6 @@ func (a Adapter) env(run string) []string {
 	})
 }
 
-// ResolveExecutable finds a provider CLI using the host override, PATH and managed CLI directory.
-func (a Adapter) ResolveExecutable(kind ports.ProviderKind) string {
-	env := a.environment()
-	name := string(kind)
-	if kind == ports.ProviderCursor {
-		name = "cursor-agent"
-	}
-	binary := a.Config.Executables[kind]
-	for _, prefix := range []string{"ATO_", "CTASK_"} {
-		if binary == "" {
-			binary = envValue(env, prefix+strings.ToUpper(string(kind))+"_BIN")
-		}
-	}
-	explicit := binary != ""
-	if binary == "" {
-		binary = name
-	}
-	candidates := []string{binary}
-	if !strings.ContainsRune(binary, filepath.Separator) {
-		candidates = nil
-		for _, dir := range filepath.SplitList(envValue(env, "PATH")) {
-			if filepath.IsAbs(dir) {
-				candidates = append(candidates, filepath.Join(dir, binary))
-			}
-		}
-	}
-	if !explicit {
-		managed := a.Config.ManagedBin
-		if managed == "" {
-			managed = filepath.Join(envValue(env, "HOME"), ".local/share/ctask-agent-clis/node_modules/.bin")
-		}
-		candidates = append(candidates, filepath.Join(managed, name))
-	}
-	for _, candidate := range candidates {
-		if path := regularPath(candidate, true); path != "" {
-			return path
-		}
-	}
-	return ""
-}
-
 func regularPath(path string, executable bool) string {
 	if !filepath.IsAbs(path) {
 		return ""
@@ -387,20 +346,17 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 	if req.Agent.Kind == ports.ProviderDSH {
 		return a.runDSH(ctx, req)
 	}
-	exe := a.ResolveExecutable(req.Agent.Kind)
-	if req.Agent.Kind == ports.ProviderCursor {
-		if code, detail := a.cursorPreflight(ctx, exe); code != ok {
-			out := workerFailure(ports.WorkerBlocked, code, detail, nil)
-			out.NextStep = detail
-			return out, nil
-		}
-	} else if exe == "" {
-		return workerFailure(ports.WorkerBlocked, noExecutable, "Worker executable is unavailable.", nil), nil
+	selection := a.selectWorker(ctx, req.Agent.Kind, req.Agent.Transport, true)
+	if err := ctx.Err(); err != nil {
+		return ports.WorkerResult{}, err
 	}
+	if selection.code != ok {
+		out := workerFailure(ports.WorkerBlocked, selection.code, selection.detail, nil)
+		out.NextStep = selection.detail
+		return out, nil
+	}
+	exe := selection.path
 	if req.Agent.Kind == ports.ProviderCodex {
-		if component := codexWorkerComponent(exe); component != "" {
-			return workerFailure(ports.WorkerBlocked, noExecutable, "Missing or invalid standalone Codex worker component.", nil), nil
-		}
 		// Apply the host default to the launch after checking the frozen selection.
 		if req.Agent.Model == nil && a.Config.CodexDefaultModel != "" {
 			req.Agent.Model = &a.Config.CodexDefaultModel

@@ -143,11 +143,15 @@ func TestDSHTerminalBindsNativeSession(t *testing.T) {
 
 type recordedExec struct {
 	ports.Exec
-	run   func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error)
-	start func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error)
+	workerHelp ports.ProviderKind
+	run        func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error)
+	start      func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error)
 }
 
 func (f recordedExec) Run(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+	if f.workerHelp != "" && req.Role == ports.ProcessProbe && slices.Contains(req.Argv, "--help") {
+		return successfulCursorHelp(fixtureWorkerHelp(f.workerHelp, req.Argv)), nil
+	}
 	return f.run(ctx, req, hooks)
 }
 
@@ -208,7 +212,7 @@ func TestCodexCompletionSurvivesTempCleanupFailure(t *testing.T) {
 	req := workerRequest(t, ports.ProviderCodex, ports.WorkerBatch)
 	a := Adapter{Config: Config{Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}, CodexLocalSockets: []string{}}}
 	var tmp string
-	a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+	a.Exec = recordedExec{workerHelp: ports.ProviderCodex, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		tmp = envValue(cmd.Env, "TMPDIR")
 		if !strings.HasPrefix(filepath.Base(tmp), "ato-w-") {
 			t.Fatalf("expected private worker directory, got %q", tmp)
@@ -249,7 +253,7 @@ func TestCodexBatchUsesFrozenRoleAndFlags(t *testing.T) {
 	network := false
 	req.Sandbox.NetworkAccess = &network
 	modelFlag := `model="synthetic-selected"`
-	a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+	a.Exec = recordedExec{workerHelp: ports.ProviderCodex, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		calls++
 		flags := strings.Join(cmd.Argv, " ")
 		if cmd.Role != ports.ProcessWorker || !cmd.NewSession || string(cmd.Stdin) != req.Prompt ||
@@ -387,7 +391,7 @@ func TestRetryLineageAppServerTerminalCauses(t *testing.T) {
 			child := &appChild{work: work, stdout: &bytes.Buffer{}, model: tt.model,
 				turnError: map[string]any{"message": tt.diagnostic, "codexErrorInfo": tt.info}}
 			req.Hooks.Event = func(context.Context, ports.ProviderEvent) error { return nil }
-			a := Adapter{Exec: recordedExec{start: func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
+			a := Adapter{Exec: recordedExec{workerHelp: ports.ProviderCodex, start: func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ChildProcess, error) {
 				return child, nil
 			}}, Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}}}
 			got, err := a.RunWorker(t.Context(), req)
@@ -461,7 +465,7 @@ func TestAppServerTerminalBeforeReply(t *testing.T) {
 		return nil
 	}
 	var shortTmp string
-	a := Adapter{Exec: recordedExec{start: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ChildProcess, error) {
+	a := Adapter{Exec: recordedExec{workerHelp: ports.ProviderCodex, start: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ChildProcess, error) {
 		if cmd.Argv[1] != "app-server" || !slices.Equal(cmd.Argv[len(cmd.Argv)-2:], []string{"--listen", "stdio://"}) ||
 			!slices.Contains(cmd.Argv, "mcp_servers.present.enabled=false") || strings.Contains(strings.Join(cmd.Argv, " "), "synthetic-config-token") {
 			t.Fatalf("unexpected transport argv: %v", cmd.Argv)

@@ -91,7 +91,7 @@ func TestClusterReviewEnvironmentAndWorkerDiagnostics(t *testing.T) {
 			a.Config.Env = append(a.Config.Env, env...)
 			a.Config.Env = append(a.Config.Env, "FIXTURE_API_KEY="+secret)
 			a.Config.CodexHome = fixtureWorkerCodexHome(t)
-			a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+			a.Exec = recordedExec{workerHelp: kind, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 				s.commands = append(s.commands, cmd)
 				return s.process, nil
 			}}

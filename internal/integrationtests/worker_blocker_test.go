@@ -35,6 +35,9 @@ func TestWorkerBlockerOGO01(t *testing.T) {
 	// output file and the normal runtime settles the task.
 	adapter := provider.Adapter{
 		Exec: fixtureExec(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+			if req.Role == ports.ProcessProbe {
+				return fixtureCodexBatchHelp(), nil
+			}
 			output := slices.Index(req.Argv, "-o")
 			if output < 0 || output+1 >= len(req.Argv) {
 				t.Fatalf("worker argv has no output path: %v", req.Argv)

@@ -49,6 +49,10 @@ func TestRetryWorkerModelPrecedenceReachesCLI(t *testing.T) {
 	}
 	bin, transcript := filepath.Join(root, "codex-fixture"), filepath.Join(root, "argv")
 	write(bin, `#!/bin/sh
+if [ "$1" = exec ] && [ "$2" = --help ]; then
+    printf '%s\n' 'Usage: codex exec [OPTIONS] --sandbox --json --output-schema --output-last-message'
+    exit 0
+fi
 printf '%s\n' "$@" > "$ATO_FIXTURE_TRANSCRIPT"
 while [ "$#" -gt 0 ]; do
     if [ "$1" = "-o" ]; then

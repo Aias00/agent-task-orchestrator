@@ -53,7 +53,13 @@ func newRuntimeCLI(t *testing.T, script string) runtimeCLI {
 	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	// The subprocess helper receives this through the process environment,
 	// and every provider path points to the synthetic command.
-	requireNoError(t, os.WriteFile(provider, []byte("#!/bin/sh\n"+script), 0700))
+	const preflight = `#!/bin/sh
+if [ "$1" = exec ] && [ "$2" = --help ]; then
+    printf '%s\n' 'Usage: codex exec [OPTIONS] --sandbox --json --output-schema --output-last-message'
+    exit 0
+fi
+`
+	requireNoError(t, os.WriteFile(provider, []byte(preflight+script), 0700))
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "git", args...)

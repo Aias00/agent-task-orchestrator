@@ -90,7 +90,7 @@ func TestPanelsNativeReviewSchemasAndSessionBinding(t *testing.T) {
 			}
 			a := Adapter{Config: Config{Env: []string{"CODEX_THREAD_ID=parent-codex", "ANTIGRAVITY_CONVERSATION_ID=parent-agy"},
 				Executables: map[ports.ProviderKind]string{kind: fixtureExecutable(t)}},
-				Exec: recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+				Exec: recordedExec{workerHelp: kind, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 					if kind != ports.ProviderCodex {
 						t.Fatal("AGY bypassed the outer sandbox")
 					}
