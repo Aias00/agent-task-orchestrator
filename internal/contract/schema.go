@@ -24,11 +24,15 @@ func submissionSchema(cluster bool) object {
 	worker := fields["worker_contract"].(object)
 	dagWorker := combine(worker, object{"properties": combine(worker["properties"].(object),
 		object{"commit_on_completion": object{"type": "boolean", "const": false, "default": false}})})
+	childWorker := withCriterionProperties(dagWorker, object{
+		"covers_parent": combine(arrayRule(memberRule, 1, 64), object{"uniqueItems": true}),
+	})
+	parentWorker := withCriterionProperties(dagWorker, object{"final_only": object{"type": "boolean", "const": true}})
 	childProps := object{"child_key": memberRule, "depends_on": combine(arrayRule(memberRule, 0, 64), object{"uniqueItems": true}),
-		"worker_contract": dagWorker, "reviewer": fields["reviewer"]}
+		"worker_contract": childWorker, "reviewer": fields["reviewer"]}
 	childReq := []string{"child_key", "depends_on", "worker_contract"}
 	parentProps := object{"schema_version": fields["schema_version"], "repo": fields["repo"], "base_ref": fields["base_ref"],
-		"worker_contract": dagWorker, "reviewer": fields["reviewer"], "guardrails": fields["guardrails"],
+		"worker_contract": parentWorker, "reviewer": fields["reviewer"], "guardrails": fields["guardrails"],
 		"max_parallel": intRule(1, 16)}
 	parentReq := parentRequired
 	if cluster {
@@ -40,7 +44,9 @@ func submissionSchema(cluster bool) object {
 	parentProps["children"] = arrayRule(schema(childProps, childReq...), 1, 64)
 	parent := schema(parentProps, parentReq...)
 	variants := []object{single, parent}
-	props := combine(parentProps, fields)
+	props := combine(parentProps, fields, object{"worker_contract": withCriterionProperties(worker, object{
+		"final_only": object{"type": "boolean", "const": true},
+	})})
 	required := taskRequired
 	if !cluster {
 		workspace := object{"schema_version": fields["schema_version"], "worker_contract": dagWorker,
@@ -51,6 +57,15 @@ func submissionSchema(cluster bool) object {
 	}
 	return combine(schema(props, required...), object{"oneOf": variants,
 		"description": "An isolated standalone task or a Git-backed task graph."})
+}
+
+func withCriterionProperties(worker, extra object) object {
+	props := worker["properties"].(object)
+	acceptance := props["acceptance"].(object)
+	criterion := acceptance["items"].(object)
+	criterion = combine(criterion, object{"properties": combine(criterion["properties"].(object), extra)})
+	acceptance = combine(acceptance, object{"items": criterion})
+	return combine(worker, object{"properties": combine(props, object{"acceptance": acceptance})})
 }
 
 func specProperties() object {

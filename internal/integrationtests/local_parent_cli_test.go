@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -134,5 +135,177 @@ func TestLocalParentCLIValidateAndReplay(t *testing.T) {
 	must(t, err)
 	if !reflect.DeepEqual(ids, []ports.TaskID{receipt.Task.ID}) {
 		t.Fatalf("expected only the original parent, got %v", ids)
+	}
+}
+
+func TestParentValidateEvidencePlan(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("set ATO_INTEGRATION_GIT=1 to enable isolated Git fixtures")
+	}
+	f, raw := prepareGitGraph(t, 2, "true", false, graphChild{name: "beta"}, graphChild{name: "alpha"})
+	f.app.Codec = f.executor.Codec
+	services := &host.Services{App: f.app, Queries: f.queries}
+	specPath := filepath.Join(f.root, "parent.json")
+	validate := func(t *testing.T, spec map[string]any, wantCode ports.ErrorCode) envelope.Result {
+		t.Helper()
+		encoded, err := json.Marshal(spec)
+		must(t, err)
+		must(t, os.WriteFile(specPath, encoded, 0o600))
+		var out, stderr bytes.Buffer
+		exit := cli.Run(f.ctx, cli.Options{Host: services, Gateway: f.gw, Out: &out, Err: &stderr},
+			[]string{"project", "validate", "--repo", f.repo.Root, "--spec", specPath})
+		reply := decode[envelope.Result](t, out.Bytes())
+		requireReply(t, reply, wantCode)
+		want := 0
+		if wantCode != "" {
+			want = envelope.ExitCode(wantCode)
+		}
+		if exit != want {
+			t.Fatalf("validate exit = %d, want %d. stderr: %s", exit, want, &stderr)
+		}
+		return reply
+	}
+
+	type contribution struct {
+		ChildKey    string              `json:"child_key"`
+		CriterionID string              `json:"criterion_id"`
+		Kind        ports.CriterionKind `json:"kind"`
+	}
+	type planEntry struct {
+		ID            string              `json:"criterion_id"`
+		Kind          ports.CriterionKind `json:"kind"`
+		Status        string              `json:"status"`
+		Hint          string              `json:"hint"`
+		Contributions []contribution      `json:"contributions"`
+	}
+	type preview struct {
+		Digest       ports.SHA256      `json:"spec_sha256"`
+		EvidencePlan []planEntry       `json:"evidence_plan"`
+		Order        []string          `json:"order"`
+		Acceptance   []ports.Criterion `json:"acceptance"`
+		Children     []struct {
+			Key        string            `json:"child_key"`
+			Acceptance []ports.Criterion `json:"acceptance"`
+		} `json:"children"`
+	}
+
+	spec := decode[map[string]any](t, raw)
+	spec["repo"] = f.repo.Root
+	t.Run("legacy", func(t *testing.T) {
+		reply := validate(t, spec, "")
+		fields := decode[map[string]json.RawMessage](t, reply.Data)
+		delete(fields, "evidence_plan")
+		wantKeys := []string{"valid", "role", "repo", "spec_sha256", "base_commit", "max_parallel",
+			"execution_policy", "execution_deadline", "backend", "order"}
+		if len(fields) != len(wantKeys) {
+			t.Fatalf("legacy summary fields changed: %s", reply.Data)
+		}
+		for _, key := range wantKeys {
+			if _, present := fields[key]; !present {
+				t.Fatalf("legacy summary lost %q: %s", key, reply.Data)
+			}
+		}
+		got := decode[preview](t, reply.Data)
+		if !reflect.DeepEqual(got.Order, []string{"alpha", "beta"}) ||
+			len(got.EvidencePlan) != 1 || got.EvidencePlan[0].ID != "check" ||
+			got.EvidencePlan[0].Status != "unmapped" || got.EvidencePlan[0].Hint == "" {
+			t.Fatalf("legacy plan inferred a mapping from identical criterion IDs: %s", reply.Data)
+		}
+	})
+
+	worker := spec["worker_contract"].(map[string]any)
+	marker := filepath.Join(f.root, "check-executed")
+	check := worker["acceptance"].([]any)[0].(map[string]any)
+	check["description"] = "Run at final acceptance"
+	check["checks"] = [][]string{{"/bin/sh", "-c", "touch \"$1\"", "fixture", marker}}
+	worker["acceptance"] = []any{
+		map[string]any{"id": "integrated", "kind": "manual", "description": "Verify the integration"},
+		map[string]any{"id": "final-review", "kind": "manual", "description": "Review the integrated product", "final_only": true},
+		check,
+	}
+	children := spec["children"].([]any)
+	beta := children[0].(map[string]any)["worker_contract"].(map[string]any)
+	betaCriterion := beta["acceptance"].([]any)[0].(map[string]any)
+	betaCriterion["covers_parent"] = []string{"integrated"}
+	alpha := children[1].(map[string]any)["worker_contract"].(map[string]any)
+	alpha["acceptance"] = append(alpha["acceptance"].([]any), map[string]any{
+		"id": "inspect", "kind": "manual", "description": "Inspect alpha", "covers_parent": []string{"integrated"},
+	})
+	alpha["acceptance"].([]any)[0].(map[string]any)["covers_parent"] = []string{"integrated"}
+	t.Run("declared_plan", func(t *testing.T) {
+		reply := validate(t, spec, "")
+		got := decode[preview](t, reply.Data)
+		if len(got.EvidencePlan) != 3 {
+			t.Fatalf("preview lost a parent acceptance criterion: %s", reply.Data)
+		}
+		hint := got.EvidencePlan[2].Hint
+		want := []planEntry{
+			{ID: "integrated", Kind: ports.ManualCriterion, Status: "child_mapped", Contributions: []contribution{
+				{ChildKey: "alpha", CriterionID: "check", Kind: ports.CommandCriterion},
+				{ChildKey: "alpha", CriterionID: "inspect", Kind: ports.ManualCriterion},
+				{ChildKey: "beta", CriterionID: "check", Kind: ports.CommandCriterion},
+			}},
+			{ID: "final-review", Kind: ports.ManualCriterion, Status: "final_only", Contributions: []contribution{}},
+			{ID: "check", Kind: ports.CommandCriterion, Status: "unmapped", Hint: hint, Contributions: []contribution{}},
+		}
+		if !reflect.DeepEqual(got.EvidencePlan, want) || !strings.Contains(hint, "covers_parent") || !strings.Contains(hint, "final_only") {
+			t.Fatalf("unexpected evidence plan: %s", reply.Data)
+		}
+		if len(got.Acceptance) != 3 || !got.Acceptance[1].FinalOnly || len(got.Children) != 2 || got.Children[0].Key != "alpha" ||
+			len(got.Children[0].Acceptance) != 2 ||
+			!reflect.DeepEqual(got.Children[0].Acceptance[0].Checks, [][]string{{"/bin/sh", "-c", "test -f alpha.txt"}}) {
+			t.Fatalf("summary lost the verification details: %s", reply.Data)
+		}
+		source, err := os.ReadFile(specPath)
+		must(t, err)
+		definition, err := f.executor.Codec.NormalizeParent(f.ctx, ports.SpecNormalization{
+			Source: ports.SpecSource{LocalRepoPath: f.repo.Root, RawSpec: source},
+		})
+		must(t, err)
+		if got.Digest != definition.Digest {
+			t.Fatalf("preview digest = %s, dispatch digest = %s", got.Digest, definition.Digest)
+		}
+		reloaded, err := contract.ReadFrozenParent(definition.Document, definition.Digest, definition.Spec.Repo)
+		must(t, err)
+		if !reflect.DeepEqual(reloaded.Spec.Contract.Acceptance, got.Acceptance) {
+			t.Fatalf("frozen parent acceptance differs from the preview: %+v", reloaded.Spec.Contract.Acceptance)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		refs []string
+	}{
+		{name: "unknown_reference", refs: []string{"absent"}},
+		{name: "duplicate_reference", refs: []string{"integrated", "integrated"}},
+		{name: "conflicting_final_only_reference", refs: []string{"final-review"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			betaCriterion["covers_parent"] = tc.refs
+			validate(t, spec, ports.ErrInvalidSpec)
+		})
+	}
+	betaCriterion["covers_parent"] = []string{"integrated"}
+	t.Run("invalid_final_only", func(t *testing.T) {
+		betaCriterion["final_only"] = true
+		validate(t, spec, ports.ErrInvalidSpec)
+		delete(betaCriterion, "final_only")
+		check["final_only"] = false
+		validate(t, spec, ports.ErrInvalidSpec)
+		delete(check, "final_only")
+		standalone := map[string]any{
+			"schema_version": spec["schema_version"], "repo": spec["repo"], "base_ref": spec["base_ref"],
+			"worker_contract": worker,
+		}
+		validate(t, standalone, ports.ErrInvalidSpec)
+	})
+
+	ids, err := f.authority.LocalParentIDs(f.ctx)
+	must(t, err)
+	if len(ids) != 0 || len(f.launched) != 0 {
+		t.Fatalf("validation admitted tasks %v or dispatched %d runs", ids, len(f.launched))
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("validation touched the check marker or could not verify its absence: %v", err)
 	}
 }

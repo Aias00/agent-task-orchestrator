@@ -319,9 +319,8 @@ func (p *Parent) Verify(codec ports.ContractCodec) error {
 	if Digest(c) != p.SpecDigest {
 		return Error(ports.ErrStateCorrupt)
 	}
-	// Historical specs keep their original reader. Coverage mappings use
-	// the versioned parent codec so references are checked on durable reads.
-	if bytes.Contains(c, []byte(`"covers_parent":`)) {
+	// Validate the evidence plan declarations on durable reads.
+	if bytes.Contains(c, []byte(`"covers_parent":`)) || bytes.Contains(c, []byte(`"final_only":`)) {
 		if _, err := contract.ReadFrozenParent(p.SpecDoc, p.SpecDigest, p.Task.Repository); err != nil {
 			return err
 		}
