@@ -121,15 +121,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
+		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Ingress = cfg.Store
-=======
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
-		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -145,7 +142,6 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		defer automationWorker(ctx, opts, gw)()
 	}
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
@@ -196,7 +192,6 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	ctx = auth.WithPrincipal(ctx, principal)
 	if action == "trace" && (full || ingressID != "" || source != "" || internal || args["run_id"] != nil) {
@@ -227,13 +222,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
 		return emit(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res))
-=======
+	}
 	if _, enabled := catalog.WorkbenchFields[op]; enabled {
 		args, err = workbenchJSON(*jsonArgs)
 		if err != nil {
-			return emit(opts, envelope.FromError(err))
+			return finish(envelope.FromError(err))
 		}
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 	if path, ok := args["spec"].(string); ok {
 		info, err := os.Stat(path)

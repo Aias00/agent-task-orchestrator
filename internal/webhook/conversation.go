@@ -78,6 +78,7 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 
 func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	finish := func(result controlResult) error { return w.store.finishControl(ctx, c, result, w.now()) }
+	route, _ := w.cfg.messageRoute(c.message)
 	if !w.cfg.allows(c.message, c.repo) {
 		if c.state == inFlight {
 			return finish(controlResult{uncertain, "route_changed_after_attempt", ""})
@@ -103,7 +104,6 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		if err != nil {
 			return err
 		}
-		route, _ := w.cfg.messageRoute(c.message)
 		grantedStatus := c.kind == statusCommand && w.cfg.taskWebURL != "" && route.taskIDs[id]
 		if len(matches) > 1 || (!grantedStatus && (len(matches) != 1 || !matches[0].accepted())) || len(parent) > 1 ||
 			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
@@ -161,7 +161,7 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		if err != nil {
 			return err
 		}
-		if !w.cfg.routes[c.chat].taskIDs[c.taskID] && (len(matches) != 1 || !matches[0].accepted()) {
+		if !route.taskIDs[c.taskID] && (len(matches) != 1 || !matches[0].accepted()) {
 			return finish(unresolved(c))
 		}
 		return finish(controlResult{"done", "status_surface", ""})

@@ -476,9 +476,5 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
-=======
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 }

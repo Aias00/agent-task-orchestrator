@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 from collections import OrderedDict
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -132,24 +133,39 @@ class Artifacts:
                 before = os.fstat(fd)
                 require(stat.S_ISREG(before.st_mode) and before.st_size == size, "INVALID_EVIDENCE")
                 witness = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                end = min(offset + CHUNK_BYTES, size)
                 with self._verified_lock:
-                    verified = self._verified.get(artifact_id) == witness
-                if not verified:
-                    checksum = hashlib.file_digest(patch, "sha256").hexdigest()
+                    cached_witness, hashes = self._verified.get(artifact_id, (None, ()))
+                if cached_witness != witness:
+                    data = patch.read(size + 1)
+                    require(len(data) == size, "INVALID_EVIDENCE")
+                    checksum = hashlib.file_digest(io.BytesIO(data), "sha256").hexdigest()
                     require(checksum == manifest["patch_sha256"], "INVALID_EVIDENCE")
-                patch.seek(offset)
-                chunk = patch.read(CHUNK_BYTES)
+                    hashes = tuple(sha256_bytes(data[start:start + CHUNK_BYTES])
+                                   for start in range(0, size, CHUNK_BYTES))
+                    chunk = data[offset:end]
+                else:
+                    # A same-size rewrite can leave both timestamps unchanged. Verify
+                    # the complete blocks covering the returned bytes, even at unaligned offsets.
+                    first = offset // CHUNK_BYTES
+                    patch.seek(first * CHUNK_BYTES)
+                    blocks = []
+                    for index in range(first, (end + CHUNK_BYTES - 1) // CHUNK_BYTES):
+                        block = patch.read(CHUNK_BYTES)
+                        require(sha256_bytes(block) == hashes[index], "INVALID_EVIDENCE")
+                        blocks.append(block)
+                    skip = offset % CHUNK_BYTES
+                    chunk = b"".join(blocks)[skip:skip + end - offset]
                 after = os.fstat(fd)
-                require(len(chunk) == min(CHUNK_BYTES, size - offset)
+                require(len(chunk) == end - offset
                         and (after.st_size, after.st_mtime_ns, after.st_ctime_ns) == witness[2:], "INVALID_EVIDENCE")
                 with self._verified_lock:
-                    self._verified[artifact_id] = witness
+                    self._verified[artifact_id] = (witness, hashes)
                     self._verified.move_to_end(artifact_id)
                     if len(self._verified) > 128:
                         self._verified.popitem(last=False)
         except OSError:
             raise TaskError("NOT_FOUND") from None
-        end = offset + len(chunk)
         return {"artifact_id": artifact_id, "offset": offset, "data_base64": base64.b64encode(chunk).decode(),
                 "chunk_sha256": sha256_bytes(chunk), "next_offset": end if end < size else None,
                 "manifest": manifest, "manifest_sha256": artifact_id}

@@ -215,6 +215,20 @@ func TestProjectCoreParentAdmissionAndExactMemberBinding(t *testing.T) {
 	if root == nil || root.ID != result.Root || root.Kind != ports.ParentTask {
 		t.Fatalf("parent journal did not reconcile the same root: %+v", root)
 	}
+	replayed, err := tasks.Submit(f.ctx, op, intent.Request)
+	must(t, err)
+	if replayed.Task.ID != root.ID {
+		t.Fatalf("parent replay created a different root: %+v", replayed)
+	}
+	stale := intent.Request
+	if stale.ExpectedRepository == nil {
+		t.Fatal("project dispatch did not retain its repository binding")
+	}
+	repo := *stale.ExpectedRepository
+	repo.Key += "-stale"
+	stale.ExpectedRepository = &repo
+	_, err = tasks.Submit(f.ctx, op, stale)
+	requireCode(t, err, ports.ErrBindingChanged)
 	for _, member := range append(dag.Children, dag.Final) {
 		must(t, app.AuthorizeIssueTask(f.ctx, op, issue.ID, ports.TaskTarget{TaskID: dag.Task.ID, ChildTaskID: &member.Task.ID}, ports.OpEvidence))
 	}

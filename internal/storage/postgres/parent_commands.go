@@ -300,7 +300,6 @@ func (s *Store) SettleParentCommand(ctx context.Context, f ports.ParentFence, c 
 	})
 }
 
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 func (s *Store) traceParentCommand(ctx context.Context, tx pgx.Tx, p clusterParent, c ports.ParentCommand, state ports.CommandState, fence ports.Epoch) error {
 	id := p.Task.ID
 	if c.Target.ChildName != "" {
@@ -311,7 +310,8 @@ func (s *Store) traceParentCommand(ctx context.Context, tx pgx.Tx, p clusterPare
 	return s.traceDAG(ctx, tx, p.Task.ID, []ports.LifecycleEntry{{TaskID: id, RunID: c.Target.RunID, CommandID: c.ID, Kind: "controller_command",
 		State: string(state), Facts: map[string]any{"operation": c.Kind, "lease_epoch": fence,
 			"control_epoch": c.Target.ControlEpoch, "generation": c.Target.Generation}}})
-=======
+}
+
 // FindParentControlRequest reads the frozen command admitted by the controller.
 func (s *Store) FindParentControlRequest(ctx context.Context, i ports.RequestIntent) (out *ports.AdmissionReceipt, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
@@ -326,5 +326,4 @@ func (s *Store) FindParentControlRequest(ctx context.Context, i ports.RequestInt
 		return err
 	})
 	return
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }

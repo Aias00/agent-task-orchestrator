@@ -80,7 +80,7 @@ func compileTelegram(cfg telegramConfig) (*telegramSettings, error) {
 			return nil, errors.New("invalid Telegram chat route ID")
 		}
 		r, err := compileChannelRoute(routeConfig{SenderOpenIDs: item.SenderIDs, TaskIDs: item.TaskIDs, Repo: item.Repo, Node: item.Node, Spec: item.Spec},
-			func(id string) bool { return telegramID(id, false) && id != out.bot })
+			func(id string) bool { return telegramID(id, false) && id != out.bot }, false)
 		if err != nil {
 			return nil, err
 		}

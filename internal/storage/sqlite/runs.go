@@ -812,10 +812,9 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=? WHERE id=? AND phase='running'`, o.State, o.Reason, now, o.Run.RunID); e != nil {
 		return r, e
 	}
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State}); e != nil {
 		return r, e
-=======
+	}
 	if p := o.Product; verifiedCoverage && p != nil && p.Run.RunID == o.Run.RunID &&
 		p.InputRevision != nil && *p.InputRevision > 0 {
 		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "task_input_covered", map[string]any{
@@ -823,7 +822,6 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 		}); e != nil {
 			return r, e
 		}
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 	if o.Incident != nil {
 		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "runtime_incident", o.Incident); e != nil {

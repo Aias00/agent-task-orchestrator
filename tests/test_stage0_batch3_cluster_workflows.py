@@ -312,6 +312,36 @@ class NodeAndTransferRegressions(unittest.TestCase):
                 artifacts.read(task_id, identity, offset)
             self.assertEqual(exc.exception.code, "INVALID_EVIDENCE")
 
+    def test_patch_chunk_detects_same_size_rewrite_with_unchanged_timestamps(self):
+        artifacts = Artifacts(self.root / "artifacts")
+        task_id = new_id("task")
+        data = b"x" * CHUNK_BYTES + b"end"
+        manifest = canonical_json({"task_id": task_id, "patch_bytes": len(data),
+                                   "patch_sha256": sha256_bytes(data)})
+        identity = sha256_bytes(manifest)
+        directory = artifacts._dir(task_id)
+        path = directory / (identity + ".patch")
+        (directory / (identity + ".json")).write_bytes(manifest)
+        path.write_bytes(data)
+        original = path.stat()
+        fstat = os.fstat
+
+        def unchanged_patch_stat(fd):
+            current = fstat(fd)
+            if (current.st_dev, current.st_ino) == (original.st_dev, original.st_ino):
+                return original
+            return current
+
+        offset = CHUNK_BYTES - 1
+        with patch("ato.cluster.artifacts.os.fstat", side_effect=unchanged_patch_stat):
+            artifacts.read(task_id, identity)
+            chunk = artifacts.read(task_id, identity, offset)
+            self.assertEqual(base64.b64decode(chunk["data_base64"]), b"xend")
+            path.write_bytes(data[:-1] + b"!")
+            with self.assertRaises(TaskError) as exc:
+                artifacts.read(task_id, identity, offset)
+            self.assertEqual(exc.exception.code, "INVALID_EVIDENCE")
+
     def test_bad_ca_path_is_an_rpc_error(self):
         config = SimpleNamespace(cluster_id="cluster", nodes={"node": {"url": "https://node.invalid",
                                  "token": "synthetic", "ca_file": str(self.root / "absent")}})

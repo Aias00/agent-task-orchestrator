@@ -39,8 +39,12 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config) http.Handler {
 
 // RunStdio serves MCP over stdio for one configured principal.
 func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal) error {
-	server := newServerForTransport(gw, principal, ingress.MCPStdio)
+	server := newServer(gw, principal)
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
+}
+
+func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
+	return newServerForTransport(gw, principal, ingress.MCPStdio)
 }
 
 func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string) *mcpsdk.Server {
@@ -49,26 +53,26 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
 	denied := make(map[string]ports.Operation)
-	for op, meta := range catalog.LocalOperations {
-		if meta.MCPTool == "" {
+	for op, meta := range catalog.Operations(gw.Backend.Automation) {
+		_, workbench := catalog.WorkbenchFields[op]
+		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
 			continue
 		}
 		if !principal.HasScope(op) {
 			denied[meta.MCPTool] = op
-=======
-	for op, meta := range catalog.Operations(gw.Backend.Automation) {
-		_, workbench := catalog.WorkbenchFields[op]
-		if meta.MCPTool == "" || !principal.HasScope(op) || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 			continue
+		}
+		schema := operationSchema(op)
+		input, err := schema.Resolve(nil)
+		if err != nil {
+			panic(err)
 		}
 		tool := &mcpsdk.Tool{
 			Name:        meta.MCPTool,
 			Description: meta.Description,
-			InputSchema: operationSchema(op),
+			InputSchema: schema,
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
 				DestructiveHint: &meta.Mutation,
@@ -80,15 +84,18 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			ctx = auth.WithPrincipal(ingress.WithTransport(ctx, transport), principal)
 			args := map[string]any{}
+			var err error
 			if len(req.Params.Arguments) != 0 {
-				var err error
 				args, err = validate.StrictObject(req.Params.Arguments)
-				if err != nil {
-					call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)
-					return toolResult(ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.FromError(err))), nil
-				}
 			}
-			return toolResult(gw.Call(ctx, caller, operation, args)), nil
+			if err == nil && input.Validate(args) != nil {
+				err = &ports.APIError{Code: ports.ErrUsage}
+			}
+			if err == nil {
+				return toolResult(gw.Call(ctx, caller, operation, args)), nil
+			}
+			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)
+			return toolResult(ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.FromError(err))), nil
 		})
 	}
 	srv.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
@@ -116,13 +123,6 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	return srv
 }
 
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
-func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
-	raw, _ := json.Marshal(res)
-	out := &mcpsdk.CallToolResult{
-		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
-		IsError: !res.OK,
-=======
 func operationSchema(op ports.Operation) *jsonschema.Schema {
 	schema := &jsonschema.Schema{Type: "object"}
 	fields, ok := catalog.WorkbenchFields[op]
@@ -147,16 +147,14 @@ func operationSchema(op ports.Operation) *jsonschema.Schema {
 	return schema
 }
 
-func mustMarshal(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(fmt.Sprintf("marshal: %v", err))
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
+func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
+	raw, _ := json.Marshal(res)
+	out := &mcpsdk.CallToolResult{
+		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
+		IsError: !res.OK,
 	}
-	if res.OK {
-		var structured map[string]any
-		_ = json.Unmarshal(raw, &structured)
-		out.StructuredContent = structured
-	}
+	var structured map[string]any
+	_ = json.Unmarshal(raw, &structured)
+	out.StructuredContent = structured
 	return out
 }

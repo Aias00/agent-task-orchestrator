@@ -30,11 +30,11 @@ ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.prov
 	return c, err
 }
 
-// Resolve a standalone status query once at admission, before another sender
+// Resolve a standalone Feishu status query once at admission, before another sender
 // or a newer task can change its meaning. Quoted and explicit queries keep
 // their supplied references. A missing receipt uses the ordinary help reply.
 func bindStandaloneStatus(ctx context.Context, tx *sql.Tx, m *message, repo string) error {
-	if m.kind != statusCommand || m.target != "" || m.parent != "" || m.root != "" {
+	if m.provider != "feishu" || m.kind != statusCommand || m.target != "" || m.parent != "" || m.root != "" {
 		return nil
 	}
 	var id string
@@ -66,14 +66,9 @@ func (b binding) waiting() bool {
 
 // A successful status or input inherits the task selected by its direct parent
 // or explicit ID. A pending control can delay a child but cannot select a task.
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 const referenceableJob = `(kind='' OR (kind='project_choice' AND state='chosen') OR (kind IN ('status','input') AND (
-    state IN ('pending','in_flight') OR (state='done' AND outcome IN ('status_read','input_stored')))))`
-=======
-const referenceableJob = `(kind='' OR (kind IN ('status','input') AND (
     state IN ('pending','in_flight') OR (state='done' AND
     (outcome IN ('status_read','input_stored') OR (outcome='status_surface' AND reply_state='sent'))))))`
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 
 // Explicit IDs resolve through the original submission. Additional messages
 // in the same conversation must not make this lookup ambiguous.
@@ -140,15 +135,9 @@ type replyIntent struct {
 func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
 	err := s.db.QueryRowContext(ctx, `
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
-SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text
+SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text,task_id,outcome
 FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
-		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text)
-=======
-SELECT key,provider,tenant,app,message_id,chat_id,sender_id,repo,reply_text,task_id,outcome
-FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
-		&r.app, &r.id, &r.chat, &r.sender, &r.repo, &r.text, &r.taskID, &r.outcome)
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
+		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.taskID, &r.outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil
 	}

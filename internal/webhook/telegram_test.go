@@ -151,6 +151,12 @@ func TestInsightsChannelsTelegramReceiptReplayAndRevocation(t *testing.T) {
 	if !stepFixture(t, conversation.step) || stepFixture(t, conversation.step) || attempted != 1 {
 		t.Fatal("Telegram retried an ambiguous reply")
 	}
+	if got := admit(35, 321, 0, "/ato status", secret); got != 200 {
+		t.Fatal(got)
+	}
+	if queued, err := db.dueControl(t.Context(), now()); err != nil || queued.id != "35" || queued.target != "" {
+		t.Fatalf("Telegram status inherited Feishu's standalone binding: %+v, %v", queued, err)
+	}
 	if got := admit(40, 321, 0, "/ato run queued before revocation", secret); got != 200 {
 		t.Fatal(got)
 	}

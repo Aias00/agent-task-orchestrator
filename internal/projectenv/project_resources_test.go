@@ -77,8 +77,9 @@ func previewFixture(t *testing.T, ttl int) (Node, ports.ResourceTarget, ports.St
 		t.Fatalf("unexpected fixture HEAD: %q", base)
 	}
 	d := Declaration{Name: "docs", Repository: "demo", Output: "site", TTLSeconds: ttl,
-		Argv: []string{"/bin/sh", "-c", `/bin/cat source.txt > "$ATO_PREVIEW_OUTPUT/index.html"
+		Argv: []string{"/bin/sh", "-ec", `/bin/cat source.txt > "$ATO_PREVIEW_OUTPUT/index.tmp"
           /bin/ln -s source.txt "$ATO_PREVIEW_OUTPUT/link.txt"
+          /bin/mv "$ATO_PREVIEW_OUTPUT/index.tmp" "$ATO_PREVIEW_OUTPUT/index.html"
           while :; do /bin/sleep 1; done`}}
 	n := Node{ID: "local", Root: filepath.Join(root, "environments"), Declarations: []Declaration{d}, Sandbox: previewFixtureSandbox{}}
 	done := make(chan error, 1)

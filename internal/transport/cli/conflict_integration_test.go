@@ -97,6 +97,9 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 		if code == "" && !res.OK || code != "" && (res.OK || res.Error == nil || res.Error.Code != code) {
 			t.Fatalf("%s %s: %s", method, route, w.Body.String())
 		}
+		if res.IngressID == "" || w.Header().Get("X-ATO-Ingress-ID") != res.IngressID {
+			t.Fatalf("%s %s has no matching ingress reference: %s", method, route, w.Body.String())
+		}
 		return res.Data
 	}
 
@@ -154,5 +157,17 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 		if mcp.Code != 200 || !bytes.Contains(mcp.Body.Bytes(), []byte(tool)) {
 			t.Fatalf("missing %s in MCP tools: %d %s", tool, mcp.Code, mcp.Body.String())
 		}
+	}
+	readerMCP := request(reader.Token, "POST", "/mcp", `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, "")
+	if readerMCP.Code != 200 || !bytes.Contains(readerMCP.Body.Bytes(), []byte("ato_issue_insights")) ||
+		bytes.Contains(readerMCP.Body.Bytes(), []byte("ato_issue_create")) ||
+		bytes.Contains(readerMCP.Body.Bytes(), []byte("ato_team_resource_save")) ||
+		bytes.Contains(readerMCP.Body.Bytes(), []byte("ato_trigger_fire")) {
+		t.Fatalf("read principal received the wrong MCP tools: %d %s", readerMCP.Code, readerMCP.Body.String())
+	}
+	badMCP := request(admin.Token, "POST", "/mcp", `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ato_issue_find","arguments":{"limit":"2"}}}`, "")
+	if badMCP.Code != 200 || !bytes.Contains(badMCP.Body.Bytes(), []byte(`"isError":true`)) ||
+		!bytes.Contains(badMCP.Body.Bytes(), []byte(`"ingress_id"`)) {
+		t.Fatalf("MCP schema validation lost its ingress reference: %d %s", badMCP.Code, badMCP.Body.String())
 	}
 }

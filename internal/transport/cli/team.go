@@ -182,7 +182,10 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Authorizer: service.Auth}}
+	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Authorizer: service.Auth, Ingress: cfg.Store}}
 	c := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	return runCollaboration(auth.WithPrincipal(ctx, principal), opts, c, argv[2:])
 }

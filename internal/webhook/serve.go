@@ -36,14 +36,7 @@ func Serve(ctx context.Context, configPath string) error {
 	submitter := newSubmitter(cfg.endpoint, cfg.token)
 	defer submitter.client.CloseIdleConnections()
 	w := worker{db, func(ctx context.Context, j job) outcome {
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
-		if j.message.direct && !cfg.allows(j.message, j.repo) {
-			return outcome{state: rejected, code: "route_changed"}
-		}
-		return submitter.submit(ctx, j)
-=======
 		return cfg.submitOnRoute(ctx, submitter, j)
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}, time.Now}
 	var messaging *conversationWorker
 	replies := map[string]func(context.Context, replyIntent) (string, string){}

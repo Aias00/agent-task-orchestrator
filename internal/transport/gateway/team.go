@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
 
 func collabArgs[T any](args map[string]any) (out T, err error) {
@@ -42,6 +43,9 @@ func (g *Gateway) callCollaboration(ctx context.Context, c ports.Caller, op port
 		if _, err := g.Backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op}); err != nil {
 			return envelope.FromError(err)
 		}
+	}
+	if catalog.LocalOperations[op].Mutation && ingress.Unavailable(ctx) {
+		return envelope.Fail(ports.ErrBusy, "", nil)
 	}
 	out, err := g.collaboration(ctx, c, op, args)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
@@ -170,7 +171,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 	}
 	c := auth.LocalCaller()
 	gw := opts.Gateway
-	var ingress webhook.AutomationIngress
+	var hooks webhook.AutomationIngress
 	var repos map[ports.RepoAlias]ports.Repository
 	var cfg auth.Config
 	if *controller != "" {
@@ -193,6 +194,9 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		if _, err := cc.Store.Health(ctx, ports.Caller{}); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
+		if err := cc.Store.EnsureLifecycle(ctx); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
 		owner, err := contract.NewID("controller")
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -202,7 +206,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.FromError(err))
 		}
 		service.ProtectedValues = cc.Secrets
-		gw = &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Authorizer: service.Auth}}
+		gw = &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Authorizer: service.Auth, Ingress: cc.Store}}
 		cfg = cc.Auth
 		p, ok := cfg.Principals[cfg.StdioPrincipal]
 		if !ok && action != "advance" && action != "serve-webhooks" && action != "principal-put" {
@@ -213,7 +217,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		ingress, err = a.wire(gw, cfg)
+		hooks, err = a.wire(gw, cfg)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
@@ -239,7 +243,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 				return emit(opts, envelope.FromError(err))
 			}
 		}
-		ingress, err = wireLocalAutomation(ctx, opts, *config, cfg)
+		hooks, err = wireLocalAutomation(ctx, opts, *config, cfg)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
@@ -256,7 +260,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		}
 		stop := automationWorker(ctx, opts, gw)
 		defer stop()
-		return serveRole(ctx, opts, *listen, "", "", "", ingress)
+		return serveRole(ctx, opts, *listen, "", "", "", hooks)
 	}
 	var args map[string]any
 	if *input != "" {
@@ -265,7 +269,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		}
 	}
 	if operation {
-		return emit(opts, gw.Call(ctx, c, op, args))
+		return emit(opts, gw.Call(ingress.WithTransport(ctx, ingress.CLI), c, op, args))
 	}
 	switch action {
 	case "bootstrap":

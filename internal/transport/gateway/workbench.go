@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
@@ -140,6 +141,9 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
 		q.Task = q.Root
+	}
+	if catalog.LocalOperations[op].Mutation && ingress.Unavailable(ctx) {
+		return envelope.Fail(ports.ErrBusy, "", nil)
 	}
 	data, err := g.dispatchWorkbench(ctx, c, op, q)
 	if err != nil {

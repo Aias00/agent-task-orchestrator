@@ -11,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
 
 func automationArgs(raw map[string]any, dst any) bool {
@@ -40,6 +41,9 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 		if !ok || p.Name != c.Principal || p.Authority != c.Authority || !p.HasScope(op) {
 			return envelope.Fail(ports.ErrForbidden, "", nil)
 		}
+	}
+	if catalog.AutomationOperations[op].Mutation && ingress.Unavailable(ctx) {
+		return envelope.Fail(ports.ErrBusy, "", nil)
 	}
 	bad := envelope.Fail(ports.ErrUsage, "", nil)
 	switch op {

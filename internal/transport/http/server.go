@@ -41,10 +41,7 @@ func (s *Service) NewHandler() http.Handler {
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
 	}
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
-	return &auth.Boundary{Config: s.Config, Handler: inner, Reject: s.reject}
-=======
-	api := &auth.Boundary{Config: s.Config, Handler: inner}
+	api := &auth.Boundary{Config: s.Config, Handler: inner, Reject: s.reject}
 	browser := taskBrowser{service: s, sessions: make(map[ports.SHA256]browserSession)}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Gateway.Backend.Projects != nil && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
@@ -57,7 +54,6 @@ func (s *Service) NewHandler() http.Handler {
 		}
 		api.ServeHTTP(w, r)
 	})
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }
 
 func wrapMCP(next http.Handler, s *Service) http.Handler {

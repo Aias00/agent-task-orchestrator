@@ -14,19 +14,15 @@ import (
 )
 
 // Call executes one catalog operation for a caller with shallow-validated arguments.
-<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
-=======
-func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
 	if _, automation := catalog.AutomationOperations[op]; automation {
 		return g.callAutomation(ctx, caller, op, args)
 	}
 	if fields, ok := catalog.WorkbenchFields[op]; ok {
 		return g.workbench(ctx, caller, op, fields, args)
 	}
->>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	meta, ok := catalog.LocalOperations[op]
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
