@@ -5,6 +5,7 @@ import { verificationForRun, type InputProgress, type PriceEstimate, type Verifi
 
 import { readStandaloneDelivery, type StandaloneDelivery } from '../model/standalone-delivery.ts';
 import { positiveInt, type WorkerActivityFact, type WorkerActivityObservation } from '../model/worker-evidence.ts';
+import { bindReview, type ReviewSummary, type ReviewSelection } from './review-data.ts';
 
 interface RunRef {
    run_id: string;
@@ -40,7 +41,19 @@ export interface ExecutionResult {
  checks?: string[]; risks?: string[]; checks_omitted?: number; risks_omitted?: number;
 }
 
+interface AuthenticationEvidence {
+   source: string;
+   witness: string;
+   event_id: number;
+   at?: number;
+}
+
 interface StatusData {
+   authentication_evidence?: AuthenticationEvidence;
+   pending?: InboxData['requests'];
+   review?: ReviewSummary;
+   review_panel?: ReviewSummary;
+   product?: { product_id?: string; run_id?: string; commit?: string };
  execution_result?: ExecutionResult;
    task_id: string;
    parent_task_id?: string | null;
@@ -58,6 +71,8 @@ interface StatusData {
    run_history?: RunRef[];
    execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
    input?: InputProgress;
+   stage?: { stage_id?: string; turn?: number };
+   host_check_progress?: { current?: HostCheck; last_settled?: HostCheck };
    watchdog?: { observation?: WorkerActivityObservation };
    verification_ledger?: VerificationLedger;
    intervention_notice?: InterventionNotice;
@@ -128,6 +143,7 @@ interface ManifestData {
 interface HostCheck {
    task_id: string;
    check_id?: string;
+   attempt?: number;
    run_id?: string;
    generation?: number | null;
    product_id?: string;
@@ -206,6 +222,8 @@ export interface CurrentQuestion {
 }
 
 export interface TaskDetail {
+   reviewSelection?: ReviewSelection;
+   reviewBudgetOccurrence?: string;
    executionResult?: ExecutionResult;
    card: Card;
    selectedRun?: string;
@@ -217,6 +235,11 @@ export interface TaskDetail {
    inputDigest?: string;
    executionHandoff?: ExecutionHandoff;
    checks?: HostCheck;
+   // null means the verify stage is known but its attempt was not reported.
+   verifyAttempt?: number | null;
+   checkSource?: string;
+   priorCheck?: HostCheck;
+   accessBlock?: { evidence?: AuthenticationEvidence };
    registeredReceipt?: RegisteredReceipt;
    timeline?: Timeline;
    questions?: CurrentQuestion[];
@@ -397,6 +420,12 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
    return questions;
 }
 
+export async function readTaskStatus(data: WorkbenchData, target: Target, signal: AbortSignal, history = false) {
+   const status = await data.readTaskData<StatusData>(target, '', history ? { check_history: 'true' } : {}, signal);
+   if ((status.parent_task_id || status.task_id) !== target.root_task_id) throw new WorkbenchError('wrongRoot');
+   return { status, run: status.run_id || status.active_run?.run_id || status.execution?.run_id };
+}
+
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    const unavailable: MessageKey[] = [];
    let boardReadFailed = false;
@@ -415,11 +444,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       return { card, runs: [], dependencies: [], unavailable,
          ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
    }
-   const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
-   if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
-      throw new WorkbenchError('wrongRoot');
-   }
-   const run = status.run_id || status.active_run?.run_id || status.execution?.run_id || projected?.run_id || undefined;
+   const { status, run: statusRun } = await readTaskStatus(data, target, signal, Boolean(target.run_id));
+   const run = statusRun || projected?.run_id || undefined;
    const card: Card = {
       ...projected,
       root_task_id: target.root_task_id, task_id: target.task_id,
@@ -438,7 +464,9 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    // Peek uses the run shown on the board, which may differ from the authority
    // or from a newer task-scoped projection.
    const previewRunChanged = preview && (target.run_id ?? null) !== (run ?? null);
-   const projectionChanged = projected && ((projected.run_id ?? null) !== (run ?? null) ||
+   const statusProduct = statusRun && status.product?.run_id === statusRun ? status.product.product_id : undefined;
+   const projectionChanged = projected && (Boolean(projected.product_id && statusProduct && projected.product_id !== statusProduct) ||
+      (projected.run_id ?? null) !== (run ?? null) ||
       (projected.generation ?? null) !== (status.generation ?? null));
    if (previewRunChanged || projectionChanged) {
       return {
@@ -473,8 +501,25 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const registeredReceipt = receipt?.task_id === card.task_id && receipt.product_id &&
       (!card.product_id || receipt.product_id === card.product_id) &&
       matchesCurrent(card, receipt.run_id, receipt.generation) ? receipt : undefined;
-   const checks = check?.check_id && matchesCurrent(card, check.run_id, check.generation) &&
-      (!card.product_id || card.product_id === check.product_id) ? check : undefined;
+   const verifying = selectedCurrent && statusRun === selectedRun &&
+      (status.stage?.stage_id === 'verify' || !status.stage?.stage_id && card.display_phase === 'verifying');
+   const verifyAttempt = verifying ? positiveInt(status.stage?.turn) ? status.stage.turn : null : undefined;
+   const checkProduct = card.product_id || statusProduct;
+   const boundCheck = (row?: HostCheck): row is HostCheck => Boolean(selectedCurrent && row?.check_id &&
+      row.task_id === card.task_id && matchesCurrent(card, row.run_id, row.generation) &&
+      (!checkProduct || checkProduct === row.product_id) &&
+      (!row.result || typeof row.result.passed === 'boolean' && positiveInt(row.result.event_id)));
+   const progress = status.host_check_progress;
+   const candidates = [check, progress?.current, progress?.last_settled].filter(boundCheck);
+   const checks = candidates.find(row => !verifying || verifyAttempt != null && row.attempt === verifyAttempt);
+   const checkSource = checks === undefined ? undefined : checks === check ? 'evidence / checks' : 'status / host_check_progress';
+   const priorCheck = candidates.find(row => verifying && row.result && positiveInt(row.attempt) &&
+      (verifyAttempt == null || row.attempt < verifyAttempt));
+   const auth = status.authentication_evidence;
+   const accessBlock = selectedCurrent && selectedRun === statusRun && status.status === 'blocked' && status.reason === 'AUTH_BLOCKED'
+      ? { evidence: auth && ['review_failed', 'worker_finished'].includes(auth.source) && positiveInt(auth.event_id) &&
+           ['stderr', 'stdout_diagnostic', 'terminal_error'].includes(auth.witness) ? auth : undefined } : undefined;
+   const worker = status.watchdog?.observation?.worker_activity;
    const selectedUsage = usage && selectedRun && !usage.runs?.some((row) => row.run_id === selectedRun)
       ? await optional(readSelectedUsage(data, target, selectedRun, signal), 'selectedRunUsage', unavailable) : usage;
    const runs = new Map<string, RunRef>();
@@ -484,10 +529,25 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    if (run && !runs.has(run)) runs.set(run, { run_id: run });
    if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
 
+   // Status exposes open questions to inspectors independently of inbox/answer permissions.
+   const budget = selectedCurrent && Array.isArray(status.pending) && status.pending.find(row => {
+      const o = row?.occurrence;
+      return row?.kind === 'review_budget' && row.task_id === card.task_id && row.request_id &&
+         o?.kind === 'answer' && o.task_id === card.task_id && o.question_id === row.request_id &&
+         typeof o.occurrence_id === 'string' && o.occurrence_id.length > 0 && matchesCurrent(card, o.run_id, o.generation) &&
+         !card.questions?.some(ref => ref.question_id === row.request_id && ref.occurrence_id && ref.occurrence_id !== o.occurrence_id);
+   });
+   const reviewBudgetOccurrence = (budget && budget.occurrence?.occurrence_id) ||
+      questions?.find(q => q.kind === 'review_budget')?.occurrenceId;
+
    return {
       card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
       priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
-      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint, delivery,
+      nextUsageCursor: usage?.next_cursor, timeline, checks, verifyAttempt, checkSource, priorCheck, accessBlock, registeredReceipt, questions, checkpoint, delivery,
+      reviewBudgetOccurrence,
+      reviewSelection: !preview && (status.reason === 'REVIEW_CHANGES_REQUESTED' || card.reason === 'REVIEW_CHANGES_REQUESTED' ||
+         card.raw_reason === 'REVIEW_CHANGES_REQUESTED' || reviewBudgetOccurrence)
+         ? bindReview(card, selectedRun, status) : undefined,
       statusEvidence: status.explanation?.evidence, unavailable,
       executionResult: selectedCurrent && status.execution_result?.task_id === target.task_id &&
          status.execution_result.run_id === selectedRun &&
@@ -499,7 +559,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       executionHandoff: selectedCurrent && status.execution_evidence?.run_id === selectedRun
          ? status.execution_evidence?.handoff : undefined,
       inputProgress: status.input,
-      workerObservation: selectedCurrent && status.watchdog?.observation?.worker_activity?.run_id === selectedRun
+      workerObservation: selectedCurrent && worker && worker.run_id === selectedRun &&
+         (!verifyAttempt || !worker.attempt || worker.attempt === verifyAttempt)
          ? status.watchdog?.observation : undefined,
       verification: verificationForRun(status.verification_ledger, selectedRun),
    };

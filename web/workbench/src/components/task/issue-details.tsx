@@ -112,7 +112,7 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
 
 export type DetailSection = 'all' | 'overview' | 'activity' | 'evidence' | 'delivery';
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, status, children }: {
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
    detail?: TaskDetail;
    data?: WorkbenchData;
    target: Target;
@@ -125,6 +125,8 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
    snapshotSequence?: number;
    originalTaskHref?: string;
    section?: DetailSection;
+   openGoal?: () => void;
+   openChanges?: () => void;
    onSection?: (section: DetailSection) => void;
    status?: React.ReactNode;
    children?: React.ReactNode;
@@ -146,7 +148,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
          <article aria-label={t('taskDetailBody')} className="min-w-0 lg:h-full lg:flex-1 lg:overflow-y-auto">
             <div className="mx-auto max-w-3xl px-4 py-6 sm:px-8 sm:py-10">
                {card && <h1 className="break-words text-3xl font-semibold leading-tight text-balance">{card.title}</h1>}
-               {detail && <FourQuestions detail={detail} linkFor={linkFor} />}
+               {detail && <FourQuestions detail={detail} linkFor={linkFor} openGoal={openGoal} openChanges={openChanges} />}
                {detail && onSection && (
                   <nav aria-label={t('detailSections')} className="sticky top-0 z-10 -mx-1 mt-5 flex flex-wrap gap-1 border-b border-border/70 bg-background/95 px-1 py-2 backdrop-blur-xs">
                      {sectionTabs.map(([id, label]) => (
@@ -173,7 +175,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                         snapshotSequence={detail.parentSnapshotSequence} />
                   </div>}
                   {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
-                     <div className={show('activity') ? undefined : 'hidden'}><LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} /></div>}
+                     <div className={show('activity') ? undefined : 'hidden'}><LiveActivity key={JSON.stringify([target.task_id, card.run_id, card.generation, card.product_id])} data={data} target={card} /></div>}
                   {card.kind !== 'parent' && selectedRun && <div className={show('activity') ? undefined : 'hidden'}><WorkerActivitySummary observation={detail.workerObservation} /></div>}
                   <div className={show('overview') ? 'mt-8' : 'hidden'}>
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}

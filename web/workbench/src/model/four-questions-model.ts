@@ -45,7 +45,21 @@ export function fourQuestions(detail: TaskDetail, t: Translate): Answer[] {
          card.raw_status && endedStates.includes(card.raw_status) ? t('none') : t('unknown') }],
       ...(!historical && (card.next_step ? boardEvidence : statusEvidence)),
    };
-   if (waitingRegistration) {
+   const observation = detail.workerObservation;
+   const worker = observation?.worker_activity;
+   const accessEvidence = detail.accessBlock?.evidence;
+   const workerAuth = worker?.state === 'blocked' && worker.reason === 'provider_auth_required' && observation?.current !== false;
+   if (!historical && (detail.accessBlock || workerAuth)) {
+      waiting = { question: 'questionWaitingOn', values: [{ text: t(accessEvidence || workerAuth ? 'providerAccessWait' : 'accessWitnessMissing') }],
+         ...(accessEvidence ? { source: [accessEvidence.source, accessEvidence.witness, 'Trace #' + accessEvidence.event_id].join(' · '), at: accessEvidence.at }
+            : workerAuth ? { source: 'Watchdog', at: observation?.sampled_at } : statusEvidence) };
+   } else if (detail.verifyAttempt !== undefined && !historical) {
+      const result = detail.checks?.result;
+      const outcome = result ? t(result.passed ? 'passed' : 'failed') : detail.checks?.state === 'running' ? t('phaseRunning') : t('unknown');
+      waiting = { ...waiting, values: [{ text: t('attemptCheckState', { attempt: detail.verifyAttempt ?? t('unknown'), state: outcome }) },
+         { text: result ? nextStep || t('inspectCheckReceipt') : t('awaitAttemptReceipt') }],
+         source: detail.checkSource ?? 'status / verify', at: undefined };
+   } else if (waitingRegistration) {
       waiting = { ...waiting, values: [{ text: t('waitingParentRegistration') }],
          ...(checkpoint?.member.registration_gap === registrationGap ? checkpoint.evidence :
             card.display_phase === 'awaiting_parent_receipt' ? boardEvidence : terminalEvidence) };

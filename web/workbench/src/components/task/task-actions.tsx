@@ -1,7 +1,7 @@
 import { errorNotice, notice, type Notice } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { BoardRequestError, isAccessDenied, isIssueConflict, isUncertainWrite, type QuestionRef, type WorkbenchData } from '@/data/board-data';
+import { BoardRequestError, isAccessDenied, isIssueConflict, isUncertainWrite, type DecisionReceipt, type QuestionRef, type WorkbenchData } from '@/data/board-data';
 import { evaluateCardActions, type Target } from '@/model/board-model';
 import type { CurrentQuestion, TaskDetail } from '@/data/task-data';
 import { Button } from '@/components/ui/button';
@@ -31,7 +31,8 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
    ready: boolean;
    canResumeReview: boolean;
 }) {
-   const { t, formatNotice } = useLocale();
+   const { t, formatTime, formatNotice } = useLocale();
+   const [decision, setDecision] = useState<DecisionReceipt>();
    const [text, setText] = useState(current?.kind === 'review_budget' ? '+1' : '');
    const [state, setState] = useState<'prepared' | 'recorded' | 'uncertain' | 'conflict'>();
    const [error, setError] = useState<Notice>();
@@ -41,7 +42,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
    const operation = useRef<AbortController>(null);
    useEffect(() => () => operation.current?.abort(), []);
 
-   const recorded = useCallback(async (sent: AnswerAttempt, recordedByRequest: boolean, signal: AbortSignal) => {
+   const recorded = useCallback(async (sent: AnswerAttempt, receipt: DecisionReceipt, recordedByRequest: boolean, signal: AbortSignal) => {
       let message: Notice | undefined;
       if (sent.resume && !recordedByRequest) {
          message = notice('reviewAnswerAlreadyRecorded');
@@ -60,6 +61,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
       }
       if (signal.aborted) return;
       attempt.current = null;
+      setDecision(receipt);
       setState('recorded');
       setError(message);
       setText('');
@@ -126,7 +128,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
             // answer from another entry point can race this one.
             const result = await data.answer(target, question, sent.text, sent.key, controller.signal);
             if (controller.signal.aborted || attempt.current !== sent) return;
-            if (result) await recorded(sent, result.recordedByRequest && result.decision.receipt_id === receiptID, controller.signal);
+            if (result) await recorded(sent, result.decision, result.recordedByRequest && result.decision.receipt_id === receiptID, controller.signal);
             else timer = setTimeout(read, 3000);
          } catch (caught) {
             if (controller.signal.aborted || attempt.current !== sent) return;
@@ -172,7 +174,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
          if (controller.signal.aborted) return;
          const result = await data.answer(target, question, sent.text, sent.key, controller.signal);
          if (controller.signal.aborted) return;
-         if (result) await recorded(sent, result.recordedByRequest && (!receiptID || result.decision.receipt_id === receiptID), controller.signal);
+         if (result) await recorded(sent, result.decision, result.recordedByRequest && (!receiptID || result.decision.receipt_id === receiptID), controller.signal);
          else {
             sent.needsLookup = true;
             setState('prepared');
@@ -208,6 +210,9 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
       {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy || !canRetry}>{t('retryRequest')}</Button>}
       {state && state !== 'conflict' && <p role="status" className="text-sm">
          {state === 'prepared' ? t('answerSubmitted') : state === 'recorded' ? t('answerRecorded') : t('answerUncertain')}
+      </p>}
+      {state === 'recorded' && decision && <p className="break-all text-xs">
+         {t('decisionEvidence', { receipt: decision.receipt_id, time: decision.recorded_at == null ? t('unknown') : formatTime(decision.recorded_at) })}
       </p>}
       {error && <p role="status" className="text-sm">{formatNotice(error)}</p>}
    </form>;
@@ -286,18 +291,25 @@ function Resume({ target, data, detail, refresh, onDenied, ready }: ActionProps 
 }
 
 function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 'target' | 'data'> & { occurrenceId: string }) {
-   const { t } = useLocale();
+   const { t, formatTime } = useLocale();
+   const [decision, setDecision] = useState<DecisionReceipt>();
    const [message, setMessage] = useState<'checkingQuestionReceipt' | 'questionRecorded' | 'linkedQuestionUnavailable'>('checkingQuestionReceipt');
    useEffect(() => {
       const controller = new AbortController();
-      data.readDecision(target, { occurrenceId }, controller.signal).then(() => {
-         if (!controller.signal.aborted) setMessage('questionRecorded');
+      data.readDecision(target, { occurrenceId, ...(target.run_id && { runId: target.run_id }) }, controller.signal).then(receipt => {
+         if (!controller.signal.aborted) {
+            setDecision(receipt);
+            setMessage('questionRecorded');
+         }
       }, () => {
          if (!controller.signal.aborted) setMessage('linkedQuestionUnavailable');
       });
       return () => controller.abort();
    }, [data, target, occurrenceId]);
-   return <p role="status" className="text-sm">{t(message)}</p>;
+   return <div role="status" className="break-words text-sm">
+      <p>{t(message)}</p>
+      {decision && <p>{t('decisionEvidence', { receipt: decision.receipt_id, time: formatTime(decision.recorded_at) })}</p>}
+   </div>;
 }
 
 export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJumpToInput, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; canControl?: boolean; canAnswer?: boolean; ready: boolean; onJumpToInput?: () => void }) {
@@ -365,8 +377,8 @@ export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJ
       {stopState === 'done' && <p role="status">{t('stopRequested')}</p>}
       {stopState === 'error' && <p role="alert">{stopError ? formatNotice(stopError) : t('requestFailed')}</p>}
       {!!known.size && <h3 className="text-sm font-medium">{t('questionsAndAnswers')}</h3>}
-      {oldLink && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
-      {[...known.values()].map((question) => {
+      {oldLink && ready && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
+      {[...known.values()].filter(question => !selected || question.occurrenceId === selected).map((question) => {
          const current = questions.find((q) => q.occurrenceId === question.occurrenceId);
          const canResumeReview = currentRun && card.raw_status === 'blocked' && (current
             ? Boolean(current.resumeBinding)
