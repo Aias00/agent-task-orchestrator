@@ -28,14 +28,12 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	if err != nil {
 		return empty, err
 	}
-	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
-	if err != nil {
+	if err := requireSubmissionRepository(repo, req.ExpectedRepository); err != nil {
 		return empty, err
 	}
-	for _, child := range definition.Children {
-		if err := a.preflight(ctx, child.Spec); err != nil {
-			return empty, err
-		}
+	definition, err := a.validateSubmission(ctx, req.SpecSource, repo)
+	if err != nil {
+		return empty, err
 	}
 	intent, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
 	if err != nil {
@@ -60,6 +58,19 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 		}
 	}
 	return a.Service.Submit(ctx, ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin})
+}
+
+func (a *ParentCommands) validateSubmission(ctx context.Context, source ports.SpecSource, repo ports.Repository) (ports.ParentDefinition, error) {
+	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: source, Repository: repo})
+	if err != nil {
+		return definition, err
+	}
+	for _, child := range definition.Children {
+		if err := a.preflight(ctx, child.Spec); err != nil {
+			return definition, err
+		}
+	}
+	return definition, nil
 }
 
 func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.Operation, req ports.Mutation, ctl parent.Control) (ports.ControlReceipt, error) {
