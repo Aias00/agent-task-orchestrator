@@ -34,12 +34,27 @@ type DescendantObservation struct {
 type DescendantStart struct {
 	ID          EventID
 	Fingerprint SHA256
+	Scope       SHA256
+}
+
+type DescendantCloseout struct {
+	ID      EventID
+	Process RunProcessEvent
 }
 
 type DescendantHistory struct {
-	Starts       []DescendantStart
-	Observations []DescendantObservation
-	Invalid      bool
+	Starts          []DescendantStart
+	Observations    []DescendantObservation
+	Invalid         bool
+	ObservationIDs  []EventID
+	Closeouts       []DescendantCloseout
+	Owner           *ProcessIdentity
+	Prepared        EventID
+	Reserved        EventID
+	Claimed         EventID
+	Settled         EventID
+	Outcome         string
+	TerminalInvalid bool
 }
 
 // ParentDescendantEvidence explains cleanup eligibility without exposing PIDs.
@@ -52,6 +67,7 @@ type ParentDescendantEvidence struct {
 	Live               int      `json:"live"`
 	Unverified         int      `json:"unverified"`
 	ExecutorUnverified bool     `json:"executor_identity_unverified,omitempty"`
+	Recheck            string   `json:"recheck,omitempty"`
 }
 
 type DescendantObservations interface {

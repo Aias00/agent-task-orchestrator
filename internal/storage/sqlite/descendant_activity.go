@@ -90,7 +90,9 @@ func (s *Local) SaveDescendantObservation(ctx context.Context, b ports.RunBindin
 func (s *Local) ReadDescendantHistory(ctx context.Context, task ports.TaskID, run ports.RunID) (out ports.DescendantHistory, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id, kind, detail_json FROM events WHERE task_id=? AND run_id=?
-			AND kind IN (?, ?) ORDER BY id`, task, run, ports.RunChildStartedEvent, ports.DescendantObservationEvent)
+			AND kind IN (?, ?, ?, ?, 'run_prepared', 'run_launch_reserved', 'runtime_run_owner', 'run_settled')
+			ORDER BY id`, task, run, ports.RunChildStartedEvent, ports.DescendantObservationEvent,
+			ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent)
 		if err != nil {
 			return err
 		}
@@ -101,21 +103,48 @@ func (s *Local) ReadDescendantHistory(ctx context.Context, task ports.TaskID, ru
 			if err := rows.Scan(&id, &kind, &raw); err != nil {
 				return err
 			}
-			if kind == ports.RunChildStartedEvent {
+			switch kind {
+			case "run_prepared":
+				out.TerminalInvalid = out.TerminalInvalid || out.Prepared != 0
+				out.Prepared = id
+			case "run_launch_reserved":
+				out.TerminalInvalid = out.TerminalInvalid || out.Reserved != 0
+				out.Reserved = id
+			case "runtime_run_owner":
+				owner, err := record.Decode[struct {
+					PID   int    `json:"pid"`
+					Birth string `json:"startup_identity"`
+					Role  string `json:"role"`
+				}](raw)
+				out.TerminalInvalid = out.TerminalInvalid || out.Claimed != 0 || err != nil || owner.Role != "executor"
+				out.Owner = &ports.ProcessIdentity{PID: owner.PID, Birth: owner.Birth}
+				out.Claimed = id
+			case "run_settled":
+				settled, err := record.Decode[struct {
+					Outcome string `json:"outcome"`
+				}](raw)
+				out.TerminalInvalid = out.TerminalInvalid || out.Settled != 0 || err != nil
+				out.Outcome, out.Settled = settled.Outcome, id
+			case ports.RunChildCleanupEvent, ports.RunChildRecoveryEvent:
+				closed, err := record.Decode[ports.RunProcessEvent](raw)
+				out.TerminalInvalid = out.TerminalInvalid || err != nil || kind != ports.RunChildCleanupEvent
+				out.Closeouts = append(out.Closeouts, ports.DescendantCloseout{ID: id, Process: closed})
+			case ports.RunChildStartedEvent:
 				start, err := record.Decode[ports.RunProcessEvent](raw)
 				if err != nil || start.Version != 1 || !contract.ValidSHA(start.Fingerprint) {
 					out.Invalid = true
 					continue
 				}
-				out.Starts = append(out.Starts, ports.DescendantStart{ID: id, Fingerprint: start.Fingerprint})
-				continue
+				out.Starts = append(out.Starts, ports.DescendantStart{ID: id, Fingerprint: start.Fingerprint, Scope: start.Scope})
+			case ports.DescendantObservationEvent:
+				sample, err := record.Decode[ports.DescendantObservation](raw)
+				if err != nil || !validDescendantObservation(sample) || sample.Start >= id {
+					out.Invalid = true
+					continue
+				}
+				out.Observations = append(out.Observations, sample)
+				out.ObservationIDs = append(out.ObservationIDs, id)
 			}
-			sample, err := record.Decode[ports.DescendantObservation](raw)
-			if err != nil || !validDescendantObservation(sample) || sample.Start >= id {
-				out.Invalid = true
-				continue
-			}
-			out.Observations = append(out.Observations, sample)
 		}
 		return rows.Err()
 	})

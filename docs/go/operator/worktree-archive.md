@@ -133,8 +133,8 @@ block retirement. ATO checks executor and launch groups and checks whether
 a sampled PID still names a process group after the leader exits or is
 reaped. A surviving group or a group that cannot be ruled out blocks
 retirement. Keep the selected paths quiescent during confirmation.
-Ordinary cleanup keeps checkouts whose historical descendant coverage is
-incomplete.
+Ordinary cleanup keeps checkouts with incomplete version 1 sampling. The
+retirement tokens above authorize those specific legacy checkouts.
 
 The parent records the token, partial evidence, and a verified independent
 Git checkout under `artifacts/cleanup/PARENT_ID/` before removal.
@@ -148,3 +148,30 @@ blocks recovery. If the checkout contents changed after its archive was
 prepared, review a fresh dry-run
 report and confirm its new token. The replacement receipt lists the earlier
 archive and its authorization under `prior_retirements`.
+
+## Recheck completed local workflows
+
+Run `ato project cleanup PARENT_ID` to preview. For a completed local parent
+whose members and final acceptance passed, cleanup can recheck version 2 gaps
+caused by short-lived leaders, missing live samples, unavailable command
+metadata, or a changing process topology. The recheck requires matching
+generation admissions, launch reservations and claims, run ownership, child
+starts, reaps and closeouts. Members with manual criteria also need an approval
+bound to the current run, product, generation and input. Cleanup checks the
+actual executor, including the process in an applied launch receipt, and the
+recorded child and sampled processes and their groups. The scheduler that
+requested a confirmed launch may remain running. Live or unverifiable execution
+processes, missing evidence and other coverage gaps keep the affected checkouts
+in place.
+
+Run `ato project cleanup PARENT_ID --confirm` to repeat the checks and remove
+eligible checkouts. A checkout or private Git directory in use blocks removal.
+Cleanup verifies an independent recovery archive before removing a checkout.
+The report and removal receipt retain `coverage_gaps` and record `recheck`.
+
+A separately archived current execution checkout appears as
+`already_archived` once its archive receipt and recovery files are verified.
+Cleanup leaves that archive in place and can remove its eligible historical
+execution and integration checkouts. An archive or restore in progress keeps
+the related checkouts in place. If removal stops after preparing a receipt,
+repeat the same cleanup command to recheck and finish it.

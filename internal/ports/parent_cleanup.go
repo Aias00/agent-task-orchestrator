@@ -23,6 +23,7 @@ type ParentCleanupWorktree struct {
 	Descendants      []ParentDescendantEvidence `json:"descendant_evidence,omitempty"`
 	Action           string                     `json:"action"`
 	Reason           string                     `json:"reason,omitempty"`
+	Recheck          string                     `json:"recheck,omitempty"`
 	RetirementToken  SHA256                     `json:"retirement_token,omitempty"`
 	Receipt          *ParentCleanupReceipt      `json:"receipt,omitempty"`
 	PriorRetirements []ParentCleanupRetirement  `json:"prior_retirements,omitempty"`

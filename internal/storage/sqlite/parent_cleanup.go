@@ -5,9 +5,87 @@ import (
 	"database/sql"
 	"path/filepath"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
+
+// VerifyCleanupAdmission matches a historical checkout and manifest to the
+// durable admission for that generation, without depending on the active row.
+func (s *Local) VerifyCleanupAdmission(ctx context.Context, task ports.TaskRecord, manifest ports.IntegrationManifest) error {
+	return s.read(ctx, func(tx *sql.Tx) error {
+		return s.verifyChildManifest(ctx, tx, task, manifest)
+	})
+}
+
+func (s *Local) ParentCleanupRunKnown(ctx context.Context, task ports.TaskID, run *ports.RunID) (known bool, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		unknown, err := archiveRunUnknown(ctx, tx, task, run, false)
+		known = err == nil && !unknown
+		return err
+	})
+	return known, err
+}
+
+// ParentCleanupArchive reads the completed archive receipt and checks pending
+// effects specifically for cleanup of other checkouts belonging to this member.
+func (s *Local) ParentCleanupArchive(ctx context.Context, expected ports.TaskRecord, ex ports.ChildExecution) (out ports.ArchiveLocation, err error) {
+	id := expected.Summary.Task.ID
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if t.Revision != expected.Revision || t.WorktreeState != "archived" || t.Worktree == nil || t.Stop || t.active == nil || ex.Authority == nil {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		checkout := ports.TaskID(filepath.Base(t.Worktree.Path))
+		_, binding, err := s.archiveTaskBinding(ctx, tx, t, &archiveMember{
+			Parent: ex.Parent, Epoch: ex.Authority.Epoch, Snapshot: ex.Child, Frozen: ex.Frozen, Checkout: checkout,
+		})
+		if err != nil {
+			return err
+		}
+		saved, event, err := readArchive(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if event != ports.WorktreeArchivedEvent || !sameArchiveBinding(saved.Binding, binding) ||
+			saved.Revision < 2 || saved.Revision > t.Revision || saved.EndedRun != nil || saved.Evidence != "" ||
+			!contract.ValidOID(saved.Location.Head) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		var intent bool
+		prepared := saved
+		prepared.Revision--
+		raw, err := record.JSON(prepared)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `WITH archive_events AS (
+			SELECT run_id,kind,detail_json FROM events WHERE task_id=?1 AND kind IN (?3,?5,?6,?7)
+			ORDER BY id DESC LIMIT 2
+		)
+		SELECT COALESCE((SELECT run_id=?2 AND kind=?5 FROM archive_events LIMIT 1),0)
+			AND COALESCE((SELECT run_id=?2 AND kind=?3 AND detail_json=?4 FROM archive_events LIMIT 1 OFFSET 1),0)`,
+			id, *t.active, ports.WorktreeArchiveIntentEvent, raw, ports.WorktreeArchivedEvent,
+			ports.WorktreeRestoreIntentEvent, ports.WorktreeRestoredEvent).Scan(&intent); err != nil {
+			return err
+		}
+		if !intent {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		// This copy is only used by this maintenance read. Runtime admission
+		// still rejects an archived checkout.
+		t.WorktreeState = ""
+		if err := s.idle(ctx, tx, t); err != nil {
+			return err
+		}
+		out = saved.Location
+		return nil
+	})
+	return out, err
+}
 
 // OpenParentCleanupLocal accepts local schemas 6, 7, and 8 for retirement
 // without migrating them. Cleanup uses the columns shared by these schemas.
@@ -42,6 +120,37 @@ func WithParentCleanupSchemas(ctx context.Context, taskDB string, cleanup func()
 	}
 	defer parent.Release()
 	return cleanup()
+}
+
+// WithParentRelatedWorktreeRemoval fences a historical or integration
+// checkout against preparation on the currently admitted member row.
+func (s *Local) WithParentRelatedWorktreeRemoval(ctx context.Context, expected ports.TaskRecord, remove func() error) error {
+	id := expected.Summary.Task.ID
+	lease, err := s.worktreeLock(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	return s.write(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if t.Revision != expected.Revision || t.WorktreeState != expected.WorktreeState ||
+			!taskBindingMatches(t.Summary.Task, expected.Summary.Task) || t.Spec.Digest != expected.Spec.Digest ||
+			t.Worktree == nil || expected.Worktree == nil || t.Worktree.Path != expected.Worktree.Path ||
+			t.Worktree.Ref != expected.Worktree.Ref || t.Worktree.Base != expected.Worktree.Base ||
+			t.Origin.Kind != "child_task" || t.Stop || t.Summary.State != "completed" {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		if t.WorktreeState == "archived" {
+			t.WorktreeState = ""
+		}
+		if err := s.idle(ctx, tx, t); err != nil {
+			return err
+		}
+		return remove()
+	})
 }
 
 // WithParentWorktreeRemoval fences the current execution checkout against

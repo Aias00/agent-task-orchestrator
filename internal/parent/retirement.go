@@ -36,7 +36,7 @@ func (e *Engine) RetireLocal(ctx context.Context, id ports.TaskID, tokens []port
 	return e.cleanupLocal(ctx, id, len(tokens) > 0, r)
 }
 
-func (e *Engine) validateRetirementParent(ctx context.Context, c *checkpoint) error {
+func (e *Engine) validateTerminalCleanupParent(ctx context.Context, c *checkpoint) error {
 	p := c.snapshot
 	if p.Status != "completed" || p.Stop {
 		return contract.Error(ports.ErrCleanupBlocked, &p.Task.ID)

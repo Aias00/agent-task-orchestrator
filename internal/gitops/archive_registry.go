@@ -177,7 +177,7 @@ func openArchiveBlobs(admin *os.File) (*os.File, error) {
 // Objects reachable only from a staged index cease to be Git GC roots once
 // its registration moves. Keep private copies of just the staged blobs not
 // already retained by the pinned HEAD tree.
-func archiveStaged(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation, admin *os.File, restore, moved bool) (map[string]ports.FileIdentity, error) {
+func archiveStagedObjects(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation, admin *os.File) (map[string]bool, error) {
 	root := wt.Task.Repository.Root
 	indexEnv := append(append([]string{}, gitEnvironment...), "GIT_INDEX_FILE="+filepath.Join(admin.Name(), "index"))
 	raw, err := git(ctx, root, indexEnv, nil, "ls-files", "--stage", "-z")
@@ -201,9 +201,18 @@ func archiveStaged(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLoca
 			delete(needed, e.oid)
 		}
 	}
+	return needed, nil
+}
+
+func archiveStaged(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation, admin *os.File, restore, moved bool) (map[string]ports.FileIdentity, error) {
+	needed, err := archiveStagedObjects(ctx, wt, loc, admin)
+	if err != nil {
+		return nil, err
+	}
 	if len(needed) == 0 {
 		return nil, nil
 	}
+	root := wt.Task.Repository.Root
 	if !restore {
 		if err = unix.Mkdirat(int(admin.Fd()), archiveBlobsDir, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
 			return nil, err

@@ -106,17 +106,8 @@ func (r *Repository) InspectCleanup(ctx context.Context, wt ports.Worktree) (Cle
 			return s, failure(ports.ErrCleanupBlocked, "checkout has a Git operation or index format requiring manual cleanup")
 		}
 	}
-	for _, dir := range []string{s.gitdir, string(wt.Task.Repository.Key)} {
-		names, err := os.ReadDir(dir)
-		if err != nil {
-			return s, err
-		}
-		for _, name := range names {
-			// Git refreshes shared-index timestamps when it opens an index.
-			if strings.HasPrefix(name.Name(), "sharedindex.") {
-				return s, failure(ports.ErrCleanupBlocked, "checkout may use a split index")
-			}
-		}
+	if err := rejectSharedCleanupIndex(s.gitdir, string(wt.Task.Repository.Key)); err != nil {
+		return s, err
 	}
 	if split, err := gitText(ctx, wt.Path, nil, "rev-parse", "--shared-index-path"); err != nil || split != "" {
 		return s, failure(ports.ErrCleanupBlocked, "checkout uses an unsupported split index")
@@ -540,6 +531,22 @@ func (s CleanupSnapshot) CheckUse(ctx context.Context, wt ports.Worktree, check 
 	return check(ctx, s.gitdir)
 }
 
+func rejectSharedCleanupIndex(dirs ...string) error {
+	for _, dir := range dirs {
+		names, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			// Git refreshes shared-index timestamps when it opens an index.
+			if strings.HasPrefix(name.Name(), "sharedindex.") {
+				return failure(ports.ErrCleanupBlocked, "checkout may use a split index")
+			}
+		}
+	}
+	return nil
+}
+
 func (r *Repository) RemoveArchivedCheckout(ctx context.Context, wt ports.Worktree, s CleanupSnapshot, registration *ports.CleanupRegistration) error {
 	current, err := r.InspectCleanup(ctx, wt)
 	if err != nil {
@@ -598,4 +605,23 @@ func (r *Repository) KeepCleanupCommit(ctx context.Context, repo ports.Repositor
 		return failure(ports.ErrInvalidEvidence, "cleanup retention reference differs")
 	}
 	return directRef(ctx, repo.Root, ref)
+}
+
+// VerifyCleanupObjects checks that the commits have a complete object graph
+// in the bound repository before any checkout in the review is removed.
+func (r *Repository) VerifyCleanupObjects(ctx context.Context, repo ports.Repository, commits []ports.GitOID) error {
+	if len(commits) == 0 || verifyRoot(ctx, repo.Root, repo.Key) != nil {
+		return failure(ports.ErrInvalidEvidence, "cleanup object binding is invalid")
+	}
+	args := []string{"fsck", "--connectivity-only", "--no-reflogs", "--no-dangling"}
+	for _, commit := range commits {
+		if !oidPattern.MatchString(string(commit)) {
+			return failure(ports.ErrInvalidEvidence, "cleanup object binding is invalid")
+		}
+		args = append(args, string(commit))
+	}
+	if _, err := git(ctx, repo.Root, nil, nil, args...); err != nil {
+		return failure(ports.ErrInvalidEvidence, "bound cleanup Git objects failed verification")
+	}
+	return nil
 }

@@ -289,6 +289,78 @@ func (a WorktreeArchive) Restore(ctx context.Context, wt ports.Worktree, loc por
 	return a.move(ctx, wt, loc, true, false)
 }
 
+// VerifyArchived is read-only, including when recovery material is missing.
+func (a WorktreeArchive) VerifyArchived(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation) error {
+	common := string(wt.Task.Repository.Key)
+	if !archiveName.MatchString(loc.Name) || !oidPattern.MatchString(string(loc.Head)) ||
+		filepath.Dir(loc.GitDir) != filepath.Join(common, "worktrees") {
+		return archiveBindingError()
+	}
+	if checkout, err := a.Repository.InspectCleanup(ctx, wt); err != nil || checkout.Present || checkout.PrunableHead != "" {
+		return archiveBindingError()
+	}
+	src, vault, err := a.openDirectories(wt, false)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	defer vault.Close()
+	sourceID, sourceErr := dirID(src, true)
+	vaultID, vaultErr := dirID(vault, true)
+	live, liveErr := entryID(src, filepath.Base(wt.Path))
+	if sourceErr != nil || vaultErr != nil || liveErr != nil || sourceID != loc.Source || vaultID != loc.Vault ||
+		live != (ports.FileIdentity{}) {
+		return archiveBindingError()
+	}
+	if _, err := os.Lstat(loc.GitDir); !errors.Is(err, os.ErrNotExist) {
+		return archiveBindingError()
+	}
+	admin, err := openArchiveDir(filepath.Join(common, worktreeArchiveVault, loc.Name))
+	if err != nil {
+		return archiveBindingError()
+	}
+	defer admin.Close()
+	if id, err := dirID(admin, false); err != nil || id != loc.Admin {
+		return archiveBindingError()
+	}
+	if err := a.verifyArchive(ctx, wt, loc, admin, a.Path(wt, loc), false); err != nil {
+		return err
+	}
+	if err := protectArchive(ctx, wt, loc, admin, true, false, true); err != nil {
+		return err
+	}
+	if index, err := archiveDigest(vault, loc.Name+".index"); err != nil || index != loc.Index {
+		return archiveBindingError()
+	}
+	if err := rejectSharedCleanupIndex(admin.Name(), common); err != nil {
+		return err
+	}
+	if err := a.Repository.VerifyCleanupObjects(ctx, wt.Task.Repository, []ports.GitOID{loc.Head}); err != nil {
+		return err
+	}
+	needed, err := archiveStagedObjects(ctx, wt, loc, admin)
+	if err != nil || len(needed) == 0 {
+		return err
+	}
+	blobs, err := openArchiveBlobs(admin)
+	if err != nil {
+		return archiveBindingError()
+	}
+	defer blobs.Close()
+	for _, oid := range sortedKeys(needed) {
+		f, err := archiveFile(blobs, oid)
+		if err != nil {
+			return archiveBindingError()
+		}
+		err = hashArchiveBlob(ctx, wt.Task.Repository.Root, f, oid, "hash-object", "--stdin")
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a WorktreeArchive) move(ctx context.Context, wt ports.Worktree, loc ports.ArchiveLocation, restore, recorded bool) error {
 	if !archiveName.MatchString(loc.Name) || !oidPattern.MatchString(string(loc.Head)) ||
 		filepath.Dir(loc.GitDir) != filepath.Join(string(wt.Task.Repository.Key), "worktrees") {
