@@ -1,0 +1,3005 @@
+{
+  "source_baseline": "7e9e1f825365ee79eb2c8bdf34a3b4c389ea975e",
+  "plan_baseline": "d7b71a2",
+  "operations": [
+    {
+      "operation": "runtime_status",
+      "surface": {
+        "cluster_cli": "ato cluster runtime-status",
+        "rest": "GET /api/v1/runtime",
+        "mcp": "ato_runtime_status",
+        "local_cli": "ato system runtime-status"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/runtime_control.py::local_report",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.RuntimeStatus",
+      "owner": "capabilities",
+      "permission": "maintain; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "runtime identity, drain, pending runs/commands",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "runtime_drain",
+      "surface": {
+        "cluster_cli": "ato cluster runtime-drain",
+        "rest": "POST /api/v1/runtime/drain",
+        "mcp": "ato_runtime_drain",
+        "local_cli": "ato system drain"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/runtime_control.py::set_drain",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.SetDrain",
+      "owner": "capabilities",
+      "permission": "maintain; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "admission flag and request receipt",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "repositories",
+      "surface": {
+        "cluster_cli": "ato cluster repositories",
+        "rest": "GET /api/v1/repositories",
+        "mcp": "ato_repositories"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/server/service.py::Service.call",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Repositories",
+      "owner": "surface",
+      "permission": "read; configured principal",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "principal repo aliases or per-node grants",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "validate",
+      "surface": {
+        "cluster_cli": "ato cluster validate",
+        "rest": "POST /api/v1/validate",
+        "mcp": "ato_validate",
+        "local_cli": "ato project validate"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/spec.py::normalize_spec_document",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Validate",
+      "owner": "runtime",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "standalone, parent freeze preview; cluster fixed commit",
+      "go_source": [
+        "internal/application/admission.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "submit",
+      "surface": {
+        "cluster_cli": "ato cluster submit",
+        "rest": "POST /api/v1/tasks",
+        "mcp": "ato_submit",
+        "local_cli": "ato run"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/local_application.py::submit",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Submit",
+      "owner": "runtime",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "standalone/parent placement, request intent, independent dispatch",
+      "go_source": [
+        "internal/application/admission.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "list",
+      "surface": {
+        "cluster_cli": "ato cluster list",
+        "rest": "GET /api/v1/tasks",
+        "mcp": "ato_list",
+        "local_cli": "ato list"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/workflows/local_tasks.py::list_tasks",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.List",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "authorized standalone/parent/child inventory",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "status",
+      "surface": {
+        "cluster_cli": "ato cluster status",
+        "rest": "GET /api/v1/tasks/{task_id}",
+        "mcp": "ato_status",
+        "local_cli": "ato status"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/executor.py::task_status_view",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Status",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "parent or child/final and optional check history; cluster command page",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go",
+        "internal/presentation/status.go"
+      ],
+      "remaining": "Run-bound observations, review and delivery summaries, worktree state and parent aggregation are wired. Some historical recovery/authentication and review detail projections remain partial."
+    },
+    {
+      "operation": "diff",
+      "surface": {
+        "cluster_cli": "ato cluster diff",
+        "rest": "GET /api/v1/tasks/{task_id}/diff",
+        "mcp": "ato_diff",
+        "local_cli": "ato project diff"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/product.py::collect_diff",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Diff",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "standalone or selected/default final; bounded and redacted",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "reviews",
+      "surface": {
+        "cluster_cli": "ato cluster reviews",
+        "rest": "GET /api/v1/tasks/{task_id}/reviews",
+        "mcp": "ato_reviews",
+        "local_cli": "ato project reviews"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/joint_review.py::reviews",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Reviews",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "legacy/panel/cross-review evidence, per-section paging",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "trace",
+      "surface": {
+        "cluster_cli": "ato cluster trace",
+        "rest": "GET /api/v1/tasks/{task_id}/trace",
+        "mcp": "ato_trace",
+        "local_cli": "ato project trace"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/evidence.py::trace",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Trace",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "latest 200 by default or task-scoped ID lower bound and next_cursor",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go",
+        "internal/presentation/surfaces.go"
+      ]
+    },
+    {
+      "operation": "stop",
+      "surface": {
+        "cluster_cli": "ato cluster stop",
+        "rest": "POST /api/v1/tasks/{task_id}/stop",
+        "mcp": "ato_stop",
+        "local_cli": "ato stop"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/executor.py::request_stop",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Stop",
+      "owner": "runtime",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "standalone STOP or parent propagation; no child STOP",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "recover",
+      "surface": {
+        "cluster_cli": "ato cluster recover",
+        "rest": "POST /api/v1/tasks/{task_id}/recover",
+        "mcp": "ato_recover",
+        "local_cli": "ato recover"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/runtime_recovery.py::record",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Recover",
+      "owner": "reliability",
+      "permission": "human; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "operator reconciles bound unknown; no resume",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "resume",
+      "surface": {
+        "cluster_cli": "ato cluster resume",
+        "rest": "POST /api/v1/tasks/{task_id}/resume",
+        "mcp": "ato_resume",
+        "local_cli": "ato resume"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/executor.py::resume",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Resume",
+      "owner": "runtime",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "standalone, parent or child; host ref retry only when pending",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "input_add",
+      "surface": {
+        "cluster_cli": "ato cluster input-add",
+        "rest": "POST /api/v1/tasks/{task_id}/inputs",
+        "mcp": "ato_input_add",
+        "local_cli": "ato input-add"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/task_material.py::append",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.InputAdd",
+      "owner": "reliability",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "append and request dedupe under authority; optional separate live delivery",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "input_list",
+      "surface": {
+        "cluster_cli": "ato cluster input-list",
+        "rest": "GET /api/v1/tasks/{task_id}/inputs",
+        "mcp": "ato_input_list",
+        "local_cli": "ato input-list"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/task_material.py::page",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.InputList",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "ordered per-task input revision offset",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "receipts",
+      "surface": {
+        "cluster_cli": "ato cluster receipts",
+        "rest": "GET /api/v1/tasks/{task_id}/receipts",
+        "mcp": "ato_receipts",
+        "local_cli": "ato receipts"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/workflows/collaboration.py::read_receipts",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Receipts",
+      "owner": "distributed",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "parent-only consumer cursor; pull",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "receipt_ack",
+      "surface": {
+        "cluster_cli": "ato cluster receipt-ack",
+        "rest": "POST /api/v1/tasks/{task_id}/receipts/ack",
+        "mcp": "ato_receipt_ack",
+        "local_cli": "ato receipt-ack"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/workflows/collaboration.py::acknowledge",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.ReceiptAck",
+      "owner": "distributed",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "parent-owned cursor per principal and consumer",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "inbox",
+      "surface": {
+        "cluster_cli": "ato cluster inbox",
+        "rest": "GET /api/v1/tasks/{task_id}/inbox",
+        "mcp": "ato_inbox",
+        "local_cli": "ato inbox"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/projections.py::inbox_page",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Inbox",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "task-scoped remote, trusted CLI global or scoped",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go",
+        "internal/presentation/surfaces.go"
+      ]
+    },
+    {
+      "operation": "answer",
+      "surface": {
+        "cluster_cli": "ato cluster answer",
+        "rest": "POST /api/v1/tasks/{task_id}/questions/{question_id}/answer",
+        "mcp": "ato_answer",
+        "local_cli": "ato answer"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/inbox.py::record_answer",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Answer",
+      "owner": "runtime",
+      "permission": "human; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "open/current question; parent requires child/final owner",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "accept",
+      "surface": {
+        "cluster_cli": "ato cluster accept",
+        "rest": "POST /api/v1/tasks/{task_id}/accept",
+        "mcp": "ato_accept",
+        "local_cli": "ato accept"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/inbox.py::record_acceptance",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Accept",
+      "owner": "runtime",
+      "permission": "human; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "standalone or bound child/final human acceptance, with separate check/review gates",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "resolve",
+      "surface": {
+        "cluster_cli": "ato cluster resolve",
+        "rest": "POST /api/v1/tasks/{task_id}/resolve",
+        "mcp": "ato_resolve",
+        "local_cli": "ato resolve"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/workflows/engine.py::Engine._plan_resolve",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskCommands.Resolve",
+      "owner": "distributed",
+      "permission": "control; configured principal; local CLI uses trusted OS operator",
+      "effect": "mutation",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "child/final conflict only, authorized exact commit",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "evidence",
+      "surface": {
+        "cluster_cli": "ato cluster evidence",
+        "rest": "GET /api/v1/tasks/{task_id}/evidence",
+        "mcp": "ato_evidence",
+        "local_cli": "ato project evidence"
+      },
+      "source": [
+        "ato/task_arguments.py::OPERATIONS",
+        "ato/workflows/interfaces.py::evidence_operation",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Evidence",
+      "owner": "presentation",
+      "permission": "read; configured principal; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "manifest/history/spec/execution/diff/reviews/trace/runtime/usage/incidents",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go",
+        "internal/presentation/member_evidence.go"
+      ],
+      "remaining": "Runtime aggregation and member manifest/spec public envelopes share one typed parent checkpoint. Historical patch, review and runtime edge cases are unexecuted."
+    },
+    {
+      "operation": "nodes",
+      "surface": {
+        "cluster_cli": "ato cluster nodes",
+        "rest": "GET /api/v1/nodes",
+        "mcp": "ato_nodes"
+      },
+      "source": [
+        "ato/cluster/service.py::CLUSTER_OPERATIONS",
+        "ato/cluster/store.py::ClusterStore.nodes",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Nodes",
+      "owner": "capabilities",
+      "permission": "read; configured principal",
+      "effect": "read",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "cluster grants, own heartbeat/capacity/adapter witness",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "artifact",
+      "surface": {
+        "cluster_cli": "ato cluster artifact",
+        "rest": "GET /api/v1/tasks/{task_id}/artifact",
+        "mcp": "ato_artifact"
+      },
+      "source": [
+        "ato/cluster/service.py::CLUSTER_OPERATIONS",
+        "ato/cluster/artifacts.py::Artifacts.export",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.Artifact",
+      "owner": "distributed",
+      "permission": "read; configured principal",
+      "effect": "read_with_local_export",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "idle cluster standalone export; materializes cache under read scope",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "artifact_read",
+      "surface": {
+        "cluster_cli": "ato cluster artifact_read",
+        "rest": "GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}",
+        "mcp": "ato_artifact_read"
+      },
+      "source": [
+        "ato/cluster/service.py::CLUSTER_OPERATIONS",
+        "ato/cluster/artifacts.py::Artifacts.read",
+        "ato/cluster/service.py::ClusterService.call",
+        "ato/server/http.py::routes_for",
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/ports.TaskQueries.ArtifactRead",
+      "owner": "distributed",
+      "permission": "read; configured principal",
+      "effect": "read",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "task-bound digest, offset, patch and chunk integrity",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
+    },
+    {
+      "operation": "cli.serve",
+      "surface": {
+        "cli": "ato serve"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/server/entrypoints.py::run"
+      ],
+      "go_target": "internal/transport/http",
+      "owner": "transport",
+      "permission": "trusted local OS operator",
+      "effect": "run listener",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/listen.go",
+        "internal/transport/http/router.go"
+      ]
+    },
+    {
+      "operation": "cli.mcp",
+      "surface": {
+        "cli": "ato mcp --stdio"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/server/entrypoints.py::run"
+      ],
+      "go_target": "internal/transport/mcp",
+      "owner": "transport",
+      "permission": "trusted local OS operator",
+      "effect": "run stdio, explicit configured principal",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
+    },
+    {
+      "operation": "cli.cluster.serve",
+      "surface": {
+        "cli": "ato cluster serve"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/entrypoints.py::run"
+      ],
+      "go_target": "internal/transport/http",
+      "owner": "surface",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "run listener with PG readiness; optional TLS or UDS",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
+    },
+    {
+      "operation": "cli.cluster.mcp",
+      "surface": {
+        "cli": "ato cluster mcp"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/entrypoints.py::run"
+      ],
+      "go_target": "internal/transport/mcp",
+      "owner": "surface",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "run stdio, configured principal and PG readiness",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
+    },
+    {
+      "operation": "cli.cluster.init",
+      "surface": {
+        "cli": "ato cluster init"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/store.py::ClusterStore.initialize"
+      ],
+      "go_target": "internal/ports.ClusterMaintenance.Initialize",
+      "owner": "storage",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "explicit schema/bootstrap",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
+    },
+    {
+      "operation": "cli.cluster.migrate",
+      "surface": {
+        "cli": "ato cluster migrate"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/store.py::ClusterStore.migrate"
+      ],
+      "go_target": "internal/ports.ClusterMaintenance.Migrate",
+      "owner": "storage",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "explicit confirmed PG migration",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go",
+        "internal/storage/postgres/handover.go"
+      ],
+      "remaining": "Forward migration and same-schema rollback preflight are explicit. PG 5 to 1–4 is outside the compatible target matrix."
+    },
+    {
+      "operation": "cli.cluster.configure",
+      "surface": {
+        "cli": "ato cluster configure"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/store.py::ClusterStore.configure"
+      ],
+      "go_target": "internal/ports.ClusterMaintenance.Configure",
+      "owner": "capabilities",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "confirmed policy CAS",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
+    },
+    {
+      "operation": "cli.cluster.scheduler",
+      "surface": {
+        "cli": "ato cluster scheduler"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/scheduler.py::Scheduler.run"
+      ],
+      "go_target": "internal/cluster",
+      "owner": "distributed",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "lease owner loop",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
+    },
+    {
+      "operation": "cli.node.serve",
+      "surface": {
+        "cli": "ato node serve"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cluster/entrypoints.py::run"
+      ],
+      "go_target": "internal/transport/node",
+      "owner": "distributed",
+      "permission": "explicit operator configuration and relevant authority",
+      "effect": "exclusive dedicated node and heartbeat",
+      "authority": "cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/node.go",
+        "internal/transport/host/node.go"
+      ],
+      "remaining": "Typed v2 and opt-in v1 routes. One controller family per active authority. Historical node-journal handover is unexecuted."
+    },
+    {
+      "operation": "cli.guest-test",
+      "surface": {
+        "cli": "ato guest-test --"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/guest_test.py::cli"
+      ],
+      "go_target": "internal/ports.GuestTest.RunGuestTest",
+      "owner": "platform",
+      "permission": "trusted local OS operator",
+      "effect": "authorized VM/SSH invocation",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/system.go"
+      ]
+    },
+    {
+      "operation": "cli.project.recheck",
+      "surface": {
+        "cli": "ato project recheck"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/executor.py::recheck"
+      ],
+      "go_target": "internal/ports.TaskCommands.Recheck",
+      "owner": "runtime",
+      "permission": "trusted local OS operator",
+      "effect": "standalone frozen checks and optional reviewer; checks-only explicit",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
+    },
+    {
+      "operation": "cli.project.cleanup",
+      "surface": {
+        "cli": "ato project cleanup"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/executor.py::cleanup"
+      ],
+      "go_target": "internal/ports.TaskCommands.Cleanup",
+      "owner": "platform",
+      "permission": "trusted local OS operator",
+      "effect": "confirmed idle verified cleanup including original Git effects",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
+    },
+    {
+      "operation": "cli.agent.doctor",
+      "surface": {
+        "cli": "ato agent doctor"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.ProviderDoctor.Diagnose",
+      "owner": "providers",
+      "permission": "trusted local OS operator",
+      "effect": "diag; explicit version/probe and explicit live DSH provider probe",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/executor.go",
+        "internal/provider/doctor.go"
+      ]
+    },
+    {
+      "operation": "cli.agent.binding",
+      "surface": {
+        "cli": "ato agent binding"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cli.py::dispatch"
+      ],
+      "go_target": "internal/ports.TaskQueries.Binding",
+      "owner": "presentation",
+      "permission": "trusted local OS operator",
+      "effect": "read effective origin/worker/reviewer",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
+    },
+    {
+      "operation": "cli.agent.reviewer",
+      "surface": {
+        "cli": "ato agent reviewer"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/store.py::Store.set_reviewer"
+      ],
+      "go_target": "internal/ports.TaskCommands.SetReviewer",
+      "owner": "providers",
+      "permission": "trusted local OS operator",
+      "effect": "trusted local CAS, existing panel member only",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
+    },
+    {
+      "operation": "cli.agent.ask",
+      "surface": {
+        "cli": "ato agent ask"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/inbox.py::ask_question"
+      ],
+      "go_target": "internal/ports.TaskCommands.Ask",
+      "owner": "runtime",
+      "permission": "trusted local OS operator",
+      "effect": "durable open question, event and notification",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
+    },
+    {
+      "operation": "cli.system.status",
+      "surface": {
+        "cli": "ato system status"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cli.py::dispatch"
+      ],
+      "go_target": "internal/observer",
+      "owner": "observer",
+      "permission": "trusted local OS operator",
+      "effect": "read Observer/runtime/outbox summary",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/system.go"
+      ]
+    },
+    {
+      "operation": "cli.system.notification-policy",
+      "surface": {
+        "cli": "ato system notification-policy"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cli.py::dispatch"
+      ],
+      "go_target": "internal/ports.ObserverControl.NotificationPolicy",
+      "owner": "observer",
+      "permission": "trusted local OS operator",
+      "effect": "read enabled/mute rule",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/observer.go",
+        "internal/transport/cli/cli.go"
+      ]
+    },
+    {
+      "operation": "cli.system.notification-schema",
+      "surface": {
+        "cli": "ato system notification-schema"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/store.py::Store.rollback_notification_schema"
+      ],
+      "go_target": "internal/ports.LocalMaintenance.NotificationSchema",
+      "owner": "storage",
+      "permission": "trusted local OS operator",
+      "effect": "explicit upgrade/rollback with drain",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/maintenance.go",
+        "internal/storage/sqlite/schema.go"
+      ]
+    },
+    {
+      "operation": "cli.system.observer-start",
+      "surface": {
+        "cli": "ato system observer-start"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/observer.py::start_daemon"
+      ],
+      "go_target": "internal/ports.ObserverControl.StartObserver",
+      "owner": "observer",
+      "permission": "trusted local OS operator",
+      "effect": "launch Observer if unavailable",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/observer.go",
+        "internal/transport/cli/cli.go"
+      ]
+    },
+    {
+      "operation": "cli.system.observer-stop",
+      "surface": {
+        "cli": "ato system observer-stop"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/observer.py::stop_daemon"
+      ],
+      "go_target": "internal/ports.ObserverControl.StopObserver",
+      "owner": "observer",
+      "permission": "trusted local OS operator",
+      "effect": "identity-safe Observer stop",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/observer.go",
+        "internal/transport/cli/cli.go"
+      ]
+    },
+    {
+      "operation": "cli.--version",
+      "surface": {
+        "cli": "ato --version"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cli.py::build_parser"
+      ],
+      "go_target": "cmd/ato",
+      "owner": "transport",
+      "permission": "trusted local OS operator",
+      "effect": "report binary version",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "cmd/ato/main.go",
+        "internal/transport/cli/cli.go"
+      ]
+    },
+    {
+      "operation": "cli.--help",
+      "surface": {
+        "cli": "ato --help"
+      },
+      "source": [
+        "ato/cli.py::build_parser",
+        "ato/cli.py::build_parser"
+      ],
+      "go_target": "cmd/ato",
+      "owner": "transport",
+      "permission": "trusted local OS operator",
+      "effect": "root and per-command help",
+      "authority": "local",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "cmd/ato/main.go",
+        "internal/transport/cli/cli.go"
+      ]
+    },
+    {
+      "operation": "health",
+      "surface": {
+        "network": "GET /health"
+      },
+      "source": [
+        "ato/server/http.py::create_app"
+      ],
+      "go_target": "internal/ports.ServiceHealth.Health",
+      "owner": "transport",
+      "permission": "authenticated principal; local liveness or cluster DB/schema/policy readiness",
+      "effect": "discovery or dispatch",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/listen.go",
+        "internal/transport/http/router.go"
+      ]
+    },
+    {
+      "operation": "openapi",
+      "surface": {
+        "network": "GET /api/v1/openapi.json"
+      },
+      "source": [
+        "ato/server/http.py::openapi"
+      ],
+      "go_target": "internal/transport/http",
+      "owner": "transport",
+      "permission": "authenticated principal; role-filtered operation catalogue",
+      "effect": "discovery or dispatch",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/listen.go",
+        "internal/transport/http/router.go"
+      ]
+    },
+    {
+      "operation": "mcp.http",
+      "surface": {
+        "network": "/mcp"
+      },
+      "source": [
+        "ato/server/http.py::create_app"
+      ],
+      "go_target": "internal/transport/mcp",
+      "owner": "transport",
+      "permission": "Bearer + Host/Origin; stateless JSON with per-principal server",
+      "effect": "discovery or dispatch",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
+    },
+    {
+      "operation": "mcp.initialize",
+      "surface": {
+        "network": "initialize / notifications/initialized"
+      },
+      "source": [
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/transport/mcp",
+      "owner": "transport",
+      "permission": "authenticated transport principal; SDK negotiation",
+      "effect": "discovery or dispatch",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
+    },
+    {
+      "operation": "mcp.tools_list",
+      "surface": {
+        "network": "tools/list"
+      },
+      "source": [
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/transport/mcp",
+      "owner": "transport",
+      "permission": "authenticated principal; discovery filtered by scope",
+      "effect": "discovery or dispatch",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
+    },
+    {
+      "operation": "mcp.tools_call",
+      "surface": {
+        "network": "tools/call"
+      },
+      "source": [
+        "ato/server/mcp.py::create_server"
+      ],
+      "go_target": "internal/transport/mcp",
+      "owner": "transport",
+      "permission": "current operation, repo/task/placement policy on every call",
+      "effect": "discovery or dispatch",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
+    },
+    {
+      "operation": "node.health",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "health"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/node.py::NodeService"
+      ],
+      "go_target": "internal/ports.NodeRPC.Health",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "read active pinned instance, schema, heartbeat and capabilities",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+    },
+    {
+      "operation": "node.validate",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "validate"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/node.py::NodeService"
+      ],
+      "go_target": "internal/ports.NodeRPC.Validate",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "read pinned repository; freeze without launch",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+    },
+    {
+      "operation": "node.apply",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "apply"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/node.py::NodeService"
+      ],
+      "go_target": "internal/ports.NodeRPC.Apply",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "task epoch/owner, PG command digest/version, actor grant and journal before effect",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+    },
+    {
+      "operation": "node.reconcile",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "reconcile"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/node.py::NodeService"
+      ],
+      "go_target": "internal/ports.NodeRPC.Reconcile",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "fenced observation, input grant/revoke and pending CAS; no blind replay",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+    },
+    {
+      "operation": "node.evidence",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "evidence"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/node.py::NodeService"
+      ],
+      "go_target": "internal/ports.NodeRPC.Evidence",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "pinned placement; protected read and bounded artifact export",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+    },
+    {
+      "operation": "node.workflow_validate",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_validate"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ValidateParent",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "freeze repo under node binding without launch",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_query",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_query"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.QueryChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "frozen member placement; report absent before manifest",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_evidence",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_evidence"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ChildEvidence",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "frozen member placement and evidence role",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_evidence.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_submit",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_submit"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.SubmitChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "owner/fence/epoch, slot, manifest/dependencies, current capability",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_resume",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_resume"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ResumeChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "owner/fence/epoch, slot, generation and exact manifest",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_stop",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_stop"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.StopChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fenced parent propagation and local STOP",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_sync_input",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_sync_input"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.SyncChildInput",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "fenced current run/generation and authoritative prefix",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_answer",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_answer"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.AnswerChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fenced PG executing command, human grant and current question",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_recover",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_recover"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.RecoverChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fenced PG executing command and human reconciliation binding",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_integrate",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_integrate"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.IntegrateChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fenced integration placement, slot, exact authorized bundles",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_resolve",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_resolve"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ResolveChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fenced PG controller command and exact conflict binding",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_artifact",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_artifact"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ExportChild",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fenced verified product and current input coverage",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_parent.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_bundle_read",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_bundle_read"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ReadBundle",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "frozen source site and authorized exact bundle",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_bundle.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_bundle_receive",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_bundle_receive"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.ReceiveBundle",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fence, destination slot, ordered bounded chunks and digest",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_bundle.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_bundle_publish",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_bundle_publish"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.PublishBundle",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "fenced observation/effect",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "fence, destination slot and full object/ref witness",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_bundle.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "node.workflow_bundle_status",
+      "surface": {
+        "node_rpc": "POST /node/v1/rpc",
+        "wire_operation": "workflow_bundle_status"
+      },
+      "source": [
+        "ato/cluster/entrypoints.py::node_app",
+        "ato/cluster/node.py::NodeService.call",
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/ports.NodeRPC.BundleStatus",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
+      "effect": "read",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "frozen destination/source and exact bundle",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go",
+        "internal/transport/node/node.go",
+        "internal/storage/postgres/legacy_node.go",
+        "internal/cluster/node_legacy_bundle.go"
+      ],
+      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+    },
+    {
+      "operation": "request.lookup_begin_finish",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/request_journal.py::Journal.perform"
+      ],
+      "go_target": "internal/ports.RequestJournal",
+      "owner": "storage",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "local request namespace, intent, response-loss replay",
+      "go_source": [
+        "internal/storage/sqlite/request.go",
+        "internal/application/journal.go"
+      ]
+    },
+    {
+      "operation": "runtime.prepare_claim",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/store.py::Store.create_run"
+      ],
+      "go_target": "internal/ports.LocalRunTx",
+      "owner": "runtime",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "task revision, run STOP and PID/birth ownership",
+      "go_source": [
+        "internal/storage/sqlite/runs.go",
+        "internal/runtime/launch.go",
+        "internal/transport/host/executor.go"
+      ]
+    },
+    {
+      "operation": "runtime.launch",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/executor.py::_spawn_background_run"
+      ],
+      "go_target": "internal/ports.RunLauncher",
+      "owner": "runtime",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "persist first; reconcile PID writeback crash window",
+      "go_source": [
+        "internal/storage/sqlite/runs.go",
+        "internal/runtime/launch.go",
+        "internal/transport/host/executor.go"
+      ]
+    },
+    {
+      "operation": "runtime.run",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/executor.py::_execute_claimed_run"
+      ],
+      "go_target": "internal/ports.RunExecutor",
+      "owner": "runtime",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "independent executor context; owned phases",
+      "go_source": [
+        "internal/runtime/executor.go",
+        "internal/runtime/worker.go"
+      ]
+    },
+    {
+      "operation": "runtime.dispatch",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/runtime_failure.py::pending"
+      ],
+      "go_target": "internal/ports.LocalRunTx.OpenDispatch",
+      "owner": "reliability",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "worker open/resolved; original attempt and no blind replay",
+      "go_source": [
+        "internal/runtime/executor.go",
+        "internal/runtime/worker.go"
+      ]
+    },
+    {
+      "operation": "runtime.input_freeze_offer",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/task_material.py::freeze"
+      ],
+      "go_target": "internal/ports.TaskMaterialTx",
+      "owner": "reliability",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "revision zero, complete prefix, no fake ACK",
+      "go_source": [
+        "internal/runtime/material.go",
+        "internal/runtime/evidence.go",
+        "internal/runtime/dependency.go"
+      ]
+    },
+    {
+      "operation": "runtime.live_grant",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/runtime_live.py::grant"
+      ],
+      "go_target": "internal/ports.LiveInputTx",
+      "owner": "reliability",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "run, task, authority, revoke and pending input",
+      "go_source": [
+        "internal/runtime/native.go",
+        "internal/provider/live_input.go",
+        "internal/transport/host/runtime_host.go"
+      ]
+    },
+    {
+      "operation": "runtime.live_deliver",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/runtime_live.py::Delivery.event"
+      ],
+      "go_target": "internal/ports.NativeInput",
+      "owner": "providers",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "thread/turn, revision, once per durable intent",
+      "go_source": [
+        "internal/runtime/native.go",
+        "internal/provider/live_input.go",
+        "internal/transport/host/runtime_host.go"
+      ]
+    },
+    {
+      "operation": "runtime.handoff",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/runtime_handoff.py::build"
+      ],
+      "go_target": "internal/ports.Handoff",
+      "owner": "reliability",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "initial not applicable; prior run/attempt references",
+      "go_source": [
+        "internal/runtime/material.go",
+        "internal/runtime/evidence.go",
+        "internal/runtime/dependency.go"
+      ]
+    },
+    {
+      "operation": "runtime.usage",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/runtime_usage.py::record"
+      ],
+      "go_target": "internal/ports.LiveInputTx.SaveUsage",
+      "owner": "reliability",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "bounded typed usage with safe source and scope",
+      "go_source": [
+        "internal/storage/sqlite/live.go",
+        "internal/storage/sqlite/runtime_evidence.go"
+      ]
+    },
+    {
+      "operation": "runtime.stop_settle",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/store.py::Store.settle_requested_stop"
+      ],
+      "go_target": "internal/ports.LocalRunTx.SettleStop",
+      "owner": "runtime",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "STOP and cleanup proof distinct",
+      "go_source": [
+        "internal/runtime/stop.go",
+        "internal/storage/sqlite/control.go"
+      ]
+    },
+    {
+      "operation": "runtime.settle",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/store.py::Store.settle_owned_run"
+      ],
+      "go_target": "internal/ports.LocalRunTx.SettleRun",
+      "owner": "runtime",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "run/product/current input/STOP and outbox",
+      "go_source": [
+        "internal/storage/sqlite/runs.go",
+        "internal/runtime/launch.go",
+        "internal/transport/host/executor.go"
+      ]
+    },
+    {
+      "operation": "verification.checks",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/product.py::run_checks"
+      ],
+      "go_target": "internal/ports.HostChecks",
+      "owner": "providers",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "frozen argv, independent host and product checks",
+      "go_source": [
+        "internal/verification/checks.go",
+        "internal/runtime/checks.go"
+      ]
+    },
+    {
+      "operation": "verification.review",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/reviewer.py::run_review_turn"
+      ],
+      "go_target": "internal/ports.ReviewPackages",
+      "owner": "providers",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "frozen reviewer with tripwire, run/product/config",
+      "go_source": [
+        "internal/runtime/review.go",
+        "internal/verification/reviews.go",
+        "internal/storage/sqlite/check_sources.go"
+      ]
+    },
+    {
+      "operation": "verification.panel",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/joint_review.py::run_panel"
+      ],
+      "go_target": "internal/ports.VerificationTx",
+      "owner": "providers",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "member ownership and initial/response receipts",
+      "go_source": [
+        "internal/runtime/review.go",
+        "internal/verification/reviews.go",
+        "internal/storage/sqlite/check_sources.go"
+      ]
+    },
+    {
+      "operation": "verification.acp",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/store.py::Store.authorize_acpx_dispatch"
+      ],
+      "go_target": "internal/ports.ACPJournal",
+      "owner": "providers",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "durable launch/dispatch/ACK/receipt/cleanup",
+      "go_source": [
+        "internal/provider/acpx.go",
+        "internal/runtime/review.go"
+      ]
+    },
+    {
+      "operation": "verification.applicability",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/evidence.py::criterion_evidence"
+      ],
+      "go_target": "internal/ports.CriterionEvidence",
+      "owner": "presentation",
+      "permission": "runtime role and current scoped authority",
+      "effect": "read",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "UP-07A read-only explanation",
+      "go_source": [
+        "internal/verification/checks.go",
+        "internal/runtime/checks.go"
+      ]
+    },
+    {
+      "operation": "verification.approval",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/joint_review.py::approval_blocker"
+      ],
+      "go_target": "internal/ports.ProofReader",
+      "owner": "providers",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "current review configuration, run and product",
+      "go_source": [
+        "internal/runtime/review.go",
+        "internal/verification/reviews.go",
+        "internal/storage/sqlite/check_sources.go"
+      ]
+    },
+    {
+      "operation": "git.worktree",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/worktree.py::create_worktree"
+      ],
+      "go_target": "internal/ports.Worktrees",
+      "owner": "platform",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "isolated branch, base and safe cleanup",
+      "go_source": [
+        "internal/gitops/worktree.go",
+        "internal/gitops/product.go",
+        "internal/gitops/publication.go"
+      ]
+    },
+    {
+      "operation": "git.product",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/host_git.py::snapshot"
+      ],
+      "go_target": "internal/ports.Products.Snapshot",
+      "owner": "platform",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "snapshot modes, Gitlinks, symlink bytes and raw names",
+      "go_source": [
+        "internal/gitops/worktree.go",
+        "internal/gitops/product.go",
+        "internal/gitops/publication.go"
+      ]
+    },
+    {
+      "operation": "git.publish",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/store.py::Store.finalize_host_git"
+      ],
+      "go_target": "internal/ports.GitPublicationFence",
+      "owner": "platform",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "durable candidate and ref CAS under authority",
+      "go_source": [
+        "internal/gitops/worktree.go",
+        "internal/gitops/product.go",
+        "internal/gitops/publication.go"
+      ]
+    },
+    {
+      "operation": "platform.process",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/process.py::stop_owned_group"
+      ],
+      "go_target": "internal/ports.ProcessInspector",
+      "owner": "platform",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "PID/birth with group witness and unknown on loss",
+      "go_source": [
+        "internal/platform/process.go",
+        "internal/platform/process_linux.go",
+        "internal/platform/process_darwin.go"
+      ]
+    },
+    {
+      "operation": "platform.sandbox",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/adapters/sandbox.py::sandbox_status"
+      ],
+      "go_target": "internal/ports.Sandbox",
+      "owner": "platform",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "role/mode/network/mounts and native runner",
+      "go_source": [
+        "internal/platform/sandbox.go",
+        "internal/platform/sandbox_bwrap.go"
+      ]
+    },
+    {
+      "operation": "parent.advance",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/workflows/engine.py::Engine.tick"
+      ],
+      "go_target": "internal/ports.ParentAuthority.SaveTransition",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "single owner/DAG, generation, dependency freshness",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
+    },
+    {
+      "operation": "parent.launch",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/workflows/runner.py::run"
+      ],
+      "go_target": "internal/ports.ChildBackend",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "immutable identities and independently owned child/final runs",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
+    },
+    {
+      "operation": "parent.integrate",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/workflows/engine.py::Engine.integrate"
+      ],
+      "go_target": "internal/ports.ParentIntegration",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "manifest, ordered dependency products and final",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
+    },
+    {
+      "operation": "parent.receipt_capture",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/workflows/collaboration.py::capture"
+      ],
+      "go_target": "internal/ports.ParentAuthority.SaveTransition",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "append receipt inside DAG save",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
+    },
+    {
+      "operation": "cluster.admit",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/store.py::ClusterStore.admit"
+      ],
+      "go_target": "internal/ports.ClusterAuthorityTx.AdmitCommand",
+      "owner": "storage",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "request and enqueue, capacity and desired state",
+      "go_source": [
+        "internal/storage/postgres/authority.go",
+        "internal/cluster/scheduler.go"
+      ]
+    },
+    {
+      "operation": "cluster.lease",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/store.py::ClusterStore.claim"
+      ],
+      "go_target": "internal/ports.ClusterAuthorityTx",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "DB time, task owner/epoch; no capacity release on timeout",
+      "go_source": [
+        "internal/storage/postgres/authority.go",
+        "internal/cluster/scheduler.go"
+      ]
+    },
+    {
+      "operation": "cluster.parent_slot",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/workflow_store.py::PgWorkflowStore.claim"
+      ],
+      "go_target": "internal/ports.ClusterParentTx",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "node capacity, per-parent generation/placement; preserve unknown",
+      "go_source": [
+        "internal/storage/postgres/parent.go",
+        "internal/cluster/parent_scheduler.go"
+      ]
+    },
+    {
+      "operation": "cluster.node_journal",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/journal.py::NodeJournal.reserve"
+      ],
+      "go_target": "internal/ports.NodeJournal",
+      "owner": "storage",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "node instance, task lock, stable command intent/receipt",
+      "go_source": [
+        "internal/storage/sqlite/node.go",
+        "internal/cluster/node_task.go"
+      ]
+    },
+    {
+      "operation": "cluster.publication",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/node.py::NodeService._finalize_git"
+      ],
+      "go_target": "internal/ports.ClusterGitFence",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "PG input publication reservation and current lease/ref",
+      "go_source": [
+        "internal/storage/postgres/control.go",
+        "internal/cluster/local_runtime.go"
+      ]
+    },
+    {
+      "operation": "cluster.heartbeat",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/node.py::NodeService.heartbeat"
+      ],
+      "go_target": "internal/ports.ClusterAuthorityTx.RecordNodeHeartbeat",
+      "owner": "capabilities",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "pinned node instance, separate declaration/diagnostics/witness",
+      "go_source": [
+        "internal/storage/postgres/heartbeat.go",
+        "internal/cluster/wiring.go"
+      ]
+    },
+    {
+      "operation": "cluster.bundle",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/cluster/workflow_products.py::Bundles"
+      ],
+      "go_target": "internal/ports.BundleStorage",
+      "owner": "distributed",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "cluster, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "bound export/cache/chunk/publish; verify object ownership",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go"
+      ]
+    },
+    {
+      "operation": "observer.watchdog",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/watchdog.py::Sampler"
+      ],
+      "go_target": "internal/ports.WatchdogTx",
+      "owner": "observer",
+      "permission": "runtime role and current scoped authority",
+      "effect": "internal transition or bounded observation",
+      "authority": "local, node",
+      "implementation": "partial",
+      "validation": "not_run",
+      "binding": "sample/reduce only; quit never STOPs executor",
+      "go_source": [
+        "internal/observer/sample.go",
+        "internal/storage/sqlite/observer.go",
+        "internal/presentation/watchdog.go"
+      ],
+      "remaining": "Legacy metrics are read with explicit unknowns. Real interval, restart and historical writer parity are unexecuted."
+    },
+    {
+      "operation": "outbox.completion",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/executor.py::_terminal_notice",
+        "ato/store.py::Store.begin_notification_delivery",
+        "ato/store.py::Store.finish_notification_delivery",
+        "ato/observer.py::dispatch_pending",
+        "ato/codex_notify.py::send_queue_notice"
+      ],
+      "go_target": "internal/ports.Outbox",
+      "owner": "observer",
+      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "effect": "durable begin then one queue send; legal receipt CAS or unknown",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
+    },
+    {
+      "operation": "outbox.failure",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/executor.py::_failure_notice",
+        "ato/store.py::Store.begin_notification_delivery",
+        "ato/store.py::Store.finish_notification_delivery",
+        "ato/observer.py::dispatch_pending",
+        "ato/codex_notify.py::send_queue_notice"
+      ],
+      "go_target": "internal/ports.Outbox",
+      "owner": "observer",
+      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "effect": "durable begin then one queue send; legal receipt CAS or unknown",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
+    },
+    {
+      "operation": "outbox.question",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/store.py::Store.create_question",
+        "ato/store.py::Store.begin_notification_delivery",
+        "ato/store.py::Store.finish_notification_delivery",
+        "ato/observer.py::dispatch_pending",
+        "ato/codex_notify.py::send_queue_notice"
+      ],
+      "go_target": "internal/ports.Outbox",
+      "owner": "observer",
+      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "effect": "durable begin then one queue send; legal receipt CAS or unknown",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
+    },
+    {
+      "operation": "outbox.watchdog",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/watchdog.py::sync_alert_notifications",
+        "ato/store.py::Store.begin_notification_delivery",
+        "ato/store.py::Store.finish_notification_delivery",
+        "ato/observer.py::dispatch_pending",
+        "ato/codex_notify.py::send_queue_notice"
+      ],
+      "go_target": "internal/ports.Outbox",
+      "owner": "observer",
+      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "effect": "durable begin then one queue send; legal receipt CAS or unknown",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
+    },
+    {
+      "operation": "outbox.parent_task_completion",
+      "surface": {
+        "internal": true
+      },
+      "source": [
+        "ato/workflows/engine.py::Engine._settle",
+        "ato/store.py::Store.begin_notification_delivery",
+        "ato/store.py::Store.finish_notification_delivery",
+        "ato/observer.py::dispatch_pending",
+        "ato/codex_notify.py::send_queue_notice"
+      ],
+      "go_target": "internal/ports.Outbox",
+      "owner": "observer",
+      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "effect": "durable begin then one queue send; legal receipt CAS or unknown",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go",
+        "internal/storage/sqlite/parent_notice.go"
+      ],
+      "remaining": "Local materialized child blocks, questions and current manual acceptance use verified parent origin and send-time generation/run/revision gates. Parent-only blocks without a materialized run have no child-ledger delivery record."
+    },
+    {
+      "operation": "worker.codex.batch",
+      "surface": {
+        "adapter": "worker.codex.batch"
+      },
+      "source": [
+        "ato/adapters/codex.py::_run_batch",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.WorkerAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "isolated exec JSONL + result file; next run material",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "worker.codex.app_server",
+      "surface": {
+        "adapter": "worker.codex.app_server"
+      },
+      "source": [
+        "ato/adapters/codex_app_server.py::run_worker",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.WorkerAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "stdio initialize/thread/turn, opt-in steer, interrupt, account/auth and usage",
+      "go_source": [
+        "internal/provider/appserver.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "worker.claude",
+      "surface": {
+        "adapter": "worker.claude"
+      },
+      "source": [
+        "ato/adapters/claude.py::run_worker",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.WorkerAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "stream-json structured output, no live ATO steer",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "worker.cursor",
+      "surface": {
+        "adapter": "worker.cursor"
+      },
+      "source": [
+        "ato/adapters/cursor.py::run_worker",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.WorkerAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "stream-json, terminal/result validation and permission flags",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "worker.pi",
+      "surface": {
+        "adapter": "worker.pi"
+      },
+      "source": [
+        "ato/adapters/pi.py::run_worker",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.WorkerAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "JSON print stream with mandatory path guard",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "worker.dsh",
+      "surface": {
+        "adapter": "worker.dsh"
+      },
+      "source": [
+        "ato/adapters/dsh.py::run_worker",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.WorkerAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "configured isolated launcher and provider; remote-only, no extra roots",
+      "go_source": [
+        "internal/provider/dsh.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "reviewer.codex",
+      "surface": {
+        "adapter": "reviewer.codex"
+      },
+      "source": [
+        "ato/adapters/codex.py::run_review",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.ReviewAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "read-only structured verdict and explicitly allowed session reuse",
+      "go_source": [
+        "internal/provider/reviewer.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "reviewer.claude",
+      "surface": {
+        "adapter": "reviewer.claude"
+      },
+      "source": [
+        "ato/adapters/claude.py::run_review",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.ReviewAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "read-only structured verdict and explicit session resume",
+      "go_source": [
+        "internal/provider/reviewer.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "reviewer.agy",
+      "surface": {
+        "adapter": "reviewer.agy"
+      },
+      "source": [
+        "ato/adapters/agy.py::run_review",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.ReviewAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "read-only review, isolated AGY home and Codex child permissions",
+      "go_source": [
+        "internal/provider/reviewer.go",
+        "internal/provider/provider.go"
+      ]
+    },
+    {
+      "operation": "reviewer.codex_acpx",
+      "surface": {
+        "adapter": "reviewer.codex_acpx"
+      },
+      "source": [
+        "ato/adapters/acpx.py::run_review",
+        "ato/adapters/base.py::doctor_all"
+      ],
+      "go_target": "internal/ports.ReviewAdapter",
+      "owner": "providers",
+      "permission": "frozen role/provider and host preflight/sandbox",
+      "effect": "bounded streams, owned process",
+      "authority": "local, node",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "bridge durable owner/dispatch/cleanup and review receipts",
+      "go_source": [
+        "internal/provider/acpx.go",
+        "internal/runtime/review.go"
+      ]
+    }
+  ],
+  "implementation_status_meaning": {
+    "implemented": "Production Go source path located. This status records static wiring only.",
+    "partial": "A production path exists with the stated implementation or compatibility gap."
+  }
+}

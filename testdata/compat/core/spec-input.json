@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "repo": "demo",
+  "base_ref": "0000000000000000000000000000000000000001",
+  "worker_contract": {
+    "objective": "保留 <&> 与完整 argv",
+    "scope": "Only synthetic fixtures",
+    "authorization": "Read fixture",
+    "agent": {"kind": "codex", "model": null, "transport": "app_server"},
+    "permissions": {"network_access": false, "writable_roots": []},
+    "acceptance": [
+      {"id": "lint", "kind": "command", "description": "Literal argv", "checks": [["fixture-check","name with spaces","--literal=$X"],["fixture-check","中文"]]},
+      {"id": "human", "kind": "manual", "description": "Human decision", "checks": null}
+    ],
+    "memory": {"legacy": true}
+  },
+  "reviewer": {"agent": {"kind": "codex_acpx", "model": null}, "design_docs": ["docs/规则.md"]},
+  "worktree": {"shared_env_links": [".venv", "node_modules"]},
+  "guardrails": {"protected_paths": ["z/", "a"], "forbid_delete_paths": ["lib/"]}
+}

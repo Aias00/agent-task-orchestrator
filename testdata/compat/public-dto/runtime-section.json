@@ -1,0 +1,6 @@
+{
+  "task_id": "task-fixture",
+  "usage": {"input_tokens": null},
+  "incidents": [],
+  "incidents_truncated": false
+}

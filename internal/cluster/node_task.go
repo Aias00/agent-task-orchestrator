@@ -1,0 +1,436 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+type NodeAuthority interface {
+	ports.ClusterAuthorityTx
+	NodeInputAuthority
+	WithTaskCommandFence(context.Context, ports.LeaseCommand, func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error
+}
+
+// NodeInputAuthority locks the same task row used by append and STOP while
+// exposing the exact authoritative prefix to a local admission or grant.
+// Callbacks perform short host-local effects without calling back into PG or
+// waiting for a provider, RPC, or executor acknowledgement.
+type NodeInputAuthority interface {
+	WithTaskCommandInputs(context.Context, ports.LeaseCommand, func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error) error
+	WithStandaloneInputs(context.Context, ports.TaskLease, ports.NodeBinding, func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error
+}
+
+type StandaloneRuntime interface {
+	// Inspect returns the stored public observation with execution, run, idle,
+	// STOP, inputs and policy fields in Document and typed fields.
+	InspectStandalone(context.Context, ports.ClusterTask) (ports.StatusView, error)
+	// ApplyStandalone uses the shared runtime task commands with the frozen
+	// task and authoritative payload. Launch calls beforeLaunch after durable
+	// preparation, before issuing any process effect.
+	ApplyStandalone(context.Context, ports.ClusterTask, ports.CommandRecord, func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error)
+	// ReconcileStandalone is observation/settlement of the original effect.
+	// Only authoritative local records can return a known result or no issue.
+	ReconcileStandalone(context.Context, ports.ClusterTask, ports.JournalEntry) (ports.EffectState, *ports.RunID, ports.JSONDocument, error)
+	SyncStandalone(context.Context, ports.ClusterTask, []ports.InputRecord, ports.TaskLease) error
+	FinalizeStandalone(context.Context, ports.ClusterTask, ports.TaskLease) error
+	EvidenceStandalone(context.Context, ports.ClusterTask, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
+}
+
+type Node struct {
+	Binding           ports.NodeBinding
+	Authority         NodeAuthority
+	Journal           ports.NodeJournal
+	Runtime           StandaloneRuntime
+	Codec             ports.ContractCodec
+	Repositories      map[ports.RepoAlias]ports.Repository
+	Observation       func(context.Context) (ports.NodeObservation, error)
+	ValidatePlacement func(context.Context, ports.FrozenSpec, bool) error
+	Parent            *ParentNode
+}
+
+var _ ports.NodeRPC = (*Node)(nil)
+
+func (n *Node) verifyBinding(request ports.NodeBinding, initial bool) error {
+	if n.Binding.Instance == "" || request.Cluster != n.Binding.Cluster || request.Node != n.Binding.Node ||
+		request.Instance != n.Binding.Instance && (!initial || request.Instance != "") {
+		return contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	return nil
+}
+
+func (n *Node) Health(ctx context.Context, binding ports.NodeBinding) (ports.NodeObservation, error) {
+	if err := n.verifyBinding(binding, true); err != nil {
+		return ports.NodeObservation{}, err
+	}
+	view, err := n.Observation(ctx)
+	if err == nil && view.Binding != n.Binding {
+		err = contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	return view, err
+}
+
+func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source ports.SpecSource) (ports.NodeValidation, error) {
+	var out ports.NodeValidation
+	if err := n.verifyBinding(binding, true); err != nil {
+		return out, err
+	}
+	repo, err := n.repository(source)
+	if err != nil {
+		return out, err
+	}
+	p, err := n.Codec.NormalizeTask(ctx, ports.SpecNormalization{Source: source, Repository: repo})
+	if err != nil {
+		return out, err
+	}
+	if n.ValidatePlacement != nil {
+		if err = n.ValidatePlacement(ctx, p, false); err != nil {
+			return out, err
+		}
+	}
+	out.Spec = p
+	out.Preview, err = contract.Encode(map[string]any{"base_commit": p.Base, "spec_sha256": p.Digest, "execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	return out, err
+}
+
+func (n *Node) repository(source ports.SpecSource) (ports.Repository, error) {
+	if source.LocalRepoPath != "" || source.SpecDirectory != "" || source.Node != nil && *source.Node != n.Binding.Node {
+		return ports.Repository{}, contract.Error(ports.ErrInvalidRepo, nil)
+	}
+	repo, ok := n.Repositories[source.RepoAlias]
+	if !ok || repo.Root == "" || repo.Key == "" {
+		return ports.Repository{}, contract.Error(ports.ErrInvalidRepo, nil)
+	}
+	return repo, nil
+}
+
+func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, source ports.SpecSource) (ports.NodeParentValidation, error) {
+	var out ports.NodeParentValidation
+	if err := n.verifyBinding(binding, true); err != nil {
+		return out, err
+	}
+	repo, err := n.repository(source)
+	if err != nil {
+		return out, err
+	}
+	source.Node = &n.Binding.Node
+	out.Definition, err = n.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: source, Repository: repo})
+	if err != nil {
+		return out, err
+	}
+	if n.ValidatePlacement != nil {
+		for _, child := range out.Definition.Children {
+			if child.Execution != nil && *child.Execution == n.Binding.Node {
+				if err = n.ValidatePlacement(ctx, child.Spec, false); err != nil {
+					return out, err
+				}
+			}
+		}
+		if out.Definition.FinalExecution != nil && *out.Definition.FinalExecution == n.Binding.Node {
+			if err = n.ValidatePlacement(ctx, out.Definition.Spec, true); err != nil {
+				return out, err
+			}
+		}
+	}
+	view, err := n.Health(ctx, binding)
+	if err != nil {
+		return out, err
+	}
+	if !view.Ready || view.Runtime == nil || view.Runtime.Declaration.Policy != ports.ObserverOnly {
+		return out, contract.Error(ports.ErrRuntimeHandoverIncompatible, nil)
+	}
+	out.Repository, out.Capabilities, out.Runtime = repo, view.Capabilities, *view.Runtime
+	return out, nil
+}
+
+func (n *Node) checkPlacement(t ports.ClusterTask) error {
+	repo, ok := n.Repositories[t.Placement.Repo]
+	if !ok || t.Placement.Node != n.Binding || t.Spec.Repo != repo || t.Placement.LocalTaskID == "" {
+		return contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	return nil
+}
+
+func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request ports.LeaseCommand) (ports.CommandRecord, error) {
+	var task ports.ClusterTask
+	var command ports.CommandRecord
+	var entry *ports.JournalEntry
+	var fresh bool
+	if err := n.verifyBinding(binding, false); err != nil {
+		return command, err
+	}
+	if request.Node != binding {
+		return command, contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	if n.Authority == nil {
+		return command, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
+	lock, err := n.Journal.LockTask(ctx, request.Lease.TaskID)
+	if err != nil {
+		return command, err
+	}
+	defer lock.Release()
+	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, t ports.ClusterTask, cmd ports.CommandRecord) error {
+		if err := n.checkPlacement(t); err != nil {
+			return err
+		}
+		task, command = t, cmd
+		digest, err := contract.ClusterCommandDigest(cmd.TaskID, string(cmd.Kind), cmd.Version, cmd.Payload)
+		if err != nil || digest != cmd.Digest {
+			return contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
+		}
+		fence := ports.NodeFence{Binding: binding, TaskID: t.Task.ID, Epoch: request.Lease.Epoch, Version: cmd.Version}
+		entry, err = n.Journal.ReadCommand(c, fence, cmd)
+		if err != nil || entry != nil {
+			return err
+		}
+		if command.State == ports.CommandAcknowledged {
+			return contract.Error(ports.ErrRequestUnresolved, &t.Task.ID)
+		}
+		status, err := n.Runtime.InspectStandalone(c, t)
+		if err != nil {
+			return err
+		}
+		var prior *ports.RunID
+		if status.Run != nil {
+			prior = &status.Run.Binding.RunID
+		}
+		j, err := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: fence, LocalTaskID: t.Placement.LocalTaskID, PreviousRunID: prior})
+		if err == nil {
+			entry = &j
+			fresh = true
+		}
+		return err
+	})
+	if err != nil {
+		return command, err
+	}
+	if entry == nil {
+		return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
+	}
+	if !fresh {
+		return n.settleRetained(ctx, request.Lease, task, *entry)
+	}
+	beforeLaunch := func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
+		if run == "" || issue == nil || entry.RunID != nil {
+			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+		}
+		return n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
+			if err := n.checkPlacement(current); err != nil {
+				return err
+			}
+			if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
+				return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
+			}
+			// This is a prefix copy, before there is a native turn to grant.
+			if err := n.Runtime.SyncStandalone(fenced, current, inputs, ports.TaskLease{}); err != nil {
+				return err
+			}
+			if err := n.Journal.RecordPrepared(fenced, *entry, run); err != nil {
+				return err
+			}
+			entry.RunID = &run
+			return issue(fenced)
+		})
+	}
+	receipt, err := n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
+	if err != nil {
+		return command, err
+	}
+	if (command.Kind == ports.CommandSubmit || command.Kind == ports.CommandResume) && entry.RunID == nil {
+		return command, contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+	}
+	entry.Receipt = receipt
+	return n.finish(ctx, request.Lease, task, *entry, ports.EffectApplied)
+}
+
+func (n *Node) finish(ctx context.Context, l ports.TaskLease, t ports.ClusterTask, j ports.JournalEntry, state ports.EffectState) (ports.CommandRecord, error) {
+	cmd := j.Command
+	var receipt ports.Envelope[ports.JSONDocument]
+	if json.Unmarshal(j.Receipt, &receipt) != nil || receipt.SchemaVersion != ports.EnvelopeVersion ||
+		receipt.OK != (receipt.Error == nil) || (state == ports.EffectNotIssued && receipt.OK) {
+		return cmd, contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
+	}
+	if err := n.Journal.FinishCommand(ctx, j); err != nil {
+		return cmd, err
+	}
+	cmd.State = ports.CommandFailed
+	if receipt.OK {
+		cmd.State = ports.CommandAcknowledged
+	}
+	cmd.Result = j.Receipt
+	view, err := n.Runtime.InspectStandalone(ctx, t)
+	if err != nil {
+		return cmd, err
+	}
+	err = n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd, Snapshot: &view})
+	return cmd, err
+}
+
+func (n *Node) settleRetained(ctx context.Context, l ports.TaskLease, t ports.ClusterTask, j ports.JournalEntry) (ports.CommandRecord, error) {
+	if j.State == ports.EffectApplied {
+		return n.finish(ctx, l, t, j, ports.EffectApplied)
+	}
+	state, run, receipt, err := n.Runtime.ReconcileStandalone(ctx, t, j)
+	if err != nil {
+		return j.Command, err
+	}
+	switch state {
+	case ports.EffectApplied, ports.EffectNotIssued, ports.EffectRejected:
+	default:
+		return j.Command, contract.Error(ports.ErrRequestUnresolved, &t.Task.ID)
+	}
+	if j.RunID != nil && !record.Equal(j.RunID, run) {
+		return j.Command, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	if j.RunID == nil && run != nil {
+		if err = n.Journal.RecordPrepared(ctx, j, *run); err != nil {
+			return j.Command, err
+		}
+		j.RunID = run
+	}
+	j.Receipt = receipt
+	return n.finish(ctx, l, t, j, state)
+}
+
+func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease) (ports.StatusView, error) {
+	return n.reconcile(ctx, binding, l, false)
+}
+
+// ReconcileLegacy persists the observation under the same host lock as the
+// local read. The v1 scheduler expects the node to perform that settlement.
+func (n *Node) ReconcileLegacy(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease) (ports.StatusView, error) {
+	return n.reconcile(ctx, binding, l, true)
+}
+
+func (n *Node) reconcile(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease, settle bool) (ports.StatusView, error) {
+	var out ports.StatusView
+	if err := n.verifyBinding(binding, false); err != nil {
+		return out, err
+	}
+	if n.Authority == nil {
+		return out, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
+	lock, err := n.Journal.LockTask(ctx, l.TaskID)
+	if err != nil {
+		return out, err
+	}
+	defer lock.Release()
+	t, err := n.Authority.FenceTask(ctx, l, &binding)
+	if err != nil {
+		return out, err
+	}
+	if err = n.checkPlacement(t); err != nil {
+		return out, err
+	}
+	cmd, err := n.Authority.PendingCommand(ctx, t.Task.ID)
+	if err != nil {
+		return out, err
+	}
+	if cmd != nil && cmd.State == ports.CommandUnknown {
+		req := ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: binding, Version: cmd.Version}
+		var entry *ports.JournalEntry
+		var witnessedUnissuedStop bool
+		err = n.Authority.WithTaskCommandFence(ctx, req, func(c context.Context, current ports.ClusterTask, command ports.CommandRecord) error {
+			f := ports.NodeFence{Binding: binding, TaskID: t.Task.ID, Epoch: l.Epoch, Version: cmd.Version}
+			var e error
+			entry, e = n.Journal.ReadCommand(c, f, command)
+			if e != nil || entry != nil {
+				return e
+			}
+			// The new lease excludes delayed dispatch and the host lock excludes
+			// in-flight admission. Persist explicit no-issue evidence.
+			result, e := failureReceipt(ports.ErrLaunchFailed)
+			if e != nil {
+				return e
+			}
+			j := ports.JournalEntry{Command: command, Fence: f, LocalTaskID: current.Placement.LocalTaskID}
+			j, e = n.Journal.ReserveCommand(c, j)
+			if e == nil && command.Kind == ports.CommandStop {
+				entry = &j
+				witnessedUnissuedStop = true
+				return nil
+			}
+			if e == nil {
+				j.Receipt = result
+				e = n.Journal.FinishCommand(c, j)
+			}
+			if e == nil {
+				j.State = ports.EffectApplied
+				entry = &j
+			}
+			return e
+		})
+		if err != nil {
+			return out, err
+		}
+		if entry != nil {
+			if witnessedUnissuedStop {
+				entry.Receipt, err = n.Runtime.ApplyStandalone(ctx, t, *cmd, nil)
+				if err != nil {
+					return out, err
+				}
+				if _, err = n.finish(ctx, l, t, *entry, ports.EffectApplied); err != nil {
+					return out, err
+				}
+			} else {
+				if _, err = n.settleRetained(ctx, l, t, *entry); err != nil && errorCode(err) != ports.ErrRequestUnresolved {
+					return out, err
+				}
+			}
+		}
+	}
+	err = n.Authority.WithStandaloneInputs(ctx, l, binding, func(c context.Context, current ports.ClusterTask, inputs []ports.InputRecord) error {
+		if err := n.checkPlacement(current); err != nil {
+			return err
+		}
+		f := ports.NodeFence{Binding: binding, TaskID: l.TaskID, Epoch: l.Epoch, Version: current.Version}
+		if err := n.Journal.RecordFence(c, f); err != nil {
+			return err
+		}
+		t = current
+		return n.Runtime.SyncStandalone(c, current, inputs, l)
+	})
+	if err != nil {
+		return out, err
+	}
+	out, err = n.Runtime.InspectStandalone(ctx, t)
+	if err != nil {
+		return out, err
+	}
+	if t.Desired == "run" && t.Placement.Reserved && out.Task.Blocker != nil && *out.Task.Blocker == ports.ErrHostFinalizationPending {
+		if err = n.Runtime.FinalizeStandalone(ctx, t, l); err != nil {
+			return out, err
+		}
+		out, err = n.Runtime.InspectStandalone(ctx, t)
+	}
+	if err == nil && settle {
+		err = n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Snapshot: &out})
+	}
+	return out, err
+}
+
+func failureReceipt(code ports.ErrorCode) (ports.JSONDocument, error) {
+	api, err := canonicalStruct(contract.Error(code, nil))
+	if err != nil {
+		return nil, err
+	}
+	return contract.Encode(map[string]any{"schema_version": ports.EnvelopeVersion, "ok": false, "data": nil, "error": api})
+}
+
+func (n *Node) Evidence(ctx context.Context, binding ports.NodeBinding, r ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	if err := n.verifyBinding(binding, false); err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	t, err := n.Authority.ClusterTask(ctx, r.TaskID)
+	if err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	if err = n.checkPlacement(t); err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	return n.Runtime.EvidenceStandalone(ctx, t, r)
+}

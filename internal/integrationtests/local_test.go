@@ -1,0 +1,322 @@
+package integrationtests
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+)
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireCode(t *testing.T, err error, code ports.ErrorCode) {
+	t.Helper()
+	var api *ports.APIError
+	if !errors.As(err, &api) || api.Code != code {
+		t.Fatalf("error = %v, want %s", err, code)
+	}
+}
+
+func requireReply(t *testing.T, reply envelope.Result, code ports.ErrorCode) {
+	t.Helper()
+	if code == "" && reply.OK {
+		return
+	}
+	if code != "" && !reply.OK && reply.Error != nil && reply.Error.Code == code {
+		return
+	}
+	t.Fatalf("reply = %+v, want code %q", reply, code)
+}
+
+func isolated(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	t.Setenv("HOME", root)
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	t.Setenv("ATO_REPO_ROOT", "")
+	return root
+}
+
+type fakeProcess struct {
+	disposition  ports.ProcessDisposition
+	inspectError error
+	groupCalls   int
+}
+
+func (p *fakeProcess) Identify(_ context.Context, pid int) (ports.ProcessIdentity, error) {
+	return ports.ProcessIdentity{PID: pid, Birth: "fixture-birth"}, nil
+}
+func (p *fakeProcess) Inspect(_ context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
+	return ports.ProcessObservation{Identity: id, Disposition: p.disposition, GroupID: &id.PID}, p.inspectError
+}
+func (p *fakeProcess) Members(context.Context, int) ([]ports.ProcessIdentity, error) {
+	return nil, p.inspectError
+}
+func (p *fakeProcess) StopOwnedGroup(context.Context, ports.ProcessGroup, time.Duration) (ports.ProcessDisposition, error) {
+	p.groupCalls++
+	return p.disposition, p.inspectError
+}
+
+type localFixture struct {
+	ctx        context.Context
+	root, path string
+	store      *sqlite.Local
+	journal    *sqlite.Requests
+	process    *fakeProcess
+	app        *application.Local
+	gw         *gateway.Gateway
+	queries    *host.LocalQueries
+	cfg        auth.Config
+	repo       ports.Repository
+}
+
+func newLocal(t *testing.T) *localFixture {
+	t.Helper()
+	root := isolated(t)
+	ctx := t.Context()
+	path := filepath.Join(root, "tasks.db")
+	must(t, sqlite.InitializeLocal(ctx, path))
+	must(t, sqlite.InitializeRequests(ctx, sqlite.RequestPath(path)))
+	process := &fakeProcess{disposition: ports.ProcessLive}
+	codec := contract.Codec{}
+	store, err := sqlite.OpenLocal(ctx, path, codec, "synthetic", false, process)
+	must(t, err)
+	t.Cleanup(func() { must(t, store.Close()) })
+	journal, err := sqlite.OpenRequests(ctx, sqlite.RequestPath(path), codec, false)
+	must(t, err)
+	t.Cleanup(func() { must(t, journal.Close()) })
+	repo := ports.Repository{Alias: "demo", Root: filepath.Join(root, "demo"), Key: ports.RepoKey(filepath.Join(root, "demo", ".git"))}
+	repos := map[ports.RepoAlias]ports.Repository{"demo": repo}
+	trust := host.LocalTrust{Rows: store, Repos: repos}
+	app := &application.Local{Rows: store, Runs: store, Control: store, Material: store, Journal: journal, Authorization: trust, Codec: codec,
+		Stopper: runtime.Stopper{Rows: store, Runs: store, Inspector: process}, StateRoot: root, RejectMaterial: func([]byte) bool { return false }}
+	queries := &host.LocalQueries{App: app, Store: store, Auth: trust, Repos: repos, Runtime: root}
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: app, Queries: queries, Authorizer: trust, Codec: codec, Journal: journal, Projector: presentation.New()}}
+	principal := auth.Principal{Name: "fixture", Token: "fixture-token", Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{"demo": true}, Authority: ports.LocalAuthority}
+	for _, meta := range catalog.LocalOperations {
+		principal.Scopes[meta.Scope] = true
+	}
+	cfg := auth.Config{Principals: map[ports.PrincipalID]auth.Principal{principal.Name: principal}, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
+	return &localFixture{ctx: ctx, root: root, path: path, store: store, journal: journal, process: process, app: app, gw: gw, queries: queries, cfg: cfg, repo: repo}
+}
+
+func (f *localFixture) handler() http.Handler {
+	return (&rest.Service{Config: f.cfg, Gateway: f.gw, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+}
+
+func request(ctx context.Context, method, path, body, key string) *http.Request {
+	r := httptest.NewRequest(method, "https://fixture.invalid"+path, bytes.NewBufferString(body)).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer fixture-token")
+	r.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
+	}
+	return r
+}
+
+func replyFrom(t *testing.T, h http.Handler, r *http.Request) envelope.Result {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return decode[envelope.Result](t, w.Body.Bytes())
+}
+
+func decode[T any](t *testing.T, raw []byte) T {
+	t.Helper()
+	var result T
+	must(t, json.Unmarshal(raw, &result))
+	return result
+}
+
+const taskOne ports.TaskID = "task-00000000000000000000000000000001"
+const taskTwo ports.TaskID = "task-00000000000000000000000000000002"
+const runOne ports.RunID = "run-00000000000000000000000000000001"
+const runTwo ports.RunID = "run-00000000000000000000000000000002"
+const session = "12345678-1234-4234-9234-123456789abc"
+
+func (f *localFixture) seed(t *testing.T, id ports.TaskID, run ports.RunID, repo ports.Repository) ports.TaskRecord {
+	t.Helper()
+	binding := ports.TaskBinding{ID: id, Kind: ports.StandaloneTask, Repository: repo}
+	spec := ports.FrozenSpec{Base: "0000000000000000000000000000000000000001",
+		Document: ports.JSONDocument(`{"schema_version":1,"worker_contract":{"agent":{"kind":"codex","transport":"app_server"},"acceptance":[]}}`)}
+	spec.Digest = contract.SHA256(spec.Document)
+	wt := ports.Worktree{Task: binding, Path: filepath.Join(f.root, string(id)), Ref: "ato/" + string(id), Base: spec.Base}
+	target := session
+	create := ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Spec: spec, Worktree: &wt,
+		Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &target}}}
+	if run != "" {
+		create.Run = &ports.RunPreparation{Task: binding, RunID: run, Kind: ports.RunInitial, Frozen: spec}
+	}
+	row, err := f.store.CreateTask(f.ctx, create)
+	must(t, err)
+	return row
+}
+
+func (f *localFixture) claim(t *testing.T, id ports.TaskID, run ports.RunID) ports.RunBinding {
+	t.Helper()
+	ident, err := f.process.Identify(f.ctx, os.Getpid())
+	must(t, err)
+	record, err := f.store.ClaimRun(f.ctx, ports.RunClaim{TaskID: id, RunID: run, Identity: ident})
+	must(t, err)
+	return record.Binding
+}
+
+func TestC02TransportTaskBinding(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, "", f.repo)
+	other := ports.Repository{Root: filepath.Join(f.root, "hidden"), Key: "hidden"}
+	f.seed(t, taskTwo, "", other)
+	h := f.handler()
+	path := "/api/v1/tasks/" + string(taskOne)
+	requireReply(t, replyFrom(t, h, request(f.ctx, "GET", path, "", "")), "")
+	requireReply(t, replyFrom(t, h, request(f.ctx, "GET", "/api/v1/tasks/"+string(taskTwo), "", "")), ports.ErrNotFound)
+	requireReply(t, replyFrom(t, h, request(f.ctx, "GET", path+"?child_task_id="+string(taskTwo), "", "")), ports.ErrParentTaskControl)
+	var out, stderr bytes.Buffer
+	code := cli.Run(f.ctx, cli.Options{Gateway: f.gw, Out: &out, Err: &stderr}, []string{"status", string(taskOne), "--child-task-id", string(taskTwo)})
+	if code == 0 {
+		t.Fatalf("CLI accepted foreign selector: %s", out.String())
+	}
+	requireReply(t, decode[envelope.Result](t, out.Bytes()), ports.ErrParentTaskControl)
+}
+
+func TestC03TracePagesAndRevocation(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	f.seed(t, taskTwo, runTwo, f.repo)
+	left, right := f.claim(t, taskOne, runOne), f.claim(t, taskTwo, runTwo)
+	for range 205 {
+		for _, b := range []ports.RunBinding{left, right} {
+			must(t, f.store.SaveProgress(f.ctx, ports.RunProgress{Run: b, Event: &ports.Event{Kind: "fixture_event", Detail: json.RawMessage(`{}`)}}))
+		}
+	}
+	h := f.handler()
+	path := "/api/v1/tasks/" + string(taskOne) + "/trace"
+	legacy := replyFrom(t, h, request(f.ctx, "GET", path, "", ""))
+	requireReply(t, legacy, "")
+	if _, exists := decode[map[string]json.RawMessage](t, legacy.Data)["paginated"]; exists {
+		t.Fatal("legacy trace became paginated")
+	}
+	zero := ports.EventID(0)
+	expected, err := f.store.Events(f.ctx, taskOne, &zero, 200)
+	must(t, err)
+	if len(expected) != 200 {
+		t.Fatalf("first backend page size: %d", len(expected))
+	}
+	last := expected[199].Ref.ID
+	tail, err := f.store.Events(f.ctx, taskOne, &last, 200)
+	expected = append(expected, tail...)
+	must(t, err)
+	if len(expected) < 205 {
+		t.Fatalf("fixture has only %d events", len(expected))
+	}
+	query := "?limit=17"
+	count := 0
+	for page := 0; page < 20; page++ {
+		result := replyFrom(t, h, request(f.ctx, "GET", path+query, "", ""))
+		requireReply(t, result, "")
+		got := decode[struct {
+			Events []struct {
+				ID   ports.EventID
+				Task ports.TaskID `json:"task_id"`
+			}
+			More   bool           `json:"has_more"`
+			Cursor *ports.EventID `json:"next_cursor"`
+		}](t, result.Data)
+		for _, e := range got.Events {
+			if count >= len(expected) || e.Task != taskOne || e.ID != expected[count].Ref.ID {
+				t.Fatalf("event %d: %+v", count, e)
+			}
+			count++
+		}
+		if !got.More {
+			if count != len(expected) || got.Cursor != nil {
+				t.Fatalf("last page ended at %d of %d, cursor=%v", count, len(expected), got.Cursor)
+			}
+			return
+		}
+		if got.Cursor == nil || count == 0 || *got.Cursor != expected[count-1].Ref.ID {
+			t.Fatalf("wrong cursor: %+v", got)
+		}
+		query = fmt.Sprintf("?limit=17&cursor=%d", *got.Cursor)
+		if page == 0 {
+			p := f.cfg.Principals["fixture"]
+			delete(p.Repos, "demo")
+			requireReply(t, replyFrom(t, h, request(f.ctx, "GET", path+query, "", "")), ports.ErrNotFound)
+			p.Repos["demo"] = true
+		}
+	}
+	t.Fatal("trace never reached its last page")
+}
+
+type lostResponse struct {
+	header http.Header
+	writes int
+}
+
+func (w *lostResponse) Header() http.Header { return w.header }
+func (*lostResponse) WriteHeader(int)       {}
+func (w *lostResponse) Write([]byte) (int, error) {
+	w.writes++
+	return 0, errors.New("synthetic disconnect after commit")
+}
+
+func TestC04InputRequestLostResponse(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	path := "/api/v1/tasks/" + string(taskOne) + "/inputs"
+	h := f.handler()
+	const body = `{"text":"an isolated revision"}`
+	lost := &lostResponse{header: make(http.Header)}
+	h.ServeHTTP(lost, request(f.ctx, "POST", path, body, "fixture-request"))
+	inputs, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if lost.writes != 1 || len(inputs) != 1 {
+		t.Fatalf("fault must follow a commit: writes=%d inputs=%+v", lost.writes, inputs)
+	}
+	first := replyFrom(t, h, request(f.ctx, "POST", path, body, "fixture-request"))
+	requireReply(t, first, "")
+	second := replyFrom(t, h, request(f.ctx, "POST", path, body, "fixture-request"))
+	requireReply(t, second, "")
+	if !bytes.Equal(first.Data, second.Data) {
+		t.Fatalf("receipt changed: %s vs %s", first.Data, second.Data)
+	}
+	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", path, `{"text":"different"}`, "fixture-request")), ports.ErrRequestConflict)
+	after, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(after) != 1 || after[0].Revision != inputs[0].Revision {
+		t.Fatalf("replay altered input history: %+v", after)
+	}
+	runs, err := f.store.Runs(f.ctx, taskOne)
+	must(t, err)
+	if len(runs) != 1 || runs[0].Binding.RunID != runOne {
+		t.Fatalf("run history changed: %+v", runs)
+	}
+}
