@@ -33,7 +33,17 @@ type ReviewDiff struct {
 }
 
 func (r *Repository) Diff(ctx context.Context, wt ports.Worktree, patch bool) (ports.DiffView, error) {
-	out, err := r.collectDiff(ctx, wt, patch, false, false)
+	out, err := r.collectDiff(ctx, wt, nil, patch, false, false)
+	if len(out.Diff.Files) > diffFileLimit {
+		out.Diff.Files = out.Diff.Files[:diffFileLimit]
+	}
+	return out.Diff, err
+}
+
+// DiffRetained reads an already bound product independently of the removed
+// checkout's branch, which may have had later commits at cleanup time.
+func (r *Repository) DiffRetained(ctx context.Context, wt ports.Worktree, commit ports.GitOID, patch bool) (ports.DiffView, error) {
+	out, err := r.collectDiff(ctx, wt, &commit, patch, false, false)
 	if len(out.Diff.Files) > diffFileLimit {
 		out.Diff.Files = out.Diff.Files[:diffFileLimit]
 	}
@@ -41,15 +51,15 @@ func (r *Repository) Diff(ctx context.Context, wt ports.Worktree, patch bool) (p
 }
 
 func (r *Repository) FullDiff(ctx context.Context, wt ports.Worktree) (ports.DiffView, error) {
-	out, err := r.collectDiff(ctx, wt, false, false, true)
+	out, err := r.collectDiff(ctx, wt, nil, false, false, true)
 	return out.Diff, err
 }
 
 func (r *Repository) CollectReviewDiff(ctx context.Context, wt ports.Worktree) (ReviewDiff, error) {
-	return r.collectDiff(ctx, wt, true, true, true)
+	return r.collectDiff(ctx, wt, nil, true, true, true)
 }
 
-func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, patch, review, hidden bool) (ReviewDiff, error) {
+func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, retained *ports.GitOID, patch, review, hidden bool) (ReviewDiff, error) {
 	out := ReviewDiff{Diff: ports.DiffView{Base: wt.Base}}
 	if review {
 		out.Gaps = map[string]string{}
@@ -65,15 +75,22 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, patch, 
 	root := wt.Path
 	revs := []string{string(wt.Base)}
 	_, statErr := os.Lstat(root)
-	removed := errors.Is(statErr, os.ErrNotExist)
+	removed := retained != nil || errors.Is(statErr, os.ErrNotExist)
 	if removed {
 		root = wt.Task.Repository.Root
 		if err = verifyRoot(ctx, root, wt.Task.Repository.Key); err != nil {
 			return out, err
 		}
 		ref := branchRef(taskID(wt.Task))
-		if err = directRef(ctx, root, ref); err != nil {
-			return out, err
+		if retained == nil {
+			if err = directRef(ctx, root, ref); err != nil {
+				return out, err
+			}
+		} else {
+			ref = string(*retained)
+			if !oidPattern.MatchString(ref) {
+				return out, failure(ports.ErrInvalidEvidence, "invalid retained product commit")
+			}
 		}
 		head, err := gitText(ctx, root, nil, "rev-parse", "--verify", ref+"^{commit}")
 		if err != nil || !oidPattern.MatchString(head) {

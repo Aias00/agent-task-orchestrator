@@ -366,6 +366,9 @@ func (e *Engine) prepareControl(ctx context.Context, c *checkpoint, ctl Control)
 }
 
 func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
+	if c.hasCurrentCleanup() {
+		return contract.Error(ports.ErrCleanupBlocked, &c.snapshot.Task.ID)
+	}
 	if name == "" && (c.snapshot.Status == "completed" || c.snapshot.Status == "notifying") {
 		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
 	}
@@ -613,6 +616,9 @@ func (e *Engine) RecheckFinalLocal(ctx context.Context, id ports.TaskID, checksO
 
 func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly bool) error {
 	ch := c.snapshot.Final
+	if c.hasCurrentCleanup() {
+		return contract.Error(ports.ErrCleanupBlocked, &ch.Task.ID)
+	}
 	if c.snapshot.Stop || ch.RunID == nil || ch.Manifest == nil || (occupies(ch.State) && ch.State != "unknown") || c.snapshot.Status == "notifying" {
 		return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
 	}
@@ -658,7 +664,7 @@ func archiveFinalRun(n record.Object) {
 	history := record.Get[[]record.Object](n, "history")
 	entry := record.Object{}
 	for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision",
-		"input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs"} {
+		"input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup"} {
 		entry[key] = n[key]
 	}
 	_ = n.Set("history", append(history, entry))

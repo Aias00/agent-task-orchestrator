@@ -195,3 +195,30 @@ func removedWorktree(ctx context.Context, wt ports.Worktree) error {
 	}
 	return nil
 }
+
+// ProjectCleanup is the local CLI cleanup entry point. Parent cleanup uses the
+// parent authority and returns per-checkout receipts. Standalone cleanup keeps
+// its existing command contract.
+func (a *Local) ProjectCleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (any, error) {
+	if !trustedLocal(c) {
+		return nil, api(ports.ErrForbidden)
+	}
+	call, cancel := rpc(ctx)
+	_, other, err := a.selectTask(call, c, ports.OpCleanup, targetOf(req.TaskID))
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	if p, ok := other.(*ParentCommands); ok {
+		snapshot, member, err := p.Service.Target(ctx, c, ports.OpCleanup, targetOf(req.TaskID), "")
+		if err != nil {
+			return nil, err
+		}
+		if member != nil || snapshot.Task.ID != req.TaskID {
+			return nil, api(ports.ErrParentTaskControl)
+		}
+		ports.BindIngress(ctx, snapshot.Task, nil, nil)
+		return p.Engine.CleanupLocal(ctx, req.TaskID, req.Confirm)
+	}
+	return a.Cleanup(ctx, c, req)
+}

@@ -759,7 +759,11 @@ func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffR
 }
 
 func (q *LocalQueries) readDiff(ctx context.Context, binding ports.TaskBinding, row ports.TaskRecord, patch bool) (ports.DiffView, error) {
-	return q.Git.Diff(ctx, boundWorktree(binding, row), patch)
+	wt := boundWorktree(binding, row)
+	if binding.ParentID != nil && row.WorktreeState == "removed" && row.Product != nil && row.Product.RetainedCommit != nil {
+		return q.Git.DiffRetained(ctx, wt, *row.Product.RetainedCommit, patch)
+	}
+	return q.Git.Diff(ctx, wt, patch)
 }
 
 func boundWorktree(binding ports.TaskBinding, row ports.TaskRecord) ports.Worktree {

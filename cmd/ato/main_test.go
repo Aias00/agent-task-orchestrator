@@ -17,6 +17,10 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
+func TestParentCleanupArchive(t *testing.T) {
+	testParentCleanupArchive(t)
+}
+
 func TestParentStopOwnedDescendants(t *testing.T) {
 	testParentStopOwnedDescendants(t)
 }

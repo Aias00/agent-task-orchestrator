@@ -16,7 +16,7 @@ func ParentTarget(parent ports.ParentSnapshot, operation ports.Operation, addres
 		}
 		selected = &address.TaskID
 	}
-	if operation == ports.OpStop && selected != nil {
+	if (operation == ports.OpStop || operation == ports.OpCleanup) && selected != nil {
 		return nil, contract.Error(ports.ErrParentTaskControl, &id)
 	}
 	if (operation == ports.OpAnswer || operation == ports.OpRecover) && selected == nil {
@@ -24,7 +24,7 @@ func ParentTarget(parent ports.ParentSnapshot, operation ports.Operation, addres
 	}
 	if selected == nil {
 		switch operation {
-		case ports.OpStatus, ports.OpResume, ports.OpInbox, ports.OpActionItems, ports.OpStop, ports.OpInputAdd, ports.OpInputList, ports.OpReceipts, ports.OpReceiptAck, ports.OpRecheck:
+		case ports.OpStatus, ports.OpResume, ports.OpInbox, ports.OpActionItems, ports.OpStop, ports.OpInputAdd, ports.OpInputList, ports.OpReceipts, ports.OpReceiptAck, ports.OpRecheck, ports.OpCleanup:
 			return nil, nil
 		case ports.OpEvidence:
 			if oneOf(section, "", "manifest", "runtime", "usage", "incidents", "run_usage", "execution_timeline") {
