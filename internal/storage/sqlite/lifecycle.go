@@ -15,7 +15,7 @@ func (s *Local) LifecycleEvents(ctx context.Context, id ports.TaskID, run *ports
 	}
 	out.Entries = []ports.LifecycleEntry{}
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		query := `SELECT id,run_id,kind,substr(detail_json,1,16384),created_at FROM events WHERE task_id=? AND id>?`
+		query := `SELECT id,run_id,kind,substr(detail_json,1,16384),created_at FROM events WHERE task_id=? AND id>? AND kind<>'execution_board_phase'`
 		args := []any{id, cursor}
 		if run != nil {
 			query += " AND run_id=?"

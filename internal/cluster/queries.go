@@ -795,6 +795,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
 		member := *ch
+		if section != string(ports.EvidenceSpec) {
+			member = parent.VisibleMemberManifest(ctx, s.Auth, c, *p, member)
+		}
 		member.Task = publicTask(b)
 		view, err := presentation.New().MemberEvidence(p, member, ports.EvidenceSection(section))
 		view.Document = publicDocument(view.Document)
@@ -946,13 +949,23 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if err != nil {
 		return out, err
 	}
-	if p == nil {
+	if q.CurrentOnly && p != nil && ch == nil {
+		return out, contract.Error(ports.ErrParentTaskControl, nil)
+	}
+	if p == nil || q.CurrentOnly && ch != nil {
 		data, err := s.readBound(ctx, binding, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
 		if err != nil {
 			return out, err
 		}
 		if data.Inbox == nil {
 			return out, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		if q.CurrentOnly && ch != nil {
+			for _, question := range data.Inbox.Items {
+				if question.TaskID != ch.Task.ID || !record.Equal(question.RunID, ch.RunID) {
+					return out, contract.Error(ports.ErrNodeProtocolError, nil)
+				}
+			}
 		}
 		data.Inbox.InboxTask = &binding.ID
 		for i := range data.Inbox.Items {

@@ -298,6 +298,9 @@ type EvidenceView struct {
 type InboxRequest struct {
 	Target *TaskTarget // nil is the trusted local global inbox.
 	Page   InputPage
+	// CurrentOnly restricts a personal workbench read to the selected task's
+	// current run, including questions opened before its first run.
+	CurrentOnly bool `json:"-"`
 }
 
 type TaskState string

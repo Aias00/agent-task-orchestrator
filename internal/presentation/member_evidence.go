@@ -29,6 +29,12 @@ func (p *Projector) MemberEvidence(parent *ports.ParentSnapshot, child ports.Chi
 		view.Section = ports.EvidenceManifest
 		doc, _ = childSnapshot(p, parent, child)
 		doc["manifest"] = nil
+		if receipt := record.RegisteredProductReceipt(*parent, child); receipt != nil {
+			doc["registered_receipt"] = map[string]any{
+				"receipt_id": receipt.ID, "at": receipt.At, "task_id": receipt.ChildID,
+				"run_id": receipt.RunID, "generation": receipt.Generation, "product_id": receipt.ProductID,
+			}
+		}
 		if child.Manifest != nil {
 			manifest := child.Manifest
 			type dependency struct {

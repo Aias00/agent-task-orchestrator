@@ -8,11 +8,12 @@ import (
 const OpActionItems Operation = "action_items"
 
 type ActionItemsRequest struct {
-	Repo     *RepoAlias
-	Node     *NodeID
-	ParentID *TaskID
-	Cursor   string
-	Limit    int
+	QuestionsOnly bool
+	Repo          *RepoAlias
+	Node          *NodeID
+	ParentID      *TaskID
+	Cursor        string
+	Limit         int
 }
 
 type ActionItemType string

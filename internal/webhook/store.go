@@ -18,7 +18,7 @@ import (
 
 const (
 	databaseName    = "webhook.sqlite3"
-	databaseVersion = 4
+	databaseVersion = 5
 	maxAttempts     = 6
 )
 
@@ -115,8 +115,9 @@ WHERE kind='' AND project_id<>'' AND state IN ('submitted','dispatch_failed');
 `
 
 type store struct {
-	db    *sql.DB
-	lease ports.FileLease
+	db                 *sql.DB
+	lease              ports.FileLease
+	notificationOutbox bool
 }
 
 func openStore(ctx context.Context, dir, endpoint, token string) (*store, error) {
@@ -133,7 +134,7 @@ func openStore(ctx context.Context, dir, endpoint, token string) (*store, error)
 		_ = lease.Release()
 		return nil, err
 	}
-	s := &store{db, lease}
+	s := &store{db: db, lease: lease}
 	if err := s.initialize(ctx, endpoint, token); err != nil {
 		_ = s.close()
 		return nil, err
@@ -246,7 +247,7 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO destination VALUES (1, ?)", binding); err != nil {
 			return errors.New("cannot bind webhook state to ATO destination")
 		}
-	case 1, 2, 3, databaseVersion:
+	case 1, 2, 3, 4, databaseVersion:
 		var old string
 		if err := tx.QueryRowContext(ctx, "SELECT binding FROM destination WHERE singleton=1").Scan(&old); err != nil {
 			return errors.New("cannot read webhook destination binding")
@@ -262,7 +263,7 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 			return errors.New("cannot migrate webhook state to version 2")
 		}
 	}
-	if version < databaseVersion {
+	if version < 4 {
 		// Two v3 releases added independent column sets. Detect the installed
 		// sets so both can upgrade in place without dropping their journals.
 		for _, extension := range []struct{ column, ddl string }{
@@ -280,6 +281,11 @@ func (s *store) initialize(ctx context.Context, endpoint, token string) error {
 		}
 		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
 			return err
+		}
+	}
+	if version < 5 {
+		if _, err := tx.ExecContext(ctx, addFeishuSessions+backfillFeishuSessions); err != nil {
+			return errors.New("cannot migrate webhook Feishu session state to version 5")
 		}
 	}
 	// A previous process may have crossed the Feishu send boundary.
@@ -320,22 +326,32 @@ SELECT EXISTS(SELECT 1 FROM jobs WHERE key=?) OR EXISTS(
 	if err := insertAdmission(ctx, tx, a, now); err != nil {
 		return err
 	}
+	if err := freezeFeishuAssociation(ctx, tx, a); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 func insertAdmission(ctx context.Context, tx *sql.Tx, a admission, now time.Time) error {
 	t := now.UnixMilli()
 	m := a.message
-	_, err := tx.ExecContext(ctx, `
+	conversation, err := locateFeishuSession(ctx, tx, m, a.key)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO jobs (key,fingerprint,provider,tenant,app,message_id,chat_id,sender_id,request,state,next_at,admitted_at,updated_at,
-                  kind,repo,parent_id,root_id,explicit_id,direct,notify,chat_scope,project_id,route_node)
-VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  kind,repo,parent_id,root_id,explicit_id,direct,notify,chat_scope,project_id,route_node,conversation_id,source_text)
+VALUES (?,?,?,?,?,?,?,?,COALESCE(?,X''),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(key) DO UPDATE SET conflict_count=jobs.conflict_count+1,
     conflict_at=excluded.admitted_at, conflict_fingerprint=excluded.fingerprint
 WHERE jobs.fingerprint<>excluded.fingerprint`,
 		a.key, a.fingerprint, m.provider, m.tenant, m.app, m.id, m.chat, m.sender, a.request, pending, t, t, t,
-		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify, a.chatScope, a.project, a.node)
-	return err
+		m.kind, a.repo, m.parent, m.root, m.target, m.direct, a.notify, a.chatScope, a.project, a.node, conversation, m.source)
+	if err != nil {
+		return err
+	}
+	return saveFeishuSummary(ctx, tx, a)
 }
 
 type job struct {
@@ -358,7 +374,7 @@ func (s *store) due(ctx context.Context, now time.Time) (job, error) {
 	var j job
 	err := s.db.QueryRowContext(ctx, `
 SELECT key,request,state,attempts,ambiguous,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,chat_scope,chat_prompt<>'',project_id,route_node,issue_id,dispatch_id,task_id FROM jobs
-WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
+WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)`+feishuJobOrder+`
 ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous,
 		&j.message.provider, &j.message.tenant, &j.message.app, &j.message.id, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo, &j.chatScope, &j.natural, &j.project, &j.node, &j.issue, &j.dispatch, &j.taskID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -398,7 +414,7 @@ func (s *store) settle(ctx context.Context, j job, result outcome, next, now tim
 	if j.natural {
 		switch result.state {
 		case submitted:
-			if j.project == "" {
+			if j.project == "" && !s.notificationOutbox {
 				reply = "ATO 已受理任务 " + result.taskID + "。有最终结果后我会在这里回复。"
 			}
 		case rejected, conflict:
@@ -415,7 +431,7 @@ UPDATE jobs SET state=?, outcome=?, task_id=CASE WHEN ? THEN ? ELSE COALESCE(NUL
     completion_state=CASE WHEN ? THEN 'pending' ELSE completion_state END,
     ambiguous=?, next_at=?, updated_at=?
 WHERE key=? AND state=? AND attempts=?`, result.state, result.code, accepted, result.taskID, result.taskID,
-		report, report, reply, result.issue, result.dispatch, j.project == "" && j.chatScope != "" && result.state == submitted,
+		report, report, reply, result.issue, result.dispatch, !s.notificationOutbox && j.project == "" && j.chatScope != "" && result.state == submitted,
 		result.ambiguous, next.UnixMilli(), now.UnixMilli(), j.key, inFlight, j.attempts)
 	return expectOne(written, err)
 }
@@ -453,6 +469,7 @@ type Status struct {
 	Project       ports.ProjectID  `json:"project_id,omitempty"`
 	Issue         ports.IssueID    `json:"issue_id,omitempty"`
 	Dispatch      ports.DispatchID `json:"dispatch_id,omitempty"`
+	Conversation  string           `json:"conversation_id,omitempty"`
 	Kind          string           `json:"kind,omitempty"`
 	ReplyState    string           `json:"reply_state,omitempty"`
 	ReplyID       string           `json:"reply_message_id,omitempty"`
@@ -490,9 +507,14 @@ SELECT key,provider,tenant,app,message_id,chat_id,sender_id,state,attempts,ambig
 		}
 	}
 	if !projectColumns {
-		selectStatus += ", '', '', '' FROM jobs"
+		selectStatus += ", '', '', ''"
 	} else {
-		selectStatus += ", project_id, issue_id, dispatch_id FROM jobs"
+		selectStatus += ", project_id, issue_id, dispatch_id"
+	}
+	if version >= 5 {
+		selectStatus += ", conversation_id FROM jobs"
+	} else {
+		selectStatus += ", '' FROM jobs"
 	}
 	var rows *sql.Rows
 	if key == "" {
@@ -510,7 +532,7 @@ SELECT key,provider,tenant,app,message_id,chat_id,sender_id,state,attempts,ambig
 		if err := rows.Scan(&s.Key, &s.Provider, &s.Tenant, &s.App, &s.MessageID, &s.ChatID,
 			&s.SenderID, &s.State, &s.Attempts, &s.Ambiguous, &s.TaskID, &s.Outcome,
 			&s.AdmittedAt, &s.UpdatedAt, &s.NextAttemptAt, &s.ConflictCount, &s.ConflictAt,
-			&s.Kind, &s.ReplyState, &s.ReplyID, &s.Project, &s.Issue, &s.Dispatch); err != nil {
+			&s.Kind, &s.ReplyState, &s.ReplyID, &s.Project, &s.Issue, &s.Dispatch, &s.Conversation); err != nil {
 			return nil, errors.New("cannot read webhook status record")
 		}
 		out = append(out, s)

@@ -54,6 +54,7 @@ type Dependencies struct {
 	Outbox         ports.Outbox
 	ParentOutbox   ports.Outbox
 	ParentProgress func(context.Context) error
+	BoardCodex     func(context.Context)
 	ParentPolicy   func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
 	History        HistoryReader
 	Watchdog       ports.WatchdogTx
@@ -204,6 +205,9 @@ func (o *Observer) serve(ctx context.Context, l *loop, lease ports.FileLease, st
 		workers.Go(func() { periodic(ctx, time.Minute, o.sampleParents) })
 	}
 	workers.Go(func() { periodic(ctx, o.s.Poll, o.dispatch) })
+	if o.d.BoardCodex != nil {
+		workers.Go(func() { periodic(ctx, o.s.Poll, o.d.BoardCodex) })
+	}
 	workers.Go(func() { periodic(ctx, o.s.Sample, func(ctx context.Context) { o.sample(ctx, started) }) })
 	periodic(ctx, o.s.Poll, func(context.Context) {
 		now := time.Now()

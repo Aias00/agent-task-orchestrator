@@ -291,8 +291,13 @@ func (s *Parents) CreateParent(ctx context.Context, a ports.ParentAdmission) (ou
 			}
 		}
 		now := record.Unix(p.Updated)
+		trackParentBoardPhases(&p, nil, now)
+		stored, e := p.EncodeState()
+		if e != nil {
+			return e
+		}
 		if _, e = tx.ExecContext(ctx, `INSERT INTO workflows(id,owner,request_key,request_digest,spec_json,spec_digest,state_json,created_at,updated_at,status)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`, p.Task.ID, p.Task.Owner, a.Request.Key, a.Request.Digest, string(p.SpecDoc), p.SpecDigest, string(p.Document), now, now, p.Status); e != nil {
+			VALUES(?,?,?,?,?,?,?,?,?,?)`, p.Task.ID, p.Task.Owner, a.Request.Key, a.Request.Digest, string(p.SpecDoc), p.SpecDigest, stored, now, now, p.Status); e != nil {
 			return e
 		}
 		for _, child := range ids[1:] {
@@ -526,7 +531,14 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 			return e
 		}
 	}
+	if e = state.Verify(s.codec); e != nil {
+		return e
+	}
 	state.Notifications = p.Notifications
+	phaseState := state
+	phaseState.Stop, phaseState.Epoch = change.After.Stop, change.After.Epoch
+	trackParentBoardPhases(&phaseState, &p, record.Now())
+	state.BoardPhases = phaseState.BoardPhases
 	if e = s.saveParent(ctx, tx, state); e != nil {
 		return e
 	}
@@ -557,7 +569,15 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 		if p.Status == "completed" || p.Status == "notifying" {
 			return record.Error(ports.ErrNotResumable)
 		}
-		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE workflows SET stop_requested=1,control_epoch=control_epoch+1,updated_at=? WHERE id=? AND control_epoch=?`, record.Now(), id, epoch); e != nil {
+		stopped := p
+		stopped.Stop, stopped.Epoch = true, p.Epoch+1
+		now := record.Now()
+		trackParentBoardPhases(&stopped, &p, now)
+		doc, err := stopped.EncodeState()
+		if err != nil {
+			return err
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE workflows SET state_json=?,stop_requested=1,control_epoch=control_epoch+1,updated_at=? WHERE id=? AND control_epoch=?`, doc, now, id, epoch); e != nil {
 			return e
 		}
 		if err := s.traceParent(ctx, tx, id, []ports.LifecycleEntry{{TaskID: id, Kind: "parent_stop_requested", Facts: record.LifecycleAdmission(ctx)}}); err != nil {

@@ -1,0 +1,45 @@
+package gateway
+
+import (
+	"context"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+)
+
+type boardRequestKey struct{}
+
+// CallBoard keeps the personal workbench's targeted question reads separate
+// from the aggregate inbox and acceptance receipts on the original surfaces.
+func (g *Gateway) CallBoard(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
+	return g.Call(context.WithValue(ctx, boardRequestKey{}, true), caller, op, args)
+}
+
+func boardRequest(ctx context.Context) bool {
+	return ctx.Value(boardRequestKey{}) == true
+}
+
+func (g *Gateway) statusOverview(ctx context.Context, caller ports.Caller, view ports.StatusView, id ports.TaskID) (any, error) {
+	group, err := g.Backend.ExecutionBoard.Group(ctx, caller, id)
+	if err != nil && !record.Is(err, ports.ErrNotFound) && !record.Is(err, ports.ErrUnsupportedCapability) &&
+		!record.Is(err, ports.ErrStaleRequest) {
+		return nil, err
+	}
+	if view.Parent == nil || view.Parent.Task.ID != id {
+		if err == nil && group.Root.Kind == ports.StandaloneTask {
+			return group.Root, nil
+		}
+		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a root task ID.")
+	}
+	allowed := g.parentAllowed(ctx, caller)
+	parent := presentation.VisibleParent(*view.Parent, allowed)
+	overview := g.parentOverview(ctx, caller, parent, allowed)
+	overview.RequirementCoverage = view.RequirementCoverage
+	if err == nil {
+		overview.ApplyExecutionPhases(group, parent)
+	}
+	return overview, nil
+}

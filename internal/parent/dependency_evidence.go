@@ -1,6 +1,7 @@
 package parent
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 
@@ -108,4 +109,26 @@ func ApplyAcceptanceEvidence(p ports.ParentSnapshot, ch ports.ChildSnapshot, row
 			Generation: &approval.Generation, Base: &ch.Manifest.Base,
 		}}
 	}
+}
+
+// VisibleMemberManifest keeps the current input pin list scoped to readable
+// upstream members. It leaves the authority's saved manifest intact.
+func VisibleMemberManifest(ctx context.Context, auth ports.Authorizer, caller ports.Caller, p ports.ParentSnapshot, child ports.ChildSnapshot) ports.ChildSnapshot {
+	if child.Manifest == nil || len(child.Manifest.Dependencies) == 0 {
+		return child
+	}
+	members := make(map[ports.TaskID]ports.ChildSnapshot, len(p.Children))
+	for _, member := range p.Children {
+		members[member.Task.ID] = member
+	}
+	manifest := *child.Manifest
+	manifest.Dependencies = nil
+	for _, pin := range child.Manifest.Dependencies {
+		upstream, found := members[pin.TaskID]
+		if found && upstream.Task.ChildName == pin.ChildName && MemberStatusAllowed(ctx, auth, caller, upstream) {
+			manifest.Dependencies = append(manifest.Dependencies, pin)
+		}
+	}
+	child.Manifest = &manifest
+	return child
 }

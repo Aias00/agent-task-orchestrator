@@ -99,5 +99,25 @@ func (n *Node) RecordHeartbeat(ctx context.Context, authority HeartbeatAuthority
 	if err != nil {
 		return err
 	}
-	return authority.RecordNodeHeartbeat(ctx, view)
+	if n.BoardObservations == nil {
+		return authority.RecordNodeHeartbeat(ctx, view)
+	}
+	// Keep the heartbeat usable if reading a local summary fails. Retry the
+	// same page on the next tick after either kind of error.
+	n.boardMu.Lock()
+	defer n.boardMu.Unlock()
+	samples, readErr := n.BoardObservations(ctx, n.boardAfter)
+	if readErr == nil {
+		view.Board = samples
+	}
+	if err = authority.RecordNodeHeartbeat(ctx, view); err != nil {
+		return err
+	}
+	if readErr == nil {
+		n.boardAfter = ""
+		if len(samples) == ports.BoardObservationBatchSize {
+			n.boardAfter = samples[len(samples)-1].TaskID
+		}
+	}
+	return readErr
 }
