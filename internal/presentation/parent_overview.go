@@ -23,6 +23,7 @@ type ParentOverview struct {
 	Counts              map[string]int               `json:"counts"`
 	Children            []MemberOverview             `json:"children"`
 	FinalAcceptance     *MemberOverview              `json:"final_acceptance"`
+	FinalRepair         *FinalRepairGuidance         `json:"final_repair,omitempty"`
 	Summary             *ParentSummary               `json:"summary,omitempty"`
 	Personal            *ParentPersonalActions       `json:"personal_actions,omitempty"`
 	Activity            *ports.ParentActivitySummary `json:"activity,omitempty"`

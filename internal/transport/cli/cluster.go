@@ -312,7 +312,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
-		return emitTaskStatus(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res), overview)
+		return emitTaskStatus(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res), overview, true)
 	}
 	if projectOperation {
 		args, err = workbenchJSON(*jsonArgs)

@@ -24,7 +24,70 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
+
+func TestClusterFinalRepairCommands(t *testing.T) {
+	parentID := ports.TaskID("task-" + strings.Repeat("1", 32))
+	finalID := ports.TaskID("task-" + strings.Repeat("2", 32))
+	childID := ports.TaskID("task-" + strings.Repeat("3", 32))
+	final := presentation.OverviewMemberStatus{TaskID: finalID}
+	var out bytes.Buffer
+	writeFinalRepair(&out, parentID, presentation.FinalRepairGuidance{
+		Kind: "checks_failed", Final: final, CanRecheck: true,
+		Evidence: presentation.ParentEvidenceLink{TaskID: finalID, Section: ports.EvidenceChecks},
+		Failures: []presentation.FinalRepairFailure{{Candidates: []presentation.FinalRepairCandidate{{
+			Member: presentation.OverviewMemberStatus{TaskID: childID}, CanResume: true, CanAddInput: true,
+		}}}},
+	}, true)
+	writeFinalRepair(&out, parentID, presentation.FinalRepairGuidance{
+		Kind: "integration_conflict", Final: final, CanResolve: true,
+		Evidence: presentation.ParentEvidenceLink{TaskID: finalID, Section: ports.EvidenceManifest},
+	}, true)
+	writeFinalRepair(&out, parentID, presentation.FinalRepairGuidance{
+		Kind: "review_changes_requested", Final: final, ReviewState: "current", ReviewID: 23,
+		Evidence:      presentation.ParentEvidenceLink{TaskID: finalID, Section: ports.EvidenceReviews},
+		ReviewSection: ports.ReviewFindings,
+	}, true)
+	wantKeys := map[ports.Operation]string{
+		ports.OpResume: "RESUME_REQUEST_ID", ports.OpInputAdd: "INPUT_ADD_REQUEST_ID",
+		ports.OpRecheck: "RECHECK_REQUEST_ID", ports.OpResolve: "RESOLVE_REQUEST_ID",
+	}
+	for _, line := range strings.Split(out.String(), "\n") {
+		_, command, found := strings.Cut(line, "ato cluster ")
+		if !found {
+			continue
+		}
+		head, quoted, hasText := strings.Cut(command, " --text '")
+		fields := strings.Fields(head)
+		op := ports.Operation(strings.ReplaceAll(fields[0], "-", "_"))
+		args := map[string]any{}
+		for i := 1; i+1 < len(fields); i += 2 {
+			flag := strings.ReplaceAll(strings.TrimPrefix(fields[i], "--"), "-", "_")
+			if flag != "config" {
+				args[flag] = fields[i+1]
+			}
+		}
+		if hasText {
+			args["text"] = strings.TrimSuffix(quoted, "'")
+		}
+		if op == ports.OpResolve && args["commit"] == "COMMIT" {
+			args["commit"] = strings.Repeat("a", 40)
+		}
+		if key, mutation := wantKeys[op]; mutation {
+			if args["request_id"] != key {
+				t.Fatalf("%s use of request key, want %s: %q", op, key, line)
+			}
+			delete(wantKeys, op)
+		}
+		if _, err := validate.ClusterArguments(op, args); err != nil {
+			t.Fatalf("rendered cluster command fails validation: %q: %v", line, err)
+		}
+	}
+	if len(wantKeys) != 0 || !strings.Contains(out.String(), "Reuse the ID and arguments when retrying the same operation") {
+		t.Fatalf("missing commands or retry guidance: %s", out.String())
+	}
+}
 
 type overviewAuthority struct {
 	cluster.ServiceAuthority

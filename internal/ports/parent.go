@@ -115,6 +115,12 @@ type RequirementProduct struct {
 	FailedRecheck bool
 }
 
+// FinalReviewRejection locates the review for the witnessed final product.
+type FinalReviewRejection struct {
+	ReviewID int64
+	GroupID  int64
+}
+
 type RequirementEvidence struct {
 	TaskID      TaskID      `json:"task_id"`
 	ChildKey    string      `json:"child_key,omitempty"`

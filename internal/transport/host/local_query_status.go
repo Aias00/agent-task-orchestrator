@@ -53,17 +53,19 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 				activity := parentactivity.Summary(p, samples, time.Now().UTC())
 				p.Activity = &activity
 				observations := make(map[ports.TaskID]*ports.StatusView)
-				coverage := parent.ReadRequirementCoverage(ctx, p, q.Parent.Service.Authority, q.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
+				observeEvidence := func(member ports.ChildSnapshot) *ports.StatusView {
 					member.Observation = nil
 					read := ports.StatusRequest{CheckHistory: req.CheckHistory, VerifyRequirementProduct: true}
 					if q.observeMember(ctx, c, read, &member, p.Definition.Digest) == nil {
 						observations[member.Task.ID] = member.Observation
 					}
 					return member.Observation
-				})
+				}
+				coverage := parent.ReadRequirementCoverage(ctx, p, q.Parent.Service.Authority, q.Auth, c, observeEvidence)
 				if req.Overview {
+					rejection := parent.ReadFinalReviewRejection(ctx, p, q.Parent.Service.Authority, q.Auth, c, observeEvidence)
 					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated},
-						Parent: &p, RequirementCoverage: coverage}, nil
+						Parent: &p, RequirementCoverage: coverage, FinalReviewRejection: rejection}, nil
 				}
 				req.IncludeRecovery = false
 				observe := func(member *ports.ChildSnapshot) error {

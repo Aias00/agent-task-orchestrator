@@ -125,7 +125,8 @@ func VisibleMemberManifest(ctx context.Context, auth ports.Authorizer, caller po
 	manifest.Dependencies = nil
 	for _, pin := range child.Manifest.Dependencies {
 		upstream, found := members[pin.TaskID]
-		if found && upstream.Task.ChildName == pin.ChildName && MemberStatusAllowed(ctx, auth, caller, upstream) {
+		if found && upstream.Task.ChildName == pin.ChildName && MemberStatusAllowed(ctx, auth, caller, upstream) &&
+			memberReadAllowed(ctx, auth, caller, upstream, ports.OpEvidence) {
 			manifest.Dependencies = append(manifest.Dependencies, pin)
 		}
 	}

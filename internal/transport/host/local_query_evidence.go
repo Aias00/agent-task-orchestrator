@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
@@ -51,11 +52,14 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	member := row.Summary.Task
 	p := row.Product
 	checkFailed := row.Summary.State == "blocked" && row.Summary.Blocker != nil && *row.Summary.Blocker == "CHECKS_FAILED"
+	reviewRejected := member.Kind == ports.FinalTask && row.Summary.State == "blocked" &&
+		row.Summary.Blocker != nil && *row.Summary.Blocker == "REVIEW_CHANGES_REQUESTED"
 	failedRecheck := checkFailed && run != nil && run.Kind == ports.RunRecheck
 	if q.Git == nil || row.Worktree == nil || row.Stop || row.LegacyAdvisoryCompletion ||
 		(member.Kind != ports.ChildTask && member.Kind != ports.FinalTask) || member.ParentID == nil ||
 		run == nil || run.State != ports.RunSettled || run.Stop || run.Outcome == nil ||
-		(!checkFailed && (row.Summary.State != "completed" || *run.Outcome != "completed")) ||
+		(!checkFailed && !reviewRejected && (row.Summary.State != "completed" || *run.Outcome != "completed")) ||
+		(reviewRejected && *run.Outcome != "blocked") ||
 		p == nil || p.Base != row.Spec.Base || (p.Run.RunID != run.Binding.RunID && !failedRecheck) {
 		return nil
 	}
@@ -73,7 +77,7 @@ func (q *LocalQueries) requirementProduct(ctx context.Context, row ports.TaskRec
 	if p.InputRevision != nil {
 		witness.InputRevision = *p.InputRevision
 	}
-	if checkFailed && member.Kind == ports.FinalTask {
+	if member.Kind == ports.FinalTask && (checkFailed || reviewRejected) {
 		witness.HeadTree, _ = q.Git.MatchingHeadTree(call, wt)
 	}
 	return witness
@@ -150,7 +154,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if req.Section != nil {
 		section = *req.Section
 	}
-	binding, parent, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
+	binding, workflow, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
@@ -160,23 +164,23 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if section == ports.EvidenceDelivery && (binding.Kind != ports.StandaloneTask || req.Target.ChildTaskID != nil) {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNotFound, nil)
 	}
-	if req.RunEnvironment != nil && parent != nil && child == nil {
+	if req.RunEnvironment != nil && workflow != nil && child == nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
-	if parent != nil && child == nil {
+	if workflow != nil && child == nil {
 		if section == ports.EvidenceSpec && req.ParentSpecOnly {
-			return presentation.New().SpecEvidence(binding, parent.Definition.Spec, parent.Definition.Digest)
+			return presentation.New().SpecEvidence(binding, workflow.Definition.Spec, workflow.Definition.Digest)
 		}
 		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}
 		if section == "" || section == ports.EvidenceManifest {
-			doc, err := contract.Encode(presentation.New().ParentSnapshot(parent))
+			doc, err := contract.Encode(presentation.New().ParentSnapshot(workflow))
 			return ports.EvidenceView{Target: binding, Section: ports.EvidenceManifest, Document: doc}, err
 		}
 		if section == ports.EvidenceRuntime {
-			members := make([]presentation.MemberRuntimeEvidence, 0, len(parent.Children)+1)
-			for _, member := range append(slices.Clone(parent.Children), parent.Final) {
+			members := make([]presentation.MemberRuntimeEvidence, 0, len(workflow.Children)+1)
+			for _, member := range append(slices.Clone(workflow.Children), workflow.Final) {
 				evidence := presentation.MemberRuntimeEvidence{Task: member.Task.ID, Final: member.Task.Kind == ports.FinalTask}
 				if member.RunID != nil {
 					raw, err := q.Store.RuntimeEvidence(ctx, member.Task.ID, section, 0, 20)
@@ -201,9 +205,12 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		switch section {
 		case "", ports.EvidenceManifest, ports.EvidenceSpec:
 			member := *child
+			if section != ports.EvidenceSpec {
+				member = parent.VisibleMemberManifest(ctx, q.Auth, c, *workflow, member)
+			}
 			member.Task = binding
 			member.Task.Repository = q.publicRepository(ctx, c, binding.Repository)
-			return presentation.New().MemberEvidence(parent, member, section)
+			return presentation.New().MemberEvidence(workflow, member, section)
 		case ports.EvidenceHistory:
 			return presentation.MemberHistory(binding, *child, req)
 		}

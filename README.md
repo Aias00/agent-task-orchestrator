@@ -12,6 +12,7 @@
 
 - **Delegate a change.** Ask a worker to fix a bug, have the execution host run your regression test, and optionally request an independent [read-only review](docs/workers.md).
 - **Split a larger project.** Run independent [child tasks](docs/parent-child-tasks.md) in parallel, pass their outputs to dependent tasks, and check the integrated result against the parent goal.
+- **Repair a rejected integration.** Use `ato status PARENT_ID --overview` to inspect final evidence and candidate children. After choosing a child, run `ato resume PARENT_ID --child-task-id CHILD_ID` to rebuild it and its downstream tasks before final verification. [Repair instructions](docs/parent-child-tasks.md#repair-after-final-acceptance-fails)
 - **Pick up work later.** Run `ato brief --repo .` to find questions, blockers, and results awaiting acceptance. Open **Goals & brief** on the local board to trace a follow-up task back to the original criteria.
 - **Work from text.** For a report or summary, submit a goal and source materials. ATO creates a [private local workspace](docs/zh/go/task-workspaces.md) without requiring an existing repository.
 

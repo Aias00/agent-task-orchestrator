@@ -45,7 +45,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	requirementObservations := make(map[ports.TaskID]*ports.StatusView)
 	if p != nil && ch == nil {
-		out.RequirementCoverage = parent.ReadRequirementCoverage(ctx, *p, s.Authority, s.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
+		observeEvidence := func(member ports.ChildSnapshot) *ports.StatusView {
 			if s.NodesRPC == nil {
 				return nil
 			}
@@ -57,12 +57,15 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				requirementObservations[member.Task.ID] = &observed
 			}
 			return &observed
-		})
-	}
-	if q.Overview && p != nil && ch == nil {
-		activity := parentactivity.Summary(*p, s.parentActivity(ctx, *p, c), time.Now().UTC())
-		p.Activity = &activity
-		return ports.StatusView{Task: parentSummary(*p), Parent: p, RequirementCoverage: out.RequirementCoverage}, nil
+		}
+		out.RequirementCoverage = parent.ReadRequirementCoverage(ctx, *p, s.Authority, s.Auth, c, observeEvidence)
+		if q.Overview {
+			rejection := parent.ReadFinalReviewRejection(ctx, *p, s.Authority, s.Auth, c, observeEvidence)
+			activity := parentactivity.Summary(*p, s.parentActivity(ctx, *p, c), time.Now().UTC())
+			p.Activity = &activity
+			return ports.StatusView{Task: parentSummary(*p), Parent: p, RequirementCoverage: out.RequirementCoverage,
+				FinalReviewRejection: rejection}, nil
+		}
 	}
 	_, recoveryErr := s.authorize(ctx, c, ports.OpRecover, &q.Target, nil, nil)
 	q.IncludeRecovery = recoveryErr == nil

@@ -403,6 +403,7 @@ type StatusView struct {
 	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
 	RequirementProduct   *RequirementProduct     `json:",omitempty"`
 	RequirementCoverage  []RequirementCoverage   `json:"requirement_coverage,omitempty"`
+	FinalReviewRejection *FinalReviewRejection   `json:"-"`
 }
 
 type ExecutionView struct {

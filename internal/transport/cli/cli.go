@@ -384,7 +384,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		caller = auth.NetworkCaller(p, ports.OriginREST, ports.LocalAuthority)
 	}
 	res := opts.Gateway.Call(ctx, caller, op, args)
-	return emitTaskStatus(opts, res, overview)
+	return emitTaskStatus(opts, res, overview, false)
 }
 
 func mapCommand(name string) ports.Operation {

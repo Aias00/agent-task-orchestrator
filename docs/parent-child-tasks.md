@@ -156,6 +156,64 @@ STOP in place. Unknown execution retains its blocking state and capacity until
 reconciled. A child rebuild retains old evidence, invalidates affected
 approvals and re-verifies downstream inputs and the final product.
 
+## Repair after final acceptance fails
+
+Run `ato status "$PARENT_ID" --overview`. For a blocked final verifier,
+`final_repair` shows the evidence entry and the run and generation when
+available. A current failed check can identify candidate children through
+their frozen `covers_parent` declarations. The list shows visible candidates
+and visible downstream tasks, with a limit of five entries at each level.
+Several children can cover one criterion. A `final_only` criterion belongs
+to integrated acceptance. A missing mapping, a review finding, or unavailable
+current receipts leave child selection to the operator. Use the evidence and
+the DAG to make that selection. The overview is a read and reflects the
+caller's access.
+
+- **Environment failure.** Restore the execution prerequisites and recheck the
+  integrated tree with `ato project recheck "$PARENT_ID"`. This runs the
+  frozen checks and any configured reviewer under the existing authorization.
+- **Git integration conflict.** Inspect the integration manifest and resolve
+  at the integration site. Record the clean merge with
+  `ato resolve "$FINAL_ID" --commit "$RESOLVED_COMMIT"` for a conflict in the
+  final verifier.
+- **Code change.** Inspect the final checks or review findings. Record the
+  failing criterion or finding, the final run ID and any receipt ID you cite.
+  Select the child whose output should change. The overview links directly to
+  findings when it can verify the review's binding to the final product. If it
+  reports unverified applicability, match the displayed final run ID to
+  `run_id` in the review history. Pass `next_cursor` as `--cursor` to page
+  through older review records until you reach that run.
+
+For example, if the final smoke test rejects the output of the export child,
+use the child ID from the overview. Run the following commands on the owning
+local authority.
+
+```sh
+ato project evidence "$FINAL_ID" --section checks
+ato resume "$PARENT_ID" --child-task-id "$CHILD_ID"
+ato input-add "$CHILD_ID" --request-id "$FEEDBACK_REQUEST_ID" \
+  --text "Final run $FINAL_RUN_ID failed smoke (receipt $RECEIPT_ID). Include the CSV header when there are zero rows."
+ato status "$PARENT_ID" --overview
+```
+
+Set `FEEDBACK_REQUEST_ID` to a fresh key for each new feedback submission.
+Reuse the key and the same content only when retrying that submission.
+Submit feedback after the selected resume takes effect, while the replacement
+can still consume input. An already accepted child requires a rebuild before
+new input can be added. Check the replacement status if input arrives after
+dispatch. Pending input can block registration until it has been consumed, and
+a settled replacement may need another selected resume. In cluster mode use
+the corresponding `ato cluster evidence`, `resume`, `input-add`, `recheck`, and `resolve` commands
+with the controller config. Each cluster control operation needs a fresh
+`--request-id`. Retry the same operation with its original key and arguments.
+REST and MCP expose the same task operations.
+
+The selected child and its descendants get new generations. Unrelated runs
+and products stay in use. Prior evidence remains in history. Acceptance for a
+rebuilt product binds to its new generation, run, product and input digest.
+ATO assembles the new integration and runs `__final__` as a verifier. Any
+required human approval applies to the new result.
+
 ## Local conflict repair
 
 The Python workflow driver and the Go local parent driver can resolve a
