@@ -60,6 +60,8 @@ func outerBackend() string {
 
 func outerSupported(req ports.SandboxRequest) bool {
 	switch req.Role {
+	case ports.ProcessPreview:
+		return req.Provider == "" && req.Policy.Mode == ports.SandboxWorkspaceWrite && !networkAllowed(req.Policy)
 	case ports.ProcessWorker:
 		if req.Policy.Mode != ports.SandboxReadOnly && req.Policy.Mode != ports.SandboxWorkspaceWrite {
 			return false
@@ -152,8 +154,11 @@ func (s Sandboxes) Diagnose(ctx context.Context, req ports.SandboxRequest) (port
 	} else {
 		mounts := make(map[string]string)
 		gate := exposeTemp(mounts, self)
+		if req.Role == ports.ProcessPreview && gate == self && !within(self, "/usr") {
+			mounts[self] = self
+		}
 		args = []string{gate, sandboxProbe, mountWorktree, mountRuntime, outside, string(mode), "deny-links"}
-		prefix, err := linuxPrefix(work, run, home, gate, mode, network, nil, mounts, "", false, req.Provider == ports.ProviderDSH)
+		prefix, err := linuxPrefix(work, run, home, gate, mode, network, nil, mounts, "", false, req.Provider == ports.ProviderDSH, req.Role == ports.ProcessPreview)
 		if err != nil {
 			return setFailure("cannot prepare Linux sandbox probe")
 		}
@@ -272,6 +277,9 @@ func (s Sandboxes) Prepare(ctx context.Context, req ports.SandboxRequest, cmd po
 	}
 	cmd.Directory, cmd.NewSession = work, true
 	if runtime.GOOS == "linux" {
+		if req.Role == ports.ProcessPreview {
+			metadata, relative = nil, false
+		}
 		out.Exec, err = prepareLinux(req, cmd, work, run, home, metadata, relative, native)
 		return out, err
 	}
@@ -293,6 +301,9 @@ func (s Sandboxes) Prepare(ctx context.Context, req ports.SandboxRequest, cmd po
 		roots = append(roots, path.source)
 	}
 	policy := seatbeltRules(work, run, req.Policy.Mode, roots, networkAllowed(req.Policy))
+	if req.Role == ports.ProcessPreview {
+		policy += previewReadRules(work, run, cmd.Argv[0])
+	}
 	if req.Provider == ports.ProviderDSH {
 		restriction, err := dshReadRules(cmd, work, run, home)
 		if err != nil {
@@ -573,6 +584,17 @@ func seatbeltRules(work, run string, mode ports.SandboxMode, native []string, ne
 	if !network {
 		rules = append(rules, "(deny network*)")
 	}
+	return strings.Join(rules, "\n") + "\n"
+}
+
+// Preview commands have no provider home or repository metadata grants.
+func previewReadRules(work, run, program string) string {
+	rules := []string{"(deny file-read-data)", `(allow file-read-data (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))`}
+	for _, path := range []string{"/usr/bin", "/usr/lib", "/usr/share", "/bin", "/System", "/Library/Apple/System", work, run} {
+		rules = append(rules, "(allow file-read-data (subpath "+quote(path)+"))")
+	}
+	rules = append(rules, "(allow file-read-data (literal "+quote(program)+"))",
+		"(deny file-read-data (subpath "+quote(filepath.Join(work, ".git"))+"))")
 	return strings.Join(rules, "\n") + "\n"
 }
 

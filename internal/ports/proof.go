@@ -23,6 +23,7 @@ type SourceRef struct {
 }
 
 type InputAddRequest struct {
+	ExpectedProduct *AcceptanceBinding // Internal fence for inputs attached to a standalone repair.
 	Mutation
 	Text      string
 	Materials []MaterialRef
@@ -60,6 +61,15 @@ type InputSnapshot struct {
 	Digest   SHA256
 	Records  []InputRecord
 	Ref      *EventRef
+}
+
+// InputCoverage is the retained product's coverage, bound to its producing run.
+type InputCoverage struct {
+	Product    ProductID   `json:"product_id"`
+	Run        RunID       `json:"run_id"`
+	Generation *Generation `json:"generation"`
+	Revision   Revision    `json:"revision"`
+	At         *time.Time  `json:"recorded_at"`
 }
 
 type InputProgress struct {

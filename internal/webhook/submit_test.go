@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,49 +44,38 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 	}
 	var recorded []request
 	frozen := make(map[string][]byte)
-	var mu sync.Mutex
-	ato := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	endpoint := "http://127.0.0.1:8765/api/v1/tasks"
+	client := newSubmitter(endpoint, fixtureBearer)
+	client.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
-			t.Error(err)
-			return
+			return nil, err
 		}
-		mu.Lock()
 		key := r.Header.Get("Idempotency-Key")
 		recorded = append(recorded, request{r.URL.Path, key, r.Header.Get("Authorization"), data})
 		previous, seen := frozen[key]
 		if !seen {
 			frozen[key] = data
 		}
-		drop := len(recorded) == 1
-		mu.Unlock()
+		w := httptest.NewRecorder()
 		if seen && !bytes.Equal(previous, data) {
 			w.WriteHeader(http.StatusConflict)
 			writeJSON(w, envelope.Fail(ports.ErrRequestConflict, "", nil))
-			return
+			return w.Result(), nil
 		}
-		if drop {
+		if len(recorded) == 1 {
 			// ATO admitted the task, then the response disappeared.
-			conn, _, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			_ = conn.Close()
-			return
+			return nil, io.ErrUnexpectedEOF
 		}
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, envelope.OK(map[string]any{
 			"task_id": fixtureTaskID, "Detail": map[string]any{"launch_state": "applied", "dispatch": "started"},
 		}))
-	}))
-	defer ato.Close()
-	endpoint := ato.URL + "/api/v1/tasks"
+		return w.Result(), nil
+	})
 	s := openFixtureStore(t, dir, endpoint)
 	now := time.Now()
 	admitted := queueFixture(t, s, now)
-	client := newSubmitter(endpoint, fixtureBearer)
-	defer client.client.CloseIdleConnections()
 	w := worker{s, client.submit, func() time.Time { return now }}
 	if worked, err := w.step(ctx); err != nil || !worked {
 		t.Fatalf("initial submission: %v", err)
@@ -125,8 +113,6 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 		rows[0].Ambiguous || rows[0].Attempts != 3 || rows[0].Outcome != "dispatch_started" {
 		t.Fatalf("replayed receipt not retained: %+v", rows)
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	if len(recorded) != 3 || len(frozen) != 1 {
 		t.Fatalf("POST count=%d ATO task effects=%d", len(recorded), len(frozen))
 	}
@@ -208,18 +194,105 @@ func TestReceiptAndRedirectOutcomes(t *testing.T) {
 			}
 		})
 	}
-	var received atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received.Add(1) }))
-	defer other.Close()
-	ato := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", other.URL)
-		w.WriteHeader(http.StatusTemporaryRedirect)
-	}))
-	defer ato.Close()
-	c := newSubmitter(ato.URL+"/api/v1/tasks", fixtureBearer)
-	defer c.client.CloseIdleConnections()
-	got := c.submit(context.Background(), job{key: "fixture-key", request: []byte(`{}`)})
-	if got.state != uncertain || !got.ambiguous || !strings.Contains(got.code, "redirect") || received.Load() != 0 {
-		t.Fatalf("redirect not refused: %+v, alternate calls=%d", got, received.Load())
+	const endpoint = "http://127.0.0.1:8765/api/v1/tasks"
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusSeeOther} {
+		var received int
+		c := newSubmitter(endpoint, fixtureBearer)
+		c.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if r.URL.String() != endpoint {
+				received++
+				return w.Result(), nil
+			}
+			w.Header().Set("Location", "https://other.invalid/submit")
+			w.WriteHeader(status)
+			return w.Result(), nil
+		})
+		got := c.submit(context.Background(), job{key: "fixture-key", request: []byte(`{}`)})
+		if got.state != uncertain || !got.ambiguous || !strings.Contains(got.code, "redirect") || received != 0 {
+			t.Fatalf("redirect %d not refused: %+v, alternate calls=%d", status, got, received)
+		}
 	}
+}
+
+func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
+	cfg := conversationSettings(t)
+	route := cfg.routes["oc_example"]
+	route.project = "project-11111111111111111111111111111111"
+	cfg.routes["oc_example"] = route
+	cfg.endpoint = "http://127.0.0.1:8765" + submitPath
+	dir := filepath.Join(t.TempDir(), "state")
+	db := openFixtureStore(t, dir, cfg.endpoint)
+	ingress := newIngress(db, cfg)
+	const issue = "issue-11111111111111111111111111111111"
+	const dispatch = "dispatch-11111111111111111111111111111111"
+	submitter := newSubmitter(cfg.endpoint, fixtureBearer)
+	keys := make(map[string]string)
+	bodies := make(map[string]string)
+	writes := 0
+	submitter.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/issues", "POST /api/v1/issues/" + issue + "/dispatches":
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := r.Header.Get("Idempotency-Key")
+			if prior, ok := keys[r.URL.Path]; ok {
+				if prior != key || bodies[r.URL.Path] != string(raw) {
+					t.Fatal("project admission changed the frozen body or key")
+				}
+			} else {
+				writes++
+				keys[r.URL.Path], bodies[r.URL.Path] = key, string(raw)
+				if writes == 2 {
+					return nil, errors.New("lost dispatch response after commit")
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+			if r.URL.Path == "/api/v1/issues" {
+				if !strings.Contains(string(raw), string(route.project)) || !strings.Contains(string(raw), "fixture project request") {
+					t.Fatalf("project issue lost input: %s", raw)
+				}
+				writeJSON(w, envelope.OK(ports.Issue{ID: issue, Project: route.project, Revision: 1}))
+			} else {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
+			}
+		case "GET /api/v1/issues/" + issue + "/dispatches/" + dispatch:
+			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+		default:
+			t.Fatalf("unexpected project request: %s %s", r.Method, r.URL.Path)
+		}
+		return w.Result(), nil
+	})
+	now := time.Now().Add(time.Minute)
+	taskWorker := worker{db, func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, submitter, j) }, func() time.Time { return now }}
+	for range 2 {
+		sendConversation(t, ingress, "om_project_request", "oc_example", "", "", "/ato run fixture project request")
+	}
+	if !stepFixture(t, taskWorker.step) {
+		t.Fatal("project intake was not queued")
+	}
+	now = now.Add(time.Minute)
+	if !stepFixture(t, taskWorker.step) || stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatalf("replay made duplicate native admission: %d writes", writes)
+	}
+	state := statusFixture(t, dir)
+	if len(state) != 1 || state[0].TaskID != fixtureTaskID {
+		t.Fatalf("project receipt did not retain native task: %+v", state)
+	}
+	sendConversation(t, ingress, "om_project_revoked", "oc_example", "", "", "/ato run second fixture")
+	route.project = "project-22222222222222222222222222222222"
+	cfg.routes["oc_example"] = route
+	if !stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatal("changed project route dispatched frozen intake")
+	}
+	state = statusFixture(t, dir)
+	for _, row := range state {
+		if row.TaskID == "" && row.State == rejected {
+			return
+		}
+	}
+	t.Fatalf("route revocation missing from durable receipt: %+v", state)
 }

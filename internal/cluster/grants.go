@@ -32,7 +32,7 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 	c := r.Caller
 	p, known := a.Principals[c.Principal]
 	op, registered := catalog.LocalOperations[r.Operation]
-	if !known || c.Authority != ports.ClusterAuthority || !registered || !p.Scopes[op.Scope] ||
+	if !known || c.Authority != ports.ClusterAuthority || !registered || !catalog.AllowsScope(r.Operation, p.Scopes) ||
 		(c.Origin != ports.OriginCLI && c.Origin != ports.OriginREST && c.Origin != ports.OriginMCP) {
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}
@@ -63,7 +63,10 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 	if err == nil {
 		owner := parent.Task.Owner == c.Principal
 		human := p.Scopes[ports.ScopeHuman] && op.Scope != ports.ScopeControl
-		if (!owner && !human) || !owner && (r.Operation == ports.OpReceiptAck || r.Operation == ports.OpReceipts) {
+		share, shared := ports.ProjectEvidence(ctx, c)
+		shared = shared && ports.PermittedProjectEvidence(r.Operation) && share.Control.Authority == ports.ClusterAuthority &&
+			share.Root == parent.Task.ID && share.Owner != "" && share.Owner == parent.Task.Owner
+		if (!owner && !human && !shared) || !owner && (r.Operation == ports.OpReceiptAck || r.Operation == ports.OpReceipts) {
 			return out, contract.Error(ports.ErrNotFound, nil)
 		}
 		for site, repo := range parent.Definition.NodeRepositories {
