@@ -78,6 +78,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }, [base, browserDisplay.sort]);
    const browseHref = browseLink(route);
    const nativeActions = (source?: string) => !source || source === liveCaps?.task_sources?.[0];
+   const sourceActions = (source?: string) => !source || liveCaps?.task_sources?.includes(source);
+   const remoteNodes = (liveCaps?.task_sources?.slice(1).filter(Boolean).length ?? 0) > 0;
    const effectiveActions = liveCaps?.can_act ?? actions;
    const effectiveControl = liveCaps?.can_control ?? canControl ?? actions;
    const effectiveAnswer = liveCaps?.can_answer ?? canAnswer ?? actions;
@@ -268,7 +270,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }
 
    function actionLink(card: Card) {
-      if (nativeActions(card.task_source) && effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
+      if (sourceActions(card.task_source) && effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
    }
 
    function showGaps(gaps: Gap[], lanes: Lane[]) {
@@ -405,9 +407,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
                utility={data && (effectiveSubmit || validate && view !== 'inbox') && <>
-                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={(id) => {
+                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={(id, source) => {
                      refresh();
-                     navigate({ view: 'board', filters: {}, target: { root_task_id: id, task_id: id } });
+                     navigate({ view: 'board', filters: {}, target: { task_source: source, root_task_id: id, task_id: id } });
                   }} />}
                   {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster}
                      refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} />}
@@ -497,7 +499,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                      : !data ? <Status>{t('boardNotConfigured')}</Status>
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
-               {data && nativeActions(target.task_source) && !denied && !targetDenied && <TaskActions
+               {data && sourceActions(target.task_source) && !denied && !targetDenied && <TaskActions
                   key={task.actionKey} detail={detail}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
                   answerVersion={liveCapabilities?.answerVersion}

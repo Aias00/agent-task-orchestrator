@@ -44,25 +44,7 @@ func (c *ClusterReader) Read(ctx context.Context, op ports.Operation, args docum
 	if err != nil {
 		return envelope.FromError(err)
 	}
-	c.verify.Do(func() {
-		if c.Token == "" {
-			c.rejected = ports.ErrAuthRequired
-			return
-		}
-		r := c.get(ctx, "/health", "")
-		if !r.OK {
-			c.rejected = code(r)
-			// A missing health route says nothing about task visibility.
-			if c.rejected == ports.ErrNotFound {
-				c.rejected = ports.ErrNodeUnavailable
-			}
-			return
-		}
-		var view ports.HealthView
-		if json.Unmarshal(r.Data, &view) != nil || view.Authority != ports.ClusterAuthority || view.Cluster == nil || *view.Cluster != c.ID || view.Status != "ready" {
-			c.rejected = ports.ErrBindingChanged
-		}
-	})
+	c.verify.Do(func() { c.rejected = c.verifyAuthority(ctx, false) })
 	if c.rejected != "" {
 		return failure(c.rejected)
 	}
@@ -75,9 +57,11 @@ func (c *ClusterReader) Read(ctx context.Context, op ports.Operation, args docum
 			continue
 		}
 		path := route.Path
-		if id, ok := checked["task_id"].(string); ok {
-			path = strings.Replace(path, "{task_id}", url.PathEscape(id), 1)
-			delete(checked, "task_id")
+		for _, key := range []string{"task_id", "occurrence_id"} {
+			if id, ok := checked[key].(string); ok {
+				path = strings.Replace(path, "{"+key+"}", url.PathEscape(id), 1)
+				delete(checked, key)
+			}
 		}
 		values := url.Values{}
 		for field, v := range checked {
@@ -95,12 +79,43 @@ func (c *ClusterReader) Read(ctx context.Context, op ports.Operation, args docum
 	return failure(ports.ErrUnsupportedCapability)
 }
 
+func (c *ClusterReader) verifyAuthority(ctx context.Context, control bool) ports.ErrorCode {
+	if c.Token == "" {
+		return ports.ErrAuthRequired
+	}
+	if c.Client == nil {
+		return ports.ErrInvalidServerConfig
+	}
+	r := c.getWithControlHealth(ctx, "/health", "", control)
+	if !r.OK {
+		reason := code(r)
+		// A missing health route says nothing about task visibility.
+		if reason == ports.ErrNotFound {
+			return ports.ErrNodeUnavailable
+		}
+		return reason
+	}
+	var view ports.HealthView
+	if json.Unmarshal(r.Data, &view) != nil || view.Authority != ports.ClusterAuthority || view.Cluster == nil ||
+		*view.Cluster != c.ID || view.Status != "ready" {
+		return ports.ErrBindingChanged
+	}
+	return ""
+}
+
 func (c *ClusterReader) get(ctx context.Context, path string, op ports.Operation) envelope.Result {
+	return c.getWithControlHealth(ctx, path, op, false)
+}
+
+func (c *ClusterReader) getWithControlHealth(ctx context.Context, path string, op ports.Operation, controlHealth bool) envelope.Result {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Origin+path, nil)
 	if err != nil {
 		return failure(ports.ErrInvalidServerConfig)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if controlHealth {
+		req.Header.Set(ControlSourceHeader, string(c.ID))
+	}
 	if c.Principal != "" {
 		req.Header.Set("ATO-Task-Principal", string(c.Principal))
 		if c.MCP && op == ports.OpStatus {
@@ -121,7 +136,7 @@ func (c *ClusterReader) get(ctx context.Context, path string, op ports.Operation
 	} else if op == ports.OpList {
 		req.Header.Set("ATO-List-View", "v1")
 	}
-	resp, err := c.Client.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return failure(ports.ErrNodeUnavailable)
 	}
@@ -148,11 +163,8 @@ func (c *ClusterReader) get(ctx context.Context, path string, op ports.Operation
 		}
 		c.view = grant
 	}
-	const maxBytes = 16 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	var result envelope.Result
-	if err != nil || len(raw) > maxBytes || json.Unmarshal(raw, &result) != nil || result.SchemaVersion != ports.EnvelopeVersion ||
-		result.OK != (result.Error == nil) || envelope.HTTPStatus(result) != resp.StatusCode {
+	result, valid := decodeResponse(resp, false)
+	if !valid {
 		return failure(ports.ErrNodeUnavailable)
 	}
 	if result.OK && c.MCP && op == ports.OpStatus && c.Principal != "" && resp.Header.Get("ATO-Status-Format") != "mcp-v1" {
@@ -161,5 +173,23 @@ func (c *ClusterReader) get(ctx context.Context, path string, op ports.Operation
 	if !result.OK {
 		return failure(code(result))
 	}
+	if controlHealth && (resp.Header.Get(ControlSourceHeader) != string(c.ID) ||
+		c.Principal != "" && resp.Header.Get("ATO-Task-Principal") != string(c.Principal)) {
+		return failure(ports.ErrUnsupportedCapability)
+	}
 	return result
+}
+
+func decodeResponse(resp *http.Response, accepted bool) (envelope.Result, bool) {
+	const maxBytes = 16 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	var result envelope.Result
+	if err != nil || len(raw) > maxBytes || json.Unmarshal(raw, &result) != nil || result.SchemaVersion != ports.EnvelopeVersion ||
+		result.OK != (result.Error == nil) {
+		return result, false
+	}
+	if result.OK && accepted {
+		return result, resp.StatusCode == http.StatusAccepted
+	}
+	return result, envelope.HTTPStatus(result) == resp.StatusCode
 }

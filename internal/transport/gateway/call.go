@@ -19,6 +19,9 @@ import (
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = g.FinishResponse(ctx, attempt, op, result) }()
+	if res, used := g.sourceControl(ctx, caller, op, args); used {
+		return res
+	}
 	if res, used := g.sourceQuery(ctx, caller, op, args); used {
 		return res
 	}
@@ -105,6 +108,9 @@ func (g *Gateway) callNative(ctx context.Context, caller ports.Caller, op ports.
 		if _, ok := normalized["request_id"]; !ok {
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return envelope.FromError(err)
 	}
 	if meta.Mutation && ingress.Unavailable(ctx) {
 		return envelope.Fail(ports.ErrBusy, "", nil)
@@ -445,26 +451,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		})
 	case ports.OpInputAdd:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
-			req := ports.InputAddRequest{
-				Mutation: mutationFromArgs(args),
-			}
-			req.Text, _ = args["text"].(string)
-			req.Withdraws, _ = args["withdraw_input_id"].(string)
-			req.Supersedes, _ = args["supersedes_input_id"].(string)
-			if raw, ok := args["materials"]; ok {
-				refs, err := materialRefs(raw)
-				if err != nil {
-					return nil, err
-				}
-				req.Materials = refs
-			}
-			if raw, ok := args["source_ref"]; ok {
-				fields, _ := raw.(map[string]any)
-				ref, err := contract.ParseSourceReference(fields)
-				if err != nil {
-					return nil, err
-				}
-				req.SourceRef = ref
+			req, err := inputAddFromArgs(args)
+			if err != nil {
+				return nil, err
 			}
 			return c.InputAdd(ctx, caller, req)
 		})
@@ -551,6 +540,29 @@ func argString(args map[string]any, k string) *string {
 		return &value
 	}
 	return nil
+}
+
+func inputAddFromArgs(args map[string]any) (ports.InputAddRequest, error) {
+	req := ports.InputAddRequest{Mutation: mutationFromArgs(args)}
+	req.Text, _ = args["text"].(string)
+	req.Withdraws, _ = args["withdraw_input_id"].(string)
+	req.Supersedes, _ = args["supersedes_input_id"].(string)
+	if raw, ok := args["materials"]; ok {
+		refs, err := materialRefs(raw)
+		if err != nil {
+			return req, err
+		}
+		req.Materials = refs
+	}
+	if raw, ok := args["source_ref"]; ok {
+		fields, _ := raw.(map[string]any)
+		ref, err := contract.ParseSourceReference(fields)
+		if err != nil {
+			return req, err
+		}
+		req.SourceRef = ref
+	}
+	return req, nil
 }
 
 func materialRefs(raw any) ([]ports.MaterialRef, error) {

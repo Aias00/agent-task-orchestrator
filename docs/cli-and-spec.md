@@ -14,6 +14,7 @@
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
 | `ato list --source ID`, `ato status SOURCE:TASK_ID` | [Read configured task sources](unified-sources.md) |
+| `ato nodes`, `ato run --node SOURCE:NODE` | [Select a controller and execution node](unified-sources.md#dispatch-and-controls) |
 | `ato brief [--repo .] [--expand]` | Read the prioritized local task brief. [Task brief](task-brief.md) |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
 | `ato status TASK_ID --since EVENT_ID [--limit N]` | Replay local task changes after a sequence cursor. [Task brief](task-brief.md#follow-one-task) |

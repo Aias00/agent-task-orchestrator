@@ -127,6 +127,17 @@ func bind(row document, id string) {
 func bindTarget(doc document, source string, op ports.Operation, args document) error {
 	// Some authorized subresources (for example activity) omit the target
 	// on the wire. Use the checked selector only when the ID is absent.
+	if op == ports.OpDecisionReceipt {
+		occurrence, _ := doc["occurrence"].(document)
+		id := args["task_id"]
+		if args["child_task_id"] != nil {
+			id = args["child_task_id"]
+		}
+		if occurrence == nil || occurrence["task_id"] != id || occurrence["occurrence_id"] != args["occurrence_id"] {
+			return contract.Error(ports.ErrBindingChanged, nil)
+		}
+		doc["task_id"] = id
+	}
 	if op == ports.OpTaskSurface {
 		row, _ := doc["task"].(document)
 		if row == nil || row["task_id"] != args["task_id"] && row["task_id"] != args["child_task_id"] {

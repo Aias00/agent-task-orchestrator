@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/data/board-data.ts';
+import { BoardRequestError, canKeepPreviousPage, createHTTPData, isUncertainWrite, normalizeBoard, preferBoardPage } from '../src/data/board-data.ts';
 import { insightsBreakdown } from '../src/model/board-insights.ts';
 import { listLabel, timeLabel, translator } from '../src/i18n/locale.ts';
 import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/model/board-model.ts';
@@ -57,6 +57,18 @@ const wirePage = {
    }],
 };
 const envelope = (data, headers) => Response.json({ ok: true, schema_version: 1, data, error: null }, { headers });
+
+test('the unresolved creation response retains its request and placement binding', async () => {
+   const binding = { task_source: 'team', node_ref: 'team:east', request_id: 'first' };
+   const data = createHTTPData(api, async () => Response.json(
+      { schema_version: 1, ok: false, error: { code: 'REQUEST_UNRESOLVED' }, data: binding }, { status: 409 }));
+   await assert.rejects(data.createTask({ repo: 'demo' }, 'team:east', 'first', signal), (error) => {
+      assert.equal(error.status, 409);
+      assert.ok(isUncertainWrite(error));
+      assert.deepEqual(error.binding, binding);
+      return true;
+   });
+});
 
 test('filter count excludes assignment scope, sort and empty selections', () => {
    const inbox = readRoute(new URL(base + 'inbox?sort=updated_asc', origin), base);
@@ -446,6 +458,34 @@ test('answer and resume use scoped idempotent writes and the exact question rece
    assert.equal(calls[1].url.searchParams.get('child_task_id'), child);
    assert.equal(calls[3].request.headers.get('Idempotency-Key'), 'resume-key');
    assert.deepEqual(JSON.parse(calls[3].request.body), { child_task_id: child });
+});
+
+test('qualified controls and decision lookups stay on the selected task source', async () => {
+   const subject = { ...target, task_source: 'team' };
+   const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
+   const decision = { version: 1, receipt_id: 'fixture', state: 'recorded', task_source: 'team', occurrence: {
+      task_id: child, occurrence_id: ref.occurrenceId, question_id: ref.id, kind: 'answer',
+   } };
+   const calls = [];
+   const responses = [
+      envelope({ Task: { ID: child }, State: 'prepared', task_source: 'team' }),
+      envelope(decision),
+      envelope({ ...decision, task_source: 'desk' }),
+      envelope({ Task: { ID: child }, State: 'prepared', task_source: 'desk' }),
+   ];
+   const data = createHTTPData(api, async (path, request) => {
+      calls.push({ url: new URL(path, origin), request });
+      return responses.shift();
+   });
+   assert.equal(await data.answer(subject, ref, '2', 'answer-key', signal), undefined);
+   assert.deepEqual(JSON.parse(calls[0].request.body), {
+      child_task_id: child, answer: '2', occurrence_id: ref.occurrenceId, source: 'team',
+   });
+   assert.equal((await data.readDecision(subject, ref, signal)).receipt_id, decision.receipt_id);
+   assert.equal(calls[1].url.searchParams.get('source'), 'team');
+   assert.equal(calls[1].url.searchParams.get('child_task_id'), child);
+   await assert.rejects(data.readDecision(subject, ref, signal), { messageKey: 'wrongTask' });
+   await assert.rejects(data.resume(subject, 'resume-key', signal), { messageKey: 'invalidControlResult' });
 });
 
 test('host check cards show durable ownership and outcomes for the selected current run', () => {

@@ -82,8 +82,9 @@ export class BoardRequestError extends WorkbenchError {
    readonly status: number;
    readonly code?: string;
    readonly serverMessage?: string;
+   readonly binding?: WriteBinding;
 
-   constructor(status: number, code?: string, serverMessage?: string) {
+   constructor(status: number, code?: string, serverMessage?: string, binding?: WriteBinding) {
       super(status === 401 || status === 403 ? 'signInRequired'
          : status === 404 ? 'taskInaccessible'
          : isUnresolvedCode(code) ? 'requestUncertain'
@@ -92,7 +93,14 @@ export class BoardRequestError extends WorkbenchError {
       this.status = status;
       this.code = code;
       this.serverMessage = serverMessage;
+      this.binding = binding;
    }
+}
+
+interface WriteBinding {
+   task_source?: string;
+   request_id?: string;
+   node_ref?: string;
 }
 
 export function isAccessDenied(error: unknown): error is BoardRequestError {
@@ -155,7 +163,11 @@ async function unwrap<T>(response: Response): Promise<T> {
    if (!response.ok) {
       const body = await response.json().catch(() => undefined);
       const message = body?.error?.message;
-      throw new BoardRequestError(response.status, body?.error?.code, typeof message === 'string' ? message.slice(0, 320) : undefined);
+      const data = body?.data;
+      const binding = isUnresolvedCode(body?.error?.code) && typeof data?.task_source === 'string' && typeof data?.request_id === 'string'
+         ? { task_source: data.task_source, request_id: data.request_id, node_ref: typeof data.node_ref === 'string' ? data.node_ref : undefined }
+         : undefined;
+      throw new BoardRequestError(response.status, body?.error?.code, typeof message === 'string' ? message.slice(0, 320) : undefined, binding);
    }
    const envelope: Envelope = await response.json();
    if (envelope?.schema_version !== 1 || envelope.ok !== true || !envelope.data || typeof envelope.data !== 'object') {
@@ -297,6 +309,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
    // Keep the authority on every detail request, including independent
    // activity refreshes and child links. Native IDs remain receipt bindings.
    let localSource: string | undefined;
+   let remoteSources: string[] = [];
    let canAnswer: boolean | undefined;
    let capabilityRequest = 0;
    let appliedCapabilities = 0;
@@ -311,6 +324,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          decisionAccess.abort();
       }
       localSource = caps.task_sources?.[0];
+      remoteSources = caps.task_sources?.slice(1).filter(Boolean) ?? [];
       canAnswer = caps.can_answer;
       for (const listener of capabilityListeners) listener(caps);
    }
@@ -352,10 +366,17 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       if (value.task_source !== target.task_source) throw new WorkbenchError('wrongTask');
    }
 
+   function stopTarget(target: Target): Target {
+      return { ...target, task_source: target.task_source ?? (remoteSources.length ? localSource : undefined) };
+   }
+
    async function control(target: Target, path: string, body: object, key: string, signal: AbortSignal) {
-      requireNative(target);
-      const receipt = await post<ControlReceipt>(taskPath(target) + path, { ...childSelector(target), ...body }, signal, key);
-      if (receipt.Task?.ID !== target.task_id || !['prepared', 'applied'].includes(receipt.State)) {
+      const receipt = await post<ControlReceipt & WriteBinding>(taskPath(target) + path,
+         { ...childSelector(target), ...body, ...(target.task_source && { source: target.task_source }) }, signal, key);
+      const remoteStop = path === '/stop' && target.task_source && target.task_source !== localSource;
+      if (receipt.task_source && receipt.task_source !== target.task_source ||
+          remoteStop && (receipt.task_source !== target.task_source || receipt.request_id !== key) ||
+          receipt.Task?.ID !== target.task_id || !['prepared', 'applied'].includes(receipt.State)) {
          throw new WorkbenchError('invalidControlResult');
       }
       return receipt;
@@ -470,8 +491,8 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          if (result.task?.task_id !== target.task_id) throw new WorkbenchError('wrongTask');
          return result;
       },
-      async readWorkerNodes(signal: AbortSignal) {
-         return unwrap<NodeInventory>(await get('nodes', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
+      async readWorkerNodes(signal: AbortSignal, source?: string) {
+         return unwrap<NodeInventory>(await get('nodes', new URLSearchParams(source ? { source } : {}), new Headers({ Accept: 'application/json' }), signal));
       },
       activityStream(target: Target) {
          const params = readSelectors(target);
@@ -543,21 +564,33 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          };
       },
       async readDecision(target: Target, question: DecisionLookup, signal: AbortSignal) {
-         requireNative(target);
          signal = decisionSignal(signal);
          const response = await get(taskPath(target) + '/decisions/' + encodeURIComponent(question.occurrenceId),
-            new URLSearchParams(childSelector(target)), new Headers({ Accept: 'application/json' }), signal);
-         const receipt = await unwrap<DecisionReceipt>(response);
+            readSelectors(target), new Headers({ Accept: 'application/json' }), signal);
+         const receipt = await unwrap<DecisionReceipt & { task_source?: string }>(response);
          signal.throwIfAborted();
+         verifyAuthority(receipt, target);
          return checkReceipt(receipt, target, question);
       },
       repositories(signal: AbortSignal) {
          return get('repositories', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal)
             .then(response => unwrap<{ repositories: { alias: string }[] }>(response));
       },
-      createTask(spec: { repo: string }, node: string, key: string, signal: AbortSignal) {
-         return post<{ task_id: string }>('board/tasks', { repo: spec.repo, spec, ...(node && { node }) }, signal, key);
+      pinCreationNode(node: string) {
+         if (node.includes(':')) return node;
+         if (remoteSources.length !== 1) throw new WorkbenchError('wrongTask');
+         return remoteSources[0] + ':' + node;
       },
+      async createTask(spec: { repo: string }, node: string, key: string, signal: AbortSignal) {
+         const receipt = await post<{ task_id: string } & WriteBinding>('board/tasks', { repo: spec.repo, spec, ...(node && { node }) }, signal, key);
+         const source = node.includes(':') ? node.split(':', 1)[0] : undefined;
+         if (!receipt.task_id || receipt.task_source !== source ||
+             source && (receipt.node_ref !== node || receipt.request_id !== key)) {
+            throw new WorkbenchError('invalidControlResult');
+         }
+         return receipt;
+      },
+      stopTarget,
       stop(target: Target, key: string, signal: AbortSignal) {
          return control(target, '/stop', {}, key, signal);
       },

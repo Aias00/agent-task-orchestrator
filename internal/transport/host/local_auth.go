@@ -22,8 +22,8 @@ var _ ports.Authorizer = LocalTrust{}
 
 type taskAuthorityOnly struct{}
 
-// WithoutExecutionReplicas narrows local reads when a controller is also
-// queried. Workers can retain standalone execution rows after disconnection.
+// WithoutExecutionReplicas scopes local source operations to authoritative
+// rows. Workers can retain standalone execution rows after disconnection.
 func WithoutExecutionReplicas(ctx context.Context) context.Context {
 	return context.WithValue(ctx, taskAuthorityOnly{}, true)
 }

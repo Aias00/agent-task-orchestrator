@@ -14,17 +14,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
@@ -502,6 +502,12 @@ func materialGuard(configured []string, protected ...string) func([]byte) bool {
 	return func(input []byte) bool {
 		return !bytes.Equal(provider.Redact(input, secrets), input)
 	}
+}
+
+// CLIMaterialGuard applies the host's default protection to forwarded input
+// even when a standalone CLI command has no local service open.
+func CLIMaterialGuard(protected []string) func([]byte) bool {
+	return materialGuard(nil, protected...)
 }
 
 func (s *Services) stripLauncherCredentials(configured []string, extraValues ...string) {

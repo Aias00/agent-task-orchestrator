@@ -3,16 +3,37 @@ package cli
 import (
 	"context"
 	"flag"
+	"os"
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
 func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool) {
 	opts = opts.withDefaults()
+	if len(argv) > 0 {
+		switch argv[0] {
+		case "nodes":
+			return runNodes(ctx, opts, argv[1:]), true
+		case "run":
+			if selectsRemoteSpec(argv[1:], true) {
+				return localSpec(ctx, opts, argv[1:], true), true
+			}
+		case "project":
+			if len(argv) > 1 && argv[1] == "validate" && selectsRemoteSpec(argv[2:], false) {
+				return localSpec(ctx, opts, argv[2:], false), true
+			}
+		default:
+			op := mapCommand(argv[0])
+			if os.Getenv(sourcesEnv) != "" && catalog.SourceControlNeedsSelector(op) {
+				return runTaskCommand(ctx, opts, argv), true
+			}
+		}
+	}
 	if len(argv) > 0 && slices.Contains(historyCommands, argv[0]) {
 		return runTaskHistory(ctx, opts, argv[0], argv[1:]), true
 	}

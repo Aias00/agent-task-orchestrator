@@ -21,7 +21,7 @@ func SourceRead(op ports.Operation) bool {
 	switch op {
 	case ports.OpList, ports.OpStatus, ports.OpTrace, ports.OpActivity, ports.OpTaskSurface,
 		ports.OpDiff, ports.OpReviews, ports.OpEvidence, ports.OpInputList, ports.OpInbox,
-		ports.OpActionItems, ports.OpExecutionBoard:
+		ports.OpActionItems, ports.OpExecutionBoard, ports.OpDecisionReceipt:
 		return true
 	}
 	return false

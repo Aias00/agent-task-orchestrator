@@ -319,7 +319,7 @@ export function TaskActions({ detail, actions, canControl, canAnswer, answerVers
    const oldLink = answerAllowed && detail && selected && !known.has(selected);
    const [stopState, setStopState] = useState<'busy' | 'done' | 'error'>();
    const [stopError, setStopError] = useState<Notice>();
-   const stopKey = useRef('');
+   const pendingStop = useRef<{ target: Target; key: string }>(null);
    const stopOp = useRef<AbortController>(null);
    useEffect(() => () => stopOp.current?.abort(), []);
    const card = detail?.card;
@@ -327,34 +327,37 @@ export function TaskActions({ detail, actions, canControl, canAnswer, answerVers
    const eligibility = evaluateCardActions(card, props.target, controlAllowed);
    const canStop = eligibility.can_stop;
    const canAddInput = eligibility.can_add_input;
+   const retryStop = controlAllowed && stopState === 'error' && pendingStop.current !== null;
    async function stop() {
-      if (!ready || !canStop || stopState === 'busy') return;
-      stopKey.current ||= requestKey();
+      if (!ready || (!canStop && !retryStop) || stopOp.current || stopState === 'done') return;
+      const attempt = pendingStop.current ??= { target: props.data.stopTarget(props.target), key: requestKey() };
       const controller = new AbortController();
       stopOp.current = controller;
       setStopState('busy');
       setStopError(undefined);
       try {
-         await props.data.stop(props.target, stopKey.current, controller.signal);
+         await props.data.stop(attempt.target, attempt.key, controller.signal);
          if (!controller.signal.aborted) {
+            pendingStop.current = null;
             setStopState('done');
             props.refresh();
          }
       } catch (error) {
          if (controller.signal.aborted) return;
          if (isAccessDenied(error)) props.onDenied(error);
-         if (error instanceof BoardRequestError && error.status >= 400 && error.status < 500) {
-            stopKey.current = '';
-         }
-         setStopError(errorNotice(error, 'requestFailed'));
+         const uncertain = isUncertainWrite(error);
+         if (!uncertain) pendingStop.current = null;
+         setStopError(uncertain ? notice('requestUncertain') : errorNotice(error, 'requestFailed'));
          setStopState('error');
+      } finally {
+         stopOp.current = null;
       }
    }
    return <section className="space-y-4 has-[>*]:mt-6">
       {!controlAllowed && !answerAllowed && <p className="text-xs text-muted-foreground">{t('boardReadOnly')}</p>}
       <div className="flex flex-wrap items-start gap-2 empty:hidden">
-         {canStop && <Button size="xs" variant="outline" disabled={!ready || stopState === 'busy' || stopState === 'done'} onClick={stop}>
-            {t(questions.some((q) => q.kind === 'review_budget') ? 'stopRework' : 'stopTask')}
+         {(canStop || retryStop) && <Button size="xs" variant="outline" disabled={!ready || stopState === 'busy' || stopState === 'done'} onClick={stop}>
+            {t(retryStop ? 'retryRequest' : questions.some((q) => q.kind === 'review_budget') ? 'stopRework' : 'stopTask')}
          </Button>}
          {controlAllowed && <Resume {...props} detail={detail} ready={ready} />}
          {canAddInput && <Button size="xs" variant="outline" onClick={() => {

@@ -6,8 +6,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type Service struct {
@@ -103,6 +103,9 @@ func (s Service) ReceiptAck(ctx context.Context, caller ports.Caller, r ports.Re
 	if ch != nil || p.Task.ID != r.ParentID {
 		return ports.ConsumerPosition{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return ports.ConsumerPosition{}, err
+	}
 	return s.Authority.AcknowledgeReceipt(ctx, caller.Principal, r)
 }
 
@@ -114,6 +117,9 @@ func (s Service) AddInput(ctx context.Context, intent ports.RequestIntent, r por
 	b := p.Task
 	if ch != nil {
 		b = ch.Task
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return ports.InputRecord{}, err
 	}
 	return s.Authority.AppendParentInput(ctx, b, intent, r)
 }

@@ -568,10 +568,10 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		http.NotFound(w, r)
 		return
 	}
-	r = r.Clone(auth.WithPrincipal(r.Context(), p))
+	r = r.Clone(auth.WithPrincipal(auth.WithLiveConfig(r.Context(), b.service.currentConfig), p))
 	r.URL.Path = apiPath
 	if board && op == ports.OpActivity && strings.HasSuffix(apiPath, "/stream") {
 		r = r.WithContext(context.WithValue(r.Context(), activitySessionKey{}, func() bool { current, _ := b.principal(r, ports.OpActivity); return current.Name == p.Name }))
 	}
-	b.service.serveOperation(w, r, matched, board)
+	b.service.serveOperation(w, r, matched, board, true)
 }

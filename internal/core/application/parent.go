@@ -112,6 +112,9 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 			if old.State == ports.EffectApplied {
 				return readRetained[ports.SubmissionReceipt](*old, nil)
 			}
+			if err := contract.CheckWritePolicy(ctx); err != nil {
+				return empty, err
+			}
 			return retain(ctx, a.Local, old.Intent, prior)
 		}
 	}
@@ -134,6 +137,9 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	}
 	if req.Key == nil && a.Journal == nil {
 		if err := preflight(ctx); err != nil {
+			return empty, err
+		}
+		if err := contract.CheckWritePolicy(ctx); err != nil {
 			return empty, err
 		}
 		contract.NoteIntent(ctx, *intent)

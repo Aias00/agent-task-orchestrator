@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -239,7 +240,7 @@ func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type liveConfigKey struct{}
 
-// WithLiveConfig makes policy changes observable during a multi-authority read.
+// WithLiveConfig makes policy changes observable during an authority request.
 func WithLiveConfig(ctx context.Context, current func() Config) context.Context {
 	return context.WithValue(ctx, liveConfigKey{}, current)
 }
@@ -249,4 +250,9 @@ func PolicyCurrent(ctx context.Context) bool {
 	current, ok := ctx.Value(liveConfigKey{}).(func() Config)
 	pinned, pinnedOK := ConfigFromContext(ctx)
 	return !ok || pinnedOK && pinned.Generation() == current().Generation()
+}
+
+// WithSourceControl marks a routed write so admission checks live policy.
+func WithSourceControl(ctx context.Context) context.Context {
+	return contract.WithWritePolicy(ctx, PolicyCurrent)
 }

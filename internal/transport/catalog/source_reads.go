@@ -9,7 +9,7 @@ import (
 // SourceSchema adds selectors only for enrolled callers. Native schemas
 // continue to validate the arguments after the source has been resolved.
 func SourceSchema(op ports.Operation, raw json.RawMessage) json.RawMessage {
-	if !SourceRead(op) {
+	if !SourceRead(op) && !SourceControl(op) && op != ports.OpNodes {
 		return raw
 	}
 	type object = map[string]any
@@ -33,7 +33,23 @@ func SourceSchema(op ports.Operation, raw json.RawMessage) json.RawMessage {
 	if !ok {
 		return raw
 	}
-	props["source"] = object{"type": "string", "description": "Select one configured task authority or all. Omit for native reads."}
+	description := "Select one configured task authority or all. Omit for native reads."
+	if SourceControl(op) {
+		description = "Select one configured authority. Task controls also accept a qualified task ID."
+	}
+	props["source"] = object{"type": "string", "description": description}
+	if op == ports.OpSubmit || op == ports.OpValidate {
+		props["node"] = object{"type": "string", "description": "Select a remote node. Use source:node when multiple controllers are configured."}
+		// Native requests retain their original spec variants. The remote
+		// authority validates the spec after the selected node is applied.
+		if native, ok := schema["oneOf"].([]any); ok {
+			for i, entry := range native {
+				native[i] = object{"allOf": []any{entry, object{"not": object{"required": []string{"node"}}}}}
+			}
+			props["spec"] = object{"type": "object"}
+			schema["oneOf"] = append(native, object{"required": []string{"node", "repo"}})
+		}
+	}
 	if op == ports.OpStatus {
 		props["command_cursor"] = object{"type": "integer", "minimum": 0, "maximum": int64(1<<63 - 1)}
 		props["command_limit"] = object{"type": "integer", "minimum": 1, "maximum": 100}

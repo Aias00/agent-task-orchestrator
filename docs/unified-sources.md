@@ -1,4 +1,4 @@
-# Unified task reads
+# Unified task sources and controls
 
 Ordinary commands use the local authority by default. To opt in, set
 `ATO_SOURCES_FILE` in the operator's CLI session to the absolute path of a
@@ -32,7 +32,7 @@ Use an HTTPS origin with a host allowed by the controller. A private CA can
 be selected by absolute `ca_file`. Choose one existing server-principal
 credential mechanism, an `ATO_SERVER_TOKEN_*` variable or a private absolute
 `token_file`. Give that principal read scope and the required repository
-grants. TLS verification applies to every GET. The client rejects redirects
+grants. TLS verification applies to every request. The client rejects redirects
 and ignores proxy environment variables. The controller applies its own grants
 on each request. The local source uses the trusted CLI caller. Its execution
 board reads an existing collaboration database in read-only mode with the
@@ -186,9 +186,8 @@ authorities select independent cards and histories.
 
 For MCP use the same argument names on existing tools including `ato_list`,
 `ato_status`, `ato_trace`, and `ato_action_items`. The execution board
-tool is `ato_execution_board` when enabled. A source selector on these GETs
-and tools grants read routing only. Use the original control service for
-actions. No task state or controller credentials are stored in the join.
+tool is `ato_execution_board` when enabled. These read selectors grant access only to an authorized view. Controls use
+the original authority through the routing described below.
 
 The status tool accepts `command_cursor` and `command_limit` for a selected
 controller. The gateway applies the original MCP restrictions before
@@ -296,3 +295,69 @@ and retains the verified review state and responsibility. An omitted set
 does not imply that all questions have been answered. This restriction also
 covers children and final acceptance inside parent status. Remote command
 history retains command state while omitting restricted decision receipts.
+
+
+## Dispatch and controls
+
+```sh
+ato nodes
+ato nodes --source team
+ato project validate --repo @demo --spec task.json --node team:east
+ato run --repo @demo --spec task.json --node team:east --request-id "$SUBMIT_KEY"
+ato trace "team:$PARENT_ID" --child-task-id "$MEMBER_ID"
+ato answer "team:$PARENT_ID" --child-task-id "$MEMBER_ID" --question-id "$QUESTION_ID" \
+  --occurrence-id "$OCCURRENCE_ID" --answer '2' --request-id "$ANSWER_KEY"
+ato decision-receipt "team:$PARENT_ID" --child-task-id "$MEMBER_ID" --occurrence-id "$OCCURRENCE_ID"
+ato resume "team:$PARENT_ID" --request-id "$RESUME_KEY"
+ato stop "desk:$TASK_ID" --request-id "$STOP_KEY"
+```
+
+Omitting the node from `ato run` or the ordinary submission and validation
+operations selects the native local authority. `ato nodes` lists visible
+controller nodes as `node_ref` values, with failures under `missing_sources`.
+A bare node alias selects the only configured controller when there is one.
+Use `source:node` to identify a controller explicitly. Supply a repository
+alias from that controller, together with the spec and the intended base ref.
+Preflight resolves the ref on the selected node and reports the commit.
+Set `base_ref` to that commit when submitting against the exact previewed
+baseline. The owner normalizes and validates the spec again at admission.
+
+For a parent spec, the selected node fixes integration, every ordinary member
+and final acceptance to that site. Any placement already declared in the spec
+must agree with the selector. The controller validates the fixed commit and
+node binding before admitting the parent. It keeps the original DAG,
+independent verification and admission policy. Native `ato cluster` commands
+still accept their existing placement fields and options.
+
+An enrolled REST or MCP principal can pass `node` to submit or validate.
+REST accepts `source` in the JSON body alongside a bare node alias, or a
+qualified node in `node`. MCP accepts those fields on `ato_submit` and
+`ato_validate`. Select nodes with `GET /api/v1/nodes?source=all` or
+`ato_nodes` with the same selector. Workbench task creation and preflight
+use the same node selector. A controller must support the `ATO-Control-Source`
+identity check for forwarded controls. The Workbench also requires applicable
+action settings and scope at the serving interface and owner. These checks
+apply to remote creation from both the board and collaboration URLs.
+
+When a principal has configured controllers, select one authority before
+answering, approving, resuming or stopping an existing task. Bare input
+updates and receipt acknowledgments keep their native routing. Use a qualified task ID or provide `--source` on
+CLI controls, `source` in the REST body, or `source` in MCP tool arguments.
+The parent and any qualified member must belong to the same source. Review
+budget answers include a question occurrence ID, and the parent can resume
+after the answer is recorded. Resuming from a current observation can include
+`expected_binding` with the run, generation and control epoch. STOP targets
+the workflow root or a standalone task. Acceptance uses a current occurrence
+or a complete product, run, generation and input digest binding. A human
+grant remains required for answers and approval. The workbench retains its
+existing manual-acceptance access rules.
+
+Use the same authority, arguments and request key when retrying a write.
+The owner records and reconciles the original action under that key.
+If the connection drops after the request may have reached the owner,
+`REQUEST_UNRESOLVED` includes the selected source and key, plus the qualified
+node for remote creation. The Workbench qualifies a bare node before its first
+submission and keeps the original destination and request key for retries.
+Read the original task, trace or decision receipt there, or replay the same
+request at that owner. A controller or node outage never selects another
+authority or node.
