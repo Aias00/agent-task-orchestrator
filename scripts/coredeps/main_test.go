@@ -1,0 +1,68 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCheckImportsAllowsLegacyAndTestImports(t *testing.T) {
+	const module = "example.org/ato"
+	root := fixture(t, map[string]string{
+		"internal/cluster/queries.go":          "import p `example.org/ato/internal/presentation`",
+		"internal/cluster/query_evidence.go":   "import . \"example.org/ato/internal/presentation\"",
+		"internal/storage/sqlite/runs_test.go": "import _ \"example.org/ato/internal/transport/auth\"",
+		"internal/storage/postgres/queries.go": `import (
+			"example.org/ato/internal/presentationextra"
+			"example.org/ato/internal/transportation"
+			"other.org/internal/transport"
+		)
+		// import "example.org/ato/internal/presentation"`,
+	})
+	if err := checkImports(root, module); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckImportsRejectsNewProductionEdges(t *testing.T) {
+	const module = "example.org/ato"
+	for _, test := range []struct {
+		path       string
+		source     string
+		importPath string
+	}{
+		{"internal/cluster/query_new.go", `import p "example.org/ato/internal/presentation"`, "internal/presentation"},
+		{"internal/cluster/queries.go", `import _ "example.org/ato/internal/presentation/execution"`, "internal/presentation/execution"},
+		{"internal/storage/sqlite/query_linux.go", "import (\n_ `example.org/ato/internal/transport/auth`\n)", "internal/transport/auth"},
+		{"internal/storage/postgres/sub/query.go", `import _ "example.org/ato/internal/\x74ransport"`, "internal/transport"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			err := checkImports(fixture(t, map[string]string{test.path: test.source}), module)
+			if err == nil || !strings.Contains(err.Error(), test.path+":") ||
+				!strings.Contains(err.Error(), "forbidden direct dependency on "+module+"/"+test.importPath) {
+				t.Fatalf("expected diagnostic for %s, got %v", test.importPath, err)
+			}
+		})
+	}
+}
+
+func fixture(t *testing.T, sources map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, dir := range []string{"internal/storage/sqlite", "internal/storage/postgres", "internal/cluster"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, source := range sources {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("package fixture\n"+source+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}

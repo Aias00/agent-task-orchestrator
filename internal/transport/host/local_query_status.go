@@ -1,0 +1,210 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.StatusRequest) (ports.StatusView, error) {
+	if err := q.authorize(ctx, c, ports.OpStatus, &req.Target, nil); err != nil {
+		return ports.StatusView{}, err
+	}
+	req.IncludeRecovery = q.authorize(ctx, c, ports.OpRecover, &req.Target, nil) == nil
+	if q.Parent != nil {
+		scope, err := q.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &req.Target})
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if scope.Task != nil && scope.Task.Kind != ports.StandaloneTask {
+			p, ch, err := q.Parent.Service.Target(ctx, c, ports.OpStatus, req.Target, "")
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			if ch == nil {
+				if req.Activity != nil && req.Activity.Limit > 0 {
+					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}}, nil
+				}
+				samples := parentactivity.Collect(ctx, p, func(ctx context.Context, child ports.ChildSnapshot, binding ports.ActivityBinding) *ports.MemberActivity {
+					if !parent.MemberStatusAllowed(ctx, q.Auth, c, child) {
+						return nil
+					}
+					return q.memberActivity(ctx, child.Task, binding, nil)
+				})
+				activity := parentactivity.Summary(p, samples, time.Now().UTC())
+				p.Activity = &activity
+				observations := make(map[ports.TaskID]*ports.StatusView)
+				coverage := parent.ReadRequirementCoverage(ctx, p, q.Parent.Service.Authority, q.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
+					member.Observation = nil
+					read := ports.StatusRequest{CheckHistory: req.CheckHistory, VerifyRequirementProduct: true}
+					if q.observeMember(ctx, c, read, &member, p.Definition.Digest) == nil {
+						observations[member.Task.ID] = member.Observation
+					}
+					return member.Observation
+				})
+				if req.Overview {
+					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated},
+						Parent: &p, RequirementCoverage: coverage}, nil
+				}
+				req.IncludeRecovery = false
+				observe := func(member *ports.ChildSnapshot) error {
+					if !parent.MemberStatusAllowed(ctx, q.Auth, c, *member) {
+						member.Observation, member.Artifact, member.Approval = nil, nil, nil
+						return nil
+					}
+					if observed, read := observations[member.Task.ID]; read {
+						if observed != nil {
+							public := *observed
+							public.RequirementProduct = nil
+							member.Observation = &public
+						}
+						return nil
+					}
+					return q.observeMember(ctx, c, req, member, p.Definition.Digest)
+				}
+				for i := range p.Children {
+					if err := observe(&p.Children[i]); err != nil {
+						return ports.StatusView{}, err
+					}
+				}
+				if err := observe(&p.Final); err != nil {
+					return ports.StatusView{}, err
+				}
+				p.Task.Repository = q.publicRepository(ctx, c, p.Task.Repository)
+				view := ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p,
+					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}, RequirementCoverage: coverage}
+				view.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, q.Parent.Service.Authority, c, p.Task.ID, q.Layout.ParentNotificationPolicy)
+				if err != nil {
+					return ports.StatusView{}, err
+				}
+				if history, ok := q.Parent.Service.Authority.(record.ParentNoticeHistory); ok {
+					notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
+					if err != nil {
+						return ports.StatusView{}, err
+					}
+					if len(notices) != 0 {
+						view.Document, err = contract.Encode(map[string]any{"parent_exception_delivery": notices})
+						if err != nil {
+							return ports.StatusView{}, err
+						}
+					}
+				}
+				return view, nil
+			}
+			if req.Surface {
+				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
+			}
+			row, active, err := q.Store.WatchdogTarget(ctx, ch.Task.ID)
+			if err != nil {
+				var api *ports.APIError
+				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
+					return ports.StatusView{}, err
+				}
+				view := presentation.MemberSurfaceView(p, *ch)
+				if !req.Surface {
+					view = ports.StatusView{Task: view.Task, AcceptanceOccurrence: view.AcceptanceOccurrence}
+				}
+				if ch.ConflictRepair != nil {
+					var doc record.Object
+					if len(view.Document) > 0 {
+						if err := json.Unmarshal(view.Document, &doc); err != nil {
+							return ports.StatusView{}, err
+						}
+					}
+					if doc == nil {
+						doc = record.Object{}
+					}
+					if err := doc.Set("conflict_repair", ch.ConflictRepair); err != nil {
+						return ports.StatusView{}, err
+					}
+					view.Document, err = json.Marshal(doc)
+					if err != nil {
+						return ports.StatusView{}, err
+					}
+				}
+				return view, nil
+			}
+			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
+				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {
+				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
+				if req.Surface {
+					return presentation.MemberSurfaceView(p, *ch), nil
+				}
+				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
+					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch), Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
+			}
+			view, err := q.status(ctx, req, row, active)
+			if err == nil {
+				source := row.Spec
+				source.Digest = p.Definition.Digest
+				q.acceptanceSources(ctx, c, &view, source)
+			}
+			view.Task.Task = ch.Task
+			view.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
+			view.Task.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
+			if req.Surface && err == nil {
+				ch.Observation = &view
+				return presentation.MemberSurfaceView(p, *ch), nil
+			}
+			return view, err
+		}
+	}
+	row, active, err := q.Store.WatchdogTarget(ctx, req.Target.TaskID)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if row.Summary.Task.Kind != ports.StandaloneTask {
+		return ports.StatusView{}, contract.Error(ports.ErrParentTaskControl, &req.Target.TaskID)
+	}
+	if c == auth.LocalCaller() {
+		row.Summary.Followup, err = q.Store.Followup(ctx, req.Target.TaskID, q.App.FollowupVersion)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+	}
+	row.Summary.Task.Repository = q.publicRepository(ctx, c, row.Summary.Task.Repository)
+	view, err := q.status(ctx, req, row, active)
+	if err == nil {
+		q.acceptanceSources(ctx, c, &view, row.Spec)
+		var lineage ports.RetryLineage
+		lineage, err = q.Store.RetryLineage(ctx, req.Target.TaskID)
+		if lineage.Predecessor != nil && q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: lineage.Predecessor.Source.Task}, nil) != nil {
+			lineage.Predecessor = nil
+		}
+		lineage.Replacements = slices.DeleteFunc(lineage.Replacements, func(relation ports.RetryRelation) bool {
+			return q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: relation.Replacement}, nil) != nil
+		})
+		if lineage.Predecessor != nil || len(lineage.Replacements) != 0 {
+			view.RetryLineage = &lineage
+		}
+	}
+	return view, err
+}
+
+func (q *LocalQueries) publicRepository(ctx context.Context, c ports.Caller, repository ports.Repository) ports.Repository {
+	if repository.Alias != "" {
+		return repository
+	}
+	principal, _ := auth.PrincipalFromContext(ctx)
+	for alias, configured := range q.Repos {
+		if (c == auth.LocalCaller() || principal.Repos[alias]) && repoMatches(configured, repository) &&
+			(repository.Alias == "" || alias < repository.Alias) {
+			repository.Alias = alias
+		}
+	}
+	if repository.Alias == "" && c == auth.LocalCaller() {
+		repository.Alias = ports.RepoAlias(repository.Root)
+	}
+	return repository
+}

@@ -1,0 +1,402 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+func (q *LocalQueries) observeMember(ctx context.Context, c ports.Caller, req ports.StatusRequest, member *ports.ChildSnapshot, parentSpec ports.SHA256) error {
+	if member.RunID == nil {
+		return nil
+	}
+	id := member.Task.ID
+	row, run, err := q.Store.WatchdogTarget(ctx, id)
+	if err != nil {
+		var api *ports.APIError
+		if errors.As(err, &api) && api.Code == ports.ErrNotFound {
+			return nil
+		}
+		return err
+	}
+	binding := row.Summary.Task
+	if run == nil || run.Binding.RunID != *member.RunID ||
+		!record.Equal(binding.ParentID, member.Task.ParentID) ||
+		!record.Equal(binding.Generation, &member.Generation) {
+		return nil
+	}
+	view, err := q.status(ctx, req, row, run)
+	if err != nil && contract.PublicError(err).Code == ports.ErrBindingChanged {
+		return nil
+	}
+	if err == nil {
+		source := row.Spec
+		source.Digest = parentSpec
+		q.acceptanceSources(ctx, c, &view, source)
+		member.Observation = &view
+	}
+	return err
+}
+
+func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, active *ports.RunRecord) (ports.StatusView, error) {
+	view := ports.StatusView{Task: row.Summary}
+	view.Execution.Policy = ports.ObserverOnly
+	view.Execution.Source = "local_task"
+	view.Execution.Current = true
+	view.Execution.Activity = ports.ObservationUnknown
+	run := active
+	if a := req.Activity; a != nil {
+		if a.Limit < 0 || a.Limit > 100 {
+			return view, contract.Error(ports.ErrUsage, nil)
+		}
+		page, err := q.activity(ctx, row, run, *a)
+		if err != nil && a.Limit > 0 {
+			return view, err
+		}
+		view.Activity = &page
+		if a.Limit > 0 {
+			view.Run = run
+			if run != nil {
+				view.Execution.At = runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)
+			}
+			if row.LegacyAdvisoryCompletion {
+				view.Document = []byte(`{"legacy_advisory_completion":true}`)
+			}
+			return view, nil
+		}
+	}
+	if run != nil {
+		view.Run = run
+		at := runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)
+		view.Execution.At = at
+		if run.State == ports.RunRunning {
+			view.Execution.Explanation.State = "unknown"
+			if run.Executor != nil {
+				ledger, owner, err := q.Store.RuntimeRun(ctx, row.Summary.Task.ID)
+				if err != nil {
+					return ports.StatusView{}, err
+				}
+				obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Executor)
+				if ledger != nil && ledger.Binding.RunID == run.Binding.RunID && owner != nil &&
+					owner.Process != nil && *owner.Process == *run.Executor && owner.Declaration.Policy == ports.ObserverOnly && owner.Declaration.Handover == ports.RuntimeHandoverVersion &&
+					owner.Declaration.Schema == ports.LocalSchemaVersion &&
+					inspectErr == nil && obs.Identity == *run.Executor && obs.Disposition == ports.ProcessLive {
+					view.Execution.Activity = ports.ObservationWitnessed
+					view.Execution.Explanation.State = "active"
+				}
+			}
+		} else {
+			view.Execution.Explanation.State = string(run.State)
+		}
+		inputs, handoff, environment, err := runtime.ReadExecutionView(ctx, q.Store, q.Store, row, *run)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		view.Execution.Inputs = inputs
+		view.Execution.Handoff = handoff
+		view.Execution.Environment = environment
+		if p := row.Product; p != nil && contract.ValidProduct(p.ID) && p.InputRevision != nil && p.InputSHA256 != nil &&
+			contract.ValidSHA(*p.InputSHA256) && contract.ValidID(string(p.Run.RunID), "run") {
+			view.Execution.InputCoverage = &ports.InputCoverage{
+				Product: p.ID, Run: p.Run.RunID, Revision: *p.InputRevision, Generation: row.Summary.Task.Generation,
+			}
+			if p.Run.RunID == run.Binding.RunID {
+				view.Execution.InputCoverage.At = run.FinishedAt
+			}
+		}
+		if handoff != nil {
+			bound := *run
+			bound.Binding.Attempt = handoff.Binding.Attempt
+			view.Run = &bound
+		}
+	} else {
+		view.Execution.Explanation.State = string(row.Summary.State)
+	}
+	uncertainty, err := q.Store.ExecutionUncertainty(ctx, row.Summary.Task.ID, runID(run))
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if run == nil || run.State == ports.RunSettled {
+		view.Execution.Explanation.State = "idle"
+		uncertainChild := false
+		if run != nil && run.Child != nil {
+			obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Child)
+			uncertainChild = inspectErr != nil || obs.Disposition != ports.ProcessAbsent && obs.Disposition != ports.ProcessOther
+		}
+		if uncertainty != nil || uncertainChild {
+			view.Execution.Explanation.State = "unknown"
+		}
+	} else if view.Execution.Activity != ports.ObservationWitnessed {
+		view.Execution.Explanation.State = "unknown"
+	}
+	if view.Execution.Explanation.State != "unknown" {
+		uncertainty = nil
+	}
+	checks, criteria, err := q.Store.VerificationSnapshot(ctx, row.Summary.Task, req.CheckHistory)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if run != nil {
+		if progress, err := q.Store.ReadCheckProgress(ctx, row.Summary.Task.ID, run.Binding.RunID); err == nil &&
+			(progress.Current != nil || progress.LastSettled != nil) {
+			view.Execution.CheckProgress = &progress
+		}
+		view.Quota, err = q.Store.QuotaStatus(ctx, row.Summary.Task.ID, runID(run), time.Now())
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+	}
+	view.Checks, view.Criteria = checks, criteria
+	handoff, err := q.Store.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: row.Summary.Task.ID})
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if handoff.Open != nil {
+		view.HostCheckHandoff = task.HostCheckTaskGuidance(handoff, row, runID(run))
+		if run != nil && run.State == ports.RunRunning && view.Execution.Activity == ports.ObservationWitnessed {
+			task.SetHostContinuationStage(view.HostCheckHandoff, parentactivity.ReadStage(run.Stage, run.Binding.RunID).ID)
+		}
+		if handoff.Plan != nil && handoff.Plan.Environment == nil {
+			view.Execution.HostCheck = task.ExplainHostCheck(handoff)
+		}
+	}
+	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if req.VerifyRequirementProduct && view.Execution.Explanation.State != "unknown" {
+		view.RequirementProduct = q.requirementProduct(ctx, row, run)
+	}
+	sample, alerts, sampleErr := q.Store.ReadWatchdog(ctx, row.Summary.Task.ID)
+	service, watchErr := q.Layout.ObserverStatus(ctx)
+	observerView := presentation.Watchdog(row, run, sample, alerts, service, time.Now())
+	if sampleErr != nil || watchErr != nil {
+		observerView = map[string]any{"state": "unavailable", "sample_error": "MONITOR_RECORD_UNAVAILABLE", "alerts": []any{},
+			"observation": map[string]any{"state": "observer_unavailable", "current": false}}
+	}
+	id := row.Summary.Task.ID
+	view.Intervention, err = q.Store.Intervention(ctx, row, runID(run))
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if n := view.Intervention; n != nil && n.Event == ports.BoardNoticeStalled && !currentObserverSample(service, n.ObservedAt) {
+		view.Intervention = nil
+	}
+	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView, "stop_requested": row.Stop}
+	if view.Intervention != nil {
+		raw, err := json.Marshal(view.Intervention)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		document["intervention_notice"] = json.RawMessage(raw)
+	}
+	if run != nil && row.Summary.Blocker != nil &&
+		(*row.Summary.Blocker == "WORKER_BLOCKED" || *row.Summary.Blocker == "NEEDS_INPUT") {
+		receipt, err := q.Store.WorkerBlocker(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if q.allowsWorkerBlocker(receipt) {
+			raw, err := json.Marshal(receipt)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			document["worker_blocker"] = json.RawMessage(raw)
+		}
+	}
+	if row.Summary.Task.Kind == ports.StandaloneTask && row.Summary.State == "completed" &&
+		row.Origin.Kind == contract.FeishuTaskOrigin && row.Origin.SessionID != nil &&
+		req.ResultBinding != "" && *row.Origin.SessionID == req.ResultBinding && row.Product != nil {
+		summary, err := q.Store.FeishuFinalSummary(ctx, id, *row.Product)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if summary != "" {
+			document["final_summary"] = summary
+		}
+	}
+	var liveReviewRun *ports.RunID
+	if view.Execution.Activity == ports.ObservationWitnessed {
+		liveReviewRun = runID(run)
+	}
+	acp, err := q.Store.ACPReviewStatus(ctx, id, liveReviewRun)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if acp != nil {
+		document["acpx_reviewer"] = acp
+	}
+	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "INVALID_PROTOCOL" {
+		detail, err := q.Store.ReviewFailureDetail(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if len(detail) > 0 && len(detail) <= 2000 {
+			env := os.Environ()
+			var secrets []string
+			for _, name := range credentialNames() {
+				secrets = append(secrets, os.Getenv(name))
+			}
+			document["next_step"] = string(provider.Redact([]byte(detail), provider.Secrets(env, secrets)))
+		}
+	}
+	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "AUTH_BLOCKED" {
+		evidence, err := q.Store.AuthenticationEvidence(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if evidence != nil {
+			document["authentication_evidence"] = evidence
+			document["authentication_witness"] = evidence["witness"]
+		}
+	}
+	open := "open"
+	questions, err := q.Store.Questions(ctx, &id, &open)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	pending := make([]map[string]any, 0, len(questions))
+	for _, question := range questions {
+		if record.Equal(question.RunID, runID(run)) {
+			pending = append(pending, presentation.InboxRow(question))
+		}
+	}
+	document["pending"] = pending
+	notices, err := q.Store.NoticeHistory(ctx, id)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	delivery := make([]map[string]any, 0, len(notices))
+	var completion any
+	for _, n := range notices {
+		var reason any
+		if n.Reason != nil {
+			switch *n.Reason {
+			case ports.TaskFailureMuted, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "QUESTION_NOT_OPEN",
+				"WATCHDOG_ALERT_INACTIVE", "PROGRESS_RUN_INACTIVE", "PROGRESS_WINDOW_EXPIRED", "PARENT_TASK_NOT_COMPLETED", "PARENT_EXCEPTION_INACTIVE":
+				reason = *n.Reason
+			default:
+				reason = "DELIVERY_FAILED"
+				if n.State == ports.NoticeUnknown {
+					reason = "DELIVERY_UNCONFIRMED"
+				}
+			}
+		}
+		delivery = append(delivery, map[string]any{"id": n.ID, "kind": n.Kind, "state": n.State, "error": reason})
+		if n.Kind == ports.NoticeCompletion {
+			completion = n.State
+		}
+	}
+	document["delivery"] = delivery
+	var sessionVerified *bool
+	if row.Origin.Kind == "codex" && row.Origin.SessionID != nil {
+		verified, verifyErr := verifyCodexSession(ctx, privateHome("CODEX_HOME", ".codex"), *row.Origin.SessionID)
+		if verifyErr == nil {
+			sessionVerified = &verified
+		}
+	}
+	document["completion_notification"] = map[string]any{"origin": row.Origin.Kind, "state": completion, "session_verified": sessionVerified}
+	document["worktree_state"] = row.WorktreeState
+	if req.IncludeRecovery && run != nil {
+		recovery, err := q.Store.RecoveryEvidence(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if len(recovery) != 0 {
+			document["recovery"] = recovery
+		}
+	}
+	review, panel, err := q.Store.StatusReviews(ctx, row, runID(run))
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if len(review) != 0 {
+		document["review"] = review
+	}
+	if len(panel) != 0 {
+		document["review_panel"] = panel
+	}
+	history, repeated, err := q.Store.StatusHistory(ctx, row)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	document["run_history"] = history
+	document["repeated_worker_timeout"] = repeated
+	document["execution_uncertainty"] = uncertainty
+	document["spec_sha256"] = row.Spec.Digest
+	document["reviewer_configured"] = row.Reviewer != nil
+	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion
+	if row.Product != nil && row.Product.Run.Task.ID == id &&
+		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {
+		product := map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
+			"commit": row.Product.Commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
+		if row.Product.InputRevision != nil && *row.Product.InputRevision >= 0 &&
+			row.Product.InputSHA256 != nil && contract.ValidSHA(*row.Product.InputSHA256) {
+			product["task_input"] = map[string]any{"revision": *row.Product.InputRevision, "sha256": *row.Product.InputSHA256}
+		}
+		document["product"] = product
+	}
+	if row.Summary.Task.Kind == ports.StandaloneTask {
+		if o := task.ProductDecision(row, runID(run)); o != nil {
+			raw, err := json.Marshal(o)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			view.AcceptanceOccurrence = o
+			document["acceptance_occurrence"] = json.RawMessage(raw)
+		}
+	}
+	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
+		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {
+		if row.LegacyAdvisoryCompletion {
+			saved, err := record.Decode[record.Object](string(row.Acceptance.Detail))
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			legacy := make(record.Object)
+			for _, key := range []string{"disposition", "criteria", "product_id", "base_commit", "run_id", "attachment_sha256", "receipt_id", "recorded_at"} {
+				if value, ok := saved[key]; ok {
+					legacy[key] = value
+				}
+			}
+			document["legacy_acceptance"] = legacy
+			document["acceptance"] = map[string]string{"disposition": "not_recorded"}
+		} else {
+			document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
+		}
+	}
+	runtimeReport, err := q.Store.RuntimeEvidence(ctx, id, ports.EvidenceRuntime, 0, 20)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	document["runtime_evidence"] = runtimeReport
+	current, currentRun, err := q.Store.WatchdogTarget(ctx, id)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if current.Revision != row.Revision || !record.Equal(runID(currentRun), runID(run)) ||
+		!record.Equal(current.Summary.Task.Generation, row.Summary.Task.Generation) {
+		return ports.StatusView{}, contract.Error(ports.ErrBindingChanged, &id)
+	}
+	view.Document, err = contract.Encode(document)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	facts := task.StatusFacts{Task: view.Task, RunID: runID(view.Run), ReportedState: view.Execution.Explanation.State,
+		HasExecution: view.Run != nil, Current: true, Source: view.Execution.Source, ObservedAt: view.Execution.At, Inputs: view.Execution.Inputs,
+		Criteria: view.Criteria}
+	view.Execution.Explanation = task.Explain(facts).Explanation
+	return view, nil
+}

@@ -1,0 +1,167 @@
+package cluster
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+// The caller binds the RPC to the frozen node instance. PG owns task status
+// and the expected run; the node contributes only matched read evidence.
+// Older nodes reject unknown status options. Preserve the full status response
+// when only the optional live summary was requested.
+func readStatusEvidence(request ports.NodeEvidenceRequest, read func(ports.NodeEvidenceRequest) (ports.NodeEvidence, error)) (ports.NodeEvidence, error) {
+	result, err := read(request)
+	if err != nil && request.Status.Activity != nil && request.Status.Activity.Limit == 0 {
+		fallback := *request.Status
+		fallback.Activity = nil
+		request.Status = &fallback
+		return read(request)
+	}
+	return result, err
+}
+
+func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) {
+	if observed == nil || observed.Run == nil || observed.Task.Task.ID != local {
+		return
+	}
+	binding := observed.Run.Binding
+	if binding.RunID != run || binding.Task.ID != local ||
+		!record.Equal(binding.Task.Generation, generation) ||
+		!record.Equal(observed.Task.Task.Generation, generation) {
+		return
+	}
+	out.Run = &ports.RunRecord{
+		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
+		State:   observed.Run.State, Stop: observed.Run.Stop, StartedAt: observed.Run.StartedAt, FinishedAt: observed.Run.FinishedAt,
+		Stage: parentactivity.PublicStage(observed.Run.Stage, run),
+	}
+	if page := observed.Activity; page != nil {
+		protected := s.protectedValues()
+		page.ProtectText(func(s string) bool {
+			return slices.ContainsFunc(protected, func(v string) bool { return v != "" && strings.Contains(s, v) })
+		})
+		out.Activity = page
+	}
+	out.Execution.Source = "node_read"
+	var reason ports.ErrorCode
+	if observed.Task.Blocker != nil {
+		reason = *observed.Task.Blocker
+	}
+	observedDocument := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
+	out.Intervention = boundIntervention(record.Get[*ports.InterventionNotice](observedDocument, "intervention_notice"),
+		ports.ExecutionBinding{TaskID: out.Task.Task.ID, RunID: &run, Generation: generation},
+		local, out.Task.State, reason)
+	out.Execution.At = observed.Execution.At
+	inputs := observed.Execution.Inputs
+	if out.Execution.Inputs.Stored > inputs.Stored {
+		inputs.Stored = out.Execution.Inputs.Stored
+		inputs.Pending = inputs.Covered == nil || *inputs.Covered < inputs.Stored
+	}
+	out.Execution.Inputs = inputs
+	out.Execution.Environment = observed.Execution.Environment
+	if check := observed.Execution.HostCheck; check != nil && check.Open.TaskID == local && record.Equal(check.Open.RunID, &run) {
+		copy := *check
+		copy.Open.TaskID = out.Task.Task.ID
+		out.Execution.HostCheck = &copy
+	}
+	out.HostCheckHandoff = boundHostCheckGuidance(observed.HostCheckHandoff, &run)
+	if g := out.HostCheckHandoff; g != nil && (out.Task.State == "waiting_input" || out.Task.State == "completed" || out.Task.State == "passed" || out.Run.Stop) {
+		g.Phase, g.Owner, g.Next, g.Assignee, g.LeaseUntil, g.Missing = "", "", "", nil, nil, nil
+	}
+	if observed.Execution.Verification != nil {
+		out.Execution.Verification = observed.Execution.Verification
+	}
+	if progress := observed.Execution.CheckProgress; progress != nil {
+		bind := func(check *ports.CheckExecution) *ports.CheckExecution {
+			if check == nil || check.Task != local || check.Run != run || !record.Equal(check.Generation, generation) {
+				return nil
+			}
+			copy := *check
+			copy.Task = out.Task.Task.ID
+			return &copy
+		}
+		current, settled := bind(progress.Current), bind(progress.LastSettled)
+		if current != nil || settled != nil {
+			out.Execution.CheckProgress = &ports.CheckProgress{Current: current, LastSettled: settled}
+		}
+	}
+	if coverage := observed.Execution.InputCoverage; coverage != nil && coverage.Run == run &&
+		record.Equal(coverage.Generation, generation) {
+		out.Execution.InputCoverage = coverage
+	}
+	if proof := observed.Execution.Handoff; proof != nil &&
+		proof.Binding.RunID == run && proof.Binding.Task.ID == local &&
+		proof.Binding.Attempt == binding.Attempt && record.Equal(proof.Binding.Task.Generation, generation) {
+		out.Execution.Handoff = &ports.Handoff{
+			Version: proof.Version, Status: proof.Status, Binding: out.Run.Binding,
+			Inputs: ports.InputSnapshot{Revision: proof.Inputs.Revision},
+		}
+		if proof.Dispatch != nil && proof.Dispatch.TaskID == local && record.Equal(proof.Dispatch.RunID, &run) {
+			out.Execution.Handoff.Dispatch = &ports.EventRef{ID: proof.Dispatch.ID}
+		}
+	}
+	fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
+	if fields == nil {
+		fields = make(record.Object)
+	}
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "watchdog",
+		"reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion", "worker_blocker"} {
+		if key == "worker_blocker" {
+			delete(fields, key)
+		}
+		if raw := observedDocument[key]; len(raw) != 0 {
+			fields[key] = publicDocument(raw)
+		}
+	}
+	out.Document, _ = contract.Encode(fields)
+	out.Checks, out.Review = observed.Checks, observed.Review
+	out.NodeAcceptanceSuggestions = make(map[string]ports.AcceptanceSource)
+	for criterion, suggestion := range observed.NodeAcceptanceSuggestions {
+		if suggestion.Task == local && suggestion.Run == run {
+			out.NodeAcceptanceSuggestions[criterion] = suggestion
+		}
+	}
+	if q := observed.Quota; q != nil && q.Run == run && q.Authorization == "ineligible" {
+		out.Quota = q
+	}
+	if len(observed.Criteria) > 0 {
+		out.Criteria = observed.Criteria
+	}
+}
+
+func boundNodeRecovery(observed *ports.StatusView, id ports.TaskID, run ports.RunID, generation *ports.Generation) map[string]any {
+	if observed == nil || observed.Run == nil || observed.Task.Task.ID != id || observed.Run.Binding.RunID != run ||
+		observed.Run.Binding.Task.ID != id || !record.Equal(observed.Run.Binding.Task.Generation, generation) {
+		return nil
+	}
+	status := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
+	recovery := record.Get[record.Object](status, "recovery")
+	token := record.Get[ports.SHA256](recovery, "recovery_token")
+	if record.Get[ports.RunID](recovery, "run_id") != run || !contract.ValidSHA(token) {
+		return nil
+	}
+	return map[string]any{"run_id": run, "recovery_token": token,
+		"worker_event_id": record.Get[*ports.EventID](recovery, "worker_event_id"),
+		"input_ids":       record.Get[[]string](recovery, "input_ids")}
+}
+
+func mergeNodeRecovery(out, observed *ports.StatusView, id ports.TaskID, run ports.RunID, generation *ports.Generation) {
+	if out.Run == nil || out.Run.Binding.RunID != run {
+		return
+	}
+	recovery := boundNodeRecovery(observed, id, run, generation)
+	if recovery == nil {
+		return
+	}
+	status := record.Get[record.Object](record.Object{"status": out.Document}, "status")
+	if status == nil {
+		status = record.Object{}
+	}
+	_ = status.Set("recovery", recovery)
+	out.Document, _ = contract.Encode(status)
+}

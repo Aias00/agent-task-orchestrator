@@ -11,3 +11,5 @@ for pkg in $deps; do
             ;;
     esac
 done
+
+go run ./scripts/coredeps "$module"

@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
-  <title>ATO</title>
-  <rect width="32" height="32" rx="7" fill="#4F46E5"/>
-  <path d="M8 24 16 8l8 16M11 18h10" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="16" cy="8" r="2.7" fill="#fff"/>
-  <circle cx="8" cy="24" r="2.7" fill="#fff"/>
-  <circle cx="24" cy="24" r="2.7" fill="#fff"/>
-</svg>
