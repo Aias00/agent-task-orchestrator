@@ -24,12 +24,38 @@ import (
 const ExecutorArgument = "__ato_internal_executor_v1"
 
 type launchOptions struct {
-	Task             ports.TaskID `json:"task_id"`
-	Run              ports.RunID  `json:"run_id"`
-	Spec             ports.SHA256 `json:"spec_sha256"`
-	Token            ports.SHA256 `json:"launch_intent,omitempty"`
-	ChecksOnly       bool         `json:"checks_only"`
-	VerificationOnly bool         `json:"verification_only"`
+	Task             ports.TaskID       `json:"task_id"`
+	Run              ports.RunID        `json:"run_id"`
+	Spec             ports.SHA256       `json:"spec_sha256"`
+	Token            ports.SHA256       `json:"launch_intent,omitempty"`
+	ChecksOnly       bool               `json:"checks_only"`
+	VerificationOnly bool               `json:"verification_only"`
+	DAG              *dagLaunch         `json:"dag,omitempty"`
+	Node             *ports.NodeBinding `json:"node,omitempty"`
+}
+
+type dagLaunch struct {
+	Kind         ports.TaskKind    `json:"kind"`
+	ParentID     *ports.TaskID     `json:"parent_task_id"`
+	ChildName    string            `json:"child_name"`
+	Generation   *ports.Generation `json:"generation"`
+	ControlEpoch *ports.Epoch      `json:"control_epoch"`
+	Owner        ports.PrincipalID `json:"owner"`
+	Checkout     *ports.TaskID     `json:"checkout"`
+}
+
+func launchPayload(p ports.RunPreparation) ([]byte, error) {
+	opt := launchOptions{Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest, Token: p.LaunchToken,
+		ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly, Node: p.Task.Node}
+	b := p.Task
+	if b.Kind == ports.ChildTask || b.Kind == ports.FinalTask {
+		if p.Worktree == nil {
+			return nil, invalid(ports.ErrBindingChanged)
+		}
+		opt.DAG = &dagLaunch{Kind: b.Kind, ParentID: b.ParentID, ChildName: b.ChildName, Generation: b.Generation,
+			ControlEpoch: b.ControlEpoch, Owner: b.Owner, Checkout: p.Worktree.Task.LocalTaskID}
+	}
+	return json.Marshal(opt)
 }
 
 type Launcher struct {
@@ -173,11 +199,12 @@ func (l *Launcher) launchReserved(ctx context.Context, p ports.RunPreparation) (
 }
 
 func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path string) (ports.LaunchReceipt, error) {
-	payload, err := json.Marshal(launchOptions{
-		Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest, Token: p.LaunchToken, ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly,
-	})
+	payload, err := launchPayload(p)
 	if err != nil {
 		return launchFailure(ports.EffectNotIssued, err)
+	}
+	if len(payload) > 4096 {
+		return launchFailure(ports.EffectNotIssued, invalid(ports.ErrInvalidEvidence))
 	}
 	log, err := openPrivateLog(filepath.Join(path, "runner.log"))
 	if err != nil {
@@ -347,15 +374,30 @@ func ServeExecutor(ctx context.Context, argv []string, rows ports.TaskRows, exec
 		run.Executor == nil || run.Executor.PID != os.Getpid() || run.Stop {
 		return true, invalid(ports.ErrBindingChanged)
 	}
-	return true, executor.Execute(ctx, ports.RunPreparation{
+	prep := ports.RunPreparation{
 		Task: task.Summary.Task, RunID: opt.Run, Kind: run.Kind, Frozen: task.Spec, Worktree: task.Worktree,
 		ChecksOnly: opt.ChecksOnly, VerificationOnly: opt.VerificationOnly, LaunchToken: opt.Token,
-	})
+	}
+	prep.Task.Node = opt.Node
+	if d := opt.DAG; d != nil {
+		if (task.Origin.Kind != "child_task" && task.Origin.Kind != "cluster_workflow") ||
+			(d.Kind != ports.ChildTask && d.Kind != ports.FinalTask) || task.Worktree == nil ||
+			d.Checkout == nil || !contract.ValidID(string(*d.Checkout), "task") ||
+			filepath.Base(task.Worktree.Path) != string(*d.Checkout) ||
+			Worktree(*task.Worktree).Ref != "ato/"+string(*d.Checkout) {
+			return true, invalid(ports.ErrBindingChanged)
+		}
+		prep.Task.Kind, prep.Task.ParentID, prep.Task.ChildName = d.Kind, d.ParentID, d.ChildName
+		prep.Task.Generation, prep.Task.ControlEpoch, prep.Task.Owner = d.Generation, d.ControlEpoch, d.Owner
+		wt := *task.Worktree
+		wt.Task, wt.Task.LocalTaskID = prep.Task, d.Checkout
+		prep.Worktree = &wt
+	}
+	return true, executor.Execute(ctx, prep)
 }
 
 func reserveLaunch(path string, p ports.RunPreparation) error {
-	payload, err := json.Marshal(launchOptions{Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest, Token: p.LaunchToken,
-		ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly})
+	payload, err := launchPayload(p)
 	if err != nil {
 		return err
 	}
