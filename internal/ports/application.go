@@ -182,7 +182,8 @@ type StatusRequest struct {
 	// Bound by the local REST gateway to its authenticated principal.
 	ResultBinding string `json:"-"`
 	// Set by the authorized host, never by public status request parsing.
-	IncludeRecovery bool `json:",omitempty"`
+	IncludeRecovery          bool `json:",omitempty"`
+	VerifyRequirementProduct bool `json:",omitempty"`
 }
 
 type DiffRequest struct {
@@ -332,6 +333,8 @@ type StatusView struct {
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
 	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
 	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
+	RequirementProduct   *RequirementProduct     `json:",omitempty"`
+	RequirementCoverage  []RequirementCoverage   `json:"requirement_coverage,omitempty"`
 }
 
 type WorkflowRunObservation struct {

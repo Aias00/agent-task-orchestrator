@@ -271,10 +271,11 @@ const (
 )
 
 type Criterion struct {
-	ID          string
-	Kind        CriterionKind
-	Description string
-	Checks      [][]string // Ordered argv, with cwd chosen by host.
+	ID           string
+	Kind         CriterionKind
+	Description  string
+	Checks       [][]string // Ordered argv, with cwd chosen by host.
+	CoversParent []string   `json:"covers_parent,omitempty"`
 }
 
 type AgentSelection struct {

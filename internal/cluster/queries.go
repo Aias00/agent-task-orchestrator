@@ -97,8 +97,24 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	if err != nil {
 		return out, err
 	}
+	requirementObservations := make(map[ports.TaskID]*ports.StatusView)
+	if p != nil && ch == nil {
+		out.RequirementCoverage = parent.ReadRequirementCoverage(ctx, *p, s.Authority, s.Auth, c, func(member ports.ChildSnapshot) *ports.StatusView {
+			if s.NodesRPC == nil {
+				return nil
+			}
+			observed := ports.StatusView{Task: childSummary(member, *p)}
+			s.memberObservation(ctx, *p, member, ports.StatusRequest{VerifyRequirementProduct: true}, &observed)
+			// Older RPC peers reject the optional request field. Leave
+			// their ordinary status read available for runtime summaries.
+			if observed.Execution.Source == "node_read" {
+				requirementObservations[member.Task.ID] = &observed
+			}
+			return &observed
+		})
+	}
 	if q.Overview && p != nil && ch == nil {
-		return ports.StatusView{Task: parentSummary(*p), Parent: p}, nil
+		return ports.StatusView{Task: parentSummary(*p), Parent: p, RequirementCoverage: out.RequirementCoverage}, nil
 	}
 	_, recoveryErr := s.authorize(ctx, c, ports.OpRecover, &q.Target, nil, nil)
 	q.IncludeRecovery = recoveryErr == nil
@@ -197,20 +213,26 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	out.ParentCommands = &cmds
 	statuses := make([]map[string]any, 0, len(p.Children))
 	runtimeMembers := make([]presentation.MemberRuntimeEvidence, 0, len(p.Children)+1)
+	describe := func(member ports.ChildSnapshot) map[string]any {
+		if (member.State == "awaiting_acceptance" || member.Approval != nil) && !parent.MemberStatusAllowed(ctx, s.Auth, c, member) {
+			member.Artifact, member.Approval = nil, nil
+		}
+		return memberDocument(*p, member)
+	}
 	for _, child := range p.Children {
-		statuses = append(statuses, memberDocument(*p, child))
+		statuses = append(statuses, describe(child))
 		if !q.Surface {
-			runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child))
+			runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child, requirementObservations[child.Task.ID]))
 		}
 	}
 	if q.Surface {
 		out.Parent = p
 		out.Execution.Source = "parent_checkpoint"
 	} else {
-		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
+		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final, requirementObservations[p.Final.Task.ID]))
 	}
 	fields := map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
-		"control_epoch": p.Epoch, "stop_requested": p.Stop, "graph_revision": len(p.Graph), "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
+		"control_epoch": p.Epoch, "stop_requested": p.Stop, "graph_revision": len(p.Graph), "children": statuses, "final_acceptance": describe(p.Final),
 		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
 	if history, ok := s.Authority.(record.ParentNoticeHistory); ok {
@@ -239,6 +261,11 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 	r, err := backend.Evidence(ctx, ex, request)
 	if err == nil {
 		mergeNodeStatus(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
+		if q.VerifyRequirementProduct && out.Execution.Source == "node_read" &&
+			record.Equal(r.Status.Task.Task.ParentID, ch.Task.ParentID) &&
+			r.Status.Task.Task.Kind == ch.Task.Kind && r.Status.Task.Task.ChildName == ch.Task.ChildName {
+			out.RequirementProduct = r.Status.RequirementProduct
+		}
 		if q.Surface && out.Execution.Source == "node_read" {
 			out.Execution.Explanation.State = r.Status.Execution.Explanation.State
 			out.Execution.Activity = r.Status.Execution.Activity
@@ -250,9 +277,11 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 	}
 }
 
-func (s Service) memberRuntime(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot) presentation.MemberRuntimeEvidence {
-	observed := ports.StatusView{Task: childSummary(ch, p)}
-	s.memberObservation(ctx, p, ch, ports.StatusRequest{}, &observed)
+func (s Service) memberRuntime(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot, observed *ports.StatusView) presentation.MemberRuntimeEvidence {
+	if observed == nil {
+		observed = &ports.StatusView{Task: childSummary(ch, p)}
+		s.memberObservation(ctx, p, ch, ports.StatusRequest{}, observed)
+	}
 	return presentation.MemberRuntimeEvidence{Task: ch.Task.ID, Final: ch.Task.Kind == ports.FinalTask,
 		Document: record.Get[ports.JSONDocument](record.Get[record.Object](record.Object{"status": observed.Document}, "status"), "runtime_evidence")}
 }

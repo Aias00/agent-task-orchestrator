@@ -80,6 +80,37 @@ type ParentSnapshot struct {
 	Document   JSONDocument
 }
 
+// RequirementProduct is a read-only checkout witness returned by the owning host.
+type RequirementProduct struct {
+	ID            ProductID
+	Base          GitOID
+	Head          GitOID
+	SpecSHA       SHA256
+	InputRevision Revision
+	HeadTree      GitOID // Present when the visible product matched the HEAD tree.
+	FailedRecheck bool
+}
+
+type RequirementEvidence struct {
+	TaskID      TaskID      `json:"task_id"`
+	ChildKey    string      `json:"child_key,omitempty"`
+	CriterionID string      `json:"criterion_id"`
+	Status      string      `json:"status"`
+	Source      ProofSource `json:"source,omitempty"`
+	ReceiptID   string      `json:"receipt_id,omitempty"`
+	RunID       *RunID      `json:"run_id,omitempty"`
+	Generation  *Generation `json:"generation,omitempty"`
+}
+
+type RequirementCoverage struct {
+	ID            string                `json:"id"`
+	Description   string                `json:"description"`
+	Kind          CriterionKind         `json:"kind"`
+	Status        string                `json:"status"`
+	Contributions []RequirementEvidence `json:"contributions"`
+	FinalEvidence *RequirementEvidence  `json:"final_evidence,omitempty"`
+}
+
 type ParentReceipt struct {
 	ParentID          TaskID
 	ChildID           *TaskID

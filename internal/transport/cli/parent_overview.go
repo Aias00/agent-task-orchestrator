@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -55,6 +56,20 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview) error 
 		writeOverviewMember(table, "Final verifier", *view.FinalAcceptance)
 	} else {
 		fmt.Fprintln(table, "Final verifier\tunknown")
+	}
+	if len(view.RequirementCoverage) > 0 {
+		fmt.Fprintln(table, "\nREQUIREMENT\tSTATUS\tDESCRIPTION")
+		for _, row := range view.RequirementCoverage {
+			status := strings.ReplaceAll(row.Status, "_", " ")
+			fmt.Fprintf(table, "%s\t%s\t%s\n", row.ID, status, strconv.QuoteToGraphic(row.Description))
+			for _, contribution := range row.Contributions {
+				fmt.Fprintf(table, "  %s/%s\t%s\t%s\n", contribution.ChildKey, contribution.CriterionID,
+					strings.ReplaceAll(contribution.Status, "_", " "), overviewCell(contribution.ReceiptID))
+			}
+			if row.FinalEvidence != nil && row.FinalEvidence.ReceiptID != "" {
+				fmt.Fprintf(table, "  Final verifier\t\t%s\n", row.FinalEvidence.ReceiptID)
+			}
+		}
 	}
 	return table.Flush()
 }

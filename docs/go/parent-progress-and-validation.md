@@ -20,6 +20,10 @@ Python 退役任务曾有三个运行中的 worker，同时执行六轮全量 Go
 
 复用父任务 worker_contract.acceptance 的稳定 criterion ID 作为需求入口。允许子任务的验收项显式引用父验收项（可选 covers_parent 字符串数组）；验证空值、重复、悬空和上下文错误的引用。允许多个子验收项对应同一父要求。父 status 的覆盖视图给出要求 ID、描述、贡献子项的验收回执和最终状态，按授权过滤。命令要求最终通过须有当前集成产物匹配的宿主回执；人工要求沿用已有人工验收绑定。子项已通过而最终验收未做时，显示“子项已有证据，最终待验”。重跑、换代或产物变化后旧回执仅留在历史。无映射的旧任务仍可显示其现有最终验收状态。
 
+在子任务的 `worker_contract.acceptance[]` 中填写 `"covers_parent": ["integration-check"]`，其中 `integration-check` 是父任务验收项的 ID。每个数组须至少包含一个现有 ID，且同一数组内的 ID 必须唯一。规格冻结时保留映射。局部验收仍独立执行，映射也允许在命令项和人工项之间引用。
+
+CLI、REST 和 MCP 的父任务 status 返回 `requirement_coverage`，`ato status <父任务ID> --overview` 同时把覆盖状态和可见回执显示为表格。每行包含父验收项的 `id`、`description`、`kind`、`status`、子项 `contributions`，以及可核实的 `final_evidence`。状态为 `pending`、`child_evidence_final_pending`、`awaiting_acceptance`、`passed` 或 `failed`。执行主机不可达或产物无法核对时继续显示待验状态，原有 `final_acceptance` 保留 DAG 检查点。覆盖视图中的回执只包含状态、来源、ID、run 和代次。
+
 ## 交付与验收
 
 | 工作项 | 验收场景 |
