@@ -13,8 +13,8 @@ import (
 	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
@@ -22,7 +22,7 @@ import (
 )
 
 type localSpecFlags struct {
-	repo, spec, request, after       string
+	repo, spec, request, after, node string
 	retryTask, retryRun, retryCommit string
 	foreground                       bool
 }
@@ -37,6 +37,7 @@ func (f *localSpecFlags) flagSet(out io.Writer, submit bool) *flag.FlagSet {
 	fs.StringVar(&f.retryTask, "retry-from-task", "", "predecessor standalone task ID")
 	fs.StringVar(&f.retryRun, "retry-from-run", "", "settled predecessor run ID")
 	fs.StringVar(&f.retryCommit, "retry-from-commit", "", "optional run-witnessed handoff commit")
+	controlSelector(fs, "node", "execution node or source:node", &f.node)
 	if submit {
 		fs.Usage = func() {
 			_, _ = fmt.Fprintln(out, "Usage: ato run --repo PATH --spec FILE [options]")
@@ -74,7 +75,7 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	caller := auth.LocalCaller()
 	var attempt *ports.IngressAttempt
 	var store ports.IngressStore
-	if submit {
+	if submit && !selectsRemoteSpec(argv, true) {
 		store = opts.Gateway.Backend.Ingress
 		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.OpSubmit)
 	}
@@ -86,7 +87,12 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if fs.Parse(argv) != nil || fs.NArg() != 0 || flags.repo == "@" || flags.spec == "" || !submit && (flags.foreground || flags.request != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	if opts.Host == nil || opts.Host.App == nil {
+	remote := visitedFlag(fs, "node")
+	if remote && (flags.node == "" || flags.repo == "" || flags.foreground || flags.after != "" ||
+		flags.retryTask != "" || flags.retryRun != "" || flags.retryCommit != "") {
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if !remote && (opts.Host == nil || opts.Host.App == nil) {
 		return finish(envelope.Fail(ports.ErrLocalSchemaMismatch, "", nil))
 	}
 	var src ports.SpecSource
@@ -112,8 +118,25 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if err != nil || len(raw) > maxSpec {
 		return finish(envelope.Fail(ports.ErrInvalidSpec, "", nil))
 	}
-	if _, err = validate.StrictObject(raw); err != nil {
+	spec, err := validate.StrictObject(raw)
+	if err != nil {
 		return finish(envelope.FromError(err))
+	}
+	if remote {
+		args := map[string]any{"repo": strings.TrimPrefix(flags.repo, "@"), "spec": spec, "node": flags.node}
+		op := ports.OpValidate
+		if submit {
+			op = ports.OpSubmit
+			key := flags.request
+			if key == "" && !visitedFlag(fs, "request-id") {
+				key, err = contract.NewID("request")
+				if err != nil {
+					return finish(envelope.FromError(err))
+				}
+			}
+			args["request_id"] = key
+		}
+		return callSourceControl(ctx, opts, op, args)
 	}
 	src.SpecDirectory, src.RawSpec = filepath.Dir(path), raw
 	if flags.retryTask != "" || flags.retryRun != "" || flags.retryCommit != "" {

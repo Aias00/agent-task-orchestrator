@@ -28,7 +28,7 @@ const nextStepKeys = [
    'verifyLoopback', 'waitForChecker', 'importHostReceipt',
    'continueWorker', 'refreshCheckPlan', 'reconcileHostReceipt',
    'inspectContinuationChecks', 'repairCandidate', 'waitForAcceptanceResults',
-   'waitForReviewVerdict',
+   'waitForReviewVerdict', 'waitForCurrentReview', 'waitForReviewDecision', 'decideReviewBudget',
 ] as const satisfies readonly MessageKey[];
 const nextSteps = new Map<string, MessageKey>(nextStepKeys.map((key) => [messages[key][0], key]));
 

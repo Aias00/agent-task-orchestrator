@@ -39,6 +39,12 @@ Backend fields and its Core, board, and notification helpers. Validation,
 authorization, ingress receipts, and envelope encoding stay in transport.
 Presentation assembles public DTOs from authorized Core and control-plane views.
 
+The task source registry lives in transport. Joined reads use authorized
+projections. A routed control resolves one task authority before dispatch,
+then uses its existing command interface or authenticated controller route.
+The source registry owns no task state or command ledger. Controller admission
+continues to own placement, membership, occurrence and idempotency checks.
+
 | Gateway capability | Minimum injected interface | Main callers |
 | --- | --- | --- |
 | Project and issue mutations | `ports.ProjectCommands` | Workbench dispatch |

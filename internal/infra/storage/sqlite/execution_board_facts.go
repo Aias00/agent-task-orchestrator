@@ -10,9 +10,9 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
 type boardLocalRow struct {
@@ -317,7 +317,7 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 	return
 }
 
-const boardQuestionFields = `id,task_id,created_at,
+const boardQuestionFields = `id,task_id,kind,created_at,
 	(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id
 		AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
 	(SELECT json_extract(e.detail_json,'$.occurrence') FROM events e WHERE e.task_id=questions.task_id
@@ -326,7 +326,7 @@ const boardQuestionFields = `id,task_id,created_at,
 func scanBoardQuestion(row scanner) (q ports.Question, err error) {
 	var at float64
 	var occurrence *string
-	if err = row.Scan(&q.ID, &q.TaskID, &at, &q.RunID, &occurrence); err != nil {
+	if err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &at, &q.RunID, &occurrence); err != nil {
 		return
 	}
 	q.OpenedAt = record.Time(at)
@@ -580,6 +580,9 @@ func (r boardLocalRow) applyQuestions(instance ports.InstanceID, f *ports.Execut
 		binding := r.Summary.Task
 		binding.ParentID, binding.Generation = nil, f.Generation
 		obs := ports.ActionObservation{RunID: q.RunID, Generation: f.Generation, ObservedAt: &q.OpenedAt, SourceSeq: &r.Revision}
+		if q.Kind == ports.ReviewBudgetQuestion {
+			obs.ReviewBudgetID = q.ID
+		}
 		task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, q.TaskID, f.TaskID)
 		base := task.ActionItemBase(binding, binding.Repository.Alias, binding.Node, obs, "current")
 		base.SourceInstance = instance

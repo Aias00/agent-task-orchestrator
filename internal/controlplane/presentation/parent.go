@@ -9,17 +9,21 @@ import (
 
 // ParentSnapshot projects parent/final collaboration receipts with shared progress binding.
 func (p *Projector) ParentSnapshot(snap *ports.ParentSnapshot) map[string]any {
+	return p.parentSnapshot(snap, false)
+}
+
+func (p *Projector) parentSnapshot(snap *ports.ParentSnapshot, hideAnswers bool) map[string]any {
 	if snap == nil {
 		return nil
 	}
 	children := make([]map[string]any, 0, len(snap.Children))
 	members := make([]MemberRuntimeEvidence, 0, len(snap.Children)+1)
 	for _, c := range snap.Children {
-		child, runtime := childSnapshot(p, snap, c)
+		child, runtime := childSnapshot(p, snap, c, hideAnswers)
 		children = append(children, child)
 		members = append(members, runtime)
 	}
-	final, runtime := childSnapshot(p, snap, snap.Final)
+	final, runtime := childSnapshot(p, snap, snap.Final, hideAnswers)
 	runtime.Final = true
 	members = append(members, runtime)
 	out := map[string]any{
@@ -42,7 +46,7 @@ func (p *Projector) ParentSnapshot(snap *ports.ParentSnapshot) map[string]any {
 	return out
 }
 
-func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnapshot) (map[string]any, MemberRuntimeEvidence) {
+func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnapshot, hideAnswers bool) (map[string]any, MemberRuntimeEvidence) {
 	binding := c.Task
 	binding.ParentID, binding.Generation = &parent.Task.ID, &c.Generation
 	view := ports.StatusView{
@@ -60,7 +64,7 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 		runtime.Document = publicObject(observed.Document)["runtime_evidence"]
 	}
 	view.AcceptanceOccurrence = task.PendingMemberDecision(parent.Stop, c)
-	out := p.Status(view)
+	out := p.status(view, hideAnswers)
 	out["run_id"], out["parent_status"] = nullableRunID(c.RunID), parent.Status
 	out["stop_requested"] = parent.Stop
 	if cleanup := descendantCleanup(c); cleanup != nil {

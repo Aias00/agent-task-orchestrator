@@ -9,8 +9,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type ServiceAuthority interface {
@@ -428,6 +428,9 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if err != nil {
 		return out, err
 	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return out, err
+	}
 	if isParent {
 		p, err := s.Authority.CreateParent(ctx, ports.ParentAdmission{Definition: *v.Parent, Request: intent, Origin: origin})
 		if err != nil {
@@ -624,6 +627,9 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			}
 		}
 	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return out, err
+	}
 	var r ports.AdmissionReceipt
 	if p != nil {
 		var name *string
@@ -735,6 +741,9 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	}
 	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, args)
 	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
 		return ports.InputRecord{}, err
 	}
 	contract.NoteIntent(ctx, intent)

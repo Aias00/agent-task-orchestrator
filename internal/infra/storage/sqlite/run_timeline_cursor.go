@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -59,11 +58,7 @@ func decodeTimelineCursor(aead cipher.AEAD, token string) (timelineCursor, error
 }
 
 func (s *Local) timelineSource(binding *ports.NodeBinding, key []byte) (ports.InstanceID, bool) {
-	info, err := os.Stat(s.path)
-	if err != nil || s.timelineFile == nil || !os.SameFile(s.timelineFile, info) {
-		return "", false
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	stat, ok := s.ledgerStat()
 	if !ok {
 		return "", false
 	}

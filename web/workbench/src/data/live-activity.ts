@@ -1,4 +1,4 @@
-import { isAccessDenied, type WorkbenchData } from './board-data.ts';
+import { boardAccessAffected, invalidateBoardAccess, isAccessDenied, watchBoardAccess, type WorkbenchData } from './board-data.ts';
 import type { Target } from '../model/board-model.ts';
 
 interface ActivityEvent {
@@ -8,6 +8,8 @@ interface ActivityEvent {
    summary: string;
 }
 export interface ActivityPage {
+   task_source?: string;
+   task_id?: string;
    summary: {
       run_id?: string;
       status: string;
@@ -21,7 +23,7 @@ export interface ActivityPage {
 }
 
 export function trackActivity(data: WorkbenchData, target: Target, render: (page: ActivityPage) => void,
-   unavailable: (denied: boolean) => void) {
+   unavailable: (denied: boolean) => void, missing?: () => void) {
    const controller = new AbortController();
    let source: EventSource | undefined;
    let timer: ReturnType<typeof setTimeout> | undefined;
@@ -29,6 +31,9 @@ export function trackActivity(data: WorkbenchData, target: Target, render: (page
    let run: string | undefined;
    let history: ActivityEvent[] = [];
    function apply(page: ActivityPage) {
+      if (page.task_source !== target.task_source || target.task_source && page.task_id !== target.task_id) {
+         throw new Error('Wrong activity target');
+      }
       if (!Array.isArray(page.events) || !Array.isArray(page.summary?.review_trend)) throw new Error('Invalid activity page');
       if (run !== page.summary.run_id) { history = []; cursor = ''; }
       run = page.summary.run_id;
@@ -54,8 +59,14 @@ export function trackActivity(data: WorkbenchData, target: Target, render: (page
       } catch (error) {
          if (controller.signal.aborted) return;
          const denied = isAccessDenied(error);
-         unavailable(denied);
-         if (denied) return;
+         if (denied) {
+            // A repository grant can disappear as a 404. Retire every
+            // affected reader before checking for an older activity API.
+            invalidateBoardAccess(data, error, target.task_source);
+            if (error.status === 404) missing?.();
+            return;
+         }
+         unavailable(false);
          consecutivePages = 0;
          consecutiveErrors = Math.min(consecutiveErrors + 1, 4);
          delay = Math.min(15_000, 1500 * (2 ** (consecutiveErrors - 1)));
@@ -67,6 +78,20 @@ export function trackActivity(data: WorkbenchData, target: Target, render: (page
       source.close(); source = undefined;
       void poll();
    }
+   // A concurrent board or detail read can discover revocation while an
+   // activity response is in flight, before React unmounts this component.
+   function stop() {
+      controller.abort();
+      source?.close();
+      source = undefined;
+      clearTimeout(timer);
+   }
+   const unsubscribe = watchBoardAccess(data, (_, owner) => {
+      if (controller.signal.aborted || !boardAccessAffected(data, target.task_source, owner)) return;
+      stop();
+      history = [];
+      unavailable(true);
+   });
    try {
       source = new EventSource(data.activityStream(target));
       source.addEventListener('activity', (event: MessageEvent<string>) => {
@@ -76,5 +101,5 @@ export function trackActivity(data: WorkbenchData, target: Target, render: (page
       });
       source.onerror = fallback;
    } catch { void poll(); }
-   return () => { controller.abort(); source?.close(); clearTimeout(timer); };
+   return () => { unsubscribe(); stop(); };
 }

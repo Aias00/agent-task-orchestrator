@@ -6,12 +6,20 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+type sourceViewKey struct{}
+
+// WithSourceView requests an opaque binding for unified list or inbox pagination.
+func WithSourceView(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sourceViewKey{}, true)
+}
+
 func (g *Gateway) queryActionItems(ctx context.Context, c ports.Caller, args map[string]any) (any, error) {
 	reader, ok := g.Backend.coreQueries().(ports.ActionItemsReader)
 	if !ok {
 		return nil, missing("ActionItemsReader")
 	}
 	var req ports.ActionItemsRequest
+	req.IncludeViewDigest = ctx.Value(sourceViewKey{}) == true
 	req.QuestionsOnly = args["questions_only"] == true || args["questions_only"] == "true"
 	if value, ok := args["repo"].(string); ok {
 		id := ports.RepoAlias(value)

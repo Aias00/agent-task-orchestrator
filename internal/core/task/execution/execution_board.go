@@ -11,7 +11,7 @@ import (
 // cover the full authorized view, so a member page never changes the totals.
 func ProjectExecutionBoard(snapshot ports.ExecutionBoardSnapshot) ports.ExecutionBoardPage {
 	page := ports.ExecutionBoardPage{
-		Sequence: snapshot.Sequence, NextCursor: snapshot.NextCursor, AssignedCount: snapshot.AssignedCount,
+		ViewDigest: snapshot.ViewDigest, Sequence: snapshot.Sequence, NextCursor: snapshot.NextCursor, AssignedCount: snapshot.AssignedCount,
 		Filters: snapshot.Filters, MissingSources: append([]ports.ActionItemGap{}, snapshot.MissingSources...),
 		Insights: snapshot.Insights,
 		Groups:   make([]ports.ExecutionBoardGroup, 0, len(snapshot.Groups)),

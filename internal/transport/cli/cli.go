@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -24,6 +24,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/sources"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
@@ -50,11 +51,38 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		if isStatusSince(argv[1:]) {
 			return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 		}
-		return 0, false
+		// Explicit stdio principal selection still uses ConfigureLocal.
+		if slices.ContainsFunc(argv[1:], func(arg string) bool {
+			key, _, _ := strings.Cut(arg, "=")
+			return key == "-config" || key == "--config"
+		}) {
+			return 0, false
+		}
+		fallthrough
+	case "list", "inbox":
+		if os.Getenv(sourcesEnv) == "" {
+			return 0, false
+		}
+		return runTaskCommand(ctx, opts.withDefaults(), argv), true
 	case "wait":
 		return waitFlags(ctx, opts.withDefaults(), argv[1:]), true
 	case "trace":
 		return traceFlags(ctx, opts.withDefaults(), argv[1:]), true
+	case "decision-receipt":
+		if slices.ContainsFunc(argv[1:], func(arg string) bool {
+			key, value, assigned := strings.Cut(arg, "=")
+			if key == "--source" || key == "-source" {
+				return true
+			}
+			if !assigned {
+				value = arg
+			}
+			_, err := sources.ParseRef(value)
+			return err == nil
+		}) {
+			return runTaskCommand(ctx, opts.withDefaults(), argv), true
+		}
+		return 0, false
 	default:
 		return 0, false
 	}
@@ -104,6 +132,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return watch(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
+	case "nodes":
+		return runNodes(ctx, opts, argv[1:])
 	case "list", "status", "task-surface", "artifact", "artifact-read", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
@@ -132,11 +162,23 @@ func (o Options) withDefaults() Options {
 func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(argv[0], flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
+	var selected, node string
+	registry := os.Getenv(sourcesEnv)
+	control := catalog.SourceControl(mapCommand(argv[0]))
+	if control {
+		controlSelector(fs, "source", "configured task source ID", &selected)
+	} else if argv[0] == "decision-receipt" || registry != "" && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
+		fs.StringVar(&selected, "source", "", "configured task source ID")
+		if argv[0] != "status" {
+			fs.StringVar(&node, "node", "", "filter controller tasks or action items by execution node")
+		}
+	}
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
 	var text, consumer, receipt, parentID, occurrence, evidence, artifactID string
 	var offset int64
 	var withdraws, supersedes string
 	var materials []any
+	var expectedBinding map[string]any
 	var sourceRef map[string]any
 	var timeout *int64
 	var generation int64
@@ -146,7 +188,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var statusConfig string
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
-	fs.StringVar(&taskID, "task-id", "", "")
+	if control {
+		controlSelector(fs, "task-id", "", &taskID)
+		controlSelector(fs, "child-task-id", "", &childID)
+	} else {
+		fs.StringVar(&taskID, "task-id", "", "")
+		fs.StringVar(&childID, "child-task-id", "", "")
+	}
 	if argv[0] == "artifact-read" {
 		fs.StringVar(&artifactID, "artifact-id", "", "artifact ID from ato artifact")
 		fs.Int64Var(&offset, "offset", 0, "byte offset")
@@ -160,7 +208,6 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		}
 		argv = append([]string{argv[0]}, argv[2:]...)
 	}
-	fs.StringVar(&childID, "child-task-id", "", "")
 	fs.StringVar(&requestID, "request-id", "", "")
 	fs.StringVar(&answer, "answer", "", "")
 	fs.StringVar(&occurrence, "occurrence-id", "", "")
@@ -186,6 +233,11 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&receipt, "receipt-id", "", "receipt ID for detail or acknowledgment")
 	fs.StringVar(&parentID, "parent-task-id", "", "")
 	if argv[0] == "resume" {
+		fs.Func("expected-binding", "JSON run, generation and control epoch fence", func(value string) error {
+			var err error
+			expectedBinding, err = validate.StrictObject([]byte(value))
+			return err
+		})
 		fs.BoolVar(&force, "force", false, "reopen the worker while a handoff awaits refreshed checks")
 		fs.Func("timeout-seconds", "", func(value string) error {
 			if timeout != nil || value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
@@ -246,6 +298,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		}
 	}
 	args := map[string]any{}
+	if flags["node"] {
+		if op != ports.OpList && !aggregate {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		args["node"] = node
+	}
 	if historyView != ports.HistoryDefault {
 		args["history_view"] = string(historyView)
 	}
@@ -300,6 +358,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if timeout != nil {
 		args["timeout_seconds"] = *timeout
 	}
+	if expectedBinding != nil {
+		args["expected_binding"] = expectedBinding
+	}
 	if force {
 		args["force"] = true
 	}
@@ -334,6 +395,22 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.FromError(err))
 		}
 		args["request_id"] = key
+	}
+	if flags["source"] && (selected == "" || flags["config"]) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Select a configured task source.", nil))
+	}
+	explicitSource := flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":")
+	if catalog.SourceControl(op) && (explicitSource || registry != "" && catalog.SourceControlNeedsSelector(op)) {
+		if flags["source"] {
+			args["source"] = selected
+		}
+		return callSourceControl(ctx, opts, op, args)
+	}
+	if op == ports.OpDecisionReceipt && (flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":")) {
+		return querySources(ctx, opts, registry, selected, op, args, false)
+	}
+	if registry != "" && !flags["config"] && (op == ports.OpList || op == ports.OpStatus || op == ports.OpActionItems || op == ports.OpInbox) {
+		return querySources(ctx, opts, registry, selected, op, args, overview)
 	}
 	caller := auth.LocalCaller()
 	if statusConfig != "" {
@@ -659,7 +736,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	}
 	defer closeHost()
 	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)()
-	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
+	if err := mcpbridge.RunStdio(auth.WithConfig(ctx, cfg), opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0
@@ -683,7 +760,7 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|list|brief|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|repository|run|nodes|list|brief|trace|evidence|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench with ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url].")
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")

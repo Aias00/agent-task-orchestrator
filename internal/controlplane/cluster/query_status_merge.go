@@ -3,13 +3,13 @@ package cluster
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"slices"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -116,12 +116,45 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 	if fields == nil {
 		fields = make(record.Object)
 	}
+	// Replace the entire question set, including a confirmed empty set.
+	delete(fields, "pending")
+	_ = fields.Set("pending_current", false)
+	var pending []record.Object
+	if observed.Execution.Current && observed.Task.State == out.Task.State && !observed.Run.Stop &&
+		sameObservationNode(out.Task.Task.Node, observed.Task.Task.Node) &&
+		sameObservationNode(out.Task.Task.Node, binding.Task.Node) {
+		// Settlement retains the last review stage even after the decision
+		// closes. Only carry the known blocker from this bound run.
+		if reason == "" && observed.Run.Reason != nil {
+			reason = *observed.Run.Reason
+		}
+		if reason == "" && record.Get[string](observedDocument, "reason") == "REVIEW_CHANGES_REQUESTED" {
+			reason = "REVIEW_CHANGES_REQUESTED"
+		}
+		if out.Task.State == "blocked" && out.Task.Blocker == nil && observed.Run.State == ports.RunSettled &&
+			reason == "REVIEW_CHANGES_REQUESTED" {
+			out.Task.Blocker = &reason
+		}
+		pending = publicPending(observedDocument, local, out.Task.Task.ID, run, generation)
+		if pending != nil {
+			_ = fields.Set("pending", pending)
+			_ = fields.Set("pending_current", true)
+		}
+	}
+	currentBudget := slices.ContainsFunc(pending, func(row record.Object) bool {
+		return record.Get[string](row, "kind") == ports.ReviewBudgetQuestion &&
+			record.Get[string](row, "reason") == "REVIEW_CHANGES_REQUESTED"
+	})
 	// A matched read replaces optional product and blocker evidence as a unit.
 	for _, key := range []string{"worker_blocker", "host_finalization", "next_step", "product"} {
 		delete(fields, key)
 	}
 	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "watchdog",
 		"host_finalization", "next_step", "reviewer_configured", "review", "review_panel", "stop_requested", "worker_blocker"} {
+		if key == "next_step" && (len(pending) == 0 && out.Task.State == "waiting_input" ||
+			!currentBudget && reason == "REVIEW_CHANGES_REQUESTED") {
+			continue
+		}
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}
@@ -140,6 +173,48 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 	if len(observed.Criteria) > 0 {
 		out.Criteria = observed.Criteria
 	}
+}
+
+// The parent can carry just a frozen node name. Its fence and RPC
+// placement check the instance before this merge.
+func sameObservationNode(expected, observed *ports.NodeBinding) bool {
+	return expected == nil || observed == nil || expected.Node == observed.Node &&
+		(expected.Instance == "" || expected.Instance == observed.Instance) &&
+		(expected.Cluster == "" || expected.Cluster == observed.Cluster)
+}
+
+// Validate the node's original occurrence before translating the task ID.
+// The decision ID remains opaque and is checked by the mutation authority.
+func publicPending(fields record.Object, local, public ports.TaskID, run ports.RunID, generation *ports.Generation) []record.Object {
+	if _, present := fields["pending_current"]; present && !record.Get[bool](fields, "pending_current") {
+		return nil
+	}
+	rows := record.Get[[]record.Object](fields, "pending")
+	for _, row := range rows {
+		id := record.Get[ports.RequestID](row, "request_id")
+		if record.Get[ports.TaskID](row, "task_id") != local || !contract.ValidID(string(id), "request") {
+			return nil
+		}
+		if raw := row["occurrence"]; len(raw) > 0 {
+			occurrence := task.PublicActionOccurrence(record.Get[*ports.DecisionOccurrence](row, "occurrence"), local, public)
+			if occurrence == nil || occurrence.Kind != ports.CommandAnswer || occurrence.QuestionID != id ||
+				!record.Equal(occurrence.RunID, &run) || !record.Equal(occurrence.Generation, generation) {
+				return nil
+			}
+			_ = row.Set("occurrence", occurrence)
+		} else if record.Get[string](row, "kind") == ports.ReviewBudgetQuestion {
+			return nil
+		}
+		_ = row.Set("task_id", public)
+		for key := range row {
+			switch key {
+			case "task_id", "request_id", "kind", "reason", "question", "created_at", "continuation", "clarification", "occurrence":
+			default:
+				delete(row, key)
+			}
+		}
+	}
+	return rows
 }
 
 func boundNodeRecovery(observed *ports.StatusView, id ports.TaskID, run ports.RunID, generation *ports.Generation) map[string]any {

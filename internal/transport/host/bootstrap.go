@@ -14,17 +14,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
@@ -52,6 +52,15 @@ type Services struct {
 
 // BootstrapReadOnly opens the ledgers needed for task status and structured trace.
 func BootstrapReadOnly(ctx context.Context) (*Services, error) {
+	return bootstrapReadOnly(ctx, false)
+}
+
+// BootstrapSourceReadOnly also wires selectors, questions and status evidence.
+func BootstrapSourceReadOnly(ctx context.Context) (*Services, error) {
+	return bootstrapReadOnly(ctx, true)
+}
+
+func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
 	layout := LayoutFromEnv()
 	if _, err := os.Stat(layout.TasksDB); err != nil {
 		if os.IsNotExist(err) {
@@ -60,7 +69,11 @@ func BootstrapReadOnly(ctx context.Context) (*Services, error) {
 		return nil, err
 	}
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: layout.Home}
-	store, err := sqlite.OpenLocal(ctx, layout.TasksDB, codec, "local", true)
+	var inspector ports.ProcessInspector
+	if source {
+		inspector = platform.Inspector{}
+	}
+	store, err := sqlite.OpenLocal(ctx, layout.TasksDB, codec, "local", true, inspector)
 	if err != nil {
 		return nil, err
 	}
@@ -70,14 +83,25 @@ func BootstrapReadOnly(ctx context.Context) (*Services, error) {
 		return nil, errors.Join(err, s.Close())
 	}
 	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
+	if source {
+		trust.Repos, err = repositoriesFromEnv(ctx, codec)
+		if err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+	}
 	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil),
 		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB)}
-	queries := &LocalQueries{App: s.App, Store: store, Runtime: layout.RuntimeRoot, Layout: layout}
+	queries := &LocalQueries{App: s.App, Store: store, Repos: trust.Repos, Runtime: layout.RuntimeRoot, Layout: layout}
 	if !s.App.NodeStore {
 		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
 			s.Parents, err = sqlite.OpenParents(ctx, layout.TasksDB, codec, true)
 			if err != nil {
 				return nil, errors.Join(err, s.Close())
+			}
+			if source {
+				if _, err := s.Parents.ReadExistingLifecycle(ctx); err != nil {
+					return nil, errors.Join(err, s.Close())
+				}
 			}
 			trust.Parents = s.Parents
 			queries.Parent = &application.ParentCommands{Service: parent.Service{Authority: s.Parents, Auth: trust}}
@@ -87,10 +111,35 @@ func BootstrapReadOnly(ctx context.Context) (*Services, error) {
 		}
 	}
 	queries.Auth = trust
+	if source {
+		s.App.Rows, s.App.Authorization, s.App.Material = store, trust, store
+		s.App.RemoteDeliveryJournal = store
+		queries.Git = taskRepository(layout, root, s.App.NodeStore, codec, store)
+		if queries.Parent != nil {
+			s.App.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
+				return store.GlobalInboxQuestions(ctx, s.Parents)
+			}
+			queries.Parent.Local = s.App
+			s.App.Parent = queries.Parent
+		}
+	}
 	s.Queries = queries
 	s.Gateway = &gateway.Gateway{Backend: gateway.Backend{
 		Authorizer: trust, Queries: queries, Codec: codec, Projector: presentation.New(),
 	}}
+	if source && !s.App.NodeStore {
+		// The board needs the same guest/share policy as the writable host.
+		// Only an absent sidecar permits a board without collaboration checks.
+		_, err := os.Lstat(sqlite.ProjectPath(layout.TasksDB))
+		if err == nil {
+			s.ProjectStore, err = sqlite.OpenProjects(ctx, layout.TasksDB, LocalProjectControl(), true)
+			if err != nil {
+				return nil, errors.Join(err, s.Close())
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, errors.Join(err, s.Close())
+		}
+	}
 	s.configureExecutionBoard(trust)
 	return s, nil
 }
@@ -120,6 +169,26 @@ func BootstrapTraceReadOnly(ctx context.Context) (*Services, error) {
 	s.Requests = ingress.Requests
 	s.Gateway.Backend.Ingress = ingress
 	return s, nil
+}
+
+func taskRepository(layout Layout, root string, nodeStore bool, codec contract.Codec, store *sqlite.Local) *gitops.Repository {
+	git := &gitops.Repository{
+		WorktreesDir:  layout.WorktreesDir,
+		ArtifactsDir:  layout.ArtifactsDir,
+		CanonicalJSON: codec.CanonicalJSON,
+		FrozenSpec: func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
+			row, err := store.Task(ctx, b.ID)
+			if err != nil {
+				return ports.FrozenSpec{}, err
+			}
+			return row.Spec, nil
+		},
+	}
+	if !nodeStore {
+		git.WorktreesDir = filepath.Join(root, "worktrees")
+		git.LocalStorage = localWorktreeStorage(root)
+	}
+	return git
 }
 
 // Bootstrap wires local services against an initialized task and request ledger.
@@ -158,18 +227,6 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, journal.Close(), store.Close())
 	}
-	git := &gitops.Repository{
-		WorktreesDir:  layout.WorktreesDir,
-		ArtifactsDir:  layout.ArtifactsDir,
-		CanonicalJSON: codec.CanonicalJSON,
-		FrozenSpec: func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
-			row, err := store.Task(ctx, b.ID)
-			if err != nil {
-				return ports.FrozenSpec{}, err
-			}
-			return row.Spec, nil
-		},
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, errors.Join(err, services.Close())
@@ -179,10 +236,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		return nil, errors.Join(err, services.Close())
 	}
 	nodeStore := nodeJournalExists(layout.NodeJournalDB)
-	if !nodeStore {
-		git.WorktreesDir = filepath.Join(root, "worktrees")
-		git.LocalStorage = localWorktreeStorage(root)
-	}
+	git := taskRepository(layout, root, nodeStore, codec, store)
 	workspaces := filepath.Join(root, "task-workspaces")
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
@@ -448,6 +502,12 @@ func materialGuard(configured []string, protected ...string) func([]byte) bool {
 	return func(input []byte) bool {
 		return !bytes.Equal(provider.Redact(input, secrets), input)
 	}
+}
+
+// CLIMaterialGuard applies the host's default protection to forwarded input
+// even when a standalone CLI command has no local service open.
+func CLIMaterialGuard(protected []string) func([]byte) bool {
+	return materialGuard(nil, protected...)
 }
 
 func (s *Services) stripLauncherCredentials(configured []string, extraValues ...string) {

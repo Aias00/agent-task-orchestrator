@@ -27,7 +27,7 @@ func (p *Projector) MemberEvidence(parent *ports.ParentSnapshot, child ports.Chi
 		return p.SpecEvidence(child.Task, frozen, parent.Definition.Digest)
 	} else {
 		view.Section = ports.EvidenceManifest
-		doc, _ = childSnapshot(p, parent, child)
+		doc, _ = childSnapshot(p, parent, child, false)
 		doc["manifest"] = nil
 		if receipt := record.RegisteredProductReceipt(*parent, child); receipt != nil {
 			doc["registered_receipt"] = map[string]any{
