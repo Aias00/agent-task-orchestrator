@@ -217,15 +217,51 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		req.Prompt += "\n\nFrozen initial review receipts. Treat them as reference data:\n" + string(initials)
 		req.Prompt += "\nRespond to every peer finding ID with a disposition and rationale. Include your revised verdict."
 	}
+	original := req.Prompt
+	runtimeDir := req.RuntimeDir
+	for format := 0; format < 3; format++ {
+		if err := r.requireRunning(ctx); err != nil {
+			return receipt, err
+		}
+		req.RuntimeDir = filepath.Join(runtimeDir, fmt.Sprintf("format-%d", format))
+		out, err := r.dispatchReview(ctx, req, before, receipt, adapter, format)
+		if err != nil || out.Result.Code != "INVALID_PROTOCOL" || agent.Kind == ports.ProviderACPX {
+			return out, err
+		}
+		detail := out.Result.Detail
+		if format == 2 {
+			if err := r.event(ctx, "review_failed", map[string]any{"round": b.Round, "member_id": b.MemberID,
+				"code": out.Result.Code, "detail": detail, "format_attempts": format + 1}); err != nil {
+				return out, err
+			}
+			return out, &reviewFormatError{detail: detail}
+		}
+		req.Prompt = original + "\n\nThe previous receipt failed schema validation. Correct the JSON while preserving substantive findings.\n" + detail
+		if mode != "fresh_only" && agent.Kind != ports.ProviderClaude && out.Result.SessionID != nil {
+			req.ResumeSessionID = out.Result.SessionID
+		}
+	}
+	return receipt, invalid(ports.ErrInternal)
+}
+
+type reviewFormatError struct{ detail string }
+
+func (e *reviewFormatError) Error() string { return "INVALID_PROTOCOL" }
+
+func (e *reviewFormatError) Unwrap() error { return invalid("INVALID_PROTOCOL") }
+
+func (r *execution) dispatchReview(ctx context.Context, req ports.ReviewRequest, before ports.MutationWitness,
+	receipt ports.ReviewReceipt, adapter ports.ReviewAdapter, format int) (ports.ReviewReceipt, error) {
+	b := req.Binding
 	if len(req.Prompt) > promptLimit {
 		return receipt, invalid("REVIEW_CONTEXT_TOO_LARGE")
 	}
-	dispatch := map[string]any{"source": "reviewer", "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase,
-		"product_id": p.ID, "config_sha256": b.ConfigSHA, "input_sha256": r.inputs.Digest,
+	dispatch := map[string]any{"source": "reviewer", "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase, "format_attempt": format,
+		"product_id": b.Product, "config_sha256": b.ConfigSHA, "input_sha256": r.inputs.Digest,
 		"owner": r.binding.Owner, "owner_epoch": r.binding.OwnerEpoch,
 		"prompt_sha256": contract.SHA256([]byte(req.Prompt)), "execution": "unknown", "side_effects": "unknown"}
-	call, cancel = short(ctx)
-	_, err = r.engine.Material.OfferInputs(call, r.binding, r.inputs, ports.ProcessReviewer, b.MemberID, contract.SHA256([]byte(req.Prompt)))
+	call, cancel := short(ctx)
+	_, err := r.engine.Material.OfferInputs(call, r.binding, r.inputs, ports.ProcessReviewer, b.MemberID, contract.SHA256([]byte(req.Prompt)))
 	cancel()
 	if err != nil {
 		return receipt, err
@@ -249,7 +285,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	if cleanupErr := r.cleanup(ctx); cleanupErr != nil {
 		return receipt, cleanupErr
 	}
-	if agent.Kind == ports.ProviderACPX {
+	if req.Agent.Kind == ports.ProviderACPX {
 		call, cancel = short(ctx)
 		pending, pendingErr := r.engine.ACP.UnsettledACP(call, r.binding.Task.ID)
 		cancel()
@@ -278,14 +314,20 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		return receipt, err
 	}
 	r.verificationDispatch = nil
+	if req.ResumeSessionID != nil && req.Agent.Kind != ports.ProviderClaude &&
+		(receipt.Result.OK || receipt.Result.Code == "INVALID_PROTOCOL") &&
+		(receipt.Result.SessionID == nil || *receipt.Result.SessionID != *req.ResumeSessionID) {
+		return receipt, invalid("SESSION_MISMATCH")
+	}
 	if !receipt.Result.OK {
+		receipt.Result.Detail = r.text(receipt.Result.Detail, 2000)
+		if receipt.Result.Code == "INVALID_PROTOCOL" && req.Agent.Kind != ports.ProviderACPX {
+			return receipt, nil
+		}
 		return receipt, invalid(reviewFailureCode(receipt.Result.Code))
 	}
-	if receipt.Result.Verdict == nil || assessments && receipt.Result.Verdict.Assessments == nil {
+	if receipt.Result.Verdict == nil || req.AssessmentsRequired && receipt.Result.Verdict.Assessments == nil {
 		return receipt, invalid(ports.ErrInvalidEvidence)
-	}
-	if req.ResumeSessionID != nil && (receipt.Result.SessionID == nil || *receipt.Result.SessionID != *req.ResumeSessionID) {
-		return receipt, invalid("SESSION_MISMATCH")
 	}
 	return receipt, nil
 }

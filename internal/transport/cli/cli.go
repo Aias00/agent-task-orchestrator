@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -87,7 +88,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
 	var text, consumer, receipt, parentID string
-	var timeout int64
+	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, overview bool
 	var cursor, limit int64
@@ -109,7 +110,18 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "")
 	fs.StringVar(&parentID, "parent-task-id", "", "")
-	fs.Int64Var(&timeout, "timeout-seconds", -1, "")
+	if argv[0] == "resume" {
+		fs.Func("timeout-seconds", "", func(value string) error {
+			if timeout != nil || value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
+				return fmt.Errorf("expected one nonnegative decimal timeout")
+			}
+			seconds, err := strconv.ParseInt(value, 10, 64)
+			if err == nil {
+				timeout = &seconds
+			}
+			return err
+		})
+	}
 	fs.StringVar(&commit, "commit", "", "")
 	fs.StringVar(&product, "product-id", "", "")
 	fs.StringVar(&inputDigest, "input-sha256", "", "")
@@ -168,8 +180,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			args[key] = value
 		}
 	}
-	if timeout != -1 {
-		args["timeout_seconds"] = timeout
+	if timeout != nil {
+		args["timeout_seconds"] = *timeout
 	}
 	if generation >= 0 {
 		args["generation"] = generation

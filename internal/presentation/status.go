@@ -50,6 +50,10 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["input"] = inputProgress(view.Execution.Inputs)
 	}
 	if view.Run != nil {
+		if view.Execution.Source == "local_task" {
+			execution["timeout_seconds"] = view.Run.LegacyTimeoutSeconds
+			execution["timeout_source"] = historyTimeoutSource(view.Run.LegacyTimeoutSource)
+		}
 		doc["active_run"] = map[string]any{
 			"run_id":  string(view.Run.Binding.RunID),
 			"state":   string(view.Run.State),

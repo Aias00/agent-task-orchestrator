@@ -88,13 +88,37 @@ func (s *Local) StatusHistory(ctx context.Context, row ports.TaskRecord) (histor
 }
 
 func timeoutSource(source *string) any {
+	if source := knownTimeoutSource(source); source != nil {
+		return *source
+	}
+	return nil
+}
+
+func knownTimeoutSource(source *string) *string {
 	if source != nil {
 		switch *source {
 		case "spec", "default", "resume_override", "legacy", "not_applicable":
-			return *source
+			return source
 		}
 	}
 	return nil
+}
+
+// ReviewFailureDetail reads guidance only for an exhausted review format
+// retry on the active run. Historical generic next_step text is not trusted.
+func (s *Local) ReviewFailureDetail(ctx context.Context, task ports.TaskID, run ports.RunID) (detail string, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		e := tx.QueryRowContext(ctx, `SELECT COALESCE(t.next_step,'') FROM tasks t
+			WHERE t.id=? AND t.active_run_id=? AND t.status='blocked' AND t.reason='INVALID_PROTOCOL'
+			AND EXISTS(SELECT 1 FROM events e WHERE e.task_id=t.id AND e.run_id=t.active_run_id
+				AND e.kind='review_failed' AND json_extract(e.detail_json,'$.format_attempts')=3
+				AND json_extract(e.detail_json,'$.detail')=t.next_step)`, task, run).Scan(&detail)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		return e
+	})
+	return detail, err
 }
 
 func publicCode(code *ports.ErrorCode) any {

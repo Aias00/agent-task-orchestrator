@@ -457,7 +457,9 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !ok || a.Worktrees == nil || a.Products == nil {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	if err = tx.RemoveAndRecord(call, t, a.cleanupEffect(t)); err != nil {
+	// The effect performs several local Git operations under one durable
+	// removal intent. Keep the short authorization budget out of that effect.
+	if err = tx.RemoveAndRecord(ctx, t, a.cleanupEffect(t)); err != nil {
 		return ports.ControlReceipt{}, err
 	}
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, nil), nil

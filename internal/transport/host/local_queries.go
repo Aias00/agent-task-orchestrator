@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
@@ -405,6 +407,20 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	if acp != nil {
 		document["acpx_reviewer"] = acp
+	}
+	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "INVALID_PROTOCOL" {
+		detail, err := q.Store.ReviewFailureDetail(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if len(detail) > 0 && len(detail) <= 2000 {
+			env := os.Environ()
+			var secrets []string
+			for _, name := range credentialNames() {
+				secrets = append(secrets, os.Getenv(name))
+			}
+			document["next_step"] = string(provider.Redact([]byte(detail), provider.Secrets(env, secrets)))
+		}
 	}
 	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "AUTH_BLOCKED" {
 		evidence, err := q.Store.AuthenticationEvidence(ctx, id, run.Binding.RunID)

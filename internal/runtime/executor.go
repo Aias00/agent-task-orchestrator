@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,11 +66,15 @@ type execution struct {
 	lastActivity         time.Time
 	verificationDispatch *ports.EventRef
 	verificationUnissued bool
+	shutdown             context.Context
 }
+
+type executorShutdownKey struct{}
 
 func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	// Control belongs to the persisted STOP and current owner. A caller
 	// disconnect or inherited deadline cannot end an admitted execution.
+	shutdown, _ := ctx.Value(executorShutdownKey{}).(context.Context)
 	ctx = context.WithoutCancel(ctx)
 	path, err := runDirectory(e.RuntimeRoot, p.Task.ID, p.RunID)
 	if err != nil {
@@ -141,7 +146,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		binding.Task.Node = p.Task.Node
 	}
 	x := execution{engine: e, prep: p, task: t, binding: binding, wt: wt, agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
-		started: time.Now(), stage: "implement"}
+		started: time.Now(), stage: "implement", shutdown: shutdown}
 	if p.Kind == ports.RunHostGit {
 		if record.Executor == nil || *record.Executor != identity {
 			return invalid(ports.ErrBindingChanged)
@@ -156,7 +161,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		kind = "recheck_started"
 	}
 	err = x.event(ctx, kind, map[string]any{"run_id": p.RunID, "execution_policy": ports.ObserverOnly, "execution_deadline": nil,
-		"legacy_timeout_seconds": record.LegacyTimeoutSeconds, "legacy_timeout_source": t.LegacySpecTimeoutSource})
+		"legacy_timeout_seconds": record.LegacyTimeoutSeconds, "legacy_timeout_source": record.LegacyTimeoutSource})
 	if err == nil {
 		err = x.drive(ctx)
 	}
@@ -184,7 +189,12 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		_ = x.event(ctx, "worker_cleanup_blocked", map[string]any{"attempt": x.binding.Attempt})
 		return invalid(ports.ErrCleanupBlocked)
 	}
-	return x.block(ctx, codeOf(err, ports.ErrInternal), "Inspect the run evidence before deciding whether to resume.")
+	guidance := "Inspect the run evidence before deciding whether to resume."
+	var format *reviewFormatError
+	if errors.As(err, &format) && format.detail != "" {
+		guidance = format.detail
+	}
+	return x.block(ctx, codeOf(err, ports.ErrInternal), guidance)
 }
 
 func (r *execution) stop(ctx context.Context) (bool, error) {
@@ -196,6 +206,12 @@ func (r *execution) stop(ctx context.Context) (bool, error) {
 	}
 	if record.State != ports.RunRunning || !sameLedgerOwner(r.binding, record.Binding) {
 		return false, invalid(ports.ErrBindingChanged)
+	}
+	if !record.Stop && r.shutdown != nil && r.shutdown.Err() != nil {
+		reason := ports.ErrorCode("EXECUTOR_SHUTDOWN")
+		_, err := r.engine.Runs.RequestStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID,
+			RequireExpectedRun: true, Reason: &reason})
+		return err == nil, err
 	}
 	return record.Stop, nil
 }
@@ -353,6 +369,11 @@ func (r *execution) finishStop(ctx context.Context) error {
 }
 
 func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *ports.ErrorCode, next string, notice *ports.Notification) error {
+	if r.shutdown != nil && r.shutdown.Err() != nil && r.prep.Kind != ports.RunHostGit {
+		if err := r.requireRunning(ctx); err != nil {
+			return err
+		}
+	}
 	doc, err := document(map[string]any{"stage_id": r.stage, "turn": r.binding.Attempt, "state": state, "steps": []string{},
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -19,6 +20,9 @@ func TestMain(m *testing.M) {
 	// Reenter the real command in a subprocess with an isolated working directory.
 	if len(os.Args) > 1 && os.Args[1] == "--ato-cli-fixture" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
+		main()
+	}
+	if len(os.Args) > 1 && os.Args[1] == runtime.ExecutorArgument {
 		main()
 	}
 	os.Exit(m.Run())

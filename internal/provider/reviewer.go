@@ -175,7 +175,9 @@ func (a Adapter) runCLIReview(ctx context.Context, req ports.ReviewRequest) (por
 	case ports.ProviderAGY:
 		envelope, err := decode(result.Stdout)
 		if err != nil || field[string](envelope, "status") != "SUCCESS" {
-			return reviewFailure(badProtocol), nil
+			out := reviewFailure(badProtocol)
+			out.Detail = "Expected a valid AGY success envelope containing structured_output."
+			return out, nil
 		}
 		session, doc = field[string](envelope, "conversation_id"), envelope["structured_output"]
 	}
