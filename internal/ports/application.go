@@ -19,6 +19,8 @@ type SubmitRequest struct {
 	SpecSource
 	Key        *RequestKey // CLI may omit; network submissions require a key.
 	Foreground bool        // Standalone local CLI only.
+	// ExpectedRepository is an internal admission fence for a persisted local outbox.
+	ExpectedRepository *Repository
 }
 
 type Mutation struct {
