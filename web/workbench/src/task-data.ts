@@ -269,10 +269,12 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       raw_status: status.status, reason: projected?.reason || status.reason,
       node: projected?.node || status.execution_node_id, generation: status.generation, run_id: run,
    };
-   // Authority and observation are read independently. Preserve only the title
-   // if the card's run changed between the two reads.
-   if (projected && ((projected.run_id ?? null) !== (run ?? null) ||
-       (projected.generation ?? null) !== (status.generation ?? null))) {
+   // Peek uses the run shown on the board, which may differ from the authority
+   // or from a newer task-scoped projection.
+   const previewRunChanged = preview && (target.run_id ?? null) !== (run ?? null);
+   const projectionChanged = projected && ((projected.run_id ?? null) !== (run ?? null) ||
+      (projected.generation ?? null) !== (status.generation ?? null));
+   if (previewRunChanged || projectionChanged) {
       return {
          card: {
             root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { responsibleLabel, type WorkbenchData } from '@/board-data';
 import type { Target } from '@/board-model';
 import { readTimeline, readUsage, type TaskDetail, type Timeline, type TraceEvent } from '@/task-data';
@@ -6,11 +6,8 @@ import { Button } from '@/components/ui/button';
 import { money } from '@/insights-data';
 import { EffectiveUsage } from './usage-details';
 
-export function timeLabel(value?: number | string | null) {
-   if (value == null) return '未知';
-   const date = new Date(typeof value === 'number' ? value * 1000 : value);
-   return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString();
-}
+import { ActivityFeed, timeLabel } from './activity-feed';
+import { ContentBlocks } from './content-blocks';
 
 export function CheckEvidence({ detail }: { detail: TaskDetail }) {
    const { card, checks, selectedRun, registeredReceipt } = detail;
@@ -35,72 +32,50 @@ export function CheckEvidence({ detail }: { detail: TaskDetail }) {
    );
 }
 
-function Trace({ timeline, events }: { timeline?: Timeline; events: TraceEvent[] }) {
-   const lifecycle = timeline?.lifecycle;
-   return (
-      <>
-         {timeline?.source && <p className="text-xs break-all">来源 {[timeline.source, timeline.source_instance].filter(Boolean).join(' · ')}</p>}
-         {timeline?.gap && <p role="status" className="text-xs">观测缺口 {timeline.gap.reason} · {timeLabel(timeline.gap.last_observed_at)}</p>}
-         {lifecycle && <p className="text-xs">
-            派发 #{lifecycle.dispatch?.event_id ?? '未知'} · 启动 #{lifecycle.started?.event_id ?? '未知'}
-            {lifecycle.terminal && ' · ' + lifecycle.terminal.outcome + ' · ' + timeLabel(lifecycle.terminal.settled_at)}
-         </p>}
-         {!!lifecycle?.gaps?.length && <p className="text-xs">未观测 {lifecycle.gaps.join('、')}</p>}
-         {events.length ? <ol className="divide-y rounded border">
-            {events.map((event) => (
-               <li key={event.evidence_ref.source_instance + ':' + event.id} className="px-2 py-1.5 text-xs break-words">
-                  <time dateTime={new Date(event.created_at * 1000).toISOString()}>{timeLabel(event.created_at)}</time>
-                  {' · '}{event.kind} · Trace #{event.evidence_ref.event_id}
-               </li>
-            ))}
-         </ol> : <p className="text-xs text-muted-foreground">暂无运行事件</p>}
-      </>
-   );
-}
-
-export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
+export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
+   run: string;
    detail: TaskDetail;
    data: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
    onDenied: (error: unknown) => void;
 }) {
-   const run = detail.selectedRun!;
-   const [timeline, setTimeline] = useState(detail.timeline);
-   const [events, setEvents] = useState(detail.timeline?.events ?? []);
-   const [usage, setUsage] = useState(detail.usage);
-   const [priceEstimate, setPriceEstimate] = useState(detail.priceEstimate);
-   const [runs, setRuns] = useState(detail.runs);
-   const [usageCursor, setUsageCursor] = useState(detail.nextUsageCursor);
-   const [pending, setPending] = useState<AbortController>();
+   const [trace, setTrace] = useState<{ page: Timeline; events: TraceEvent[] }>();
+   const [runPages, setRunPages] = useState<{ rows: TaskDetail['runs']; cursor: TaskDetail['nextUsageCursor'] }>();
+   const [pagedUsage, setPagedUsage] = useState<Pick<TaskDetail, 'usage' | 'priceEstimate'>>();
+   const [pending, setPending] = useState(false);
    const [message, setMessage] = useState('');
-   useEffect(() => () => pending?.abort(), [pending]);
+   const request = useRef<AbortController>(null);
+   useLayoutEffect(() => () => request.current?.abort(), []);
+
+   const timeline = trace?.page ?? detail.timeline;
+   const events = trace?.events ?? detail.timeline?.events ?? [];
+   const usage = detail.usage ?? pagedUsage?.usage;
+   const priceEstimate = detail.usage ? detail.priceEstimate : pagedUsage?.priceEstimate;
+   const runs = [...new Map([...detail.runs, ...(runPages?.rows ?? [])].map((row) => [row.run_id, row])).values()];
+   const usageCursor = runPages ? runPages.cursor : detail.nextUsageCursor;
 
    async function load(kind: 'timeline' | 'usage') {
-      if (pending) return;
+      if (request.current) return;
       const controller = new AbortController();
-      setPending(controller);
+      request.current = controller;
+      setPending(true);
       setMessage('');
       try {
          if (kind === 'usage') {
             const page = await readUsage(data, target, controller.signal, usageCursor ?? undefined);
             if (controller.signal.aborted) return;
             const rows = page.runs ?? [];
-            setRuns([...new Map([...runs, ...rows].map((row) => [row.run_id, row])).values()]);
+            setRunPages({ rows: [...(runPages?.rows ?? []), ...rows], cursor: page.next_cursor });
             const selected = rows.find((row) => row.run_id === run);
-            if (selected) {
-               setUsage(selected);
-               setPriceEstimate(page.price_estimates?.[run]);
-            }
-            setUsageCursor(page.next_cursor);
+            if (selected) setPagedUsage({ usage: selected, priceEstimate: page.price_estimates?.[run] });
          } else {
             const cursor = timeline?.resync_required ? undefined : timeline?.next_cursor || timeline?.checkpoint_cursor || undefined;
             const page = await readTimeline(data, target, run, controller.signal, cursor);
             if (controller.signal.aborted) return;
-            setTimeline(page);
             const prior = !cursor || page.resync_required ? [] : events;
             const next = [...prior, ...page.events ?? []];
-            setEvents([...new Map(next.map((event) => [event.evidence_ref.source_instance + ':' + event.id, event])).values()]);
+            setTrace({ page, events: [...new Map(next.map((event) => [event.evidence_ref.source_instance + ':' + event.id, event])).values()] });
          }
       } catch (error) {
          if (!controller.signal.aborted) {
@@ -108,7 +83,10 @@ export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
             setMessage(error instanceof Error ? error.message : '证据暂不可用');
          }
       } finally {
-         if (!controller.signal.aborted) setPending(undefined);
+         if (!controller.signal.aborted) {
+            request.current = null;
+            setPending(false);
+         }
       }
    }
 
@@ -136,17 +114,15 @@ export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
                   <a href={linkFor({ ...target, run_id })} aria-current={run_id === run ? 'page' : undefined}>{run_id}</a>
                </Button>
             ))}
-            {usageCursor != null && <Button size="xs" variant="outline" disabled={Boolean(pending)} onClick={() => void load('usage')}>更多运行</Button>}
+            {usageCursor != null && <Button size="xs" variant="outline" disabled={pending} onClick={() => void load('usage')}>更多运行</Button>}
          </nav>
          {(history?.state || history?.outcome) && <p className="text-xs">运行状态 {history.outcome || history.state}</p>}
          <CheckEvidence detail={detail} />
-         <section className="space-y-2">
-            <h3 className="font-medium">运行时间线与 Trace</h3>
-            <Trace timeline={timeline} events={events} />
-            <Button size="xs" variant="outline" disabled={Boolean(pending)} onClick={() => void load('timeline')}>
+         <ActivityFeed timeline={timeline} events={events}>
+            <Button size="xs" variant="outline" disabled={pending} onClick={() => void load('timeline')}>
                {timeline?.resync_required ? '重新读取 Trace' : timeline?.next_cursor ? '加载更多事件' : '更新 Trace'}
             </Button>
-         </section>
+         </ActivityFeed>
          <section className="space-y-2">
             <h3 className="font-medium">Token 用量</h3>
             {(usage?.provider || usage?.model) && <p className="text-xs">{[usage.provider, usage.model].filter(Boolean).join(' · ')}</p>}
@@ -173,7 +149,7 @@ export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
                   </li>)}
                </ul>
             </div>}
-            {logLines.length > 0 && <pre className="whitespace-pre-wrap break-all rounded border p-2 text-xs">{logLines.join('\n').slice(0, 2048)}</pre>}
+            {logLines.length > 0 && <ContentBlocks blocks={[{ type: 'code', code: logLines.join('\n').slice(0, 2048) }]} />}
             <p className="text-xs text-muted-foreground">进程输出不可用</p>
          </section>
          {message && <p role="status" className="text-xs">{message}</p>}

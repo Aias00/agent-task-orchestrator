@@ -4,7 +4,7 @@ import { canAppearInInbox, sameTask, visibleGroups, type Card, type Filters, typ
 import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
-import { Board } from './components/common/issues/board';
+import { GroupedIssuesView } from './components/common/issues/grouped-issues-view';
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
@@ -32,7 +32,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
 }) {
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
-   const [selection, setSelection] = useState<Target>();
+   const [selection, setSelection] = useState<Pick<Target, 'root_task_id' | 'task_id'>>();
    const [member, setMember] = useState<{ root: string; trail: string[] }>();
    const [refreshVersion, setRefreshVersion] = useState(0);
    const [viewVersion, setViewVersion] = useState(0);
@@ -40,6 +40,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
    const { view, filters, target } = route;
+   const browseHref = routeHref(base, { view, filters });
    const { page, loading, error, accessDenied } = useBoard(data, filters, { cursor: cursors.at(-1) }, refreshVersion, viewVersion);
    const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
    const continued = useBoard(memberActive ? data : undefined, filters,
@@ -66,7 +67,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       }
    }
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
-   const peek = useTask(data, selectedCard ? selection : undefined, refreshVersion, true, page?.snapshot_sequence);
+   const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence);
    const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence);
    const heading = target ? '任务详情' : titles[view];
 
@@ -76,15 +77,23 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
 
    useEffect(() => {
       const readLocation = () => {
-         setRoute(readRoute(new URL(location.href), base));
-         setCursors([]);
-         setMember(undefined);
+         const next = readRoute(new URL(location.href), base);
+         setRoute(next);
+         if (routeHref(base, { view: next.view, filters: next.filters }) !== browseHref) {
+            setCursors([]);
+            setMember(undefined);
+            peekTrigger.current = null;
+         }
          setSelection(undefined);
          setDenied('');
       };
       window.addEventListener('popstate', readLocation);
       return () => window.removeEventListener('popstate', readLocation);
-   }, [base]);
+   }, [base, browseHref]);
+
+   useEffect(() => {
+      if (!target) peekTrigger.current?.focus({ preventScroll: true });
+   }, [target]);
 
    // Keep the same button and scroll container mounted during Peek and refreshes.
    function restoreFocus(event: Event) {
@@ -94,12 +103,12 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    }
 
    function openPeek(card: Card, trigger: HTMLButtonElement) {
+      peekTrigger.current = trigger;
       if (view === 'inbox') {
          navigate({ view, filters, target: { root_task_id: card.root_task_id, task_id: card.task_id } }, false);
          return;
       }
-      peekTrigger.current = trigger;
-      setSelection(card);
+      setSelection({ root_task_id: card.root_task_id, task_id: card.task_id });
    }
 
    function navigate(next: Route, resetPage = true) {
@@ -109,6 +118,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       if (resetPage) {
          setCursors([]);
          setMember(undefined);
+         peekTrigger.current = null;
       }
       setDenied('');
       setSelection(undefined);
@@ -120,18 +130,22 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       if (!(anchor instanceof HTMLAnchorElement) || anchor.target || anchor.origin !== location.origin || !anchor.pathname.startsWith(base)) return;
       event.preventDefault();
       const next = readRoute(new URL(anchor.href), base);
-      navigate(next, !target && !selection && !next.target);
+      navigate(next, routeHref(base, { view: next.view, filters: next.filters }) !== browseHref);
    }
 
    function linkFor(task: Target) {
       return routeHref(base, { view, filters, target: task });
    }
 
+   function originalTaskHref(card: Card) {
+      const mount = '/workbench/board/';
+      if (base.endsWith(mount)) {
+         return base.slice(0, -mount.length) + '/tasks/' + encodeURIComponent(card.task_id);
+      }
+   }
+
    function actionLink(card: Card) {
       if (actions && canAppearInInbox(card)) return { href: linkFor(card), label: '答复问题' };
-      if (card.display_phase === 'awaiting_acceptance' && base.endsWith('/workbench/board/')) {
-         return { href: base.slice(0, -'/workbench/board/'.length) + '/tasks/' + encodeURIComponent(card.task_id), label: '前往原入口验收' };
-      }
    }
 
    function showGaps(gaps: Gap[], lanes: Lane[]) {
@@ -182,67 +196,65 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    return (
       <div className="contents" onClick={clickLink}>
          <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
-            header={<Header title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
+            header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
                showLayout={view !== 'projects' && view !== 'inbox'} displayContent={(view === 'board' || view === 'inbox') && displayContent}
                utility={validate && data && view !== 'inbox' && <Preflight data={data} />}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
-                     <a href={routeHref(base, { view, filters })}><ArrowLeft className="size-3.5" />返回{titles[view]}</a>
+                     <a href={browseHref}><ArrowLeft className="size-3.5" />返回{titles[view]}</a>
                   </Button>
                </div>}
             </Header>}>
-            {!data && <Status>当前页面未配置执行看板接口。</Status>}
-            {error && <Status>{error}{page && ' 正在显示上次成功读取的看板。'}</Status>}
-            {!!gaps.length && activePage && (
-               <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
-            )}
-            {target ? (
-               <>
-                  {(denied || task.error) && <Status>{denied || task.error}</Status>}
-                  {data && !denied && !accessDenied && <div className="mx-auto w-full max-w-3xl px-4 pt-4 sm:px-8">
-                     <TaskActions key={JSON.stringify(target)} detail={detail} actions={actions} target={target}
-                        data={data} refresh={refresh} onDenied={onDenied} />
-                  </div>}
-                  {detail && data ? <IssueDetails key={JSON.stringify([target, refreshVersion])} detail={detail} data={data}
-                     target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh} />
-                     : (task.loading || loading) ? <Status>正在读取任务详情…</Status>
-                     : data && !task.error && !error && !denied && <Status>当前可见数据中没有该任务。</Status>}
-               </>
-            ) : (
-               <>
-                  {loading && <Status>正在读取执行看板…</Status>}
-                  {page && view === 'projects' && (
-                     projects.length ? <ul className="divide-y divide-border">
-                        {projects.map((project) => (
-                           <li key={project.id}>
-                              <Button variant="ghost" className="w-full justify-start rounded-none px-4" asChild>
-                                 <a href={routeHref(base, { view: 'board', filters: { project_id: project.id } })}>
-                                    <FolderKanban className="size-4 text-muted-foreground" />{project.label}
-                                 </a>
-                              </Button>
-                           </li>
-                        ))}
-                     </ul> : <Status>暂无授权可见的项目。</Status>
-                  )}
-                  {page && view !== 'projects' && <>
-                     <Board showGaps={showGaps} actionLink={actionLink} groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
-                        onMembers={paginateMembers} memberPage={memberActive && member ? {
-                           root: member.root, loading: continued.loading, error: continued.error,
-                        } : undefined} />
-                     {!groups.length && <Status>{view === 'inbox' ? '暂无当前可答复的问题。' : '暂无符合条件的任务。'}</Status>}
-                  </>}
-                  {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
-                     <nav aria-label="任务分页" className="px-4 py-3 flex gap-2">
-                        <Button size="xs" variant="outline" disabled={loading || !cursors.length}
-                           onClick={() => paginate(cursors.slice(0, -1))}>上一页</Button>
-                        <Button size="xs" variant="outline" disabled={loading || !page?.next_cursor}
-                           onClick={() => { if (page?.next_cursor) paginate([...cursors, page.next_cursor]); }}>下一页</Button>
-                     </nav>
-                  )}
-               </>
-            )}
-            {selection && selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
-               loading={peek.loading} href={linkFor(selection)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
+            <div className={target ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
+               {!data && <Status>当前页面未配置执行看板接口。</Status>}
+               {error && <Status>{error}{page && ' 正在显示上次成功读取的看板。'}</Status>}
+               {!!gaps.length && activePage && (
+                  <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
+               )}
+               {loading && <Status>正在读取执行看板…</Status>}
+               {page && view === 'projects' && (
+                  projects.length ? <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
+                     {projects.map((project) => (
+                        <li key={project.id}>
+                           <Button variant="ghost" className="w-full justify-start rounded-none px-4" asChild>
+                              <a href={routeHref(base, { view: 'board', filters: { project_id: project.id } })}>
+                                 <FolderKanban className="size-4 text-muted-foreground" />{project.label}
+                              </a>
+                           </Button>
+                        </li>
+                     ))}
+                  </ul> : <Status>暂无授权可见的项目。</Status>
+               )}
+               {view !== 'projects' && data && <>
+                  <GroupedIssuesView showGaps={showGaps} actionLink={actionLink} groups={groups}
+                     selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
+                     onMembers={paginateMembers} memberPage={memberActive && member ? {
+                        root: member.root, loading: continued.loading, error: continued.error,
+                     } : undefined} />
+                  {page && !groups.length && <Status>{view === 'inbox' ? '暂无当前可答复的问题。' : '暂无符合条件的任务。'}</Status>}
+               </>}
+               {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
+                  <nav aria-label="任务分页" className="flex shrink-0 gap-2 border-t px-4 py-2">
+                     <Button size="xs" variant="outline" disabled={loading || !cursors.length}
+                        onClick={() => paginate(cursors.slice(0, -1))}>上一页</Button>
+                     <Button size="xs" variant="outline" disabled={loading || !page?.next_cursor}
+                        onClick={() => { if (page?.next_cursor) paginate([...cursors, page.next_cursor]); }}>下一页</Button>
+                  </nav>
+               )}
+            </div>
+            {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
+               target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh}
+               originalTaskHref={detail && originalTaskHref(detail.card)} status={
+                  denied || task.error || error ? <Status>{denied || task.error || error}</Status>
+                     : task.loading || loading ? <Status>正在读取任务详情…</Status>
+                     : !data ? <Status>当前页面未配置执行看板接口。</Status>
+                     : !detail && <Status>当前可见数据中没有该任务。</Status>
+               }>
+               {data && !denied && !accessDenied && <TaskActions detail={detail} actions={actions}
+                  target={target} data={data} refresh={refresh} onDenied={onDenied} />}
+            </IssueDetails>}
+            {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
+               loading={peek.loading} href={linkFor(selectedCard)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
          </MainLayout>
       </div>
    );

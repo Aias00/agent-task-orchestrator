@@ -1,0 +1,28 @@
+import { responsibleLabel } from '@/board-data';
+import { hostCheckProgress } from '@/board-model';
+import { useDisplay } from '@/display-store';
+import { issueTitle, PhaseBadge, ProjectBadge, waitingDependencySummary, type IssueProps } from './issue-grid';
+
+export function IssueLine({ card, onPeek }: IssueProps) {
+   const properties = useDisplay((state) => state.properties);
+   const title = issueTitle(card);
+   const waiting = waitingDependencySummary(card);
+   return (
+      <button type="button" aria-haspopup="dialog" aria-label={'预览 ' + title}
+         aria-description={waiting}
+         onClick={(event) => onPeek(card, event.currentTarget)}
+         className="flex h-11 w-full min-w-0 items-center justify-start gap-2 border-b border-border/50 px-3 text-left hover:bg-sidebar/50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-500 sm:px-6">
+         <span className="flex max-w-2/5 min-w-0 shrink-0 items-center gap-2 sm:max-w-none">
+            {properties.includes('id') && <span className="mr-0.5 hidden w-24 shrink-0 truncate text-xs font-medium text-muted-foreground sm:inline-block">{card.task_id}</span>}
+            <PhaseBadge phase={card.display_phase} detail={hostCheckProgress(card)?.phase} />
+         </span>
+         <span className="ml-0.5 mr-1 min-w-0 truncate text-xs font-medium sm:text-sm sm:font-semibold">{title}</span>
+         {waiting && <span title={waiting} className="min-w-0 max-w-1/3 shrink-0 truncate text-xs text-muted-foreground">{waiting}</span>}
+         <span className="ml-auto hidden min-w-0 items-center justify-end gap-2 sm:flex">
+            {properties.includes('project') && card.project_id && <ProjectBadge project={card.project_id} />}
+            {properties.includes('node') && card.node && <span className="hidden truncate text-xs text-muted-foreground lg:inline">{card.node}</span>}
+            {properties.includes('responsible') && card.responsible && <span className="truncate text-xs text-muted-foreground">{responsibleLabel(card.responsible)}</span>}
+         </span>
+      </button>
+   );
+}

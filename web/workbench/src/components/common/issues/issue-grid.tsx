@@ -1,61 +1,82 @@
-import { CircleDot, MoveRight } from 'lucide-react';
-import { hostCheckProgress, phaseInfo, type Card } from '@/board-model';
+import { ArrowRight, CircleDot } from 'lucide-react';
+import { hostCheckProgress, phaseInfo, type Card, type LaneSummary } from '@/board-model';
 import { responsibleLabel } from '@/board-data';
 import { useDisplay } from '@/display-store';
-import { cn } from '@/lib/utils';
 
-interface IssueGridProps {
+export interface IssueProps {
    card: Card;
    onPeek: (card: Card, trigger: HTMLButtonElement) => void;
-   list?: boolean;
+}
+
+export function issueTitle(card: Card) {
+   return card.kind === 'final' ? '最终验收 · ' + card.title : card.title;
+}
+
+export function waitingDependencySummary(card: Card) {
+   const reconciling = card.display_phase === 'reconciling';
+   const edges = reconciling ? card.reconciliation?.affected_dependencies : card.waiting_for;
+   const waiting = edges?.map((edge) =>
+      [edge.upstream_key || edge.upstream_task_id, edge.expected_product].filter(Boolean).join(' · ')
+   ).filter(Boolean).join('、');
+   if (waiting) return (reconciling ? '受影响的上游 ' : '等待 ') + waiting;
 }
 
 export function PhaseBadge({ phase, detail }: { phase: string; detail?: string }) {
    const [, label, tone] = phaseInfo(phase);
    return (
-      <span className="inline-flex items-center gap-1.5 shrink-0 text-xs text-muted-foreground">
-         <CircleDot aria-hidden="true" className={cn('size-3.5', tone)} />
-         {detail ?? label}
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+         <CircleDot aria-hidden="true" className={'size-3.5 shrink-0 ' + tone} />
+         <span className="truncate">{detail ?? label}</span>
       </span>
    );
 }
 
-export function IssueGrid({ card, onPeek, list }: IssueGridProps) {
-   const title = card.kind === 'final' ? '最终验收 · ' + card.title : card.title;
+export function ProjectBadge({ project }: { project: string }) {
+   return <span className="inline-block max-w-full truncate rounded-md border border-border/60 px-1.5 py-0.5 text-xs text-muted-foreground">{project}</span>;
+}
+
+export function IssueGrid({ card, onPeek, summary, selected }: IssueProps & { summary?: LaneSummary; selected?: boolean }) {
    const properties = useDisplay((state) => state.properties);
    const host = hostCheckProgress(card);
-   const fields = [
-      properties.includes('project') && card.project_id,
-      properties.includes('node') && card.node,
-      (properties.includes('responsible') || !list && card.responsible !== 'none') && card.responsible && responsibleLabel(card.responsible),
-   ].filter(Boolean);
-   const edges = card.display_phase === 'reconciling' ? card.reconciliation?.affected_dependencies : card.waiting_for;
-   const waiting = edges?.map(edge => [edge.upstream_key || edge.upstream_task_id, edge.expected_product].filter(Boolean).join(' · ')).filter(Boolean).join('、');
+   const title = issueTitle(card);
+   const waiting = waitingDependencySummary(card);
    const since = card.display_phase === 'awaiting_parent_receipt' && (card.checks_passed_at || card.phase_since);
    const waitMinutes = since ? Math.floor((Date.now() - Date.parse(since)) / 60000) : NaN;
+   const responsible = card.responsible && (properties.includes('responsible') || card.responsible !== 'none') && responsibleLabel(card.responsible);
+   const node = properties.includes('node') && card.node;
+   const project = properties.includes('project') && card.project_id;
+
    return (
       <button type="button" aria-haspopup="dialog" aria-label={'预览 ' + title}
+         data-board-card={selected != null ? card.task_id : undefined} data-selected={selected || undefined}
+         aria-description={selected ? '已圈选' : undefined}
          onClick={(event) => onPeek(card, event.currentTarget)}
-         className={cn(
-            'w-full min-w-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 hover:bg-sidebar/70',
-            list ? 'border-b px-4 py-2 flex items-center gap-3' : 'p-3 bg-background rounded-md shadow-xs border border-border/70',
-         )}>
-         <span className={cn('flex items-center gap-2 justify-between', list ? 'shrink-0' : 'mb-2')}>
-            {properties.includes('id') && <span className="max-w-36 truncate text-xs text-muted-foreground font-medium">{card.task_id}</span>}
+         className="block w-full overflow-hidden rounded-md border border-border/50 bg-background p-3 text-left shadow-xs transition-colors hover:border-border hover:bg-sidebar-accent/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-500 data-[selected=true]:ring-2 data-[selected=true]:ring-indigo-500 data-[selected=true]:ring-inset dark:data-[selected=true]:ring-indigo-400">
+         <span className="mb-2 flex items-center justify-between gap-2">
+            {properties.includes('id') && <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{card.task_id}</span>}
             <PhaseBadge phase={card.display_phase} detail={host?.phase} />
          </span>
-         <span className={cn('min-w-0 text-sm font-semibold', list ? 'flex-1 truncate' : 'block line-clamp-2')}>{title}</span>
-         {fields.length > 0 && <span className={cn('truncate text-xs text-muted-foreground', list ? 'hidden md:inline' : 'mt-2 block')}>
-            {fields.join(' · ')}
-         </span>}
-         {waiting && <span className="block truncate text-xs text-muted-foreground">{card.display_phase === 'reconciling' ? '受影响的上游' : '等待'} {waiting}</span>}
-         {!list && waitMinutes >= 0 && <span className="block text-xs text-muted-foreground">检查已通过，等待登记 {waitMinutes} 分钟</span>}
-         {!list && card.display_phase === 'blocked' && (host?.failedCriteria || card.reason) &&
-            <span className="block break-words text-xs text-muted-foreground">{host?.failedCriteria || card.reason}</span>}
-         {card.next_step && !list && (
-            <span className="mt-2 flex gap-1.5 items-start text-xs text-muted-foreground">
-               <MoveRight aria-hidden="true" className="size-3.5 shrink-0" />
-               <span className="line-clamp-2">{card.next_step}</span>
+         <span className="mb-3 line-clamp-2 break-words text-sm font-semibold">{title}</span>
+         {(project || summary || waiting || waitMinutes >= 0 || host?.failedCriteria || card.display_phase === 'blocked' && card.reason) && (
+            <span className="mb-3 flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+               {project && <ProjectBadge project={project} />}
+               {summary && <span>计划子任务 {summary.child_count} · 已通过 {summary.passed}</span>}
+               {waiting && <span className="block w-full truncate">{waiting}</span>}
+               {waitMinutes >= 0 && <span>检查已通过，等待登记 {waitMinutes} 分钟</span>}
+               {host?.failedCriteria && <span className="block w-full truncate">宿主待通过项 {host.failedCriteria}</span>}
+               {card.display_phase === 'blocked' && card.reason && !host?.failedCriteria && <span className="block w-full truncate">{card.reason}</span>}
+            </span>
+         )}
+         {(node || responsible || card.next_step) && (
+            <span className="mt-auto flex flex-col gap-1.5 pt-2 text-xs text-muted-foreground">
+               {card.next_step && <span className="flex items-start gap-1.5">
+                  <ArrowRight aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="line-clamp-1 break-all">{card.next_step}</span>
+               </span>}
+               {(node || responsible) && <span className="flex items-center justify-between gap-2">
+                  <span className="truncate">{node}</span>
+                  <span className="truncate">{responsible}</span>
+               </span>}
             </span>
          )}
       </button>

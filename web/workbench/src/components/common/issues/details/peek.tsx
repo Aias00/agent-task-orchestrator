@@ -4,7 +4,8 @@ import type { Card, Target } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { CheckEvidence } from './run-evidence';
-import { CardProperties, CopyLink, DetailNotices, Handoffs } from './issue-details';
+import { CardProperties } from './issue-properties-panel';
+import { CopyLink, DetailNotices, Handoffs } from './issue-details';
 
 export function Peek({ card, href, detail, error, loading, linkFor, close, restoreFocus }: {
    card: Card;
@@ -32,10 +33,10 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
             <div className="space-y-4 px-4 pb-4">
                <div className="flex gap-2 flex-wrap">
                   <Button size="xs" variant="secondary" asChild><a href={href}>完整详情</a></Button>
-                  <CopyLink href={href} />
+                  <CopyLink key={href} href={href} />
                </div>
                {card.next_step && <p className="text-sm">{card.next_step}</p>}
-               <CardProperties card={card} />
+               <CardProperties card={card} parentHref={linkFor({ root_task_id: card.root_task_id, task_id: card.root_task_id })} />
                {loading && <p role="status" className="text-xs">正在读取交接证据…</p>}
                {error && <p role="status" className="text-xs">{error}</p>}
                {detail && <>

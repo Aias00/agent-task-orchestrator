@@ -17,12 +17,11 @@ export default function Header({ title, filters, options, onFilter, onRefresh, s
 }) {
    return (
       <header className="w-full flex flex-col items-center shrink-0">
-         <div className="flex items-center w-full">
-            <HeaderNav title={title} search={filters.search ?? ''} onSearch={(search) => onFilter({ ...filters, search })} />
-            <Button size="xs" variant="ghost" className="mr-3 shrink-0" onClick={onRefresh}>
+         <HeaderNav title={title} search={filters.search ?? ''} onSearch={(search) => onFilter({ ...filters, search })} showSearch={!children}>
+            <Button size="xs" variant="ghost" className="shrink-0" onClick={onRefresh}>
                <RefreshCw aria-hidden="true" className="size-3.5" />刷新
             </Button>
-         </div>
+         </HeaderNav>
          {children ?? <HeaderOptions filters={filters} options={options} onFilter={onFilter} showLayout={showLayout}
             displayContent={displayContent} utility={utility} />}
       </header>

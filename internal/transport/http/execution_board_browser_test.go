@@ -53,6 +53,9 @@ func TestExecutionBoardBrowser(t *testing.T) {
 	alice := cfg.Principals["alice"]
 	alice.Repos = map[ports.RepoAlias]bool{repo.Alias: true}
 	cfg.Principals["alice"] = alice
+	reader := cfg.Principals["reader"]
+	reader.Scopes = map[ports.Scope]bool{ports.ScopeRead: true}
+	cfg.Principals["reader"] = reader
 	must(local.ConfigureLocal(cfg))
 
 	base := ports.GitOID(strings.Repeat("a", 40))
@@ -80,6 +83,8 @@ func TestExecutionBoardBrowser(t *testing.T) {
 	must(err)
 	question, err := local.Local.OpenQuestion(ctx, ports.Question{TaskID: questionTask, Kind: "clarification", Text: "Please answer the synthetic question."}, nil)
 	must(err)
+	acceptanceTask := ports.TaskID("task-00000000000000000000000000000004")
+	seedBrowserAcceptance(t, layout.TasksDB, local, acceptanceTask, base)
 
 	webRoot, err := filepath.Abs("../../../web/workbench")
 	must(err)
@@ -103,12 +108,41 @@ func TestExecutionBoardBrowser(t *testing.T) {
 	script := filepath.Join(webRoot, "tests", "browser-smoke.mjs")
 	cmd := exec.CommandContext(cmdCtx, "node", script, playwright, origin+boardMount+"/",
 		alice.Token, string(parent.Task.ID), string(parent.Children[1].Task.ID), string(taskID), string(runID),
-		string(questionTask), question.Occurrence.ID)
+		string(questionTask), question.Occurrence.ID, reader.Token, string(acceptanceTask))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("browser smoke: %v\n%s", err, out)
 	}
 	t.Log(strings.TrimSpace(string(out)))
+}
+
+func seedBrowserAcceptance(t *testing.T, database string, local *host.Services, taskID ports.TaskID, base ports.GitOID) {
+	t.Helper()
+	ctx := t.Context()
+	spec := json.RawMessage(`{"worker_contract":{"objective":"Synthetic manual acceptance","acceptance":[{"id":"manual","kind":"manual","description":"Review the fixture product."}]}}`)
+	binding := ports.TaskBinding{ID: taskID, Kind: ports.StandaloneTask,
+		Repository: contract.WorkspaceRepository(local.App.WorkspaceDir, "alice", taskID)}
+	if _, err := local.Local.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
+		Summary: ports.TaskSummary{Task: binding}, Spec: ports.FrozenSpec{Document: spec, Base: base, Digest: contract.SHA256(spec)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	run := ports.RunID("run-00000000000000000000000000000004")
+	product := fmt.Sprintf(`{"product_id":%q,"run_id":%q,"base":%q,"commit":%q}`,
+		"product-"+strings.Repeat("a", 64), run, base, base)
+	db, err := sql.Open("sqlite", database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+		VALUES(?,?,'initial','settled','completed',100,200)`, run, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE tasks SET status='awaiting_acceptance',active_run_id=?,product_json=? WHERE id=?`,
+		run, product, taskID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func seedBrowserRun(t *testing.T, database string, local *host.Services, taskID ports.TaskID, runID ports.RunID, base ports.GitOID) {

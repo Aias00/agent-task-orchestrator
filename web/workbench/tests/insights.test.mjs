@@ -34,6 +34,9 @@ test('personal views keep legacy issue fields and re-query current execution fil
    const legacy = { id: 'view-legacy', project_id: project, revision: 1, name: '旧版', layout: 'list', stage: 'backlog', search: 'issue' };
    const display = { ...defaultDisplay, group_by: 'none', sort: 'recent', properties: [], hide_passed: false };
    assert.equal(openSavedView(legacy).route.filters.search, 'issue');
+   assert.equal(defaultDisplay.group_by, 'none');
+   assert.equal(openSavedView(legacy).display.group_by, 'none');
+   assert.equal(openSavedView({ ...legacy, execution: { group_by: 'parent' } }).display.group_by, 'parent');
    const saved = saveView(project, '核对失败', 'board', { search: 'error:CHECK_FAILED', node: 'node-a' }, display, legacy);
    assert.equal(saved.stage, 'backlog');
    assert.equal(saved.search, 'issue');

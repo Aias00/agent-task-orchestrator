@@ -14,7 +14,7 @@ export default function MainLayout({ children, header, sidebar }: MainLayoutProp
          <div className="h-svh min-w-0 overflow-hidden lg:p-2 w-full">
             <main className="lg:border lg:rounded-md overflow-hidden flex flex-col bg-container h-full w-full">
                {header}
-               <div id="workbench-content" className="overflow-auto min-h-0 flex-1 w-full">{children}</div>
+               <div id="workbench-content" className="min-h-0 flex-1 w-full overflow-hidden">{children}</div>
             </main>
          </div>
       </SidebarProvider>

@@ -18,7 +18,7 @@ export default function HeaderOptions({ filters, options, onFilter, showLayout, 
    const { layout, setLayout, hide_passed, setHidePassed, group_by, sort, properties, setPreferences } = useDisplay();
 
    return (
-      <div className="flex w-full flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-6">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 min-h-10 border-b px-3 py-1.5 sm:px-6">
          <div className="flex flex-wrap gap-1.5">
             <Filter label="全部项目" value={filters.project_id} options={options?.projects ?? []}
                onChange={(project_id) => onFilter({ ...filters, project_id })} />
@@ -46,7 +46,7 @@ export default function HeaderOptions({ filters, options, onFilter, showLayout, 
             {(showLayout || displayContent) &&
             <Popover>
                <PopoverTrigger asChild>
-                  <Button variant="outline" size="xs">
+                  <Button variant="ghost" size="xs">
                      <SlidersHorizontal className="size-3.5" />显示
                   </Button>
                </PopoverTrigger>
@@ -57,9 +57,9 @@ export default function HeaderOptions({ filters, options, onFilter, showLayout, 
                         折叠已通过项
                      </label>
                      <label className="flex items-center justify-between gap-2">分组
-                        <select className="rounded border bg-background px-1 py-0.5" value={group_by}
+                        <select aria-label="分组" className="rounded border bg-background px-1 py-0.5" value={group_by}
                            onChange={(event) => setPreferences({ group_by: event.target.value === 'none' ? 'none' : 'parent' })}>
-                           <option value="parent">按父任务</option><option value="none">无分组</option>
+                           <option value="none">{layout === 'board' ? '连续看板' : '无分组'}</option><option value="parent">按父任务</option>
                         </select>
                      </label>
                      <label className="flex items-center justify-between gap-2">当前页排序

@@ -115,7 +115,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    }
 
    if (!current && !state && !busy && !error) return null;
-   return <form className="space-y-2" onSubmit={submit}>
+   return <form className="my-2 space-y-2 rounded-lg border border-border/60 bg-container p-3.5" onSubmit={submit}>
       {current && (!state || state === 'conflict') && <p className="whitespace-pre-wrap break-words text-sm">{current.text}</p>}
       {current && (!state || state === 'conflict') && <>
          <textarea aria-label="答复" value={text} onChange={(event) => {
@@ -219,7 +219,7 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
    }, [reveal, selected]);
    const oldLink = detail && selected && !known.has(selected);
    if (!known.size && !oldLink && !actions) return null;
-   return <section className="space-y-4">
+   return <section className="space-y-4 has-[>*]:mt-6">
       {!!known.size && <h3 className="text-sm font-medium">问题与答复</h3>}
       {oldLink && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
       {[...known.values()].map((question) => {

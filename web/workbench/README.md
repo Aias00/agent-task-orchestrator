@@ -1,6 +1,8 @@
 # ATO 执行工作台
 
-Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。`src/components/ui/{button,sheet,tabs,select}.tsx` 与固定版本逐字一致。布局、侧栏、任务页两行工具栏、卡片和详情沿用 Circle 同名源码的结构。侧栏保留折叠和移动端抽屉，搜索与筛选走 ATO 查询。项目、独立任务和待办使用同一数据入口。许可证随静态包交付。
+Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/tree/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810)。执行页移植了 `components/common/issues/{grouped-issues-view,group-issues,issue-grid,issue-line}.tsx`、`components/layout/headers/issues/` 及侧栏的工作区和待办导航。保留双行工具栏、50px 列头和独立卡片栈。ATO 使用五个固定的 16rem 阶段列，搜索和筛选由服务端执行。默认连续排列，显示菜单可切换父任务泳道，已保存的显式分组优先。可从连续看板空白处拖动圈选卡片，点击空白处或按 Esc 清除。
+
+详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
 
 ## 构建与验收
 
@@ -44,6 +46,6 @@ PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
   sh scripts/run_go_tests.sh -run '^TestExecutionBoardBrowser$' -v
 ```
 
-测试使用临时 SQLite 数据、临时 HOME、回环网络上的 Go HTTP 服务及内置发布包。浏览器仅允许同源请求，校验真实登录、父泳道、列表、键盘 Peek、ETag 刷新、运行证据、通知深链答复及会话撤销。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。
+测试使用临时 SQLite 数据、临时 HOME、回环网络上的 Go HTTP 服务及内置发布包。浏览器校验默认列栈、圈选、筛选零态、分页、父任务泳道、列表依赖摘要、窄屏横滚、宽屏双栏、Peek 的焦点与运行切换、原任务页的操作者及只读权限、通知深链答复和会话撤销。设置 `ATO_BOARD_SCREENSHOTS_DIR` 可把默认看板、圈选和宽屏双栏详情的 PNG 写到指定目录。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。
 
 宿主可通过 `go test -count=1 ./internal/integrationtests -run '^TestExecutionWorkbenchFlow' -v` 核验实际 `ato serve`、静态包、SQLite 权威数据、父调度器和宿主执行器。夹具使用合成 worker 和临时 Git 仓库。带上同样的 Playwright 环境变量时，另核对真实浏览器渲染的 13/15 泳道和等待登记的成员深链。

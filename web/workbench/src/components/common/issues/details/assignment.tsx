@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button';
 import type { FrozenInstructions, InputPage, InputProgress } from '@/insights-data';
 import { useBoard } from '@/use-board';
 import { PlannedHandoffs } from './preflight';
-import { timeLabel } from './run-evidence';
+import { timeLabel } from './activity-feed';
+import { PhaseBadge } from '../issue-grid';
 
 type Reject = (error: unknown) => void;
 
@@ -172,18 +173,23 @@ export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDen
    }, [continuation.accessDenied, continuation.error, onDenied]);
    const page = trail.length ? continuation.page?.groups[0] : lane;
    const { summary } = lane;
-   return <section className="space-y-3">
-      <h3 className="font-medium">父任务分工</h3>
+   return <section className="space-y-2">
+      <h3 className="mb-1 text-sm font-medium">父任务分工 <span className="text-muted-foreground">{summary.passed}/{summary.child_count}</span></h3>
       <p className="text-xs">计划子任务 {summary.child_count} · 并发上限 {summary.max_parallel} · 运行 {summary.execution_count} · Worker 启动观测 {summary.worker_starts ?? '未知'}</p>
       <p className="text-xs">活跃 {summary.active_workers ?? '未知'} · 已观测成员 {summary.observed_members}</p>
       {summary.waiting_on && <p className="break-all text-xs">
          等待 {[summary.waiting_on.task_id, phaseInfo(summary.waiting_on.display_phase)[1],
             responsibleLabel(summary.waiting_on.responsible), summary.waiting_on.reason].filter(Boolean).join(' · ')}
       </p>}
-      <ul className="divide-y rounded border">
-         {page?.cards.map((card) => <li key={card.task_id} className="space-y-2 p-3">
-            <a href={linkFor(card)} className="block break-words text-sm font-medium underline">{card.title}</a>
-            <p className="text-xs">{[card.kind === 'final' ? '最终验收' : card.child_key, phaseInfo(card.display_phase)[1], card.node, card.reason].filter(Boolean).join(' · ')}</p>
+      <ul className="flex flex-col border-t border-border/50">
+         {page?.cards.map((card) => <li key={card.task_id} className="min-w-0 space-y-2 border-b border-border/50 pb-2">
+            <a href={linkFor(card)} className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-1 py-1 text-sm hover:bg-sidebar/50">
+               <PhaseBadge phase={card.display_phase} />
+               <span className="shrink-0 text-xs font-medium text-muted-foreground">{card.kind === 'final' ? '最终验收' : card.child_key}</span>
+               <span className="min-w-0 break-words font-medium">{card.title}</span>
+               {card.node && <span className="ml-auto break-all text-xs text-muted-foreground">{card.node}</span>}
+            </a>
+            {card.reason && <p className="break-words text-xs">{card.reason}</p>}
             <p className="text-xs">Worker 启动观测 {card.worker_starts ?? '未知'}</p>
             <PlannedHandoffs rows={card.planned_handoffs ?? []} outputs={card.deliverables} />
             <Button size="xs" variant="outline" aria-expanded={expanded === card.task_id}

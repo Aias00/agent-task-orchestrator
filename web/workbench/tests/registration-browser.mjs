@@ -19,6 +19,22 @@ try {
    assert.equal((await page.goto(boardLink)).status(), 401);
    await page.getByLabel('个人凭据').fill(token);
    await Promise.all([page.waitForURL(boardLink), page.getByRole('button', { name: '登录' }).click()]);
+   const board = page.getByRole('region', { name: '执行阶段看板' });
+   const ended = board.getByRole('region', { name: '已结束', exact: true });
+   const passed = ended.getByRole('button', { name: /^预览 member-(0[1-9]|1[0-3])$/ });
+   await passed.first().waitFor();
+   assert.equal(await passed.count(), 13);
+   const heading = await ended.getByRole('heading').boundingBox();
+   assert.ok(await ended.locator(':scope > div').evaluate((stack) => {
+      stack.scrollTop = stack.scrollHeight;
+      return stack.scrollTop > 0;
+   }));
+   assert.deepEqual(await ended.getByRole('heading').boundingBox(), heading);
+   assert.equal(await board.getByRole('region', { name: '校验中' }).locator(':scope > div').evaluate((stack) => stack.scrollTop), 0);
+
+   await page.getByRole('button', { name: '显示', exact: true }).click();
+   await page.getByLabel('分组', { exact: true }).selectOption('parent');
+   await page.keyboard.press('Escape');
    const lane = page.getByRole('region', { name: 'flow-large' });
    await lane.getByText('计划子任务 15 · 已通过 13', { exact: true }).waitFor();
    await lane.getByRole('button', { name: '预览 member-14' }).waitFor();
@@ -29,7 +45,7 @@ try {
    assert.equal((await page.reload()).status(), 200);
    await page.getByText('等待父任务登记', { exact: true }).waitFor();
    assert.deepEqual(offOrigin, []);
-   console.log('Circle rendered 13/15 and the awaiting-registration member deep link using only same-origin requests.');
+   console.log('Circle rendered all 13 passed cards in an independently scrolling column, the 13/15 parent lane and the awaiting-registration member deep link.');
 } finally {
    await browser.close();
 }
