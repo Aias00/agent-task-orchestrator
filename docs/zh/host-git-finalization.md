@@ -53,6 +53,9 @@
 | `completed` | 任务分支已核对，有改动的产物已发布到目标分支。可读到 `commit`、`branch`、`product_id`、`verified_run_id` 和本次收尾的 `run_id` |
 
 用 status 查看 product 中的 `host_finalization`，用 trace 查看收尾事件。
+发生冲突时，status 的 `host_finalization.conflict` 保留有界的
+`category`、`frozen_base`、`candidate`、`target_ref`、`target_head`、`paths`、
+`landing_receipt` 和 `recovery`。本地状态沿用既有凭据与路径脱敏规则。
 本地 SQLite 使用既有 run、product JSON 和 event，无需迁移。ref 更新和收尾收据之间
 存在跨存储崩溃窗口。恢复时核对原验收收据、任务引用及目标分支的发布记录。
 若任务引用已更新，宿主可继续未完成的目标分支更新或主工作树同步，避免重复提交。
@@ -69,7 +72,8 @@ STOP 后保留 intent，恢复需要显式 resume。任务分支出现意外提�
 `HOST_GIT_CONFLICT` 表示任务分支异常移动、目标分支合并冲突或主工作树无法安全更新，收尾回执中的 `conflict.category`
 会进一步标记 `text_merge_conflict`、`target_moved`、`retry_exhausted`、`dirty_worktree`、`stale_candidate`
 或 `invalid_candidate`。回执同时保留冻结 base、候选提交、目标引用与目标 head、冲突路径和修复动作。
-可安全处理的纯文本冲突会通过现有 landing repair 工作流重建工作树，worker 解决标记后再运行原有检查。
+只有 `HOST_GIT_CONFLICT` 且 `conflict.category=text_merge_conflict` 会进入现有 landing repair 的 resume 续跑。
+可安全处理的纯文本冲突会重建工作树，worker 解决标记后再运行原有检查。目标移动、脏工作树、候选过期和候选无效仍需按收据中的修复动作处置，不能通过该续跑路径恢复。
 `HOST_GIT_FAILED` 表示 Git 对象准备或发布
 失败。`PRODUCT_CHANGED`、`GUARDRAIL_VIOLATION`、`BINDING_CHANGED`、
 `INVALID_EVIDENCE` 与清理错误指示相应的门禁。修复原因后，resume 创建宿主收尾 run，

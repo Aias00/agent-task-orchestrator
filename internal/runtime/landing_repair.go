@@ -25,9 +25,7 @@ func (r *execution) landingRepair(ctx context.Context, refresh bool) (bool, erro
 		return false, err
 	}
 	var prior *ports.GitCandidate
-	if !refresh && r.task.HostGit != nil && r.task.HostGit.Reason != nil &&
-		(*r.task.HostGit.Reason == ports.ErrLandingRepairRequired ||
-			*r.task.HostGit.Reason == ports.ErrHostGitConflict && r.task.HostGit.Conflict != nil && r.task.HostGit.Conflict.Category == "text_merge_conflict") {
+	if !refresh && landingRepairCandidate(r.task.HostGit) {
 		prior = &r.task.HostGit.Candidate
 	}
 	call, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -64,7 +62,7 @@ func (e *Executor) continueLanding(ctx context.Context, b ports.TaskBinding, set
 	}
 	if row.Stop || row.Summary.Blocker == nil ||
 		(*row.Summary.Blocker != ports.ErrLandingRepairRequired && *row.Summary.Blocker != ports.ErrHostGitConflict) ||
-		(row.HostGit != nil && row.HostGit.Conflict != nil && row.HostGit.Conflict.Category != "text_merge_conflict") ||
+		!landingRepairCandidate(row.HostGit) ||
 		row.HostGit == nil || row.HostGit.Candidate.Run.RunID != settled {
 		return nil
 	}
@@ -87,4 +85,10 @@ func (e *Executor) continueLanding(ctx context.Context, b ports.TaskBinding, set
 		return nil
 	}
 	return errors.Join(err, invalid(ports.ErrRequestUnresolved))
+}
+
+func landingRepairCandidate(h *ports.GitPublication) bool {
+	return h != nil && h.Reason != nil &&
+		(*h.Reason == ports.ErrLandingRepairRequired ||
+			*h.Reason == ports.ErrHostGitConflict && h.Conflict != nil && h.Conflict.Category == "text_merge_conflict")
 }

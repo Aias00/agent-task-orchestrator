@@ -76,6 +76,21 @@ func protectStatusDocument(view *ports.StatusView, protected []string) {
 					out["paths"], _ = json.Marshal(paths)
 				}
 			}
+			if receipt := record.Get[record.Object](conflict, "landing_receipt"); receipt != nil {
+				publicReceipt := record.Object{}
+				for _, key := range []string{"target_ref", "target_commit", "push", "non_fast_forward", "intent"} {
+					if key == "non_fast_forward" {
+						if _, ok := receipt[key]; ok {
+							publicReceipt[key] = receipt[key]
+						}
+					} else if value := record.Get[string](receipt, key); safe(value) {
+						publicReceipt[key] = receipt[key]
+					}
+				}
+				if len(publicReceipt) > 0 {
+					out["landing_receipt"], _ = json.Marshal(publicReceipt)
+				}
+			}
 			if len(out) > 0 {
 				public["conflict"], _ = json.Marshal(out)
 			}

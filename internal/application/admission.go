@@ -472,7 +472,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return err
 		}
 		kind := ports.RunResume
-		if t.HostGit != nil && (t.HostGit.Reason == nil || *t.HostGit.Reason != ports.ErrLandingRepairRequired) {
+		if t.HostGit != nil && !landingRepairContinuation(t.HostGit) {
 			if t.HostGit.State == ports.EffectApplied || a.Executor == nil {
 				return api(ports.ErrNotResumable)
 			}
@@ -546,6 +546,12 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		out.Detail, err = a.await(ctx, *out.RunID)
 	}
 	return out, err
+}
+
+func landingRepairContinuation(h *ports.GitPublication) bool {
+	return h != nil && h.Reason != nil &&
+		(*h.Reason == ports.ErrLandingRepairRequired ||
+			*h.Reason == ports.ErrHostGitConflict && h.Conflict != nil && h.Conflict.Category == "text_merge_conflict")
 }
 
 func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRequest) (ports.ControlReceipt, error) {

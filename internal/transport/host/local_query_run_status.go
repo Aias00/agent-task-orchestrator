@@ -419,6 +419,9 @@ func (q *LocalQueries) addStatusPublication(ctx context.Context, row ports.TaskR
 			"product_id": h.Candidate.Product.ID, "commit": h.RefHead, "candidate_commit": h.Candidate.Commit,
 			"branch": strings.TrimPrefix(h.Candidate.Ref, "refs/heads/"),
 		}
+		if h.Conflict != nil {
+			finalization["conflict"] = landingConflictStatus(h.Conflict)
+		}
 		if pushEnabled {
 			finalization["push"], finalization["push_state"] = push, push
 			receipt := h.Landing
@@ -488,4 +491,23 @@ func (q *LocalQueries) addStatusPublication(ctx context.Context, row ports.TaskR
 		}
 	}
 	return nil
+}
+
+func landingConflictStatus(conflict *ports.LandingConflict) map[string]any {
+	if conflict == nil {
+		return nil
+	}
+	out := map[string]any{
+		"category":    conflict.Category,
+		"frozen_base": conflict.FrozenBase,
+		"candidate":   conflict.Candidate,
+		"target_ref":  conflict.TargetRef,
+		"target_head": conflict.TargetHead,
+		"paths":       conflict.Paths,
+		"recovery":    conflict.Recovery,
+	}
+	if conflict.Receipt != nil {
+		out["landing_receipt"] = conflict.Receipt
+	}
+	return out
 }
