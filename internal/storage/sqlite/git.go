@@ -66,12 +66,25 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 	if !passed || attempt < 1 {
 		return "", record.Error(ports.ErrChecksRequired)
 	}
+	workerRun, workerAttempt := verified, attempt
+	recovery, e := readVerificationRecheck(ctx, tx, task, verified)
+	if e != nil {
+		return "", e
+	}
+	if recovery != nil {
+		// A recovery run inherits worker provenance only for the candidate
+		// that the worker handed to the host before its environment failed.
+		if recovery.Product != p.ID || recovery.WorkerRun == "" || recovery.WorkerAttempt < 1 {
+			return "", record.Error(ports.ErrInvalidEvidence)
+		}
+		workerRun, workerAttempt = recovery.WorkerRun, recovery.WorkerAttempt
+	}
 	var worker bool
 	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events started JOIN events finished ON started.task_id=finished.task_id
 		AND started.run_id=finished.run_id AND started.id<finished.id
 		WHERE started.task_id=? AND started.run_id=? AND started.kind='worker_started' AND finished.kind='worker_finished'
 		AND json_extract(started.detail_json,'$.attempt')=? AND json_extract(finished.detail_json,'$.attempt')=?
-		AND json_extract(finished.detail_json,'$.status')='completed')`, task, verified, attempt, attempt).Scan(&worker); e != nil {
+		AND json_extract(finished.detail_json,'$.status')='completed')`, task, workerRun, workerAttempt, workerAttempt).Scan(&worker); e != nil {
 		return "", e
 	}
 	if !worker {
@@ -393,6 +406,9 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 		return e
 	}
 	if _, e = s.event(ctx, tx, t.Summary.Task.ID, &h.Run, "host_git_finalization", h); e != nil {
+		return e
+	}
+	if e = s.markBoardPhase(ctx, tx, t.Summary.Task.ID); e != nil {
 		return e
 	}
 	if o.Notify != nil && state == "completed" {

@@ -273,6 +273,19 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 		if q.View.Project != "" && q.View.Project != q.Project {
 			break
 		}
+		if e := q.View.Execution; e != nil {
+			filters := map[string]any{}
+			for key, value := range map[string]string{
+				"display_phase": string(e.DisplayPhase), "responsible": string(e.Responsible), "node": string(e.Node),
+			} {
+				if value != "" {
+					filters[key] = value
+				}
+			}
+			if _, err := validate.ExecutionBoardQuery(filters); err != nil {
+				return nil, err
+			}
+		}
 		q.View.Project = q.Project
 		return a.SaveView(ctx, c, q.Key, q.View)
 	case catalog.PersonalInbox:

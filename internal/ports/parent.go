@@ -6,10 +6,17 @@ import (
 )
 
 type ChildDefinition struct {
-	Name      string
-	DependsOn []string
-	Execution *NodeID
-	Spec      FrozenSpec
+	Name         string
+	DependsOn    []string
+	Execution    *NodeID
+	Spec         FrozenSpec
+	Deliverables []string
+	Consumes     []DeliverableConsumption
+}
+
+type DeliverableConsumption struct {
+	ChildKey    string `json:"child_key"`
+	Deliverable string `json:"deliverable"`
 }
 
 type ParentDefinition struct {

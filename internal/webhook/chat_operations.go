@@ -43,6 +43,13 @@ func isOperationCommand(s string) bool { _, _, ok := parseOperationCommand(s); r
 func chatOperationRoutes() map[ports.Operation]catalog.Route {
 	out := map[ports.Operation]catalog.Route{}
 	for _, r := range catalog.LocalRoutes {
+		switch r.Operation {
+		case ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+			continue
+		}
+		if catalog.LocalOperations[r.Operation].Scope == ports.ScopeHuman {
+			continue
+		}
 		if _, found := out[r.Operation]; !found {
 			out[r.Operation] = r
 		}
@@ -165,8 +172,8 @@ func (w chatWorker) runChatOperation(ctx context.Context, c queuedChat, routes p
 	if strings.HasPrefix(rt.Path, "/api/v1/tasks/{task_id}") {
 		bound := false
 		for alias, route := range routes {
-			if alias == "" && !(route.taskIDs[id] && !meta.Mutation) {
-				matches, err := w.store.bindings(ctx, control{message: c.message, project: route.project}, id, true)
+			if (alias == "" || len(w.cfg.followupRoutes(c.message)) > 0) && !(route.taskIDs[id] && op == ports.OpStatus) {
+				matches, err := w.store.bindings(ctx, control{message: c.message, repo: alias, project: route.project, node: route.node}, id, true)
 				if err != nil {
 					return err
 				}

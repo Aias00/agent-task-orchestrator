@@ -5,8 +5,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -22,16 +24,19 @@ type configFile struct {
 }
 
 type configPrincipal struct {
-	TokenEnv             string              `json:"token_env"`
-	TokenFile            string              `json:"token_file,omitempty"`
-	Scopes               []string            `json:"scopes"`
-	Repositories         []string            `json:"repositories"`
-	TaskWorkspaces       bool                `json:"task_workspaces,omitempty"`
-	WorkspaceOwners      []ports.PrincipalID `json:"task_workspace_owners,omitempty"`
-	WorktreeRepositories []string            `json:"worktree_repositories,omitempty"`
-	DSHSession           ports.DSHSessionID  `json:"dsh_session_id"`
-	LocalMaintenance     bool                `json:"local_task_maintenance,omitempty"`
-	Personal             bool                `json:"personal,omitempty"`
+	TokenEnv              string                                 `json:"token_env"`
+	TokenFile             string                                 `json:"token_file,omitempty"`
+	Scopes                []string                               `json:"scopes"`
+	Repositories          []string                               `json:"repositories"`
+	TaskWorkspaces        bool                                   `json:"task_workspaces,omitempty"`
+	WorkspaceOwners       []ports.PrincipalID                    `json:"task_workspace_owners,omitempty"`
+	WorktreeRepositories  []string                               `json:"worktree_repositories,omitempty"`
+	DSHSession            ports.DSHSessionID                     `json:"dsh_session_id"`
+	LocalMaintenance      bool                                   `json:"local_task_maintenance,omitempty"`
+	NotificationTargets   map[ports.NotificationChannel][]string `json:"notification_targets,omitempty"`
+	FeishuOperator        ports.PrincipalID                      `json:"feishu_operator,omitempty"`
+	FeishuFollowupTargets []string                               `json:"feishu_followup_targets,omitempty"`
+	Personal              bool                                   `json:"personal,omitempty"`
 }
 
 func registerDSHSession(p *auth.Principal, id ports.DSHSessionID, seen map[ports.DSHSessionID]bool) bool {
@@ -139,9 +144,15 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 			}
 			p.WorkspaceOwners[owner] = true
 		}
+		if !configureNotificationTargets(&p, entry.NotificationTargets) || !configureFeishuFollowup(&p, entry.FeishuOperator, entry.FeishuFollowupTargets) {
+			return auth.Config{}, bad
+		}
 		cfg.Principals[p.Name] = p
 	}
 	for _, p := range cfg.Principals {
+		if p.FeishuOperator != "" && !cfg.Principals[p.FeishuOperator].Personal {
+			return auth.Config{}, bad
+		}
 		for owner := range p.WorkspaceOwners {
 			if owner != "@local" {
 				source, ok := cfg.Principals[owner]
@@ -225,4 +236,34 @@ func configuredSecretFile(path string) string {
 		line = strings.TrimSuffix(line, "\r")
 	}
 	return validSecret(strings.Trim(line, " \t"))
+}
+
+func configureNotificationTargets(principal *auth.Principal, targets map[ports.NotificationChannel][]string) bool {
+	for channel, values := range targets {
+		if !principal.Scopes[ports.ScopeRead] || (channel != ports.ChannelFeishu && channel != ports.ChannelCodex) ||
+			len(values) == 0 || len(values) > 64 {
+			return false
+		}
+		for i, target := range values {
+			if !application.ValidNotificationTarget(channel, target) || slices.Contains(values[:i], target) {
+				return false
+			}
+		}
+	}
+	principal.NotificationTargets = targets
+	return true
+}
+
+func configureFeishuFollowup(p *auth.Principal, operator ports.PrincipalID, targets []string) bool {
+	if operator != "" && (!contract.ValidAlias(string(operator)) || p.Personal || p.Scopes[ports.ScopeHuman] || !p.Scopes[ports.ScopeRead]) ||
+		len(targets) > 64 || len(targets) > 0 && (!p.Scopes[ports.ScopeRead] || !p.Personal && operator == "") {
+		return false
+	}
+	for i, target := range targets {
+		if !application.ValidNotificationTarget(ports.ChannelFeishu, target) || slices.Contains(targets[:i], target) {
+			return false
+		}
+	}
+	p.FeishuOperator, p.FeishuFollowupTargets = operator, targets
+	return true
 }

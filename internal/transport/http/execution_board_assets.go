@@ -1,0 +1,149 @@
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const executionBoardManifest = ".vite/manifest.json"
+
+type viteChunk struct {
+	File           string   `json:"file"`
+	IsEntry        bool     `json:"isEntry"`
+	Imports        []string `json:"imports"`
+	DynamicImports []string `json:"dynamicImports"`
+	CSS            []string `json:"css"`
+	Assets         []string `json:"assets"`
+}
+
+// ExecutionBoardAssets holds one Vite release rooted at dist.
+type ExecutionBoardAssets struct {
+	files   fs.FS
+	public  map[string]bool
+	entry   string
+	preload []string
+	css     []string
+}
+
+var boardAssetPath = regexp.MustCompile(`^assets/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`)
+var boardAssetHash = regexp.MustCompile(`-[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9]+$`)
+
+// LoadExecutionBoardAssets accepts Vite's default manifest and HTML entry key.
+// The server supplies the HTML shell. Only manifest-listed release files are served.
+func LoadExecutionBoardAssets(files fs.FS) (*ExecutionBoardAssets, error) {
+	raw, err := fs.ReadFile(files, executionBoardManifest)
+	if err != nil {
+		return nil, err
+	}
+	var chunks map[string]viteChunk
+	if err := json.Unmarshal(raw, &chunks); err != nil {
+		return nil, fmt.Errorf("execution board manifest: %w", err)
+	}
+	entry, ok := chunks["index.html"]
+	if !ok || !entry.IsEntry || !strings.HasSuffix(entry.File, ".js") {
+		return nil, errors.New("execution board manifest has no index.html JavaScript entry")
+	}
+	board := &ExecutionBoardAssets{files: files, entry: entry.File, public: make(map[string]bool)}
+	for _, chunk := range chunks {
+		paths := slices.Concat([]string{chunk.File}, chunk.CSS, chunk.Assets)
+		for _, file := range paths {
+			if !boardAssetPath.MatchString(file) {
+				return nil, fmt.Errorf("invalid execution board asset %q", file)
+			}
+			info, err := fs.Stat(files, file)
+			if err != nil || !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("execution board asset %q is unavailable", file)
+			}
+			board.public[file] = true
+		}
+		for _, dependency := range slices.Concat(chunk.Imports, chunk.DynamicImports) {
+			if _, ok := chunks[dependency]; !ok {
+				return nil, fmt.Errorf("missing execution board dependency %q", dependency)
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	var collect func(string)
+	collect = func(key string) {
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		chunk := chunks[key]
+		for _, dependency := range chunk.Imports {
+			collect(dependency)
+		}
+		if key != "index.html" && !slices.Contains(board.preload, chunk.File) {
+			board.preload = append(board.preload, chunk.File)
+		}
+		for _, file := range chunk.CSS {
+			if !slices.Contains(board.css, file) {
+				board.css = append(board.css, file)
+			}
+		}
+	}
+	collect("index.html")
+	// Vite can publish the single CSS bundle as its own manifest chunk when
+	// cssCodeSplit is disabled.
+	for _, file := range slices.Sorted(maps.Keys(board.public)) {
+		if strings.HasSuffix(file, ".css") && !slices.Contains(board.css, file) {
+			board.css = append(board.css, file)
+		}
+	}
+	return board, nil
+}
+
+func (a *ExecutionBoardAssets) serve(w http.ResponseWriter, r *http.Request, file string) {
+	if a == nil || !a.public[file] {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := a.files.Open(file)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	content, seekable := f.(io.ReadSeeker)
+	if err != nil || !info.Mode().IsRegular() || !seekable {
+		http.NotFound(w, r)
+		return
+	}
+	if boardAssetHash.MatchString(path.Base(file)) {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
+	// Serve through Read and Seek so sandboxed hosts do not need the
+	// platform's file-to-socket sendfile operation.
+	http.ServeContent(w, r, file, info.ModTime(), struct{ io.ReadSeeker }{content})
+}
+
+var boardPage = template.Must(template.New("execution-board").Parse(`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ATO 执行工作台</title>
+{{if .Entry}}
+<meta name="ato-board-base" content="{{.Mount}}"><meta name="ato-api-base" content="{{.API}}">
+<meta name="ato-board-actions" content="{{.Actions}}">
+<meta name="ato-board-read-views" content="{{.ReadViews}}"><meta name="ato-board-save-views" content="{{.SaveViews}}">
+<meta name="ato-board-validate" content="{{.Validate}}">
+{{range .Preload}}<link rel="modulepreload" href="{{$.Mount}}{{.}}">{{end}}
+{{range .CSS}}<link rel="stylesheet" href="{{$.Mount}}{{.}}">{{end}}
+<script type="module" src="{{.Mount}}{{.Entry}}"></script>
+{{end}}</head>
+<body>{{if .Entry}}<div id="root"></div>{{else}}
+<main><h1>ATO 执行工作台</h1>
+{{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
+<form method="post"><input type="hidden" name="action" value="login">
+<label>个人凭据 <input name="credential" type="password" required></label>
+<button type="submit">登录</button></form></main>
+{{end}}</body></html>`))

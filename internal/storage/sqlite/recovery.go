@@ -225,6 +225,9 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 			WHERE id=? AND revision=?`, state, code, "Inspect the reconciliation and request a separate resume if authorized.", record.Now(), r.Run.Task.ID, t.Revision); e != nil {
 			return e
 		}
+		if e = s.markBoardPhase(ctx, tx, r.Run.Task.ID); e != nil {
+			return e
+		}
 		if e = enqueueConfirmedStop(ctx, tx, t, state); e != nil {
 			return e
 		}

@@ -153,6 +153,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		out.Execution.Environment = nil
 		out.Execution.CheckProgress = nil
+		out.Execution.Verification = record.Get[*ports.VerificationLedger](document, "verification_ledger")
 		out.Quota = nil
 		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)
@@ -383,6 +384,9 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	}
 	out.Execution.Inputs = inputs
 	out.Execution.Environment = observed.Execution.Environment
+	if observed.Execution.Verification != nil {
+		out.Execution.Verification = observed.Execution.Verification
+	}
 	if progress := observed.Execution.CheckProgress; progress != nil {
 		bind := func(check *ports.CheckExecution) *ports.CheckExecution {
 			if check == nil || check.Task != local || check.Run != run || !record.Equal(check.Generation, generation) {
@@ -782,6 +786,13 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
 			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, err
+		case "spec":
+			if q.ParentSpecOnly {
+				view, err := presentation.New().SpecEvidence(publicTask(b), p.Definition.Spec, p.Definition.Digest)
+				view.Document = publicDocument(view.Document)
+				return view, err
+			}
+			return s.aggregateEvidence(ctx, c, *p, q, section)
 		case "usage", "incidents", "run_usage", "execution_timeline", "checks":
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
@@ -795,6 +806,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
 		member := *ch
+		if section != string(ports.EvidenceSpec) {
+			member = parent.VisibleMemberManifest(ctx, s.Auth, c, *p, member)
+		}
 		member.Task = publicTask(b)
 		view, err := presentation.New().MemberEvidence(p, member, ports.EvidenceSection(section))
 		view.Document = publicDocument(view.Document)
@@ -946,13 +960,23 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if err != nil {
 		return out, err
 	}
-	if p == nil {
+	if q.CurrentOnly && p != nil && ch == nil {
+		return out, contract.Error(ports.ErrParentTaskControl, nil)
+	}
+	if p == nil || q.CurrentOnly && ch != nil {
 		data, err := s.readBound(ctx, binding, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
 		if err != nil {
 			return out, err
 		}
 		if data.Inbox == nil {
 			return out, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		if q.CurrentOnly && ch != nil {
+			for _, question := range data.Inbox.Items {
+				if question.TaskID != ch.Task.ID || !record.Equal(question.RunID, ch.RunID) {
+					return out, contract.Error(ports.ErrNodeProtocolError, nil)
+				}
+			}
 		}
 		data.Inbox.InboxTask = &binding.ID
 		for i := range data.Inbox.Items {

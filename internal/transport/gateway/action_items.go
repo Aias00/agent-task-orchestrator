@@ -12,6 +12,7 @@ func (g *Gateway) queryActionItems(ctx context.Context, c ports.Caller, args map
 		return nil, missing("ActionItemsReader")
 	}
 	var req ports.ActionItemsRequest
+	req.QuestionsOnly = args["questions_only"] == true || args["questions_only"] == "true"
 	if value, ok := args["repo"].(string); ok {
 		id := ports.RepoAlias(value)
 		req.Repo = &id

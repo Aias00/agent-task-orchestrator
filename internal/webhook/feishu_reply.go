@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -18,11 +19,14 @@ const feishuAPI = "https://open.feishu.cn/open-apis"
 type feishuReplies struct {
 	app, secret string
 	client      *http.Client
+	mu          sync.Mutex
 	token       string
 	refreshAt   time.Time
 }
 
 func (f *feishuReplies) tenantToken(ctx context.Context) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	now := time.Now()
 	if now.Before(f.refreshAt) {
 		return f.token
@@ -96,4 +100,22 @@ func (f *feishuReplies) post(ctx context.Context, path, token string, body map[s
 	}
 	raw, err = io.ReadAll(io.LimitReader(resp.Body, maxReceiptBytes+1))
 	return err == nil && len(raw) <= maxReceiptBytes && decodeObject(raw, dst)
+}
+
+func (f *feishuReplies) sendNotice(ctx context.Context, token, kind, id, delivery, text string) string {
+	content, _ := json.Marshal(map[string]string{"text": text})
+	body := map[string]string{"receive_id": id, "msg_type": "text", "content": string(content), "uuid": delivery[:32]}
+	var result struct {
+		Code *int `json:"code"`
+		Data struct {
+			ID   string `json:"message_id"`
+			Chat string `json:"chat_id"`
+		} `json:"data"`
+	}
+	if !f.post(ctx, "/im/v1/messages?receive_id_type="+kind, token, body, &result) ||
+		result.Code == nil || *result.Code != 0 || !feishuID(result.Data.ID, "om_") ||
+		kind == "chat_id" && result.Data.Chat != id {
+		return ""
+	}
+	return result.Data.ID
 }

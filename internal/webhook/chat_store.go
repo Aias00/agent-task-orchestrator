@@ -20,6 +20,7 @@ const (
 type queuedChat struct {
 	message
 	key, scope, previous string
+	contextMessageID     string
 	admittedAt           int64
 	cleanupProgress      []byte
 }
@@ -58,12 +59,13 @@ func (s *store) admitChat(ctx context.Context, m message, cfg *chatSettings, rou
 	if err != nil {
 		return false, err
 	}
+	a.chatScope = scope
 	if err := insertAdmission(ctx, tx, a, now); err != nil {
 		return false, err
 	}
 	// A conflict or redelivery never changes the first scope, input or link.
 	_, err = tx.ExecContext(ctx, `UPDATE jobs SET chat_scope=?,chat_previous=?,chat_prompt=?,request=X''
-		WHERE key=? AND kind='chat' AND chat_scope=''`, scope, previous, m.material, key)
+		WHERE key=? AND kind='chat' AND chat_prompt=''`, scope, previous, m.material, key)
 	if err != nil {
 		return false, err
 	}
@@ -96,6 +98,9 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m message, scope string, n
 	var key string
 	cutoff := now.Add(-chatHistoryAge).UnixMilli()
 	if m.parent == "" && m.root == "" {
+		if m.threaded && !m.direct {
+			return "", nil
+		}
 		err := tx.QueryRowContext(ctx, `SELECT key FROM jobs WHERE chat_scope=? AND chat_prompt<>''
 			AND message_id<>? AND parent_id='' AND root_id='' AND admitted_at>=? ORDER BY rowid DESC LIMIT 1`,
 			scope, m.id, cutoff).Scan(&key)
@@ -111,6 +116,9 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m message, scope string, n
 		if !errors.Is(err, sql.ErrNoRows) {
 			return key, err
 		}
+	}
+	if m.threaded {
+		cutoff = 0
 	}
 	for _, ref := range []string{m.parent, m.root} {
 		if ref == "" {
@@ -140,9 +148,9 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m message, scope string, n
 func (s *store) nextChat(ctx context.Context) (queuedChat, error) {
 	var c queuedChat
 	err := s.db.QueryRowContext(ctx, `SELECT key,chat_scope,chat_previous,provider,tenant,app,message_id,chat_id,sender_id,
-		direct,chat_prompt,admitted_at,request FROM jobs WHERE kind='chat' AND state='pending' ORDER BY rowid LIMIT 1`).
+		direct,chat_prompt,admitted_at,request,conversation_id FROM jobs WHERE kind='chat' AND state='pending'`+feishuJobOrder+` ORDER BY rowid LIMIT 1`).
 		Scan(&c.key, &c.scope, &c.previous, &c.provider, &c.tenant, &c.app, &c.id, &c.chat, &c.sender,
-			&c.direct, &c.material, &c.admittedAt, &c.cleanupProgress)
+			&c.direct, &c.material, &c.admittedAt, &c.cleanupProgress, &c.conversation)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -153,7 +161,32 @@ func (s *store) chatHistory(ctx context.Context, c queuedChat) ([]chatLine, erro
 	type turn struct{ prompt, answer string }
 	var history []turn
 	cutoff := time.UnixMilli(c.admittedAt).Add(-chatHistoryAge).UnixMilli()
+	if c.conversation != "" {
+		rows, err := s.db.QueryContext(ctx, `SELECT chat_prompt,chat_answer FROM jobs
+			WHERE conversation_id=? AND chat_scope=? AND chat_prompt<>'' AND chat_answer<>'' AND admitted_at>=?
+			AND rowid<(SELECT rowid FROM jobs WHERE key=?) ORDER BY rowid DESC LIMIT ?`,
+			c.conversation, c.scope, cutoff, c.key, chatHistoryTurns)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t turn
+			if err := rows.Scan(&t.prompt, &t.answer); err != nil {
+				return nil, err
+			}
+			if !isOperationCommand(t.prompt) {
+				history = append(history, t)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
 	previous := c.previous
+	if c.conversation != "" {
+		previous = ""
+	}
 	for i := 0; i < chatHistoryTurns && previous != ""; i++ {
 		var t turn
 		err := s.db.QueryRowContext(ctx, `SELECT chat_prompt,chat_answer,chat_previous FROM jobs
@@ -195,8 +228,9 @@ func (s *store) dispatchChat(ctx context.Context, c queuedChat, r route, materia
 		return err
 	}
 	answer := "我已把这项请求交给 ATO 受理，稍后会在这里回复受理情况。"
-	return expectOne(s.db.ExecContext(ctx, `UPDATE jobs SET kind='',repo=?,project_id=?,route_node=?,request=?,notify=1,chat_answer=?,updated_at=?
-		WHERE key=? AND kind='chat' AND state='pending'`, r.repo, a.project, a.node, a.request, answer, now.UnixMilli(), c.key))
+	return expectOne(s.db.ExecContext(ctx, `UPDATE jobs SET kind='',repo=?,project_id=?,route_node=?,request=?,notify=1,
+		chat_answer=?,chat_context_message_id=?,updated_at=? WHERE key=? AND kind='chat' AND state='pending'`,
+		r.repo, a.project, a.node, a.request, answer, c.contextMessageID, now.UnixMilli(), c.key))
 }
 
 func completionReplyKey(key string) (string, error) {

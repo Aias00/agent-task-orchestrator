@@ -1,0 +1,79 @@
+package ports
+
+import "context"
+
+const (
+	OpBoardNotificationRead  Operation = "board_notification_read"
+	OpBoardNotificationRoute Operation = "board_notification_route"
+	OpBoardNotificationSend  Operation = "board_notification_send"
+)
+
+type NotificationChannel string
+
+const (
+	ChannelCodex          NotificationChannel = "codex"
+	ChannelFeishu         NotificationChannel = "feishu"
+	ChannelWorkbenchInbox NotificationChannel = "workbench_inbox"
+)
+
+type BoardNoticeKind string
+
+const (
+	BoardNoticeQuestion   BoardNoticeKind = "question"
+	BoardNoticeAcceptance BoardNoticeKind = "manual_acceptance"
+	BoardNoticeBlocked    BoardNoticeKind = "blocked"
+	BoardNoticeCompleted  BoardNoticeKind = "completed"
+	BoardNoticeStopped    BoardNoticeKind = "stopped"
+	BoardNoticeFailed     BoardNoticeKind = "failed"
+)
+
+type NotificationRoute struct {
+	ID      string              `json:"route_id"`
+	Owner   PrincipalID         `json:"-"`
+	Root    TaskID              `json:"root_task_id"`
+	Task    TaskID              `json:"task_id"`
+	Channel NotificationChannel `json:"channel"`
+	Target  string              `json:"target"`
+	Events  []BoardNoticeKind   `json:"events"`
+	Revoked bool                `json:"revoked"`
+}
+
+type BoardNoticeState string
+
+const (
+	BoardNoticePending   BoardNoticeState = "pending"
+	BoardNoticeUncertain BoardNoticeState = "uncertain"
+	BoardNoticeSent      BoardNoticeState = "sent"
+	BoardNoticeCancelled BoardNoticeState = "cancelled"
+)
+
+// BoardNotice is a bounded disclosure. External consumers use ID as the
+// delivery idempotency key and Attempt to bind a confirmation to Begin.
+type BoardNotice struct {
+	ID      string          `json:"delivery_id"`
+	RouteID string          `json:"route_id"`
+	Kind    BoardNoticeKind `json:"kind"`
+	ExecutionBinding
+	ProductID    ProductID                `json:"product_id,omitempty"`
+	Settlement   *ExecutionProductBinding `json:"settlement,omitempty"`
+	OccurrenceID string                   `json:"occurrence_id,omitempty"`
+	Responsible  ExecutionResponsible     `json:"responsible,omitempty"`
+	Reason       ErrorCode                `json:"reason,omitempty"`
+	State        BoardNoticeState         `json:"state"`
+	Attempt      string                   `json:"attempt_id,omitempty"`
+	Receipt      string                   `json:"receipt_id,omitempty"`
+	Path         string                   `json:"path"`
+}
+
+// BoardNotificationStore persists routes and arbitrates transitions. Advance
+// checks the old state and attempt, and requires an active route for send intent.
+type BoardNotificationStore interface {
+	PutNotificationRoute(context.Context, NotificationRoute) (NotificationRoute, error)
+	NotificationRoute(context.Context, string) (NotificationRoute, error)
+	NotificationRoutes(context.Context, PrincipalID, NotificationChannel, string, int) ([]NotificationRoute, error)
+	RevokeNotificationRoute(context.Context, PrincipalID, string) (bool, error)
+	PutBoardNotice(context.Context, BoardNotice) (BoardNotice, error)
+	BoardNotice(context.Context, string, string) (BoardNotice, error)
+	BoardNoticeReceipts(context.Context, string, BoardNoticeState, string, int) ([]BoardNotice, error)
+	AdvanceBoardNotice(context.Context, BoardNotice, BoardNotice) (bool, error)
+}

@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -32,8 +33,10 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 	call, cancel := rpc(ctx)
 	defer cancel()
 	var id *ports.TaskID
+	var currentRun *ports.RunID
+	var closed bool
 	if req.Target == nil {
-		if !trustedLocal(c) || a.NodeStore {
+		if req.CurrentOnly || !trustedLocal(c) || a.NodeStore {
 			return page, api(ports.ErrForbidden)
 		}
 		if _, err := a.authorize(call, c, ports.OpInbox, nil, nil, nil); err != nil {
@@ -48,6 +51,13 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 			return page, api(ports.ErrTaskControlUnsupported)
 		}
 		id = &t.Summary.Task.ID
+		if req.CurrentOnly {
+			closed = t.Stop || slices.Contains([]ports.TaskState{"completed", "stopped", "cancelled", "awaiting_acceptance"}, t.Summary.State)
+			currentRun, err = a.Rows.ActiveRunID(call, *id)
+			if err != nil {
+				return page, err
+			}
+		}
 	}
 	var cursor int64
 	limit := 100
@@ -63,13 +73,18 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 	open := "open"
 	var rows []ports.Question
 	var err error
-	if id == nil && a.GlobalInboxQuestions != nil {
+	switch {
+	case closed:
+	case id == nil && a.GlobalInboxQuestions != nil:
 		rows, err = a.GlobalInboxQuestions(call)
-	} else {
+	default:
 		rows, err = a.Rows.Questions(call, id, &open)
 	}
 	if err != nil {
 		return page, err
+	}
+	if req.CurrentOnly {
+		rows = slices.DeleteFunc(rows, func(q ports.Question) bool { return !record.Equal(q.RunID, currentRun) })
 	}
 	total := int64(len(rows))
 	page.InboxTotal, page.InboxTask = &total, id

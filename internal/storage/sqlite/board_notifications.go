@@ -1,0 +1,45 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+func (s *Local) BoardNotifications() ports.BoardNotificationStore {
+	return record.NotificationLedger{Run: func(ctx context.Context, write bool, fn func(record.NotificationQuery) error) error {
+		run := s.read
+		if write {
+			run = s.write
+		}
+		return run(ctx, func(tx *sql.Tx) error {
+			err := fn(record.NotificationQuery{
+				Exec: func(query string, args ...any) (int64, error) {
+					res, err := tx.ExecContext(ctx, query, args...)
+					if err != nil {
+						return 0, err
+					}
+					return res.RowsAffected()
+				},
+				Row: func(query string, args ...any) interface{ Scan(...any) error } {
+					return tx.QueryRowContext(ctx, query, args...)
+				},
+				Rows: func(query string, args []any, use func(record.NotificationRows) error) error {
+					rows, err := tx.QueryContext(ctx, query, args...)
+					if err != nil {
+						return err
+					}
+					defer rows.Close()
+					return use(rows)
+				},
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return record.Error(ports.ErrNotFound)
+			}
+			return err
+		})
+	}}
+}

@@ -211,14 +211,25 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		text = strings.TrimSpace(text[len(key):])
 	}
 	in := message{provider: "feishu", tenant: e.Header.Tenant, app: a.app, id: m.ID, chat: m.Chat,
-		sender: s.ID.OpenID, direct: m.ChatType == "p2p"}
+		sender: s.ID.OpenID, direct: m.ChatType == "p2p", source: content.Text}
 	if a.messaging {
 		if (m.Parent != "" && (!feishuID(m.Parent, "om_") || m.Parent == m.ID)) ||
 			(m.Root != "" && (!feishuID(m.Root, "om_") || m.Root == m.ID)) {
 			return delivery{}, errEvent
 		}
 		in.parent, in.root = m.Parent, m.Root
-		word, _ := splitWord(text)
+		word, rest := splitWord(text)
+		switch {
+		case text == "换个话题" && in.direct:
+			in.kind = newTopicCommand
+			return delivery{message: &in}, nil
+		case word == "跟进" && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != ""):
+			in.kind = followupCommand
+			if contract.ValidID(rest, "task") {
+				in.target = rest
+			}
+			return delivery{message: &in}, nil
+		}
 		if a.operations && isOperationCommand(text) && validMaterial(text, maxInputBytes) && (in.direct || mentioned || a.acceptGroupText || in.parent != "" || in.root != "") {
 			in.kind, in.material, in.chatFallback = chatTurn, text, true
 			return delivery{message: &in}, nil

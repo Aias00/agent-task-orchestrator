@@ -540,6 +540,10 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 	}
 	view.Checks, view.Criteria = checks, criteria
+	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
 	if req.VerifyRequirementProduct && view.Execution.Explanation.State != "unknown" {
 		view.RequirementProduct = q.requirementProduct(ctx, row, run)
 	}
@@ -909,6 +913,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
 	if parent != nil && child == nil {
+		if section == ports.EvidenceSpec && req.ParentSpecOnly {
+			return presentation.New().SpecEvidence(binding, parent.Definition.Spec, parent.Definition.Digest)
+		}
 		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}
@@ -1087,9 +1094,15 @@ func (q *LocalQueries) Inbox(ctx context.Context, c ports.Caller, req ports.Inbo
 	if p == nil {
 		return q.App.Inbox(ctx, c, req)
 	}
+	if req.CurrentOnly && child == nil {
+		return ports.Page[ports.Question]{}, contract.Error(ports.ErrParentTaskControl, nil)
+	}
 	members := append(slices.Clone(p.Children), p.Final)
 	if child != nil {
 		members = []ports.ChildSnapshot{*child}
+	}
+	if req.CurrentOnly && (p.Stop || p.Status == "completed" || p.Status == "notifying") {
+		members = nil
 	}
 	return q.inbox(ctx, req.Target.TaskID, members, req.Page)
 }

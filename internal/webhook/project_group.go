@@ -180,7 +180,7 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, chat 
 			} else if !m.direct && (m.parent != "" || m.root != "") && m.target == "" {
 				// A reply in an unrelated group conversation is not addressed to ATO.
 				return nil
-			} else {
+			} else if !(m.threaded && m.kind == inputCommand && m.target != "") {
 				help = conversationHelp
 			}
 		}
@@ -192,6 +192,9 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, chat 
 	job.fingerprint = string(fingerprint)
 	job.notify = m.kind == ""
 	if err = insertAdmission(ctx, tx, job, now); err != nil {
+		return err
+	}
+	if err := freezeFeishuAssociation(ctx, tx, job); err != nil {
 		return err
 	}
 	if help != "" {
