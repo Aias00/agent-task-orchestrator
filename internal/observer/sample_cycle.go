@@ -83,6 +83,8 @@ type sampleDetail struct {
 	StallReady       bool                       `json:"stall_ready,omitempty"`
 	StallRecovered   bool                       `json:"-"`
 	StallComparable  bool                       `json:"stall_comparable,omitempty"`
+
+	WorkerActivity *ports.WorkerActivitySummary `json:"worker_activity,omitempty"`
 }
 
 type alertDetail struct {

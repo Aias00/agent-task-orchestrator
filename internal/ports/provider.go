@@ -131,6 +131,8 @@ type ProviderEvent struct {
 	Native *NativeTurn
 	Input  *LiveInputReceipt
 	Detail JSONDocument
+
+	Activity *WorkerProtocolActivity
 }
 
 type NativeTurn struct {

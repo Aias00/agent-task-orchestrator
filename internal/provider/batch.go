@@ -147,7 +147,19 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	if kind == ports.ProviderCursor && containsSecret(jsonData(argv), secrets) {
 		return workerFailure(ports.WorkerBlocked, "SECRET_IN_ARGUMENTS", "Cursor arguments contain a credential.", nil), nil
 	}
-	result, runErr := a.run(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, prompt), workerExecHooks(req, launch), outer)
+	hooks := workerExecHooks(req, launch)
+	if kind == ports.ProviderCodex {
+		if activity := newCodexActivity(ctx, req, ports.WorkerBatch); activity != nil {
+			prior := hooks.Stdout
+			hooks.Stdout = func(chunk []byte) {
+				if prior != nil {
+					prior(chunk)
+				}
+				activity.stdout(chunk)
+			}
+		}
+	}
+	result, runErr := a.run(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, prompt), hooks, outer)
 	code := executionCode(result, runErr)
 	diagnostic := strings.TrimSpace(string(result.Stderr))
 

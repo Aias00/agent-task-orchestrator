@@ -26,6 +26,7 @@ type rpcError struct {
 func (e rpcError) Error() string { return "app-server RPC rejected the operation" }
 
 type appServer struct {
+	activity       *codexActivity
 	wire           *stdio
 	req            ports.WorkerRequest
 	secrets        []string
@@ -99,6 +100,10 @@ func (s *appServer) receive(ctx context.Context, row object, waiting int) (objec
 	if err := s.noteStart(ctx); err != nil {
 		return nil, err
 	}
+	s.activity.start(s.native.ThreadID, id)
+	if field[string](params, "turnId") == id {
+		s.activity.item(method, field[object](params, "item"))
+	}
 	if s.req.Hooks.Exec.Activity != nil {
 		s.req.Hooks.Exec.Activity()
 	}
@@ -111,6 +116,7 @@ func (s *appServer) receive(ctx context.Context, row object, waiting int) (objec
 		phase := field[string](turn, "status")
 		if phase == "completed" || phase == "failed" || phase == "interrupted" {
 			s.terminal = phase
+			s.activity.end()
 			if failure := field[object](turn, "error"); failure != nil {
 				s.lastError = failure
 			}
@@ -381,6 +387,7 @@ func (s *appServer) work(ctx context.Context, tmp string) error {
 	if err = s.noteStart(ctx); err != nil {
 		return err
 	}
+	s.activity.start(s.native.ThreadID, s.native.TurnID)
 	paused := false
 	var deliveryErr error
 	for s.terminal == "" {
@@ -537,6 +544,7 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 	}
 	wire := openStdio(ctx, child, 1<<20)
 	s := appServer{wire: wire, req: req, secrets: a.secrets(), ticker: time.NewTicker(100 * time.Millisecond)}
+	s.activity = newCodexActivity(ctx, req, ports.WorkerAppServer)
 	defer s.ticker.Stop()
 	defer func() {
 		if cleanupErr := wire.finish(ctx, a.Inspector); cleanupErr != nil {
@@ -549,6 +557,9 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 	runErr := s.work(ctx, grant.TempDir)
 	if errors.Is(runErr, stopRequested) && s.submitted && s.terminal == "" {
 		s.interrupt(ctx)
+	}
+	if s.terminal == "" {
+		s.activity.gap()
 	}
 	if s.terminal != "" {
 		if eventErr := s.event(ctx, "native_turn_terminal", map[string]any{"thread_id": s.native.ThreadID, "turn_id": s.native.TurnID, "status": s.terminal}); eventErr != nil && !errors.Is(runErr, stopRequested) {
