@@ -559,8 +559,11 @@ def main():
     parser.add_argument('--evidence', type=Path, default=ROOT / '.verification/codex-mcp/native')
     args = parser.parse_args()
     if args.verify_evidence:
-        verify(args.verify_evidence)
-        return 0
+        # Keep the caller's evidence path when Go runs from ROOT. Any build
+        # dependencies must already be available locally for offline use.
+        return subprocess.call(['go', 'run', '-buildvcs=false', './cmd/check-codex-mcp',
+                                '--verify-evidence', str(args.verify_evidence.absolute())], cwd=ROOT,
+                               env={**os.environ, 'GOPROXY': 'off', 'GOSUMDB': 'off'})
     os.umask(0o077)
     q = Qualification(args.evidence)
     try:
