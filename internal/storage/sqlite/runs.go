@@ -577,6 +577,22 @@ func (s *Local) SaveProgress(ctx context.Context, p ports.RunProgress) error {
 		if len(p.Stage) == 0 {
 			return nil
 		}
+		if t.Origin.Kind == "cluster" || t.Origin.Kind == "child_task" {
+			stage := boardStage(p.Stage)
+			changed := stage != "" && (t.stage == nil || stage != boardStage(record.Document(*t.stage)))
+			if stage != "" && !changed {
+				if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM events
+					WHERE task_id=? AND run_id=? AND kind='execution_stage_changed')`, p.Run.Task.ID, p.Run.RunID).Scan(&changed); err != nil {
+					return err
+				}
+			}
+			if changed {
+				if _, err := s.event(ctx, tx, p.Run.Task.ID, &p.Run.RunID, "execution_stage_changed",
+					map[string]string{"stage": stage}); err != nil {
+					return err
+				}
+			}
+		}
 		return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET stage_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
 			string(p.Stage), record.Now(), p.Run.Task.ID, t.Revision)
 	})
