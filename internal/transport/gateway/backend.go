@@ -15,6 +15,7 @@ type Backend struct {
 	Resources      ports.ProjectResources
 	Queries        ports.TaskQueries
 	ExecutionBoard application.ExecutionBoard
+	Notifications  application.BoardNotifications
 	Health         ports.ServiceHealth
 	Authorizer     ports.Authorizer
 	Journal        ports.RequestJournal

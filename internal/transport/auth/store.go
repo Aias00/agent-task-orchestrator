@@ -96,6 +96,10 @@ func cloneConfig(cfg Config) Config {
 		p.Repos = maps.Clone(p.Repos)
 		p.WorkspaceOwners = maps.Clone(p.WorkspaceOwners)
 		p.WorktreeRepos = maps.Clone(p.WorktreeRepos)
+		p.NotificationTargets = maps.Clone(p.NotificationTargets)
+		for channel, targets := range p.NotificationTargets {
+			p.NotificationTargets[channel] = slices.Clone(targets)
+		}
 		cfg.Principals[name] = p
 	}
 	cfg.Repositories = maps.Clone(cfg.Repositories)

@@ -149,6 +149,10 @@ func (l Layout) StopObserver(ctx context.Context) (ports.ObserverReport, error) 
 }
 
 func (s *Services) ServeObserver(ctx context.Context) error {
+	return s.ServeObserverWithNotifications(ctx, nil)
+}
+
+func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func(context.Context)) error {
 	if s.Local == nil {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
@@ -187,7 +191,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 	o, err := observer.New(observer.Dependencies{
 		Role: role, Lifetime: ctx, Locks: platform.Locks{},
 		LockPath: filepath.Join(layout.StateRoot, "observer.lock"), Process: process, Rows: s.Local,
-		Parents: parents, ParentProgress: progress, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
+		Parents: parents, ParentProgress: progress, BoardCodex: poll, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
 		Activity: func(task ports.TaskID, run ports.RunID) *time.Time {
 			return runtime.ActivityAt(layout.RuntimeRoot, task, run)
 		},

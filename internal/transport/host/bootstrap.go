@@ -164,6 +164,9 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 		reader.Projects = projects.Repository
 	}
 	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
+	if !s.App.NodeStore {
+		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust)}
+	}
 }
 
 func protectExecutionBoardTitle(ctx context.Context, title string) string {
