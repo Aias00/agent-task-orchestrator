@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -586,32 +587,51 @@ func TestOperationMatrixParentReceipts(t *testing.T) {
 }
 
 func TestOperationMatrixClusterAuthority(t *testing.T) {
-	for _, operation := range []string{"recheck", "cleanup", "ask", "set_reviewer"} {
-		t.Run(operation, func(t *testing.T) {
+	clusterOps := catalog.NetworkOperations(ports.ClusterAuthority)
+	routes := catalog.RoutesFor(clusterOps)
+	for _, tc := range []struct {
+		operation ports.Operation
+		path      string
+		scope     ports.Scope
+	}{
+		{ports.OpRecheck, "recheck", ports.ScopeMaintain},
+		{ports.OpCleanup, "cleanup", ports.ScopeMaintain},
+		{ports.OpAsk, "ask", ports.ScopeControl},
+		{ports.OpSetReviewer, "reviewer", ports.ScopeMaintain},
+	} {
+		t.Run(string(tc.operation), func(t *testing.T) {
 			f := newLocal(t)
 			var out, stderr bytes.Buffer
 			opts := cli.Options{Out: &out, Err: &stderr}
-			code := cli.Run(f.ctx, opts, []string{"cluster", strings.ReplaceAll(operation, "_", "-")})
+			code := cli.Run(f.ctx, opts, []string{"cluster", strings.ReplaceAll(string(tc.operation), "_", "-")})
 			if code != 2 {
-				t.Fatalf("Go exposed a local-only cluster operation: %s", out.String())
+				t.Fatalf("Go CLI accepted cluster maintenance without a config: %s", out.String())
 			}
 			requireReply(t, decode[envelope.Result](t, out.Bytes()), ports.ErrUsage)
-			typed := cluster.Service{}
-			caller := ports.Caller{Authority: ports.ClusterAuthority}
-			var err error
-			switch operation {
-			case "recheck":
-				_, err = typed.Recheck(f.ctx, caller, ports.RecheckRequest{})
-			case "cleanup":
-				_, err = typed.Cleanup(f.ctx, caller, ports.CleanupRequest{})
-			case "ask":
-				_, err = typed.Ask(f.ctx, caller, ports.AskRequest{})
-			case "set_reviewer":
-				_, err = typed.SetReviewer(f.ctx, caller, ports.ReviewerRequest{})
+			if meta := clusterOps[tc.operation]; meta.Scope != tc.scope || !meta.Mutation || meta.MCPTool != "ato_"+string(tc.operation) {
+				t.Fatalf("wrong cluster maintenance tool: %+v", meta)
 			}
-			requireCode(t, err, ports.ErrTaskControlUnsupported)
+			if !slices.Contains(routes, catalog.Route{Method: http.MethodPost, Path: "/api/v1/tasks/{task_id}/" + tc.path, Operation: tc.operation}) {
+				t.Fatalf("missing cluster REST route for %s", tc.operation)
+			}
+			typed := cluster.Service{Auth: cluster.Grants{Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
+				"reader": {Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
+			}}}
+			caller := ports.Caller{Authority: ports.ClusterAuthority, Principal: "reader", Origin: ports.OriginREST}
+			var err error
+			switch tc.operation {
+			case ports.OpRecheck:
+				_, err = typed.Recheck(f.ctx, caller, ports.RecheckRequest{TaskID: taskOne})
+			case ports.OpCleanup:
+				_, err = typed.Cleanup(f.ctx, caller, ports.CleanupRequest{TaskID: taskOne, Confirm: true})
+			case ports.OpAsk:
+				_, err = typed.Ask(f.ctx, caller, ports.AskRequest{TaskID: taskOne, Kind: "confirm", Question: "Proceed?"})
+			case ports.OpSetReviewer:
+				_, err = typed.SetReviewer(f.ctx, caller, ports.ReviewerRequest{TaskID: taskOne})
+			}
+			requireCode(t, err, ports.ErrForbidden)
 			python := decode[matrixReply](t, pythonMatrix(t, map[string]any{"operation": "authority", "cluster": true,
-				"arguments": map[string]any{"operation": operation}}))
+				"arguments": map[string]any{"operation": tc.operation}}))
 			if python != (matrixReply{404, 1, ports.ErrNotFound}) {
 				t.Fatalf("Python cluster facade rejection changed: %+v", python)
 			}

@@ -73,6 +73,9 @@ func sameRunID(a, b *ports.RunID) bool {
 }
 
 func (h *RuntimeHost) Evidence(ctx context.Context, b ports.TaskBinding, req ports.EvidenceRequest) (ports.EvidenceView, error) {
+	if req.Timeline != nil {
+		return ports.EvidenceView{}, contract.Error(ports.ErrForbidden, nil)
+	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
 		return ports.EvidenceView{}, err
@@ -103,6 +106,9 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 	if req.TaskID != b.ID {
 		return out, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
+	if req.TimelineOptions() != nil {
+		return h.readTimeline(ctx, b.ID, req)
+	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
 		return out, err
@@ -112,6 +118,7 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		if req.Status == nil {
 			break
 		}
+		row.Summary.Task.Node, row.Summary.Task.Generation = b.Node, b.Generation
 		row.Summary.Task.Repository.Alias = b.Repository.Alias
 		v, err := h.Queries.status(ctx, *req.Status, row, run)
 		v.Task.Task = b
@@ -148,6 +155,12 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		v, err := h.Queries.Store.ReadReviews(ctx, b.ID, *req.Reviews)
 		out.Reviews = &v
 		return out, err
+	case ports.OpDecisionReceipt:
+		decision, err := h.Queries.Store.ReadDecision(ctx, b.ID, req.DecisionOccurrence)
+		if err == nil {
+			out.Decision = &decision
+		}
+		return out, err
 	case ports.OpInbox:
 		if req.Inbox == nil {
 			break
@@ -158,6 +171,10 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 	case ports.OpEvidence:
 		if req.Evidence == nil {
 			break
+		}
+		if req.Evidence.RunEnvironment != nil {
+			v, err := h.Queries.runEnvironment(ctx, *req.Evidence, b, row, run, runID(run))
+			return ports.NodeEvidence{Evidence: &v}, err
 		}
 		row.Summary.Task = b
 		v, err := h.Queries.evidence(ctx, *req.Evidence, row, run)

@@ -307,12 +307,19 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	copy := *r
 	copy.Binding.Task = ex.Child.Task
 	r = &copy
+	reportForRun := func(state string, p *ports.Product, notIssued, open bool, reason *ports.ErrorCode) (ports.ChildReport, error) {
+		report, err := childReport(state, r, p, inputs, notIssued, open, reason)
+		if err != nil || legacy {
+			return report, err
+		}
+		return withActionItems(report, status)
+	}
 	if !idle || r.State != ports.RunSettled {
 		state := "unknown"
 		if r.State == ports.RunRunning && status.Execution.Current && status.Execution.Activity == ports.ObservationWitnessed {
 			state = "running"
 		}
-		return childReport(state, r, nil, inputs, false, false, status.Task.Blocker)
+		return reportForRun(state, nil, false, false, status.Task.Blocker)
 	}
 	verifiedState := status.Task.State == "completed" || status.Task.State == "awaiting_acceptance" ||
 		status.Task.Blocker != nil && *status.Task.Blocker == "MANUAL_REQUIRED"
@@ -326,7 +333,7 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 			reason := code(err)
 			return childReport("blocked", r, nil, inputs, false, false, &reason)
 		}
-		report, err := childReport("verified", r, &product, inputs, false, false, nil)
+		report, err := reportForRun("verified", &product, false, false, nil)
 		if err != nil {
 			return report, err
 		}
@@ -358,7 +365,7 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	fields := record.Get[record.Object](record.Object{"child": ex.Child.Document}, "child")
 	prior := record.Get[ports.RunID](fields, "resume_from")
 	notIssued := ex.Control.Owner == "" && prior != "" && prior == r.Binding.RunID
-	return childReport(state, r, nil, inputs, notIssued, open, status.Task.Blocker)
+	return reportForRun(state, nil, notIssued, open, status.Task.Blocker)
 }
 
 func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product, legacy bool) error {

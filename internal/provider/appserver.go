@@ -270,6 +270,10 @@ func (s *appServer) initialize(ctx context.Context, tmp string) (object, error) 
 			policy[name] = sandbox[name]
 		}
 	}
+	if err := workerWitness(startup, req, s.wire.child, "codex_thread_start",
+		codexProtocolVersion(field[string](info, "userAgent"), s.secrets)); err != nil {
+		return nil, err
+	}
 	s.native.ThreadID = thread
 	return policy, nil
 }
@@ -479,9 +483,10 @@ func (a Adapter) runAppServer(ctx context.Context, req ports.WorkerRequest, exe 
 		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "Native process ownership is unavailable.", nil), nil
 	}
 	env := setEnvironment(a.env(req.RuntimeDir), map[string]string{"TMPDIR": grant.TempDir})
-	argv := append([]string{exe, "app-server"}, a.codexFlags(grant)...)
+	flags, launch := a.codexLaunch(req, grant)
+	argv := append([]string{exe, "app-server"}, flags...)
 	argv = append(argv, "--listen", "stdio://")
-	child, err := a.Exec.Start(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, ""), req.Hooks.Exec)
+	child, err := a.Exec.Start(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, ""), workerExecHooks(req, launch))
 	if err != nil {
 		code := executionCode(ports.ProcessResult{}, err)
 		out := workerFailure(ports.WorkerBlocked, code, "Codex app-server could not start.", nil)

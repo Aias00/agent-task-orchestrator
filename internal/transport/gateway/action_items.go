@@ -1,0 +1,32 @@
+package gateway
+
+import (
+	"context"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+func (g *Gateway) queryActionItems(ctx context.Context, c ports.Caller, args map[string]any) (any, error) {
+	reader, ok := g.Backend.Queries.(ports.ActionItemsReader)
+	if !ok {
+		return nil, missing("ActionItemsReader")
+	}
+	var req ports.ActionItemsRequest
+	if value, ok := args["repo"].(string); ok {
+		id := ports.RepoAlias(value)
+		req.Repo = &id
+	}
+	if value, ok := args["node"].(string); ok {
+		id := ports.NodeID(value)
+		req.Node = &id
+	}
+	if value, ok := args["parent_task_id"].(string); ok {
+		id := ports.TaskID(value)
+		req.ParentID = &id
+	}
+	req.Cursor, _ = args["cursor"].(string)
+	if value, ok := args["limit"].(int64); ok {
+		req.Limit = int(value)
+	}
+	return reader.ActionItems(ctx, c, req)
+}

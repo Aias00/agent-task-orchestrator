@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -69,10 +70,12 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	env := a.env(req.RuntimeDir)
 	var outer *ports.SandboxRequest
 	var argv []string
+	launch := ports.WorkerLaunchEnvironment{Platform: runtime.GOOS, LocalSocketPolicy: "unsampled", BasicMemory: "unknown"}
 	prompt := req.Prompt
 	readonly := req.Sandbox.Mode == ports.SandboxReadOnly
 	kind := req.Agent.Kind
 	if kind != ports.ProviderCodex {
+		launch.SandboxBackend = "required_outer"
 		outer = &ports.SandboxRequest{Role: ports.ProcessWorker, Provider: kind, Policy: req.Sandbox,
 			Worktree: req.Worktree, RuntimeDir: req.RuntimeDir}
 	}
@@ -84,7 +87,9 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 			return ports.WorkerResult{}, err
 		}
 		env = setEnvironment(env, map[string]string{"TMPDIR": grant.TempDir})
-		argv = append([]string{exe, "exec", "--sandbox", string(req.Sandbox.Mode)}, a.codexFlags(grant)...)
+		flags, selected := a.codexLaunch(req, grant)
+		launch = selected
+		argv = append([]string{exe, "exec", "--sandbox", string(req.Sandbox.Mode)}, flags...)
 		config := codexConfig(req)
 		for _, key := range []string{"approval_policy", "sandbox_workspace_write.network_access", "sandbox_workspace_write.writable_roots", "model", "model_reasoning_effort"} {
 			if value, exists := config[key]; exists {
@@ -140,7 +145,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	if kind == ports.ProviderCursor && containsSecret(jsonData(argv), secrets) {
 		return workerFailure(ports.WorkerBlocked, "SECRET_IN_ARGUMENTS", "Cursor arguments contain a credential.", nil), nil
 	}
-	result, runErr := a.run(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, prompt), req.Hooks.Exec, outer)
+	result, runErr := a.run(ctx, command(ports.ProcessWorker, req.Worktree, env, argv, prompt), workerExecHooks(req, launch), outer)
 	code := executionCode(result, runErr)
 	diagnostic := strings.TrimSpace(string(result.Stderr))
 

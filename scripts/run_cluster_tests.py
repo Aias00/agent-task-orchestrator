@@ -21,6 +21,8 @@ def with_private_database(run_tests, *, tmpdir=None):
     if not all(commands.values()):
         print("Install local PostgreSQL tools before explicitly authorizing this suite; no automatic installation.")
         return 2
+    if sys.platform == "darwin":
+        subprocess.run([sys.executable, "-I", "-S", str(ROOT / "internal/testfixture/postgres/check_ipc.py")], check=True)
     import psycopg
     from psycopg.conninfo import make_conninfo
     import mcp

@@ -53,6 +53,9 @@ func (n *Node) legacyMemberEvidence(ctx context.Context, ex ports.ChildExecution
 	if err != nil {
 		return nil, err
 	}
+	if q := validate.TimelineQuery(args); op == ports.OpTrace && q != nil {
+		return n.legacyMemberTimeline(ctx, ex, q, args)
+	}
 	if ex.Manifest.Base == "" {
 		return map[string]any{"requests": []any{}, "count": 0}, nil
 	}

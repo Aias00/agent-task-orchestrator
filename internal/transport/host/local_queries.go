@@ -3,6 +3,7 @@ package host
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -251,16 +252,18 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
 					return ports.StatusView{}, err
 				}
-				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}}, nil
+				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
+					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch)}, nil
 			}
 			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
 				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {
 				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
 				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
-					Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
+					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch), Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
 			}
 			view, err := q.status(ctx, req, row, active)
 			view.Task.Task = ch.Task
+			view.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
 			view.Task.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
 			return view, err
 		}
@@ -349,12 +352,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		} else {
 			view.Execution.Explanation.State = string(run.State)
 		}
-		inputs, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		inputs, handoff, environment, err := runtime.ReadExecutionView(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
 			return ports.StatusView{}, err
 		}
 		view.Execution.Inputs = inputs
 		view.Execution.Handoff = handoff
+		view.Execution.Environment = environment
 		if handoff != nil {
 			bound := *run
 			bound.Binding.Attempt = handoff.Binding.Attempt
@@ -499,6 +503,15 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		document["product"] = map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
 			"commit": row.Product.Commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
 	}
+	if row.Summary.Task.Kind == ports.StandaloneTask {
+		if o := task.ProductDecision(row, runID(run)); o != nil {
+			raw, err := json.Marshal(o)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			document["acceptance_occurrence"] = json.RawMessage(raw)
+		}
+	}
 	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
 		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {
 		document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
@@ -585,6 +598,9 @@ func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.Trac
 	if err != nil {
 		return ports.TraceView{}, err
 	}
+	if req.Timeline != nil {
+		return q.timelineTrace(ctx, c, binding, binding.ID, req)
+	}
 	row, run, err := q.Store.WatchdogTarget(ctx, binding.ID)
 	if err != nil {
 		return ports.TraceView{}, err
@@ -633,6 +649,12 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	binding, parent, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
 	if err != nil {
 		return ports.EvidenceView{}, err
+	}
+	if req.Timeline != nil {
+		return q.timelineEvidence(ctx, c, binding, binding.ID, req)
+	}
+	if req.RunEnvironment != nil && parent != nil && child == nil {
+		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
 	if parent != nil && child == nil {
 		if section == ports.EvidenceUsage || section == ports.EvidenceIncidents {
@@ -694,7 +716,19 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
-	return q.evidence(ctx, req, row, run)
+	if req.RunEnvironment != nil {
+		expected := runID(run)
+		if child != nil {
+			expected = child.RunID
+		}
+		return q.runEnvironment(ctx, req, binding, row, run, expected)
+	}
+	view, err := q.evidence(ctx, req, row, run)
+	if child != nil && (!record.Equal(runID(run), child.RunID) ||
+		!record.Equal(row.Summary.Task.Generation, &child.Generation) || !record.Equal(row.Summary.Task.ParentID, child.Task.ParentID)) {
+		view.Environment = nil
+	}
+	return view, err
 }
 
 func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.EvidenceView, error) {
@@ -742,10 +776,11 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 		if run == nil {
 			return view, nil
 		}
-		inputs, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		inputs, handoff, environment, err := runtime.ReadExecutionView(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
 			return view, err
 		}
+		view.Environment = environment
 		view.Document, _ = contract.Encode(presentation.ExecutionEvidence(run.Binding.RunID, inputs, handoff))
 	default:
 		if section == ports.EvidenceTrace {
@@ -909,7 +944,7 @@ func (q *LocalQueries) inbox(ctx context.Context, target ports.TaskID, members [
 	open := "open"
 	items := []ports.Question{}
 	for _, member := range members {
-		if member.RunID == nil {
+		if member.RunID == nil && member.Task.ParentID != nil {
 			continue
 		}
 		rows, err := q.Store.Questions(ctx, &member.Task.ID, &open)

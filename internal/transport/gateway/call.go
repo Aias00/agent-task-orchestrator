@@ -175,6 +175,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.queryReceipts(ctx, caller, args)
 	case ports.OpInbox:
 		return g.queryInbox(ctx, caller, args)
+	case ports.OpActionItems:
+		return g.queryActionItems(ctx, caller, args)
 	case ports.OpNodes:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
@@ -250,17 +252,24 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				ReceiptID: args["receipt_id"].(string),
 			})
 		})
+	case ports.OpDecisionReceipt:
+		if g.Backend.Queries == nil {
+			return nil, missing("TaskQueries")
+		}
+		return g.Backend.Queries.DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
 	case ports.OpAnswer:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			return c.Answer(ctx, caller, ports.AnswerRequest{
-				Mutation:   mutationFromArgs(args),
-				QuestionID: ports.RequestID(args["question_id"].(string)),
-				Answer:     args["answer"].(string),
+				Mutation:     mutationFromArgs(args),
+				QuestionID:   ports.RequestID(args["question_id"].(string)),
+				Answer:       args["answer"].(string),
+				OccurrenceID: decisionOccurrenceArg(args),
 			})
 		})
 	case ports.OpAccept:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
-			req := ports.AcceptRequest{Mutation: mutationFromArgs(args)}
+			note, _ := args["evidence"].(string)
+			req := ports.AcceptRequest{Mutation: mutationFromArgs(args), Note: []byte(note), OccurrenceID: decisionOccurrenceArg(args)}
 			if product, ok := args["product_id"].(string); ok {
 				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
 					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
@@ -377,7 +386,7 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.TraceRequest{Target: targetFromArgs(args)}
+	req := ports.TraceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["cursor"].(int64); ok {
 		c := ports.EventID(v)
 		req.Cursor = &c
@@ -429,10 +438,14 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.EvidenceRequest{Target: targetFromArgs(args)}
+	req := ports.EvidenceRequest{Target: targetFromArgs(args), Timeline: validate.TimelineQuery(args)}
 	if v, ok := args["section"].(string); ok {
 		s := ports.EvidenceSection(v)
 		req.Section = &s
+		if s == ports.EvidenceExecution && req.Timeline != nil && req.Timeline.RunID != nil {
+			req.RunEnvironment = &ports.RunEnvironmentSelector{RunID: *req.Timeline.RunID, SourceInstance: req.Timeline.SourceInstance}
+			req.Timeline = nil
+		}
 	}
 	if v, ok := args["cursor"].(int64); ok {
 		req.Cursor = &v
@@ -533,4 +546,9 @@ func sourceFromArgs(repo ports.RepoAlias, raw ports.JSONDocument, args map[strin
 		source.Node = &id
 	}
 	return source
+}
+
+func decisionOccurrenceArg(args map[string]any) string {
+	id, _ := args["occurrence_id"].(string)
+	return id
 }

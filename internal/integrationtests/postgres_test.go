@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -30,6 +31,7 @@ func privatePostgres(t *testing.T) (*pgxpool.Pool, context.Context) {
 	must(t, err)
 	control, err := exec.LookPath("pg_ctl")
 	must(t, err)
+	postgresfixture.RequireIPC(t)
 	// Keep the Unix socket path within platform length limits.
 	socket, err := os.MkdirTemp("/tmp", "ato-it-pg-")
 	must(t, err)
