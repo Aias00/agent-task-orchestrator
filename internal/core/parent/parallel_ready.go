@@ -24,6 +24,10 @@ func (c *checkpoint) parallelReadyOrder(verified map[string]bool) ([]parallelRea
 	if err != nil {
 		return nil, err
 	}
+	return c.rankReady(c.readyCandidates(verified, plan.Priority)), nil
+}
+
+func (c *checkpoint) readyCandidates(verified map[string]bool, priority []string) []parallelReadyChild {
 	facts := make(map[string]task.DependencyFact, len(c.order))
 	for _, name := range c.order {
 		facts[name] = task.DependencyFact{Child: c.child(name), ObservedCurrent: verified[name], Stopped: c.snapshot.Stop}
@@ -31,7 +35,7 @@ func (c *checkpoint) parallelReadyOrder(verified map[string]bool) ([]parallelRea
 
 	var ready []parallelReadyChild
 	// Final is outside the parallel plan. Its gate requires every child.
-	for _, name := range append(plan.Priority, Final) {
+	for _, name := range append(priority, Final) {
 		state := facts[name].Child.State
 		if state != "pending" && state != "retry_pending" {
 			continue
@@ -44,8 +48,12 @@ func (c *checkpoint) parallelReadyOrder(verified map[string]bool) ([]parallelRea
 		ready = append(ready, parallelReadyChild{Name: name,
 			ScopeUnknown: worker.ExpectedWritePaths == nil, ReadScopeUnknown: worker.ExpectedReadPaths == nil})
 	}
+	return ready
+}
+
+func (c *checkpoint) rankReady(ready []parallelReadyChild) []parallelReadyChild {
 	for _, name := range c.order {
-		if occupies(facts[name].Child.State) {
+		if occupies(c.child(name).State) {
 			c.compareReadyScopes(ready, name)
 		}
 	}
@@ -65,7 +73,7 @@ func (c *checkpoint) parallelReadyOrder(verified map[string]bool) ([]parallelRea
 		ready = slices.Delete(ready, i, i+1)
 		c.compareReadyScopes(ready, next.Name)
 	}
-	return ordered, nil
+	return ordered
 }
 
 func (c *checkpoint) compareReadyScopes(ready []parallelReadyChild, peer string) {

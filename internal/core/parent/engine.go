@@ -3,6 +3,7 @@
 package parent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"time"
@@ -21,6 +22,7 @@ type Engine struct {
 	LocalLeases    ports.ParentLeaseAuthority
 	Backend        ports.ChildBackend
 	Integration    ports.ParentIntegration
+	Resources      ParallelResourceSource
 	Completion     func(context.Context, ports.ParentSnapshot) (string, error)
 	RejectMaterial func([]byte) bool
 	repair         *conflictRepair
@@ -88,18 +90,13 @@ func (e *Engine) tick(ctx context.Context, id ports.TaskID, lease *ports.TaskLea
 			}
 		}
 	}
-	for _, name := range c.order {
-		if err = ctx.Err(); err != nil {
-			return err
+	if err = e.dispatchRound(ctx, c, verified); err != nil {
+		// The authority rejected the checkpoint before dispatch. Discard
+		// the tentative attempt and reload it on the next leased tick.
+		if lease != nil && code(err) == ports.ErrRuntimeDraining {
+			return nil
 		}
-		if err = e.dispatch(ctx, c, name, verified); err != nil {
-			// The authority rejected the checkpoint before dispatch. Discard
-			// the tentative attempt and reload it on the next leased tick.
-			if lease != nil && code(err) == ports.ErrRuntimeDraining {
-				return nil
-			}
-			return err
-		}
+		return err
 	}
 	return e.complete(ctx, c, verified)
 }
@@ -461,6 +458,23 @@ func uncertain(err error) bool {
 	return false
 }
 
+func (c *checkpoint) updateBlockers(name string, verified map[string]bool) bool {
+	def := c.definitions[name]
+	facts := make(map[string]task.DependencyFact, len(def.DependsOn))
+	for _, dep := range def.DependsOn {
+		facts[dep] = task.DependencyFact{Child: c.child(dep), ObservedCurrent: verified[dep], Stopped: c.snapshot.Stop}
+	}
+	gate, ready := task.DependencyGate(def, facts, c.snapshot.Stop)
+	var blockers []string
+	for i, fact := range gate {
+		if fact.Reason != "" {
+			blockers = append(blockers, def.DependsOn[i])
+		}
+	}
+	_ = c.nodes[name].Set("blocked_by", blockers)
+	return ready
+}
+
 func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verified map[string]bool) error {
 	ch := c.child(name)
 	state := ch.State
@@ -468,19 +482,7 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 		return e.driveConflict(ctx, c, name, verified)
 	}
 	if state == "pending" || state == "retry_pending" {
-		facts := map[string]task.DependencyFact{}
-		for _, d := range c.definitions[name].DependsOn {
-			facts[d] = task.DependencyFact{Child: c.child(d), ObservedCurrent: verified[d], Stopped: c.snapshot.Stop}
-		}
-		gate, ready := task.DependencyGate(c.definitions[name], facts, c.snapshot.Stop)
-		var blockers []string
-		for i, fact := range gate {
-			if fact.Reason != "" {
-				blockers = append(blockers, c.definitions[name].DependsOn[i])
-			}
-		}
-		_ = c.nodes[name].Set("blocked_by", blockers)
-		if !ready {
+		if !c.updateBlockers(name, verified) {
 			return nil
 		}
 		active := 0
@@ -513,6 +515,12 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 			current, reload := e.checkpoint(ctx, c.snapshot.Task.ID, c.lease)
 			if reload != nil {
 				return reload
+			}
+			// A concurrent STOP or replacement invalidates the observations
+			// behind this attempt. Never copy a rejection onto a newer run.
+			if c.snapshot.Definition.AutoParallel && (current.snapshot.Stop || current.snapshot.Epoch != c.snapshot.Epoch ||
+				!bytes.Equal(current.snapshot.Document, c.snapshot.Document)) {
+				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
 			}
 			*c = *current
 			c.set(name, state, code(err))

@@ -10,15 +10,17 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+type localDiagnosticReader interface {
+	WorkerDiagnosticReceipts(context.Context, *ports.NodeBinding, map[ports.RepoAlias]ports.Repository) ([]ports.WorkerDiagnosticReceipt, error)
+}
+
 // ParallelResourceSource reads existing observations. Inventory is the
 // controller's transactional inventory, never an individual node's RPC.
 type ParallelResourceSource struct {
 	Inventory interface {
 		NodeInventory(context.Context) ([]ports.NodeObservation, error)
 	}
-	Local interface {
-		WorkerDiagnosticReceipts(context.Context, *ports.NodeBinding, map[ports.RepoAlias]ports.Repository) ([]ports.WorkerDiagnosticReceipt, error)
-	}
+	Local localDiagnosticReader
 }
 
 // ParallelResources is a single scheduling observation. A zero LocalParallelism
