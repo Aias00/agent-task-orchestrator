@@ -321,7 +321,9 @@ func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, l
 	}
 	if t.Product != nil && t.Product.Run.RunID == r.Binding.RunID && (!t.Stop || legacy) && verifiedState {
 		product := *t.Product
-		product.Run.Task = ex.Child.Task
+		// The retained product stores the run ID. Recover the attempt and
+		// generation from the matching, settled run that produced it.
+		product.Run = r.Binding
 		if err = b.requirePass(ctx, ex, t, r, &product, legacy); err != nil {
 			reason := code(err)
 			return childReport("blocked", r, nil, inputs, false, false, &reason)

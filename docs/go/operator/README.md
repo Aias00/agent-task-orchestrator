@@ -4,9 +4,9 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 
 ## Local standalone
 
-1. Set `ATO_HOME` to the state directory containing `tasks.db` (same layout as Python v2.4.0).
-2. Optional repository binding: `ATO_REPO_ROOT`, `ATO_REPO_ALIAS`, `ATO_REPO_KEY`.
-3. Run operations against JSON stdout, e.g. `ato status --task-id <id>`, `ato list`, `ato run --repo <alias> --spec @spec.json`.
+1. Set `ATO_HOME` to the root containing `v2/ato.db`, or `tasks.db` for a classic Go layout. Set `CODEX_HOME` to the selected provider state.
+2. Bind an optional repository alias with `ATO_REPO_ROOT`, `ATO_REPO_ALIAS` and `ATO_REPO_KEY`.
+3. Use `ato project validate --repo /absolute/repo --spec ./parent.json` to preview a local parent. Submit it with `ato run --repo /absolute/repo --spec ./parent.json --request-id KEY`. A configured alias uses `--repo @alias`. Replay the same key with the same arguments and use `ato status --task-id ID` to follow the retained task.
 4. Status responses include `progress` (UP-01), `criterion_evidence` / `verification_plan` (UP-07A shadow), and node capability fields when bound (UP-08A).
 
 ## Network REST and MCP

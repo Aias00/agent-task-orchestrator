@@ -10,17 +10,18 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "internal/testfixture/postgres"))
+from check_ipc import fixture_directory, private_postgres
 
 
 def main():
     if sys.version_info < (3, 12) or len(sys.argv) != 1:
-        print("Usage: python3.12 scripts/run_cluster_tests.py (requires PostgreSQL initdb/pg_ctl and .[cluster])")
+        print("Usage: python3.12 scripts/run_cluster_tests.py (requires PostgreSQL server tools and .[cluster])")
         return 2
-    commands = {name: shutil.which(name) for name in ("initdb", "pg_ctl", "createdb")}
+    commands = {name: shutil.which(name) for name in ("initdb", "postgres", "pg_isready", "createdb")}
     if not all(commands.values()):
         print("Install local PostgreSQL tools before explicitly authorizing this suite; no automatic installation.")
         return 2
@@ -30,8 +31,7 @@ def main():
     import httpx2
     import starlette
     # Respect TMPDIR so the disposable database can live on a volume with space.
-    with tempfile.TemporaryDirectory(prefix="ato-pg-") as folder:
-        root = Path(folder).resolve()
+    with fixture_directory("ato-pg-") as root:
         root.chmod(0o700)
         (root / "isolated-cluster-test").write_text("ephemeral synthetic database only\n")
         data = root / "data"
@@ -43,12 +43,8 @@ def main():
             port = sock.getsockname()[1]
         def run(argv):
             return subprocess.run(argv, env=env, check=True, capture_output=True, timeout=60)
-        run([commands["initdb"], "-D", str(data), "-A", "trust", "-U", "ato_test", "--no-locale", "--encoding=UTF8"])
-        started = False
-        try:
-            run([commands["pg_ctl"], "-D", str(data), "-l", str(root / "postgres.log"), "-w", "-o",
-                 f"-h '' -k {root} -p {port} -c max_connections=30", "start"])
-            started = True
+        with private_postgres(data, Path(commands["initdb"]).parent, env, "ato_test", port,
+                              extra=("-c", "max_connections=30")):
             run([commands["createdb"], "-h", str(root), "-p", str(port), "-U", "ato_test", "ato_synthetic"])
             dsn = make_conninfo(host=str(root), port=port, user="ato_test", dbname="ato_synthetic")
             os.environ.clear()
@@ -57,9 +53,6 @@ def main():
             suite = unittest.TestLoader().discover(str(ROOT / "tests" / "cluster"), pattern="test_*.py")
             result = unittest.TextTestRunner(verbosity=2).run(suite)
             return 0 if result.wasSuccessful() and result.testsRun and not result.skipped else 1
-        finally:
-            if started:
-                run([commands["pg_ctl"], "-D", str(data), "-w", "-m", "immediate", "stop"])
 
 
 if __name__ == "__main__":
