@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 )
 
@@ -214,6 +214,12 @@ func TestLandingRepairBudgetAcrossRestarts(t *testing.T) {
 		return ports.LaunchReceipt{State: ports.EffectApplied}, restarted.Execute(ctx, prep)
 	}}
 	r.run(t, "blocked", ports.ErrLandingRepairBlocked)
+	notices, err := r.store.NoticeHistory(r.ctx, taskOne)
+	must(t, err)
+	if len(notices) == 0 {
+		t.Fatal("missing landing repair notice")
+	}
+	requireActionableBody(t, notices[len(notices)-1].Body, "落地修复次数已耗尽", "预算")
 	if launches != 2 || r.workerCalls != 2 || checks != 2 {
 		t.Fatalf("budget was reset across runs: launches=%d workers=%d checks=%d", launches, r.workerCalls, checks)
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 type Executor struct {
@@ -62,6 +63,7 @@ type execution struct {
 	reviewBudget         int
 	reviewContinuation   *ports.ReviewContinuation
 	reviewQuestion       string
+	noticeEvidence       ports.NoticeEvidence
 	priorReview          reviewRepair
 	repairDiff           *ports.AttemptDiff
 	engine               *Executor
@@ -305,6 +307,10 @@ func (r *execution) event(ctx context.Context, kind string, value any) error {
 	if err != nil {
 		return err
 	}
+	return r.appendEvent(ctx, kind, doc)
+}
+
+func (r *execution) appendEvent(ctx context.Context, kind string, doc ports.JSONDocument) error {
 	call, cancel := short(context.WithoutCancel(ctx))
 	defer cancel()
 	return r.engine.Runs.SaveProgress(call, ports.RunProgress{Run: r.binding, Event: &ports.Event{Kind: kind, Detail: doc}})
@@ -515,7 +521,23 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 }
 
 func (r *execution) block(ctx context.Context, code ports.ErrorCode, next string) error {
-	return r.settle(ctx, "blocked", &code, next, terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeFailure, code))
+	r.noticeEvidence.Reason = code
+	if code == ports.ErrLandingRepairBlocked && r.noticeEvidence.Landing == "" {
+		r.noticeEvidence.Landing = "dispatch"
+		if r.stage == "verify" {
+			r.noticeEvidence.Landing = "verify"
+		}
+		if r.stage == "host_finalization" || r.prep.Kind == ports.RunHostGit {
+			r.noticeEvidence.Landing = "publication"
+		}
+	}
+	if code == "REPEATED_NO_PROGRESS" && r.retry.RepeatedKind != nil {
+		r.noticeEvidence.Repeat = *r.retry.RepeatedKind
+	}
+	r.noticeEvidence.ReviewBudget = code == "REVIEW_CHANGES_REQUESTED" && r.reviewQuestion != ""
+	n := terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeFailure, r.noticeEvidence)
+	r.noticeEvidence = notice.Normalize(r.noticeEvidence)
+	return r.settle(ctx, "blocked", &code, next, n)
 }
 
 func (r *execution) prepareExecution(ctx context.Context) error {
@@ -618,6 +640,7 @@ func (r *execution) drive(ctx context.Context) error {
 			if r.retry.repeatedLimit() || r.retry.ExecutionFailures >= r.retry.MaxExecutionFailures {
 				r.stage = "implement"
 				r.retry.Category = "execution_failure"
+				r.noticeEvidence.Repeat = "repair_exhausted"
 				reason := ports.ErrorCode("WORKER_FAILED")
 				if r.retry.repeatedLimit() {
 					r.retry.Category = "repeated_no_progress"
@@ -638,6 +661,7 @@ func (r *execution) drive(ctx context.Context) error {
 	}
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
+		r.noticeEvidence = ports.NoticeEvidence{}
 		s.blockedProduct = ""
 		r.priorReview.checks = nil
 		if err := r.requireRunning(ctx); err != nil {
@@ -712,6 +736,7 @@ func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (sta
 		return stageFinished, r.question(ctx, w)
 	case ports.WorkerBlocked:
 		if s.repairing {
+			r.noticeEvidence.Landing = "worker"
 			return stageFinished, r.block(ctx, ports.ErrLandingRepairBlocked, r.text(w.NextStep, 2000))
 		}
 		if !w.Reported || len(w.AcceptanceSuggestions) == 0 || decision.changedProduct == "" || w.ExitCode != nil && *w.ExitCode != 0 {
@@ -935,8 +960,12 @@ func (r *execution) completeExecution(ctx context.Context, s *executionStages, p
 	}
 	if r.task.Spec.Contract.CommitOnCompletion && (r.prep.Kind != ports.RunRecheck || r.unpublishedVerificationRecovery()) {
 		if r.engine.ActionPolicy.Decide(ports.PolicyGitPublication) == ports.PolicyDeny {
+			r.noticeEvidence.Policy = ports.PolicyGitPublication
 			return stageFinished, r.block(ctx, ports.ErrForbidden, "Action policy denies git_publication.")
 		}
+		// Only this call follows verification of the current product. A prior
+		// attempt can also leave a product on the execution during verification.
+		r.noticeEvidence.Landing = "publication"
 		if repair, err := r.landingRepair(ctx, true); err != nil {
 			return stageFinished, err
 		} else if repair {
@@ -959,7 +988,7 @@ func (r *execution) completeExecution(ctx context.Context, s *executionStages, p
 		// product. Product/input drift is checked again inside the fence.
 		return stageFinished, r.publish(ctx)
 	}
-	return stageFinished, r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, ""))
+	return stageFinished, r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeCompletion, r.noticeEvidence))
 }
 
 func (r *execution) text(s string, limit int) string {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -16,6 +17,21 @@ var noticeReason = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
 func parentException(kind ports.NoticeKind) bool {
 	return kind == ports.NoticeParentBlocked || kind == ports.NoticeParentInput
+}
+
+// Read the decision in the same transaction as sampling or the send fence.
+// A question for another run cannot justify a new prompt to the operator.
+func openDecision(ctx context.Context, tx *sql.Tx, id ports.TaskID, run *ports.RunID, kind string) (string, bool, error) {
+	questions, err := readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+" FROM questions WHERE task_id=? AND state='open' AND (?='' OR kind=?)", id, kind, kind)
+	if err != nil {
+		return "", false, err
+	}
+	for _, q := range questions {
+		if record.Equal(q.RunID, run) || q.RunID == nil && kind == "" {
+			return notice.DecisionTopic(q), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // SampleParentException enqueues only a currently actionable local member.
@@ -71,20 +87,43 @@ func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID)
 					reason = "BLOCKED"
 				}
 			}
-			body := fmt.Sprintf("ATO 父任务 %s 的阶段 %s（子任务 %s）需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", p.Task.ID, child.Task.ChildName, id, reason)
+			code := ports.ErrorCode(reason)
+			facts := record.MemberNoticeEvidence(p.Nodes[child.Task.ChildName], child.RunID, child.Generation, code)
+			guidance := ""
 			if kind == ports.NoticeParentBlocked && child.RunID != nil {
 				row, err := s.task(ctx, tx, id)
 				if err != nil {
 					return err
+				}
+				facts = ports.NoticeEvidence{}
+				if row.Summary.State == "blocked" && !row.Stop && row.stage != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == code {
+					facts = notice.Settled(record.Document(*row.stage), child.RunID, code)
+					if facts.ReviewBudget {
+						_, open, err := openDecision(ctx, tx, id, child.RunID, ports.ReviewBudgetQuestion)
+						if err != nil {
+							return err
+						}
+						if !open {
+							facts.ReviewBudget, facts.Decision = false, "unconfirmed"
+						}
+					}
 				}
 				g, err := s.boardHostCheck(ctx, tx, row, child.RunID)
 				if err != nil {
 					return err
 				}
 				if g != nil {
-					body += " " + g.Description()
+					guidance = " " + g.Description()
 				}
 			}
+			if child.State == "waiting_input" {
+				topic, open, err := openDecision(ctx, tx, id, child.RunID, "")
+				if err != nil || !open {
+					return err
+				}
+				facts.Decision = topic
+			}
+			body := notice.Parent(code, child.State, child.Task.ChildName, p.Task.ID, id, facts) + guidance
 			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: key, Body: body})
 		})
 	})

@@ -161,11 +161,14 @@ func (s Service) allActionItems(ctx context.Context, c ports.Caller, req ports.A
 }
 
 type standaloneActionCheckpoint struct {
-	Status    string           `json:"status"`
-	Reason    *ports.ErrorCode `json:"reason"`
-	Execution struct {
-		State string       `json:"state"`
-		RunID *ports.RunID `json:"run_id"`
+	NoticeEvidence json.RawMessage  `json:"notice_evidence,omitempty"`
+	Status         string           `json:"status"`
+	Reason         *ports.ErrorCode `json:"reason"`
+	Execution      struct {
+		State    string          `json:"state"`
+		RunID    *ports.RunID    `json:"run_id"`
+		Verified json.RawMessage `json:"verified"`
+		Stop     json.RawMessage `json:"stop_requested"`
 	} `json:"execution"`
 	Pending []struct {
 		Kind       string                    `json:"kind"`

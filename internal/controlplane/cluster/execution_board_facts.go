@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -68,11 +70,16 @@ func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSn
 		f.RawReason, f.Responsible = *row.Fault, ports.ResponsibleController
 	}
 	if row.Snapshot != nil {
-		cp := record.Get[standaloneActionCheckpoint](record.Object{"snapshot": row.Snapshot.Document}, "snapshot")
+		var cp standaloneActionCheckpoint
+		valid := json.Unmarshal(row.Snapshot.Document, &cp) == nil
 		if cp.Reason != nil && f.RawReason == "" && cp.Status == string(row.Status) {
 			f.RawReason = *cp.Reason
 		}
 		f.RunID = cp.Execution.RunID
+		if valid && row.Status == "blocked" && row.Desired != "stop" && row.Fault == nil &&
+			cp.Status == "blocked" && cp.Execution.State == "idle" && string(cp.Execution.Verified) == "true" && string(cp.Execution.Stop) == "false" {
+			f.NoticeEvidence = notice.ReadObservation(cp.NoticeEvidence, f.RunID, 0, f.RawReason)
+		}
 		if f.RunID != nil && *f.RunID == cp.Product.RunID && contract.ValidProduct(cp.Product.ID) {
 			f.ProductID = cp.Product.ID
 			input := cp.Product.InputSHA
@@ -388,7 +395,11 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 				if q.ReviewBudget {
 					kind = ports.ReviewBudgetQuestion
 				}
-				f.Questions = append(f.Questions, ports.ExecutionQuestion{
+				var topic string
+				if len(q.Topic) > 0 && (len(q.Topic) > 64 || json.Unmarshal(q.Topic, &topic) != nil) {
+					topic = ""
+				}
+				f.Questions = append(f.Questions, ports.ExecutionQuestion{Topic: topic,
 					Item: ports.ActionItem{QuestionKind: kind, Type: ports.ActionQuestion, ID: string(q.ID), TaskID: f.TaskID,
 						RunID: f.RunID, Generation: f.Generation, Source: string(node.Node), SourceInstance: node.Instance,
 						ObservedAt: f.LastObservedAt, Freshness: "current", Occurrence: occurrence},

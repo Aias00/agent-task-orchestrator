@@ -67,6 +67,8 @@ type ActionItemsReader interface {
 	ActionItems(context.Context, Caller, ActionItemsRequest) (ActionItemsPage, error)
 }
 
+const ActionObservationTTL = 90 * time.Second
+
 // ActionObservation is the compact bound data carried by an existing checkpoint.
 type ActionObservation struct {
 	ReviewBudgetID      RequestID                        `json:"review_budget_id,omitempty"`

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 )
@@ -303,8 +304,17 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	if decision.reason == "AUTH_BLOCKED" {
 		receipt["code"], receipt["auth_witness"] = decision.reason, result.AuthWitness
 	}
-	if err = r.event(ctx, "worker_finished", receipt); err != nil {
+	event, err := document(receipt)
+	if err != nil {
 		return result, decision, err
+	}
+	if err = r.appendEvent(ctx, "worker_finished", event); err != nil {
+		return result, decision, err
+	}
+	// Project only what survived the host policy and the successful receipt
+	// write. Blocker, summary and next step are private worker prose.
+	if details, ok := receipt["blocker_details"].(*ports.WorkerBlockerDetails); ok && len(event) <= contract.WorkerBlockerEventMaxBytes {
+		r.noticeEvidence.Worker = notice.WorkerReport(details)
 	}
 	if pendingInput {
 		return result, decision, invalid(ports.ErrInputDeliveryUnknown)

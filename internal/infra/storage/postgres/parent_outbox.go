@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -58,9 +59,26 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 			return err
 		}
+		if err := checkClusterAnswers(ctx, tx, &p.Parent, notice); err != nil {
+			return err
+		}
 		return p.UpdateNotice(allowed, now, fn, func() error {
 			return saveParentOutbox(ctx, tx, &p.Parent)
 		})
+	})
+}
+
+func checkClusterAnswers(ctx context.Context, tx pgx.Tx, p *record.Parent, id ports.NoticeID) error {
+	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
+		var answered bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.workflow_commands
+			WHERE workflow_id=$1 AND operation='answer' AND state='acknowledged'
+			AND arguments->>'node_id'=$2 AND arguments->>'_generation'=$3
+			AND arguments->>'_run_id'=$4 AND arguments->>'question_id'=$5
+			AND result#>>'{data,Task,ID}'=$6 AND result#>>'{data,RunID}'=$4
+			AND result#>>'{data,Detail,request_id}'=$5)`,
+			p.Task.ID, n.Member, strconv.FormatInt(int64(n.Generation), 10), *n.RunID, q, n.MemberID).Scan(&answered)
+		return answered, err
 	})
 }
 
@@ -130,6 +148,9 @@ func (s *Store) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c po
 				}
 				return err
 			}
+		}
+		if err := checkClusterAnswers(ctx, tx, &p.Parent, ""); err != nil {
+			return err
 		}
 		rows = p.ReadNoticeInbox(c)
 		return nil

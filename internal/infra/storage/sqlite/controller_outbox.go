@@ -58,9 +58,26 @@ func (s *Controller) WithParentNotice(ctx context.Context, id ports.TaskID, noti
 		}
 
 		now := controllerTime()
+		if err := checkClusterAnswers(ctx, tx, &p.Parent, notice); err != nil {
+			return err
+		}
 		return p.UpdateNotice(allowed, now, fn, func() error {
 			return saveWorkflowOutbox(ctx, tx, &p.Parent)
 		})
+	})
+}
+
+func checkClusterAnswers(ctx context.Context, tx controllerTx, p *record.Parent, id ports.NoticeID) error {
+	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
+		var answered bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workflow_commands
+			WHERE workflow_id=? AND operation='answer' AND state='acknowledged'
+			AND json_extract(arguments,'$.node_id')=? AND json_extract(arguments,'$._generation')=?
+			AND json_extract(arguments,'$._run_id')=? AND json_extract(arguments,'$.question_id')=?
+			AND json_extract(result,'$.data.Task.ID')=? AND json_extract(result,'$.data.RunID')=?
+			AND json_extract(result,'$.data.Detail.request_id')=?)`,
+			p.Task.ID, n.Member, n.Generation, *n.RunID, q, n.MemberID, *n.RunID, q).Scan(&answered)
+		return answered, err
 	})
 }
 
@@ -129,6 +146,9 @@ func (s *Controller) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID,
 				}
 				return err
 			}
+		}
+		if err := checkClusterAnswers(ctx, tx, &p.Parent, ""); err != nil {
+			return err
 		}
 		rows = p.ReadNoticeInbox(c)
 		return nil

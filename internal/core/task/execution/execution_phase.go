@@ -55,7 +55,8 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	needsIntervention := phase == ports.PhaseBlocked &&
 		(slices.Contains(f.AllowedActions, "resume") || slices.Contains(f.AllowedActions, "answer"))
 	card := ports.ExecutionCard{
-		RootTaskID: root, ControlEpoch: f.ControlEpoch, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
+		NoticeEvidence: f.NoticeEvidence,
+		RootTaskID:     root, ControlEpoch: f.ControlEpoch, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
 		TaskLifecycleTimes: f.TaskLifecycleTimes,
 		Kind:               f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
@@ -68,6 +69,14 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		Deliverables: f.Deliverables, PlannedHandoffs: f.PlannedHandoffs,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},
+	}
+	if phase == ports.PhaseAwaitingAcceptance {
+		// Manual-only contracts can settle an empty batch. Its timestamp is
+		// useful for phase timing but does not establish a command result.
+		card.NoticeEvidence.Checks = ""
+		if f.Technical != nil && len(f.Technical.CommandCriteria) > 0 && executionCommandsPassed(f) {
+			card.NoticeEvidence.Checks = "passed"
+		}
 	}
 	// Require the effective reviewer configuration as well as a matching
 	// active stage. A retained stage with no review contract leaves
@@ -218,7 +227,12 @@ func executionTechnicalPassed(f ports.ExecutionPhaseFacts) bool {
 		t.ReviewerConfigured && !sameExecutionProduct(f.ExecutionProductBinding, t.ReviewPassed) {
 		return false
 	}
-	return len(t.CommandCriteria) == 0 || t.Checks != nil && sameExecutionProduct(f.ExecutionProductBinding, &t.Checks.Binding) &&
+	return len(t.CommandCriteria) == 0 || executionCommandsPassed(f)
+}
+
+func executionCommandsPassed(f ports.ExecutionPhaseFacts) bool {
+	t := f.Technical
+	return t.Checks != nil && sameExecutionProduct(f.ExecutionProductBinding, &t.Checks.Binding) &&
 		!slices.ContainsFunc(t.CommandCriteria, func(id string) bool { return !slices.Contains(t.Checks.PassedCriteria, id) })
 }
 
@@ -266,7 +280,7 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 			} else {
 				budget = budget || f.RunID != nil && item.QuestionKind == ports.ReviewBudgetQuestion
 				if question.CanAnswer {
-					refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID, ReviewBudget: item.QuestionKind == ports.ReviewBudgetQuestion})
+					refs = append(refs, ports.ExecutionQuestionRef{Topic: question.Topic, QuestionID: id, OccurrenceID: o.ID, ReviewBudget: item.QuestionKind == ports.ReviewBudgetQuestion})
 				}
 			}
 		}

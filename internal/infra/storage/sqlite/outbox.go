@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -179,6 +180,22 @@ func (s *Local) Pending(ctx context.Context) (out []ports.Notification, err erro
 	return
 }
 
+// The question ledger, not the optional stage projection, owns the answer.
+// Some review failures never opened a budget question and remain deliverable.
+func answeredReviewNotice(ctx context.Context, tx *sql.Tx, row *noticeRow) (bool, error) {
+	if row.Kind != ports.NoticeFailure {
+		return false, nil
+	}
+	var answered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM tasks t JOIN events e ON e.task_id=t.id AND e.run_id=t.active_run_id
+		JOIN questions q ON q.task_id=t.id AND q.id=json_extract(e.detail_json,'$.request_id')
+		WHERE t.id=? AND t.reason='REVIEW_CHANGES_REQUESTED' AND e.kind='question_opened'
+		AND q.kind=? AND q.state<>'open' AND ?='failure:'||t.id||':'||t.active_run_id)`,
+		row.TaskID, ports.ReviewBudgetQuestion, row.DedupeKey).Scan(&answered)
+	return answered, err
+}
+
 func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.NoticeClaim, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		now := time.Now()
@@ -191,6 +208,11 @@ func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.Not
 		}
 		if row.State != ports.NoticePending && !(row.State == ports.NoticeClaimed && now.After(row.UpdatedAt.Add(claimLifetime))) {
 			return nil
+		}
+		if answered, err := answeredReviewNotice(ctx, tx, row); err != nil {
+			return err
+		} else if answered {
+			return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("QUESTION_NOT_OPEN")))
 		}
 		token, e := record.ID("claim")
 		if e != nil {
@@ -424,6 +446,15 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 				if !current {
 					return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
 				}
+				if row.Kind == ports.NoticeCompletion {
+					t, err := s.task(ctx, tx, row.TaskID)
+					if err != nil {
+						return err
+					}
+					if t.Summary.Task.Kind == ports.StandaloneTask && task.HasManualCriteria(t.Spec) && !task.ManualActionPending(t.TaskRecord) {
+						return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("TERMINAL_NOTICE_INACTIVE")))
+					}
+				}
 			}
 		}
 		if row.Kind == ports.NoticeFailure && strings.HasPrefix(row.DedupeKey, "failure:"+string(row.TaskID)+":") {
@@ -443,6 +474,11 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 			}
 			if !current {
 				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("FAILURE_INACTIVE")))
+			}
+			if answered, err := answeredReviewNotice(ctx, tx, row); err != nil {
+				return err
+			} else if answered {
+				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("QUESTION_NOT_OPEN")))
 			}
 		}
 		if row.Kind == ports.NoticeQuestion {

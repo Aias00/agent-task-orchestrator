@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
 
@@ -126,8 +127,7 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 		n.TaskID != route.Task || !slices.Contains(route.Events, n.Kind) {
 		return nil
 	}
-	text := noticeText(route, n, w.cfg.taskWebURL)
-	if text == "" {
+	if noticeText(route, n, w.cfg.taskWebURL) == "" {
 		return nil
 	}
 	var existing bool
@@ -152,13 +152,14 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 			return err
 		}
 	}
+	var suffix string
 	if kind == "open_id" && n.Kind == ports.BoardNoticeCompleted && contract.ValidProduct(n.ProductID) {
 		summary, err := w.privateResult(ctx, n, id)
 		if err != nil {
 			return err
 		}
 		if summary != "" {
-			text += "\n\n" + summary
+			suffix = "\n\n" + summary
 		}
 	}
 	token := w.client.tenantToken(ctx)
@@ -168,7 +169,7 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 	args := map[string]any{"route_id": route.ID, "delivery_id": n.ID}
 	var intent ports.BoardNotice
 	if !w.ato.noticeRequest(ctx, http.MethodPost, deliveryAPI+"/begin", args, &intent) ||
-		!matchingFeishuNotice(n, intent) || intent.State != ports.BoardNoticeUncertain || !contract.ValidID(intent.Attempt, "claim") {
+		!matchingFeishuListing(n, intent) || intent.State != ports.BoardNoticeUncertain || !contract.ValidID(intent.Attempt, "claim") {
 		return nil
 	}
 	record := feishuNoticeReceipt{route: route.ID, id: n.ID, attempt: intent.Attempt}
@@ -191,6 +192,9 @@ func (w feishuNoticeWorker) deliver(ctx context.Context, route ports.Notificatio
 		return expectOne(w.store.db.ExecContext(ctx, `UPDATE feishu_notice_receipts SET state='withheld' WHERE route_id=? AND delivery_id=?`,
 			record.route, record.id))
 	}
+	// Only the verified send intent owns the outgoing copy. A legacy
+	// listing can omit the summary, and a legacy authority can omit it at Begin.
+	text := noticeText(route, current, w.cfg.taskWebURL) + suffix
 	record.message = w.client.sendNotice(ctx, token, kind, id, n.ID, w.cfg.redactHost(text))
 	if record.message == "" {
 		return nil
@@ -230,9 +234,16 @@ func (w feishuNoticeWorker) privateResult(ctx context.Context, n ports.BoardNoti
 	return summary, nil
 }
 
+func matchingFeishuListing(listed, intent ports.BoardNotice) bool {
+	if listed.Summary == "" || intent.Summary == "" {
+		listed.Summary = intent.Summary
+	}
+	return matchingFeishuNotice(listed, intent)
+}
+
 func matchingFeishuNotice(a, b ports.BoardNotice) bool {
-	return a.ID == b.ID && a.RouteID == b.RouteID && a.TaskID == b.TaskID && a.Kind == b.Kind &&
-		a.Path == b.Path && a.ProductID == b.ProductID && a.Reason == b.Reason && a.Responsible == b.Responsible &&
+	return !a.InvalidSummary && !b.InvalidSummary && a.ID == b.ID && a.RouteID == b.RouteID && a.TaskID == b.TaskID && a.Kind == b.Kind &&
+		a.Path == b.Path && a.ProductID == b.ProductID && a.Summary == b.Summary && a.Reason == b.Reason && a.Responsible == b.Responsible &&
 		a.OccurrenceID == b.OccurrenceID && samePointer(a.RunID, b.RunID) && samePointer(a.Generation, b.Generation)
 }
 
@@ -291,6 +302,9 @@ func noticeText(route ports.NotificationRoute, n ports.BoardNotice, origin strin
 		if route.Root != n.TaskID && n.Generation != nil && *n.Generation >= 0 {
 			values.Set("generation", strconv.FormatInt(int64(*n.Generation), 10))
 		}
+	}
+	if summary := notice.DeliverySummary(n); summary != "" {
+		title += "\n" + summary
 	}
 	text := fmt.Sprintf("%s\n任务 %s", title, n.TaskID)
 	if contract.ValidToken(string(n.Reason)) {
