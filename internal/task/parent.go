@@ -27,7 +27,7 @@ func ParentTarget(parent ports.ParentSnapshot, operation ports.Operation, addres
 		case ports.OpStatus, ports.OpResume, ports.OpInbox, ports.OpStop, ports.OpInputAdd, ports.OpInputList, ports.OpReceipts, ports.OpReceiptAck, ports.OpRecheck:
 			return nil, nil
 		case ports.OpEvidence:
-			if oneOf(section, "", "manifest", "runtime", "usage", "incidents") {
+			if oneOf(section, "", "manifest", "runtime", "usage", "incidents", "run_usage", "execution_timeline") {
 				return nil, nil
 			}
 		}

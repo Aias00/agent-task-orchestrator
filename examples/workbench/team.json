@@ -1,0 +1,35 @@
+{
+  "cluster_id": "example-cluster",
+  "dsn_env": "ATO_CLUSTER_DSN",
+  "lease_seconds": 60,
+  "allowed_hosts": ["ato.example.invalid:8788"],
+  "allowed_origins": ["https://ato.example.invalid:8788"],
+  "stdio_principal": "owner",
+  "nodes": {
+    "worker-a": {
+      "url": "https://worker-a.example.invalid:8775",
+      "token_env": "ATO_CLUSTER_WORKER_A_TOKEN",
+      "repositories": ["application"],
+      "capacity": 2
+    }
+  },
+  "principals": {
+    "owner": {
+      "token_env": "ATO_SERVER_TOKEN_OWNER",
+      "personal": true,
+      "grants": {"worker-a": ["application"]},
+      "scopes": ["read", "control", "human"]
+    },
+    "reviewer": {
+      "token_env": "ATO_SERVER_TOKEN_REVIEWER",
+      "personal": true,
+      "grants": {"worker-a": ["application"]},
+      "scopes": ["read", "human"]
+    },
+    "channel": {
+      "token_env": "ATO_SERVER_TOKEN_CHANNEL",
+      "grants": {"worker-a": ["application"]},
+      "scopes": ["read", "control"]
+    }
+  }
+}

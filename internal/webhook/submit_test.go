@@ -9,8 +9,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,49 +43,38 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 	}
 	var recorded []request
 	frozen := make(map[string][]byte)
-	var mu sync.Mutex
-	ato := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	endpoint := "http://127.0.0.1:8765/api/v1/tasks"
+	client := newSubmitter(endpoint, fixtureBearer)
+	client.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
-			t.Error(err)
-			return
+			return nil, err
 		}
-		mu.Lock()
 		key := r.Header.Get("Idempotency-Key")
 		recorded = append(recorded, request{r.URL.Path, key, r.Header.Get("Authorization"), data})
 		previous, seen := frozen[key]
 		if !seen {
 			frozen[key] = data
 		}
-		drop := len(recorded) == 1
-		mu.Unlock()
+		w := httptest.NewRecorder()
 		if seen && !bytes.Equal(previous, data) {
 			w.WriteHeader(http.StatusConflict)
 			writeJSON(w, envelope.Fail(ports.ErrRequestConflict, "", nil))
-			return
+			return w.Result(), nil
 		}
-		if drop {
+		if len(recorded) == 1 {
 			// ATO admitted the task, then the response disappeared.
-			conn, _, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			_ = conn.Close()
-			return
+			return nil, io.ErrUnexpectedEOF
 		}
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, envelope.OK(map[string]any{
 			"task_id": fixtureTaskID, "Detail": map[string]any{"launch_state": "applied", "dispatch": "started"},
 		}))
-	}))
-	defer ato.Close()
-	endpoint := ato.URL + "/api/v1/tasks"
+		return w.Result(), nil
+	})
 	s := openFixtureStore(t, dir, endpoint)
 	now := time.Now()
 	admitted := queueFixture(t, s, now)
-	client := newSubmitter(endpoint, fixtureBearer)
-	defer client.client.CloseIdleConnections()
 	w := worker{s, client.submit, func() time.Time { return now }}
 	if worked, err := w.step(ctx); err != nil || !worked {
 		t.Fatalf("initial submission: %v", err)
@@ -125,8 +112,6 @@ func TestSubmitReplaysFrozenBodyAfterResponseLossAndWorkerCrash(t *testing.T) {
 		rows[0].Ambiguous || rows[0].Attempts != 3 || rows[0].Outcome != "dispatch_started" {
 		t.Fatalf("replayed receipt not retained: %+v", rows)
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	if len(recorded) != 3 || len(frozen) != 1 {
 		t.Fatalf("POST count=%d ATO task effects=%d", len(recorded), len(frozen))
 	}
@@ -208,18 +193,23 @@ func TestReceiptAndRedirectOutcomes(t *testing.T) {
 			}
 		})
 	}
-	var received atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received.Add(1) }))
-	defer other.Close()
-	ato := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", other.URL)
-		w.WriteHeader(http.StatusTemporaryRedirect)
-	}))
-	defer ato.Close()
-	c := newSubmitter(ato.URL+"/api/v1/tasks", fixtureBearer)
-	defer c.client.CloseIdleConnections()
-	got := c.submit(context.Background(), job{key: "fixture-key", request: []byte(`{}`)})
-	if got.state != uncertain || !got.ambiguous || !strings.Contains(got.code, "redirect") || received.Load() != 0 {
-		t.Fatalf("redirect not refused: %+v, alternate calls=%d", got, received.Load())
+	const endpoint = "http://127.0.0.1:8765/api/v1/tasks"
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusSeeOther} {
+		var received int
+		c := newSubmitter(endpoint, fixtureBearer)
+		c.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			if r.URL.String() != endpoint {
+				received++
+				return w.Result(), nil
+			}
+			w.Header().Set("Location", "https://other.invalid/submit")
+			w.WriteHeader(status)
+			return w.Result(), nil
+		})
+		got := c.submit(context.Background(), job{key: "fixture-key", request: []byte(`{}`)})
+		if got.state != uncertain || !got.ambiguous || !strings.Contains(got.code, "redirect") || received != 0 {
+			t.Fatalf("redirect %d not refused: %+v, alternate calls=%d", status, got, received)
+		}
 	}
 }

@@ -1,0 +1,19 @@
+{
+  "repositories": {"demo": "/srv/ato/repos/demo"},
+  "principals": {
+    "owner": {
+      "token_env": "ATO_SERVER_TOKEN_OWNER",
+      "personal": true,
+      "repositories": ["demo"],
+      "scopes": ["read", "control", "human"]
+    },
+    "channel": {
+      "token_env": "ATO_SERVER_TOKEN_CHANNEL",
+      "repositories": ["demo"],
+      "scopes": ["read", "control"]
+    }
+  },
+  "allowed_hosts": ["127.0.0.1:8787"],
+  "allowed_origins": ["http://127.0.0.1:8787"],
+  "stdio_principal": "owner"
+}
