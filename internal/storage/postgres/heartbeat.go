@@ -1,0 +1,115 @@
+package postgres
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/jackc/pgx/v5"
+)
+
+type nodeRepository struct {
+	Root string        `json:"root"`
+	Key  ports.RepoKey `json:"key"`
+}
+
+// BindNodeHeartbeat pins a new node after the authenticated runtime supplies
+// the configured controller token hash and its actual repository bindings.
+func (s *Store) BindNodeHeartbeat(ctx context.Context, o ports.NodeObservation, repos []ports.Repository, controllerTokenSHA ports.SHA256) error {
+	if o.Binding.Cluster != s.Cluster || o.Binding.Node == "" || o.Binding.Instance == "" || controllerTokenSHA == "" {
+		return record.Error(ports.ErrNodeIdentityMismatch)
+	}
+	fields := make(map[ports.RepoAlias]nodeRepository, len(repos))
+	for _, repo := range repos {
+		if repo.Alias == "" || repo.Root == "" || repo.Key == "" {
+			return record.Error(ports.ErrInvalidRepo)
+		}
+		if _, dup := fields[repo.Alias]; dup {
+			return record.Error(ports.ErrInvalidRepo)
+		}
+		fields[repo.Alias] = nodeRepository{Root: repo.Root, Key: repo.Key}
+	}
+	doc, e := record.JSON(fields)
+	if e != nil {
+		return e
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		var prior *ports.InstanceID
+		var binding json.RawMessage
+		var allowed []ports.RepoAlias
+		var capacity int
+		e := tx.QueryRow(ctx, "SELECT instance_id,binding,repositories,capacity FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE", o.Binding.Node).
+			Scan(&prior, &binding, &allowed, &capacity)
+		if e != nil {
+			return e
+		}
+		var token string
+		e = tx.QueryRow(ctx, `SELECT coalesce(policy->'nodes'->$1::text->>'token_sha256','') FROM ato_cluster.meta WHERE singleton`, o.Binding.Node).Scan(&token)
+		if e != nil {
+			return e
+		}
+		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(controllerTokenSHA)) != 1 {
+			return record.Error(ports.ErrForbidden)
+		}
+		if len(fields) != len(allowed) || capacity != o.Capacity || !sameAliases(allowed, o.Repositories) || (prior != nil && *prior != o.Binding.Instance) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		for _, alias := range allowed {
+			if _, ok := fields[alias]; !ok {
+				return record.Error(ports.ErrBindingChanged)
+			}
+		}
+		if len(binding) > 0 && string(binding) != "null" {
+			var same bool
+			if e = tx.QueryRow(ctx, "SELECT $1::jsonb=$2::jsonb", string(binding), doc).Scan(&same); e != nil {
+				return e
+			}
+			if !same {
+				return record.Error(ports.ErrBindingChanged)
+			}
+		}
+		if e = changed(ctx, tx, ports.ErrBindingChanged, "UPDATE ato_cluster.nodes SET binding=$1::jsonb,instance_id=$2 WHERE node_id=$3",
+			doc, o.Binding.Instance, o.Binding.Node); e != nil {
+			return e
+		}
+		return s.saveHeartbeat(ctx, tx, o)
+	})
+}
+
+func sameAliases(a, b []ports.RepoAlias) bool {
+	left, right := slices.Clone(a), slices.Clone(b)
+	slices.Sort(left)
+	slices.Sort(right)
+	return slices.Equal(left, right)
+}
+
+func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObservation) error {
+	if o.ObservedAt == nil || o.ObservedAt.IsZero() {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	for _, w := range o.Capabilities.Witnesses {
+		if w.Node == nil || *w.Node != o.Binding || (w.Binding.Task.Node != nil && *w.Binding.Task.Node != o.Binding) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+	}
+	object := map[string]any{"ato_capability_witness_v1": o.Capabilities}
+	if o.Runtime != nil {
+		if o.Runtime.Binding == nil || *o.Runtime.Binding != o.Binding {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		r := o.Runtime.Declaration
+		object["runtime"] = map[string]any{"role": r.Role, "version": r.Version, "schema_version": r.Schema, "handover_protocol": r.Handover,
+			"execution_policy": r.Policy}
+	}
+	doc, e := record.JSON(object)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec(ctx, `UPDATE ato_cluster.nodes SET heartbeat=clock_timestamp(),capabilities=coalesce(capabilities,'{}'::jsonb) ||
+		$1::jsonb || jsonb_build_object('ato_observed_at',$2::timestamptz) WHERE node_id=$3
+		AND (capabilities->>'ato_observed_at' IS NULL OR (capabilities->>'ato_observed_at')::timestamptz<$2)`, doc, *o.ObservedAt, o.Binding.Node)
+	return e
+}
