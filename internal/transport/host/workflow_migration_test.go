@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -48,5 +50,33 @@ func TestWorkflowSubmissionOriginPrecedence(t *testing.T) {
 				t.Fatalf("origin=%+v err=%v", got, err)
 			}
 		})
+	}
+}
+
+func TestWorkflowLauncherDropsAliasesBeforeWorkerChild(t *testing.T) {
+	for name, value := range map[string]string{
+		"ATO_SERVER_TOKEN_FIXTURE": "synthetic-controller-credential",
+		"ATO_WORKFLOW_COPIED":      "prefix synthetic-controller-credential suffix",
+		"ATO_CLUSTER_DSN":          "synthetic-dsn",
+		"PGPASSWORD":               "synthetic-db-password",
+		"PGSSLKEY":                 "synthetic-db-key",
+		"PGPASSFILE":               "synthetic-db-file",
+		"ATO_WORKFLOW_SETTING":     "keep",
+		"ATO_DSH_PROVIDER_FIXTURE": "fixture-needed-by-host",
+	} {
+		t.Setenv(name, value)
+	}
+	launch := NewLauncher(nil, Layout{}, "")
+	for _, entry := range launch.Environment {
+		for _, prefix := range []string{"ATO_SERVER_TOKEN_FIXTURE=", "ATO_WORKFLOW_COPIED=", "ATO_CLUSTER_DSN=", "PGPASSWORD=", "PGSSLKEY=", "PGPASSFILE="} {
+			if strings.HasPrefix(entry, prefix) {
+				t.Fatalf("launcher retained %s", prefix)
+			}
+		}
+	}
+	for _, required := range []string{"ATO_WORKFLOW_SETTING=keep", "ATO_DSH_PROVIDER_FIXTURE=fixture-needed-by-host"} {
+		if !slices.Contains(launch.Environment, required) {
+			t.Fatalf("launcher lost fixture setting %q", required)
+		}
 	}
 }

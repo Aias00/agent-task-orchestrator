@@ -51,6 +51,17 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	if err != nil {
 		return out, err
 	}
+	if parent, ok := a.Parent.(*ParentCommands); ok && intent != nil {
+		// Parent rows also reserve keys for submissions written before the
+		// shared journal covered the local DAG.
+		prior, err := parent.Service.Authority.FindParentRequest(call, *intent)
+		if err != nil {
+			return out, err
+		}
+		if prior != nil {
+			return out, api(ports.ErrRequestConflict)
+		}
+	}
 	var task ports.TaskRecord
 	var prep ports.RunPreparation
 

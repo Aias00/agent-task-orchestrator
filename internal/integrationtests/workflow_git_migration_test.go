@@ -18,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
@@ -46,7 +47,7 @@ type workflowNode struct {
 	manual bool
 }
 
-func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool) *gitWorkflowFixture {
+func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool, finalReviewer ...map[string]any) *gitWorkflowFixture {
 	t.Helper()
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires opt-in to isolated Git integration")
@@ -74,7 +75,11 @@ func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool)
 		deps := append([]string{}, n.deps...)
 		children = append(children, map[string]any{"child_key": n.name, "depends_on": deps, "worker_contract": makeContract(n.name, n.agent, n.manual)})
 	}
-	doc, err := contract.Encode(map[string]any{"schema_version": 1, "repo": f.repo.Alias, "base_ref": base, "max_parallel": 2, "worker_contract": makeContract("integrate", "", manualFinal), "children": children})
+	raw := map[string]any{"schema_version": 1, "repo": f.repo.Alias, "base_ref": base, "max_parallel": 2, "worker_contract": makeContract("integrate", "", manualFinal), "children": children}
+	if len(finalReviewer) > 0 {
+		raw["reviewer"] = finalReviewer[0]
+	}
+	doc, err := contract.Encode(raw)
 	must(t, err)
 	def, err := codec.NormalizeParent(f.ctx, ports.SpecNormalization{Repository: f.repo, Source: ports.SpecSource{RepoAlias: f.repo.Alias, RawSpec: doc}})
 	must(t, err)
@@ -103,13 +108,13 @@ func newGitWorkflowFixture(t *testing.T, nodes []workflowNode, manualFinal bool)
 		data, err := cmd.CombinedOutput()
 		return ports.ProcessResult{Code: platform.OK, ExitCode: pointer(0), Cleanup: ports.ProcessExited, Stdout: data}, err
 	})}
-	g.executor = &runtime.Executor{Rows: f.store, Runs: f.store, Material: f.store, Verify: f.store, Inspector: f.process, Worktrees: g.repository, Products: g.repository, Locks: platform.Locks{}, Codec: codec, Checks: checks,
-		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker, ports.ProviderClaude: worker}, Redact: func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime")}
+	g.executor = &runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Verify: f.store, Inspector: f.process, Worktrees: g.repository, Products: g.repository, Locks: platform.Locks{}, Codec: codec, Checks: checks,
+		ParentStopped: g.authority.ParentStopped, Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: worker, ports.ProviderClaude: worker}, Redact: func(s string) string { return s }, StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime")}
 	launch := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 		g.launches = append(g.launches, p)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
 	}}
-	g.engine = parent.NewLocalEngine(g.authority, parent.LocalBackend{Store: f.store, Git: g.repository, Launcher: launch, Runtime: historicalChildRuntime{store: f.store}}, g.repository, f.store)
+	g.engine = parent.NewLocalEngine(g.authority, parent.LocalBackend{Store: f.store, Git: g.repository, Launcher: launch, Runtime: historicalChildRuntime{ChildRuntime: &host.RuntimeHost{App: f.app, Queries: f.queries}, store: f.store}}, g.repository, f.store)
 	return g
 }
 func (g *gitWorkflowFixture) tick(t *testing.T) ports.ParentSnapshot {
@@ -332,8 +337,17 @@ func TestWorkflowConflictedMergeRequiresBoundResolution(t *testing.T) {
 	wt := m.Integration.Path
 	must(t, os.WriteFile(filepath.Join(wt, "collision.txt"), []byte("reviewed merge\n"), 0600))
 	g.git(wt, "add", "collision.txt")
+	prior := ports.GitOID(g.git(wt, "rev-parse", "HEAD"))
+	requireCode(t, resolve(prior), ports.ErrInvalidEvidence)
 	g.git(wt, "commit", "--no-edit")
 	head := ports.GitOID(g.git(wt, "rev-parse", "HEAD"))
+	untracked := filepath.Join(wt, "synthetic-untracked")
+	must(t, os.WriteFile(untracked, []byte("dirty"), 0600))
+	requireCode(t, resolve(head), ports.ErrInvalidEvidence)
+	must(t, os.Remove(untracked))
+	g.git(wt, "reset", "--hard", string(conflict.Definition.Spec.Base))
+	requireCode(t, resolve(conflict.Definition.Spec.Base), ports.ErrInvalidEvidence)
+	g.git(wt, "reset", "--hard", string(head))
 	g.git(wt, "checkout", "--detach", string(head))
 	requireCode(t, resolve(head), ports.ErrInvalidEvidence)
 	g.git(wt, "checkout", m.Integration.Branch)

@@ -155,8 +155,21 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 					return out, err
 				}
 			}
+			members := make(map[string]ports.TaskID, len(p.Children))
+			for _, ch := range p.Children {
+				members[ch.Task.ChildName] = ch.Task.ID
+			}
+			dependencies := make(map[string][]ports.TaskID, len(p.Children)+1)
+			for _, def := range append(slices.Clone(p.Definition.Children), task.FinalDefinition(p.Definition)) {
+				deps := make([]ports.TaskID, 0, len(def.DependsOn))
+				for _, name := range def.DependsOn {
+					deps = append(deps, members[name])
+				}
+				dependencies[def.Name] = deps
+			}
 			for _, ch := range append(slices.Clone(p.Children), p.Final) {
-				if err := appendTask(ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}); err != nil {
+				if err := appendTask(ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated,
+					Dependencies: dependencies[ch.Task.ChildName]}); err != nil {
 					return out, err
 				}
 			}
@@ -579,7 +592,7 @@ func (q *LocalQueries) readDiff(ctx context.Context, binding ports.TaskBinding, 
 }
 
 func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {
-	binding, _, _, err := q.readTarget(ctx, c, ports.OpTrace, req.Target, "")
+	binding, _, child, err := q.readTarget(ctx, c, ports.OpTrace, req.Target, "")
 	if err != nil {
 		return ports.TraceView{}, err
 	}
@@ -587,7 +600,11 @@ func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.Trac
 	if err != nil {
 		return ports.TraceView{}, err
 	}
-	return q.trace(ctx, req, row, run)
+	view, err := q.trace(ctx, req, row, run)
+	if child != nil {
+		view.Member = &binding
+	}
+	return view, err
 }
 
 func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.TraceView, error) {
@@ -692,6 +709,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	row.Summary.Task = binding
 	return q.evidence(ctx, req, row, run)
 }
 

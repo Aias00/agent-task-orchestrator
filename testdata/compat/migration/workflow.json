@@ -1,0 +1,432 @@
+{
+  "rows": [
+    {
+      "python_id": "test_task_collaboration.ExecutionMaterialTests.test_append_to_unknown_or_stopped_does_not_resolve_execution",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowStandaloneInputDoesNotSettleUnknownOrStoppedRun"
+      ],
+      "reason": "Appending to an unclaimed run preserves launching and cannot introduce another run. Appending again after explicit STOP advances the input revision while preserving STOP, the settled disposition and the active run binding."
+    },
+    {
+      "python_id": "test_task_collaboration.ExecutionMaterialTests.test_dag_transition_and_receipt_commit_or_rollback_together",
+      "status": "added-go",
+      "targets": [
+        "internal/storage/sqlite::TestWorkflowUnknownTransitionAndReceiptCommitTogether"
+      ],
+      "reason": "An independent SQLite fault aborts the parent DAG checkpoint and its execution_unknown receipt. Committing twice yields one child-bound receipt with the same cursor and ID."
+    },
+    {
+      "python_id": "test_task_collaboration.ExecutionMaterialTests.test_final_manual_material_preserves_human_gate_and_is_not_broadcast",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowFinalMaterialPreservesManualGate"
+      ],
+      "reason": "Input addressed only to the final member is selected as revision one without a worker offer. The parent remains waiting for explicit final acceptance, and upstream input remains empty."
+    },
+    {
+      "python_id": "test_task_collaboration.ExecutionMaterialTests.test_late_child_input_blocks_descendants_and_resume_changes_generation",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowLateChildInputFencesDescendants"
+      ],
+      "reason": "A late append after the child produced a candidate prevents the dependency join, emits INPUT_PENDING, and leaves room for an independent worker. Resume keeps the member identity, freezes the material in a replacement prompt, increments child/join/final generations and preserves the old receipt as historical."
+    },
+    {
+      "python_id": "test_task_collaboration.ExecutionMaterialTests.test_running_append_is_pending_and_resume_freezes_a_new_revision",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowStandaloneResumeFreezesPendingInput"
+      ],
+      "reason": "A worker adds material during its initial invocation. The initial prompt and preserved revision zero exclude it, settlement reports INPUT_PENDING, and the resumed worker sees revision one with an adapter preparation record, coverage and no native acknowledgment."
+    },
+    {
+      "python_id": "test_task_collaboration.MaterialServiceTests.test_bound_append_and_idempotency_across_transports",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowBoundInputAcrossTransports"
+      ],
+      "reason": "A REST append retains the submitted path and exact commit. MCP replays the row and rejects a changed payload. The fixture checks scope, hidden repository, unsafe reference shapes, configured token rejection, a single input, unchanged spec and no run."
+    },
+    {
+      "python_id": "test_task_collaboration.MaterialServiceTests.test_discovery_and_completed_rejection",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowCompletedInputRejectionAndRESTDiscovery",
+        "internal/transport/mcpbridge::TestWorkflowLocalMCPDiscovery/input_materials"
+      ],
+      "reason": "A fresh material request on a completed task returns INPUT_TASK_COMPLETED and stores no input. REST advertises input-add and receipt-ack routes and MCP tools/list describes materials."
+    },
+    {
+      "python_id": "test_task_collaboration.StatusEvidenceTests.test_protocol_with_auth_words_and_actual_auth_failure_are_distinct",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestWorkflowReviewAuthRequiresProtocolWitness",
+        "internal/storage/sqlite::TestAuthenticationEvidenceRequiresLatestWitnessForRequestedRun"
+      ],
+      "reason": "A synthetic successful but malformed Claude terminal carrying auth words remains INVALID_PROTOCOL. A failing authentication diagnostic carries the stderr witness. Status retains evidence time and disabled reviewer state, categorizes errors and refuses to infer authentication from an unwitnessed code."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_accept_rejections_leave_key_reusable_and_replay_skips_preparation",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceAcceptPreparationAndReplay"
+      ],
+      "reason": "Oversized multibyte evidence, a changed product and STOP all reject before reserving the key. Explicitly bound approval on the same key succeeds and replays with preparation unavailable. Later disagreement is rejected and an identical decision can be repeated."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_lease_collision_precedes_journal_and_brief_contention_succeeds",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceLeaseContentionPrecedesJournal"
+      ],
+      "reason": "A contender holds the real parent file lease until BUSY. Reusing the same request key after a brief second contention applies resume when the contender releases."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_legacy_parent_history_remains_non_dispatchable",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceLegacyParentHistoryDoesNotDispatch"
+      ],
+      "reason": "A stopped legacy workflow ID is rejected as INVALID_ID and its member is marked LEGACY_TASK_STATE. Public listing and active scheduling omit it, and the original SQLite membership survives."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_paging_after_authority_filters_and_parent_membership_are_stable",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceListsAuthorizedMembersInStablePages"
+      ],
+      "reason": "REST applies repository visibility before one-item pages, returns visible IDs in stable order, filters to parent and final membership, and projects the join's frozen dependency task ID."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_parent_stop_rechecks_selection_and_grants_before_replay",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceStopRevalidatesTargetAndGrants"
+      ],
+      "reason": "Using a child selector cannot reserve the parent's STOP key. The accepted parent STOP persists its epoch and replays with the engine unavailable. Revoking the repository grant returns NOT_FOUND with no receipt or epoch change."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_parent_submit_recovers_created_receipt_and_conflicts_with_single",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceRecoversLostParentSubmit"
+      ],
+      "reason": "A fault immediately after creating the durable parent returns REQUEST_UNRESOLVED. Same-key retry recovers that parent without preparation, and attempting standalone submission with the same key fails without adding a task."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_remote_and_expanded_permissions_are_rejected_before_dispatch",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots/remote",
+        "internal/integrationtests::TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots/writable_roots"
+      ],
+      "reason": "Local submission rejects remote child placement and expanded child writable roots before prepared worker dispatch, with no parent or standalone admission."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_reserved_child_id_cannot_be_adopted_from_a_standalone_row",
+      "status": "added-go",
+      "targets": [
+        "internal/storage/sqlite::TestWorkflowAdmissionRejectsReservedStandaloneID"
+      ],
+      "reason": "A deterministic test-only ID collides with a preexisting standalone row. Parent creation fails with TASK_ID_COLLISION, saving neither the parent nor a member index and leaving standalone provenance untouched."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_resolve_checks_worktree_and_ancestry_before_admission",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowConflictedMergeRequiresBoundResolution"
+      ],
+      "reason": "The conflict resolver refuses the wrong HEAD, unfinished merge, dirty checkout, non-ancestral commit and detached branch. A valid resolution on the bound clean branch is applied and is the exact commit retained in the downstream manifest."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_resume_rejection_checks_open_questions_and_explicit_node_state",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceResumeChecksQuestionsAndState"
+      ],
+      "reason": "Service resume rejects pending, running and explicitly conflicted nodes and refuses an open current-run question. A controller cannot answer it. The human answer is durable and idempotent, and the same resume key then queues the bound child retry."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_schema_discovery_has_no_required_timeouts_or_remote_placement",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/mcpbridge::TestWorkflowLocalMCPDiscovery/parent_submit",
+        "internal/integrationtests::TestWorkflowCompletedInputRejectionAndRESTDiscovery"
+      ],
+      "reason": "MCP exposes a parent submission variant with optional worker and child timeouts, no local remote placement and no human accept tool for a controller. The REST surface uses task routes and no separate workflow resources."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_submit_replays_durably_across_transports",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceSubmissionReplayAcrossTransports"
+      ],
+      "reason": "With an independent reopened SQLite parent handle, REST submission and a stateless MCP tool replay return the same parent and frozen child identities. A changed max_parallel conflicts, leaving one parent."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_validate_has_no_worker_side_effects",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceValidationPreviewHasNoEffects"
+      ],
+      "reason": "MCP-origin validation returns a valid local parent preview. A negative child timeout fails submission before worker preflight, and neither call creates parent/task rows or worktrees."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_cli_round_trip_and_frozen_child_controls",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowCLIParentRoundTripAndMemberTrace"
+      ],
+      "reason": "The local CLI validates and runs a parent spec from disk. A direct child STOP returns PARENT_TASK_CONTROL identifying the parent and parent-plus-child manifest evidence identifies the selected member."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_completed_upstream_retry_rebuilds_subtree_without_changing_task_ids",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowRebuildCompletedUpstream"
+      ],
+      "reason": "Resuming a completed upstream replaces its, the join's and the final's run and checkout while retaining the public task IDs, previous checkout history and independent sibling run. The join reads the updated bytes and the parent completes."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_conflict_evidence_recovers_from_git_before_journal_write",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowRestartsFromGitConflictBeforeDAGSave"
+      ],
+      "reason": "A fault after the conflicting Git merge but before DAG persistence restarts from the preparing checkpoint. The scheduler recovers exact MERGE_HEAD, prior HEAD and path evidence without launching the dependent."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_explicit_network_policy_rejects_adapters_that_cannot_enforce_it",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots/unsupported_network"
+      ],
+      "reason": "Explicit network access on a local Codex read-only child fails with UNSUPPORTED_CAPABILITY before executor admission or any task rows."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_final_panel_mutation_tripwire_cannot_be_approved",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowFinalPanelBindsIntegratedProduct/mutates"
+      ],
+      "reason": "A final reviewer writes to its verification checkout and still returns approval. The bound run reports MUTATION_VIOLATION, no approved group or final artifact exists, and the parent cannot complete."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_final_panel_uses_integrated_diff_and_requires_all_members",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowFinalPanelBindsIntegratedProduct/approved"
+      ],
+      "reason": "The actual final panel invokes two distinct reviewers on one integrated checkout with both child changes in the prompt. Only the joined two-member verdict allows final artifact publication. No provider is contacted."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_generation_crash_before_task_replacement_can_resume_same_intent",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowReplacementSurvivesPreparationFailure"
+      ],
+      "reason": "An interrupted replacement before materializing its new task row preserves generation and manifest intent. A restarted scheduler launches one replacement with the original child task ID and a different run."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_parent_stop_is_observed_inside_the_executor",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowExecutorHonorsParentStop/inside_worker"
+      ],
+      "reason": "A provider fixture queues parent STOP while executing. The runtime stop hook observes it, and the task settles stopped without independent checks, another launch or a product."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_stop_race_at_runner_claim_never_calls_executor",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowRunnerCannotClaimStoppedMember"
+      ],
+      "reason": "The actual SQLite runner claim loses to a durable STOP on the admitted member and no provider can run. The stopped launch retains its identity and phase."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_worker_environment_removes_controller_credentials",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestWorkflowWorkerEnvironmentDropsControllerCredentials",
+        "internal/transport/host::TestWorkflowLauncherDropsAliasesBeforeWorkerChild"
+      ],
+      "reason": "The provider and the detached launcher scrub synthetic controller token names, embedded copies, libpq secret fields and cluster secrets while retaining an unrelated model/host setting. Worker launch also omits the native origin ID."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_answer_before_tick_works_after_backward_clock_shift_without_write_lock",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowServiceResumeChecksQuestionsAndState"
+      ],
+      "reason": "A run-bound question can be answered before the next scheduler observation despite a backward timestamp, while an independent writer holds the parent database. Only a human principal applies the answer and reopening the checkpoint leaves resume possible."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_daemon_stops_inside_page_and_ticks_without_status",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowDriverStopsWithinPage",
+        "internal/integrationtests::TestWorkflowDriverDoesNotSaveUnchangedRunningCheckpoint"
+      ],
+      "reason": "Cancelling inside a page prevents entering another parent's lease. Normal background reconciliation queries both running children without writing an unchanged checkpoint or preparing a public status response."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_failed_generation_integration_without_base_never_queries_old_task",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowFailedIntegrationDoesNotObserveOldRun"
+      ],
+      "reason": "A replacement generation with incomplete integration and no input base remains blocked with no run. No query reaches a stale execution backend or adopts an earlier task's run."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_invalid_snapshot_blocks_and_can_rebuild_a_completed_run",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowInvalidSnapshotRequiresRebuild"
+      ],
+      "reason": "A verified child with invalid export evidence blocks its downstream with no artifact. STOP followed by explicit resume rebuilds the completed execution with the same member identity and a distinct run."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_resume_child_rejects_invalidating_sibling",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowResumeRejectsInvalidatingSibling"
+      ],
+      "reason": "Local child resume returns NOT_RESUMABLE when a different child is invalidating and leaves the DAG document and epoch unchanged."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_root_integration_and_fatal_git_errors",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowRootIntegrationAndFatalGitFailure"
+      ],
+      "reason": "Root integration uses the frozen base with no integration checkout. A real Git dependency merge blocked by a synthetic index lock reports LAUNCH_FAILED without conflict evidence or downstream dispatch."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_runner_polls_only_the_stop_bit",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowExecutorHonorsParentStop/inside_worker",
+        "internal/storage/sqlite::TestWorkflowParentStopPollingUsesOnlyIndexedBit"
+      ],
+      "reason": "The executor's external child stop hook observes parent STOP. The SQLite STOP bit has an indexed read path that survives malformed contract provenance and can run during an uncommitted writer, with NOT_FOUND on a missing parent."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_settled_read_and_background_tick_do_not_rehash_pinned_products",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowSettledReadsAndTicksSkipTerminalBackend",
+        "internal/integrationtests::TestWorkflowCompletedTickHasNoEffects"
+      ],
+      "reason": "A real completed isolated Git workflow answers member trace and inbox without using the worker backend. The terminal scheduler path emits no writes/effects even without a backend. Explicit recheck has separate coverage."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_stop_continues_to_siblings_when_a_node_is_unreachable",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowStopContinuesPastUnreachableChild"
+      ],
+      "reason": "A synthetic child backend returns NODE_UNAVAILABLE when stopping one active child. The scheduler continues to the next sibling, settles it and keeps parent STOP outstanding for the unreachable child."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_subtree_epoch_race_rolls_back_reset_and_keeps_new_stop",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowSubtreeEpochRaceKeepsStop"
+      ],
+      "reason": "A competing STOP between planning and persisting a subtree reset increments the epoch. The stale resume fails with BUSY, rolls back every generation change and preserves STOP."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStoreTests.test_initialized_store_reads_during_writer_without_ddl_json_scan_or_stop_rehash",
+      "status": "added-go",
+      "targets": [
+        "internal/storage/sqlite::TestWorkflowParentStopPollingUsesOnlyIndexedBit"
+      ],
+      "reason": "A freshly reopened read-only SQLite handle traverses the membership index during an independent writer, rejects writes, and uses an indexed STOP-bit query independent of workflow document validation."
+    },
+    {
+      "python_id": "test_workflows.WorkflowTests.test_local_cli_pages_child_and_final_trace_with_parent_selectors",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowCLIParentRoundTripAndMemberTrace"
+      ],
+      "reason": "CLI trace and evidence trace agree on event IDs, bound member, parent and child key, next cursor and limit by direct member, parent/member selector, and parent-to-final default selector."
+    },
+    {
+      "python_id": "test_workflows.WorkflowTests.test_stop_intent_during_admission_prevents_provider",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowExecutorHonorsParentStop/before_worker",
+        "internal/storage/sqlite::TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError"
+      ],
+      "reason": "The local launch fence serializes STOP with an in-flight admission callback. STOP is observed before the admitted executor invokes a provider, and the next dependent stays pending with no provider or checks."
+    },
+    {
+      "python_id": "test_workflows.WorkflowTests.test_uncertain_launch_holds_capacity_until_explicit_stop",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestWorkflowLaunchRetriesRequirePositiveEvidence",
+        "internal/integrationtests::TestParentAdmissionRecoversWithoutDuplicateRuns/after_run_creation"
+      ],
+      "reason": "A lost launch response consumes capacity and prevents resubmission after reopen. A bare prepared response still cannot resolve it, while explicit STOP plus a settled binding makes the same task eligible for a new run."
+    }
+  ],
+  "decisions": [
+    {
+      "python_id": "test_task_collaboration.MaterialServiceTests.test_receipt_consumer_requires_parent_control_and_matching_cursor",
+      "python_behavior": "Receipt polling and acknowledgment require control of the parent. A read-capable human principal is hidden even with the repository grant. The receipt ID and cursor must match, and acknowledgment is consumer-local.",
+      "go_behavior": "A principal with read scope and the parent repository grant may poll the projection. Acknowledgment requires control scope, rejects stale cursors and member targets, and advances only the caller/consumer pair.",
+      "evidence": "tests/test_task_collaboration.py:74; internal/transport/catalog/catalog.go (OpReceipts and OpReceiptAck); internal/parent/service.go (Receipts and ReceiptAck); internal/storage/record/parent.go (consumerKey and Acknowledge); internal/integrationtests::TestWorkflowReceiptConsumerAndCursorBinding",
+      "decision": "Keep current read/control scope separation and let authorized auditors poll, or require parent control for polling and hide the feed from humans with read scope. Both retain exact receipt/cursor fencing."
+    },
+    {
+      "python_id": "test_workflow_service.WorkflowServiceTests.test_repo_and_owner_controls_cannot_be_bypassed_with_child_task_id",
+      "python_behavior": "A repository grant does not by itself provide visibility to a parent and its members owned by another actor. Child STOP is parent-scoped and specifying a standalone timeout does not override frozen DAG execution.",
+      "go_behavior": "Go local parent reads currently permit another read-capable actor with the repo grant. An absent repo grant hides both the parent and its child, and direct child STOP is still rejected.",
+      "evidence": "tests/test_workflow_service.py:129; internal/transport/host/local_auth.go (Authorize and visible); internal/task/parent.go (ParentTarget); internal/integrationtests::TestWorkflowServiceRepositoryAndOwnerScope; internal/integrationtests::TestWorkflowServiceStopRevalidatesTargetAndGrants",
+      "decision": "Keep repository-scoped local visibility and existing cross-owner access, or introduce a parent-owner restriction with an explicit human/auditor exception. The latter narrows existing status, list and member visibility and requires specifying the exception."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_invalidation_is_durable_even_if_cleanup_is_unresolved",
+      "python_behavior": "Foreground examination of an already completed parent notices changed upstream bytes, removes the published product and completion reference, and keeps affected members invalidating while cleanup is unresolved.",
+      "go_behavior": "A terminal background tick keeps the published DAG untouched. During active reconciliation, Go persists invalidation before cleanup and holds capacity only for members with outstanding execution; idle members become invalidated immediately.",
+      "evidence": "tests/test_workflows.py:496; internal/parent/engine.go (tick and observe); internal/parent/control.go (invalidate and cleanup); internal/integrationtests::TestWorkflowActiveDriftPersistsBeforeCleanup; internal/integrationtests::TestWorkflowPublishedProductAndExplicitRecheck",
+      "decision": "Keep the explicit recheck boundary and stop only members with outstanding execution, or introduce foreground revalidation and invalidate previously published work on source drift. The latter changes when product and approval history become stale and what cleanup is attempted."
+    },
+    {
+      "python_id": "test_workflows.WorkflowBoundaryTests.test_notification_checks_current_product_before_sending",
+      "python_behavior": "Immediately before delivery, loss of current source bytes cancels the completion notice and withdraws the current product.",
+      "go_behavior": "At the send fence, Go checks parent completion, exact retained final commit, epoch, target and member status. Mutable upstream checkout bytes alone do not cancel delivery for a retained product.",
+      "evidence": "tests/test_workflows.py:568; internal/observer/delivery.go (parentWitness); internal/storage/sqlite/outbox.go (Begin); internal/integrationtests::TestWorkflowNotificationUsesDurableProductWitness; internal/integrationtests::TestC10ParentStopInvalidatesClaimedCompletion",
+      "decision": "Keep receipts for immutable published products until explicitly superseded, or require live source revalidation before notification and cancel stale notices. The second option changes published-product lifetime and adds worktree dependence to delivery."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_failed_launch_is_bounded_across_restarts_and_releases_sibling_capacity",
+      "python_behavior": "The Python scheduler retries several launch-failure scenarios across restarts and eventually releases capacity when there is no start marker, including a successful spawn without that marker.",
+      "go_behavior": "Go retries only with positive durable dispatch-not-issued evidence up to its limit, and releases that slot. A bare prepared/absent response remains unknown, consumes capacity and requires explicit STOP plus bound settlement before resume.",
+      "evidence": "tests/test_workflows.py:839; ato/workflows/engine.py (launch_attempts); internal/parent/engine.go (observe and maxLaunchAttempts); internal/integrationtests::TestWorkflowLaunchRetriesRequirePositiveEvidence",
+      "decision": "Keep the existing unknown-execution fence and its capacity cost, or design a positive process-exit/never-started witness that lets additional scenarios retry. An automatic retry based on marker absence alone can duplicate execution and would weaken the current fence."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_prepared_accept_publishes_neither_state_nor_ref_until_applied",
+      "python_behavior": "The exact product's workflow Git ref is absent before the prepared human acceptance is applied. Applying creates the workflow pin and transitions the child to passed.",
+      "go_behavior": "The engine pins the verified artifact before entering awaiting_acceptance, but it cannot authorize a dependent. Preparing acceptance leaves the existing ref and DAG state unchanged, and apply adds the explicitly bound approval.",
+      "evidence": "tests/test_workflows.py:755; internal/parent/engine.go (observe exports before manual gate); internal/gitops/workflow.go (RetainWorkflowProduct); internal/parent/control.go (accept); internal/integrationtests::TestWorkflowPreparedAcceptanceKeepsGateAndExistingArtifact",
+      "decision": "Keep early immutable retention with the separate DAG authorization gate, or defer pin creation until apply. Deferral changes recovery/inspection of candidates and requires an acceptance-time Git/authority consistency design."
+    },
+    {
+      "python_id": "test_workflows.WorkflowStabilityTests.test_stop_preserves_idle_reasons_and_settles_failed_verified_snapshot",
+      "python_behavior": "STOP leaves blocked/waiting members' original reasons and attempts evidence export for a verified active member. An invalid snapshot becomes INVALID_EVIDENCE while the parent finishes stopping.",
+      "go_behavior": "STOP preserves the reasons of idle children and settles a durably stopped child, including a formerly verified one, as STOPPED without export during STOP.",
+      "evidence": "tests/test_workflows.py:808; internal/parent/control.go (Engine.stop); internal/integrationtests::TestWorkflowStopPreservesIdleReasons",
+      "decision": "Keep STOP strictly focused on conservative execution cleanup, or retain a read-only failed export diagnostic without granting approval or publishing during STOP. The latter changes the visible terminal reason and introduces Git operations during STOP."
+    },
+    {
+      "python_id": "test_workflows.WorkflowTests.test_external_product_change_invalidates_dependents_and_manual_receipts",
+      "python_behavior": "An explicit foreground tick on a completed parent revalidates the mutable source worktrees, invalidates dependents and clears manual approvals on drift.",
+      "go_behavior": "A normal terminal tick returns its existing checkpoint and immutable publication. Explicit local final recheck reopens the workflow and the following DAG tick rejects drift, clears the stale approval and does not start a new final run.",
+      "evidence": "tests/test_workflows.py:335 and :730; internal/parent/engine.go (tick); internal/parent/control.go (RecheckFinalLocal and invalidate); internal/integrationtests::TestWorkflowPublishedProductAndExplicitRecheck; internal/integrationtests::TestWorkflowCompletedTickHasNoEffects",
+      "decision": "Keep explicit recheck as the publication boundary, or introduce a separately authorized foreground drift reconciliation that invalidates published products while retaining the background fast skip. The latter changes when downstream use and approvals become stale."
+    }
+  ]
+}

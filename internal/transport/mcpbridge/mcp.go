@@ -10,10 +10,13 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
 // NewHTTP returns a Streamable HTTP handler with per-principal server instances.
@@ -44,6 +47,14 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
+	schemas := map[ports.Operation]json.RawMessage{}
+	operations, err := contract.Operations(principal.Authority == ports.ClusterAuthority, true)
+	if err != nil {
+		panic(fmt.Sprintf("encode MCP operation schemas: %v", err))
+	}
+	for _, operation := range operations {
+		schemas[operation.Operation] = json.RawMessage(operation.Schema)
+	}
 	for op, meta := range catalog.LocalOperations {
 		if meta.MCPTool == "" || !principal.HasScope(op) {
 			continue
@@ -59,31 +70,37 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 				OpenWorldHint:   &meta.Mutation,
 			},
 		}
-		operation := op
-		mcpsdk.AddTool(srv, tool, func(ctx context.Context, req *mcpsdk.CallToolRequest, args map[string]any) (*mcpsdk.CallToolResult, map[string]any, error) {
+		if schema := schemas[op]; schema != nil {
+			tool.InputSchema = schema
+		}
+		tool.OutputSchema = &jsonschema.Schema{Type: "object"}
+		// The gateway applies the same argument validation and error envelope
+		// as REST. Discovery schemas may contain nested, admission-only rules.
+		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			var args map[string]any
+			if len(req.Params.Arguments) != 0 {
+				var err error
+				args, err = validate.StrictObject(req.Params.Arguments)
+				if err != nil {
+					return toolResult(envelope.FromError(err)), nil
+				}
+			}
 			ctx = auth.WithPrincipal(ctx, principal)
 			caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
-			res := gw.Call(ctx, caller, operation, args)
-			var payload map[string]any
-			_ = json.Unmarshal(mustMarshal(res), &payload)
-			text, _ := json.Marshal(payload)
-			out := &mcpsdk.CallToolResult{
-				Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(text)}},
-				IsError: !res.OK,
-			}
-			if res.OK {
-				out.StructuredContent = payload
-			}
-			return out, payload, nil
+			return toolResult(gw.Call(ctx, caller, op, args)), nil
 		})
 	}
 	return srv
 }
 
-func mustMarshal(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(fmt.Sprintf("marshal: %v", err))
+func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
+	raw, _ := json.Marshal(res)
+	out := &mcpsdk.CallToolResult{
+		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
+		IsError: !res.OK,
 	}
-	return b
+	if res.OK {
+		out.StructuredContent = res
+	}
+	return out
 }

@@ -381,7 +381,7 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 		"task_id": true, "child_task_id": true, "request_id": true, "repo": true, "spec": true,
 		"parent_task_id": true, "cursor": true, "limit": true, "check_history": true, "stat": true,
 		"mode": true, "question_id": true, "answer": true, "consumer": true, "receipt_id": true,
-		"run_id": true, "recovery_token": true, "evidence_sha256": true, "text": true, "materials": true,
+		"run_id": true, "recovery_token": true, "evidence_sha256": true, "text": true, "materials": true, "source_ref": op == ports.OpInputAdd,
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,

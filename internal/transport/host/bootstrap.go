@@ -1,10 +1,10 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -90,6 +91,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
 		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeJournalExists(layout.NodeJournalDB),
+		RejectMaterial: materialGuard(nil),
 	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
@@ -106,6 +108,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 				return nil, errors.Join(err, services.Close())
 			}
 			services.Parents = parents
+			services.Executor.ParentStopped = parents.ParentStopped
 			app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
 				return store.GlobalInboxQuestions(ctx, parents)
 			}
@@ -198,30 +201,33 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 		s.Queries.Parent.Local.Authorization = trust
 	}
 	s.App.Authorization = trust
+	s.App.RejectMaterial = materialGuard(cfg.Principals)
+	if s.Queries.Parent != nil {
+		s.Queries.Parent.Local.RejectMaterial = s.App.RejectMaterial
+	}
 	s.Queries.Auth, s.Queries.Repos = trust, cfg.Repositories
 	s.Gateway.Backend.Authorizer = trust
 	s.stripLauncherCredentials(cfg.CredentialNames)
 	return nil
 }
 
+func materialGuard(principals map[ports.PrincipalID]auth.Principal) func([]byte) bool {
+	var values []string
+	for _, principal := range principals {
+		values = append(values, principal.Token)
+	}
+	for _, name := range credentialNames() {
+		values = append(values, os.Getenv(name))
+	}
+	secrets := provider.Secrets(os.Environ(), values)
+	return func(input []byte) bool {
+		return !bytes.Equal(provider.Redact(input, secrets), input)
+	}
+}
+
 func (s *Services) stripLauncherCredentials(configured []string) {
 	launcher := s.App.Launcher.(*runtime.Launcher)
-	names := map[string]bool{}
-	values := map[string]bool{}
-	for _, name := range append(credentialNames(), configured...) {
-		names[name] = true
-		if value := os.Getenv(name); value != "" {
-			values[value] = true
-		}
-	}
-	var env []string
-	for _, pair := range launcher.Environment {
-		name, value, ok := strings.Cut(pair, "=")
-		if ok && !names[name] && !values[value] && !strings.HasPrefix(name, "ATO_SERVER_") && !strings.HasPrefix(name, "ATO_CLUSTER_") {
-			env = append(env, pair)
-		}
-	}
-	launcher.Environment = env
+	launcher.Environment = provider.ControllerEnvironment(launcher.Environment, append(credentialNames(), configured...))
 }
 
 func (s *Services) ServeParentScheduler(ctx context.Context, report func(error)) error {
