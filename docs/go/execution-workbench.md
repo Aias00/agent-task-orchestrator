@@ -20,6 +20,18 @@ Open a member to see who is handling it and what it needs. **Original objective*
 
 Intervention notices show the queue or channel state for each destination. A sent receipt confirms channel delivery. Read status remains unknown. Controller execution time requires independent timing evidence. A question link identifies the member and its `occurrence_id`. A prepared answer awaits a decision receipt. A recorded answer identifies the receipt and its time when available. Check the task status for actual recovery. An old link looks up its own decision even if another question is open.
 
+## Inspect a stalled task
+
+In task details, open **Evidence**, expand **Cross-device takeover**, then **Stall diagnosis**. On the parent or a historical run, open **Stall diagnosis** directly in Evidence. The parent lists readable members, waiting dependencies and product revalidation. Select a member to see its own attempts and budgets.
+
+For a link with a `run` selector, open the member or standalone task that owns the run. Remove the selector to read the current parent graph. A change in run, generation or access in Worker context closes the diagnosis and cancels pending reads. Refresh task status and reopen the report to verify the new snapshot.
+
+Read the diagnosis and constraints together. A review loop can require a budget decision. The fingerprint allowance is separate from the task's verification balance. A zero allowance, a missing counter and an inapplicable limit have different meanings. The suggested next step reflects the recorded decision. Historical runs are for reference only.
+
+Check changes by attempt against the snapshot's open blockers. Each review shows its own findings. A later approval can clear the current list while preserving earlier findings. An empty diff requires a complete archived comparison. A missing comparison or incomplete review leaves the affected findings uncertain. Follow the run and round attached to the producer and reviewers. If a reviewer takes over implementation, assign someone else to review it independently. Verify any missing identities manually.
+
+**Copy redacted brief** re-reads the selected evidence with your current permissions. If the evidence changed, inspect the refreshed report and click again. A binding error requires refreshing task status. When export is unavailable, check the evidence gaps. Copying writes only the authorized brief to the clipboard. [Diagnosis and API fields](stall-diagnosis.md)
+
 ## Taking over from another device
 
 Open **Cross-device takeover** in the task summary. It opens the current run’s Worker context at the latest recorded dispatch. Select an attempt to read its dispatch receipt and selected input revision. The takeover view shows the task, member generation, product, execution node and Trace source instance. A protocol event must match the dispatch ID and attempt on the selected run. Follow its Trace reference for the event time, or open the run environment reference for process and runtime witnesses. The node instance in an execution result identifies the source of that result. The Trace source instance identifies the ledger.

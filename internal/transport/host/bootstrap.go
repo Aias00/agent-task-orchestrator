@@ -14,17 +14,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
@@ -72,7 +72,7 @@ func BootstrapReadOnly(ctx context.Context) (*Services, error) {
 	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
 	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil),
 		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB)}
-	queries := &LocalQueries{App: s.App, Store: store, Runtime: layout.RuntimeRoot, Layout: layout}
+	queries := &LocalQueries{App: s.App, Store: store, Runtime: layout.RuntimeRoot, Layout: layout, Git: &gitops.Repository{ArtifactsDir: layout.ArtifactsDir}}
 	if !s.App.NodeStore {
 		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
 			s.Parents, err = sqlite.OpenParents(ctx, layout.TasksDB, codec, true)
@@ -420,9 +420,10 @@ func (s *Services) configureGitHub(cfg auth.Config) error {
 	}
 	s.GitHub = svc
 	s.Gateway.Backend.GitHub = application.GitHub{
-		Service: svc,
-		Local:   s.App,
-		Repos:   s.Queries.repositoriesFor,
+		Service:         svc,
+		ProjectEvidence: s.Queries.githubProjection(cfg),
+		Local:           s.App,
+		Repos:           s.Queries.repositoriesFor,
 	}
 	return nil
 }

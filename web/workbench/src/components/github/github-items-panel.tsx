@@ -14,7 +14,8 @@ import {
    Search,
    X,
 } from 'lucide-react';
-import type { GitHubItem, GitHubProjectItem } from '@/data/board-data';
+import { EvidencePanel, type EvidenceAccess } from './github-evidence';
+import type { GitHubRepo, WorkbenchData, GitHubItem, GitHubProjectItem } from '@/data/board-data';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useLocale } from '@/i18n/locale-provider';
@@ -68,16 +69,21 @@ function stateBadgeClass(item: GitHubItem): string {
 }
 
 export function GitHubItemsPanel({
+   repos, data, canWrite, onRefresh, access, onDenied, samples,
    items,
    projects,
    repoColorMap,
    loading,
 }: {
+   repos: readonly GitHubRepo[];
+   data?: WorkbenchData;
+   canWrite: boolean;
+
    items: readonly GitHubItem[];
    projects: readonly GitHubProjectItem[];
    repoColorMap: Record<string, string>;
    loading: boolean;
-}) {
+} & EvidenceAccess) {
    const { t, formatNumber } = useLocale();
    const [query, setQuery] = useState('');
    const [typeFilter, setTypeFilter] = useState<ItemTypeFilter>('all');
@@ -194,6 +200,8 @@ export function GitHubItemsPanel({
                   {filteredItems.map((item) => {
                      const href = safeExternalUrl(item.url);
                      const repoDot = repoColorMap[item.repo_full_name.toLowerCase()] ?? DEFAULT_REPO_COLOR;
+                     const bindings = repos.filter((r) => r.full_name === item.repo_full_name);
+                     const repo = bindings.length === 1 ? bindings[0].repo : undefined;
                      const fullLabel = `#${item.number} ${item.title}`;
                      return (
                         <li key={`${item.repo_full_name}:${item.id}`}
@@ -221,6 +229,11 @@ export function GitHubItemsPanel({
                                     </span>
                                  ))}
                               </div>
+                              {item.item_type === 'pr' && (
+                                 <EvidencePanel key={JSON.stringify([repo, item.repo_full_name, item.number])}
+                                    item={item} data={data} canWrite={canWrite} onRefresh={onRefresh}
+                                    access={access} onDenied={onDenied} samples={samples} repo={repo} />
+                              )}
                            </div>
 
                            <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">

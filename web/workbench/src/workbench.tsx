@@ -326,16 +326,18 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const detailReady = Boolean(detail) && !task.loading && !task.error;
    const reviewKey = JSON.stringify([target, detail?.selectedRun, detail?.card.generation, detail?.reviewSelection,
       detail?.reviewBudgetOccurrence, detail?.questions?.map(q => q.occurrenceId), effectiveActions, effectiveAnswer, effectiveControl]);
-   const onReviewDenied = useCallback((error: unknown) => {
+   const onEvidenceDenied = useCallback((error: unknown) => {
       if (error instanceof BoardRequestError && error.status === 401) {
          onDenied(error);
          return;
       }
-      // A missing review may mean the entire task was hidden. Drop the form and its
-      // draft before re-reading task status, inbox occurrences and permissions.
-      setDeniedReview(reviewKey);
+      // A hidden evidence record may mean the entire task was hidden.
       task.recheckAccess();
-   }, [onDenied, reviewKey, task.recheckAccess]);
+   }, [onDenied, task.recheckAccess]);
+   const onReviewDenied = useCallback((error: unknown) => {
+      if (!(error instanceof BoardRequestError && error.status === 401)) setDeniedReview(reviewKey);
+      onEvidenceDenied(error);
+   }, [onEvidenceDenied, reviewKey]);
 
    const refresh = useCallback(() => {
       setDenied(undefined);
@@ -479,7 +481,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
             </div>
             {target && <ReviewRoundProvider detail={detailReady ? detail : undefined} data={data} denied={deniedReview === reviewKey} onDenied={onReviewDenied}>
             <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
-               target={target} linkFor={linkFor} onDenied={onDenied} actions={effectiveControl} ready={detailReady} cluster={cluster} canAnswer={effectiveAnswer} refresh={refresh}
+               target={target} linkFor={linkFor} onDenied={onDenied} onEvidenceDenied={onEvidenceDenied} actions={effectiveControl} ready={detailReady} cluster={cluster} canAnswer={effectiveAnswer} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
                openGoal={() => setBriefView('default')} openChanges={() => setBriefView('changes')}
                section={detailSection} onSection={setDetailSection}

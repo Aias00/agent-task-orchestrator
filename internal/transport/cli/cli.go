@@ -48,6 +48,9 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 	case "brief", "evidence":
 		return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 	case "status":
+		if statusDiagnosisFlag(argv[1:]) {
+			return runStatusDiagnosis(ctx, opts.withDefaults(), argv[1:]), true
+		}
 		if isStatusSince(argv[1:]) {
 			return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 		}
@@ -666,7 +669,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	}
 	defer closeHost()
 	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)()
-	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
+	if err := mcpbridge.RunStdio(auth.WithConfig(ctx, cfg), opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0

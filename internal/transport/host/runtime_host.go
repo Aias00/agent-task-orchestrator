@@ -7,14 +7,14 @@ import (
 	"os"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
@@ -125,6 +125,9 @@ func (h *RuntimeHost) Evidence(ctx context.Context, b ports.TaskBinding, req por
 	if req.Timeline != nil {
 		return ports.EvidenceView{}, contract.Error(ports.ErrForbidden, nil)
 	}
+	if req.Section != nil && *req.Section == ports.EvidenceStallDiagnosis {
+		return h.Queries.nodeStall(ctx, b, req)
+	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
 		return ports.EvidenceView{}, err
@@ -177,6 +180,10 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 	}
 	if req.TimelineOptions() != nil {
 		return h.readTimeline(ctx, b.ID, req)
+	}
+	if req.Operation == ports.OpEvidence && req.Evidence != nil && req.Evidence.Section != nil && *req.Evidence.Section == ports.EvidenceStallDiagnosis {
+		v, err := h.Queries.nodeStall(ctx, b, *req.Evidence)
+		return ports.NodeEvidence{Evidence: &v}, err
 	}
 	row, run, err := h.bound(ctx, b)
 	if err != nil {
