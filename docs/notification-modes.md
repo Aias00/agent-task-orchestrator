@@ -30,6 +30,38 @@ property. For example, this configuration permits one milestone summary per
 | `normal` | Also reports running-task milestones and existing Watchdog notices. A standalone summary reports the observed stage, attempt and latest recorded check result. A parent summary reports aggregate child counts and final acceptance status. |
 | `verbose` | Also sends periodic progress when the checkpoint stays the same. Standalone summaries include elapsed time and observed activity. Parent summaries can include fresh, bounded activity and check counts. |
 
+## Reading a blocker notice
+
+Read the affected step, impact and suggested owner first. Task references follow
+the explanation. Two `WORKER_BLOCKED` reports for the same parent stage can call
+for different actions.
+
+- A worker reports that installer changes touch a protected area. The controller
+  checks the frozen scope and alternatives. You decide whether to expand the
+  scope if a change is essential.
+- A worker reports missing PostgreSQL verification receipts. The controller can
+  arrange an independent check in an authorized environment and keep the receipt.
+  No decision is currently requested.
+
+The topic comes from the current structured gap and its category. Observations
+may describe finished work. Ambiguous, masked or oversized details fall back to
+a broader explanation. Only host receipts bound to the product establish that
+checks passed. A commit or push retry can use the verifying run of that product.
+Oversized review feedback can still block the handoff to the repair worker.
+
+A pending review budget request asks an authorized person to decide whether
+to add rounds and how many. Resuming requires a separate action. Manual
+acceptance also requires the appropriate grant. Before delivery, the authority
+rechecks pending questions and acceptance against the current decision record.
+After the send intent, a matching late receipt can still confirm that attempt.
+A suggestion grants no authority to take over or retry.
+
+Workbench routes may include a bounded `summary`, also used for Codex and
+Feishu delivery. The sender uses the verified intent, so an older listing can
+omit the summary. Fixed templates omit question text, paths, logs and worker
+instructions. Missing or mismatched evidence leaves the relevant facts unknown.
+Handle member requests through their parent.
+
 ## Compatibility and precedence
 
 An absent setting keeps the legacy periodic behavior, reported as `verbose`

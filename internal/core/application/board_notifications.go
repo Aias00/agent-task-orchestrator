@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 var (
@@ -307,6 +308,8 @@ func (s BoardNotifications) Receipt(ctx context.Context, c ports.Caller, routeID
 		if !current {
 			return ports.BoardNotice{}, contract.Error(ports.ErrStaleRequest, nil)
 		}
+		notice.Summary = routedSummary(card, notice)
+		notice.InvalidSummary = false
 	}
 	return notice, nil
 }
@@ -340,6 +343,8 @@ func (s BoardNotifications) Begin(ctx context.Context, c ports.Caller, channel p
 	// Old pending rows may predate incident correlation. Bind at send intent
 	// using the current view, then require the same binding at verification.
 	next.Incident = occurrenceIncident(card, notice)
+	next.Summary = routedSummary(card, next)
+	next.InvalidSummary = false
 	next.Attempt, err = contract.NewID("claim")
 	if err != nil {
 		return ports.BoardNotice{}, err
@@ -538,6 +543,14 @@ func (s BoardNotifications) currentWithGroups(ctx context.Context, c ports.Calle
 		return out, nil, contract.Error(ports.ErrNotFound, nil)
 	}
 	card.BlockerIncident, card.BlockerBinding = boardBlockerIncident(group, card)
+	// boardBlockerIncident already checked member visibility and its current
+	// run and generation. Never search the group by reason alone.
+	if card.BlockerIncident != "" && card.BlockerBinding != nil && card.BlockerBinding.TaskID != card.TaskID {
+		member, _, ok := notificationCard(group, card.BlockerBinding.TaskID)
+		if ok && member.RawReason == card.RawReason {
+			card.NoticeEvidence = member.NoticeEvidence
+		}
+	}
 	if operatorGroup != nil {
 		other, _, visible := notificationCard(*operatorGroup, route.Task)
 		if visible && ports.Equal(card.RunID, other.RunID) && ports.Equal(card.Generation, other.Generation) {
@@ -625,6 +638,8 @@ func (s BoardNotifications) materialize(ctx context.Context, c ports.Caller, rou
 			return nil, err
 		}
 		if delay == "" {
+			entry.Summary = event.Summary
+			entry.InvalidSummary = false
 			pending = append(pending, entry)
 		}
 	}
@@ -638,6 +653,11 @@ func (s BoardNotifications) currentBoardNotice(ctx context.Context, c ports.Call
 	}
 	for _, event := range events {
 		if event.ID == notice.ID && (notice.State == ports.BoardNoticePending || event.Incident == notice.Incident) {
+			// A send intent with a summary is tied to that exact projection.
+			// Older attempts have no summary and keep their original binding.
+			if notice.State != ports.BoardNoticePending && (notice.InvalidSummary || notice.Summary != "" && notice.Summary != event.Summary) {
+				return false, nil
+			}
 			delay, err := s.deliveryDelay(ctx, c, route, card, event)
 			return delay == "", err
 		}
@@ -726,6 +746,30 @@ func reviewBudgetEvent(card ports.ExecutionCard, event ports.BoardNotice) bool {
 	return false
 }
 
+func routedSummary(card ports.ExecutionCard, event ports.BoardNotice) string {
+	reason := event.Reason
+	if reviewBudgetEvent(card, event) {
+		reason = "REVIEW_CHANGES_REQUESTED"
+	}
+	if event.Kind == ports.BoardNoticeBlocked && card.RawStatus == "integration_conflict" && reason == "" {
+		reason = "INTEGRATION_CONFLICT"
+	}
+	facts := card.NoticeEvidence
+	if event.Kind == ports.BoardNoticeAcceptance && (card.ChecksPassedAt == nil || card.ChecksPassedAt.IsZero() ||
+		card.ProductID == "" || card.ProductID != event.ProductID) {
+		facts.Checks = ""
+	}
+	if event.Kind == ports.BoardNoticeQuestion {
+		for _, q := range card.Questions {
+			if q.OccurrenceID != "" && q.OccurrenceID == event.OccurrenceID {
+				facts.Decision = q.Topic
+				break
+			}
+		}
+	}
+	return notice.RouteSummary(event.Kind, reason, facts)
+}
+
 func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard) ([]ports.BoardNotice, bool, error) {
 	events := []ports.BoardNotice{}
 	add := func(kind ports.BoardNoticeKind, occurrence string) {
@@ -767,6 +811,7 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 				event.Reason = card.Reason
 			}
 		}
+		event.Summary = routedSummary(card, event)
 		event.Incident = occurrenceIncident(card, event)
 		events = append(events, event)
 	}

@@ -120,6 +120,7 @@ type ExecutionConflictRepair struct {
 // ExecutionQuestion contains only the saved open question summary. The
 // caller's answer permission must be evaluated for the particular occurrence.
 type ExecutionQuestion struct {
+	Topic     string
 	Item      ActionItem
 	CanAnswer bool
 }
@@ -154,6 +155,7 @@ type ExecutionReconciliation struct {
 // current-run observations. Nil evidence means the reader cannot establish it.
 // Observational gaps must not erase independent authority facts.
 type ExecutionPhaseFacts struct {
+	NoticeEvidence NoticeEvidence
 	ExecutionProductBinding
 	ControlEpoch *Epoch
 	Kind         TaskKind
@@ -196,15 +198,17 @@ type ExecutionPhaseFacts struct {
 }
 
 type ExecutionQuestionRef struct {
+	Topic        string    `json:"-"`
 	ReviewBudget bool      `json:"-"`
 	QuestionID   RequestID `json:"question_id"`
 	OccurrenceID string    `json:"occurrence_id,omitempty"`
 }
 
 type ExecutionCard struct {
-	RootTaskID           TaskID `json:"root_task_id"`
-	ControlEpoch         *Epoch `json:"control_epoch,omitempty"`
-	CanResumeAfterAnswer bool   `json:"can_resume_after_answer,omitempty"`
+	NoticeEvidence       NoticeEvidence `json:"-"`
+	RootTaskID           TaskID         `json:"root_task_id"`
+	ControlEpoch         *Epoch         `json:"control_epoch,omitempty"`
+	CanResumeAfterAnswer bool           `json:"can_resume_after_answer,omitempty"`
 	ExecutionBinding
 	TaskLifecycleTimes
 	ProductID         ProductID            `json:"product_id"`

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 const ParentNoticeField = "go_parent_exception_outbox"
@@ -33,8 +34,28 @@ type ParentNotification struct {
 	Expires      time.Time
 	Attempt      string
 	Started      time.Time
+	Decision     string          `json:",omitempty"`
+	answered     bool            // Transaction-local overlay. Never rewrite the scheduler observation.
 	RepairReason ports.ErrorCode `json:",omitempty"`
 	Progress     *ParentProgress `json:",omitempty"`
+}
+
+// A malformed decision cannot justify a new prompt. Keep the original body
+// and delivery binding readable so an existing attempt can still settle.
+func (n *ParentNotification) UnmarshalJSON(raw []byte) error {
+	type wire ParentNotification
+	var row struct {
+		wire
+		Decision json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return err
+	}
+	*n = ParentNotification(row.wire)
+	if len(row.Decision) > 0 && (row.Decision[0] != '"' || json.Unmarshal(row.Decision, &n.Decision) != nil) {
+		n.Decision = "invalid"
+	}
+	return nil
 }
 
 type ParentProgress struct {
@@ -55,9 +76,18 @@ func parentNotificationKind(state string) ports.NoticeKind {
 	}
 }
 
+func acceptedMember(c ports.ChildSnapshot) bool {
+	return c.State == "awaiting_acceptance" && c.Approval != nil && c.Artifact != nil &&
+		c.Manifest != nil && c.RunID != nil && c.Approval.ProductID == c.Artifact.ProductID &&
+		c.Approval.RunID == *c.RunID && c.Approval.Generation == c.Generation && c.Approval.InputSHA256 == c.Manifest.Digest
+}
+
 // Parent-owned blockers have no corresponding worker notification. Key them
 // by the checkpoint occurrence, including repeated failures on the same run.
 func (p Parent) memberNotice(c ports.ChildSnapshot) (ports.NoticeKind, string) {
+	if acceptedMember(c) {
+		return "", ""
+	}
 	class := parentactivity.Classify(c)
 	if class.Category == "waiting_dependencies" || class.RetryAt != nil {
 		return "", ""
@@ -134,7 +164,66 @@ func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 		repair := CurrentConflictRepair(p.Task.ID, child, p.Nodes[n.Member])
 		return p.conflictNoticeEligible(child, repair) && repair.Key == n.Notice.DedupeKey && repair.Reason == n.RepairReason
 	}
+	if child.State == "waiting_input" || n.Decision != "" {
+		return !n.answered && n.Decision != "invalid" && p.currentDecision(n.Member, child.RunID, child.Generation, now) == n.Decision
+	}
 	return true
+}
+
+// CheckNoticeAnswers closes the interval between an authoritative answer and
+// the next scheduler observation. Use the outbox transaction at Claim and
+// Begin, or the authorized inbox read snapshot. A started intent belongs to
+// Finish even if its question has since closed.
+func (p *Parent) CheckNoticeAnswers(only ports.NoticeID, closed func(ParentNotification, ports.RequestID) (bool, error)) error {
+	for id, n := range p.Notifications {
+		if only != "" && only != id || n.Attempt != "" || n.RunID == nil || n.Decision == "" || n.Decision == "unconfirmed" {
+			continue
+		}
+		switch n.Notice.State {
+		case ports.NoticePending, ports.NoticeClaimed, ports.NoticeAvailable:
+		default:
+			continue
+		}
+		var o ports.ActionObservation
+		if json.Unmarshal(p.Nodes[n.Member]["action_items"], &o) != nil || !Equal(o.RunID, n.RunID) || !Equal(o.Generation, &n.Generation) {
+			continue // noticeCurrent also rejects a missing or replaced observation.
+		}
+		for _, q := range o.Questions {
+			if n.Decision == "budget" && q != o.ReviewBudgetID {
+				continue
+			}
+			resolved, err := closed(n, q)
+			if err != nil {
+				return err
+			}
+			if resolved {
+				n.answered = true
+				p.Notifications[id] = n
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func (p Parent) currentDecision(name string, run *ports.RunID, generation ports.Generation, now time.Time) string {
+	node := p.Nodes[name]
+	var o ports.ActionObservation
+	if run == nil || *run == "" || json.Unmarshal(node["action_items"], &o) != nil ||
+		!Equal(o.RunID, run) || !Equal(o.Generation, &generation) || o.ObservedAt == nil ||
+		now.Before(*o.ObservedAt) || now.Sub(*o.ObservedAt) > ports.ActionObservationTTL {
+		return "unconfirmed"
+	}
+	if Get[string](node, "state") == "waiting_input" && len(o.Questions) > 0 {
+		if topic := Get[string](node, "notice_topic"); len(o.Questions) == 1 && topic != "" {
+			return topic
+		}
+		return "input"
+	}
+	if o.ReviewBudgetID != "" && slices.Contains(o.Questions, o.ReviewBudgetID) {
+		return "budget"
+	}
+	return "unconfirmed"
 }
 
 func (p Parent) conflictNoticeEligible(c ports.ChildSnapshot, repair ConflictRepair) bool {
@@ -159,6 +248,15 @@ func (p Parent) aggregateNoticeKind() ports.NoticeKind {
 			return ""
 		}
 	}
+	if p.Status == "waiting_input" {
+		// A decision can commit before the scheduler advances the stage.
+		// Never replace a resolved member prompt with an aggregate prompt.
+		for _, c := range append(slices.Clone(p.Children), p.Final) {
+			if acceptedMember(c) {
+				return ""
+			}
+		}
+	}
 	return parentNotificationKind(string(p.Status))
 }
 
@@ -167,6 +265,49 @@ func (p Parent) noticeRepository(member string) ports.Repository {
 		return bound
 	}
 	return p.Task.Repository
+}
+
+// MemberNoticeEvidence rejects a checkpoint from a previous run, generation
+// or parent-side state change, including recovery and invalidation.
+func MemberNoticeEvidence(node Object, run *ports.RunID, generation ports.Generation, reason ports.ErrorCode) ports.NoticeEvidence {
+	var state, outcome string
+	var pinned ports.RunID
+	var version *ports.Generation
+	var settled, current ports.ErrorCode
+	if run == nil || json.Unmarshal(node["state"], &state) != nil || state != "blocked" ||
+		json.Unmarshal(node["run_outcome"], &outcome) != nil || outcome != "blocked" ||
+		json.Unmarshal(node["run_error"], &settled) != nil || settled != reason ||
+		json.Unmarshal(node["error"], &current) != nil || current != reason ||
+		json.Unmarshal(node["run_id"], &pinned) != nil || pinned != *run ||
+		json.Unmarshal(node["generation"], &version) != nil || version == nil || *version != generation {
+		return ports.NoticeEvidence{}
+	}
+	return notice.ReadObservation(node["notice_evidence"], run, generation, reason)
+}
+
+// CheckpointFacts describes parent-side product revalidation or cleanup. It does not
+// change the last worker outcome or establish a new execution failure.
+func CheckpointFacts(node Object, phase string, code ports.ErrorCode) ports.NoticeEvidence {
+	f := ports.NoticeEvidence{Reason: code}
+	switch phase {
+	case "blocked":
+		var check struct {
+			Failures int    `json:"failures"`
+			LastStep string `json:"last_step"`
+		}
+		if json.Unmarshal(node["revalidation"], &check) == nil && check.Failures > 0 {
+			f.Checkpoint = "revalidation"
+			if check.LastStep == "binding" || check.LastStep == "product_binding" || check.LastStep == "export_binding" || check.LastStep == "attempt" || code == ports.ErrBindingChanged {
+				f.Checkpoint = "binding"
+			}
+		}
+	case "invalidating", "resetting":
+		f.Checkpoint = phase
+		if phase == "invalidating" && Get[bool](node, "stop_recovery_pending") {
+			f.Checkpoint = "recovery"
+		}
+	}
+	return f
 }
 
 // CaptureParentNotifications is called only by a parent authority in the same
@@ -191,20 +332,6 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 			}
 		}
 		id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
-		if old, exists := p.Notifications[id]; exists {
-			if repairReason == "" || old.Attempt != "" || old.Epoch != p.Epoch {
-				return
-			}
-			switch old.Notice.State {
-			case ports.NoticeCancelled:
-			case ports.NoticePending, ports.NoticeClaimed, ports.NoticeAvailable:
-				if old.RepairReason == repairReason {
-					return
-				}
-			default:
-				return
-			}
-		}
 		if !parentNoticeCode.MatchString(reason) {
 			reason = "HUMAN_REQUIRED"
 			switch kind {
@@ -214,14 +341,42 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 				reason = string(ports.ErrExecutionUnknown)
 			}
 		}
-		subject := fmt.Sprintf("ATO 父任务 %s", p.Task.ID)
-		if name != "" {
-			subject += fmt.Sprintf(" 的阶段 %s（子任务 %s）", name, member)
+		node := p.Nodes[name]
+		code := ports.ErrorCode(reason)
+		facts := MemberNoticeEvidence(node, run, generation, code)
+		phase := Get[string](node, "state")
+		if name == "" {
+			phase = string(p.Status)
 		}
-		body := fmt.Sprintf("%s 需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", subject, reason)
 		if strings.HasPrefix(key, "parent-observation:") {
-			body = fmt.Sprintf("%s 需要处理，原因 %s。请通过父任务查看 status 和聚合待办，核实执行与产物证据。", subject, reason)
+			facts = CheckpointFacts(node, phase, code)
 		}
+		if name != "" && (phase == "waiting_input" || facts.ReviewBudget) {
+			facts.Decision = p.currentDecision(name, run, generation, now)
+			facts.ReviewBudget = facts.ReviewBudget && facts.Decision == "budget"
+		}
+		if old, exists := p.Notifications[id]; exists {
+			if old.Attempt != "" || old.Epoch != p.Epoch {
+				return
+			}
+			refresh := old.Decision != facts.Decision &&
+				old.Member == name && old.MemberID == member && old.Generation == generation && Equal(old.RunID, run) &&
+				old.Owner == p.Task.Owner && old.Notice.Kind == kind && old.Notice.Repository == p.noticeRepository(name) &&
+				Equal(old.Notice.Target, origin.SessionID) && old.Notice.Origin.Kind == origin.Kind && Equal(old.Notice.Origin.SessionID, origin.SessionID)
+			if repairReason == "" && !refresh {
+				return
+			}
+			switch old.Notice.State {
+			case ports.NoticeCancelled:
+			case ports.NoticePending, ports.NoticeClaimed, ports.NoticeAvailable:
+				if !refresh && old.RepairReason == repairReason {
+					return
+				}
+			default:
+				return
+			}
+		}
+		body := notice.Parent(code, phase, name, p.Task.ID, member, facts)
 		if kind == ports.NoticeParentBlocked {
 			if g := Get[*ports.HostCheckGuidance](p.Nodes[name], "host_check_guidance"); g.BindsRun(run) && g.Phase != "" {
 				body += " " + g.Description()
@@ -230,7 +385,7 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 		if p.Notifications == nil {
 			p.Notifications = make(map[ports.NoticeID]ParentNotification)
 		}
-		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, RunID: run, Epoch: p.Epoch, RepairReason: repairReason,
+		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, RunID: run, Epoch: p.Epoch, RepairReason: repairReason, Decision: facts.Decision,
 			Notice: ports.Notification{ID: id, TaskID: p.Task.ID, Kind: kind, DedupeKey: key, Body: body, Target: origin.SessionID,
 				Origin: origin, Repository: p.noticeRepository(name), State: state, UpdatedAt: now}}
 	}
@@ -640,6 +795,9 @@ func (p Parent) ReadNoticeInbox(c ports.Caller) []ports.ParentExceptionNotice {
 		row := ports.ParentExceptionNotice{ID: n.Notice.ID, Kind: n.Notice.Kind, State: n.Notice.State, Epoch: n.Epoch,
 			Member: n.Member, MemberID: n.MemberID, RunID: n.RunID, Current: p.noticeCurrent(n, time.Now()),
 			Body: n.Notice.Body, Repository: n.Notice.Repository}
+		if !row.Current && (n.Notice.Kind == ports.NoticeParentInput || n.Decision == "budget" || n.Decision == "invalid") {
+			row.Body = "该待办已过期或缺少当前状态证明。请核对父任务的最新待办和处理回执。"
+		}
 		if n.Member != "" {
 			row.Generation = &n.Generation
 		}

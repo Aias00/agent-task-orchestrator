@@ -10,6 +10,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.WatchdogAlert, findings map[string]bool, baseline bool) []ports.WatchdogAlert {
@@ -155,9 +156,21 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 		if a.Kind == ports.WatchdogStalled {
 			n.Body = fmt.Sprintf("ATO 任务 %s 的运行 %s 仍存活，长时间无可见进展。请用 ato status %s 核对。", id, *run, id)
 		}
-		if a.Kind == unhandledFailure && d.WorkerActivity != nil && d.WorkerActivity.State == "blocked" &&
-			run != nil && d.WorkerActivity.Run == *run {
-			n.Body += task.WorkerBlockNotice(d.WorkerActivity.Reason, d.WorkerActivity.Next)
+		if a.Kind == unhandledFailure && row.Summary.State == "blocked" && row.Summary.Blocker != nil {
+			var facts ports.NoticeEvidence
+			if json.Unmarshal(d.NoticeEvidence, &facts) == nil && facts.Reason == *row.Summary.Blocker {
+				facts = notice.Normalize(facts)
+				// Watchdog samples do not establish an open decision.
+				facts.ReviewBudget = false
+			} else {
+				facts = ports.NoticeEvidence{}
+			}
+			n.Body = "ATO " + notice.Summary(*row.Summary.Blocker, facts)
+			if facts.Worker == "" && d.WorkerActivity != nil && d.WorkerActivity.State == "blocked" &&
+				run != nil && d.WorkerActivity.Run == *run {
+				n.Body += task.WorkerBlockNotice(d.WorkerActivity.Reason, d.WorkerActivity.Next)
+			}
+			n.Body += fmt.Sprintf("\n任务 %s · 监控补报。请用 ato status 查看本轮回执。", id)
 		}
 		if row.Origin.Kind != "codex" || n.Target == nil || !uuid.MatchString(*n.Target) {
 			n.Target, n.State = nil, ports.NoticeUnsupported

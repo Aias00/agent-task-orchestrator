@@ -79,6 +79,12 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 		}
 	}
 	class := parentactivity.Classify(member)
+	switch {
+	case class.Revalidating || member.State == "invalidating" || member.State == "resetting":
+		f.NoticeEvidence = record.CheckpointFacts(executionObject(member.Document), member.State, f.RawReason)
+	case member.State == "blocked":
+		f.NoticeEvidence = record.MemberNoticeEvidence(executionObject(member.Document), member.RunID, member.Generation, f.RawReason)
+	}
 	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{
 		WaitingDependency: class.Category == "waiting_dependencies", RecheckPending: class.RetryAt != nil,
 		CleanupBlocked: class.Category == "blocked" && (member.State == "invalidating" || member.State == "resetting"),
@@ -116,6 +122,9 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 		}
 	}
 	f.ConflictRepair = executionConflictRepair(p, member, repairAuthorized)
+	if repair := f.ConflictRepair; repair != nil && repair.Reason != "" && member.State == "integration_conflict" {
+		f.NoticeEvidence = ports.NoticeEvidence{Reason: repair.Reason}
+	}
 	return f
 }
 

@@ -84,6 +84,7 @@ type sampleDetail struct {
 	StallComparable  bool                       `json:"stall_comparable,omitempty"`
 
 	WorkerActivity *ports.WorkerActivitySummary `json:"worker_activity,omitempty"`
+	NoticeEvidence json.RawMessage              `json:"notice_evidence,omitempty"`
 }
 
 type alertDetail struct {

@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, now time.Time) (
@@ -115,6 +116,9 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			workerProcess = d.Child
 		}
 		d.WorkerActivity = task.WorkerProtocolSummary(row, *run, ports.Attempt(stage.Turn), events, d.Owner, workerProcess, activity, now, o.s.Sample)
+		if facts := notice.RunFacts(run, row.Summary.Blocker); facts.Reason != "" {
+			d.NoticeEvidence, _ = json.Marshal(facts)
+		}
 		if activity != nil {
 			at := unixSeconds(*activity)
 			d.OutputAt = &at
