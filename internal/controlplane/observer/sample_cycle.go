@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 const (
@@ -25,6 +26,7 @@ type stepFacts struct {
 }
 
 type stageFacts struct {
+	Run        ports.RunID `json:"run_id"`
 	ID         string      `json:"stage_id"`
 	Category   string      `json:"category"`
 	Attempts   *int        `json:"attempts"`
@@ -37,8 +39,8 @@ type stageFacts struct {
 }
 
 type sampleDetail struct {
+	notice.ProgressObservation
 	MetricVersion    int                        `json:"metric_version,omitempty"`
-	Generation       *ports.Generation          `json:"generation,omitempty"`
 	PriorAt          *float64                   `json:"prior_sampled_at,omitempty"`
 	ObserverStarted  float64                    `json:"observer_started_at,omitempty"`
 	Bridge           ports.ProcessDisposition   `json:"bridge_disposition,omitempty"`
@@ -52,12 +54,8 @@ type sampleDetail struct {
 	Diff             string                     `json:"diff_signature,omitempty"`
 	Interval         float64                    `json:"interval_seconds"`
 	Availability     ports.Observation          `json:"observation_state"`
-	Owner            ports.ProcessDisposition   `json:"owner_disposition,omitempty"`
 	Child            ports.ProcessDisposition   `json:"child_disposition,omitempty"`
-	Attempt          int                        `json:"attempt,omitempty"`
-	Checks           *ports.CheckProgress       `json:"check_progress,omitempty"`
 	Phase            ports.RunState             `json:"phase,omitempty"`
-	Stage            string                     `json:"stage,omitempty"`
 	Step             string                     `json:"step,omitempty"`
 	Responsible      string                     `json:"responsible,omitempty"`
 	StartedAt        *float64                   `json:"started_at,omitempty"`
@@ -97,6 +95,7 @@ type alertDetail struct {
 	Reason   string                   `json:"reason,omitempty"`
 	Category string                   `json:"category,omitempty"`
 	Action   string                   `json:"next_action,omitempty"`
+	Signal   ports.SHA256             `json:"notice_signal,omitempty"`
 }
 
 func (o *Observer) sample(ctx context.Context, started time.Time) {
@@ -130,12 +129,14 @@ func (o *Observer) sample(ctx context.Context, started time.Time) {
 	}
 }
 
+type watchdogTargetReader interface {
+	WatchdogTarget(context.Context, ports.TaskID) (ports.TaskRecord, *ports.RunRecord, error)
+}
+
 func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started time.Time) error {
 	id := row.Summary.Task.ID
 	var active *ports.RunRecord
-	snapshot, atomic := o.d.Rows.(interface {
-		WatchdogTarget(context.Context, ports.TaskID) (ports.TaskRecord, *ports.RunRecord, error)
-	})
+	snapshot, atomic := o.d.Rows.(watchdogTargetReader)
 	if atomic {
 		current, run, err := snapshot.WatchdogTarget(ctx, id)
 		if err != nil {

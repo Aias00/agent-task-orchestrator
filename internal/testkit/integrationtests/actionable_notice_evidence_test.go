@@ -49,8 +49,8 @@ func TestActionableNoticeEvidenceStandalone(t *testing.T) {
 		worker ports.WorkerResult
 		want   []string
 	}{
-		{"scope", actionableWorker("permission", "protected installer needs a scope decision"), []string{"安装器", "Worker", "主控", "请你确认"}},
-		{"evidence", actionableWorker("missing_evidence", "PostgreSQL environment verification"), []string{"PostgreSQL", "Worker", "主控", "复验", "暂无需"}},
+		{"scope", actionableWorker("permission", "protected installer needs a scope decision"), []string{"权限不足", "授权对象未知", "Worker", "主控", "需要新增授权"}},
+		{"evidence", actionableWorker("missing_evidence", "PostgreSQL environment verification"), []string{"缺少验证证据", "缺失回执未知", "Worker", "主控", "复验", "暂无需"}},
 		{"legacy", ports.WorkerResult{Status: ports.WorkerBlocked, Reported: true}, []string{"未知", "主控"}},
 		{"overlong admitted detail", actionableWorker("permission", "protected "+strings.Repeat("y", 144)+" installer"), []string{"未知", "主控"}},
 		{"wrong type", actionableWorker("missing_evidence", "installer alteration"), []string{"Worker", "主控"}},
@@ -76,7 +76,7 @@ func TestActionableNoticeEvidenceStandalone(t *testing.T) {
 			if n.Kind == ports.NoticeFailure && strings.Contains(n.Body, string(r.prep.RunID)) {
 				found++
 				requireActionableBody(t, n.Body, tc.want...)
-				if i > 0 && strings.Contains(n.Body, "安装器") || i != 1 && strings.Contains(n.Body, "PostgreSQL") {
+				if strings.Contains(n.Body, "安装器") || strings.Contains(n.Body, "PostgreSQL") {
 					t.Fatalf("%s reused another run's report: %q", tc.label, n.Body)
 				}
 			}
@@ -112,19 +112,18 @@ func TestActionableNoticeEvidenceParent(t *testing.T) {
 	outbox := sqlite.LocalOutbox{Local: g.store, Parents: g.authority}
 	queue := &unifiedNoticeQueue{targets: map[string]bool{session: true}}
 	scope := actionableWorker("permission", "protected installer change")
-	scope.BlockerDetails.Missing = append(scope.BlockerDetails.Missing, "另需 PostgreSQL 实库验证")
-	database := actionableWorker("missing_evidence", "PostgreSQL reproduction required")
+	scope.BlockerDetails.Missing = []string{"修改受保护的安装器需要批准", "另需 PostgreSQL 实库验证"}
+	database := actionableWorker("missing_evidence", "缺少 PostgreSQL 实测回执")
 	database.BlockerDetails.Evidence[0].Observation = "安装器的修改已结束"
 	var prior ports.RunID
 	for i, tc := range []struct {
 		worker ports.WorkerResult
 		want   []string
-		absent string
 	}{
-		{actionableWorker("permission", "protected installer change"), []string{"安装器", "范围", "请你确认"}, "PostgreSQL"},
-		{actionableWorker("missing_evidence", "PostgreSQL reproduction required"), []string{"PostgreSQL", "主控", "复验", "暂无需"}, "安装器"},
-		{scope, []string{"安装器", "范围", "请你确认"}, "PostgreSQL"},
-		{database, []string{"PostgreSQL", "主控", "复验", "暂无需"}, "安装器"},
+		{actionableWorker("permission", "protected installer change"), []string{"权限不足", "授权对象未知", "主控", "需要新增授权"}},
+		{actionableWorker("missing_evidence", "PostgreSQL reproduction required"), []string{"缺少验证证据", "缺失回执未知", "主控", "复验", "暂无需"}},
+		{scope, []string{"权限不足", "授权对象未知", "主控", "需要新增授权"}},
+		{database, []string{"缺少验证证据", "缺失回执未知", "主控", "复验", "暂无需"}},
 	} {
 		if i > 0 {
 			must(t, g.engine.ControlLocal(g.ctx, g.parentID, parent.Control{Kind: ports.CommandResume, Fence: ports.ParentFence{ChildName: "verify"}}))
@@ -161,7 +160,7 @@ func TestActionableNoticeEvidenceParent(t *testing.T) {
 			}
 			found++
 			requireActionableBody(t, intent.Notice.Body, append(tc.want, "父任务", "verify")...)
-			if strings.Contains(intent.Notice.Body, tc.absent) {
+			if strings.Contains(intent.Notice.Body, "安装器") || strings.Contains(intent.Notice.Body, "PostgreSQL") {
 				t.Fatalf("stale facts: %s", intent.Notice.Body)
 			}
 			ack, err := queue.Send(ctx, *intent)
@@ -181,7 +180,7 @@ func TestActionableNoticeEvidenceParent(t *testing.T) {
 			t.Fatalf("parent projection: %+v", routed)
 		}
 		requireActionableBody(t, routed[0].Summary, tc.want...)
-		if strings.Contains(routed[0].Summary, tc.absent) {
+		if strings.Contains(routed[0].Summary, "安装器") || strings.Contains(routed[0].Summary, "PostgreSQL") {
 			t.Fatal("old cause crossed the checkpoint")
 		}
 		sender := &actionableSender{unifiedNoticeQueue: queue}
@@ -313,7 +312,7 @@ func TestActionableNoticeEvidenceHumanConfirmation(t *testing.T) {
 		if len(h) != 1 || h[0].Kind != ports.NoticeQuestion {
 			t.Fatalf("question notifications: %+v", h)
 		}
-		requireActionableBody(t, h[0].Body, "安装器", "范围", "答复")
+		requireActionableBody(t, h[0].Body, "等待人工确认", "问题对象待核实", "答复")
 		s, c, login := unifiedNoticeBoard(t, r.localFixture, nil, session)
 		usePanelsLauncher(r)
 		ctx := login(r.ctx)
@@ -324,8 +323,8 @@ func TestActionableNoticeEvidenceHumanConfirmation(t *testing.T) {
 		if len(open) != 1 {
 			t.Fatalf("missing routed decision: %+v", open)
 		}
-		requireActionableBody(t, open[0].Summary, "安装器", "范围", "答复")
-		if strings.Contains(open[0].Summary, "May I") || strings.Contains(h[0].Body, "May I") {
+		requireActionableBody(t, open[0].Summary, "等待人工确认", "问题对象待核实", "答复")
+		if strings.Contains(open[0].Summary+h[0].Body, "May I") || strings.Contains(open[0].Summary+h[0].Body, "安装器") {
 			t.Fatal("raw question in notice")
 		}
 	})
@@ -520,7 +519,7 @@ func TestActionableNoticeEvidenceLandingWorker(t *testing.T) {
 		want   string
 	}{
 		{"undisclosed", ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked}, "未知"},
-		{"installer", actionableWorker("permission", "protected installer change"), "安装器"},
+		{"installer", actionableWorker("permission", "protected installer change"), "授权对象未知"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil, retryOptIn)
@@ -738,10 +737,10 @@ func TestActionableNoticeEvidenceDamagedSummary(t *testing.T) {
 	if len(list) != 1 || list[0].ID != id || list[0].InvalidSummary {
 		t.Fatalf("projection was not rebuilt: %+v", list)
 	}
-	requireActionableBody(t, list[0].Summary, "PostgreSQL")
+	requireActionableBody(t, list[0].Summary, "缺少验证证据", "缺失回执未知")
 	begin, err := s.Begin(ctx, c, route.Channel, route.ID, id)
 	must(t, err)
-	requireActionableBody(t, begin.Summary, "PostgreSQL")
+	requireActionableBody(t, begin.Summary, "缺少验证证据", "缺失回执未知")
 	breakSummary()
 	_, err = s.VerifyAttempt(ctx, c, route.Channel, route.ID, id, begin.Attempt)
 	requireCode(t, err, ports.ErrStaleRequest)
@@ -966,7 +965,7 @@ func TestActionableNoticeEvidenceParentInput(t *testing.T) {
 	if len(rows) != 1 || rows[0].Kind != ports.NoticeParentInput {
 		t.Fatalf("missing current question: %+v", rows)
 	}
-	requireActionableBody(t, rows[0].Body, "安装器", "范围", "答复", "父任务")
+	requireActionableBody(t, rows[0].Body, "等待人工确认", "问题对象待核实", "答复", "父任务")
 	claim, err := outbox.Claim(g.ctx, rows[0])
 	must(t, err)
 	if claim == nil {

@@ -15,6 +15,11 @@ import (
 
 func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.WatchdogAlert, findings map[string]bool, baseline bool) []ports.WatchdogAlert {
 	id, run := v.Task.ID, runID(v.Run)
+	var facts ports.NoticeEvidence
+	if json.Unmarshal(d.NoticeEvidence, &facts) != nil {
+		facts = ports.NoticeEvidence{}
+	}
+	signal := ports.SHA256(digest(notice.BlockerSignal(ports.ErrorCode(d.FailureReason), facts), d.Responsible))
 	var updates []ports.WatchdogAlert
 	retained := make(map[string]bool)
 	for _, a := range history {
@@ -24,10 +29,15 @@ func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.Watchd
 		if sameID(a.RunID, run) {
 			var previous alertDetail
 			_ = json.Unmarshal(a.Detail, &previous)
-			newBlock := a.Kind == unhandledFailure && previous.Reason != "" && previous.Reason != d.FailureReason
+			newBlock := a.Kind == unhandledFailure && previous.Reason != "" &&
+				(previous.Reason != d.FailureReason || previous.Signal != "" && previous.Signal != signal)
 			if findings[a.Kind] && !newBlock {
 				retained[a.Kind] = true
 				a.LastSeenAt = v.At
+				if a.Kind == unhandledFailure && previous.Version == 1 && previous.Signal == "" && signal != "" {
+					previous.Signal = signal
+					a.Detail, _ = json.Marshal(previous)
+				}
 				updates = append(updates, a)
 				continue
 			}
@@ -56,6 +66,7 @@ func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.Watchd
 		metadata := alertDetail{Version: 1, Baseline: baseline, Status: d.Status, Phase: d.Phase, Stage: d.Stage, Owner: d.Owner}
 		if code == unhandledFailure {
 			metadata.Reason, metadata.Category, metadata.Action = d.FailureReason, d.FailureCategory, "inspect_status"
+			metadata.Signal = signal
 		}
 		if code == ports.WatchdogStalled {
 			metadata.Action = "inspect_status"
@@ -204,15 +215,14 @@ func (o *Observer) sampleProgress(ctx context.Context, row ports.TaskRecord, run
 	}
 
 	var body string
-	var milestone ports.SHA256
+	var milestone, legacy ports.SHA256
 	if policy.Mode == ports.NotificationNormal {
-		body = progressMilestone(id, run, d)
+		body, milestone, legacy = d.Milestone(id, run, policy.ModeSource == ports.NotificationLegacyDefault)
 		if body == "" {
 			return nil
 		}
-		milestone = ports.SHA256(digest(body))
 	}
-	key := ports.NextProgressKey(window, milestone, slices.Values(history))
+	key := ports.NextProgressKey(window, milestone, slices.Values(history), row.Origin.SessionID, legacy)
 	if key == "" {
 		return nil
 	}
@@ -229,33 +239,6 @@ func (o *Observer) sampleProgress(ctx context.Context, row ports.TaskRecord, run
 	}
 	return o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
 		Target: row.Origin.SessionID, Origin: row.Origin, Repository: repo, Body: body, State: ports.NoticePending})
-}
-
-func progressMilestone(id ports.TaskID, run ports.RunID, d sampleDetail) string {
-	if d.Owner != ports.ProcessLive {
-		return ""
-	}
-	switch d.Stage {
-	case "implement", "verify", "review", "review_rework", "verification_repair", "host_finalization":
-	default:
-		return ""
-	}
-	if d.Stage == "verify" && d.Checks == nil {
-		return ""
-	}
-	body := fmt.Sprintf("ATO 任务 %s，运行 %s，阶段 %s。", id, run, d.Stage)
-	if d.Attempt > 0 {
-		body += fmt.Sprintf("当前第 %d 轮。", d.Attempt)
-	}
-	if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Result != nil {
-		check := d.Checks.LastSettled
-		result := "failed"
-		if check.Result.Passed {
-			result = "passed"
-		}
-		body += fmt.Sprintf("第 %d 轮宿主检查 %s，事件 %d。", check.Attempt, result, check.Result.Event)
-	}
-	return body
 }
 
 func progressBody(id ports.TaskID, run ports.RunID, start, at time.Time, d sampleDetail) string {
@@ -347,7 +330,7 @@ func (o *Observer) failureFingerprint(ctx context.Context, task ports.TaskID, ru
 	}
 }
 
-func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification, mode ports.NotificationMode) (ports.NoticeState, error) {
+func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification, policy ports.NotificationPolicy) (ports.NoticeState, error) {
 	if !strings.HasPrefix(n.DedupeKey, "watchdog:") || n.DedupeKey == "watchdog:" {
 		return ports.NoticeCancelled, nil
 	}
@@ -378,7 +361,9 @@ func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification
 			if !sameSampleTime(a.LastSeenAt, sample.At) {
 				return ports.NoticePending, nil
 			}
-			if mode == ports.NotificationQuiet && a.Kind != unhandledFailure {
+			if policy.Mode == ports.NotificationQuiet && a.Kind != unhandledFailure ||
+				policy.ModeSource == ports.NotificationLegacyDefault && (a.Kind == ports.WatchdogStalled || a.Kind == "EXECUTION_FAILURE_RETRY" ||
+					a.Kind == "REPEATED_NO_PROGRESS" && t.Summary.State == "running") {
 				return ports.NoticeMuted, nil
 			}
 			if a.Kind == ports.WatchdogStalled {

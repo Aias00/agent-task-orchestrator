@@ -17,7 +17,8 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	ports.WatchdogSample, sampleDetail, map[string]bool, error,
 ) {
 	v := ports.WatchdogSample{Revision: row.Revision, Task: row.Summary.Task, At: now, Interval: o.s.Sample, State: ports.ObservationUnknown}
-	d := sampleDetail{Revision: row.Revision, Status: row.Summary.State, Interval: o.s.Sample.Seconds(), Generation: v.Task.Generation}
+	d := sampleDetail{Revision: row.Revision, Status: row.Summary.State, Interval: o.s.Sample.Seconds()}
+	d.Generation = v.Task.Generation
 	findings := make(map[string]bool)
 	checksAvailable := true
 	var stage stageFacts

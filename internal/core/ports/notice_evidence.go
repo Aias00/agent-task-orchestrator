@@ -21,3 +21,17 @@ type NoticeEvidence struct {
 	Checkpoint string `json:"-"`
 	Decision   string `json:"-"`
 }
+
+// MemberNoticeCheck projects a host check receipt onto the current review.
+// It cannot authorize acceptance.
+type MemberNoticeCheck struct {
+	Run        RunID       `json:"run_id"`
+	Product    ProductID   `json:"product_id,omitempty"`
+	Generation *Generation `json:"generation"`
+	Attempt    Attempt     `json:"attempt"`
+	Event      EventID     `json:"event_id"`
+}
+
+func (c MemberNoticeCheck) Binds(child ChildSnapshot) bool {
+	return c.Run != "" && Equal(&c.Run, child.RunID) && Equal(c.Generation, &child.Generation) && c.Attempt > 0 && c.Event > 0
+}

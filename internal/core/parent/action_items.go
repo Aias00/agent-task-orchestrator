@@ -16,7 +16,6 @@ import (
 func withActionItems(report ports.ChildReport, status ports.StatusView) (ports.ChildReport, error) {
 	var fields struct {
 		Pending []struct {
-			Text       json.RawMessage           `json:"question"`
 			Reason     json.RawMessage           `json:"reason"`
 			Kind       string                    `json:"kind"`
 			ID         ports.RequestID           `json:"request_id"`
@@ -43,8 +42,7 @@ func withActionItems(report ports.ChildReport, status ports.StatusView) (ports.C
 		q := fields.Pending[0]
 		// Optional question fields cannot invalidate the authoritative pending IDs.
 		question := ports.Question{Kind: q.Kind}
-		if (len(q.Text) == 0 || json.Unmarshal(q.Text, &question.Text) == nil) &&
-			(len(q.Reason) == 0 || json.Unmarshal(q.Reason, &question.Reason) == nil) {
+		if len(q.Reason) == 0 || json.Unmarshal(q.Reason, &question.Reason) == nil {
 			if topic := notice.DecisionTopic(question); topic != "" {
 				_ = doc.Set("notice_topic", topic)
 			}

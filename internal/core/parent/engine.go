@@ -202,6 +202,10 @@ func (e *Engine) observeCurrent(ctx context.Context, c *checkpoint, name string,
 	}
 	saveActionObservation(n, ch, r)
 	saveWorkerActivity(n, ch, r)
+	delete(n, "notice_check")
+	if check := record.Get[ports.MemberNoticeCheck](reportFields(r), "notice_check"); noticeCheckBinds(check, ch, r) {
+		_ = n.Set("notice_check", check)
+	}
 	_ = n.Set("run_id", run.Binding.RunID)
 	archiveWorktreeResume(n)
 	delete(n, "notice_evidence")

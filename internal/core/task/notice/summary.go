@@ -80,7 +80,7 @@ func Summary(code ports.ErrorCode, e ports.NoticeEvidence) string {
 		if text := decisions[e.Decision]; text != "" {
 			return text
 		}
-		return "任务暂停，等待人工确认。需要你在待办中核对问题和影响范围，答复后再按权限恢复。"
+		return "任务暂停，等待人工确认。当前问题对象待核实。需要你在待办中核对问题和影响范围，答复后再按权限恢复。"
 	case "MANUAL_REQUIRED":
 		return "产物待人工验收，交付尚未确认。请有验收权限的人核对当前产物和验收条件，决定是否接受。"
 	case "REPEATED_NO_PROGRESS":
@@ -168,7 +168,7 @@ func RouteSummary(kind ports.BoardNoticeKind, code ports.ErrorCode, e ports.Noti
 		if code == "REVIEW_CHANGES_REQUESTED" {
 			return reviewCheck(code, e) + "审阅要求修改，已达到轮次上限。请有答复权限的人决定是否追加审阅轮次，若继续请选择 1 至 50 轮。答复后仍需显式恢复，也可停止任务。"
 		}
-		return "执行等待答复。请有答复权限的人在工作台核对问题和影响范围后作出决定。"
+		return "执行暂停，等待人工确认。当前问题对象待核实。请有答复权限的人在工作台核对问题和影响范围后作出决定。"
 	case ports.BoardNoticeFailed:
 		switch code {
 		case ports.ErrProductChanged, "MUTATION_VIOLATION", ports.ErrForbidden, ports.ErrInputPending:
@@ -322,12 +322,12 @@ var workerReports = map[string]string{
 	"installer_permission": "安装器权限待核实。Worker 报告相关操作缺少权限，具体保护范围未知。建议主控核对现有授权和替代方案。若确需扩大范围，请你确认具体边界。",
 	"installer_scope":      "安装器修改范围待确认。Worker 报告安装器受保护，相关改动受阻。保护边界待宿主核实，验收仍在等待。建议主控先核对保护规则和可行替代方案。若必须改动，请你确认是否允许调整安装器的修改范围。",
 	"protected_scope":      "保护范围待确认。Worker 报告所需变更受保护，尚缺宿主核实。建议主控先核对范围内方案。若必须扩大范围，请你确认具体授权边界。",
-	"permission":           "Worker 报告权限不足，执行受阻。具体授权缺口待核实。建议主控核对现有权限，只有需要新增授权时才请你决定。",
+	"permission":           "Worker 报告权限不足，执行受阻。具体授权对象未知。建议主控核对现有权限，只有需要新增授权时才请你决定。",
 	"postgres_environment": "PostgreSQL 环境待核实。Worker 报告依赖未就绪，实测证据待核对。建议主控在已授权的独立环境安排复验。暂无需你决定。",
 	"postgres_evidence":    "PostgreSQL 实测证据待补。Worker 报告缺少 PostgreSQL 环境实测回执，验收依据不足。建议主控在已授权的独立环境安排复验并保留宿主回执。暂无需你决定。",
-	"missing_evidence":     "Worker 报告缺少验证证据，验收依据不足。建议主控核对缺失回执，在已授权环境安排独立复验。暂无需你决定。",
-	"missing_interface":    "Worker 报告缺少接口，接入受阻。建议主控核对接口契约和上游实现，再安排责任方补齐并验证。暂无需你决定。",
-	"dependency":           "Worker 报告依赖未就绪，本阶段暂停。建议主控核对上游交付和依赖绑定。暂无需你决定。",
+	"missing_evidence":     "Worker 报告缺少验证证据，验收依据不足。具体缺失回执未知。建议主控核对证据，在已授权环境安排独立复验。暂无需你决定。",
+	"missing_interface":    "Worker 报告缺少接口，接入受阻。具体接口未知。建议主控核对接口契约和上游实现，再安排责任方补齐并验证。暂无需你决定。",
+	"dependency":           "Worker 报告依赖未就绪，本阶段暂停。具体依赖未知。建议主控核对上游交付和依赖绑定。暂无需你决定。",
 }
 
 func workerSummary(report string) string {

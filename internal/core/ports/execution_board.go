@@ -228,6 +228,7 @@ type ExecutionCard struct {
 	NeedsIntervention bool                 `json:"needs_intervention,omitempty"`
 	BlockerBinding    *ExecutionBinding    `json:"-"`
 	BlockerIncident   SHA256               `json:"-"`
+	LegacyIncident    SHA256               `json:"-"`
 	BlockingMember    *ExecutionBinding    `json:"-"`
 	StopFence         bool                 `json:"-"`
 

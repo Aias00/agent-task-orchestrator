@@ -24,7 +24,11 @@ func SampleParentProgress(ctx context.Context, interval time.Duration, mode port
 		samples = readers[0](ctx, snapshot)
 	}
 	return run(ctx, true, func(p *Parent, created, now time.Time, save func(*Parent) error) error {
-		if created.IsZero() || !p.CaptureProgress(created, now, interval, mode, render, samples...) {
+		if created.IsZero() {
+			return nil
+		}
+		plan := p.progressWindow(created, now, interval, mode)
+		if !p.captureProgress(plan, created, now, render, samples) && plan.legacyReceipt == "" {
 			return nil
 		}
 		return save(p)

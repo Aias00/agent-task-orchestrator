@@ -512,3 +512,52 @@ func TestActionableNoticeEvidenceRepairBindings(t *testing.T) {
 		})
 	}
 }
+
+func TestActionableNoticeSignalBoardFacts(t *testing.T) {
+	run, generation, epoch := ports.RunID("run-fixture"), ports.Generation(1), ports.Epoch(2)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	root, child := ports.TaskID("task-root"), ports.TaskID("task-child")
+	member := ports.ExecutionCard{RootTaskID: root, ControlEpoch: &epoch, Kind: ports.ChildTask,
+		ExecutionBinding: ports.ExecutionBinding{TaskID: child, RunID: &run, Generation: &generation},
+		RawStatus:        "blocked", RawReason: "WORKER_BLOCKED", Reason: "WORKER_BLOCKED", DisplayPhase: ports.PhaseBlocked,
+		PhaseSince: &at, Responsible: ports.ResponsibleController,
+		NoticeEvidence: ports.NoticeEvidence{Reason: "WORKER_BLOCKED", Worker: "postgres_evidence"}}
+	parent := ports.ExecutionCard{RootTaskID: root, Kind: ports.ParentTask,
+		ExecutionBinding: ports.ExecutionBinding{TaskID: root}, BlockingMember: &member.ExecutionBinding,
+		RawStatus: "blocked", RawReason: "WORKER_BLOCKED", Reason: "WORKER_BLOCKED", DisplayPhase: ports.PhaseBlocked}
+	project := func(card ports.ExecutionCard) ports.BoardNotice {
+		t.Helper()
+		card.BlockerIncident, card.BlockerBinding = boardBlockerIncident(ports.ExecutionBoardGroup{Root: parent, Members: []ports.ExecutionCard{member}}, card)
+		if card.BlockerBinding == nil || card.BlockerIncident == "" {
+			t.Fatalf("no current bound incident: %+v", card)
+		}
+		events, sendable, err := boardNoticeEvents(ports.NotificationRoute{ID: "fixture", Root: root, Task: card.TaskID,
+			Events: []ports.BoardNoticeKind{ports.BoardNoticeBlocked}}, card, nil)
+		if err != nil || !sendable || len(events) != 1 {
+			t.Fatalf("events=%+v sendable=%t error=%v", events, sendable, err)
+		}
+		return events[0]
+	}
+	first := project(member)
+	if aggregate := project(parent); aggregate.Incident != first.Incident {
+		t.Fatal("parent and member projected different incidents to the same destination")
+	}
+	member.LastObservedAt = new(at.Add(time.Minute))
+	member.NextStep = "private prose"
+	same := project(member)
+	if same.ID != first.ID || same.Incident != first.Incident || same.Summary != first.Summary ||
+		!strings.Contains(same.Summary, "PostgreSQL") || !strings.Contains(same.Summary, "主控") {
+		t.Fatalf("sampling or prose changed bound check evidence: %+v", same)
+	}
+	member.NoticeEvidence.Worker = "installer_scope"
+	second := project(member)
+	if second.ID == first.ID || second.Incident == first.Incident ||
+		!strings.Contains(second.Summary, "安装器") || !strings.Contains(second.Summary, "请你确认") {
+		t.Fatalf("different bound object was consumed by same error code: %+v", second)
+	}
+	member.Responsible = ports.ResponsibleHuman
+	third := project(member)
+	if third.Incident == second.Incident || third.ID == second.ID || third.Summary != second.Summary {
+		t.Fatalf("responsibility change should use the current structured binding: %+v", third)
+	}
+}
