@@ -14,13 +14,14 @@ import (
 )
 
 type NodeDependencies struct {
-	AutoFetch   AutoFetchPolicy
-	ManagedRoot string
-	Authority   NodeAuthority
-	Parents     ParentNodeAuthority
-	Mirror      ParentMirror
-	Journal     ports.NodeJournal
-	Tasks       interface {
+	WorkspaceDir string
+	AutoFetch    AutoFetchPolicy
+	ManagedRoot  string
+	Authority    NodeAuthority
+	Parents      ParentNodeAuthority
+	Mirror       ParentMirror
+	Journal      ports.NodeJournal
+	Tasks        interface {
 		parent.ChildStore
 		NodeTaskStore
 	}
@@ -39,7 +40,7 @@ type NodeDependencies struct {
 func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d NodeDependencies) (*Node, error) {
 	if d.Authority == nil || d.Parents == nil || d.Mirror == nil || d.Journal == nil || d.Tasks == nil ||
 		d.Launcher == nil || d.Host == nil || d.Git == nil || d.GitAuthority == nil || d.Bundles == nil ||
-		d.Codec == nil || d.Observe == nil || len(d.Repositories) == 0 && d.ManagedRoot == "" {
+		d.Codec == nil || d.Observe == nil || d.WorkspaceDir == "" && len(d.Repositories) == 0 && d.ManagedRoot == "" {
 		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 	}
 	if err := d.AutoFetch.Validate(d.Repositories); err != nil {
@@ -63,9 +64,9 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 	if binding.Cluster != cluster || binding.Node != id || binding.Instance == "" {
 		return nil, contract.Error(ports.ErrNodeIdentityMismatch, nil)
 	}
-	runtime := LocalNodeRuntime{Store: d.Tasks, Journal: d.Journal, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
+	runtime := LocalNodeRuntime{WorkspaceDir: d.WorkspaceDir, Store: d.Tasks, Journal: d.Journal, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
 	local := parent.LocalBackend{Store: d.Tasks, Git: d.Git, Launcher: d.Launcher, Runtime: d.Host, Live: d.Host.SyncMemberLive}
-	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories, AutoFetch: d.AutoFetch, ManagedRoot: d.ManagedRoot,
+	return &Node{WorkspaceDir: d.WorkspaceDir, Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories, AutoFetch: d.AutoFetch, ManagedRoot: d.ManagedRoot,
 		Observation: func(c context.Context) (ports.NodeObservation, error) {
 			v, err := d.Observe(c, binding)
 			if err != nil {

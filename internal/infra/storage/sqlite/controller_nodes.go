@@ -37,7 +37,13 @@ func (s *Controller) node(tx controllerTx, id ports.NodeID) (controllerNode, err
 	if n.Binding.Instance == "" {
 		return n, nil
 	}
-	if json.Unmarshal(repos, &n.repos) != nil || n.repos == nil || len(n.repos) != len(n.Repositories) {
+	if json.Unmarshal(repos, &n.repos) != nil || n.repos == nil {
+		return n, record.Error(ports.ErrStateCorrupt)
+	}
+	if id == s.embedded {
+		n.Repositories = slices.Sorted(maps.Keys(n.repos))
+	}
+	if len(n.repos) != len(n.Repositories) {
 		return n, record.Error(ports.ErrStateCorrupt)
 	}
 	if !receipt.Valid {

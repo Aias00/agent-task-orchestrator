@@ -34,10 +34,28 @@ type Scheduler struct {
 // Tick claims one standalone task. Unknown commands are handled exclusively
 // by reconciliation. The command state is durable before any RPC write.
 func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
+	return s.tick(ctx, s.Authority.ClaimTask)
+}
+
+// TickTask is used by the short-lived embedded scheduler. Each private
+// process owns the wait for one reservation and uses the usual lease fences.
+func (s *Scheduler) TickTask(ctx context.Context, id ports.TaskID) (bool, error) {
+	store, ok := s.Authority.(interface {
+		ClaimTaskByID(context.Context, ports.TaskID, ports.OwnerID, time.Duration) (*ports.TaskLease, error)
+	})
+	if !ok || id == "" {
+		return false, contract.Error(ports.ErrUsage, nil)
+	}
+	return s.tick(ctx, func(ctx context.Context, owner ports.OwnerID, duration time.Duration) (*ports.TaskLease, error) {
+		return store.ClaimTaskByID(ctx, id, owner, duration)
+	})
+}
+
+func (s *Scheduler) tick(ctx context.Context, claim func(context.Context, ports.OwnerID, time.Duration) (*ports.TaskLease, error)) (worked bool, err error) {
 	if s.Owner == "" || s.RPCTimeout <= 0 || s.LeaseDuration <= s.RPCTimeout {
 		return false, contract.Error(ports.ErrUsage, nil)
 	}
-	l, err := s.Authority.ClaimTask(ctx, s.Owner, s.LeaseDuration)
+	l, err := claim(ctx, s.Owner, s.LeaseDuration)
 	if err != nil || l == nil {
 		return false, err
 	}

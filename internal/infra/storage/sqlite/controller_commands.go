@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -99,14 +100,11 @@ func (s *Controller) queue(tx controllerTx, t controlTask, k ports.CommandKind, 
 	// for replay without scheduling an effect or advancing the task fence.
 	if k == ports.CommandStop && t.Status == "completed" {
 		c.State = ports.CommandAcknowledged
-		result, err := record.JSON(ports.Envelope[map[string]any]{
-			SchemaVersion: ports.EnvelopeVersion, OK: true,
-			Data: &map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID},
-		})
+		result, err := record.StopAcknowledgement(t.Placement.LocalTaskID)
 		if err != nil {
 			return c, err
 		}
-		c.Result = record.Document(result)
+		c.Result = result
 	}
 	canonical, e := s.canonical(map[string]any{"task_id": t.Task.ID, "kind": k, "version": t.Version, "payload": payload})
 	if e != nil {
@@ -187,6 +185,11 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		t, payload, e := s.admit(tx, a)
 		if e != nil {
 			return e
+		}
+		if a.Kind == ports.CommandSubmit && s.embedded != "" && t.Spec.Base == contract.WorkspaceBase {
+			if e = s.seedMaterials(tx, t.ClusterTask, i.Caller); e != nil {
+				return e
+			}
 		}
 		cmd, e := s.queue(tx, t, a.Kind, i.Caller.Principal, payload)
 		if e != nil {
@@ -493,14 +496,8 @@ func (s *Controller) admit(tx controllerTx, a ports.ClusterAdmission) (controlTa
 			return empty, nil, e
 		}
 		var snapshot record.ClusterObservation
-		var checkout struct {
-			State string `json:"worktree_state"`
-		}
-		if len(t.snapshot()) == 0 || json.Unmarshal(t.snapshot(), &checkout) != nil || checkout.State == "removed" {
-			return empty, nil, record.Error(ports.ErrNotResumable)
-		}
 		if t.Placement.Reserved || p != nil || (t.Status != "stopped" && t.Status != "blocked" && t.Status != "waiting_input") ||
-			json.Unmarshal(t.snapshot(), &snapshot) != nil || snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || (len(snapshot.Pending) != 0 && string(snapshot.Pending) != "null" && string(snapshot.Pending) != "[]") {
+			json.Unmarshal(t.snapshot(), &snapshot) != nil || !snapshot.Resumable() {
 			return empty, nil, record.Error(ports.ErrNotResumable)
 		}
 		if expected != nil {

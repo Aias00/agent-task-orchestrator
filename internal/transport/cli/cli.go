@@ -451,6 +451,15 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		ctx = auth.WithPrincipal(auth.WithConfig(ctx, cfg), p)
 		caller = auth.NetworkCaller(p, ports.OriginREST, ports.LocalAuthority)
 	}
+	if opts.Host != nil && opts.Host.Controller != nil && caller == auth.LocalCaller() && (op == ports.OpStatus || op == ports.OpList) {
+		local, err := opts.Host.OpenLocalController(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer local.Close()
+		caller.Authority = ports.ClusterAuthority
+		opts.Gateway = host.NewClusterGateway(local.Service, opts.Gateway.Backend.Pricing, local.Store.Ingress())
+	}
 	res := opts.Gateway.Call(ctx, caller, op, args)
 	return emitTaskStatus(opts, res, overview, false)
 }

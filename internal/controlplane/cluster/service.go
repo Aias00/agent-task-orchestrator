@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -13,13 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
-type ServiceAuthority interface {
-	AdmitLand(context.Context, ports.TaskBinding, ports.RequestIntent) (ports.AdmissionReceipt, error)
-	ports.ClusterAuthorityTx
-	ports.ClusterParentTx
-	ports.ParentAuthority
-	ports.ServiceHealth
-}
+type ServiceAuthority = ports.ControllerAuthority
 
 type ParentIndex interface {
 	// ParentIDs is a task-ID keyset over all visible and historical parent
@@ -186,14 +181,7 @@ func (s Service) normalizeWithNodes(ctx context.Context, caller ports.Caller, op
 			return out, nil, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
 		sites[id] = checked
-		// A placement freezes runtime identity and baseline diagnostics.
-		// Other task runs' operation receipts are scoped to those runs.
-		capabilities := record.PublicCapabilities(v.Capabilities.WithoutWorkerDiagnostics(), node.Binding)
-		capabilities.Witnesses = nil
-		capabilities.WorkerCapabilities = nil
-		caps[id], err = canonicalStruct(map[string]any{"runtime": map[string]any{"execution_policy": v.Runtime.Declaration.Policy,
-			"role": v.Runtime.Declaration.Role, "schema_version": v.Runtime.Declaration.Schema, "handover_protocol": v.Runtime.Declaration.Handover,
-			"version": v.Runtime.Declaration.Version}, "instance_id": node.Binding.Instance, "ato_capability_witness_v1": capabilities})
+		caps[id], err = placementCapabilities(node.Binding, v.Runtime, v.Capabilities)
 		if err != nil {
 			return out, nil, nil, err
 		}
@@ -205,6 +193,17 @@ func (s Service) normalizeWithNodes(ctx context.Context, caller ports.Caller, op
 	out.Parent = &d
 	out.Preview, err = contract.ParentValidationPreview(d)
 	return out, nil, observed, err
+}
+
+func placementCapabilities(binding ports.NodeBinding, runtime ports.RuntimeInstance, report ports.DoctorReport) (ports.JSONDocument, error) {
+	// A placement freezes runtime identity and baseline diagnostics.
+	// Other task runs' operation receipts are scoped to those runs.
+	capabilities := record.PublicCapabilities(report.WithoutWorkerDiagnostics(), binding)
+	capabilities.Witnesses = nil
+	capabilities.WorkerCapabilities = nil
+	return canonicalStruct(map[string]any{"runtime": map[string]any{"execution_policy": runtime.Declaration.Policy,
+		"role": runtime.Declaration.Role, "schema_version": runtime.Declaration.Schema, "handover_protocol": runtime.Declaration.Handover,
+		"version": runtime.Declaration.Version}, "instance_id": binding.Instance, "ato_capability_witness_v1": capabilities})
 }
 
 func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports.SpecSource) (ports.ValidationReceipt, error) {
@@ -362,6 +361,19 @@ func clusterNodeRepoAccess(node ports.NodeObservation, repo ports.RepoAlias, now
 }
 
 func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+	return s.submit(ctx, caller, q, nil)
+}
+
+// SubmitLocal requires a host-selected, enrolled in-process node. Transport
+// arguments cannot select this path or resolve a path on a controller host.
+func (s Service) SubmitLocal(ctx context.Context, caller ports.Caller, q ports.SubmitRequest, local *Node) (ports.SubmissionReceipt, error) {
+	if caller.Origin != ports.OriginCLI || local == nil || local.Binding.Instance == "" || q.Node != nil {
+		return ports.SubmissionReceipt{}, contract.Error(ports.ErrUsage, nil)
+	}
+	return s.submit(ctx, caller, q, local)
+}
+
+func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest, local *Node) (ports.SubmissionReceipt, error) {
 	var out ports.SubmissionReceipt
 	if q.RetryFrom != nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -373,13 +385,28 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if err != nil {
 		return out, err
 	}
-	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent {
+	if local == nil && (q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent) {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	if err := s.checkSubmissionDocument(q.RawSpec); err != nil {
 		return out, err
 	}
-	args := map[string]any{"repo": q.RepoAlias, "spec": q.RawSpec}
+	args := map[string]any{"spec": q.RawSpec}
+	var localRepo ports.Repository
+	if local != nil {
+		localRepo, err = s.bindLocalSubmission(ctx, caller, &q, local, isParent)
+		if err != nil {
+			return out, err
+		}
+		args["local_repository_key"] = localRepo.Key
+		args["local_cluster"] = local.Binding.Cluster
+		args["local_instance"] = local.Binding.Instance
+		args["foreground"] = q.Foreground
+		if q.SpecDirectory != "" {
+			args["spec_directory"] = q.SpecDirectory
+		}
+	}
+	args["repo"] = q.RepoAlias
 	if q.Node != nil {
 		args["node"] = *q.Node
 	}
@@ -404,8 +431,10 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 			return parentSubmission(*p), nil
 		}
 	} else {
-		if _, err = s.authorize(ctx, caller, ports.OpSubmit, nil, &q.RepoAlias, q.Node); err != nil {
-			return out, err
+		if local == nil {
+			if _, err = s.authorize(ctx, caller, ports.OpSubmit, nil, &q.RepoAlias, q.Node); err != nil {
+				return out, err
+			}
 		}
 		contract.NoteIntent(ctx, intent)
 		prior, err := s.Authority.FindClusterRequest(ctx, intent)
@@ -422,7 +451,13 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if err := s.ActionPolicy.Require(ports.PolicyTaskAdmission, nil); err != nil {
 		return out, err
 	}
-	v, node, err := s.normalize(ctx, caller, ports.OpSubmit, q.SpecSource)
+	var v ports.ValidationReceipt
+	var node *ports.NodeBinding
+	if local == nil {
+		v, node, err = s.normalize(ctx, caller, ports.OpSubmit, q.SpecSource)
+	} else {
+		v, node, err = s.normalizeLocal(ctx, caller, q.SpecSource, local, localRepo, isParent)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -449,6 +484,12 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	id, err := record.ID("task")
 	if err != nil {
 		return out, err
+	}
+	if local != nil && contract.IsWorkspace(local.WorkspaceDir, localRepo) {
+		id = filepath.Base(localRepo.Root)
+		if contract.WorkspaceRepository(local.WorkspaceDir, caller.Principal, ports.TaskID(id)).Root != localRepo.Root {
+			return out, contract.Error(ports.ErrBindingChanged, nil)
+		}
 	}
 	b := ports.TaskBinding{ID: ports.TaskID(id), Kind: ports.StandaloneTask, Repository: v.Spec.Repo, Node: node, Owner: caller.Principal}
 	f := ports.ClusterTask{Task: b, Placement: ports.Placement{Node: *node, Repo: q.RepoAlias, LocalTaskID: b.ID, Reserved: true}, Spec: *v.Spec, RawSpec: q.RawSpec}

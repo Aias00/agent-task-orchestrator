@@ -33,6 +33,8 @@ import (
 
 // Services holds role-specific drivers surfaced to CLI subcommands.
 type Services struct {
+	Controller   *sqlite.Controller
+	localToken   string
 	Gateway      *gateway.Gateway
 	Layout       Layout
 	Local        *sqlite.Local
@@ -83,6 +85,10 @@ func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
+	instance, err := store.ExecutionInstance(ctx)
+	if err != nil || instance != "" && !layout.Embedded() {
+		return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, s.Close())
+	}
 	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
 	if source {
 		trust.Repos, err = repositoriesFromEnv(ctx, codec)
@@ -91,7 +97,7 @@ func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
 		}
 	}
 	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil),
-		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB)}
+		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB) || layout.Embedded()}
 	queries := &LocalQueries{App: s.App, Store: store, Repos: trust.Repos, Runtime: layout.RuntimeRoot, Layout: layout}
 	if !s.App.NodeStore {
 		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
@@ -185,7 +191,7 @@ func taskRepository(layout Layout, root string, nodeStore bool, codec contract.C
 			return row.Spec, nil
 		},
 	}
-	if !nodeStore {
+	if !nodeStore || layout.Embedded() {
 		git.WorktreesDir = filepath.Join(root, "worktrees")
 		git.LocalStorage = localWorktreeStorage(root)
 	}
@@ -213,6 +219,12 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		return services, err
 	}
 	services.Local = store
+	embedded := layout.Embedded()
+	instance, err := store.ExecutionInstance(ctx)
+	if err != nil || layout.Initializing() || instance != "" && !embedded {
+		return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, services.Close())
+	}
+	nodeStore := embedded || nodeJournalExists(layout.NodeJournalDB)
 	journal, err := sqlite.OpenRequests(ctx, layout.RequestsDB, codec, false)
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
@@ -236,7 +248,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
-	nodeStore := nodeJournalExists(layout.NodeJournalDB)
+
 	git := taskRepository(layout, root, nodeStore, codec, store)
 	workspaces := filepath.Join(root, "task-workspaces")
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
@@ -305,6 +317,23 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Codec:      codec,
 		Projector:  proj,
 	}
+	if embedded {
+		binding, err := layout.localBinding(ctx)
+		if err != nil || binding.Instance != instance {
+			return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, services.Close())
+		}
+		db, token, err := layout.localController(binding)
+		if err != nil {
+			return nil, errors.Join(err, services.Close())
+		}
+		if err = db.Open(ctx); err != nil {
+			return nil, errors.Join(err, services.Close())
+		}
+		services.Controller = db
+		services.localToken = token
+		app.ControllerSubmit = services.submitEmbedded
+		services.Gateway.Backend.Ingress = db.Ingress()
+	}
 	if err := services.openProjects(ctx); err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
@@ -323,7 +352,7 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	}
 	board := application.ExecutionBoard{Reader: reader}
 	s.Gateway.Backend.Board = board
-	if !s.App.NodeStore {
+	if !s.App.NodeStore || s.Controller != nil {
 		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
 		notifications.CodexReady = s.Layout.codexRouteReady
 		if s.Parents != nil {
@@ -393,9 +422,12 @@ func nodeJournalExists(path string) bool {
 	return err == nil
 }
 
-// ServeInternalExecutor handles the private child argv before normal CLI parsing.
-// handled is true when argv requests the internal executor role.
+// ServeInternalExecutor handles the private executor and embedded scheduler
+// child roles before normal CLI parsing.
 func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (handled bool, err error) {
+	if len(argv) == 2 && argv[0] == EmbeddedSchedulerArgument && s != nil {
+		return true, s.ServeEmbeddedScheduler(ctx, ports.TaskID(argv[1]))
+	}
 	if len(argv) == 0 || argv[0] != runtime.ExecutorArgument {
 		return false, nil
 	}
@@ -407,8 +439,11 @@ func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (han
 
 func (s *Services) Close() error {
 	var err error
+	if s.Controller != nil {
+		err = s.Controller.Close()
+	}
 	if s.ProjectStore != nil {
-		err = s.ProjectStore.Close()
+		err = errors.Join(err, s.ProjectStore.Close())
 	}
 	if s.Parents != nil {
 		err = errors.Join(err, s.Parents.Close())
@@ -428,7 +463,7 @@ func (s *Services) Close() error {
 
 // ConfigureLocal applies listener policy before any requests are accepted.
 func (s *Services) ConfigureLocal(cfg auth.Config) error {
-	if s == nil || s.Local == nil || s.App.NodeStore {
+	if s == nil || s.Local == nil || s.App.NodeStore && s.Controller == nil {
 		return contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
 	trust := LocalTrust{Rows: s.Local, Repos: cfg.Repositories, WorkspaceDir: s.App.WorkspaceDir}
@@ -546,6 +581,14 @@ func (s *Services) stripLauncherCredentials(configured []string, extraValues ...
 }
 
 func (s *Services) ServeParentScheduler(ctx context.Context, report func(error)) error {
+	if s.Controller != nil {
+		local, err := s.OpenLocalController(ctx)
+		if err != nil {
+			return err
+		}
+		defer local.Close()
+		return local.Scheduler.Run(ctx, 2*time.Second, report)
+	}
 	if s.ParentEngine == nil {
 		return contract.Error(ports.ErrLocalSchemaMismatch, nil)
 	}

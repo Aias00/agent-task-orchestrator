@@ -102,10 +102,7 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 					}
 					return out, err
 				}
-				row := ports.TaskSummary{Task: publicTask(t.Task), State: t.Status, Blocker: t.Fault}
-				if t.Snapshot != nil {
-					row.Updated = t.Snapshot.Task.Updated
-				}
+				row := standaloneSummary(t)
 				if match(row, &t.Placement.Node.Node) {
 					rows = append(rows, row)
 				}
