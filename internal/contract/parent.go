@@ -26,18 +26,40 @@ func IsParentSpec(doc ports.JSONDocument) (bool, error) {
 	return false, nil
 }
 
-func LocalParentPreview(d ports.ParentDefinition) (ports.JSONDocument, error) {
+func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, error) {
 	repo := string(d.Spec.Repo.Alias)
 	if repo == "" {
 		repo = d.Spec.Repo.Root
 	}
-	order := make([]string, 0, len(d.Children))
-	for _, child := range d.Children {
-		order = append(order, child.Name)
+	preview := object{"valid": true, "role": "parent", "repo": repo,
+		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel,
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
+	if d.Integration == nil {
+		order := make([]string, 0, len(d.Children))
+		for _, child := range d.Children {
+			order = append(order, child.Name)
+		}
+		preview["backend"], preview["order"] = "local", order
+	} else {
+		bindings := make(map[ports.NodeID]object, len(d.NodeRepositories))
+		for node, binding := range d.NodeRepositories {
+			bindings[node] = object{"repo": binding.Alias}
+		}
+		preview["backend"], preview["bindings"] = "cluster", bindings
 	}
-	return Encode(object{"valid": true, "role": "parent", "backend": "local", "repo": repo,
-		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "order": order, "max_parallel": d.MaxParallel,
-		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	if d.Spec.Contract.ValidationScope != "" || slices.ContainsFunc(d.Children, func(child ports.ChildDefinition) bool {
+		return child.Spec.Contract.ValidationScope != ""
+	}) {
+		addValidationPreview(preview, d.Spec.Contract)
+		children := make([]object, 0, len(d.Children))
+		for _, child := range d.Children {
+			entry := object{"child_key": child.Name}
+			addValidationPreview(entry, child.Spec.Contract)
+			children = append(children, entry)
+		}
+		preview["children"] = children
+	}
+	return Encode(preview)
 }
 
 func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalization) (ports.ParentDefinition, error) {

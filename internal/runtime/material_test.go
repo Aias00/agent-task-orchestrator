@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -46,8 +47,65 @@ type handoffInputs struct {
 	ports.TaskMaterialTx
 }
 
+func (l *handoffLedger) Questions(context.Context, *ports.TaskID, *string) ([]ports.Question, error) {
+	return nil, nil
+}
+
 func (handoffInputs) StoredInputs(context.Context, ports.TaskID) ([]ports.InputRecord, error) {
 	return []ports.InputRecord{{Revision: 1}}, nil
+}
+
+func TestValidationScopeDispatch(t *testing.T) {
+	const criteria = `[{"checks":[["go","test","-race","./..."],["pnpm","test","--","name with spaces"]],"description":"fixture","id":"proof","kind":"command"}]`
+	base := ports.GitOID("0000000000000000000000000000000000000001")
+	binding := ports.RunBinding{Task: ports.TaskBinding{ID: "fixture-task", Kind: ports.ChildTask}, RunID: "fixture-run", Attempt: 1}
+	ref := ports.EventRef{TaskID: binding.Task.ID, RunID: &binding.RunID, ID: 1}
+	for _, tc := range []struct {
+		name  string
+		scope ports.ValidationScope
+	}{
+		{"omitted", ""},
+		{"focused", ports.ValidationFocused},
+		{"full", ports.ValidationFull},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := map[string]any{"acceptance": ports.JSONDocument(criteria)}
+			if tc.scope != "" {
+				worker["validation_scope"] = tc.scope
+			}
+			doc, err := contract.Encode(map[string]any{"base_ref": base, "worker_contract": worker})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := ports.FrozenSpec{Document: doc, Digest: contract.SHA256(doc), Base: base}
+			ledger := &handoffLedger{}
+			x := execution{engine: &Executor{Codec: contract.Codec{}, Rows: ledger}, binding: binding,
+				task: ports.TaskRecord{Spec: spec}, inputs: ports.InputSnapshot{Ref: &ref, Digest: contract.SHA256([]byte("[]"))}}
+			prompt, intent, err := x.material(context.Background(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := contract.WorkerContractView(spec, binding.Task.Kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(prompt, string(view)) || !strings.Contains(prompt, criteria) ||
+				intent.SpecSHA != spec.Digest || intent.CriteriaSHA != contract.SHA256([]byte(criteria)) ||
+				intent.ContractViewSHA != contract.SHA256(view) || intent.PromptSHA != contract.SHA256([]byte(prompt)) {
+				t.Fatalf("dispatch is not bound to frozen scope and criteria: %s", prompt)
+			}
+			hasGuidance := strings.Contains(prompt, "Worker validation scope is "+string(tc.scope)) &&
+				strings.Contains(prompt, "Reuse an equivalent validation already running against the same inputs in this worktree.")
+			if tc.scope == "" && (hasGuidance || strings.Contains(prompt, "validation_scope") || strings.Contains(prompt, "Worker validation scope")) ||
+				tc.scope != "" && (!hasGuidance || !strings.Contains(prompt, "The host applies its acceptance rules to all frozen commands")) {
+				t.Fatalf("unexpected validation guidance: %s", prompt)
+			}
+			x.task.Spec.Digest = contract.SHA256([]byte("wrong spec"))
+			if _, _, err := x.material(context.Background(), ""); codeOf(err, "") != ports.ErrStateCorrupt {
+				t.Fatalf("material admitted an unbound frozen contract: %v", err)
+			}
+		})
+	}
 }
 
 func TestHandoffDispatchBindsExactAttemptAndSnapshot(t *testing.T) {

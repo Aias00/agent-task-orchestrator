@@ -28,7 +28,7 @@ func (p *Projector) MemberEvidence(parent *ports.ParentSnapshot, child ports.Chi
 		spec := selectEvidenceFields(fields, "schema_version", "base_ref", "guardrails")
 		spec["repo"] = child.Task.Repository.Alias
 		worker := publicObject(fields["worker_contract"])
-		publicWorker := selectEvidenceFields(worker, "objective", "scope", "authorization", "acceptance")
+		publicWorker := selectEvidenceFields(worker, "objective", "scope", "authorization", "acceptance", "validation_scope")
 		publicWorker["agent"] = selectEvidenceFields(publicObject(worker["agent"]), "kind", "model", "transport")
 		publicWorker["sandbox"] = selectEvidenceFields(publicObject(worker["sandbox"]), "mode")
 		publicWorker["permissions"] = selectEvidenceFields(publicObject(worker["permissions"]), "network_access")

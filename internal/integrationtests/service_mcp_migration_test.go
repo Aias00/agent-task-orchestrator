@@ -126,7 +126,8 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			}
 			fields := worker.object(t, "properties")
 			fields.keys(t, "objective", "scope", "authorization", "acceptance", "agent", "model", "sandbox",
-				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion")
+				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope")
+			fields.object(t, "validation_scope").expects(t, "enum", `["focused","full"]`)
 			fields.object(t, "agent").object(t, "properties").object(t, "kind").expects(t, "enum", `["codex","claude","cursor","pi","dsh"]`)
 			sandbox := fields.object(t, "sandbox")
 			sandbox.expects(t, "enum", `["workspace-write","read-only"]`)
