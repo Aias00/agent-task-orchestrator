@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
@@ -288,6 +288,29 @@ func TestLocalConflictRepairDefaultDriver(t *testing.T) {
 	mustRepair(t, err)
 	if string(data) != "left\nright\n" {
 		t.Fatalf("merge content = %q", data)
+	}
+}
+
+func TestActionableNoticeEvidenceConflictReason(t *testing.T) {
+	f := repairSetup(t, "", false)
+	ctx := t.Context()
+	mustRepair(t, f.engine.TickLocal(ctx, f.parent))
+	queue := record.ParentOutbox{Store: f.store}
+	pending, err := queue.Pending(ctx)
+	mustRepair(t, err)
+	if len(pending) != 1 {
+		t.Fatalf("missing conflict notice: %+v", pending)
+	}
+	claim, err := queue.Claim(ctx, pending[0])
+	mustRepair(t, err)
+	if claim == nil {
+		t.Fatal("unclaimed conflict")
+	}
+	intent, err := queue.Begin(ctx, *claim, nil)
+	mustRepair(t, err)
+	if intent == nil || !strings.Contains(intent.Notice.Body, "REPAIR_AMBIGUOUS") || !strings.Contains(intent.Notice.Body, "歧义") ||
+		strings.Contains(intent.Notice.Body, "collision.txt") || strings.Contains(intent.Notice.Body, repairTestSession) {
+		t.Fatalf("unbound repair reason: %+v", intent)
 	}
 }
 

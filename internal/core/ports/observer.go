@@ -74,6 +74,9 @@ type NoticeClaim struct {
 	Token     string
 	Binding   SHA256
 	ExpiresAt time.Time
+
+	// Observer policy rechecked immediately before Begin.
+	ProgressModeSource string
 }
 
 type ParentNoticeWitness struct {
@@ -213,6 +216,8 @@ const (
 	NotificationQuiet   NotificationMode = "quiet"
 	NotificationNormal  NotificationMode = "normal"
 	NotificationVerbose NotificationMode = "verbose"
+
+	NotificationLegacyDefault = "legacy_default"
 
 	NotificationModeSuppressed ErrorCode = "NOTIFICATION_MODE_SUPPRESSED"
 )

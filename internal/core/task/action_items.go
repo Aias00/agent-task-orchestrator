@@ -7,14 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
-const ActionObservationTTL = 90 * time.Second
+const ActionObservationTTL = ports.ActionObservationTTL
 
 // TerminalState reports states that no longer admit automatic recovery or
 // action-item generation. Their failure and execution records remain audit

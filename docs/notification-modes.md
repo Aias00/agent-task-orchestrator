@@ -30,13 +30,44 @@ property. For example, this configuration permits one milestone summary per
 | `normal` | Also reports running-task milestones and existing Watchdog notices. A standalone summary reports the observed stage, attempt and latest recorded check result. A parent summary reports aggregate child counts and final acceptance status. |
 | `verbose` | Also sends periodic progress when the checkpoint stays the same. Standalone summaries include elapsed time and observed activity. Parent summaries can include fresh, bounded activity and check counts. |
 
+## Reading a blocker notice
+
+Read the affected step, impact and suggested owner first. Task references follow
+the explanation. Two `WORKER_BLOCKED` reports for the same parent stage can call for different
+actions. For example, a permission gap calls for the controller to check the
+frozen scope and the available options. A missing verification receipt calls
+for independent verification in an authorized environment.
+
+The notice uses the category and any structured facts bound to the current run
+and issue. Version 1 worker reports supply a category and free-form details.
+They lack a structured reference that identifies the object of the gap. The
+notice marks that object as unknown and directs the controller to the current
+receipt. Only host receipts bound to the product establish that checks passed.
+A commit or push retry can use the verifying run of that product. Oversized
+review feedback can still block the handoff to the repair worker.
+
+A pending review budget request asks an authorized person to decide whether
+to add rounds and how many. Resuming requires a separate action. Manual
+acceptance also requires the appropriate grant. Before delivery, the authority
+rechecks pending questions and acceptance against the current decision record.
+After the send intent, a matching late receipt can still confirm that attempt.
+A suggestion grants no authority to take over or retry.
+
+Workbench routes may include a bounded `summary`, also used for Codex and
+Feishu delivery. The sender uses the verified intent, so an older listing can
+omit the summary. Fixed templates omit question text, paths, logs and worker
+instructions. Missing or mismatched evidence leaves the relevant facts unknown.
+Handle member requests through their parent.
+
 ## Compatibility and precedence
 
-An absent setting keeps the legacy periodic behavior, reported as `verbose`
-from `legacy_default`. An unrecognized mode or invalid value keeps the same
-behavior and reports `invalid_settings`. Installations without a mode have no
-reliable marker that distinguishes a new instance from a legacy instance.
-Selecting any of the three values explicitly reports `settings` as the source.
+An absent setting uses milestone summaries and reports `normal` from
+`legacy_default`. The default also suppresses inactivity and routine retry
+reminders while work is running. Status and Workbench retain those observations.
+Set `"notification_mode": "verbose"` to keep periodic diagnostic pushes, or
+explicitly select `normal` to keep milestone summaries and Watchdog reminders.
+An unrecognized mode or invalid value retains the `verbose` fallback from
+`invalid_settings`. Explicit modes report `settings` as their source.
 
 The progress interval remains 10 minutes when omitted, and an explicit positive
 interval still applies to `normal` and `verbose`. Zero disables those summaries.
@@ -53,8 +84,15 @@ parent authority or designated cluster controller applies its configuration to
 the parent. The first eligible summary follows a full interval measured from run
 start or parent creation. For `normal`, the first confirmed checkpoint is eligible,
 and subsequent summaries require a change from the last delivered or uncertain
-normal checkpoint. Changes within a window may be coalesced. Cluster parent
-summaries require current permission to read the frozen placements.
+normal checkpoint. Changes within a window may be coalesced. Elapsed time, process samples, test
+counts and review response format retries alone do not create milestones. A
+parent reports host checks passed and review pending when the check receipt
+and review stage are bound to the same member run and turn. A different
+verified product can trigger a new summary even when counts stay the same.
+The default waits for the current verification receipt. Before sending, the
+Observer checks the active stage and task revision against its sample. The
+execution ledger rechecks the claimed checkpoint when it records send intent.
+Cluster parent summaries require current permission to read the frozen placements.
 
 Only the current progress window is eligible after a restart. A mode change is
 read during sampling and again before the Observer records send intent. A
@@ -62,13 +100,20 @@ pending optional push can be recorded as `muted` with reason
 `NOTIFICATION_MODE_SUPPRESSED`. Each window already recorded for a run or parent
 at the same interval stays consumed across mode changes. Existing `sent` and
 uncertain `unknown` attempts stay in delivery history. After send intent, later
-settings changes apply to future delivery decisions.
+settings changes apply to future delivery decisions. An upgrade recognizes
+the previous normal summary digest for the same destination and checkpoint.
+When a legacy parent summary matches, the authority saves the current member
+checkpoint so a later run change can trigger a summary even with the same counts.
 
 Quiet or unavailable observations remain available in status, trace and Watchdog
 evidence. The policy changes delivery while preserving execution state and event
 history. When rolling back to an older authority binary, a queued `normal` summary
-may expire because its progress key includes a checkpoint marker. Existing
-terminal and decision notices use their original keys.
+may expire because its progress key includes a checkpoint marker. Historical terminal and decision receipts remain readable. Parent exception
+delivery compares the bound issue, decision requests and responsible party
+when available. A host check lease that expires without a receipt requires
+reconciliation and supersedes earlier waiting instructions. A new occurrence
+can be delivered after recovery. A send with
+an uncertain outcome remains in the outbox for receipt reconciliation.
 
 ## Standalone completion backlog
 
@@ -113,7 +158,7 @@ ato system notification-policy --task-id "$TASK_ID"
 
 Downstream tools should read these fields from the CLI JSON envelope's `data`
 object. `notification_mode` is the effective mode. `progress_notifications_enabled`
-reports whether the instance can generate periodic progress before repository,
+reports whether the instance can generate progress summaries before repository,
 task, and destination checks. For repository and task queries, use `repo_muted`
 and `task_failure_mute_reason` for the applicable mute evidence. Use status,
 trace, and the authorized outbox or route receipts to inspect execution or

@@ -32,6 +32,12 @@ func (r *execution) landingRepair(ctx context.Context, refresh bool) (bool, erro
 	call, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	repair, err := product.RepairLanding(call, r.wt, prior, refresh)
+	if err != nil {
+		var blocked *ports.APIError
+		if errors.As(err, &blocked) && blocked.Code == ports.ErrLandingRepairBlocked && blocked.Message == ports.LandingBudgetExhausted {
+			r.noticeEvidence.Landing = "budget"
+		}
+	}
 	if err != nil || !repair {
 		return false, err
 	}

@@ -1,6 +1,9 @@
 package ports
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // BoardObservation is a bounded summary from the execution node's durable
 // state. TaskID is local to the reporting node. The receiver resolves the
@@ -42,6 +45,7 @@ type BoardVerifiedProduct struct {
 }
 
 type BoardQuestion struct {
+	Topic        json.RawMessage     `json:"notice_topic,omitempty"`
 	ReviewBudget bool                `json:"review_budget,omitempty"`
 	ID           RequestID           `json:"question_id"`
 	Occurrence   *DecisionOccurrence `json:"occurrence,omitempty"`

@@ -19,9 +19,11 @@ func TestNotificationModeCompatibility(t *testing.T) {
 		minutes                int64
 		disabled, muted        bool
 	}{
-		{name: "missing", source: "legacy_default", mode: ports.NotificationVerbose, minutes: 10},
+		{name: "missing", source: "legacy_default", mode: ports.NotificationNormal, minutes: 10},
 		{name: "legacy object repository mute and explicit interval", settings: `{"progress_notification_interval_minutes":23,"muted_repos":[{"repo":"REPO"}]}`,
-			source: "legacy_default", mode: ports.NotificationVerbose, minutes: 23, muted: true},
+			source: "legacy_default", mode: ports.NotificationNormal, minutes: 23, muted: true},
+		{name: "verbose explicitly preserves heartbeats", settings: `{"notification_mode":"verbose"}`,
+			source: "settings", mode: ports.NotificationVerbose, minutes: 10},
 		{name: "normal with zero preserved", settings: `{"notification_mode":"normal","progress_notification_interval_minutes":0}`,
 			source: "settings", mode: ports.NotificationNormal},
 		{name: "unknown mode", settings: `{"notification_mode":"future","progress_notification_interval_minutes":6}`,

@@ -12,13 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
@@ -373,7 +373,7 @@ func queueBinary(configured string) (string, error) {
 }
 
 func (cfg settings) noticePolicy() ports.NotificationPolicy {
-	mode, source := ports.NotificationVerbose, "legacy_default"
+	mode, source := ports.NotificationNormal, ports.NotificationLegacyDefault
 	if len(cfg.NotificationMode) != 0 {
 		var configured ports.NotificationMode
 		_ = json.Unmarshal(cfg.NotificationMode, &configured)
@@ -381,7 +381,7 @@ func (cfg settings) noticePolicy() ports.NotificationPolicy {
 		case ports.NotificationQuiet, ports.NotificationNormal, ports.NotificationVerbose:
 			mode, source = configured, "settings"
 		default:
-			source = "invalid_settings"
+			mode, source = ports.NotificationVerbose, "invalid_settings"
 		}
 	}
 	var minutes int64 = 10

@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 const (
@@ -72,7 +73,7 @@ func sameLedgerOwner(a, b ports.RunBinding) bool {
 		a.RunID == b.RunID && a.Owner != "" && a.Owner == b.Owner
 }
 
-func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, kind ports.NoticeKind, reason ports.ErrorCode) *ports.Notification {
+func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, kind ports.NoticeKind, evidence ports.NoticeEvidence) *ports.Notification {
 	state := ports.NoticeUnsupported
 	if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
 		state = ports.NoticePending
@@ -94,19 +95,25 @@ func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, 
 		}
 		if manual > 0 {
 			checked := ""
-			if hasChecks {
-				checked = round + "宿主检查通过。"
+			if hasChecks && evidence.Checks == "passed" && evidence.CheckAttempt > 0 {
+				checked = fmt.Sprintf("第 %d 轮宿主检查通过。", evidence.CheckAttempt)
+			} else if hasChecks {
+				checked = "本轮宿主检查结果未知。"
 			}
-			body = fmt.Sprintf("ATO 任务 %s 的运行 %s 已结束。%s还有 %d 项待人工验收。请用 ato status 查看详情。", id, run, checked, manual)
+			body = fmt.Sprintf("ATO 待人工验收 · %s还有 %d 项待人工验收。需要你核对本轮产物和验收条件，决定是否接受。确认前交付待定。\n任务 %s · 运行 %s。请用 ato status 查看验收项。", checked, manual, id, run)
 		}
 	}
 	if kind == ports.NoticeFailure {
-		body = fmt.Sprintf("ATO 任务 %s 的运行 %s %s已阻塞 (%s)。请用 ato status 查看详情及处置状态。", id, run, round, reason)
-		workerReason, next := task.WorkerBlockGuidance(reason)
-		body += task.WorkerBlockNotice(workerReason, next)
-		if reason == ports.ErrHostCheckCapabilityMissing {
-			body = fmt.Sprintf("ATO 任务 %s 的运行 %s 正在等待授权检查主机。缺少 TCP loopback 监听与连接成功的证据。请用 ato status 查看检查节点和下一步。", id, run)
+		reason := evidence.Reason
+		body = "ATO " + notice.Summary(reason, evidence)
+		if evidence.Worker == "" && reason != ports.ErrLandingRepairBlocked {
+			workerReason, next := task.WorkerBlockGuidance(reason)
+			body += task.WorkerBlockNotice(workerReason, next)
 		}
+		if round != "" {
+			round = " · " + round
+		}
+		body += fmt.Sprintf("\n任务 %s · 运行 %s%s。请用 ato status 查看本轮回执。", id, run, round)
 	}
 	var deliveryReason *ports.ErrorCode
 	if kind == ports.NoticeFailure && state == ports.NoticeUnsupported {

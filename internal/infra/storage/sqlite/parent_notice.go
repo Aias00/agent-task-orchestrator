@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -16,6 +20,28 @@ var noticeReason = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
 func parentException(kind ports.NoticeKind) bool {
 	return kind == ports.NoticeParentBlocked || kind == ports.NoticeParentInput
+}
+
+// Read the decision in the same transaction as sampling or the send fence.
+// A question for another run cannot justify a new prompt to the operator.
+func openDecision(ctx context.Context, tx *sql.Tx, id ports.TaskID, run *ports.RunID, kind string) (string, []ports.RequestID, error) {
+	questions, err := readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+" FROM questions WHERE task_id=? AND state='open' AND (?='' OR kind=?)", id, kind, kind)
+	if err != nil {
+		return "", nil, err
+	}
+	var ids []ports.RequestID
+	var topic string
+	for _, q := range questions {
+		if record.Equal(q.RunID, run) || q.RunID == nil && kind == "" {
+			ids = append(ids, q.ID)
+			topic = notice.DecisionTopic(q)
+		}
+	}
+	if len(ids) != 1 {
+		topic = ""
+	}
+	slices.Sort(ids)
+	return topic, ids, nil
 }
 
 // SampleParentException enqueues only a currently actionable local member.
@@ -50,44 +76,117 @@ func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID)
 			return nil
 		}
 		return s.write(ctx, func(tx *sql.Tx) error {
-			key, err := s.exceptionKey(ctx, tx, p, child, kind)
-			if err != nil || key == "" {
+			signal, err := s.parentExceptionNotice(ctx, tx, p, child, kind, *target)
+			if err != nil || signal.key == "" {
 				return err
 			}
-			// A task revision can change without opening another incident.
-			// A retained send or ambiguous attempt for this run still owns delivery.
-			withoutRevision := key[:strings.LastIndexByte(key, ':')]
-			prefix := withoutRevision[:strings.LastIndexByte(withoutRevision, ':')+1]
+			prefix := signal.legacy[:strings.LastIndexByte(signal.legacy, ':')+1]
 			var retained bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notifications
-				WHERE task_id=? AND substr(dedupe_key,1,length(?))=?
-				AND state IN ('pending','claimed','unknown','sent','muted'))`, id, prefix, prefix).Scan(&retained); err != nil || retained {
+				WHERE task_id=? AND target_session=? COLLATE NOCASE
+				AND (dedupe_key=? OR (substr(dedupe_key,1,length(?))=?
+					AND substr(dedupe_key,length(?)+1) NOT GLOB '*[^0-9]*' AND created_at>=?))
+				AND state IN ('pending','claimed','unknown','sent','muted'))`,
+				id, *target, signal.key, prefix, prefix, prefix, signal.legacySince).Scan(&retained); err != nil || retained {
 				return err
 			}
-			reason := record.Get[string](p.Nodes[child.Task.ChildName], "error")
-			if !noticeReason.MatchString(reason) {
-				reason = "HUMAN_REQUIRED"
-				if kind == ports.NoticeParentBlocked {
-					reason = "BLOCKED"
-				}
-			}
-			body := fmt.Sprintf("ATO 父任务 %s 的阶段 %s（子任务 %s）需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", p.Task.ID, child.Task.ChildName, id, reason)
-			if kind == ports.NoticeParentBlocked && child.RunID != nil {
-				row, err := s.task(ctx, tx, id)
-				if err != nil {
-					return err
-				}
-				g, err := s.boardHostCheck(ctx, tx, row, child.RunID)
-				if err != nil {
-					return err
-				}
-				if g != nil {
-					body += " " + g.Description()
-				}
-			}
-			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: key, Body: body})
+			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: signal.key, Body: signal.body})
 		})
 	})
+}
+
+type parentExceptionSignal struct {
+	key, legacy, body string
+	// Legacy keys carried a task revision. Lease transitions can change
+	// the required action without advancing that revision.
+	legacySince float64
+}
+
+// parentExceptionNotice is used under the same authority fences for capture
+// and send intent. It compares the active facts from the execution ledger.
+func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.Parent, child ports.ChildSnapshot, kind ports.NoticeKind, target string) (parentExceptionSignal, error) {
+	legacy, err := s.exceptionKey(ctx, tx, p, child, kind)
+	signal := parentExceptionSignal{legacy: legacy}
+	if err != nil || legacy == "" {
+		return signal, err
+	}
+	id := child.Task.ID
+	node := p.Nodes[child.Task.ChildName]
+	reason := record.Get[string](node, "error")
+	if !noticeReason.MatchString(reason) {
+		reason = "HUMAN_REQUIRED"
+		if kind == ports.NoticeParentBlocked {
+			reason = "BLOCKED"
+		}
+	}
+	code := ports.ErrorCode(reason)
+	var facts ports.NoticeEvidence
+	var guidance *ports.HostCheckGuidance
+	var questions []ports.RequestID
+	var product ports.ProductID
+	switch child.State {
+	case "blocked":
+		row, err := s.task(ctx, tx, id)
+		if err != nil {
+			return signal, err
+		}
+		if row.stage != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == code {
+			facts = notice.Settled(record.Document(*row.stage), child.RunID, code)
+		}
+		if row.Summary.Blocker != nil && *row.Summary.Blocker == "REVIEW_CHANGES_REQUESTED" {
+			// A reply closes this decision even while the run is still blocked
+			// awaiting explicit resume. A missing projection cannot reopen it.
+			_, questions, err = openDecision(ctx, tx, id, child.RunID, ports.ReviewBudgetQuestion)
+			if err != nil {
+				return signal, err
+			}
+			if len(questions) == 0 {
+				closed, err := reviewBudgetClosed(ctx, tx, id, *child.RunID)
+				if err != nil || closed {
+					return signal, err
+				}
+				if facts.ReviewBudget {
+					facts.ReviewBudget, facts.Decision = false, "unconfirmed"
+				}
+			}
+		}
+		handoff, err := s.hostCheckLedger(ctx, tx, row, 0)
+		if err != nil {
+			return signal, err
+		}
+		if g := task.HostCheckTaskGuidance(handoff.HostCheckHandoff, row.TaskRecord, child.RunID); g != nil && g.Phase != "" {
+			guidance = g
+			if len(handoff.Leases) > 0 {
+				lease := handoff.Leases[len(handoff.Leases)-1]
+				switch g.State {
+				case ports.HostHandoffClaimed:
+					signal.legacySince = record.Unix(lease.ClaimedAt)
+				case ports.HostHandoffExpired:
+					signal.legacySince = record.Unix(lease.ExpiresAt)
+				}
+			}
+		}
+	case "waiting_input":
+		facts.Decision, questions, err = openDecision(ctx, tx, id, child.RunID, "")
+		if err != nil || len(questions) == 0 {
+			return signal, err
+		}
+	case "awaiting_acceptance":
+		product = child.Artifact.ProductID // exceptionKey checked the product run.
+	}
+	signal.body = notice.Parent(code, child.State, child.Task.ChildName, p.Task.ID, id, facts)
+	input := []any{p.Task.Owner, strings.ToLower(target), child.State, code, record.Get[*time.Time](node, "state_at"),
+		notice.BlockerSignal(code, facts), facts.Decision, questions, product}
+	if guidance != nil {
+		signal.body += " " + guidance.Description()
+		input = append(input, notice.HostCheckSignal(*guidance)...)
+	}
+	raw, err := record.JSON(input)
+	if err != nil {
+		return signal, err
+	}
+	signal.key = legacy[:strings.LastIndexByte(legacy, ':')] + ":signal:" + string(record.Digest([]byte(raw)))
+	return signal, nil
 }
 
 func (s *Parents) withParentNotice(ctx context.Context, id ports.TaskID, action func(record.Parent, ports.ChildSnapshot) error) error {
@@ -201,19 +300,20 @@ func (s LocalOutbox) ParentBlockerDelivery(ctx context.Context, root ports.TaskI
 			out.Destination = "origin_codex"
 			var reason *ports.ErrorCode
 			var at float64
-			key, err := s.exceptionKey(ctx, tasks, p, *child, ports.NoticeParentBlocked)
+			signal, err := s.parentExceptionNotice(ctx, tasks, p, *child, ports.NoticeParentBlocked, target)
 			if err != nil {
 				return err
 			}
-			// Settled and ambiguous effects survive later revisions. Otherwise
-			// prefer the currently eligible row above an obsolete claim.
 			err = tasks.QueryRowContext(ctx, `SELECT state,error,updated_at FROM notifications
-				WHERE task_id=? AND target_session=? COLLATE NOCASE AND substr(dedupe_key,1,length(?))=?
-				ORDER BY CASE WHEN state='sent' THEN 0 WHEN state='unknown' THEN 1
-					WHEN state='muted' THEN 2 WHEN dedupe_key=? THEN 3 ELSE 4 END,created_at DESC LIMIT 1`,
-				child.Task.ID, target, prefix, prefix, key).Scan(&out.State, &reason, &at)
+				WHERE task_id=? AND target_session=? COLLATE NOCASE AND
+				(dedupe_key=? OR (substr(dedupe_key,1,length(?))=?
+					AND substr(dedupe_key,length(?)+1) NOT GLOB '*[^0-9]*'
+					AND created_at>=?
+					AND (dedupe_key=? OR state IN ('sent','unknown','muted'))))
+				ORDER BY CASE WHEN dedupe_key=? THEN 0 ELSE 1 END,created_at DESC LIMIT 1`,
+				child.Task.ID, target, signal.key, prefix, prefix, prefix, signal.legacySince, signal.legacy, signal.key).Scan(&out.State, &reason, &at)
 			if errors.Is(err, sql.ErrNoRows) {
-				if key != "" {
+				if signal.key != "" {
 					out.State, out.Reason = ports.NoticePending, "AWAITING_OBSERVER"
 				}
 				return nil
@@ -223,7 +323,7 @@ func (s LocalOutbox) ParentBlockerDelivery(ctx context.Context, root ports.TaskI
 			}
 			out.At = new(record.Time(at))
 			out.Reason = interventionError(out.State, reason)
-			if key == "" && (out.State == ports.NoticePending || out.State == ports.NoticeClaimed) {
+			if signal.key == "" && (out.State == ports.NoticePending || out.State == ports.NoticeClaimed) {
 				out.State, out.Reason = ports.NoticeCancelled, "NOTICE_NOT_CURRENT"
 			}
 			return nil

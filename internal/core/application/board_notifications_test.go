@@ -2,11 +2,17 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -400,5 +406,158 @@ func TestNotificationRouteScanRejectsReloadAfterRouteSnapshot(t *testing.T) {
 	page, err := service.Routes(t.Context(), caller, ports.ChannelCodex, "")
 	if current || !record.Is(err, ports.ErrStaleRequest) || len(page.Routes) != 0 || page.Next != "" {
 		t.Fatalf("routes across reload: %+v, %v", page, err)
+	}
+}
+
+func TestActionableNoticeEvidenceRoutedFacts(t *testing.T) {
+	now := time.Now()
+	const failed = "REPAIR_CHECKS_FAILED"
+	for _, tc := range []struct {
+		name  string
+		card  ports.ExecutionCard
+		event ports.BoardNotice
+		want  string
+	}{
+		{"public repair", ports.ExecutionCard{RawStatus: "integration_conflict", Reason: failed},
+			ports.BoardNotice{Kind: ports.BoardNoticeBlocked, Reason: failed}, failed},
+		{"bound repair", ports.ExecutionCard{RawStatus: "integration_conflict", NoticeEvidence: ports.NoticeEvidence{Reason: failed}},
+			ports.BoardNotice{Kind: ports.BoardNoticeBlocked, Reason: "INTEGRATION_CONFLICT"}, failed},
+		{"host receipt", ports.ExecutionCard{ProductID: "sealed", ChecksPassedAt: &now, NoticeEvidence: ports.NoticeEvidence{Checks: "passed"}},
+			ports.BoardNotice{Kind: ports.BoardNoticeAcceptance, ProductID: "sealed"}, "宿主检查通过"},
+		{"prior product", ports.ExecutionCard{ProductID: "other", ChecksPassedAt: &now, NoticeEvidence: ports.NoticeEvidence{Checks: "passed"}},
+			ports.BoardNotice{Kind: ports.BoardNoticeAcceptance, ProductID: "sealed"}, "人工验收"},
+	} {
+		event := tc.event
+		event.Summary = routedSummary(tc.card, event)
+		if !strings.Contains(event.Summary, tc.want) || notice.DeliverySummary(event) != event.Summary ||
+			tc.name == "prior product" && strings.Contains(event.Summary, "宿主检查通过") {
+			t.Fatalf("%s: %s", tc.name, event.Summary)
+		}
+		event.Summary += " PRIVATE_FIXTURE"
+		if strings.Contains(notice.DeliverySummary(event), "PRIVATE_FIXTURE") {
+			t.Fatal("unverified text reached the delivery copy")
+		}
+	}
+}
+
+func TestActionableNoticeEvidenceRepairBindings(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		code          ports.ErrorCode
+		want, exclude string
+	}{
+		{"request size", "REPAIR_UNSUPPORTED_PATH", "修复输入受限", "路径类型不支持"},
+		{"file count", "REPAIR_UNSUPPORTED_PATH", "文件数量", "路径类型不支持"},
+		{"absent base", "REPAIR_UNSUPPORTED_PATH", "共同基版", "路径类型不支持"},
+		{"large text", "REPAIR_UNSUPPORTED_PATH", "内容大小", "路径类型不支持"},
+		{"authorization withdrawn", "REPAIR_STALE", "适用条件", "检出状态变化"},
+		{"built-in marker", "REPAIR_INVALID_CONTENT", "候选内容无效", "外部修复器"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const root ports.TaskID = "task-11111111111111111111111111111111"
+			const reason = "INTEGRATION_CONFLICT"
+			node := record.Object{"error": record.Document(`"INTEGRATION_CONFLICT"`), "state": record.Document(`"integration_conflict"`)}
+			p := record.Parent{Backend: "local", ParentSnapshot: ports.ParentSnapshot{
+				Task: ports.TaskBinding{ID: root, Owner: "fixture", Kind: ports.ParentTask}, Status: "blocked", Epoch: 1,
+				Document: record.Document(`{"reason":"INTEGRATION_CONFLICT"}`),
+				Final: ports.ChildSnapshot{Task: ports.TaskBinding{ID: "task-22222222222222222222222222222222", ChildName: record.Final, Kind: ports.FinalTask},
+					State: "integration_conflict", Generation: 1, Manifest: &ports.IntegrationManifest{
+						Document: record.Document(`{"conflict":{"commit":"right","previous_head":"left"}}`)}},
+			}, Nodes: map[string]record.Object{record.Final: node}, State: record.Object{"origin": record.Document(`["codex","00000000-0000-0000-0000-000000000001"]`)}}
+			p.Final.Manifest.Digest = record.Digest(p.Final.Manifest.Document)
+			key := record.ConflictKey(root, p.Final)
+			repair := record.ConflictRepair{Key: key, Owner: p.Task.Owner, Epoch: p.Epoch, Manifest: p.Final.Manifest.Digest, State: "failed", Reason: tc.code}
+			if err := node.Set("conflict_repairs", map[string]record.ConflictRepair{key: repair}); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			p.Final.Document, err = json.Marshal(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.CaptureParentNotifications(contract.Codec{}, time.Now())
+			if len(p.Notifications) != 1 {
+				t.Fatalf("missing repair notice: %+v", p.Notifications)
+			}
+			check := func(where, body string) {
+				t.Helper()
+				if !strings.Contains(body, string(tc.code)) || !strings.Contains(body, tc.want) || strings.Contains(body, tc.exclude) {
+					t.Fatalf("%s: %s", where, body)
+				}
+			}
+			for _, n := range p.Notifications {
+				check("parent", n.Notice.Body)
+			}
+			group := ports.ExecutionBoardGroup{
+				Root:            execution.ProjectExecutionPhase(root, execution.ParentExecutionPhaseFacts(p.ParentSnapshot)),
+				FinalAcceptance: new(execution.ProjectExecutionPhase(root, execution.MemberExecutionPhaseFacts(p.ParentSnapshot, p.Final, true))),
+			}
+			cache := map[ports.TaskID]boardGroupCache{root: {group: group}}
+			s := BoardNotifications{Store: notificationPageStore{}, AuthorizeTarget: func(context.Context, ports.Caller, ports.NotificationRoute) bool { return true }}
+			for _, id := range []ports.TaskID{p.Final.Task.ID, root} {
+				route := ports.NotificationRoute{Root: root, Task: id, Events: []ports.BoardNoticeKind{ports.BoardNoticeBlocked}}
+				card, final, err := s.currentWithGroups(t.Context(), ports.Caller{Principal: p.Task.Owner}, route, cache)
+				if err != nil {
+					t.Fatal(err)
+				}
+				events, _, err := boardNoticeEvents(route, card, final)
+				if err != nil || len(events) != 1 {
+					t.Fatalf("route %s: %+v %v", id, card, err)
+				}
+				if id == root && events[0].Reason != reason {
+					t.Fatal("root lost its original incident binding")
+				}
+				check(string(id), notice.DeliverySummary(events[0]))
+			}
+		})
+	}
+}
+
+func TestActionableNoticeSignalBoardFacts(t *testing.T) {
+	run, generation, epoch := ports.RunID("run-fixture"), ports.Generation(1), ports.Epoch(2)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	root, child := ports.TaskID("task-root"), ports.TaskID("task-child")
+	member := ports.ExecutionCard{RootTaskID: root, ControlEpoch: &epoch, Kind: ports.ChildTask,
+		ExecutionBinding: ports.ExecutionBinding{TaskID: child, RunID: &run, Generation: &generation},
+		RawStatus:        "blocked", RawReason: "WORKER_BLOCKED", Reason: "WORKER_BLOCKED", DisplayPhase: ports.PhaseBlocked,
+		PhaseSince: &at, Responsible: ports.ResponsibleController,
+		NoticeEvidence: ports.NoticeEvidence{Reason: "WORKER_BLOCKED", Worker: "postgres_evidence"}}
+	parent := ports.ExecutionCard{RootTaskID: root, Kind: ports.ParentTask,
+		ExecutionBinding: ports.ExecutionBinding{TaskID: root}, BlockingMember: &member.ExecutionBinding,
+		RawStatus: "blocked", RawReason: "WORKER_BLOCKED", Reason: "WORKER_BLOCKED", DisplayPhase: ports.PhaseBlocked}
+	project := func(card ports.ExecutionCard) ports.BoardNotice {
+		t.Helper()
+		card.BlockerIncident, card.BlockerBinding = boardBlockerIncident(ports.ExecutionBoardGroup{Root: parent, Members: []ports.ExecutionCard{member}}, card)
+		if card.BlockerBinding == nil || card.BlockerIncident == "" {
+			t.Fatalf("no current bound incident: %+v", card)
+		}
+		events, sendable, err := boardNoticeEvents(ports.NotificationRoute{ID: "fixture", Root: root, Task: card.TaskID,
+			Events: []ports.BoardNoticeKind{ports.BoardNoticeBlocked}}, card, nil)
+		if err != nil || !sendable || len(events) != 1 {
+			t.Fatalf("events=%+v sendable=%t error=%v", events, sendable, err)
+		}
+		return events[0]
+	}
+	first := project(member)
+	if aggregate := project(parent); aggregate.Incident != first.Incident {
+		t.Fatal("parent and member projected different incidents to the same destination")
+	}
+	member.LastObservedAt = new(at.Add(time.Minute))
+	member.NextStep = "private prose"
+	same := project(member)
+	if same.ID != first.ID || same.Incident != first.Incident || same.Summary != first.Summary ||
+		!strings.Contains(same.Summary, "PostgreSQL") || !strings.Contains(same.Summary, "主控") {
+		t.Fatalf("sampling or prose changed bound check evidence: %+v", same)
+	}
+	member.NoticeEvidence.Worker = "installer_scope"
+	second := project(member)
+	if second.ID == first.ID || second.Incident == first.Incident ||
+		!strings.Contains(second.Summary, "安装器") || !strings.Contains(second.Summary, "请你确认") {
+		t.Fatalf("different bound object was consumed by same error code: %+v", second)
+	}
+	member.Responsible = ports.ResponsibleHuman
+	third := project(member)
+	if third.Incident == second.Incident || third.ID == second.ID || third.Summary != second.Summary {
+		t.Fatalf("responsibility change should use the current structured binding: %+v", third)
 	}
 }
