@@ -57,6 +57,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
+	if op == ports.OpStatus {
+		fs.Func("command-cursor", "", func(v string) error { args["command_cursor"] = v; return nil })
+		fs.Func("command-limit", "", func(v string) error { args["command_limit"] = v; return nil })
+	}
 	for _, name := range []string{"check_history", "stat"} {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })

@@ -22,6 +22,8 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	validateArgs := validate.Arguments
 	if caller == auth.LocalCaller() {
 		validateArgs = validate.LocalCLIArguments
+	} else if caller.Authority == ports.ClusterAuthority {
+		validateArgs = validate.ClusterArguments
 	}
 	normalized, err := validateArgs(op, args)
 	if err != nil {
@@ -325,6 +327,13 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		req.CheckHistory = v
 	}
 	req.Overview, _ = args["overview"].(bool)
+	if v, ok := args["command_cursor"].(int64); ok {
+		req.Commands.Cursor = &v
+	}
+	if v, ok := args["command_limit"].(int64); ok {
+		n := int(v)
+		req.Commands.Limit = &n
+	}
 	if req.Overview && req.Target.ChildTaskID != nil {
 		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
 	}
@@ -441,6 +450,19 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	}
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
+	}
+	if v, ok := args["group_id"].(int64); ok {
+		req.GroupID = &v
+	}
+	if v, ok := args["review_id"].(int64); ok {
+		req.ReviewID = &v
+	}
+	if v, ok := args["member_id"].(string); ok {
+		req.MemberID = &v
+	}
+	if v, ok := args["review_section"].(string); ok {
+		section := ports.ReviewSection(v)
+		req.ReviewSection = &section
 	}
 	view, err := g.Backend.Queries.Evidence(ctx, caller, req)
 	if err != nil {

@@ -472,7 +472,11 @@ func (n *Node) StopChild(ctx context.Context, b ports.NodeBinding, f ports.Paren
 	}); err != nil {
 		return err
 	}
-	return n.Parent.Backend.StopChild(ctx, ex)
+	if err := n.Parent.Backend.StopChild(ctx, ex); err != nil {
+		return err
+	}
+	_, _, err = n.childView(ctx, b, f, false, true)
+	return err
 }
 
 func (n *Node) SyncChildInput(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) error {

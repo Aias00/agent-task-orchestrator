@@ -1,0 +1,274 @@
+{
+  "rows": [
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_cli_exposes_all_cluster_operations_and_node_selection",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestClusterCLISelectsNodeAndCommandPage",
+        "internal/integrationtests::TestClusterQueryPaginatesCommandsAndForwardsReviewSelectors"
+      ],
+      "reason": "Cluster submit accepts explicit node, repository, inline-spec file and request key; cluster status accepts command cursor and limit, normalizes them to the typed command page, and rejects out-of-range values. The local status boundary rejects these cluster-only fields."
+    },
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_cluster_parent_cli_and_shared_timeout_schema",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestClusterCLISelectsNodeAndCommandPage",
+        "internal/integrationtests::TestClusterRESTAndMCPDiscoverFixedPlacement"
+      ],
+      "reason": "Parent submit accepts the CLI shape without a node flag and the retired workflow CLI labels are rejected. Authenticated OpenAPI and MCP discovery require parent placement per role, keep timeout optional, expose the acceptance run binding and declare answer's path parameters and idempotency header. Local schema omits child placement. The answer tool is available with human scope and absent with control-only scope."
+    },
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_cluster_schema_requires_node_and_fixed_commit_without_changing_local",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestClusterRESTAndMCPDiscoverFixedPlacement",
+        "internal/cluster::TestClusterParentValidationOnlyReturnsAliasBindings"
+      ],
+      "reason": "Both authenticated discovery entrances advertise an explicit node for standalone cluster submission and a full hexadecimal commit selector. Local submit discovery has no node. A standalone preview without a node is rejected before RPC and a traversal-shaped artifact identifier cannot dispatch a read. The Go fixed-commit schema accepts both supported Git object formats, SHA-1 and SHA-256."
+    },
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_controller_needs_no_local_repository_or_sqlite",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestClusterControllerLoadsWithoutLocalState",
+        "internal/provider::TestTransportCredentialAliasesExcluded"
+      ],
+      "reason": "A controller loads aliases and authenticates a synthetic principal with zero pool connections and absent ATO/Codex state directories. The pinned policy exposes none of the configured raw values. The provider filter also removes configured credential names, equal-value aliases, origin and DSH variables while retaining ordinary environment."
+    },
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_node_config_accepts_optional_boundary_limits_and_freezes_maps",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestClusterNodeBoundaryLoadsAndOwnsConfiguration"
+      ],
+      "reason": "Load the real node configuration with a temporary Git repository, an explicit allowed origin and a 2,048-byte limit. Go keeps configuration in internal typed maps with separately owned loads rather than exposing Python-style immutable mapping objects. Mutating one load cannot affect another."
+    },
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_transport_refuses_redirects_wrong_identity_and_unregistered_urls",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterRPCRefusesRedirectAndUnregisteredIdentity",
+        "internal/transport/cli::TestClusterControllerLoadsWithoutLocalState"
+      ],
+      "reason": "A synthetic node receives the expected authenticated RPC, a temporary redirect is never followed, the foreign node identity is rejected, and an unregistered URL-shaped node ID sends no request. The CLI controller constructs the pinned transport without a proxy callback."
+    },
+    {
+      "python_id": "test_controller_bundle.ControllerBundleTests.test_call_examples_match_manifest_and_validate_inline_spec",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestClusterControllerBundleExamplesAndInlineValidation"
+      ],
+      "reason": "The shipped JSON examples cover the actual shared local operation manifest and pass its argument checks. Both parent and standalone validate through authenticated MCP against an isolated Git baseline without launching a worker or creating task records. Standalone validate and submit share the same spec after removing the request key, and the public preview shows the opt-in commit policy and no timeout/deadline."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_acpx_emits_dispatch_receipt_when_result_or_stream_rejects",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestClusterACPXRejectionRetainsDispatchReceipt"
+      ],
+      "reason": "Run the embedded Go ACPX bridge under Node.js with a fake runtime that rejects either the turn promise or event stream. Acknowledge launch and dispatch, then require the correlated finished receipt before cleanup and ACPX_REVIEW_FAILED. Requires Node.js, exercised locally with an entirely synthetic runtime and no provider."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_agy_reports_argument_limit_before_or_during_linux_launch",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestClusterAGYPromptLimitBeforeAndDuringLaunch",
+        "internal/platform::TestClusterArgumentLimitLeavesNoProcess"
+      ],
+      "reason": "An over-limit multi-byte prompt prevents the AGY executor from being called. A smaller prompt with injected E2BIG from the outer sandbox runner is classified as REVIEW_PROMPT_TOO_LARGE. A separate real synthetic argv launch checks E2BIG leaves no process and never runs the started hook."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_linux_translates_aliased_roots_and_removes_launch_files",
+      "status": "added-go",
+      "targets": [
+        "internal/platform::TestClusterLinuxSandboxTranslatesAliasesAndRemovesLaunchFiles"
+      ],
+      "reason": "Linux-only synthetic wrapper preparation translates an alias for the worktree and runtime, including Pi session, temporary directory, Jiti cache and Git pointer. It checks /tmp and /proc mount arguments and requires the actual wrapper cleanup path to remove launch files after a witnessed unstarted E2BIG. This checks command construction and cleanup without launching bubblewrap/AppArmor. Linux execution is pending on the Darwin worker."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_linux_writable_root_may_itself_be_a_mount",
+      "status": "added-go",
+      "targets": [
+        "internal/platform::TestClusterWritableRootMayBeAMount"
+      ],
+      "reason": "Feed mountinfo into the production writable-source mount predicate. An exact root mount and similarly named sibling pass; an escaped child mount under the root is rejected. This fixture needs no privileges or real mounts."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_native_paths_cannot_overlap_protected_roots_on_either_host",
+      "status": "added-go",
+      "targets": [
+        "internal/platform::TestClusterNativePathsRejectProtectedRootsBeforeSandboxSetup"
+      ],
+      "reason": "The common sandbox preflight rejects Pi paths overlapping the worktree, runtime, resolved Git metadata, other provider state, ATO state and Codex home before backend-specific setup. A dedicated Pi directory remains admissible; this exercises the common Linux/macOS guard on Darwin."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_package_gap_markers_fit_the_render_budget",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestClusterReviewPackageFitsByteBudgetAndScrubsPriorEvidence"
+      ],
+      "reason": "Real Git evidence with multibyte paths and an oversized inline patch is passed to Packages.PrepareReview. The final byte length stays below the production review prompt limit and both the omitted-file and omitted-patch markers are retained."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_review_env_and_worker_errors_scrub_origin_and_secrets",
+      "status": "added-go",
+      "targets": [
+        "internal/provider::TestClusterReviewEnvironmentAndWorkerDiagnostics"
+      ],
+      "reason": "AGY single-review and member-review invocations strip origin keys and retain LANG. Synthetic Codex, Claude and Pi failures verify escaped configured secrets and generic token shapes are scrubbed from retained stderr, public blockers use safe structured error codes, and executable unavailability is handled before launch."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_review_prompt_scrubs_all_peer_sections_and_preserves_api_paths",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestClusterReviewPackageFitsByteBudgetAndScrubsPriorEvidence",
+        "internal/verification::TestClusterPeerAndRetryPromptsRedactPrivateEvidence"
+      ],
+      "reason": "Actual package preparation redacts prior finding host paths and configured secrets while preserving public API route examples. Cross-review inserts redacted frozen own/peer receipts, and an injected format retry redacts the secret and file URI before they reach the reviewer prompt."
+    },
+    {
+      "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_seatbelt_claude_tmp_rejects_symlink_and_wrong_owner",
+      "status": "added-go",
+      "targets": [
+        "internal/platform::TestClusterClaudeTemporaryDirectoryRequiresOwnerAndNoSymlink"
+      ],
+      "reason": "The lstat gate used before granting Claude a writable Seatbelt temporary directory rejects a symlink to an owned directory and a directory compared against a different UID. A real directory owned by the current UID passes. No privileged chown or provider process."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_already_published_bundle_skips_chunks",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterTransferSkipsLocalAndPublishedBytes"
+      ],
+      "reason": "Transfer of a pinned final integration bundle across nodes sends exactly a target status RPC when the target already published the requested identity. Unimplemented chunk, upload and publish calls fail the fixture if unexpectedly reached."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_apply_releases_authority_during_effect_and_snapshot",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch/stop_effects"
+      ],
+      "reason": "The node admits a valid STOP under the host journal lock. An active-authority sentinel forbids local inspections and STOP effect within the authority transactions, and the test requires two fence calls, a final acknowledged receipt and one settlement."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_bare_prerequisite_is_invalid_and_failed_publish_cleans_partial",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterBundleInvalidPrerequisiteClearsPartial"
+      ],
+      "reason": "An archive with a valid staged size and digest and a malformed bare prerequisite reaches the real publication path. It is rejected as INVALID_EVIDENCE, its staged incoming data is removed, and there is no published marker."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_controller_removes_remote_fields_from_manifest_and_spec",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterParentEvidencePreservesAuthorizationAndPartialInbox",
+        "internal/presentation::TestMemberEvidenceKeepsPublicBindingAndOmitsBundleInternals"
+      ],
+      "reason": "Read manifest and spec through the controller's current parent evidence operation. Private repository paths, nested checkout information and bundle internals are absent while the logical repository alias and member binding remain available."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_corrupt_partial_is_replaced_and_valid_bundle_publishes",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterBundleRestartsCorruptPartialAndPublishes"
+      ],
+      "reason": "Export a real isolated Git product, stage a corrupt retained .partial and replace it with the first verified chunk. A repeated matching chunk is idempotent. The archive publishes with the exact expected commit and tree, deletes the partial and remains available at both ends after canonicalizing a JSONB-style manifest."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_patch_chunks_reuse_verified_file_and_detect_replacement",
+      "status": "added-go",
+      "targets": [
+        "internal/gitops::TestClusterArtifactRechecksSameInodeAndLength"
+      ],
+      "reason": "Go validates the complete bounded content on every read instead of trusting the inode/timestamp witness. The test checks both chunk boundaries and digest, then overwrites the tail in the same inode at the same length and restores the previous mtime. The reader fails closed without serving bytes. The artifact fixture uses the worker's external GOTMPDIR. The Python test passes with the default APFS temporary root, but explicitly rerunning it on the HFS+ checkout reproduced 'TaskError not raised' at tests/test_stage0_batch3_cluster_workflows.py:311. The Python file witness remains unchanged."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_prepared_standalone_launch_observes_new_stop",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch/stop_before_prepared_launch"
+      ],
+      "reason": "Inject a new STOP and control version at the fresh prepared-launch authority check. The old request returns STOPPED, no run is bound or issued and no success settlement is written. The Go pre-admission journal reservation is retained as intent only."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_same_node_transfer_has_no_rpcs",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterTransferSkipsLocalAndPublishedBytes"
+      ],
+      "reason": "Same-site transfer of a valid integration binding returns without accessing node inventory or issuing a bundle RPC. The fixture leaves unexpected RPCs unwired."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_validation_reports_alias_without_remote_bindings",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterParentValidationOnlyReturnsAliasBindings"
+      ],
+      "reason": "A controller validates a real frozen local fixture on its bound synthetic node and returns one entry keyed by node, containing only the repo alias. Normalized parent data, checkout root and Git key stay private."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_workflow_rpc_releases_authority_for_reads_and_fences_after_writes",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterWorkflowQueryAndStopFenceAroundHostEffect"
+      ],
+      "reason": "Typed node workflow query reads the host without a write transaction. STOP performs a write fence, runs the host effect after release, then refuses success when the original parent lease is lost before the post-effect check."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_busy_and_stop_propagation_error_remain_retryable",
+      "status": "added-go",
+      "targets": [
+        "internal/cluster::TestClusterParentBusyResumeRetainsUnknownCommand",
+        "internal/integrationtests::TestClusterParentStopNodeErrorsRemainRetryable"
+      ],
+      "reason": "A BUSY resume checkpoint write leaves the parent command unknown with its original fault. Node-unavailable and forbidden STOP propagation leave STOP active and the member unknown, then repeat the node operation and settle only after local absence is witnessed."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_workflow_claim_filters_idle_rows_and_takes_short_lock",
+      "status": "added-go",
+      "targets": [
+        "internal/storage/postgres::TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock"
+      ],
+      "reason": "The isolated PostgreSQL fixture exercises ClaimParent with completed/stopped/blocked/waiting rows, an actively locked candidate, an outstanding STOP and an unknown pending command. It requires SKIP LOCKED behavior, a committed owner/epoch lease, and a successful competing NOWAIT row lock after claim. This runs only with initdb and pg_ctl available; the Darwin worker lacks these binaries and did not exercise SQL."
+    }
+  ],
+  "decisions": [
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_parent_evidence_options_and_partial_inbox_preserve_cluster_authority",
+      "python_behavior": "A two-question member and an unavailable sibling return a page of one with count=2 and an unavailable entry. Revoked pair grants block the RPC, valid review selectors reach the member, and a direct child STOP is refused.",
+      "go_behavior": "The page retains the authorized question and unavailable member, but count is null whenever at least one member is unavailable. Review selectors and direct child STOP protection otherwise have synthetic coverage.",
+      "evidence": "internal/cluster/queries.go Service.Inbox assigns InboxTotal only when Unavailable is empty; internal/presentation/surfaces.go InboxPageWithTotal emits it as count. TestClusterParentEvidencePreservesAuthorizationAndPartialInbox in internal/cluster and TestClusterQueryPaginatesCommandsAndForwardsReviewSelectors in internal/integrationtests exercise the distinction, grant revocation before RPC, filtering by member/run, the review arguments and STOP rejection.",
+      "decision": "A. Keep null for incomplete totals, which preserves the Go API guarantee that a numeric count describes all authorized members. B. Count observed questions when members are unavailable, matching Python and relying on clients to interpret unavailable alongside the partial count. Existing consumers of null would need to handle the new meaning."
+    },
+    {
+      "python_id": "test_cluster_contract.ClusterContractTests.test_worker_environment_removes_database_credentials_and_session",
+      "python_behavior": "Cluster and node worker environments exclude PGPASSWORD, PGPASSFILE, PGSSLKEY, PGSSLCERT and CLAUDE_CODE_SESSION_ID by default while preserving KEEP.",
+      "go_behavior": "The worker launch removes the Claude origin, but those libpq variables are passed unless named in the configured transport credential set. Names explicitly configured are removed along with exact-value aliases.",
+      "evidence": "internal/transport/host/executor.go credentialNames and internal/transport/host/bootstrap.go stripLauncherCredentials define the host boundary. internal/provider/provider.go Environment filters names and aliases. internal/provider TestClusterWorkerExplicitDatabaseCredentialPolicy captures an actual synthetic Pi launch environment both with and without the four libpq names. The runner's independent PG scrubbing is outside this assertion.",
+      "decision": "A. Make transport credential removal unconditional for the four libpq variables at the worker boundary, preventing ambient DB access and potentially breaking tasks that deliberately rely on inherited worker DB credentials. B. Retain configured names and require operators to list these variables when initializing a cluster, preserving intentional worker DB access and leaving the risk with environments that omit this configuration."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_bad_ca_path_is_an_rpc_error",
+      "python_behavior": "Configuration can be used with a missing CA file; the first RPC for that endpoint returns NODE_UNAVAILABLE.",
+      "go_behavior": "Controller configuration loads and validates its trust roots before it creates the pool or serves RPC. The same missing file causes INVALID_SERVER_CONFIG and prevents the controller from starting.",
+      "evidence": "ato/cluster/transport.py NodeClient.call establishes TLS inside the call. internal/transport/cli/cluster_config.go loadController loads each CA file before pgxpool.New. internal/transport/cli TestClusterMissingCARejectsControllerConfiguration asserts eager INVALID_SERVER_CONFIG with an absent synthetic file and an unused local DSN.",
+      "decision": "A. Keep eager failure, making a broken trust root visible at startup and requiring configuration repair before any endpoint is available. B. Quarantine only the affected endpoint with NODE_UNAVAILABLE and allow service of the others, which changes startup behavior and requires clients to handle partial controller availability."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_capabilities_probe_is_cached_until_expiry",
+      "python_behavior": "The node probes on demand, caches a defensive copy for a TTL, and repeats the probe when a synthetic clock passes the expiry.",
+      "go_behavior": "The v2 node collects its diagnostic baseline once when binding, then projects recorded facts and bound durable witnesses on health and heartbeat. A health read has no implicit provider probing or TTL refresh.",
+      "evidence": "ato/cluster/node.py NodeService.capabilities drives cache expiry. internal/transport/host/node.go Services.BindNode calls Doctor once and closes over report; internal/cluster/capability.go NodeObserver.Observe projects without a live probe. internal/cluster TestClusterHealthProjectsOnlyRecordedCapabilityFacts checks defensive projection and redaction, not a TTL.",
+      "decision": "A. Keep diagnostics pinned to the current node service binding, making health passive and requiring a new observation strategy or node restart to reflect installation changes. B. Reintroduce periodic local diagnostics with concurrent refresh and explicit expiry, improving freshness while changing readiness and observability semantics for a bound node."
+    },
+    {
+      "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_terminal_apply_errors_settle_and_transport_errors_preserve_code",
+      "python_behavior": "After reconciliation, FORBIDDEN, STALE_REQUEST and STOPPED from apply reject the intent terminally. BUSY preserves the unknown command and its code.",
+      "go_behavior": "A direct RPC error for any of the four codes keeps the dispatch unknown and preserves the original fault. A matching command receipt, or later durable reconciliation evidence, settles the effect.",
+      "evidence": "ato/cluster/scheduler.py Scheduler.tick classifies the returned RPC code. internal/cluster/scheduler.go Scheduler.dispatch marks the command unknown before calling Apply and uses a fault-only settlement for direct errors. internal/storage/postgres/control.go Store.SettleCommand preserves the command state for fault-only calls. internal/cluster TestClusterSchedulerKeepsDirectApplyErrorsUnknown exercises all four codes after successful reconciliation.",
+      "decision": "A. Keep current conservative reconciliation and its capacity reservation until a terminal receipt or negative witness exists. B. Add an explicit fenced pre-effect rejection witness for terminal errors and update the controller to release them immediately only with that witness. This improves convergence but requires a coordinated wire and settlement change; using a raw error as evidence could settle a command that actually ran."
+    }
+  ]
+}
