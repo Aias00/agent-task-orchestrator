@@ -44,9 +44,9 @@ function Instructions({ data, target, onDenied }: { data: WorkbenchData; target:
    </section>;
 }
 
-function InputRevisions({ data, target, progress, selectedRevision, run, generation, current = true, writable, retryCompleted, refresh, refreshVersion, snapshotSequence,
+function InputRevisions({ data, target, product, progress, selectedRevision, run, generation, current = true, writable, retryCompleted, refresh, refreshVersion, snapshotSequence,
    onDenied, active = true, render = (content) => content }: {
-   data: WorkbenchData; target: Target; progress?: InputProgress; selectedRevision?: number;
+   data: WorkbenchData; target: Target; product?: string; progress?: InputProgress; selectedRevision?: number;
    run?: string | null; generation?: number | null; current?: boolean;
    writable: boolean; retryCompleted: boolean; refresh: () => void; refreshVersion: number; snapshotSequence?: number; onDenied: Reject;
    active?: boolean; render?: (content: ReactNode) => ReactNode;
@@ -190,7 +190,7 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
       {stored > 0 && <p className="text-xs text-muted-foreground">{t('inputStoredMeaning')}</p>}
       {current && <InputDeliverySummary progress={progress} stored={stored} selected={selected} />}
       {run && stored > 0 && <InputReceiptHistory key={JSON.stringify([target.task_id, run, generation])}
-         data={data} target={target} run={run} generation={generation} current={current} active={active} revision={stored}
+         data={data} target={target} product={product} run={run} generation={generation} current={current} active={active} revision={stored}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />}
       {page && (page.inputs.length ? <ol className="divide-y rounded border">
          {page.inputs.map((row) => <li key={row.id} className="space-y-1 p-2 text-xs">
@@ -248,7 +248,7 @@ export function Assignment({ card, data, progress, selectedRevision, run, action
 }) {
    return <div className="space-y-4">
       <Instructions data={data} target={card} onDenied={onDenied} />
-      <InputRevisions data={data} target={card} progress={progress} selectedRevision={selectedRevision}
+      <InputRevisions key={JSON.stringify([card.node, card.generation, card.product_id, run, actions])} data={data} target={card} product={card.product_id} progress={progress} selectedRevision={selectedRevision}
          run={run} generation={card.generation} current={!run || run === card.run_id}
          writable={canAddInput(card, actions)} retryCompleted={actions && card.raw_status === 'completed'} refresh={refresh}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
@@ -310,7 +310,7 @@ export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDen
          {memberIDs.map((id) => {
             const card = members.get(id);
             if (expanded?.task_id !== id) return card && memberRow(card);
-            return <InputRevisions key={id} target={expanded} active={Boolean(card)} data={data}
+            return <InputRevisions key={id} target={expanded} product={card?.product_id} active={Boolean(card)} data={data}
                run={card?.run_id} generation={card?.generation}
                writable={Boolean(card && canAddInput(card, actions))} retryCompleted={actions && card?.raw_status === 'completed'}
                refresh={refresh} refreshVersion={refreshVersion} snapshotSequence={memberSnapshotSequence} onDenied={onDenied}

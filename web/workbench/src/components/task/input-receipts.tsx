@@ -48,15 +48,15 @@ export function InputDeliverySummary({ progress, stored, selected }: {
    </>;
 }
 
-export function InputReceiptHistory({ data, target, run, generation, current, active, refreshVersion, snapshotSequence, revision }: {
-   data: WorkbenchData; target: Target; run: string; generation?: number | null; current: boolean; active: boolean;
+export function InputReceiptHistory({ data, target, run, generation, product, current, active, refreshVersion, snapshotSequence, revision }: {
+   data: WorkbenchData; target: Target; run: string; generation?: number | null; product?: string; current: boolean; active: boolean;
    refreshVersion: number; snapshotSequence?: number; revision: number;
 }) {
    const { t, formatTime } = useLocale();
    const [open, setOpen] = useState(false);
    const [trail, setTrail] = useState<number[]>([]);
    const cursor = trail.at(-1);
-   const request = JSON.stringify([target.root_task_id, target.task_id, run, generation, current, revision, refreshVersion, snapshotSequence, cursor]);
+   const request = JSON.stringify([target.root_task_id, target.task_id, run, generation, product, current, revision, refreshVersion, snapshotSequence, cursor]);
    const [result, setResult] = useState<{ data: WorkbenchData; request: string; page?: InputReceiptSurface; error?: MessageKey }>();
    useEffect(() => {
       if (!open || !active) return;
@@ -76,20 +76,25 @@ export function InputReceiptHistory({ data, target, run, generation, current, ac
    const stored = loaded?.page?.task?.inputs?.stored_revision;
    const coverage = loaded?.page?.task?.inputs?.coverage;
    const covered = coverage?.run_id === run && (!current || (coverage.generation ?? null) === (generation ?? null)) &&
-      productID(coverage.product_id) && evidenceInt(coverage.revision) && positiveInt(stored) && coverage.revision <= stored ? coverage : undefined;
+      (!current || !product || coverage.product_id === product) && productID(coverage.product_id) &&
+      evidenceInt(coverage.revision) && positiveInt(stored) && coverage.revision <= stored ? coverage : undefined;
    const seen = new Set<number>();
    const receipts = details?.input_receipts?.slice(0, 100).flatMap((row) => {
       const stage = evidenceLabel(stages, row.stage);
-      if (row.run_id !== run || !stage || current && row.generation != null && row.generation !== generation ||
+      if (row.run_id !== run || !stage || current && (row.generation ?? null) !== (generation ?? null) ||
           !evidenceInt(row.event_id) || seen.has(row.event_id) || !evidenceInt(row.revision) ||
-          !positiveInt(stored) || row.revision > stored || row.stage === 'covered' && !productID(row.product_id)) return [];
+          !positiveInt(stored) || row.revision > stored ||
+          row.stage === 'covered' && (!productID(row.product_id) || current && product && product !== row.product_id)) return [];
       seen.add(row.event_id);
       return [{ ...row, stage }];
    });
    const next = details?.next_cursor;
    const canContinue = positiveInt(next) && next > (cursor ?? 0);
-   return <details className="min-w-0 rounded border p-2 text-xs [overflow-wrap:anywhere]"
-      onToggle={(event) => setOpen(event.currentTarget.open)}>
+   return <details id={'receipts-' + target.task_id} className="min-w-0 rounded border p-2 text-xs [overflow-wrap:anywhere]"
+      onToggle={(event) => {
+         setOpen(event.currentTarget.open);
+         if (!event.currentTarget.open) setResult(undefined);
+      }}>
       <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('inputReceiptHistory')}</summary>
       <div className="space-y-2 pt-2">
          <p>{t('inputReceiptRun', { run })}</p>
@@ -107,9 +112,14 @@ export function InputReceiptHistory({ data, target, run, generation, current, ac
                      const recipient = evidenceLabel(recipients, row.recipient);
                      return <li key={row.event_id} className="space-y-1 py-1.5">
                         <p>{t('inputReceiptStage', { revision: row.revision, stage: t(row.stage) })}{reason && ' · ' + t(reason)}</p>
-                        <p className="text-muted-foreground">{[t('workerAttempt', { attempt: attempt ?? t('unknown') }), recipient && t(recipient),
-                           dispatch && dispatch < row.event_id && t('workerDispatch', { event: dispatch }), 'Trace #' + row.event_id,
-                           at && formatTime(at), row.stage === 'inputCovered' && row.product_id].filter(Boolean).join(' · ')}</p>
+                        <p className="text-muted-foreground">
+                           {[t('workerAttempt', { attempt: attempt ?? t('unknown') }), recipient && t(recipient),
+                              dispatch && dispatch < row.event_id && t('workerDispatch', { event: dispatch })].filter(Boolean).join(' · ')}
+                           {' · '}<a className="underline" href={data.taskReadHref(target, '/trace', {
+                              trace_version: '1', run_id: run, event_id: String(row.event_id),
+                           })}>Trace #{row.event_id}</a>
+                           {at && ' · ' + formatTime(at)}{row.stage === 'inputCovered' && ' · ' + row.product_id}
+                        </p>
                      </li>;
                   })}
                </ul> : !details.history_unavailable && <p>{t('inputReceiptPageEmpty')}</p>}

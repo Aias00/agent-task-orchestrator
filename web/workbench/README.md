@@ -111,3 +111,5 @@ node --test --test-reporter=tap web/workbench/tests/attention-evidence-browser.t
 ```
 
 工作台的 `questions_only` 接口和看板计数各自沿用原有范围。空态中的待验收入口使用授权历史视图。[执行工作台指南](../../docs/zh/go/execution-workbench.md#从待我处理核对阻塞证据)
+
+任务摘要中的「跨设备接手」打开当前运行的 Worker 上下文，可按派发事件核对远端回包、协议活动、节点诊断、输入回执和人工决定。运行或回执缺失时可沿原任务入口核实。接手视图按需读取，操作继续使用现有权限及入口。「追加轮数并继续返工」会在答复落账后重新核对原问题、产物与控制权限，普通刷新期间仍可结算同一绑定的请求。[接手说明](../../docs/zh/go/execution-workbench.md#跨设备接手) · [构建包离线回放](tests/takeover-evidence-browser.test.mjs)

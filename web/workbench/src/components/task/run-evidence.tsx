@@ -8,6 +8,7 @@ import { readTimeline, readUsage, type TaskDetail, type Timeline, type TraceEven
 import { Button } from '@/components/ui/button';
 import { money } from '@/data/insights-data';
 import { EffectiveUsage } from './usage-details';
+import type { TakeoverSession } from './takeover-evidence';
 import { WorkerContext } from './worker-context';
 
 import { ActivityFeed } from './activity-feed';
@@ -79,9 +80,10 @@ interface TraceState {
    keepContinuation: boolean;
 }
 
-export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
+export function RunEvidence({ run, detail, data, target, linkFor, onDenied, session }: {
    run: string;
    detail: TaskDetail;
+   session: TakeoverSession;
    data: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
@@ -176,6 +178,8 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
       }
    }
 
+   const sourceChanged = timeline?.resync_required || Boolean(detail.timeline?.source_instance && timeline?.source_instance &&
+      !sameTraceSource(detail.timeline, timeline));
    const history = runs.get(run);
    const status = history?.outcome || history?.state;
    const current = detail.card.run_id === run;
@@ -205,7 +209,9 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
          </nav>
          {status && <p className="text-xs">{t('runStatus', { status: executionStatus(status, t) })}</p>}
          <CheckEvidence detail={detail} />
-         {current && <WorkerContext key={detail.card.generation} data={data} card={detail.card} />}
+         {current && session && (sourceChanged ? <p id="takeover-evidence" role="status">{t('runBindingChanged')}</p> : <WorkerContext key={JSON.stringify([detail.card.node, detail.card.generation,
+            detail.card.product_id, detail.timeline?.source_instance, session.control, session.answer])}
+            data={data} detail={{ ...detail, timeline: timeline && { ...timeline, events } }} session={session} />)}
          <ActivityFeed timeline={timeline} events={events}>
             <Button size="xs" variant="outline" disabled={pending} onClick={() => void load('timeline')}>
                {continuation?.resync_required ? t('reloadTrace') : continuation?.next_cursor ? t('moreEvents') : t('refreshTrace')}

@@ -31,6 +31,7 @@ function loadDetail(name, imports) {
    } });
    const dependencies = {
       '@/data/board-data': boardData,
+      '@/data/task-data': taskData,
       '@/model/board-model': boardModel,
       '@/model/worker-evidence': workerEvidence,
       '@/i18n/locale': locale,

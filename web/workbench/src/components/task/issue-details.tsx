@@ -6,6 +6,7 @@ import type { WorkbenchData } from '@/data/board-data';
 import type { TaskDetail } from '@/data/task-data';
 import { LiveActivity } from './live-activity';
 import { ExecutionResultPanel } from './execution-result';
+import { WorkerContext } from './worker-context';
 import { RunEvidence } from './run-evidence';
 import { StandaloneDeliveryEvidence } from './standalone-delivery';
 import { Button } from '@/components/ui/button';
@@ -112,13 +113,16 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
 
 export type DetailSection = 'all' | 'overview' | 'activity' | 'evidence' | 'delivery';
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
    detail?: TaskDetail;
    data?: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
    onDenied: (error: unknown) => void;
    actions: boolean;
+   canAnswer?: boolean;
+   ready?: boolean;
+   cluster?: boolean;
    refresh: () => void;
    sort?: TemporalSort;
    refreshVersion: number;
@@ -143,12 +147,29 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
       ['delivery', 'detailTabDelivery'],
    ] as const;
 
+   function showEvidence(section: DetailSection, id: string) {
+      onSection?.(section);
+      requestAnimationFrame(() => {
+         const panel = document.getElementById(id);
+         if (panel instanceof HTMLDetailsElement) {
+            panel.open = true;
+            panel.querySelector('summary')?.focus();
+         }
+         panel?.scrollIntoView({ block: 'center' });
+      });
+   }
+
+   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion,
+      original: originalTaskHref, occurrence: target.occurrence_id,
+      showInputs: () => showEvidence('overview', 'receipts-' + target.task_id) };
    return (
       <div className="flex h-full w-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
          <article aria-label={t('taskDetailBody')} className="min-w-0 lg:h-full lg:flex-1 lg:overflow-y-auto">
             <div className="mx-auto max-w-3xl px-4 py-6 sm:px-8 sm:py-10">
                {card && <h1 className="break-words text-3xl font-semibold leading-tight text-balance">{card.title}</h1>}
-               {detail && <FourQuestions detail={detail} linkFor={linkFor} openGoal={openGoal} openChanges={openChanges} />}
+               {detail && <FourQuestions detail={detail} linkFor={linkFor} openGoal={openGoal} openChanges={openChanges}
+                  openTakeover={card && card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id)
+                     ? () => showEvidence('evidence', 'takeover-evidence') : undefined} />}
                {detail && onSection && (
                   <nav aria-label={t('detailSections')} className="sticky top-0 z-10 -mx-1 mt-5 flex flex-wrap gap-1 border-b border-border/70 bg-background/95 px-1 py-2 backdrop-blur-xs">
                      {sectionTabs.map(([id, label]) => (
@@ -186,9 +207,10 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                      <div className={show('overview') ? undefined : 'hidden'}><ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} /></div>
                      <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} /></div>
                      <section aria-label={t('runEvidence')} className={show('evidence') ? 'mt-8 border-t border-border/60 pt-4 text-sm' : 'hidden'}>
-                        {selectedRun ? <RunEvidence key={selectedRun} run={selectedRun} detail={detail} data={data}
-                           target={target} linkFor={linkFor} onDenied={onDenied} />
-                           : <EffectiveUsage data={data} target={target} onDenied={onDenied} />}
+                        {selectedRun ? <RunEvidence key={JSON.stringify([selectedRun, card.product_id, card.generation, card.node, actions, canAnswer])} run={selectedRun} detail={detail} data={data}
+                           target={target} linkFor={linkFor} onDenied={onDenied} session={session} />
+                           : <><WorkerContext data={data} detail={detail} session={session} />
+                              <EffectiveUsage data={data} target={target} onDenied={onDenied} /></>}
                      </section>
                   </>}
                </>}

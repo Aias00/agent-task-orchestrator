@@ -3,8 +3,8 @@ import { fourQuestions } from '@/model/four-questions-model';
 import { useLocale } from '@/i18n/locale-provider';
 import type { TaskDetail } from '@/data/task-data';
 
-export function FourQuestions({ detail, linkFor, openGoal, openChanges }: {
-   detail: TaskDetail; linkFor: (target: Target) => string; openGoal?: () => void; openChanges?: () => void;
+export function FourQuestions({ detail, linkFor, openGoal, openChanges, openTakeover }: {
+   detail: TaskDetail; linkFor: (target: Target) => string; openGoal?: () => void; openChanges?: () => void; openTakeover?: () => void;
 }) {
    const { t, formatTime } = useLocale();
    return <section aria-label={t('taskSummary')} className="mt-4 rounded-lg border bg-container p-3">
@@ -26,6 +26,7 @@ export function FourQuestions({ detail, linkFor, openGoal, openChanges }: {
          ))}
       </dl>
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 border-t pt-2 text-xs">
+         {openTakeover && <button type="button" className="underline" onClick={openTakeover}>{t('takeoverTitle')}</button>}
          {openGoal && <button type="button" className="underline" onClick={openGoal}>{t('goalOriginal')}</button>}
          {openChanges && <button type="button" className="underline" onClick={openChanges}>{t('workChanges')}</button>}
          {detail.questions?.map(q => <a key={q.occurrenceId} className="break-all underline" href={linkFor({
