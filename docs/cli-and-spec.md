@@ -18,7 +18,7 @@
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
 | `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](host-validation-handoff.md#登记前台接管结案) |
-| `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest and any declared validation scope |
+| `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest, declared validation scopes, and the parent evidence plan |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
@@ -220,6 +220,18 @@ with a scope on the parent or any child shows the final acceptance at the top
 level and each child's acceptance under `children`, keyed by `child_key`.
 Each contract declares its own scope. An omitted scope stays absent from the
 frozen spec and preserves its previous execution behavior and digest.
+
+Parent validation also returns an `evidence_plan` in parent criterion order.
+Each entry identifies the parent criterion and its verification kind. A
+`child_mapped` entry lists every contributing `child_key`, `criterion_id`, and
+`kind` declared through child `covers_parent` references. The `children`
+summary includes their criterion descriptions and any command argv arrays.
+Set `final_only: true` on a parent acceptance criterion to declare that all
+evidence for it is planned at final acceptance. Child criteria cannot map to
+that ID. With neither declaration, the entry shows `unmapped` and an advisory
+hint, including for older specs. Validation reads the plan without executing
+checks. Independent final acceptance still applies every parent criterion to
+the integrated product.
 
 The worker receives the frozen scope and commands on initial dispatch and
 resume. When authorized to self-validate, it can reuse an equivalent check

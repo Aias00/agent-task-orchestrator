@@ -47,9 +47,12 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 		}
 		preview["backend"], preview["bindings"] = "cluster", bindings
 	}
-	if d.Spec.Contract.ValidationScope != "" || slices.ContainsFunc(d.Children, func(child ports.ChildDefinition) bool {
-		return child.Spec.Contract.ValidationScope != ""
-	}) {
+	plan, mapped := parentEvidencePlan(d)
+	preview["evidence_plan"] = plan
+	if mapped || d.Spec.Contract.ValidationScope != "" || hasFinalOnlyCriterion(d.Spec.Contract.Acceptance) ||
+		slices.ContainsFunc(d.Children, func(child ports.ChildDefinition) bool {
+			return child.Spec.Contract.ValidationScope != ""
+		}) {
 		addValidationPreview(preview, d.Spec.Contract)
 		children := make([]object, 0, len(d.Children))
 		for _, child := range d.Children {
@@ -60,6 +63,37 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 		preview["children"] = children
 	}
 	return Encode(preview)
+}
+
+func parentEvidencePlan(d ports.ParentDefinition) ([]object, bool) {
+	byID := make(map[string][]object)
+	for _, child := range d.Children {
+		for _, criterion := range child.Spec.Contract.Acceptance {
+			for _, parentID := range criterion.CoversParent {
+				byID[parentID] = append(byID[parentID], object{
+					"child_key": child.Name, "criterion_id": criterion.ID, "kind": criterion.Kind,
+				})
+			}
+		}
+	}
+	plan := make([]object, 0, len(d.Spec.Contract.Acceptance))
+	for _, criterion := range d.Spec.Contract.Acceptance {
+		row := object{
+			"criterion_id": criterion.ID, "kind": criterion.Kind, "description": criterion.Description,
+			"contributions": []object{},
+		}
+		switch {
+		case len(byID[criterion.ID]) != 0:
+			row["status"], row["contributions"] = "child_mapped", byID[criterion.ID]
+		case criterion.FinalOnly:
+			row["status"] = "final_only"
+		default:
+			row["status"] = "unmapped"
+			row["hint"] = "Declare covers_parent on a contributing child criterion or final_only: true on this parent criterion."
+		}
+		plan = append(plan, row)
+	}
+	return plan, len(byID) != 0
 }
 
 func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalization) (ports.ParentDefinition, error) {
@@ -369,7 +403,8 @@ func sameParentPlan(a, b ports.ParentDefinition) bool {
 	if a.Spec.Base != b.Spec.Base || a.MaxParallel != b.MaxParallel ||
 		len(a.Children) != len(b.Children) || a.Integration == nil || b.Integration == nil ||
 		a.FinalExecution == nil || b.FinalExecution == nil ||
-		*a.Integration != *b.Integration || *a.FinalExecution != *b.FinalExecution {
+		*a.Integration != *b.Integration || *a.FinalExecution != *b.FinalExecution ||
+		!sameCriterionCoverage(a.Spec.Contract.Acceptance, b.Spec.Contract.Acceptance) {
 		return false
 	}
 	for i, child := range a.Children {
@@ -384,21 +419,22 @@ func sameParentPlan(a, b ports.ParentDefinition) bool {
 }
 
 func sameCriterionCoverage(a, b []ports.Criterion) bool {
-	mapped := make(map[string][]string)
+	planned := make(map[string]ports.Criterion)
 	for _, c := range a {
-		if len(c.CoversParent) != 0 {
-			mapped[c.ID] = c.CoversParent
+		if len(c.CoversParent) != 0 || c.FinalOnly {
+			planned[c.ID] = c
 		}
 	}
 	for _, c := range b {
-		if len(c.CoversParent) != 0 {
-			if !slices.Equal(mapped[c.ID], c.CoversParent) {
+		if len(c.CoversParent) != 0 || c.FinalOnly {
+			other := planned[c.ID]
+			if other.FinalOnly != c.FinalOnly || !slices.Equal(other.CoversParent, c.CoversParent) {
 				return false
 			}
-			delete(mapped, c.ID)
+			delete(planned, c.ID)
 		}
 	}
-	return len(mapped) == 0
+	return len(planned) == 0
 }
 
 // RebaseTask freezes the selected integration commit for child/final execution.
@@ -563,19 +599,30 @@ func hasParentCoverage(criteria []ports.Criterion) bool {
 	return slices.ContainsFunc(criteria, func(c ports.Criterion) bool { return len(c.CoversParent) != 0 })
 }
 
+func hasFinalOnlyCriterion(criteria []ports.Criterion) bool {
+	return slices.ContainsFunc(criteria, func(c ports.Criterion) bool { return c.FinalOnly })
+}
+
 func validateParentCoverage(parent ports.ParentDefinition, code ports.ErrorCode) error {
 	if hasParentCoverage(parent.Spec.Contract.Acceptance) {
 		return ErrorDetail(code, nil, "covers_parent is only valid in a child worker contract.")
 	}
 	ids := make(map[string]bool, len(parent.Spec.Contract.Acceptance))
 	for _, criterion := range parent.Spec.Contract.Acceptance {
-		ids[criterion.ID] = true
+		ids[criterion.ID] = criterion.FinalOnly
 	}
 	for _, child := range parent.Children {
 		for _, criterion := range child.Spec.Contract.Acceptance {
+			if criterion.FinalOnly {
+				return ErrorDetail(code, nil, "final_only is only valid in a parent worker contract.")
+			}
 			for _, ref := range criterion.CoversParent {
-				if !ids[ref] {
+				finalOnly, exists := ids[ref]
+				if !exists {
 					return ErrorDetail(code, nil, "covers_parent references an unknown parent acceptance ID.")
+				}
+				if finalOnly {
+					return ErrorDetail(code, nil, "covers_parent cannot reference a final_only parent acceptance ID.")
 				}
 			}
 		}

@@ -199,7 +199,7 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 	seen := make(map[string]bool)
 	for _, item := range raw {
 		entry, _ := item.(object)
-		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent"}) {
+		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks", "covers_parent", "final_only"}) {
 			return nil, nil, bad
 		}
 		id, _ := entry["id"].(string)
@@ -216,6 +216,12 @@ func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
 				return nil, nil, ErrorDetail(invalidSpec, nil, "covers_parent requires distinct parent acceptance IDs.")
 			}
 			criterion.CoversParent = refs
+		}
+		if value, present := entry["final_only"]; present {
+			if value != true {
+				return nil, nil, ErrorDetail(invalidSpec, nil, "final_only must be true when present.")
+			}
+			criterion.FinalOnly = true
 		}
 		switch criterion.Kind {
 		case ports.CommandCriterion:
@@ -250,6 +256,9 @@ func criterionObject(c ports.Criterion) object {
 	}
 	if len(c.CoversParent) != 0 {
 		doc["covers_parent"] = c.CoversParent
+	}
+	if c.FinalOnly {
+		doc["final_only"] = true
 	}
 	return doc
 }

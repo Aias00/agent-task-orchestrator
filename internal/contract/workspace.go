@@ -55,5 +55,8 @@ func NormalizeWorkspace(source ports.SpecSource, repo ports.Repository) (ports.F
 	frozen, err := freezeTask(raw, repo, WorkspaceBase, WorkspaceTree, false, false, func(string) (ports.SHA256, error) {
 		return "", Error(ports.ErrInvalidSpec, nil)
 	})
+	if err == nil && hasFinalOnlyCriterion(frozen.Contract.Acceptance) {
+		return blank, nil, ErrorDetail(invalidSpec, nil, "final_only is only valid in a parent worker contract.")
+	}
 	return frozen, materials, err
 }
