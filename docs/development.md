@@ -47,10 +47,15 @@ go run ./cmd/check-regression-map --require-both-platforms \
 
 ## CI test shards
 
-The test workflow runs `fast`, `cluster-pg`, and `integration` on both
+The test workflow runs `fast`, `cluster-pg`, `sqlite`, and `integration` on both
 macOS and Ubuntu. Each runner verifies that the combined package lists match
-`go list ./...` exactly. The regression audit combines all three JSON event
-streams for each platform and retains its dedicated Linux PostgreSQL stream.
+`go list ./...` exactly. The SQLite package runs in its own job so its longer
+race suite can start alongside the other jobs. The regression audit combines
+all four JSON event streams for each platform and retains its dedicated Linux
+PostgreSQL stream.
+Each Go job reports the race-test command's wall time and uploads its raw
+events immediately after the test step. The per-platform `checks` jobs run in
+parallel and cover Workbench, vet, builds, and installer and release fixtures.
 
 To select packages locally, pass them after `--` or set the whitespace-delimited
 `ATO_TEST_PACKAGES`. With no selection the runner tests `./...`. Race tests
