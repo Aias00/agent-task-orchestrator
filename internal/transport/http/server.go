@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -24,6 +26,7 @@ type Service struct {
 	Gateway *gateway.Gateway
 	Ops     map[ports.Operation]catalog.OperationMeta
 	MCPPath string
+	Cluster bool
 	Node    http.Handler
 	routes  []catalog.Route
 }
@@ -39,7 +42,7 @@ func (s *Service) NewHandler() http.Handler {
 }
 
 func wrapMCP(next http.Handler, s *Service) http.Handler {
-	mcpHandler := mcpbridge.NewHTTP(s.Gateway, s.Config)
+	mcpHandler := mcpbridge.NewHTTP(s.Gateway, s.Config, s.Cluster)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == s.MCPPath || strings.HasPrefix(r.URL.Path, s.MCPPath+"/") {
 			mcpHandler.ServeHTTP(w, r)
@@ -110,7 +113,9 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			seen[key] = true
-			if vals[0] == "true" || vals[0] == "false" {
+			if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
+				args[key] = json.Number(vals[0])
+			} else if vals[0] == "true" || vals[0] == "false" {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]
@@ -173,7 +178,11 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request) {
 		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
 		return
 	}
-	doc := minimalOpenAPI(s.Ops)
+	doc, err := openAPI(s.Ops, s.Cluster)
+	if err != nil {
+		write(w, envelope.FromError(err))
+		return
+	}
 	write(w, envelope.OK(doc))
 }
 
@@ -189,12 +198,47 @@ func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-func minimalOpenAPI(ops map[ports.Operation]catalog.OperationMeta) map[string]any {
+func openAPI(ops map[ports.Operation]catalog.OperationMeta, cluster bool) (map[string]any, error) {
+	operations, err := contract.Operations(cluster, false)
+	if err != nil {
+		return nil, err
+	}
+	bodies := make(map[ports.Operation]map[string]json.RawMessage)
+	for _, op := range operations {
+		switch op.Operation {
+		case ports.OpValidate, ports.OpSubmit, ports.OpResume:
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(op.Schema, &body); err != nil {
+				return nil, err
+			}
+			var required []string
+			if err := json.Unmarshal(body["required"], &required); err != nil {
+				return nil, err
+			}
+			// The route supplies task_id and the key may arrive via a header.
+			required = slices.DeleteFunc(required, func(key string) bool {
+				return key == "task_id" || key == "request_id"
+			})
+			body["required"], _ = json.Marshal(required)
+			var properties map[string]json.RawMessage
+			if err := json.Unmarshal(body["properties"], &properties); err != nil {
+				return nil, err
+			}
+			delete(properties, "task_id")
+			body["properties"], _ = json.Marshal(properties)
+			bodies[op.Operation] = body
+		}
+	}
 	paths := map[string]any{}
 	for _, rt := range catalog.RoutesFor(ops) {
 		entry := map[string]any{
 			"operationId": string(rt.Operation),
 			"description": ops[rt.Operation].Description,
+		}
+		if body, ok := bodies[rt.Operation]; ok {
+			entry["requestBody"] = map[string]any{"content": map[string]any{
+				"application/json": map[string]any{"schema": body},
+			}}
 		}
 		method := strings.ToLower(rt.Method)
 		if block, ok := paths[rt.Path].(map[string]any); ok {
@@ -208,5 +252,5 @@ func minimalOpenAPI(ops map[ports.Operation]catalog.OperationMeta) map[string]an
 		"info":       map[string]any{"title": "ATO REST API", "version": "1"},
 		"paths":      paths,
 		"components": map[string]any{"securitySchemes": map[string]any{"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"}}},
-	}
+	}, nil
 }

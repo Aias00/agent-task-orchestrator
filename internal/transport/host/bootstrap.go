@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -207,17 +208,25 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 func (s *Services) stripLauncherCredentials(configured []string) {
 	launcher := s.App.Launcher.(*runtime.Launcher)
 	names := map[string]bool{}
-	values := map[string]bool{}
+	var values []string
 	for _, name := range append(credentialNames(), configured...) {
 		names[name] = true
 		if value := os.Getenv(name); value != "" {
-			values[value] = true
+			values = append(values, value)
 		}
 	}
 	var env []string
 	for _, pair := range launcher.Environment {
 		name, value, ok := strings.Cut(pair, "=")
-		if ok && !names[name] && !values[value] && !strings.HasPrefix(name, "ATO_SERVER_") && !strings.HasPrefix(name, "ATO_CLUSTER_") {
+		if !ok || names[name] || strings.HasPrefix(name, "ATO_SERVER_") || strings.HasPrefix(name, "ATO_CLUSTER_") {
+			continue
+		}
+		switch name {
+		case "CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE",
+			"CLAUDE_CODE_SESSION_ID":
+			continue
+		}
+		if !slices.ContainsFunc(values, func(secret string) bool { return strings.Contains(value, secret) }) {
 			env = append(env, pair)
 		}
 	}

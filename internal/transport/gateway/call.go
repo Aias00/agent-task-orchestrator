@@ -286,7 +286,8 @@ func missing(name string) error {
 }
 
 func mutationFromArgs(args map[string]any) ports.Mutation {
-	m := ports.Mutation{Target: ports.TaskTarget{TaskID: ports.TaskID(args["task_id"].(string))}}
+	id, _ := args["task_id"].(string)
+	m := ports.Mutation{Target: ports.TaskTarget{TaskID: ports.TaskID(id)}}
 	if child, ok := args["child_task_id"].(string); ok {
 		c := ports.TaskID(child)
 		m.Target.ChildTaskID = &c

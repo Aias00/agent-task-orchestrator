@@ -346,8 +346,8 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		return out, record.Error(ports.ErrUsage)
 	}
 	now := record.Now()
-	if err = affectedRow(tx, ctx, ports.ErrRequestConflict, `INSERT INTO runs(id,task_id,kind,phase,created_at,timeout_seconds)
-		VALUES(?,?,?,'launching',?,?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, now, p.Frozen.Contract.LegacyTimeoutSeconds); err != nil {
+	if err = affectedRow(tx, ctx, ports.ErrRequestConflict, `INSERT INTO runs(id,task_id,kind,phase,created_at,timeout_seconds,timeout_source)
+		VALUES(?,?,?,'launching',?,?,?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, now, p.Frozen.Contract.LegacyTimeoutSeconds, p.LegacyTimeoutSource); err != nil {
 		return out, err
 	}
 	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stop_requested=0,status='queued',reason=NULL,

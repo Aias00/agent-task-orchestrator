@@ -187,6 +187,11 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 	if err != nil {
 		return ports.ValidationReceipt{}, err
 	}
+	// Reject the unsupported policy without consulting installed providers.
+	if spec.Contract.Agent.Kind == ports.ProviderDSH &&
+		spec.Contract.Sandbox.NetworkAccess != nil && !*spec.Contract.Sandbox.NetworkAccess {
+		return ports.ValidationReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
 	preview, err := contract.ValidationPreview(spec, request)
 	return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err
 }

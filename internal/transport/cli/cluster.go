@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -66,6 +67,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	if action == "serve" {
+		if err := validateServeUnixFlags(fs); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+	}
 	cfg, err := loadController(ctx, *config)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -101,13 +107,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp", Cluster: true}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
-		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
+		if err = mcpbridge.RunStdio(ctx, gw, principal, true); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
@@ -166,6 +172,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	if overview {
 		args["overview"] = true
+	}
+	if op == ports.OpTrace || op == ports.OpEvidence && args["section"] == "trace" {
+		for _, key := range []string{"cursor", "limit"} {
+			if value, ok := args[key].(string); ok {
+				args[key] = json.Number(value)
+			}
+		}
 	}
 	return emitTaskStatus(opts, gw.Call(auth.WithPrincipal(ctx, principal), caller, op, args), overview)
 }

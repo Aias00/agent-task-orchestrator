@@ -567,7 +567,12 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		return nil, err
 	}
 	workerSource, reviewerSource, memberSources := normalizedTimeoutSources(spec, raw, request.Historical)
-	preview := object{"repo": spec.Repo.Root, "base_commit": spec.Base, "spec_sha256": spec.Digest,
+	repo := spec.Repo.Root
+	if request.Source.RepoAlias != "" {
+		repo = string(request.Source.RepoAlias)
+	}
+	preview := object{"repo": repo, "base_commit": spec.Base, "spec_sha256": spec.Digest,
+		"worker_kind": spec.Contract.Agent.Kind, "sandbox": spec.Contract.Sandbox.Mode,
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
 		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
 		"timeout_source":       workerSource,

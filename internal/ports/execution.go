@@ -50,6 +50,7 @@ type RunPreparation struct {
 	Kind                RunKind
 	ExpectedRowRevision Revision
 	Frozen              FrozenSpec
+	LegacyTimeoutSource *string // Optional provenance for the run's legacy timeout.
 	Worktree            *Worktree
 	ChecksOnly          bool
 	VerificationOnly    bool // Final runs skip worker dispatch.

@@ -212,7 +212,11 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		if op == ports.OpDiff {
 			optionalBool(out, "stat")
 		}
-		if op == ports.OpTrace || op == ports.OpEvidence {
+		if op == ports.OpTrace || op == ports.OpEvidence && out["section"] == "trace" {
+			if err := validateTracePage(out); err != nil {
+				return nil, err
+			}
+		} else if op == ports.OpEvidence {
 			optionalIntRange(out, "cursor", 0, math.MaxInt64)
 			optionalIntRange(out, "limit", 1, 20)
 		}
@@ -240,8 +244,10 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			return nil, err
 		}
 		optionalTask(out, "child_task_id")
-		if op == ports.OpResume {
-			optionalLegacyTimeout(out, "timeout_seconds")
+		if _, supplied := out["timeout_seconds"]; op == ports.OpResume && supplied {
+			if err := requireJSONIntRange(out, "timeout_seconds", 0, math.MaxInt64); err != nil {
+				return nil, err
+			}
 		}
 	case ports.OpRecover:
 		if _, err := requireTask(out, "task_id"); err != nil {
@@ -299,8 +305,10 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			return nil, err
 		}
 	case ports.OpAnswer:
-		if _, err := requireTask(out, "task_id"); err != nil {
-			return nil, err
+		if _, supplied := out["task_id"]; supplied || !localCLI || out["child_task_id"] != nil {
+			if _, err := requireTask(out, "task_id"); err != nil {
+				return nil, err
+			}
 		}
 		if _, err := requireRequest(out, "question_id"); err != nil {
 			return nil, err
@@ -385,7 +393,7 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
-		"foreground":      op == ports.OpSubmit || op == ports.OpResume,
+		"foreground":      localCLI && (op == ports.OpSubmit || op == ports.OpResume),
 		"local_repo_path": localCLI && op == ports.OpList,
 		"overview":        op == ports.OpStatus,
 	}
@@ -564,13 +572,32 @@ func optionalIntRange(m map[string]any, k string, min, max int64) {
 	}
 }
 
-func optionalLegacyTimeout(m map[string]any, k string) {
-	if v, ok := m[k]; ok {
-		if n, err := asInt(v); err == nil && n >= 0 {
-			m[k] = n
-			return
+func validateTracePage(args map[string]any) error {
+	for key := range args {
+		switch key {
+		case "task_id", "child_task_id", "section":
+		case "cursor":
+			if err := requireJSONIntRange(args, key, 0, math.MaxInt64); err != nil {
+				return err
+			}
+		case "limit":
+			if err := requireJSONIntRange(args, key, 1, 20); err != nil {
+				return err
+			}
+		default:
+			return usage()
 		}
-		delete(m, k)
+	}
+	return nil
+}
+
+func requireJSONIntRange(args map[string]any, key string, low, high int64) error {
+	switch args[key].(type) {
+	case int, int64, json.Number:
+		_, err := requireIntRange(args, key, low, high)
+		return err
+	default:
+		return usage()
 	}
 }
 

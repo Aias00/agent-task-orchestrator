@@ -103,14 +103,17 @@ func TestServiceJournalIndependentConnections(t *testing.T) {
 	})
 	t.Run("interrupted_intent_is_principal_scoped", func(t *testing.T) {
 		i := makeIntent(t, "crash-key", actor)
+		id := ports.TaskID("task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		i.TaskID = &id
 		_, err := run(first, i, nil, func(context.Context) (string, error) { return "", errors.New("effect lost before completion") })
 		var api *ports.APIError
-		if !errors.As(err, &api) || api.Code != ports.ErrRequestUnresolved {
+		if !errors.As(err, &api) || api.Code != ports.ErrRequestUnresolved || api.TaskID == nil || *api.TaskID != id {
 			t.Fatalf("interrupted effect: %v", err)
 		}
 		reopened := open()
-		_, err = run(reopened, i, nil, noEffect)
-		if !errors.As(err, &api) || api.Code != ports.ErrRequestUnresolved {
+		retry := makeIntent(t, "crash-key", actor)
+		_, err = run(reopened, retry, nil, noEffect)
+		if !errors.As(err, &api) || api.Code != ports.ErrRequestUnresolved || api.TaskID == nil || *api.TaskID != id {
 			t.Fatalf("reopen: %v", err)
 		}
 		other := actor
