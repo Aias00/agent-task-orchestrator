@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 const (
@@ -44,8 +46,31 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 	if err != nil || r.key == "" {
 		return false, err
 	}
-	if !w.cfg.allows(r.message, r.repo) {
+	route, _ := w.cfg.messageRoute(r.message)
+	allowed := w.cfg.allows(r.message, r.repo) && route.project == r.project &&
+		(r.project == "" || route.node == r.node)
+	if allowed && r.taskID != "" && (r.project != "" || r.outcome == "status_surface" && !route.taskIDs[r.taskID]) {
+		scope := control{message: r.message, repo: r.repo, project: r.project, node: r.node}
+		allowed, err = w.authorizedTask(ctx, scope, r.taskID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if !allowed {
 		return true, w.store.finishReply(ctx, r, pending, "skipped", "")
+	}
+	if r.outcome == "status_surface" {
+		if w.cfg.taskWebURL == "" {
+			return true, w.store.finishReply(ctx, r, pending, "skipped", "")
+		}
+		text, ok := w.ato.taskSurface(ctx, r.taskID, r.repo, w.cfg.taskWebURL)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if !ok {
+			text = taskUnavailable
+		}
+		r.text = text
 	}
 	if err := w.store.reserveReply(ctx, r); err != nil {
 		return false, err
@@ -56,7 +81,8 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 
 func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	finish := func(result controlResult) error { return w.store.finishControl(ctx, c, result, w.now()) }
-	if !w.cfg.allows(c.message, c.repo) {
+	route, _ := w.cfg.messageRoute(c.message)
+	if !w.cfg.allows(c.message, c.repo) || route.project != c.project || c.project != "" && route.node != c.node {
 		if c.state == inFlight {
 			return finish(controlResult{uncertain, "route_changed_after_attempt", ""})
 		}
@@ -81,7 +107,8 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		if err != nil {
 			return err
 		}
-		if len(matches) != 1 || !matches[0].accepted() || len(parent) > 1 ||
+		grantedStatus := c.project == "" && c.kind == statusCommand && w.cfg.taskWebURL != "" && route.taskIDs[id]
+		if len(matches) > 1 || (!grantedStatus && (len(matches) != 1 || !matches[0].accepted())) || len(parent) > 1 ||
 			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
 			return finish(unresolved(c))
 		}
@@ -132,6 +159,19 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	if c.kind == invalidCommand {
 		return finish(controlResult{rejected, "invalid_command", commandHelp})
 	}
+	statusSurface := c.kind == statusCommand && w.cfg.taskWebURL != ""
+	if c.project != "" || c.kind == inputCommand || statusSurface && !route.taskIDs[c.taskID] {
+		allowed, err := w.authorizedTask(ctx, c, c.taskID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return finish(unresolved(c))
+		}
+	}
+	if statusSurface {
+		return finish(controlResult{"done", "status_surface", ""})
+	}
 	status, ok := w.ato.taskStatus(ctx, c.taskID, c.repo)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -165,6 +205,19 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		result = controlResult{uncertain, "input_unconfirmed", inputUncertain}
 	}
 	return finish(result)
+}
+
+func (w *conversationWorker) authorizedTask(ctx context.Context, c control, id string) (bool, error) {
+	matches, err := w.store.bindings(ctx, c, id, true)
+	if err != nil || len(matches) != 1 || !matches[0].accepted() {
+		return false, err
+	}
+	if c.project == "" {
+		return true, nil
+	}
+	binding := matches[0]
+	dispatch, result := w.ato.projectDispatch(ctx, binding.issue, binding.dispatch)
+	return result.state == "" && dispatch.State == ports.DispatchAccepted && string(dispatch.Root) == id, ctx.Err()
 }
 
 func unresolved(c control) controlResult {

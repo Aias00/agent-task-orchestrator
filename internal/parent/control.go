@@ -127,13 +127,51 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 }
 
 type Control struct {
-	Fence      ports.ParentFence
-	Command    ports.CommandID // Durable cluster command; blank for local controls.
-	Kind       ports.CommandKind
-	Actor      ports.PrincipalID
-	Acceptance *ports.AcceptanceBinding
-	Note       []byte
-	Resolution ports.GitOID
+	Fence          ports.ParentFence
+	Command        ports.CommandID // Durable cluster command; blank for local controls.
+	Kind           ports.CommandKind
+	Actor          ports.PrincipalID
+	Acceptance     *ports.AcceptanceBinding
+	Note           []byte
+	Resolution     ports.GitOID
+	Automatic      bool
+	ExpectedResume *ports.ResumeBinding
+	LocalRequest   *ports.RequestIntent
+}
+
+const localControlReceipts = "local_control_receipts"
+
+func controlReceiptKey(i ports.RequestIntent) string {
+	return string(contract.SHA256([]byte(string(i.Operation) + "\x00" + string(i.Caller.Principal) + "\x00" + string(i.Key))))
+}
+
+type localControlReceipt struct {
+	Digest ports.SHA256
+	Run    *ports.RunID
+}
+
+func FindLocalControl(p ports.ParentSnapshot, i ports.RequestIntent) (*ports.RunID, bool, error) {
+	state := record.Get[record.Object](record.Object{"state": p.Document}, "state")
+	return findLocalControl(state, i)
+}
+
+func findLocalControl(state record.Object, i ports.RequestIntent) (*ports.RunID, bool, error) {
+	receipts := record.Get[map[string]localControlReceipt](state, localControlReceipts)
+	prior, ok := receipts[controlReceiptKey(i)]
+	if ok && prior.Digest != i.Digest {
+		return nil, false, contract.Error(ports.ErrRequestConflict, i.TaskID)
+	}
+	return prior.Run, ok, nil
+}
+
+func ResumeMatches(expected ports.ResumeBinding, epoch ports.Epoch, member *ports.ChildSnapshot) bool {
+	if expected.Epoch == nil || *expected.Epoch != epoch {
+		return false
+	}
+	if member == nil {
+		return expected.Run == nil && expected.Generation == nil
+	}
+	return record.Equal(expected.Run, member.RunID) && record.Equal(expected.Generation, &member.Generation)
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
@@ -171,6 +209,11 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	}
 	name := ctl.Fence.ChildName
 	ch := c.child(name)
+	if i := ctl.LocalRequest; i != nil {
+		if _, found, err := findLocalControl(c.state, *i); found || err != nil {
+			return err
+		}
+	}
 	if name != "" {
 		if ch.Task.ID == "" {
 			return contract.Error(ports.ErrNotFound, nil)
@@ -187,6 +230,29 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	}
 	switch ctl.Kind {
 	case ports.CommandResume:
+		if expected := ctl.ExpectedResume; expected != nil {
+			var member *ports.ChildSnapshot
+			if name != "" {
+				member = &ch
+			}
+			if !ResumeMatches(*expected, c.snapshot.Epoch, member) {
+				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+			}
+		}
+		if ctl.Automatic {
+			if c.snapshot.Stop {
+				return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+			}
+			if c.snapshot.Status != "blocked" {
+				return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+			}
+			for _, step := range c.order {
+				switch c.child(step).State {
+				case "unknown", "waiting_input", "awaiting_acceptance", "stopped":
+					return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+				}
+			}
+		}
 		if err := e.resume(ctx, c, name); err != nil {
 			return err
 		}
@@ -221,6 +287,16 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	}
 	if ctl.Command != "" {
 		_ = c.state.Set("last_dag_control", ctl.Command)
+	}
+	if i := ctl.LocalRequest; i != nil {
+		receipts := record.Get[map[string]localControlReceipt](c.state, localControlReceipts)
+		if receipts == nil {
+			receipts = make(map[string]localControlReceipt)
+		}
+		receipts[controlReceiptKey(*i)] = localControlReceipt{Digest: i.Digest, Run: ch.RunID}
+		if err := c.state.Set(localControlReceipts, receipts); err != nil {
+			return err
+		}
 	}
 	return c.save(ctx, e.Authority, ctl.Kind == ports.CommandResume)
 }
@@ -312,6 +388,9 @@ func (c *checkpoint) rebuild(name string) error {
 				_ = node.Set(key, nil)
 			}
 		}
+		if node["graph_revision"] != nil {
+			previous["graph_revision"] = node["graph_revision"]
+		}
 		_ = node.Set("history", append(record.Get[[]record.Object](node, "history"), previous))
 		_ = node.Set("generation", ch.Generation+1)
 		_ = node.Set("replace", true)
@@ -328,20 +407,34 @@ func (c *checkpoint) rebuild(name string) error {
 	return nil
 }
 
-func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
-	ch := c.child(name)
-	if c.snapshot.Stop {
-		return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+// CheckAcceptanceBinding verifies the observed product and manual input
+// before a command is journaled and again inside the DAG transition.
+func CheckAcceptanceBinding(p ports.ParentSnapshot, ch *ports.ChildSnapshot, binding *ports.AcceptanceBinding, note []byte) error {
+	if p.Stop {
+		return contract.Error(ports.ErrStopped, &p.Task.ID)
 	}
-	if ch.Artifact == nil || ch.Manifest == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") ||
-		ctl.Acceptance == nil || len(ctl.Note) > 8192 || !utf8.Valid(ctl.Note) || bytes.IndexByte(ctl.Note, 0) >= 0 ||
-		strings.TrimSpace(string(ctl.Note)) == "" || ctl.Actor == "" {
-		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
+	if ch == nil || ch.Artifact == nil || ch.Manifest == nil ||
+		(ch.State != "passed" && ch.State != "awaiting_acceptance") ||
+		binding == nil || len(note) > 8192 || !utf8.Valid(note) || bytes.IndexByte(note, 0) >= 0 ||
+		strings.TrimSpace(string(note)) == "" {
+		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 	}
 	want := ports.AcceptanceBinding{ProductID: ch.Artifact.ProductID, RunID: ch.Artifact.RunID, Generation: ch.Generation, InputSHA256: ch.Manifest.Digest}
-	if want != *ctl.Acceptance {
+	if want != *binding {
 		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
 	}
+	return nil
+}
+
+func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
+	ch := c.child(name)
+	if ctl.Actor == "" {
+		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
+	}
+	if err := CheckAcceptanceBinding(c.snapshot, &ch, ctl.Acceptance, ctl.Note); err != nil {
+		return err
+	}
+	want := *ctl.Acceptance
 	ex, err := c.execution(name)
 	if err != nil {
 		return err

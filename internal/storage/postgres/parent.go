@@ -443,12 +443,31 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e != nil {
 			return e
 		}
-		if state.Backend != p.Backend || state.Cluster != p.Cluster || state.Mirror || len(state.Nodes) != len(p.Nodes) {
+		if state.Backend != p.Backend || state.Cluster != p.Cluster || state.Mirror || !record.SameParentOrigin(p.Parent, state) {
 			return record.Error(ports.ErrBindingChanged)
 		}
-		for name, n := range p.Nodes {
-			if record.Get[ports.TaskID](n, "task_id") != record.Get[ports.TaskID](state.Nodes[name], "task_id") {
-				return record.Error(ports.ErrBindingChanged)
+		additions, e := record.GraphAdditions(p.Parent, state)
+		if e != nil {
+			return e
+		}
+		if (len(p.Graph) != len(state.Graph)) != m.GraphChange {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		for _, child := range additions {
+			id := child.Task.ID
+			if e = s.requestLock(ctx, tx, ports.RequestIntent{Operation: "task_identity", Key: ports.RequestKey(id)}); e != nil {
+				return e
+			}
+			var exists bool
+			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.tasks WHERE task_id=$1 UNION ALL
+                SELECT 1 FROM ato_cluster.workflows WHERE id=$1 UNION ALL SELECT 1 FROM ato_cluster.workflow_tasks WHERE task_id=$1)`, id).Scan(&exists); e != nil {
+				return e
+			}
+			if exists {
+				return record.Error(ports.ErrTaskIDCollision)
+			}
+			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_tasks(task_id,workflow_id,name) VALUES($1,$2,$3)", id, p.Task.ID, child.Task.ChildName); e != nil {
+				return e
 			}
 		}
 		if e = s.saveParentSlots(ctx, tx, p, state); e != nil {
@@ -692,4 +711,24 @@ func (s *Store) WithParentFence(ctx context.Context, f ports.ParentFence, node p
 		}
 		return fn(ctx, p.ParentSnapshot)
 	})
+}
+
+// ClaimGraphRepair claims the scheduler lease for one authorized parent,
+// including a completed parent whose current product is being replaced.
+func (s *Store) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owner ports.OwnerID, duration time.Duration) (out ports.TaskLease, err error) {
+	if owner == "" || duration <= 0 {
+		return out, record.Error(ports.ErrUsage)
+	}
+	out.TaskID, out.Owner = id, owner
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		e := tx.QueryRow(ctx, `UPDATE ato_cluster.workflows w SET lease_owner=$2,fence=w.fence+1,
+     lease_until=clock_timestamp()+$3::double precision*interval '1 second'
+     WHERE w.id=$1 AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentTypedScheduler+`
+     RETURNING w.fence,w.lease_until`, id, owner, duration.Seconds(), nodeProtocol).Scan(&out.Epoch, &out.Until)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return record.Error(ports.ErrBusy)
+		}
+		return e
+	})
+	return
 }

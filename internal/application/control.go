@@ -128,11 +128,20 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 	if other != nil {
 		return other.Answer(ctx, c, req)
 	}
-	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, t, map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
+	return a.recordAnswer(call, c, req, t.Summary.Task, nil, nil)
+}
+
+type answerFence func(context.Context, func(context.Context) error) error
+
+func (a *Local) recordAnswer(call context.Context, c ports.Caller, req ports.AnswerRequest, binding ports.TaskBinding,
+	run *ports.RunID, fence answerFence) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}},
+		map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
 	if err != nil {
 		return out, err
 	}
-	id := t.Summary.Task.ID
+	id := binding.ID
 	preflight := func(ctx context.Context) error {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
 		if err != nil {
@@ -145,17 +154,28 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 			if q.Answer == nil || *q.Answer != req.Answer {
 				return api(ports.ErrDecisionConflict)
 			}
-		} else if q.State != "open" {
+		} else if q.State != "open" || fence != nil && !record.Equal(q.RunID, run) {
 			return api(ports.ErrStaleRequest)
 		}
 		return nil
 	}
 	effect := func(ctx context.Context) (ports.ControlReceipt, error) {
-		q, err := a.Control.RecordAnswer(ctx, id, req)
+		var q ports.Question
+		write := func(ctx context.Context) error {
+			var err error
+			q, err = a.Control.RecordAnswer(ctx, id, req)
+			return err
+		}
+		var err error
+		if fence == nil {
+			err = write(ctx)
+		} else {
+			err = fence(ctx, write)
+		}
 		if err != nil {
 			return out, err
 		}
-		return answered(t.Summary.Task, q)
+		return answered(binding, q)
 	}
 	return perform(call, a, intent, preflight, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
@@ -165,12 +185,12 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 		if q.TaskID != id || q.State != "answered" || q.Answer == nil || *q.Answer != req.Answer {
 			return out, api(ports.ErrRequestUnresolved)
 		}
-		retained, err := answered(t.Summary.Task, q)
+		retained, err := answered(binding, q)
 		if err != nil {
 			return retained, err
 		}
 		return retain(ctx, a, *intent, retained)
-	}, decodeControl(t.Summary.Task))
+	}, decodeControl(binding))
 }
 
 func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
@@ -213,6 +233,9 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 		items = append(items, item)
 	}
 	args := map[string]any{"text": req.Text, "materials": items}
+	if req.ExpectedProduct != nil {
+		args["expected_product"] = map[string]any{"product_id": req.ExpectedProduct.ProductID, "run_id": req.ExpectedProduct.RunID}
+	}
 	if s := req.SourceRef; s != nil {
 		doc, err := contract.Encode(map[string]any{"version": s.Version, "system": s.System, "project": s.Project, "scope": s.Scope,
 			"locator": s.Locator, "checksum": s.Checksum, "applicability": s.Applicability, "witness": s.Witness, "excerpt_sha256": s.ExcerptSHA256})
@@ -286,10 +309,13 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 	if other != nil {
 		return other.Accept(ctx, c, req)
 	}
-	if req.Binding != nil || len(req.Note) > 64*1024 {
+	if len(req.Note) > 64*1024 {
 		return out, api(ports.ErrUsage)
 	}
 	args := map[string]any{}
+	if req.Binding != nil {
+		args["acceptance_binding"] = req.Binding
+	}
 	if len(req.Note) > 0 {
 		args["attachment_sha256"] = contract.SHA256(req.Note)
 	}
@@ -303,6 +329,9 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 		}
 		p, err := a.Products.Snapshot(ctx, atoruntime.Worktree(*t.Worktree))
 		if err != nil {
+			return err
+		}
+		if err := task.ValidateStandaloneDecision(t, req.Binding); err != nil {
 			return err
 		}
 		return task.ValidateAcceptance(t, &p.ID, nil, nil, nil)
@@ -324,7 +353,22 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 			return out, err
 		}
 		return a.Control.RecordAcceptance(ctx, t, req)
-	}, nil, decodeControl(t.Summary.Task))
+	}, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
+		lookup, ok := a.Control.(interface {
+			LookupAcceptance(context.Context, ports.TaskBinding, ports.AcceptRequest) (*ports.ControlReceipt, error)
+		})
+		if !ok || req.Binding == nil {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		prior, err := lookup.LookupAcceptance(ctx, t.Summary.Task, req)
+		if err != nil {
+			return out, err
+		}
+		if prior == nil {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		return retain(ctx, a, *intent, *prior)
+	}, decodeControl(t.Summary.Task))
 }
 
 func (a *Local) SetDrain(ctx context.Context, c ports.Caller, req ports.DrainRequest) (ports.RuntimeReport, error) {

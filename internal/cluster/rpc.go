@@ -41,11 +41,13 @@ type rpcResponse struct {
 }
 
 type RPCHandler struct {
-	Node            *Node
-	ControllerToken string
-	AllowedHosts    map[string]bool
-	AllowedOrigins  map[string]bool
-	MaxBodyBytes    int64
+	ProjectNode       ports.LocalProjectResourceNode
+	ResolveRepository func(context.Context, string) (ports.Repository, error)
+	Node              *Node
+	ControllerToken   string
+	AllowedHosts      map[string]bool
+	AllowedOrigins    map[string]bool
+	MaxBodyBytes      int64
 }
 
 func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +186,8 @@ type childEvidenceRequest struct {
 func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequest) (any, error) {
 	n := h.Node
 	switch r.Operation {
+	case "project_capture", "project_environment", "project_environment_receipt", "project_content", "project_cleanup", "project_attachment":
+		return h.projectOperation(ctx, b, r)
 	case "health":
 		if _, err := rpcArgs[struct{}](r.Arguments); err != nil {
 			return nil, err

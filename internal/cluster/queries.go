@@ -125,6 +125,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		document := record.Get[record.Object](record.Object{"task": out.Document}, "task")
 		snapshot := record.Get[record.Object](document, "execution")
 		run := record.Get[*ports.RunID](snapshot, "run_id")
+		if q.Surface {
+			out.SurfaceRun = run
+		}
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
 		if t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
 			backend := RemoteBackend{Timeout: s.RPCTimeout}
@@ -139,8 +142,13 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				if q.CheckHistory && run == nil && r.Status.Run == nil {
 					out.Checks = r.Status.Checks
 				}
-				if run != nil {
+				if run != nil && r.Status.Task.State == t.Status {
 					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
+					if q.Surface && out.Execution.Source == "node_read" {
+						out.Execution.Explanation.State = r.Status.Execution.Explanation.State
+						out.Execution.Activity = r.Status.Execution.Activity
+						out.Execution.Current = r.Status.Execution.Current
+					}
 					if q.IncludeRecovery {
 						mergeNodeRecovery(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					}
@@ -158,6 +166,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
 		s.memberObservation(ctx, *p, *ch, q, &out)
 		parent.ApplyAcceptanceEvidence(*p, *ch, out.Criteria)
+		if q.Surface {
+			ch.Observation = &out
+			return presentation.MemberSurfaceView(*p, *ch), nil
+		}
 		return out, nil
 	}
 	out.Task = parentSummary(*p)
@@ -174,11 +186,18 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	runtimeMembers := make([]presentation.MemberRuntimeEvidence, 0, len(p.Children)+1)
 	for _, child := range p.Children {
 		statuses = append(statuses, memberDocument(*p, child))
-		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child))
+		if !q.Surface {
+			runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child))
+		}
 	}
-	runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
+	if q.Surface {
+		out.Parent = p
+		out.Execution.Source = "parent_checkpoint"
+	} else {
+		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
+	}
 	fields := map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
-		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
+		"control_epoch": p.Epoch, "stop_requested": p.Stop, "graph_revision": len(p.Graph), "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
 		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
 	if history, ok := s.Authority.(record.ParentNoticeHistory); ok {
@@ -207,6 +226,11 @@ func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, 
 	r, err := backend.Evidence(ctx, ex, request)
 	if err == nil {
 		mergeNodeStatus(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
+		if q.Surface && out.Execution.Source == "node_read" {
+			out.Execution.Explanation.State = r.Status.Execution.Explanation.State
+			out.Execution.Activity = r.Status.Execution.Activity
+			out.Execution.Current = r.Status.Execution.Current
+		}
 		if q.IncludeRecovery {
 			mergeNodeRecovery(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
 		}
@@ -244,6 +268,10 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 		inputs.Pending = inputs.Covered == nil || *inputs.Covered < inputs.Stored
 	}
 	out.Execution.Inputs = inputs
+	if coverage := observed.Execution.InputCoverage; coverage != nil && coverage.Run == run &&
+		record.Equal(coverage.Generation, generation) {
+		out.Execution.InputCoverage = coverage
+	}
 	if proof := observed.Execution.Handoff; proof != nil &&
 		proof.Binding.RunID == run && proof.Binding.Task.ID == local &&
 		proof.Binding.Attempt == binding.Attempt && record.Equal(proof.Binding.Task.Generation, generation) {
@@ -260,7 +288,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	if fields == nil {
 		fields = make(record.Object)
 	}
-	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout"} {
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion"} {
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}
@@ -574,11 +602,16 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
 			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, err
-		case "usage", "incidents":
+		case "usage", "incidents", "run_usage", "execution_timeline":
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)
 		}
+	}
+	if ch != nil && section == string(ports.EvidenceHistory) {
+		view, err := presentation.MemberHistory(publicTask(b), *ch, q)
+		view.Document = publicDocument(view.Document)
+		return view, err
 	}
 	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
 		member := *ch
@@ -593,6 +626,11 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if section == string(ports.EvidenceRunUsage) || section == string(ports.EvidenceTimeline) {
+		if string(data.Evidence.Section) != section || !record.Equal(data.Evidence.Target.Generation, b.Generation) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	if section == string(ports.EvidenceExecution) && ch != nil {
 		if data.Evidence.Section != ports.EvidenceExecution {
