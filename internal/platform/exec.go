@@ -403,7 +403,7 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 	process, spawned, err := e.start(ctx, req, hooks)
 	if err != nil {
 		result := ports.ProcessResult{Code: ProcessError, Cleanup: ports.ProcessUnknown}
-		if !spawned && errors.Is(err, exec.ErrNotFound) {
+		if !spawned && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, unix.E2BIG)) {
 			result.Cleanup = ports.ProcessAbsent
 		}
 		var api *ports.APIError

@@ -165,8 +165,13 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 		return out, nil, err
 	}
 	out.Parent = &d
+	bindings := make(map[ports.NodeID]map[string]ports.RepoAlias, len(ids))
+	for _, id := range ids {
+		bindings[id] = map[string]ports.RepoAlias{"repo": source.RepoAlias}
+	}
 	out.Preview, err = contract.Encode(map[string]any{"valid": true, "role": "parent", "backend": "cluster", "repo": source.RepoAlias,
-		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel, "execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel, "bindings": bindings,
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 	return out, nil, err
 }
 
@@ -177,7 +182,7 @@ func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports
 	}
 	// Preview is the public contract. Normalized documents are private to PG
 	// and may contain checkout and repository paths.
-	return ports.ValidationReceipt{Preview: v.Preview}, nil
+	return ports.ValidationReceipt{Preview: publicDocument(v.Preview)}, nil
 }
 
 func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {

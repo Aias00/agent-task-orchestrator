@@ -235,6 +235,9 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 	}
 	if len(body) > budget {
 		body = "\nInline diff is unavailable within the prompt limit. " + instructions
+		if len(prompt)+len(body) >= reviewPromptLimit-2 {
+			body = ""
+		}
 	}
 	if patch != "" {
 		body += "\n\nCumulative patch\n" + patch
@@ -278,7 +281,8 @@ func wireJSON(value any) string {
 }
 
 var reviewCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;"']+`)
-var hostPath = regexp.MustCompile(`(?:file://)?/(?:Users|home|private/tmp|var/folders|tmp)/[^\s"'<>\x60]+`)
+var hostFileURI = regexp.MustCompile(`(?i)\bfile://[^\s"'<>|,;)\]}\x60]+`)
+var hostPath = regexp.MustCompile(`(?i)(^|[^[:word:]:/.\]])/(?:Users|home|private|var|tmp|Volumes|opt)/[^\s"'<>|,;)\]}\x60]*`)
 
 func public(value string, secrets, paths []string) string {
 	value = string(provider.Redact([]byte(value), secrets))
@@ -291,7 +295,8 @@ func public(value string, secrets, paths []string) string {
 		}
 	}
 	value = reviewCredential.ReplaceAllString(value, "${1}[redacted]")
-	return hostPath.ReplaceAllString(value, "[host-path]")
+	value = hostFileURI.ReplaceAllString(value, "[host-path]")
+	return hostPath.ReplaceAllString(value, "${1}[host-path]")
 }
 
 func reviewInputs(records []ports.InputRecord) (string, error) {

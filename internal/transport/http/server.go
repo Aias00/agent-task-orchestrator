@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -169,11 +170,16 @@ func (s *Service) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) openapi(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
 		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
 		return
 	}
-	doc := minimalOpenAPI(s.Ops)
+	doc, err := openAPIDocument(s.Ops, principal.Authority == ports.ClusterAuthority)
+	if err != nil {
+		write(w, envelope.FromError(err))
+		return
+	}
 	write(w, envelope.OK(doc))
 }
 
@@ -189,12 +195,47 @@ func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
-func minimalOpenAPI(ops map[ports.Operation]catalog.OperationMeta) map[string]any {
+func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool) (map[string]any, error) {
+	spec, err := contract.SubmissionSchema(cluster)
+	if err != nil {
+		return nil, err
+	}
 	paths := map[string]any{}
 	for _, rt := range catalog.RoutesFor(ops) {
 		entry := map[string]any{
 			"operationId": string(rt.Operation),
 			"description": ops[rt.Operation].Description,
+			"responses":   map[string]any{"default": map[string]any{"description": "ATO result envelope"}},
+		}
+		var parameters []map[string]any
+		for _, part := range strings.Split(rt.Path, "/") {
+			if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
+				parameters = append(parameters, openAPIParameter(part[1:len(part)-1], "path"))
+			}
+		}
+		if catalog.Mutations[rt.Operation] {
+			parameters = append(parameters, openAPIParameter("Idempotency-Key", "header"))
+		}
+		if len(parameters) > 0 {
+			entry["parameters"] = parameters
+		}
+		if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpValidate {
+			props := map[string]any{"repo": map[string]any{"type": "string"}, "spec": json.RawMessage(spec)}
+			body := map[string]any{"type": "object", "properties": props, "required": []string{"repo", "spec"}}
+			if cluster {
+				props["node"] = map[string]any{"type": "string"}
+				var variants struct {
+					OneOf []json.RawMessage `json:"oneOf"`
+				}
+				if err := json.Unmarshal(spec, &variants); err != nil {
+					return nil, err
+				}
+				body["oneOf"] = []map[string]any{
+					{"required": []string{"node"}, "properties": map[string]any{"spec": variants.OneOf[0]}},
+					{"not": map[string]any{"required": []string{"node"}}, "properties": map[string]any{"spec": variants.OneOf[1]}},
+				}
+			}
+			entry["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
 		}
 		method := strings.ToLower(rt.Method)
 		if block, ok := paths[rt.Path].(map[string]any); ok {
@@ -208,5 +249,9 @@ func minimalOpenAPI(ops map[ports.Operation]catalog.OperationMeta) map[string]an
 		"info":       map[string]any{"title": "ATO REST API", "version": "1"},
 		"paths":      paths,
 		"components": map[string]any{"securitySchemes": map[string]any{"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"}}},
-	}
+	}, nil
+}
+
+func openAPIParameter(name, location string) map[string]any {
+	return map[string]any{"name": name, "in": location, "required": true, "schema": map[string]any{"type": "string"}}
 }

@@ -120,15 +120,19 @@ func rejectNonFinite(v any) error {
 
 // Arguments validates and normalizes arguments for an operation.
 func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) {
-	return arguments(op, args, false)
+	return arguments(op, args, false, false)
+}
+
+func ClusterArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
+	return arguments(op, args, false, true)
 }
 
 // LocalCLIArguments accepts the trusted local CLI's repository paths and unscoped inbox.
 func LocalCLIArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
-	return arguments(op, args, true)
+	return arguments(op, args, true, false)
 }
 
-func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[string]any, error) {
+func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) (map[string]any, error) {
 	if _, ok := catalog.LocalOperations[op]; !ok {
 		return nil, &ports.APIError{Code: ports.ErrNotFound, Message: "The requested record is unavailable."}
 	}
@@ -190,6 +194,15 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 		optionalTask(out, "child_task_id")
 		optionalBool(out, "check_history")
+		if cluster {
+			for key, bounds := range map[string][2]int64{"command_cursor": {0, math.MaxInt64}, "command_limit": {1, 100}} {
+				if _, exists := out[key]; exists {
+					if _, err := requireIntRange(out, key, bounds[0], bounds[1]); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
 		if _, present := out["overview"]; present {
 			optionalBool(out, "overview")
 			if _, valid := out["overview"]; !valid {
@@ -216,12 +229,16 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			optionalIntRange(out, "cursor", 0, math.MaxInt64)
 			optionalIntRange(out, "limit", 1, 20)
 		}
-		if op == ports.OpReviews {
+		if op == ports.OpReviews || op == ports.OpEvidence {
 			optionalIntRange(out, "group_id", 1, math.MaxInt64)
 			optionalIntRange(out, "review_id", 1, math.MaxInt64)
 			optionalMember(out, "member_id")
 			optionalIntRange(out, "cursor", 0, math.MaxInt64)
 			optionalIntRange(out, "limit", 1, 20)
+		}
+		if op == ports.OpEvidence {
+			optionalBool(out, "stat")
+			optionalBool(out, "check_history")
 		}
 		if op == ports.OpInbox {
 			for key, bounds := range map[string][2]int64{"cursor": {0, math.MaxInt64}, "limit": {1, 100}} {
@@ -368,14 +385,14 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 	}
 	for k := range out {
-		if !knownField(op, k, localCLI) {
+		if !knownField(op, k, localCLI, cluster) {
 			return nil, usage()
 		}
 	}
 	return out, nil
 }
 
-func knownField(op ports.Operation, field string, localCLI bool) bool {
+func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 	// Allow path parameters and operation fields only.
 	common := map[string]bool{
 		"task_id": true, "child_task_id": true, "request_id": true, "repo": true, "spec": true,
@@ -388,6 +405,8 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 		"foreground":      op == ports.OpSubmit || op == ports.OpResume,
 		"local_repo_path": localCLI && op == ports.OpList,
 		"overview":        op == ports.OpStatus,
+		"command_cursor":  cluster && op == ports.OpStatus,
+		"command_limit":   cluster && op == ports.OpStatus,
 	}
 	return common[field]
 }

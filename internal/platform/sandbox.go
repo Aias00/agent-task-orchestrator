@@ -322,8 +322,12 @@ func (s Sandboxes) Run(ctx context.Context, req ports.SandboxRequest, cmd ports.
 	if err != nil {
 		return ports.ProcessResult{Code: ports.ErrUnsupportedCapability}, err
 	}
+	return s.runPrepared(ctx, req, prepared, hooks)
+}
+
+func (s Sandboxes) runPrepared(ctx context.Context, req ports.SandboxRequest, prepared ports.SandboxedExec, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 	result, err := s.Exec.Run(ctx, prepared.Exec, hooks)
-	if result.Cleanup == ports.ProcessExited {
+	if result.Cleanup == ports.ProcessExited || result.Cleanup == ports.ProcessAbsent {
 		err = errors.Join(err, cleanupSandbox(req, prepared))
 	}
 	if SandboxSetupFailure(result) {
@@ -478,8 +482,12 @@ func validateNative(path, home, exempt string, protected []string) error {
 }
 
 func ownedDirectory(path string) error {
+	return ownedDirectoryBy(path, os.Getuid())
+}
+
+func ownedDirectoryBy(path string, uid int) error {
 	var st unix.Stat_t
-	if err := unix.Lstat(path, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != os.Getuid() {
+	if err := unix.Lstat(path, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || int(st.Uid) != uid {
 		return sandboxFailure("sandbox directory is not a real directory owned by ATO")
 	}
 	return nil

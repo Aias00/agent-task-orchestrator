@@ -159,7 +159,6 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	var task ports.ClusterTask
 	var command ports.CommandRecord
 	var entry *ports.JournalEntry
-	var fresh bool
 	if err := n.verifyBinding(binding, false); err != nil {
 		return command, err
 	}
@@ -191,29 +190,43 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		if command.State == ports.CommandAcknowledged {
 			return contract.Error(ports.ErrRequestUnresolved, &t.Task.ID)
 		}
-		status, err := n.Runtime.InspectStandalone(c, t)
-		if err != nil {
+		return nil
+	})
+	if err != nil {
+		return command, err
+	}
+	if entry != nil {
+		return n.settleRetained(ctx, request.Lease, task, *entry)
+	}
+	status, err := n.Runtime.InspectStandalone(ctx, task)
+	if err != nil {
+		return command, err
+	}
+	var prior *ports.RunID
+	if status.Run != nil {
+		prior = &status.Run.Binding.RunID
+	}
+	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+		if err := n.checkPlacement(current); err != nil {
 			return err
 		}
-		var prior *ports.RunID
-		if status.Run != nil {
-			prior = &status.Run.Binding.RunID
+		if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest ||
+			current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
+			return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
 		}
-		j, err := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: fence, LocalTaskID: t.Placement.LocalTaskID, PreviousRunID: prior})
+		if cmd.State == ports.CommandAcknowledged {
+			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+		}
+		fence := ports.NodeFence{Binding: binding, TaskID: current.Task.ID, Epoch: request.Lease.Epoch, Version: cmd.Version}
+		j, err := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: fence, LocalTaskID: current.Placement.LocalTaskID, PreviousRunID: prior})
 		if err == nil {
 			entry = &j
-			fresh = true
+			task, command = current, cmd
 		}
 		return err
 	})
 	if err != nil {
 		return command, err
-	}
-	if entry == nil {
-		return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
-	}
-	if !fresh {
-		return n.settleRetained(ctx, request.Lease, task, *entry)
 	}
 	beforeLaunch := func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
 		if run == "" || issue == nil || entry.RunID != nil {

@@ -96,8 +96,8 @@ func canonicalStruct(v any) (ports.JSONDocument, error) {
 func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 	var w bundleWire
 	var fields map[string]json.RawMessage
-	canon, err := contract.VerifyDocument(m.Document, m.ID)
-	if err != nil || json.Unmarshal(canon, &fields) != nil || json.Unmarshal(canon, &w) != nil {
+	canon, err := contract.CanonicalJSON(m.Document)
+	if err != nil || contract.SHA256(canon) != m.ID || json.Unmarshal(canon, &fields) != nil || json.Unmarshal(canon, &w) != nil {
 		return w, invalidBundle()
 	}
 	bindingDoc, err := contract.CanonicalJSON(fields["binding"])
@@ -126,7 +126,7 @@ func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 		len(w.Commits) > maxCommits || !slices.IsSorted(w.Commits) || len(w.Parents) > maxCommits {
 		return w, invalidBundle()
 	}
-	expected, err := contract.Encode(map[string]any{"format": w.Format, "binding": bindingDoc, "commit": w.Commit, "tree": w.Tree,
+	expected, err := contract.Encode(map[string]any{"format": w.Format, "binding": ports.JSONDocument(bindingDoc), "commit": w.Commit, "tree": w.Tree,
 		"initial_base": w.Base, "parents": w.Parents, "commits": w.Commits, "bytes": w.Length, "sha256": w.SHA, "ref": w.Ref})
 	if err != nil || !bytes.Equal(expected, canon) {
 		return w, invalidBundle()
@@ -363,10 +363,22 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 		return out, invalidBundle()
 	}
 	overlap := min(info.Size()-ch.Offset, int64(len(ch.Data)))
+	retained := info.Size()
 	if overlap > 0 {
 		old := make([]byte, overlap)
-		if _, err = f.ReadAt(old, ch.Offset); err != nil || !bytes.Equal(old, ch.Data[:overlap]) {
-			return out, invalidBundle()
+		if _, err = f.ReadAt(old, ch.Offset); err != nil {
+			return out, err
+		}
+		if !bytes.Equal(old, ch.Data[:overlap]) {
+			if ch.Offset != 0 {
+				return out, invalidBundle()
+			}
+			// Only the initial verified chunk can restart a corrupt import.
+			// A matching replay still preserves any staged suffix.
+			if err = f.Truncate(0); err != nil {
+				return out, err
+			}
+			overlap, retained = 0, 0
 		}
 	}
 	if overlap < int64(len(ch.Data)) {
@@ -377,7 +389,7 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 	if err = f.Sync(); err != nil {
 		return out, err
 	}
-	next := max(end, info.Size())
+	next := max(end, retained)
 	out.NextOffset = &next
 	return out, nil
 }
@@ -528,12 +540,21 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 			return out, invalidBundle()
 		}
 	} else if err = s.importGit(ctx, repo, m, w, data, path); err != nil {
+		if errorCode(err) == ports.ErrInvalidEvidence && ctx.Err() == nil {
+			if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				return out, errors.Join(err, removeErr)
+			}
+		}
 		return out, err
 	}
 	if err = publishImport(ctx, repo, ref, m.Commit); err != nil {
 		return out, err
 	}
-	if err = atomicFile(s.path(m.ID, ".published.json"), m.Document); err != nil {
+	document, err := contract.CanonicalJSON(m.Document)
+	if err != nil {
+		return out, err
+	}
+	if err = atomicFile(s.path(m.ID, ".published.json"), document); err != nil {
 		return out, err
 	}
 	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
