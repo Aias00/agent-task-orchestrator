@@ -294,7 +294,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "receipt ID for detail or acknowledgment")
 	if argv[0] == "receipt-ack" {
-		fs.StringVar(&followThrough, "follow-through", "", "record claim or diagnose for the current notice occurrence")
+		fs.StringVar(&followThrough, "follow-through", "", "record read, claim, or diagnose for the current notice occurrence")
 	}
 	controlSelector(fs, "parent-task-id", "", &parentID)
 	if argv[0] == "resume" {
