@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 const (
@@ -75,19 +76,6 @@ func newConflictRepair(git *gitops.Repository) *conflictRepair {
 
 func repairError(reason ports.ErrorCode) error {
 	return &ports.APIError{Code: reason, Message: "Conflict repair could not settle."}
-}
-
-func repairAuthorization(parent, child ports.WorkerContract) ports.SHA256 {
-	if strings.TrimSpace(parent.Authorization) == "" || parent.Authorization != child.Authorization ||
-		parent.Sandbox.Mode != ports.SandboxWorkspaceWrite || child.Sandbox.Mode != ports.SandboxWorkspaceWrite ||
-		len(parent.Sandbox.WritableRoots) != 0 || len(child.Sandbox.WritableRoots) != 0 {
-		return ""
-	}
-	raw, err := contract.Encode([]string{parent.Authorization, parent.Scope, child.Scope})
-	if err != nil {
-		return ""
-	}
-	return contract.SHA256(raw)
 }
 
 func (c *checkpoint) setRepair(name string, receipt record.ConflictRepair) {
@@ -430,7 +418,7 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 	if receipt.Terminal() && !receipt.CanReopen(ex.Parent) {
 		return nil
 	}
-	auth := repairAuthorization(c.snapshot.Definition.Spec.Contract, ex.Frozen.Contract)
+	auth := task.ConflictRepairAuthorization(c.snapshot.Definition.Spec.Contract, ex.Frozen.Contract)
 	if receipt.State == "ready" || receipt.State == "resolved" {
 		if receipt.State != "ready" || !allowed || auth == "" || receipt.Authorization != auth ||
 			receipt.Epoch != c.snapshot.Epoch || receipt.Manifest != ex.Manifest.Digest ||

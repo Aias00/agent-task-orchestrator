@@ -1,0 +1,132 @@
+package execution
+
+import (
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+// StandaloneExecutionPhaseFacts extracts the authority facts common to local
+// and cluster standalone rows. Readers add persisted observations and
+// caller-authorized action summaries.
+func StandaloneExecutionPhaseFacts(t ports.TaskRecord, currentRun *ports.RunID) ports.ExecutionPhaseFacts {
+	f := executionFacts(t.Summary.Task, currentRun, t.Summary.State)
+	f.StopRequested = t.Stop
+	f.StopSettled = terminalExecutionStop(t.Summary.State)
+	if t.Summary.Blocker != nil {
+		f.RawReason = *t.Summary.Blocker
+	}
+	if p := t.Product; p != nil && sameExecutionRun(f.ExecutionBinding, executionRunBinding(p.Run)) && p.ID != "" {
+		f.ProductID = p.ID
+		if p.InputSHA256 != nil {
+			f.InputSHA = *p.InputSHA256
+		}
+		if task.ManualActionPending(t) {
+			pending := f.ExecutionProductBinding
+			f.ManualPending = &pending
+		}
+	}
+	return f
+}
+
+// ParentExecutionPhaseFacts uses the parent checkpoint's own status and STOP
+// fence. Child completion and parent.Updated do not establish parent phase age.
+func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts {
+	f := executionFacts(p.Task, nil, p.Status)
+	f.Kind = ports.ParentTask
+	f.RawReason = executionReason(p.Document, "reason")
+	f.StopRequested = p.Stop
+	f.StopSettled = terminalExecutionStop(p.Status)
+	return f
+}
+
+// MemberExecutionPhaseFacts reads current authoritative bindings from the
+// checkpoint. The caller validates the repair authorization against current policy;
+// the projection consults neither environment nor execution nodes.
+func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapshot, repairAuthorized bool) ports.ExecutionPhaseFacts {
+	f := executionFacts(member.Task, member.RunID, ports.TaskState(member.State))
+	f.Generation = &member.Generation
+	f.RawReason = executionReason(member.Document, "error")
+	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{}
+	f.StopRequested = p.Stop
+	fields := executionObject(member.Document)
+	cleanup := record.Get[*ports.DescendantCleanup](fields, "descendant_cleanup")
+	if cleanup != nil && (member.RunID == nil || cleanup.Run != *member.RunID || cleanup.Generation != member.Generation) {
+		cleanup = nil
+	}
+	f.StopSettled = terminalExecutionStop(p.Status) || terminalExecutionStop(f.RawStatus) && cleanup != nil && cleanup.IsSettled()
+	a := member.Artifact
+	if a != nil && a.ProductID != "" && member.RunID != nil && a.TaskID == member.Task.ID &&
+		a.Generation == member.Generation && a.RunID == *member.RunID {
+		f.ProductID = member.Artifact.ProductID
+		if member.Manifest != nil {
+			f.InputSHA = member.Manifest.Digest
+		}
+		product := f.ExecutionProductBinding
+		if member.State == "passed" {
+			f.ParentCheckpoint.Passed = &product
+		}
+		if f.InputSHA != "" && task.ParentAwaitingAcceptance(member) {
+			f.ManualPending = &product
+		}
+	}
+	f.ConflictRepair = executionConflictRepair(p, member, repairAuthorized)
+	return f
+}
+
+func executionFacts(task ports.TaskBinding, run *ports.RunID, state ports.TaskState) ports.ExecutionPhaseFacts {
+	f := ports.ExecutionPhaseFacts{
+		ExecutionProductBinding: ports.ExecutionProductBinding{
+			ExecutionBinding: ports.ExecutionBinding{TaskID: task.ID, RunID: run, Generation: task.Generation},
+		},
+		Kind: task.Kind, ChildKey: task.ChildName, RawStatus: state,
+	}
+	if task.Node != nil {
+		f.Node = &task.Node.Node
+	}
+	return f
+}
+
+func executionConflictRepair(p ports.ParentSnapshot, member ports.ChildSnapshot, authorized bool) *ports.ExecutionConflictRepair {
+	key := record.ConflictKey(p.Task.ID, member)
+	if key == "" {
+		return nil
+	}
+	r := record.CurrentConflictRepair(p.Task.ID, member, executionObject(member.Document))
+	if r.State == "" || r.Key != key || r.Epoch != p.Epoch || member.Manifest.Digest == "" || r.Manifest != member.Manifest.Digest ||
+		r.Owner != p.Task.Owner || r.Spec != p.Definition.Digest {
+		return nil
+	}
+	if (r.State == "running" || r.State == "ready") && (!authorized || r.Authorization == "") {
+		return &ports.ExecutionConflictRepair{State: "unavailable", Reason: "REPAIR_NOT_AUTHORIZED"}
+	}
+	return &ports.ExecutionConflictRepair{State: r.State, Reason: r.Reason}
+}
+
+// ObserveExecutionRun retains the original public run binding. Current is
+// supplied by the host observation reader after checking its source freshness.
+func ObserveExecutionRun(run ports.RunRecord, current bool) *ports.ExecutionRunObservation {
+	return &ports.ExecutionRunObservation{
+		ExecutionBinding: executionRunBinding(run.Binding), Current: current,
+		Active:     run.State == ports.RunRunning && run.FinishedAt == nil && !run.Stop,
+		Stage:      record.Get[string](executionObject(run.Stage), "stage_id"),
+		ChecksOnly: run.Kind == ports.RunRecheck || run.Preparation != nil && (run.Preparation.ChecksOnly || run.Preparation.VerificationOnly),
+	}
+}
+
+func executionRunBinding(run ports.RunBinding) ports.ExecutionBinding {
+	return ports.ExecutionBinding{TaskID: run.Task.ID, RunID: &run.RunID, Generation: run.Task.Generation}
+}
+
+func executionObject(doc ports.JSONDocument) record.Object {
+	return record.Get[record.Object](record.Object{"doc": doc}, "doc")
+}
+
+func executionReason(doc ports.JSONDocument, field string) ports.ErrorCode {
+	code := record.Get[string](executionObject(doc), field)
+	if contract.ValidToken(code) {
+		return ports.ErrorCode(code)
+	}
+	return ""
+}

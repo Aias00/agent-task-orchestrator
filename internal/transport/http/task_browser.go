@@ -383,7 +383,7 @@ func (b *taskBrowser) principal(r *http.Request, required ports.Operation) (auth
 	if revoked {
 		return auth.Principal{}, browserSession{}
 	}
-	if !p.HasScope(required) || !b.activeSession(r.Context(), p) {
+	if required != "" && !p.HasScope(required) || !b.activeSession(r.Context(), p) {
 		return auth.Principal{}, session
 	}
 	return p, session

@@ -213,6 +213,9 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		if e = s.appendChildManifest(ctx, tx, next, manifest); e != nil {
 			return e
 		}
+		if e = s.markBoardPhase(ctx, tx, b.ID); e != nil {
+			return e
+		}
 		saved, e := s.task(ctx, tx, b.ID)
 		out = saved.TaskRecord
 		out.Summary.Task = b

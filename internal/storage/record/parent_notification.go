@@ -250,7 +250,7 @@ func (p Parent) retainedLegacyConflictNotice(child ports.ChildSnapshot) bool {
 }
 
 func (p Parent) EncodeState() (string, error) {
-	if len(p.Notifications) == 0 {
+	if len(p.Notifications) == 0 && len(p.BoardPhases) == 0 {
 		return JSON(p.State)
 	}
 	state := make(Object, len(p.State))
@@ -259,14 +259,24 @@ func (p Parent) EncodeState() (string, error) {
 	}
 	outbox := Get[Object](state, "receipt_outbox")
 	if _, exists := state["receipt_outbox"]; !exists {
-		// A progress notice may be due before the first child receipt.
-		outbox = Object{"events": Document("[]"), "keys": Document("{}"), "consumers": Document("{}")}
+		outbox = Object{}
+		if len(p.Notifications) != 0 {
+			// A progress notice may be due before the first child receipt.
+			outbox = Object{"events": Document("[]"), "keys": Document("{}"), "consumers": Document("{}")}
+		}
 	}
 	if outbox == nil {
 		return "", Error(ports.ErrStateCorrupt)
 	}
-	if err := outbox.Set(ParentNoticeField, p.Notifications); err != nil {
-		return "", err
+	if len(p.Notifications) != 0 {
+		if err := outbox.Set(ParentNoticeField, p.Notifications); err != nil {
+			return "", err
+		}
+	}
+	if len(p.BoardPhases) != 0 {
+		if err := outbox.Set(BoardPhaseField, p.BoardPhases); err != nil {
+			return "", err
+		}
 	}
 	if err := state.Set("receipt_outbox", outbox); err != nil {
 		return "", err
