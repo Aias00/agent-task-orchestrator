@@ -1,6 +1,7 @@
 package presentation
 
 import (
+	"reflect"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -24,6 +25,7 @@ type ControllerItem struct {
 	Freshness      string                     `json:"freshness"`
 	ObservedAt     *time.Time                 `json:"observed_at"`
 	FollowThrough  *ports.NoticeFollowThrough `json:"follow_through,omitempty"`
+	Wake           *ControllerWakeView        `json:"controller_wake,omitempty"`
 	Inspect        []string                   `json:"inspect"`
 }
 
@@ -34,9 +36,10 @@ type ControllerAction struct {
 
 type ControllerGap struct {
 	ports.ActionItemGap
-	TaskSource string   `json:"task_source,omitempty"`
-	State      string   `json:"state"`
-	Inspect    []string `json:"inspect,omitempty"`
+	Wake       *ControllerWakeView `json:"controller_wake,omitempty"`
+	TaskSource string              `json:"task_source,omitempty"`
+	State      string              `json:"state"`
+	Inspect    []string            `json:"inspect,omitempty"`
 }
 
 type controllerSource struct {
@@ -97,13 +100,25 @@ func ControllerItems(rows []ControllerAction, gaps []ControllerGap, configured b
 			prior := &items[i]
 			if prior.State != item.State || !ports.Equal(prior.RunID, item.RunID) ||
 				!ports.Equal(prior.Generation, item.Generation) || !ports.Equal(prior.ParentID, item.ParentID) ||
-				prior.Type != item.Type || prior.ID != item.ID {
+				prior.Type != item.Type || prior.ID != item.ID || !reflect.DeepEqual(prior.FollowThrough, item.FollowThrough) {
 				prior.State, prior.FollowThrough = "needs_verification", nil
 			}
 			continue
 		}
 		seen[k] = len(items)
 		items = append(items, item)
+	}
+	for i := range items {
+		item := &items[i]
+		if item.FollowThrough != nil {
+			item.Wake = new(ControllerWake(*item.FollowThrough))
+		} else if item.State == "needs_verification" {
+			item.Wake = UnverifiedControllerWake("unverified_observation")
+		} else if item.State == "waiting_user" {
+			item.Wake = UnverifiedControllerWake("decision_occurrence")
+			item.Wake.Responsible = ports.ResponsibleHuman
+			item.Wake.Stage, item.Wake.NextStep = "waiting_user", "verify_decision"
+		}
 	}
 	return items
 }

@@ -270,7 +270,7 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 		doc["parent_exception_inbox"] = view.ParentExceptionInbox
 	}
 	if len(view.FollowThrough) > 0 {
-		doc["notice_follow_through"] = view.FollowThrough
+		doc["notice_follow_through"] = controllerNotices(view.FollowThrough)
 	}
 	if view.Run != nil && view.Run.Binding.Task.ID == binding.ID && ports.Equal(view.Run.Binding.Task.Generation, binding.Generation) {
 		if recovery := notice.TransportRecovery(view.Run); recovery != nil {

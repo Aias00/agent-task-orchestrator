@@ -139,6 +139,9 @@ func FollowThroughMessage(f ports.NoticeFollowThrough, phase string) string {
 
 func NoticeDelivery(n ports.Notification, destination string) ports.InterventionDelivery {
 	d := ports.InterventionDelivery{Destination: destination, State: n.State, At: &n.UpdatedAt}
+	if n.State == ports.NoticePending && n.Reason != nil && *n.Reason == ports.QueueOccupied {
+		d.Reason = ports.QueueOccupied
+	}
 	if n.State == ports.NoticeSent && (n.ReceiptID == nil || *n.ReceiptID == "") {
 		d.State = ports.NoticeUnknown
 	}

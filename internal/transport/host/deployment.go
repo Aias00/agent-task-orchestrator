@@ -28,20 +28,13 @@ func (s *Services) openDeployment(ctx context.Context, caller ports.Caller, op p
 	if err != nil {
 		return empty, nil, err
 	}
-	history := LocalQueries{Auth: cp.Service.Auth, enrolledHistory: cp.Store}
-	cp.Service.ReadHistory = func(ctx context.Context, c ports.Caller, b ports.TaskBinding) (*ports.TaskHistorySummary, error) {
-		if caller == auth.LocalCaller() {
-			return cp.Store.TaskHistorySummary(ctx, b.ID, b.ParentID)
-		}
-		// Replacement IDs and operator reasons require separate disclosure.
-		return history.historySummary(ctx, c, b)
-	}
+	queries := s.deploymentQueries(cp, caller)
+	queries.guard = session.App.RejectMaterial
 	b := NewClusterGateway(cp.Service, s.Gateway.Backend.Pricing, cp.Store.Ingress()).Backend
 	b.Codec = s.Gateway.Backend.Codec
 	b.Board, b.Notification = s.Gateway.Backend.Board, s.Gateway.Backend.Notification
 	b.PreviewOrigin = SubmissionOrigin
-	queries := deploymentQueries{Service: cp.Service, local: s, original: caller, guard: session.App.RejectMaterial}
-	b.Queries = &queries
+	b.Queries = queries
 	b.IngressAuthority = ports.LocalAuthority
 	release := sync.OnceValue(cp.Close)
 	b.Commands = deploymentCommands{Service: cp.Service, host: session, release: release}
@@ -409,6 +402,18 @@ type deploymentQueries struct {
 	original ports.Caller
 	checkout *ports.Repository
 	guard    func([]byte) bool
+}
+
+func (s *Services) deploymentQueries(cp *LocalController, caller ports.Caller) *deploymentQueries {
+	history := LocalQueries{Auth: cp.Service.Auth, enrolledHistory: cp.Store}
+	cp.Service.ReadHistory = func(ctx context.Context, c ports.Caller, b ports.TaskBinding) (*ports.TaskHistorySummary, error) {
+		if caller == auth.LocalCaller() {
+			return cp.Store.TaskHistorySummary(ctx, b.ID, b.ParentID)
+		}
+		// Replacement IDs and operator reasons require separate disclosure.
+		return history.historySummary(ctx, c, b)
+	}
+	return &deploymentQueries{Service: cp.Service, local: s, original: caller}
 }
 
 // Only the trusted local CLI can inspect the host observer. Admission and

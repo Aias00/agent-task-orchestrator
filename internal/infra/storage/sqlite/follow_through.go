@@ -156,10 +156,10 @@ func (s *Local) followThroughForNotice(ctx context.Context, tx *sql.Tx, t taskRo
 	group := localFollowThroughKeyPrefix(t, f) + f.ID + ":" + phase
 	var created, updated float64
 	var reminder ports.Notification
-	err = tx.QueryRowContext(ctx, `SELECT state,receipt_id,created_at,updated_at FROM notifications
+	err = tx.QueryRowContext(ctx, `SELECT state,receipt_id,created_at,updated_at,error FROM notifications
 		WHERE task_id=? AND (dedupe_key=? OR dedupe_key LIKE ?) AND state<>'cancelled'
 		ORDER BY CASE WHEN state IN ('sent','unknown') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`, id, group, group+":%").
-		Scan(&reminder.State, &reminder.ReceiptID, &created, &updated)
+		Scan(&reminder.State, &reminder.ReceiptID, &created, &updated, &reminder.Reason)
 	if err == nil {
 		reminder.CreatedAt, reminder.UpdatedAt = record.Time(created), record.Time(updated)
 		if record.FollowThroughReminderCovers(reminder, f) {

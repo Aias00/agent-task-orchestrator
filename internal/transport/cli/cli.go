@@ -48,7 +48,8 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		opts.MCPMode = configArgs[0] == "mcp"
 		return runCluster(ctx, opts, configArgs), true
 	}
-	if argv[0] == "cluster" && len(argv) > 1 && argv[1] == "inbox" && controllerInboxFlag(argv[2:]) {
+	if argv[0] == "cluster" && len(argv) > 1 && (argv[1] == "inbox" && controllerInboxFlag(argv[2:]) ||
+		argv[1] == "status" && controllerWakeFlag(argv[2:])) {
 		return runCluster(ctx, opts.withDefaults(), argv[1:]), true
 	}
 	switch argv[0] {
@@ -78,6 +79,9 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 	case "brief", "evidence":
 		return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 	case "status":
+		if controllerWakeFlag(argv[1:]) {
+			return runTaskCommand(ctx, opts.withDefaults(), argv), true
+		}
 		if statusDiagnosisFlag(argv[1:]) {
 			return runStatusDiagnosis(ctx, opts.withDefaults(), argv[1:]), true
 		}
@@ -332,7 +336,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.BoolVar(&foreground, "foreground", false, "")
 	fs.BoolVar(&checkHistory, "check-history", false, "")
 	fs.BoolVar(&details, "details", false, "show questions and input receipts")
+	var wakePreflight bool
 	if argv[0] == "status" {
+		fs.BoolVar(&wakePreflight, "controller-wake", false, "sample the original controller route on this host")
 		for _, name := range []string{"command_cursor", "command_limit"} {
 			fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(value string) error {
 				_, err := strconv.ParseInt(value, 10, 64)
@@ -490,6 +496,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		return localControllerInbox(ctx, opts, registry, selected, args)
 	}
 	explicitSource := flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":") || strings.Contains(parentID, ":")
+	if wakePreflight {
+		if overview || flags["config"] || explicitSource || registry != "" && !host.LayoutFromEnv().Embedded() {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "Run the preflight on the owning controller with a native task ID.", nil))
+		}
+		return localControllerWake(ctx, opts, args)
+	}
 	if explicitSource && opts.Gateway.Backend.ResolveTaskLink != nil {
 		if flags["source"] {
 			args["source"] = selected

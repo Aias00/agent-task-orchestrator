@@ -24,10 +24,14 @@ func controllerInboxFlagSet(fs *flag.FlagSet, controller *bool) {
 }
 
 func controllerInboxFlag(args []string) bool {
+	return boolFlagEnabled(args, "controller")
+}
+
+func boolFlagEnabled(args []string, flagName string) bool {
 	var enabled bool
 	for _, arg := range args {
 		name, value, inline := strings.Cut(arg, "=")
-		if name == "--controller" || name == "-controller" {
+		if name == "--"+flagName || name == "-"+flagName {
 			enabled = true
 			if inline {
 				enabled, _ = strconv.ParseBool(value)
@@ -245,8 +249,9 @@ type controllerSnapshot struct {
 }
 
 type controllerSourceError struct {
-	Source string          `json:"task_source"`
-	Code   ports.ErrorCode `json:"code"`
+	Source string                           `json:"task_source"`
+	Code   ports.ErrorCode                  `json:"code"`
+	Wake   *presentation.ControllerWakeView `json:"controller_wake,omitempty"`
 }
 
 type controllerActionPage struct {
@@ -307,6 +312,9 @@ func controllerCatchup(ctx context.Context, reader sources.Reader, actions, hist
 		actions["cursor"] = page.Next
 	}
 	out.Partial = len(out.MissingSources) > 0 || len(out.SourceErrors) > 0
+	for i := range out.SourceErrors {
+		out.SourceErrors[i].Wake = presentation.UnverifiedControllerWake("source_error")
+	}
 	parent, _ := actions["parent_task_id"].(string)
 	if ref, err := sources.ParseRef(parent); err == nil {
 		parent = string(ref.Task)
@@ -318,6 +326,7 @@ func controllerCatchup(ctx context.Context, reader sources.Reader, actions, hist
 	for i := range out.MissingSources {
 		gap := &out.MissingSources[i]
 		gap.State = "needs_verification"
+		gap.Wake = presentation.UnverifiedControllerWake("missing_source")
 		gap.Inspect = presentation.ControllerStatus(gap.TaskSource, gap.TaskID, root, configured)
 	}
 	out.Items = presentation.ControllerItems(rows, out.MissingSources, configured, time.Now())

@@ -156,6 +156,9 @@ func (s *Local) competingIntervention(ctx context.Context, tx *sql.Tx, row *noti
 }
 
 func interventionError(state ports.NoticeState, code *ports.ErrorCode) ports.ErrorCode {
+	if state == ports.NoticePending && code != nil && *code == ports.QueueOccupied {
+		return ports.QueueOccupied
+	}
 	if code != nil {
 		switch *code {
 		case ports.TaskFailureMuted, ports.NoticeFailureCoalesced, ports.NotificationModeSuppressed,

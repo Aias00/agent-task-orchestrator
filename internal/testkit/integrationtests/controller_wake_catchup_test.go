@@ -211,17 +211,18 @@ func blockedControllerWorkflow(t *testing.T, db *sqlite.Controller, repo ports.R
 	return p.Task.ID
 }
 
-func testControllerEmbeddedReads(t *testing.T) {
+func embeddedReadFixture(t *testing.T, expireHeartbeat bool) (string, func(*testing.T)) {
+	t.Helper()
 	root := isolated(t)
 	ctx, layout := t.Context(), host.LayoutFromEnv()
 	_, err := host.InitializeDesktop(ctx, layout)
 	must(t, err)
 	s, err := host.Bootstrap(ctx)
 	must(t, err)
-	defer s.Close()
+	t.Cleanup(func() { s.Close() })
 	site, err := s.OpenLocalController(ctx)
 	must(t, err)
-	defer site.Close()
+	t.Cleanup(func() { site.Close() })
 	db := s.Controller
 	repo := ports.Repository{Alias: "demo", Root: filepath.Join(root, "repo"), Key: ports.RepoKey(filepath.Join(root, "repo", ".git"))}
 	parentID := blockedControllerWorkflow(t, db, repo, false)
@@ -251,9 +252,29 @@ func testControllerEmbeddedReads(t *testing.T) {
 		return o
 	}
 	rootID := string(parentID)
-	args := []string{"inbox", "--aggregate", "--controller", "--parent-task-id", rootID, "--consumer", "reconnect"}
 	must(t, sqlite.WriteMigrationLinks(ctx, db.Path, map[string]map[ports.TaskID]ports.TaskID{"legacy": {taskOne: parentID}}))
+	if expireHeartbeat {
+		_, err := monitor.ExecContext(ctx, "UPDATE nodes SET receipt=0 WHERE id='local'")
+		must(t, err)
+	}
 	before := snapshot()
+	return rootID, func(t *testing.T) {
+		t.Helper()
+		if after := snapshot(); after != before {
+			t.Fatal("inspection wrote the enrolled authority, node heartbeat, workflow or ingress")
+		}
+		data, err := os.ReadFile(selection)
+		must(t, err)
+		if !bytes.Equal(data, pending) {
+			t.Fatal("inspection recovered worker maintenance")
+		}
+	}
+}
+
+func testControllerEmbeddedReads(t *testing.T) {
+	rootID, checkReadOnly := embeddedReadFixture(t, false)
+	ctx, parentID := t.Context(), ports.TaskID(rootID)
+	args := []string{"inbox", "--aggregate", "--controller", "--parent-task-id", rootID, "--consumer", "reconnect"}
 	for _, tc := range []struct {
 		name  string
 		query []string
@@ -276,14 +297,7 @@ func testControllerEmbeddedReads(t *testing.T) {
 				if tc.name != "registry_snapshot" && (got.Receipts == nil || got.Receipts.Consumer != "reconnect" || got.Receipts.Acknowledged != 0) {
 					t.Fatalf("missing parent history: %+v", got)
 				}
-				if after := snapshot(); after != before {
-					t.Fatal("inspection wrote the enrolled authority, node heartbeat, workflow or ingress")
-				}
-				data, err := os.ReadFile(selection)
-				must(t, err)
-				if !bytes.Equal(data, pending) {
-					t.Fatal("inspection recovered worker maintenance")
-				}
+				checkReadOnly(t)
 			}
 		})
 	}
@@ -488,7 +502,8 @@ func testControllerPolicyRevocation(t *testing.T) {
 			defer reader.Close()
 			gw := reader.Gateway
 			peer := &catchupPolicyPeer{question: q}
-			service := gw.Backend.Queries.(cluster.Service)
+			// Inject the peer into the pinned service below the desktop query projection.
+			service := gw.Backend.Health.(cluster.Service)
 			service.NodesRPC = peer
 			queries := &catchupPolicyQueries{Service: service}
 			gw.Backend.Queries = queries
@@ -639,7 +654,8 @@ func testControllerParentCatchup(t *testing.T) {
 	}
 }
 
-func testControllerClusterCatchup(t *testing.T) {
+func offlineControllerFixture(t *testing.T) (*sqlite.Controller, entrySurfaces, ports.ParentSnapshot, *ports.TaskLease) {
+	t.Helper()
 	ctx, root := t.Context(), isolated(t)
 	path, config := filepath.Join(root, "fixture.db"), filepath.Join(root, "controller.json")
 	const id ports.ClusterID = "wake-catchup"
@@ -651,7 +667,7 @@ func testControllerClusterCatchup(t *testing.T) {
 		token := fixtureNodeToken + "-" + alias
 		env := "ATO_CLUSTER_CATCHUP_" + strings.ToUpper(alias)
 		t.Setenv(env, token)
-		origin := "https://" + alias + ".invalid"
+		origin := offlineWakeEndpoint(t)
 		nodes[alias] = map[string]any{"url": origin, "token_env": env, "repositories": grants[alias], "capacity": 2}
 		policyNodes[alias] = map[string]any{"url": origin, "token_sha256": contract.SHA256([]byte(token)), "repositories": grants[alias], "capacity": 2}
 		repos[alias] = ports.Repository{Alias: "demo", Root: filepath.Join(root, alias), Key: ports.RepoKey(filepath.Join(root, alias, ".git"))}
@@ -667,7 +683,7 @@ func testControllerClusterCatchup(t *testing.T) {
 	_, err = s.Initialize(ctx)
 	must(t, err)
 	must(t, s.Open(ctx))
-	defer s.Close()
+	t.Cleanup(func() { s.Close() })
 	now := time.Now().UTC()
 	for alias, repo := range repos {
 		node := ports.NodeBinding{Cluster: id, Node: ports.NodeID(alias), Instance: ports.InstanceID("catchup-" + alias)}
@@ -683,12 +699,18 @@ func testControllerClusterCatchup(t *testing.T) {
 	}
 	next := actionParentState(t, p, "request-00000000000000000000000000000041", "request-00000000000000000000000000000042")
 	must(t, s.SaveTransition(ctx, ports.ParentTransition{Before: p, After: next, Lease: lease}))
-	// Remove the simulated heartbeats before CLI reads, so no probes can leave the fixture.
+	// Expire the heartbeat but keep the instance and protocol binding. Member
+	// evidence can still attempt an RPC against the isolated endpoint.
 	_, err = openSQLite(t, path).ExecContext(ctx, "UPDATE nodes SET receipt=0")
 	must(t, err)
+	return s, entrySurfaces{ctx: ctx, config: config, t: t}, next, lease
+}
+
+func testControllerClusterCatchup(t *testing.T) {
+	s, client, p, lease := offlineControllerFixture(t)
+	ctx, path := client.ctx, s.Path
 	before, err := s.Parent(ctx, p.Task.ID)
 	must(t, err)
-	client := entrySurfaces{ctx: ctx, config: config, t: t}
 	view := catchupView(t, client.cli("cluster", "inbox", "--aggregate", "--controller", "--parent-task-id", string(p.Task.ID),
 		"--consumer", "stdio", "--limit", "1"))
 	assertControllerClusterSnapshot(t, view, p)

@@ -37,6 +37,9 @@ func verifyControllerQuestions(ctx context.Context, reader sources.Reader, out *
 		if !items[i].ObservationCurrent(now) {
 			items[i].State, items[i].FollowThrough, out.Partial = "needs_verification", nil, true
 		}
+		if items[i].State == "needs_verification" {
+			items[i].Wake = presentation.UnverifiedControllerWake("unverified_observation")
+		}
 	}
 	out.Items = items
 	return nil

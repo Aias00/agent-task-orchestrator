@@ -117,6 +117,7 @@ func notificationPolicyView(cfg settings) map[string]any {
 	}
 	policy := cfg.noticePolicy()
 	return map[string]any{"notifications_enabled": policy.Enabled,
+		"controller_wakeup":                       policy.ControllerWakeup,
 		"notification_mode":                      policy.Mode,
 		"notification_mode_source":               policy.ModeSource,
 		"progress_notifications_enabled":         policy.ProgressEnabled(),
