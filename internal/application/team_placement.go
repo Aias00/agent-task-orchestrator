@@ -228,6 +228,91 @@ func applyTeamAgent(doc map[string]any, agent ports.TeamAgentConfig, instruction
 	return nil
 }
 
+func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, tx ports.ProjectWriteTx, d ports.ProjectDispatchIntent) error {
+	if !slices.ContainsFunc(d.Agents, func(agent ports.BoundTeamAgent) bool { return len(agent.Required) > 0 }) {
+		return nil
+	}
+	if native, ok := a.Tasks.(interface {
+		taskContext(context.Context, ports.Caller) (context.Context, error)
+	}); ok {
+		var err error
+		ctx, err = native.taskContext(ctx, d.Caller)
+		if err != nil {
+			return err
+		}
+	}
+	for _, pick := range d.Agents {
+		if len(pick.Required) == 0 {
+			continue
+		}
+		issue, err := tx.IssueRecord(d.Receipt.Issue)
+		if err != nil {
+			return err
+		}
+		_, _, candidate, err := a.pickTeamAgent(ctx, tx, d.Caller, issue.Project, d.Request.RepoAlias,
+			ports.TeamPlacement{Agent: pick.Agent, Role: pick.Role, Required: pick.Required}, pick.Node)
+		if err != nil {
+			return err
+		}
+		if candidate.Instance != pick.Instance {
+			return api(ports.ErrBindingChanged)
+		}
+	}
+	return nil
+}
+
+// pickTeamAgent resolves the role constraint against current immutable Agent
+// revisions. An explicit reference still goes through the same grant checks.
+func (a *Projects) pickTeamAgent(ctx context.Context, tx ports.ProjectReadTx, c ports.Caller, project ports.ProjectID,
+	repo ports.RepoAlias, pick ports.TeamPlacement, node *ports.NodeID) (ports.TeamRef, ports.TeamAgentConfig, ports.TeamCandidate, error) {
+	ref := pick.Agent
+	refs := []ports.TeamRef{ref}
+	if ref == (ports.TeamRef{}) {
+		pool, err := tx.TeamResources(project, ports.TeamAgent)
+		if err != nil {
+			return ref, ports.TeamAgentConfig{}, ports.TeamCandidate{}, err
+		}
+		refs = nil
+		for _, resource := range pool {
+			refs = append(refs, resource.TeamRef)
+		}
+		slices.SortFunc(refs, func(a, b ports.TeamRef) int { return strings.Compare(a.Name, b.Name) })
+	}
+	failure := ports.ErrUnsupportedCapability
+	for _, ref := range refs {
+		agent, err := usableAgent(tx, project, c, ref, repo)
+		if err != nil {
+			if pick.Agent == (ports.TeamRef{}) && accessDenied(err) {
+				continue
+			}
+			return ref, agent, ports.TeamCandidate{}, err
+		}
+		if pick.Role != "" && pick.Role != agent.Role {
+			continue
+		}
+		for _, capability := range pick.Required {
+			if !slices.Contains(agent.Capabilities, capability) {
+				agent.Capabilities = append(agent.Capabilities, capability)
+			}
+		}
+		candidates, err := a.teamCandidates(ctx, c, repo, agent)
+		if err != nil {
+			return ref, agent, ports.TeamCandidate{}, err
+		}
+		failure = ports.ErrNodeUnavailable
+		for _, candidate := range candidates {
+			if node != nil && (candidate.Node == nil || *node != *candidate.Node) {
+				continue
+			}
+			if candidate.Reason == "" {
+				return ref, agent, candidate, nil
+			}
+			failure = candidate.Reason
+		}
+	}
+	return ref, ports.TeamAgentConfig{}, ports.TeamCandidate{}, api(failure)
+}
+
 func (a *Projects) freezeTeamPlacement(ctx context.Context, tx ports.ProjectReadTx, c ports.Caller, i ports.Issue, q ports.QueueIssueDispatch, parent bool) (ports.SpecSource, []ports.BoundTeamAgent, error) {
 	src := ports.SpecSource{RepoAlias: q.Repository, Node: q.Node, RawSpec: q.Spec}
 	if len(q.Agents) == 0 {
@@ -245,16 +330,16 @@ func (a *Projects) freezeTeamPlacement(ctx context.Context, tx ports.ProjectRead
 	bound := []ports.BoundTeamAgent{}
 	seen := map[string]bool{}
 	for _, pick := range q.Agents {
-		agent, err := usableAgent(tx, i.Project, c, pick.Agent, q.Repository)
-		if err != nil {
-			return src, nil, err
-		}
-		key := pick.Child + "/" + string(agent.Role) + "/" + pick.Reviewer
-		if seen[key] || !parent && pick.Child != "" ||
-			pick.Reviewer != "" && (agent.Role != ports.ProcessReviewer || !contract.ValidToken(pick.Reviewer)) {
+		if pick.Agent == (ports.TeamRef{}) && pick.Role == "" || pick.Role != "" && pick.Role != ports.ProcessWorker && pick.Role != ports.ProcessReviewer ||
+			!parent && pick.Child != "" || pick.Reviewer != "" && !contract.ValidToken(pick.Reviewer) ||
+			!validText(pick.Deliverable, 2048, false) || len(pick.Required) > 5 {
 			return src, nil, api(ports.ErrUsage)
 		}
-		seen[key] = true
+		for _, capability := range pick.Required {
+			if !slices.Contains([]ports.CapabilityName{"start", "resume", "stop", "read_only_review", "live_input"}, capability) {
+				return src, nil, api(ports.ErrUsage)
+			}
+		}
 		target := doc
 		node := src.Node
 		if parent {
@@ -280,22 +365,16 @@ func (a *Projects) freezeTeamPlacement(ctx context.Context, tx ports.ProjectRead
 				node = &value
 			}
 		}
-		candidates, err := a.teamCandidates(ctx, c, q.Repository, agent)
+		ref, agent, candidate, err := a.pickTeamAgent(ctx, tx, c, i.Project, q.Repository, pick, node)
 		if err != nil {
 			return src, nil, err
 		}
-		match := slices.IndexFunc(candidates, func(candidate ports.TeamCandidate) bool {
-			return candidate.Reason == "" && (node == nil || candidate.Node != nil && *node == *candidate.Node)
-		})
-		if match < 0 {
-			for _, candidate := range candidates {
-				if node == nil || candidate.Node != nil && *node == *candidate.Node {
-					return src, nil, api(candidate.Reason)
-				}
-			}
-			return src, nil, api(ports.ErrNodeUnavailable)
+		key := pick.Child + "/" + string(agent.Role) + "/" + pick.Reviewer
+		if seen[key] || pick.Reviewer != "" && agent.Role != ports.ProcessReviewer {
+			return src, nil, api(ports.ErrUsage)
 		}
-		chosen := candidates[match].Node
+		seen[key] = true
+		chosen := candidate.Node
 		if parent && chosen != nil {
 			key := "final_node_id"
 			if pick.Child != "" {
@@ -309,10 +388,19 @@ func (a *Projects) freezeTeamPlacement(ctx context.Context, tx ports.ProjectRead
 		if err != nil {
 			return src, nil, err
 		}
+		if pick.Deliverable != "" {
+			instructions = append(instructions, "Deliverable for this assignment:\n"+pick.Deliverable)
+		}
 		if err = applyTeamAgent(target, agent, instructions, pick.Reviewer); err != nil {
 			return src, nil, err
 		}
-		bound = append(bound, ports.BoundTeamAgent{Agent: pick.Agent, Child: pick.Child, Reviewer: pick.Reviewer, Node: chosen, Instance: candidates[match].Instance})
+		reason := "Requested revision meets repository, role and node requirements"
+		if pick.Agent == (ports.TeamRef{}) {
+			reason = "Selected an authorized revision with the required role and available node capabilities"
+		}
+		bound = append(bound, ports.BoundTeamAgent{Agent: ref, Child: pick.Child, Reviewer: pick.Reviewer, Node: chosen,
+			Instance: candidate.Instance, Role: agent.Role, Provider: agent.Provider, Model: agent.Model,
+			Deliverable: pick.Deliverable, Required: pick.Required, Reason: reason})
 	}
 	encoded, err := contract.Encode(doc)
 	src.RawSpec = encoded

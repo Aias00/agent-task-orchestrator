@@ -159,6 +159,28 @@ func (a *Projects) triggerIssue(tx ports.ProjectReadTx, actor ports.Caller, r po
 	return v.Issue, err
 }
 
+func (a *Projects) TriggerRules(ctx context.Context, caller ports.Caller, project ports.ProjectID, after string) (out ports.ProjectPage[ports.TriggerRule], err error) {
+	if after != "" && !contract.ValidAlias(after) {
+		return out, api(ports.ErrUsage)
+	}
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := a.projectRole(tx, caller, project, ports.IssueAdmin); err != nil {
+			return err
+		}
+		const limit = 50
+		rules, err := tx.TriggerRules(project, after, limit+1)
+		if err != nil {
+			return err
+		}
+		out.Items = append([]ports.TriggerRule{}, rules[:min(len(rules), limit)]...)
+		if len(rules) > limit {
+			out.HasMore, out.NextCursor = true, rules[limit-1].ID
+		}
+		return nil
+	})
+	return
+}
+
 func (a *Projects) GetTriggerRule(ctx context.Context, caller ports.Caller, project ports.ProjectID, id string, version int64) (out ports.TriggerRule, err error) {
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		if err := a.projectRole(tx, caller, project, ports.IssueAdmin); err != nil {

@@ -43,6 +43,15 @@ func (g *Gateway) callAutomation(ctx context.Context, c ports.Caller, op ports.O
 	}
 	bad := envelope.Fail(ports.ErrUsage, "", nil)
 	switch op {
+	case catalog.OpTriggerList:
+		var q struct {
+			Project ports.ProjectID `json:"project_id"`
+			Cursor  string          `json:"cursor"`
+		}
+		if !automationArgs(args, &q) {
+			return bad
+		}
+		return result(a.TriggerRules(ctx, c, q.Project, q.Cursor))
 	case catalog.OpTriggerPut:
 		var q struct {
 			application.TriggerAdminRequest

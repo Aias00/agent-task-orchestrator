@@ -435,6 +435,9 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	if err := openProjectResourceListener(ctx, opts); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
 	_, closeRepo, err := wireLocalAutomation(ctx, opts, automationPath, cfg)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))

@@ -25,6 +25,16 @@ func (t *transaction) TriggerVersion(project ports.ProjectID, rule string, versi
 		WHERE project=$1 AND rule=$2 AND version=$3`, project, rule, version))
 }
 
+func (t *transaction) TriggerRules(project ports.ProjectID, after string, limit int) ([]ports.TriggerRule, error) {
+	return collect(t, func(row Row) (ports.TriggerRule, error) {
+		v, err := readDocument[ports.TriggerVersion](row)
+		return v.Rule, err
+	}, `SELECT r.document FROM collab_trigger_versions r
+		WHERE r.project=$1 AND r.rule>$2 AND r.version=(SELECT MAX(v.version)
+		FROM collab_trigger_versions v WHERE v.project=r.project AND v.rule=r.rule)
+		ORDER BY r.rule LIMIT $3`, project, after, limit)
+}
+
 func (t *transaction) InsertTriggerVersion(v ports.TriggerVersion) error {
 	doc, err := record.JSON(v)
 	if err != nil {

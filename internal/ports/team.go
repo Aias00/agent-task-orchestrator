@@ -119,17 +119,26 @@ type TeamPreview struct {
 }
 
 type BoundTeamAgent struct {
-	Agent    TeamRef    `json:"agent"`
-	Child    string     `json:"child,omitempty"`
-	Reviewer string     `json:"reviewer,omitempty"`
-	Node     *NodeID    `json:"node,omitempty"`
-	Instance InstanceID `json:"instance_id,omitempty"`
+	Agent       TeamRef          `json:"agent"`
+	Child       string           `json:"child,omitempty"`
+	Reviewer    string           `json:"reviewer,omitempty"`
+	Node        *NodeID          `json:"node,omitempty"`
+	Instance    InstanceID       `json:"instance_id,omitempty"`
+	Role        ProcessRole      `json:"role,omitempty"`
+	Provider    ProviderKind     `json:"provider,omitempty"`
+	Model       string           `json:"model,omitempty"`
+	Deliverable string           `json:"deliverable,omitempty"`
+	Required    []CapabilityName `json:"required_capabilities,omitempty"`
+	Reason      string           `json:"selection_reason,omitempty"`
 }
 
 type TeamPlacement struct {
-	Agent    TeamRef `json:"agent"`
-	Child    string  `json:"child,omitempty"`
-	Reviewer string  `json:"reviewer,omitempty"`
+	Agent       TeamRef          `json:"agent"`
+	Child       string           `json:"child,omitempty"`
+	Reviewer    string           `json:"reviewer,omitempty"`
+	Role        ProcessRole      `json:"role,omitempty"`
+	Deliverable string           `json:"deliverable,omitempty"`
+	Required    []CapabilityName `json:"required_capabilities,omitempty"`
 }
 
 type TeamTaskFacts struct {

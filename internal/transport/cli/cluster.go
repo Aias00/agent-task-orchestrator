@@ -47,7 +47,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	expected := fs.String("expected-policy-sha256", "", "")
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
-		if _, ok := catalog.LocalOperations[op]; !ok {
+		if _, ok := catalog.Metadata(op); !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 	}
@@ -118,12 +118,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
-	if *automationPath != "" && (action == "serve" || action == "mcp") {
+	if *automationPath != "" && (action == "serve" || action == "mcp" || action == "scheduler" || catalog.WorkbenchOperation(op)) {
 		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		stop := automationWorker(ctx, opts, gw)
-		defer stop()
+		if action == "serve" || action == "mcp" || action == "scheduler" {
+			defer automationWorker(ctx, opts, gw)()
+		}
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
@@ -175,7 +176,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	if _, enabled := catalog.WorkbenchFields[op]; enabled {
+	if catalog.WorkbenchOperation(op) {
 		args, err = workbenchJSON(*jsonArgs)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))

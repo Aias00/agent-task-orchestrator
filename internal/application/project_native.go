@@ -56,6 +56,30 @@ func (a NativeProjectTasks) AuthorizeTask(ctx context.Context, caller ports.Call
 	return *r.Task, nil
 }
 
+// CheckProjectTaskRepo resolves historical bindings whose native records retain
+// the repository key and worktree but no configured alias.
+func (a NativeProjectTasks) CheckProjectTaskRepo(ctx context.Context, c ports.Caller, binding ports.TaskBinding, op ports.Operation, repo ports.RepoAlias) error {
+	if c.Authority == ports.ClusterAuthority {
+		// Cluster task authorization already verifies the frozen node grants.
+		if binding.Repository.Alias == repo {
+			return nil
+		}
+		return api(ports.ErrBindingChanged)
+	}
+	if binding.Repository.Alias != "" && binding.Repository.Alias != repo || a.Authorizer == nil {
+		return api(ports.ErrBindingChanged)
+	}
+	authorized, err := a.Authorizer.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Repo: &repo,
+		Task: &ports.TaskTarget{TaskID: binding.ID}})
+	if err != nil {
+		return err
+	}
+	if authorized.Repo == nil || authorized.Repo.Key != binding.Repository.Key || authorized.Repo.Root != binding.Repository.Root {
+		return api(ports.ErrBindingChanged)
+	}
+	return nil
+}
+
 func (a NativeProjectTasks) AuthorizeSharedTask(ctx context.Context, caller ports.Caller, grant ports.IssueTaskLink, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
 	if a.SharedRead != nil {
 		return a.SharedRead.AuthorizeSharedTask(ctx, caller, grant, target, op)

@@ -21,6 +21,7 @@ func init() {
 		{ports.OpProjectResourceAction, ports.ScopeControl, "Prepare, start, stop or clean a task preview environment.", true, ""},
 		{ports.OpProjectResourceContent, ports.ScopeRead, "Read content from an active task preview.", false, ""},
 	} {
+		m.MCPTool = "ato_" + string(m.Operation)
 		LocalOperations[m.Operation] = m
 		if m.Mutation {
 			Mutations[m.Operation] = true

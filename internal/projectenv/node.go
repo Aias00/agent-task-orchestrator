@@ -33,10 +33,16 @@ type Node struct {
 	ID           ports.NodeID
 	Root         string
 	Declarations []Declaration
-	// Sandbox is injectable for isolated node fixtures. Production uses the
-	// native sandbox, with an empty environment and no network access.
-	Sandbox ports.Sandbox
-	spawn   func(context.Context, string, launchPlan) (ports.ProcessIdentity, error)
+	sandbox      ports.Sandbox
+	previewDone  func(error)
+}
+
+// WithPreviewSandbox runs the supervisor in process with the supplied sandbox.
+// Isolated fixtures use it to exercise the same checkout, process-group and
+// journal paths on hosts that cannot start a nested native sandbox.
+func (n Node) WithPreviewSandbox(sandbox ports.Sandbox, done func(error)) Node {
+	n.sandbox, n.previewDone = sandbox, done
+	return n
 }
 
 var _ ports.ProjectResourceNode = Node{}

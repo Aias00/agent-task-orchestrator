@@ -32,16 +32,18 @@ type VisibleIssue struct {
 }
 
 type ProjectDispatchIntent struct {
-	Receipt    DispatchReceipt
-	Agents     []BoundTeamAgent
-	Caller     Caller
-	Request    SubmitRequest
-	Purpose    string
-	Share      bool
-	Trigger    *TriggerReceipt
-	Issued     bool
-	Attempt    int64
-	LeaseUntil time.Time
+	Receipt      DispatchReceipt
+	Agents       []BoundTeamAgent
+	Plan         *DispatchPlan
+	Continuation *ContinuationEvidence
+	Caller       Caller
+	Request      SubmitRequest
+	Purpose      string
+	Share        bool
+	Trigger      *TriggerReceipt
+	Issued       bool
+	Attempt      int64
+	LeaseUntil   time.Time
 }
 
 type ProjectReadTx interface {
@@ -70,6 +72,7 @@ type ProjectReadTx interface {
 	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
 	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
 	TriggerVersion(ProjectID, string, int64) (TriggerVersion, error)
+	TriggerRules(ProjectID, string, int) ([]TriggerRule, error)
 	TriggerRecord(RequestKey) (TriggerRecord, error)
 	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
 	MergeableTrigger(ProjectID, string, int64, time.Time) (RequestKey, error)

@@ -689,35 +689,13 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		}
 	}
 	if child != nil && (section == "" || section == ports.EvidenceManifest || section == ports.EvidenceHistory || section == ports.EvidenceSpec) {
-		view := ports.EvidenceView{Target: binding, Section: section}
-		switch section {
-		case "", ports.EvidenceManifest, ports.EvidenceSpec:
-			member := *child
-			member.Task = binding
-			member.Task.Repository = q.publicRepository(ctx, c, binding.Repository)
-			return presentation.New().MemberEvidence(parent, member, section)
-		case ports.EvidenceHistory:
-			fields := record.Get[record.Object](record.Object{"child": child.Document}, "child")
-			history := record.Get[[]ports.JSONDocument](fields, "history")
-			cursor, limit := int64(0), 5
-			if req.Cursor != nil {
-				cursor = *req.Cursor
-			}
-			if req.Limit != nil {
-				limit = *req.Limit
-			}
-			if cursor < 0 || limit <= 0 {
-				return view, contract.Error(ports.ErrUsage, &binding.ID)
-			}
-			start := int(min(cursor, int64(len(history))))
-			end := start + min(limit, len(history)-start)
-			var next *int
-			if end < len(history) {
-				next = &end
-			}
-			view.Document, err = contract.Encode(map[string]any{"items": history[start:end], "next_cursor": next})
+		if section == ports.EvidenceHistory {
+			return presentation.MemberHistory(binding, *child, req)
 		}
-		return view, err
+		member := *child
+		member.Task = binding
+		member.Task.Repository = q.publicRepository(ctx, c, binding.Repository)
+		return presentation.New().MemberEvidence(parent, member, section)
 	}
 	row, run, err := q.Store.WatchdogTarget(ctx, binding.ID)
 	if err != nil {

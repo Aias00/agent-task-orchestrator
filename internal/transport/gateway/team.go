@@ -150,37 +150,6 @@ func (g *Gateway) collaboration(ctx context.Context, c ports.Caller, op ports.Op
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
 		return a.IssueTimeline(ctx, c, q.Issue, q.Cursor, int(limit))
-	case catalog.IssueDispatch:
-		q, err := collabArgs[struct {
-			issueMutationInput
-			Agents     []ports.TeamPlacement `json:"agents"`
-			Repository ports.RepoAlias       `json:"repo"`
-			Node       *ports.NodeID         `json:"node"`
-			Spec       json.RawMessage       `json:"spec"`
-			Purpose    string                `json:"purpose"`
-			Share      bool                  `json:"share"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents, Repository: q.Repository, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
-	case catalog.IssueDispatchGet:
-		q, err := collabArgs[struct {
-			issueInput
-			Dispatch ports.DispatchID `json:"dispatch_id"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		receipt, err := a.IssueDispatch(ctx, c, q.Issue, q.Dispatch)
-		if err != nil {
-			return nil, err
-		}
-		agents, err := a.IssueDispatchAgents(ctx, c, q.Issue, q.Dispatch)
-		return struct {
-			ports.DispatchReceipt
-			Agents []ports.BoundTeamAgent `json:"agents,omitempty"`
-		}{receipt, agents}, err
 	case catalog.TeamResourceSave:
 		q, err := collabArgs[struct {
 			requestInput

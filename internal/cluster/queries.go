@@ -608,6 +608,11 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 			return s.aggregateEvidence(ctx, c, *p, q, section)
 		}
 	}
+	if ch != nil && section == string(ports.EvidenceHistory) {
+		view, err := presentation.MemberHistory(publicTask(b), *ch, q)
+		view.Document = publicDocument(view.Document)
+		return view, err
+	}
 	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
 		member := *ch
 		member.Task = publicTask(b)

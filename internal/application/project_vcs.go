@@ -79,7 +79,15 @@ func (a *Projects) vcsAuthorize(ctx context.Context, c ports.Caller, s ports.VCS
 		return err
 	}
 	if b.Repository.Alias != r.Remote.Alias {
-		return api(ports.ErrBindingChanged)
+		repos, ok := a.Tasks.(interface {
+			CheckProjectTaskRepo(context.Context, ports.Caller, ports.TaskBinding, ports.Operation, ports.RepoAlias) error
+		})
+		if !ok {
+			return api(ports.ErrBindingChanged)
+		}
+		if err := repos.CheckProjectTaskRepo(ctx, c, b, op, r.Remote.Alias); err != nil {
+			return err
+		}
 	}
 	return a.Repository.Read(ctx, run)
 }

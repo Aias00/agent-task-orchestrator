@@ -77,17 +77,9 @@ func previewFixture(t *testing.T, ttl int) (Node, ports.ResourceTarget, ports.St
 		Argv: []string{"/bin/sh", "-c", `/bin/cat source.txt > "$ATO_PREVIEW_OUTPUT/index.html"
           /bin/ln -s source.txt "$ATO_PREVIEW_OUTPUT/link.txt"
           while :; do /bin/sleep 1; done`}}
-	n := Node{ID: "local", Root: filepath.Join(root, "environments"), Declarations: []Declaration{d}, Sandbox: previewFixtureSandbox{}}
 	done := make(chan error, 1)
-	// Use the same gated runner and real child group while substituting only
-	// the outer sandbox and supervisor process entrypoint for this fixture.
-	n.spawn = func(ctx context.Context, _ string, plan launchPlan) (ports.ProcessIdentity, error) {
-		id, err := (platform.Inspector{}).Identify(ctx, os.Getpid())
-		if err == nil {
-			go func() { done <- n.runPreview(context.Background(), plan) }()
-		}
-		return id, err
-	}
+	n := Node{ID: "local", Root: filepath.Join(root, "environments"), Declarations: []Declaration{d}}.
+		WithPreviewSandbox(previewFixtureSandbox{}, func(err error) { done <- err })
 	target := ports.ResourceTarget{
 		Project: "project-00000000000000000000000000000001", Resource: "resource-00000000000000000000000000000001",
 		Task: ports.TaskTarget{TaskID: "task-00000000000000000000000000000001"}, Node: "local",
@@ -138,7 +130,7 @@ func awaitSupervisor(t *testing.T, done <-chan error) {
 	}
 }
 
-func TestProjectResourcesPreviewLifecycleAndRecovery(t *testing.T) {
+func TestCollaborationDeliveryPreviewLifecycleAndRecovery(t *testing.T) {
 	ctx := t.Context()
 	n, target, resource, done := previewFixture(t, 30)
 	_, err := n.Content(ctx, target, resource, "")
