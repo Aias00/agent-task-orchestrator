@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -86,8 +87,24 @@ func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
 				if _, err := s.OpenQuestion(ctx, ports.Question{TaskID: fixtureTask, Kind: "q", Text: "fixture", Reason: "fixture"}, nil); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := s.Enqueue(ctx, ports.Notification{DedupeKey: string(kind), TaskID: fixtureTask, Kind: kind, Target: &session, Body: "fixture"}); err != nil {
-				t.Fatal(err)
+			} else {
+				key := string(kind)
+				if kind == ports.NoticeWatchdog {
+					current, err := s.Task(ctx, fixtureTask)
+					if err != nil {
+						t.Fatal(err)
+					}
+					now := time.Now()
+					alert := ports.WatchdogAlert{ID: "fixture-alert", TaskID: fixtureTask, Kind: "fixture", State: "active", LastSeenAt: now, Detail: json.RawMessage(`{}`)}
+					sample := ports.WatchdogSample{Task: current.Summary.Task, Revision: current.Revision, At: now, State: ports.ObservationWitnessed, Detail: json.RawMessage(`{}`)}
+					if err := s.SaveWatchdog(ctx, sample, []ports.WatchdogAlert{alert}); err != nil {
+						t.Fatal(err)
+					}
+					key = "watchdog:" + alert.ID
+				}
+				if err := s.Enqueue(ctx, ports.Notification{DedupeKey: key, TaskID: fixtureTask, Kind: kind, Target: &session, Body: "fixture"}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			pending, err := s.Pending(ctx)
 			if err != nil || len(pending) != 1 {

@@ -59,7 +59,7 @@ func (s *Local) childAdmissionDocument(task ports.TaskRecord, manifest ports.Int
 		"version": 1, "producer": producer, "task_id": b.ID, "parent_task_id": b.ParentID,
 		"child_name": b.ChildName, "generation": b.Generation, "spec_sha256": task.Spec.Digest,
 		"base_commit": task.Spec.Base, "integrated_base": manifest.Base, "input_tree": manifest.InputTree,
-		"input_digest": manifest.Digest, "manifest": record.Document(canonical),
+		"input_digest": manifest.Digest, "manifest": ports.JSONDocument(canonical),
 		"repo_key": b.Repository.Key, "repo_root": b.Repository.Root, "worktree": task.Worktree.Path,
 	})
 	if err != nil {
@@ -73,7 +73,7 @@ func (s *Local) appendChildManifest(ctx context.Context, tx *sql.Tx, task ports.
 	if err != nil {
 		return err
 	}
-	_, err = s.event(ctx, tx, task.Summary.Task.ID, nil, "dependency_manifest", record.Document(doc))
+	_, err = s.event(ctx, tx, task.Summary.Task.ID, nil, "dependency_manifest", ports.JSONDocument(doc))
 	return err
 }
 
@@ -199,7 +199,7 @@ func (s *Local) PrepareReadmittedChildRun(ctx context.Context, p ports.RunPrepar
 		if err != nil {
 			return err
 		}
-		_, err = s.event(ctx, tx, p.Task.ID, nil, "dependency_manifest", record.Document(doc))
+		_, err = s.event(ctx, tx, p.Task.ID, nil, "dependency_manifest", ports.JSONDocument(doc))
 		return err
 	})
 	if err != nil {

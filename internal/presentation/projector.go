@@ -3,12 +3,7 @@
 // witnesses share one projection path; transport must not duplicate field logic.
 package presentation
 
-import (
-	"time"
-
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/task"
-)
+import "time"
 
 const schemaVersion = 1
 

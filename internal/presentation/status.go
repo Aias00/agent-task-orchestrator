@@ -165,7 +165,7 @@ func (p *Projector) progressMetaFromView(view ports.StatusView) ProgressMeta {
 	if snap := stringField(view.Document, "snapshot_ref"); snap != "" {
 		meta.SnapshotRef = snap
 	} else if view.Task.Task.Generation != nil && view.Task.Task.ControlEpoch != nil {
-		meta.SnapshotRef = string(view.Task.Task.ID) + "/g" + itoa64(*view.Task.Task.Generation) + "/e" + itoa64(*view.Task.Task.ControlEpoch)
+		meta.SnapshotRef = string(view.Task.Task.ID) + "/g" + itoa64(int64(*view.Task.Task.Generation)) + "/e" + itoa64(int64(*view.Task.Task.ControlEpoch))
 	}
 	meta.WorkChange = stringField(view.Document, "work_change_state")
 	meta.ActivitySource = coalesce(view.Execution.Source, p.DefaultSource, "observer")

@@ -134,6 +134,15 @@ func seedParentGraph(t *testing.T, f *localFixture, order []string, nodes json.R
 	return p, row
 }
 
+func parentCheckpoint(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var doc map[string]any
+	must(t, decoder.Decode(&doc))
+	return doc
+}
+
 func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.TaskID, *sqlite.Parents) {
 	t.Helper()
 	id := taskOne
@@ -159,7 +168,7 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 			_, err = f.store.OpenQuestion(f.ctx, ports.Question{TaskID: child.Task.ID, Kind: "q", Text: "Fixture parent question", Reason: "fixture"}, nil)
 			must(t, err)
 		}
-		doc := decode[map[string]any](t, before.Document)
+		doc := parentCheckpoint(t, before.Document)
 		doc["status"] = status
 		member := doc["nodes"].(map[string]any)[child.Task.ChildName].(map[string]any)
 		member["state"], member["run_id"] = status, run
@@ -174,7 +183,7 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 		p, before := seedParent(t, f)
 		parents = p
 		id = before.Final.Task.ID
-		doc := decode[map[string]any](t, before.Document)
+		doc := parentCheckpoint(t, before.Document)
 		doc["status"] = "completed"
 		commit := "fixture-commit"
 		doc["product"] = map[string]any{"commit": commit}
@@ -520,7 +529,7 @@ func TestC09ParentExceptionStopsAtGenerationAndOrdinaryPass(t *testing.T) {
 	if claim == nil {
 		t.Fatal("missing claim")
 	}
-	doc := decode[map[string]any](t, before.Document)
+	doc := parentCheckpoint(t, before.Document)
 	member := doc["nodes"].(map[string]any)[binding.ChildName].(map[string]any)
 	member["generation"] = 1
 	after := before

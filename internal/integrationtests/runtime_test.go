@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -66,6 +67,11 @@ func TestC05LaunchIntentCrashWindows(t *testing.T) {
 			must(t, err)
 			if len(runs) != 1 || runs[0].Binding.RunID != runOne || runs[0].Launch == nil {
 				t.Fatalf("lost launch identity: %+v", runs)
+			}
+			single, err := f.store.Run(f.ctx, runOne)
+			must(t, err)
+			if !reflect.DeepEqual(runs[0].Launch, single.Launch) || !reflect.DeepEqual(runs[0].Preparation, single.Preparation) {
+				t.Fatal("run list and single run disagree on persisted preparation or launch evidence")
 			}
 		})
 	}

@@ -31,7 +31,7 @@ type Service struct {
 // NewHandler returns the authenticated HTTP handler including MCP when configured.
 func (s *Service) NewHandler() http.Handler {
 	s.routes = catalog.RoutesFor(s.Ops)
-	inner := http.HandlerFunc(s.dispatch)
+	var inner http.Handler = http.HandlerFunc(s.dispatch)
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
 	}

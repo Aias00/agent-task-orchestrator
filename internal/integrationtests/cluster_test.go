@@ -394,6 +394,12 @@ func TestC02LegacyNodeWireStandalone(t *testing.T) {
 	if v1Digest.Digest == "" || v1Digest != restDigest {
 		t.Fatalf("node and REST froze different contracts: %+v %+v", v1Digest, restDigest)
 	}
+	unpinned := decode[map[string]json.RawMessage](t, spec)
+	unpinned["base_ref"] = json.RawMessage(`"HEAD"`)
+	wire, err = json.Marshal(nodev1.RPCRequest{Protocol: nodev1.ProtocolVersion, ClusterID: binding.Cluster, NodeID: binding.Node, Operation: "validate",
+		Arguments: map[string]any{"repo": "demo", "spec": unpinned}})
+	must(t, err)
+	requireReply(t, replyFrom(t, v1, request(f.ctx, "POST", "/node/v1/rpc", string(wire), "")), ports.ErrInvalidSpec)
 	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", "integration", "node-v1-workflow-query.json"))
 	must(t, err)
 	workflow := decode[nodev1.RPCRequest](t, raw)

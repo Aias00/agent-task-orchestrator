@@ -1,6 +1,7 @@
 package integrationtests
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -68,12 +69,14 @@ func TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint(t *testin
 			must(t, os.Mkdir(repoRoot, 0o700))
 			git := func(args ...string) string {
 				t.Helper()
-				cmd := exec.CommandContext(t.Context(), "/usr/bin/git", append([]string{"-C", repoRoot,
+				cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoRoot,
 					"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
 				cmd.Env = []string{"HOME=" + root, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-				out, err := cmd.CombinedOutput()
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
 				if err != nil {
-					t.Fatalf("fixture git %v: %v %s", args, err, out)
+					t.Fatalf("fixture git %v: %v\n%s%s", args, err, out, stderr.Bytes())
 				}
 				return strings.TrimSpace(string(out))
 			}

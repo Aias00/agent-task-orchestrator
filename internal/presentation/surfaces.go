@@ -330,3 +330,12 @@ func (p *Projector) Binding(b ports.AgentBinding) map[string]any {
 	}
 	return out
 }
+
+// Submission exposes the public identifiers used by status and evidence calls.
+func Submission(receipt ports.SubmissionReceipt) any {
+	return struct {
+		ports.SubmissionReceipt
+		TaskID ports.TaskID `json:"task_id"`
+		Run    *ports.RunID `json:"run_id,omitempty"`
+	}{SubmissionReceipt: receipt, TaskID: receipt.Task.ID, Run: receipt.RunID}
+}

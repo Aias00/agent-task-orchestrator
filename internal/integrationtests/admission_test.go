@@ -155,6 +155,13 @@ func TestC04SubmitLossReplaysOriginalRun(t *testing.T) {
 	if receipt.RunID == nil {
 		t.Fatalf("missing run: %+v", receipt)
 	}
+	public := decode[struct {
+		Task ports.TaskID `json:"task_id"`
+		Run  ports.RunID  `json:"run_id"`
+	}](t, got.Data)
+	if public.Task != receipt.Task.ID || public.Run != *receipt.RunID {
+		t.Fatalf("public identifiers do not match the replayed receipt: %+v", public)
+	}
 	runs, err := f.store.Runs(f.ctx, receipt.Task.ID)
 	must(t, err)
 	rows, err := f.store.Tasks(f.ctx, nil)

@@ -202,26 +202,31 @@ func (s *Local) run(ctx context.Context, tx *sql.Tx, t taskRow, id ports.RunID) 
 	if err != nil {
 		return r, err
 	}
+	err = readRunEvidence(ctx, tx, &r)
+	return r, err
+}
+
+func readRunEvidence(ctx context.Context, tx *sql.Tx, r *ports.RunRecord) error {
 	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_prepared' ORDER BY id DESC LIMIT 1`,
-		t.Summary.Task.ID, id).Scan(&raw)
+	err := tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_prepared' ORDER BY id DESC LIMIT 1`,
+		r.Binding.Task.ID, r.Binding.RunID).Scan(&raw)
 	if err == nil {
 		mode, e := record.Decode[ports.RunPreparationMode](raw)
 		if e != nil {
-			return r, e
+			return e
 		}
 		r.Preparation = &mode
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return r, err
+		return err
 	}
-	intent, receipt, claimed, err := readLaunch(ctx, tx, r)
+	intent, receipt, claimed, err := readLaunch(ctx, tx, *r)
 	if intent != nil {
 		b := r.Binding
 		b.Owner, b.OwnerEpoch = intent.Owner, intent.Epoch
 		r.Launch = &ports.LaunchObservation{Intent: ports.LaunchIntent{Run: b, Spec: intent.Spec, Token: intent.Token, Launcher: intent.Launcher},
 			Receipt: receipt, Claimed: claimed}
 	}
-	return r, err
+	return err
 }
 
 func (s *Local) Run(ctx context.Context, id ports.RunID) (out ports.RunRecord, err error) {
@@ -246,8 +251,17 @@ func (s *Local) Runs(ctx context.Context, id ports.TaskID) (out []ports.RunRecor
 		if e != nil {
 			return e
 		}
-		out, e = readRows(ctx, tx, func(row scanner) (ports.RunRecord, error) { return scanRun(row, t) }, "SELECT "+runColumns+" FROM runs WHERE task_id=? ORDER BY rowid DESC", id)
-		return e
+		runs, e := readRows(ctx, tx, func(row scanner) (ports.RunRecord, error) { return scanRun(row, t) }, "SELECT "+runColumns+" FROM runs WHERE task_id=? ORDER BY rowid DESC", id)
+		if e != nil {
+			return e
+		}
+		for i := range runs {
+			if e := readRunEvidence(ctx, tx, &runs[i]); e != nil {
+				return e
+			}
+		}
+		out = runs
+		return nil
 	})
 	return
 }
