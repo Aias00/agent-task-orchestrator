@@ -21,9 +21,11 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 )
@@ -586,32 +588,33 @@ func TestOperationMatrixParentReceipts(t *testing.T) {
 }
 
 func TestOperationMatrixClusterAuthority(t *testing.T) {
-	for _, operation := range []string{"recheck", "cleanup", "ask", "set_reviewer"} {
-		t.Run(operation, func(t *testing.T) {
-			f := newLocal(t)
-			var out, stderr bytes.Buffer
-			opts := cli.Options{Out: &out, Err: &stderr}
-			code := cli.Run(f.ctx, opts, []string{"cluster", strings.ReplaceAll(operation, "_", "-")})
-			if code != 2 {
-				t.Fatalf("Go exposed a local-only cluster operation: %s", out.String())
+	for _, tc := range []struct{ operation, route, body string }{
+		{"recheck", "recheck", `{"checks_only":true}`},
+		{"cleanup", "cleanup", `{"confirm":true}`},
+		{"ask", "ask", `{"kind":"confirm","question":"Proceed?"}`},
+		{"set_reviewer", "reviewer", `{"kind":"codex"}`},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			isolated(t)
+			reader := auth.Principal{Name: "reader", Token: fixturePrincipalToken, Authority: ports.ClusterAuthority,
+				Scopes: map[ports.Scope]bool{ports.ScopeRead: true}}
+			grants := cluster.Grants{Principals: map[ports.PrincipalID]cluster.PrincipalGrant{reader.Name: {Scopes: reader.Scopes}}}
+			service := cluster.Service{Auth: grants}
+			gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Authorizer: grants}}
+			cfg := auth.Config{Principals: map[ports.PrincipalID]auth.Principal{reader.Name: reader},
+				AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
+			path := "/api/v1/tasks/" + string(taskOne) + "/" + tc.route
+			post := func(authority ports.Authority) envelope.Result {
+				t.Helper()
+				h := (&rest.Service{Gateway: gw, Config: cfg, Ops: catalog.NetworkOperations(authority)}).NewHandler()
+				req := request(t.Context(), http.MethodPost, path, tc.body, "matrix")
+				req.Header.Set("Authorization", "Bearer "+reader.Token)
+				return replyFrom(t, h, req)
 			}
-			requireReply(t, decode[envelope.Result](t, out.Bytes()), ports.ErrUsage)
-			typed := cluster.Service{}
-			caller := ports.Caller{Authority: ports.ClusterAuthority}
-			var err error
-			switch operation {
-			case "recheck":
-				_, err = typed.Recheck(f.ctx, caller, ports.RecheckRequest{})
-			case "cleanup":
-				_, err = typed.Cleanup(f.ctx, caller, ports.CleanupRequest{})
-			case "ask":
-				_, err = typed.Ask(f.ctx, caller, ports.AskRequest{})
-			case "set_reviewer":
-				_, err = typed.SetReviewer(f.ctx, caller, ports.ReviewerRequest{})
-			}
-			requireCode(t, err, ports.ErrTaskControlUnsupported)
+			requireReply(t, post(ports.ClusterAuthority), ports.ErrForbidden)
+			requireReply(t, post(ports.LocalAuthority), ports.ErrNotFound)
 			python := decode[matrixReply](t, pythonMatrix(t, map[string]any{"operation": "authority", "cluster": true,
-				"arguments": map[string]any{"operation": operation}}))
+				"arguments": map[string]any{"operation": tc.operation}}))
 			if python != (matrixReply{404, 1, ports.ErrNotFound}) {
 				t.Fatalf("Python cluster facade rejection changed: %+v", python)
 			}

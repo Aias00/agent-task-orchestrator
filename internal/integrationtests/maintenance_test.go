@@ -37,6 +37,7 @@ type maintenanceFixture struct {
 	spec     ports.FrozenSpec
 	launches []ports.RunPreparation
 	drop     bool
+	replay   bool
 }
 
 const fixtureNodeHost = "node.invalid"
@@ -110,6 +111,15 @@ func newMaintenanceNode(t *testing.T) *maintenanceFixture {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
+		if f.replay && wire.Operation == "apply" {
+			f.replay = false
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			again := httptest.NewRecorder()
+			handler.ServeHTTP(again, r)
+			if again.Code != w.Code || !bytes.Equal(again.Body.Bytes(), w.Body.Bytes()) {
+				t.Fatalf("node apply replay changed from %d %s to %d %s", w.Code, w.Body, again.Code, again.Body)
+			}
+		}
 		if f.drop && wire.Operation == "apply" {
 			f.drop = false
 			return nil, errors.New("synthetic lost response after node settlement")
@@ -131,6 +141,7 @@ type maintenanceNodeAuthority struct {
 	task    ports.ClusterTask
 	command ports.CommandRecord
 	fences  int
+	settled int
 	before  func()
 }
 
@@ -148,6 +159,7 @@ func (a *maintenanceNodeAuthority) WithTaskCommandInputs(ctx context.Context, _ 
 
 func (a *maintenanceNodeAuthority) SettleCommand(_ context.Context, s ports.ClusterSettlement) error {
 	a.command = *s.Command
+	a.settled++
 	return nil
 }
 
@@ -177,10 +189,14 @@ func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 		out, err := f.rpc.Apply(f.ctx, b, req)
 		must(t, err)
 		requireReply(t, decode[envelope.Result](t, out.Result), want)
+		settled := a.settled
 		again, err := f.rpc.Apply(f.ctx, b, req)
 		must(t, err)
 		if out.State != again.State || !bytes.Equal(out.Result, again.Result) {
 			t.Fatalf("%s retained receipt changed: %s vs %s", k, out.Result, again.Result)
+		}
+		if k.StandaloneMaintenance() && settled != a.settled {
+			t.Fatalf("%s replay rewrote the controller snapshot", k)
 		}
 		return out
 	}
@@ -394,7 +410,11 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 		t.Fatalf("ask did not report the observed question: %s", ask.Data)
 	}
 	requireReply(t, post("fixture", "recheck", `{"checks_only":true}`, "open-question"), "")
+	f.replay = true
 	tick()
+	if f.replay {
+		t.Fatal("scheduler did not exercise the node apply replay")
+	}
 	requireReply(t, post("fixture", "recheck", `{"checks_only":true}`, "open-question"), ports.ErrNotResumable)
 	requireReply(t, post("human", "questions/"+string(answer.ID)+"/answer", `{"answer":"Proceed"}`, "answer"), "")
 	tick()

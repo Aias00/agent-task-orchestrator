@@ -510,7 +510,8 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		if e != nil {
 			return e
 		}
-		if c.Version != l.Version || (c.State != ports.CommandPending && c.State != ports.CommandUnknown && c.State != ports.CommandAcknowledged) {
+		replayableFailure := c.State == ports.CommandFailed && c.Kind.StandaloneMaintenance()
+		if c.Version != l.Version || (c.State != ports.CommandPending && c.State != ports.CommandUnknown && c.State != ports.CommandAcknowledged && !replayableFailure) {
 			return record.Error(ports.ErrLeaseLost)
 		}
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {

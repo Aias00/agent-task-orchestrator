@@ -82,7 +82,7 @@ FROM ato_cluster.nodes ORDER BY node_id;
 | 源 → 目标 | 维护接口与限制 |
 | --- | --- |
 | 1–4 → 5 | `cluster migrate --config … --confirm`。检查策略、租约、容量与未决命令，且保留旧记录。 |
-| 5 → 5，Go → Python v2.4.0 | 停写后运行 `cluster rollback-check --config … --target-schema 5 --confirm`。要求 PG 持久 drain，拒绝未结算的任务、命令、租约、slot、unknown，以及含父任务历史的库。成功状态 `pg_preflight_passed` 仅覆盖 PG 状态预检。节点 SQLite、进程、Git、回执和客户端兼容需要单独核对。 |
+| 5 → 5，Go → Python v2.4.0 | 停写后运行 `cluster rollback-check --config … --target-schema 5 --confirm`。要求 PG 持久 drain，拒绝未结算的任务、命令、租约、slot、unknown、父任务历史以及固定策略中的 Go DSH 会话注册。成功状态 `pg_preflight_passed` 仅覆盖 PG 状态预检。节点 SQLite、进程、Git、回执和客户端兼容需要单独核对。 |
 | 5 → 1–4 或其他版本 | 预检拒绝。两端均没有这些目标的 PG 降级契约。保留现有 PG 数据和版本。 |
 
 按故障发生点决定恢复动作。
@@ -143,7 +143,7 @@ python3.12 scripts/rehearse_go_cutover.py --ato "$GO_ATO" \
 
 若 `edge-a` 的 run 已完成且独立检查通过，先对照 checkpoint 的 `observed_product_id`。缺失时核对产物投影的 run attempt，Go 从同一已结算 run 恢复该字段。若已有 `observed_product_id` 而 `artifact` 仍为空，检查 bundle 导出及 `binding` 的规范 JSON。离线用旧实现分别复现了这两个检查点的 `INVALID_EVIDENCE`。离线 bundle 回归还覆盖 JSONB 重排后的导入、回执和错误代次拒绝。
 
-`--prepare-only` 生成离线夹具，并用候选 Go 进程验证本机父任务的预览、重放、子任务与 final 独立检查。当前 worker 的 Darwin IPC 预检、回环 TCP 和 Unix socket bind 均被沙箱拒绝。完整双节点进程演练待宿主使用上面的命令重跑。Mac 登录、挂载、Linux 运行和真实 DSH/Codex 双向派工均保留为实机验收项。
+`--prepare-only` 生成离线夹具，并用候选 Go 进程验证本机父任务的预览、重放、子任务与 final 独立检查。双节点进程演练与实机验收状态见[集成证据索引](../reports/followthrough-integration.md)。
 
 ```sh
 ATO_INTEGRATION_GIT=1 go test ./internal/cluster -run '^TestBundleTransferPreservesBinding$' -count=1
