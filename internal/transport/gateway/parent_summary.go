@@ -41,7 +41,7 @@ func (g *Gateway) parentActions(ctx context.Context, caller ports.Caller, id por
 
 func (g *Gateway) parentOverview(ctx context.Context, caller ports.Caller, p ports.ParentSnapshot, allowed func(ports.ActionHint) bool) presentation.ParentOverview {
 	page := g.parentActions(ctx, caller, p.Task.ID)
-	out := presentation.OverviewAt(presentation.ParentSourceStatus(p, page), allowed, time.Now())
+	out, _ := presentation.OverviewWithSourcesAt(p, page, allowed, time.Now())
 	out.Personal = presentation.PersonalActions(p, page, allowed)
 	return out
 }

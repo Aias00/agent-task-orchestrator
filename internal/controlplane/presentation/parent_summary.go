@@ -51,10 +51,11 @@ type ParentActivitySample struct {
 }
 
 type ParentSummary struct {
-	Primary  ParentAttention   `json:"primary"`
-	Other    []ParentAttention `json:"other,omitempty"`
-	Recent   *ParentAttention  `json:"recent_progress,omitempty"`
-	Activity *ParentActivity   `json:"activity,omitempty"`
+	Primary     ParentAttention    `json:"primary"`
+	Other       []ParentAttention  `json:"other,omitempty"`
+	Recent      *ParentAttention   `json:"recent_progress,omitempty"`
+	Activity    *ParentActivity    `json:"activity,omitempty"`
+	Parallelism *ParentParallelism `json:"parallelism,omitempty"`
 }
 
 func checkpointAt(doc ports.JSONDocument, field string) *time.Time {
@@ -312,6 +313,11 @@ func ParentSummaryText(v ParentOverview) string {
 	}
 	if v.Personal != nil {
 		label += PersonalActionsText(*v.Personal)
+	}
+	// Only the status overview joins graph capacity. Progress deliveries use
+	// the same summary formatter without that authorized detail.
+	if s.Parallelism != nil && v.Capacity != nil {
+		label += " · " + s.Parallelism.text()
 	}
 	return label
 }
