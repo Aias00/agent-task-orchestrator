@@ -37,6 +37,8 @@ Launchers are `ato cluster init`, `ato cluster serve`, `ato cluster mcp`, `ato c
 
 `ato node serve --config <file>` mounts typed `POST /node/v2/rpc`. The file names the node, cluster, PostgreSQL DSN and controller token environment aliases, capacity, and repository grants. Upgrade the Go controller and every execution node in the same maintenance window. Pause intake, drain or reconcile in-flight work, upgrade all roles, then verify a fresh v2 heartbeat for every pinned node instance before resuming scheduling. The execution listener serves Node v2 only. Keep historical task and node journal state through the cutover. [Upgrade steps](../../zh/go/operator/go-release.md)
 
+For an existing macOS user LaunchAgent that runs `exec-env CONFIG ATO node serve …`, pause dispatch and resolve in-flight work before upgrading. Keep the node running and use the service account with matching `HOME`, `ATO_HOME`, and `CODEX_HOME`. Verify that the running node uses the current wrapper configuration's `HOME` and `CODEX_HOME`. If either path is uncertain or the loaded job's `WorkingDirectory` differs from the plist, reload the intended definition and check node readiness first. Then pass `--launch-agent "$NODE_PLIST" --env-wrapper "$EXEC_ENV" --confirm-wrapper-homes`. The installer checks the live executable and state directory, updates the ATO argument, then verifies the relaunched process and listener. The wrapper continues to provide credentials and the node keeps its local admission state. [Installer requirements](../../../packaging/go/README.md#通过环境包装器启动的-macos-节点)
+
 ## Human, recover, and unknown
 
 | Situation | Operator action | Notes |

@@ -40,10 +40,33 @@ cp "$ATO_FIXTURE_LATEST" "$3"
 SH
 chmod +x "$root/no-go/launchctl" "$root/no-go/systemctl" "$root/no-go/curl"
 
+# Resolve the checkout's toolchain before the release builder pins local mode.
+toolchain_bin=$(cd "$repo" && go env GOROOT)/bin
+[[ $(GOTOOLCHAIN=local "$toolchain_bin/go" env GOVERSION) == "go$RELEASE_GO_VERSION" ]] ||
+    die "install/select Go $RELEASE_GO_VERSION before running the download test"
+build_path=$toolchain_bin:$PATH
+if [[ $HOST_OS == darwin ]] && ! /usr/sbin/sysctl -n hw.optional.arm64 >/dev/null 2>&1; then
+    # Some sandboxes deny sysctl. The fixture still builds and runs real arm64
+    # binaries on the host architecture already established by detect_host.
+    mkdir "$root/build-tools"
+    cat > "$root/build-tools/sysctl" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 2 ] && [ "$1" = -n ] && [ "$2" = hw.optional.arm64 ]; then
+    [ "$(/usr/bin/uname -m)" = arm64 ] || exit 1
+    printf '1\n'
+else
+    exec /usr/sbin/sysctl "$@"
+fi
+SH
+    chmod +x "$root/build-tools/sysctl"
+    build_path=$root/build-tools:$build_path
+fi
+
 make_release() {
     local version=$1 archive=ato-go-$1-$HOST_OS-$HOST_ARCH.tar.gz
     mkdir "$root/mirror/v$version"
-    bash "$repo/packaging/go/release.sh" "$version" "$repo" "$(git -C "$repo" rev-parse HEAD)" \
+    PATH="$build_path" GOCACHE="$root/go-cache" \
+        bash "$repo/packaging/go/release.sh" "$version" "$repo" "$(git -C "$repo" rev-parse HEAD)" \
         "$HOST_OS/$HOST_ARCH" "$root/bundle-$version"
     tar -czf "$root/mirror/v$version/$archive" -C "$root/bundle-$version" MANIFEST "${payload[@]}"
     printf '%s  %s\n' "$(sha256 "$root/mirror/v$version/$archive")" "$archive" > "$root/mirror/v$version/SHA256SUMS"
@@ -96,5 +119,18 @@ expect_failure 'release manifest metadata mismatch' --version 0.0.2
 rm -r "$root/mirror/v0.0.2"
 make_release 0.0.2
 install_release --version 0.0.2
+
+if [[ $HOST_OS == darwin ]]; then
+    # The current checkout must handle the declaration even if the verified
+    # release came with an older activator.
+    if env -u ATO_INSTALL_REF HOME="$root/home" ATO_HOME="$root/home/state" \
+        PATH="$root/no-go:$PATH" ATO_RELEASE_BASE_URL="file://$root/mirror" \
+        sh "$repo/install.sh" --version 0.0.2 --launch-agent "$root/missing.plist" \
+        --env-wrapper "$root/missing-wrapper" --confirm-wrapper-homes > "$root/error" 2>&1; then
+        die 'expected installer to reject a missing wrapper'
+    fi
+    grep -Fq -- '--env-wrapper requires an absolute executable path' "$root/error"
+    [[ ! -e $root/unexpected-tool ]]
+fi
 "$root/home/.local/bin/ato" --version | grep -F 0.0.2
 install_release --version 0.0.2

@@ -24,6 +24,16 @@ supports_local_signing() {
     [ -f "$1" ] && bash "$1" --supports-macos-local-sign >/dev/null 2>&1
 }
 
+supports_env_wrapper() {
+    [ -f "$1" ] && bash "$1" --supports-env-wrapper >/dev/null 2>&1
+}
+
+require_env_wrapper() {
+    if [ -n "$env_wrapper" ] && ! supports_env_wrapper "$1"; then
+        die 'selected installer predates --env-wrapper. Use a current checkout to activate the verified binaries.'
+    fi
+}
+
 require_local_signing() {
     if local_signing_needed && ! supports_local_signing "$1"; then
         die 'selected installer predates macOS local signing. Use a current checkout and its offline installer or activate.sh with the verified older binaries.'
@@ -36,6 +46,7 @@ source_install() {
         local_src=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
         if [ -r "$local_src/packaging/go/install-source.sh" ]; then
             require_local_signing "$local_src/packaging/go/activate.sh"
+            require_env_wrapper "$local_src/packaging/go/activate.sh"
             exec bash "$local_src/packaging/go/install-source.sh" "$@"
         fi
     fi
@@ -50,6 +61,7 @@ source_install() {
         exit 2
     }
     require_local_signing "$checkout/packaging/go/activate.sh"
+    require_env_wrapper "$checkout/packaging/go/activate.sh"
     bash "$checkout/packaging/go/install-source.sh" "$@"
 }
 
@@ -99,6 +111,7 @@ version=
 bin_dir=$HOME/.local/bin
 skills_dir=
 local_sign=
+env_wrapper=
 remaining=$#
 while [ "$remaining" -gt 0 ]; do
     option=$1
@@ -106,10 +119,10 @@ while [ "$remaining" -gt 0 ]; do
     remaining=$((remaining - 1))
     case "$option" in
         --help|-h)
-            echo 'Usage: sh install.sh [--version X.Y.Z | --from-source] [--bin-dir DIR] [--skills-dir DIR] [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256]'
+            echo 'Usage: sh install.sh [--version X.Y.Z | --from-source] [--bin-dir DIR] [--skills-dir DIR] [--macos-local-sign] [--launch-agent PLIST [--env-wrapper EXEC --confirm-wrapper-homes] | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256]'
             exit 0 ;;
         --from-source) from_source=yes ;;
-        --version|--bin-dir|--skills-dir|--launch-agent|--user-unit|--closeout|--closeout-sha256)
+        --version|--bin-dir|--skills-dir|--launch-agent|--env-wrapper|--user-unit|--closeout|--closeout-sha256)
             [ "$remaining" -gt 0 ] && [ -n "$1" ] || die "missing value for $option"
             value=$1
             shift
@@ -118,9 +131,10 @@ while [ "$remaining" -gt 0 ]; do
                 --version) version=$value ;;
                 --bin-dir) bin_dir=$value ;;
                 --skills-dir) skills_dir=$value ;;
+                --env-wrapper) env_wrapper=yes; set -- "$@" "$option" "$value" ;;
                 *) set -- "$@" "$option" "$value" ;;
             esac ;;
-        --no-services) set -- "$@" "$option" ;;
+        --no-services|--confirm-wrapper-homes) set -- "$@" "$option" ;;
         --macos-local-sign) local_sign=yes; set -- "$@" "$option" ;;
         --editable|--venv-dir|--server|--venv-dir=*)
             die 'Python install mode is unavailable. See packaging/go/README.md for v2.5.0 migration.' ;;
@@ -129,6 +143,7 @@ while [ "$remaining" -gt 0 ]; do
 done
 
 [ -z "$local_sign" ] || [ "$(uname -s)" = Darwin ] || die '--macos-local-sign requires macOS'
+[ -z "$env_wrapper" ] || [ "$(uname -s)" = Darwin ] || die '--env-wrapper requires macOS'
 
 if [ "$from_source" = yes ]; then
     [ -z "$version" ] || die 'use ATO_INSTALL_REF to select a source ref'
@@ -204,11 +219,13 @@ if [ -n "$skills_dir" ]; then
 fi
 mkdir -p "$bin_dir"
 activator=$stage/activate.sh
-if local_signing_needed && ! supports_local_signing "$activator"; then
+if { local_signing_needed && ! supports_local_signing "$activator"; } ||
+   { [ -n "$env_wrapper" ] && ! supports_env_wrapper "$activator"; }; then
     if [ "$(basename -- "$0")" = install.sh ] && [ -f "$0" ]; then
         local_src=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
         activator=$local_src/packaging/go/activate.sh
     fi
     require_local_signing "$activator"
+    require_env_wrapper "$activator"
 fi
 bash "$activator" "$stage/ato-go" "$stage/ato-webhook" "$bin_dir" "$@"

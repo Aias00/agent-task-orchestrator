@@ -88,6 +88,10 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 - 新版已更新任务、回执、发布或投递时，使用当前数据的隔离副本验证回退目标。controller 和执行节点成批恢复至同一协议。核对 PG schema 后逐项核对 SQLite、journal、请求日志和通知账本。
 - 登录后缺卷、实例或心跳不符时，保持停派发，恢复原挂载和服务环境后再核对。空的状态根会产生不同的节点身份。
 
+## 通过环境包装器升级 macOS 节点
+
+已有用户 LaunchAgent 以 `exec-env CONFIG ATO node serve ...` 启动时，先暂停新分配、处理在途工作并确认数据兼容。保持目标 LaunchAgent 已加载且正在运行，用同一服务账号和匹配的 `HOME`、`ATO_HOME`、`CODEX_HOME` 运行安装器。先确认运行中的节点所用的 `HOME` 和 `CODEX_HOME` 与当前包装器配置一致。如果无法确认，或已加载作业与磁盘 plist 的 `WorkingDirectory` 不一致，先按预期定义重载并验证节点就绪。然后传入 `--launch-agent "$NODE_PLIST" --env-wrapper "$EXEC_ENV" --confirm-wrapper-homes`。在配置稳定的窗口，安装器核对旧程序及实际状态目录，保留节点本地准入状态，停服、切换路径并验证重载。恢复调度前，按原维护流程核对节点实例及心跳。 [包装器要求与安装命令](../../../../packaging/go/README.md#通过环境包装器启动的-macos-节点)
+
 ## macOS 登录恢复
 
 用户级安装可显式启用本机自签名。回退时使用当前激活器为已核验的旧二进制复用原签名身份，并先确认旧版可安全接管当前数据。[本机签名、首次授权与恢复](../../../../packaging/go/macos-local-sign.md#中文)

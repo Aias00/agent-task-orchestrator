@@ -62,6 +62,30 @@ sh ./install.sh --closeout "$CLOSEOUT_FILE" --closeout-sha256 "$CLOSEOUT_SHA256"
 
 macOS 会检查当前账号的 LaunchAgent。已确认属于同一实例的 job 如果固定到当前旧发行文件，安装器会把它改为稳定的 `ato` 或 `ato-webhook` 入口。对于可识别的字面量 `exec` 包装脚本，只给该 job 写入专用副本。无关的 shell job 会跳过。原先应常驻的服务会重试启动，并核对进程及监听端口或 Unix socket；按需 job 可以回到等待状态。若 macOS 拒绝服务进程访问仓库卷，仍须由用户在系统中授权。
 
+#### 通过环境包装器启动的 macOS 节点
+
+对当前 GUI 域中已加载、正在运行的用户 LaunchAgent，使用 `--launch-agent` 指定 plist，再用 `--env-wrapper` 声明受信任的包装器绝对路径。该作业须配置 `RunAtLoad=true`、`KeepAlive=true` 或非空的 `KeepAlive` 字典。支持的 `ProgramArguments` 顺序为 `EXEC CONFIG ATO node serve ...`，前三项均为绝对路径。如果 plist 另有 `Program`，它也必须指向 `EXEC`。已加载作业与磁盘 plist 的工作目录须一致。如果无法核对 `WorkingDirectory`，先在维护窗口按预期定义重载并验证节点就绪。
+
+探测在核对过的工作目录中通过 `env -i` 运行包装器，仅传入 `HOME` 和有值的 `ATO_HOME`、`CODEX_HOME`，分别取已加载作业与预期重载时的值。包装器读取自己的私有配置、注入凭据，并用与正常启动时相同的设置 exec 探测命令。安装器将探测生成的三个路径与安装环境核对。
+
+当前配置的探测只反映新启动进程的环境。确认正在运行的节点所用的 `HOME` 和 `CODEX_HOME` 与当前包装器配置一致后，传入 `--confirm-wrapper-homes`。如果节点启动后改过这些路径，或无法确认一致，先在维护窗口按预期配置重载该作业并验证节点就绪，再传入此参数。
+
+```sh
+ATO_HOME="$NODE_STATE" CODEX_HOME="$NODE_CODEX_HOME" sh ./install.sh \
+    --bin-dir "$NODE_BIN" --launch-agent "$NODE_PLIST" --env-wrapper "$EXEC_ENV" \
+    --confirm-wrapper-homes
+```
+
+用拥有该 LaunchAgent 的账号运行，确保服务和安装环境中的 `HOME`、`ATO_HOME`、`CODEX_HOME` 使用相同的绝对路径。稳定启动目录中的 `ato` 如已存在，须与 plist 中的旧程序指向同一文件。直接从不可变发行目录运行的节点可用新的专用启动目录。源码安装、离线安装的 `--activate BIN_DIR` 和直接调用 `activate.sh` 均接受相同的服务参数。后续升级继续传入该声明。可结合 `--macos-local-sign` 使用现有本机签名流程。
+
+先按节点维护手册暂停新分配、确认在途工作已处理且本地数据兼容。由一位操作者在启动定义和配置稳定的窗口执行升级。安装器用 `lsof` 核对当前 PID 的程序及所持有的节点服务锁，以确认它实际使用的 `ATO_HOME`。随后通过 `system runtime-status` 和 `system upgrade-preflight` 检查本地状态，升级和兼容回退期间保留节点原有的本地准入状态。
+
+安装器备份旧二进制及需修改的 plist，停服后将第三个参数改到稳定的 `ato`，保留包装器、私有配置路径和所有角色参数。重载后核对稳定 PID、实际程序、状态目录和监听。候选启动失败时，兼容回退恢复旧启动路径，复用启动重试和就绪检查。若作业无 PID、服务锁无法核实或当前配置与运行实例不符，先在维护窗口核实 `lsof` 访问权限，并按预期配置重载和核对节点，再重新运行安装器。
+
+包装器依赖 launchd 提供的 `PATH` 或其他变量才能通过探测时，请手工切换。在维护窗口用 `packaging/go/install.sh VERSION MANIFEST_SHA256 BUNDLE NEW_PREFIX` 校验并安装到独立前缀。备份 plist 和旧二进制，按原部署方式停服，将第三个参数改为新前缀下的 `ato-go`，保留原工作目录、服务环境和包装器配置。重载后核对节点实例、监听和心跳。若启动失败，在满足兼容回退条件时恢复原定义和旧程序。 [升级与回滚](../../docs/zh/go/operator/go-release.md#通过环境包装器升级-macos-节点)
+
+#### 其他服务与恢复
+
 Linux 会检查当前 systemd 用户管理器的活动 unit，核对直接启动的可执行文件和环境。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加检查。多个实例共享启动路径、影响 ATO 的动态脚本以及 systemd 的 `EnvironmentFile` 或执行环境覆盖需要先明确实际归属。系统级服务、其他账号、容器和集群按运行手册切换。 [升级与回滚](../../docs/zh/go/operator/go-release.md)
 
 Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总线不可用时，先恢复查询能力。独立核实当前账号没有运行或待自动重启的服务使用这些启动路径后，可以传 `--no-services` 记录这项确认。查询成功时切换器仍检查已发现的服务。没有旧启动文件、状态或显式服务的首次安装可在无总线环境进行。

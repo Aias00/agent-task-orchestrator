@@ -3,7 +3,7 @@ set -euo pipefail
 packaging=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$packaging/common.sh"
 
-[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...]'
+[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--macos-local-sign] [--launch-agent PLIST [--env-wrapper EXEC --confirm-wrapper-homes] | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...]'
 prefix=$4
 activate_dir=
 if (( $# > 4 )); then
@@ -32,11 +32,16 @@ if [[ ! -e $bundle/skills.tar && ! -L $bundle/skills.tar ]]; then
 fi
 shift "$shift_count"
 local_sign=0
+env_wrapper=0
 for option in "$@"; do
-    if [[ $option == --macos-local-sign ]]; then
-        [[ $target_os == darwin ]] || die '--macos-local-sign requires macOS'
-        local_sign=1
-    fi
+    case $option in
+        --macos-local-sign)
+            [[ $target_os == darwin ]] || die '--macos-local-sign requires macOS'
+            local_sign=1 ;;
+        --env-wrapper)
+            [[ $target_os == darwin ]] || die '--env-wrapper requires macOS'
+            env_wrapper=1 ;;
+    esac
 done
 check_path "$bundle"
 prepare_destination "$prefix"
@@ -72,6 +77,9 @@ if [[ -n $activate_dir ]]; then
         if ! bash "$activator" --supports-macos-local-sign >/dev/null 2>&1; then
             activator=$packaging/activate.sh
         fi
+    fi
+    if (( env_wrapper )) && ! bash "$activator" --supports-env-wrapper >/dev/null 2>&1; then
+        activator=$packaging/activate.sh
     fi
     bash "$activator" "$destination/ato-go" "$destination/ato-webhook" "$activate_dir" "$@"
 fi

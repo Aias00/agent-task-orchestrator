@@ -15,11 +15,12 @@ signed_launcher_present() {
     return 1
 }
 if [[ $# == 1 && $1 == --supports-macos-local-sign ]]; then exit 0; fi
+if [[ $# == 1 && $1 == --supports-env-wrapper ]]; then exit 0; fi
 if [[ $# == 2 && $1 == --has-macos-local-sign ]]; then
     [[ -e $2/.ato-macos-local-sign || -L $2/.ato-macos-local-sign ]] || signed_launcher_present "$2"
     exit "$?"
 fi
-[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
+[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--macos-local-sign] [--launch-agent PLIST [--env-wrapper EXEC --confirm-wrapper-homes] | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
 candidate=$1
 webhook=$2
 bindir=$3
@@ -29,6 +30,7 @@ mkdir -p "$bindir"
 requested_bindir=$bindir
 bindir=$(cd -P "$bindir" && pwd)
 cli=$bindir/ato
+previous_cli=$cli
 hook=$bindir/ato-webhook
 lock=$bindir/.ato-upgrade.lock
 schema_upgrade=0
@@ -55,6 +57,9 @@ service_running=()
 service_pids=()
 service_births=()
 requested_agents=()
+env_wrapper=
+confirm_wrapper_homes=0
+wrapped_agent=
 requested_units=()
 skill_source=
 skills_dir=
@@ -112,6 +117,10 @@ check_idle() {
             jq -r 'select(.ok == false) | "ATO upgrade preflight: " + .error.code + " " + .error.message' <<< "$response" >&2
             return 1
         fi
+        if [[ -n $wrapped_agent ]]; then
+            printf 'ATO upgrade: the selected node needs compatible local state. Follow the node maintenance procedure before retrying.\n' >&2
+            return 1
+        fi
         directory=${upgrade_backup:-}
         if [[ -z $directory ]]; then directory=$(mktemp -d "$lock/rehearsal.XXXXXXXX") || return 1; fi
         proof=$(rehearse_schema7 "$directory" "${review_args[@]}") || return 1
@@ -137,10 +146,10 @@ check_idle() {
             ($old.Unresolved == null or ($old.Unresolved | sort) == ($new.Unresolved | sort))
          else $old.quiescent == true and ($new.Unresolved | empty_list) end)' >/dev/null
 }
-verified_drained() {
+verified_idle() {
     local snapshot
     snapshot=$(runtime "$1") &&
-        [[ $(admission <<< "$snapshot") == draining ]] && check_idle "$snapshot"
+        [[ $(admission <<< "$snapshot") == "$2" ]] && check_idle "$snapshot"
 }
 
 # Parse only service-manager evidence for the selected account and state home.
@@ -387,12 +396,13 @@ agent_record() {
 }
 agent_pid() { awk '$1=="pid" && $2=="=" && $3~/^[0-9]+$/ {print $3; exit}' <<< "$1"; }
 agent_field() {
-    awk -v key="$2" '
-        {sub(/^[[:space:]]+/, "")}
-        index($0,key)==1 {
-            value=substr($0,length(key)+1)
-            if (sub(/^[[:space:]]+=[[:space:]]/, "", value)) {print value; exit}
-        }' <<< "$1"
+    awk -v key="$2" -v fallback="${3:-}" '
+        NR>1 && NF && !seen {match($0, /^[[:blank:]]*/); indent=substr($0,1,RLENGTH); seen=1}
+        seen && index($0,indent key)==1 {
+            value=substr($0,length(indent key)+1)
+            if (sub(/^[[:blank:]]+=[[:blank:]]?/, "", value)) {print value; found=1; exit}
+        }
+        END {if (!found && fallback != "") print fallback}' <<< "$1"
 }
 process_birth() {
     local output rc
@@ -485,7 +495,7 @@ loaded_launcher() {
             # may also override. The loaded record does not pin its target.
             return 2 ;;
     esac
-    if same_launcher "$agent_command_path" || pinned_only "$agent_command_path"; then return 0; fi
+    if same_launcher "$agent_command_path" || pinned_only "$agent_command_path" || uses_launcher "$args"; then return 0; fi
     if [[ -f $agent_command_path && -r $agent_command_path ]] &&
         head -c 2 "$agent_command_path" | grep -Fx '#!' >/dev/null &&
         mentions_ato_command < "$agent_command_path"; then return 2; fi
@@ -591,17 +601,19 @@ agent_command() {
 agent_plist_fields() {
     local file=$1 key type value config='{}'
     # Other keys may hold plist dates or data that cannot be converted to JSON.
-    for key in Label Program ProgramArguments UserName RootDirectory EnvironmentVariables.HOME EnvironmentVariables.ATO_HOME \
+    for key in Label Program ProgramArguments UserName RootDirectory WorkingDirectory EnvironmentVariables.HOME EnvironmentVariables.ATO_HOME EnvironmentVariables.CODEX_HOME \
         KeepAlive RunAtLoad StartInterval StartCalendarInterval WatchPaths QueueDirectories Sockets MachServices; do
         type=$(plutil -type "$key" "$file" 2>/dev/null) || continue
         case $key:$type in
             ProgramArguments:array)
                 value=$(plutil -extract "$key" json -expect array -o - "$file" 2>/dev/null) || value='{}' ;;
+            KeepAlive:dictionary)
+                value=$(plutil -extract "$key" json -expect dictionary -o - "$file" 2>/dev/null) || return 1 ;;
             KeepAlive:bool|RunAtLoad:bool)
                 value=$(plutil -extract "$key" raw -expect bool -o - "$file" 2>/dev/null) || return 1 ;;
             StartInterval:*|StartCalendarInterval:*|WatchPaths:*|QueueDirectories:*|Sockets:*|MachServices:*)
                 value=true ;;
-            Label:string|Program:string|UserName:string|RootDirectory:string|EnvironmentVariables.*:string)
+            Label:string|Program:string|UserName:string|RootDirectory:string|WorkingDirectory:string|EnvironmentVariables.*:string)
                 value=$(plutil -extract "$key" raw -expect string -n -o - "$file" 2>/dev/null | jq -Rs .) || return 1 ;;
             *) value='{}' ;;
         esac
@@ -611,13 +623,13 @@ agent_plist_fields() {
 }
 
 stage_definition() {
-    local file=$1 config=$2 declared=$3 script=$4 stable=$cli path index slot old new entry
-    [[ $(realpath "$declared") != "$pinned_hook" ]] || stable=$hook
+    local file=$1 config=$2 declared=$3 script=$4 stable=$cli path index slot=${5:-} old new entry args
+    if [[ -z $slot && $(realpath "$declared") == "$pinned_hook" ]]; then stable=$hook; fi
     path=$file
     for entry in "${definition_paths[@]}"; do [[ $entry != "$path" ]] || return 0; done
     [[ -f $path && ! -L $path && -O $path && -w $path ]] || die "cannot update owned ATO service definition $path"
     index=${#definition_paths[@]}; old=$lock/definition-$index.old; new=$lock/definition-$index.new
-    cp -p "$path" "$old" && cp -p "$old" "$new"
+    cp -p "$path" "$old" && cp -p "$old" "$new" || die "cannot back up $path"
     if [[ -n $script ]]; then
         # A wrapper can be shared by another instance. Bind just this plist
         # to a private copy with the same environment and fixed arguments.
@@ -637,11 +649,18 @@ stage_definition() {
         stable=$wrapper_dir/start-$index
         declared=$script
     fi
-    if [[ $(jq -r '.Program // empty' <<< "$config") == "$declared" ]]; then
-        plutil -replace Program -string "$stable" "$new"
+    if [[ -z $slot ]]; then
+        if [[ $(jq -r '.Program // empty' <<< "$config") == "$declared" ]]; then
+            plutil -replace Program -string "$stable" "$new"
+        fi
+        slot=$(jq -r --arg old "$declared" '(.ProgramArguments // []) | index($old) // empty' <<< "$config")
     fi
-    slot=$(jq -r --arg old "$declared" '(.ProgramArguments // []) | index($old) // empty' <<< "$config")
-    if [[ -n $slot ]]; then plutil -replace "ProgramArguments.$slot" -string "$stable" "$new"; fi
+    if [[ -n $slot ]]; then
+        # Replacing a numeric key path can insert an array element on macOS.
+        args=$(jq -ce --argjson slot "$slot" --arg stable "$stable" '.ProgramArguments | .[$slot] = $stable' <<< "$config") ||
+            die "cannot stage launcher arguments for $path"
+        plutil -replace ProgramArguments -json "$args" "$new" || die "cannot update launcher arguments in $path"
+    fi
     cmp -s "$new" "$old" && die "unchanged pinned launcher in $path"
     definition_paths+=("$path")
 }
@@ -652,13 +671,123 @@ swap_definition() {
     tmp=$(mktemp "${path%/*}/.ato-launch.XXXXXXXX") || return 1
     cp -p "$lock/definition-$i.$to" "$tmp" && mv -f "$tmp" "$path" || { rm -f "$tmp"; return 1; }
 }
+# Probe only the three path variables through the explicitly trusted wrapper.
+# Its private config stays with the wrapper. A NUL separator preserves empty
+# values and prevents multiline values from being mistaken for other keys.
+probe_wrapper_homes() {
+    local config=$1 workdir=$2 home=$3 state=$4 codex=$5
+    local -a names=(HOME="$home")
+    if [[ -n $state ]]; then names+=(ATO_HOME="$state"); fi
+    if [[ -n $codex ]]; then names+=(CODEX_HOME="$codex"); fi
+    (cd -P "$workdir" && env -i "${names[@]}" \
+        "$env_wrapper" "$config" /bin/sh -c 'printf "%s\0" "$HOME" "$ATO_HOME" "$CODEX_HOME"') 2>/dev/null |
+        jq -Rse --arg home "$HOME" --arg state "${ATO_HOME:-}" --arg codex "${CODEX_HOME:-}" '
+            split("\u0000") |
+            . == [$home, $state, $codex, ""] and
+            (.[0:3] | all(startswith("/") and (test("[[:cntrl:]]") | not)))' >/dev/null
+}
+
+agent_uses_executable() {
+    local real
+    real=$(realpath "$2") || return 1
+    lsof -nP -a -p "$1" -d txt -Fn 2>/dev/null | grep -Fx "n$real" >/dev/null
+}
+
+# node serve keeps this lease open while bound. Match its file descriptor
+# by inode so the check works through aliases such as /var and /private/var.
+agent_uses_node_state() {
+    local state=$state_home/v2 witness
+    if [[ ! -e $state/ato.db && -e $state_home/tasks.db ]]; then state=$state_home; fi
+    witness=$state/cluster-node/service.lock
+    [[ -f $witness && ! -L $witness ]] &&
+        lsof -nP -a -p "$1" -Ff "$witness" 2>/dev/null |
+        awk '/^f[0-9]+$/ {found=1} END {exit !found}'
+}
+
+verify_wrapped_agent() {
+    local file=$1 label=$2 config=$3 record=$4 wrapper_config target pid birth real workdir
+    jq -e --arg wrapper "$env_wrapper" '
+        (.Program // $wrapper) == $wrapper and
+        (.ProgramArguments | type == "array" and .[0] == $wrapper and .[3:5] == ["node","serve"] and
+            all(type == "string" and length > 0 and (test("^[[:space:]]|[[:cntrl:]]") | not)))' <<< "$config" >/dev/null ||
+        die "expected $label to run the declared wrapper as EXEC CONFIG ATO node serve ..."
+    wrapper_config=$(jq -r '.ProgramArguments[1]' <<< "$config")
+    target=$(jq -r '.ProgramArguments[2]' <<< "$config")
+    [[ $wrapper_config == /* && -f $wrapper_config && -r $wrapper_config && $target == /* && -f $target && -x $target ]] ||
+        die "expected a readable absolute wrapper config and an executable absolute ATO path for $label"
+    [[ $(agent_field "$record" program) == "$env_wrapper" && $(agent_field "$record" path) == "$file" &&
+        $(agent_arguments "$record") == "$(jq -r '.ProgramArguments[]' <<< "$config")" ]] ||
+        die "loaded definition for $label differs from $file; reload the intended definition before upgrading"
+    # launchctl omits the working directory when the job uses the default (/).
+    # Relative role arguments must resolve from the same directory after reload.
+    workdir=$(jq -er 'if has("WorkingDirectory") then .WorkingDirectory else "/" end |
+        strings | select(startswith("/") and (test("[[:cntrl:]]") | not))' <<< "$config") &&
+        [[ $workdir == "$(agent_field "$record" 'working directory' /)" && -d $workdir && -x $workdir ]] ||
+        die "cannot verify WorkingDirectory for $label; reload the intended definition and verify node readiness before upgrading"
+    real=$(realpath "$target") || die "cannot resolve the old ATO path for $label"
+    if [[ -e $cli || -L $cli ]]; then
+        [[ $cli -ef $target ]] || die "$label uses a different ATO binary from $cli; select the matching launcher directory or a dedicated empty one"
+    fi
+    [[ $("$target" --version) == 'ato '* ]] || die "cannot verify the old ATO version for $label"
+    jq -e '.RunAtLoad == true or .KeepAlive == true or (.KeepAlive | type == "object" and length > 0)' <<< "$config" >/dev/null ||
+        die "$label needs RunAtLoad or KeepAlive for automatic activation; follow the node maintenance procedure for this job"
+    pid=$(agent_pid "$record")
+    [[ $pid =~ ^[1-9][0-9]*$ && $(agent_field "$record" state) == running ]] &&
+        birth=$(process_birth "$pid") ||
+        die "$label has no running node PID; start it with the intended configuration and verify it is ready before upgrading"
+    agent_uses_executable "$pid" "$real" ||
+        die "cannot verify the running executable for $label; reconcile the loaded process before upgrading"
+    probe_wrapper_homes "$wrapper_config" "$workdir" "$(agent_env "$record" HOME || printf '%s' "$login_home")" \
+        "$(agent_env "$record" ATO_HOME)" "$(agent_env "$record" CODEX_HOME)" &&
+    probe_wrapper_homes "$wrapper_config" "$workdir" \
+        "$(jq -r --arg default "$domain_home" '.EnvironmentVariables.HOME // $default' <<< "$config")" \
+        "$(jq -r --arg default "$domain_state" '.EnvironmentVariables.ATO_HOME // $default' <<< "$config")" \
+        "$(jq -r --arg default "$domain_codex" '.EnvironmentVariables.CODEX_HOME // $default' <<< "$config")" ||
+        die "cannot verify HOME, ATO_HOME and CODEX_HOME for $label; match the install environment to the wrapper and confirm it can exec the HOME probe"
+    agent_uses_node_state "$pid" && [[ $(process_birth "$pid") == "$birth" ]] ||
+        die "cannot verify the live ATO_HOME for $label from its node service lock; verify lsof access and reload the node with the intended configuration before retrying"
+    # Both probes run the current wrapper config. The service lock witnesses
+    # ATO_HOME, but launchd cannot report the HOME or CODEX_HOME set by exec.
+    (( confirm_wrapper_homes )) ||
+        die "confirm the running $label uses the current wrapper configuration's HOME and CODEX_HOME, or reload it with that configuration and verify readiness. Then rerun with --confirm-wrapper-homes"
+    previous_cli=$target
+    pinned_cli=$real
+    wrapped_agent=$file
+    inspect_agent_origin "$file" "$label" "$label"
+    if [[ $target != "$cli" ]]; then
+        cp -p "$real" "$lock/old-wrapped-ato" || die "cannot back up the old ATO for $label"
+        stage_definition "$file" "$config" "$target" "" 2
+    fi
+    add_service "$label" "$file" yes "$pid" "$birth"
+}
+
+add_loaded_agent() {
+    local file=$1 label=$2 config=$3 record=$4 pid birth running
+    pid=$(agent_pid "$record")
+    birth=
+    running=no
+    if [[ -n $pid ]]; then
+        birth=$(process_birth "$pid") || die "cannot witness running process for $label; retry once it settles"
+        # Scheduled and event-triggered jobs may legitimately exit after reload.
+        if jq -e '(.KeepAlive != null and .KeepAlive != false) or (.RunAtLoad == true) or
+            (has("StartInterval") or has("StartCalendarInterval") or has("WatchPaths") or
+             has("QueueDirectories") or has("Sockets") or has("MachServices") | not)' <<< "$config" >/dev/null; then running=yes; fi
+    elif jq -e '.KeepAlive == true' <<< "$config" >/dev/null; then
+        # The candidate can repair a service that was already crash-looping.
+        # Require the same PID and listener readiness as a healthy KeepAlive job.
+        running=yes
+    fi
+    add_service "$label" "$file" "$running" "$pid" "$birth"
+}
+
 add_agent() {
-    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path pid birth running args arg relevant=0 script= was_pinned=0
+    local file=$1 explicit=$2 config label record rc program declared loaded home path cfg_home cfg_path args arg relevant=0 script= was_pinned=0
     local agent_command_path agent_wrapper_home agent_wrapper_state agent_script
     local -a argv loaded_argv
     [[ $os == Darwin && $file == /* && -f $file ]] || die "expected an absolute LaunchAgent plist: $file"
+    if (( ! explicit )) && [[ -n $wrapped_agent && $file -ef $wrapped_agent ]]; then return 0; fi
     if ! config=$(plutil -convert json -o - "$file" 2>/dev/null); then
-        (( ! explicit )) || die "cannot inspect $file"
+        (( ! explicit )) || [[ -n $env_wrapper ]] || die "cannot inspect $file"
         config=$(agent_plist_fields "$file") || config='{}'
     fi
     args=$(jq -r 'objects | ([.Program] + (.ProgramArguments | arrays // []))[] | strings' <<< "$config")
@@ -673,11 +802,15 @@ add_agent() {
     if (( explicit )) && [[ ! $label =~ ^[a-zA-Z0-9._-]+$ ]]; then
         die "invalid LaunchAgent label in $file"
     fi
-    if (( headless )); then return 0; fi
+    if (( headless )); then
+        [[ -z $env_wrapper ]] || die 'load the selected LaunchAgent in the current GUI domain before using --env-wrapper'
+        return 0
+    fi
     if record=$(agent_record "$domain/$label"); then :
     else
         rc=$?
         if (( rc == 3 )); then
+            if (( explicit )) && [[ -n $env_wrapper ]]; then die "load $label in $domain before using --env-wrapper"; fi
             inspect_agent_origin "$file" "$label"
             return 0
         fi
@@ -697,6 +830,10 @@ add_agent() {
     jq -e '(.UserName // "") == "" and (.RootDirectory // "") == "" and
         ((.ProgramArguments // []) | type == "array" and all(type == "string" and (test("[\\n\\r]") | not)))' <<< "$config" >/dev/null ||
         die "cannot establish execution environment for $label"
+    if (( explicit )) && [[ -n $env_wrapper ]]; then
+        verify_wrapped_agent "$file" "$label" "$config" "$record"
+        return
+    fi
     program=$(jq -er '.Program // .ProgramArguments[0] | strings' <<< "$config") || die "missing program for $label"
     args=$(jq -r '(.ProgramArguments // [])[1:][]' <<< "$config")
     argv=()
@@ -706,7 +843,7 @@ add_agent() {
     script=$agent_script
     if pinned_only "$declared"; then was_pinned=1; fi
     (( was_pinned )) || same_launcher "$declared" ||
-        die "cannot verify the launcher and ATO_HOME for $label; unload it and reconcile its wrapper before upgrading"
+        die "cannot verify the launcher and ATO_HOME for $label; select a compatible wrapper with --launch-agent and --env-wrapper or reconcile the startup definition"
     cfg_home=$agent_wrapper_home
     cfg_path=$agent_wrapper_state
 
@@ -741,23 +878,8 @@ add_agent() {
     if [[ -n $cfg_home ]]; then home=${cfg_home#*=}
     elif ! jq -e '.EnvironmentVariables | objects | has("HOME")' <<< "$config" >/dev/null; then home=$domain_home; fi
     require_home "$label after reload" "$home" "$path"
-
-    pid=$(agent_pid "$record")
-    birth=
-    running=no
-    if [[ -n $pid ]]; then
-        birth=$(process_birth "$pid") || die "cannot witness running process for $label; retry once it settles"
-        # Scheduled and event-triggered jobs may legitimately exit after reload.
-        if jq -e '(.KeepAlive != null and .KeepAlive != false) or (.RunAtLoad == true) or
-            (has("StartInterval") or has("StartCalendarInterval") or has("WatchPaths") or
-             has("QueueDirectories") or has("Sockets") or has("MachServices") | not)' <<< "$config" >/dev/null; then running=yes; fi
-    elif jq -e '.KeepAlive == true' <<< "$config" >/dev/null; then
-        # The candidate can repair a service that was already crash-looping.
-        # Require the same PID and listener readiness as a healthy KeepAlive job.
-        running=yes
-    fi
     if (( was_pinned )); then stage_definition "$file" "$config" "$declared" "$script"; fi
-    add_service "$label" "$file" "$running" "$pid" "$birth"
+    add_loaded_agent "$file" "$label" "$config" "$record"
 }
 account_home() {
     local name line
@@ -842,10 +964,16 @@ add_unit() {
 # A serve process can spend its entire PID stability interval validating Git
 # repositories before it opens a listener. Inspect the owning process.
 agent_listening() {
-    local record=$1 pid=$2 arg launcher=0 server=0 next_uds=0 uds=
-    local script command_line pattern
+    local record=$1 pid=$2 wrapped_target=$3 arg launcher=0 server=0 next_uds=0 uds=
+    local script command_line pattern args
     script=$(agent_field "$record" program)
-    if [[ $script == /* ]] && wrapper_launcher "$script" >/dev/null; then
+    args=$(agent_arguments "$record")
+    if [[ -n $wrapped_target ]]; then
+        [[ $script == "$env_wrapper" && $(sed -n '3p' <<< "$args") == "$wrapped_target" ]] &&
+            agent_uses_executable "$pid" "$wrapped_target" && agent_uses_node_state "$pid" || return 1
+        server=1
+        args=$(sed '1,5d' <<< "$args")
+    elif [[ $script == /* ]] && wrapper_launcher "$script" >/dev/null; then
         command_line=$(awk '/^exec / {print}' "$script")
         pattern='^exec ("[^"]+"|[^ ]+) serve( |$)'
         [[ $command_line =~ $pattern ]] || return 0
@@ -861,7 +989,7 @@ agent_listening() {
             [[ $arg == serve ]] || return 0
             server=1
         elif same_launcher "$arg"; then launcher=1; fi
-    done <<< "$(agent_arguments "$record")"
+    done <<< "$args"
     (( server )) || return 0
     if [[ -n $uds ]]; then
         lsof -nP -a -p "$pid" -U -Fn | grep -Fx "n$uds" >/dev/null
@@ -870,8 +998,40 @@ agent_listening() {
     fi
 }
 
+wait_for_agent() {
+    local target=$1 i=$2 wrapped_target=$3 record pid birth pass stable=0 previous=
+    for ((pass=0;pass<50;pass++)); do
+        if record=$(agent_record "$target"); then
+            if [[ ${service_running[i]} == no ]]; then
+                case $(agent_field "$record" state) in
+                    'not running'|waiting|running)
+                        service_pids[i]=$(agent_pid "$record")
+                        if [[ -n ${service_pids[i]} ]]; then
+                            service_births[i]=$(process_birth "${service_pids[i]}") || return 1
+                        fi
+                        return 0 ;;
+                esac
+            fi
+            pid=$(agent_pid "$record")
+            if [[ -n $pid && $(agent_field "$record" state) == running ]] && birth=$(process_birth "$pid"); then
+                service_pids[i]=$pid
+                service_births[i]=$birth
+                if [[ $pid/$birth != "$previous" ]]; then stable=0; fi
+                previous=$pid/$birth
+                if (( ++stable >= 10 )) && agent_listening "$record" "$pid" "$wrapped_target"; then return 0; fi
+            else
+                stable=0
+            fi
+        fi
+        sleep 0.2
+    done
+    printf 'ATO upgrade: %s did not become ready. Check its launchd logs and repository volume access for the service executable.\n' "$target" >&2
+    return 1
+}
+
 unit_action() {
-    local action=$1 i=$2 target record rc pid birth now pass stable=0 previous= stop_passes=350 exit_timeout
+    local action=$1 i=$2 target record rc pid birth now pass stop_passes=350 exit_timeout
+    local wrapped_target= bootstrapped=0
     if [[ $os == Darwin ]]; then
         target=$domain/${service_ids[i]}
         if [[ $action == stop ]]; then
@@ -906,7 +1066,8 @@ unit_action() {
             done
             return 1
         fi
-        if record=$(agent_record "$target"); then :; else
+        if [[ ${service_files[i]} == "$wrapped_agent" ]]; then wrapped_target=${3:-$cli}; fi
+        if agent_record "$target" >/dev/null; then :; else
             rc=$?
             [[ $rc == 3 ]] || return 1
             # A signal can arrive after bootout and before the exit witness.
@@ -915,34 +1076,16 @@ unit_action() {
             service_pids[i]=
             service_births[i]=
             launchctl bootstrap "$domain" "${service_files[i]}" || return 1
+            bootstrapped=1
         fi
-        for ((pass=0;pass<50;pass++)); do
-            if record=$(agent_record "$target"); then
-                if [[ ${service_running[i]} == no ]]; then
-                    case $(agent_field "$record" state) in
-                        'not running'|waiting|running)
-                            service_pids[i]=$(agent_pid "$record")
-                            if [[ -n ${service_pids[i]} ]]; then
-                                service_births[i]=$(process_birth "${service_pids[i]}") || return 1
-                            fi
-                            return 0 ;;
-                    esac
-                fi
-                pid=$(agent_pid "$record")
-                if [[ -n $pid && $(agent_field "$record" state) == running ]] && birth=$(process_birth "$pid"); then
-                    service_pids[i]=$pid
-                    service_births[i]=$birth
-                    if [[ $pid/$birth != "$previous" ]]; then stable=0; fi
-                    previous=$pid/$birth
-                    if (( ++stable >= 10 )) && agent_listening "$record" "$pid"; then return 0; fi
-                else
-                    stable=0
-                fi
-            fi
-            sleep 0.2
-        done
-        printf 'ATO upgrade: %s did not become ready. Check its launchd logs and repository volume access for the service executable.\n' "$target" >&2
-        return 1
+        if [[ $action == retry && ${service_running[i]} == yes ]]; then
+            # A failed bootstrap can leave the job unloaded. Once a retry
+            # loads it, give its automatic start time to become ready.
+            if (( bootstrapped )) && wait_for_agent "$target" "$i" "$wrapped_target"; then return 0; fi
+            launchctl kickstart "$target" >/dev/null 2>&1 || :
+        fi
+        wait_for_agent "$target" "$i" "$wrapped_target"
+        return
     fi
     if [[ $action == stop ]]; then
         systemctl --user stop "${service_ids[i]}" &&
@@ -956,13 +1099,10 @@ unit_action() {
 }
 
 start_service() {
-    local i=$1
-    if unit_action start "$i"; then return 0; fi
+    local i=$1 expected_cli=${2:-$cli}
+    if unit_action start "$i" "$expected_cli"; then return 0; fi
     printf 'ATO upgrade: retrying service %s.\n' "${service_ids[i]}" >&2
-    if [[ $os == Darwin && ${service_running[i]} == yes ]]; then
-        launchctl kickstart "$domain/${service_ids[i]}" >/dev/null 2>&1 || :
-    fi
-    unit_action start "$i"
+    unit_action retry "$i" "$expected_cli"
 }
 restore_launchers() {
     local n name saved
@@ -1027,7 +1167,7 @@ finish_migrated_runtime() {
 }
 
 finish() {
-    local rc=$? n failed=0 snapshot source_schema
+    local rc=$? n i failed=0 snapshot source_schema
     trap - EXIT
     trap '' INT TERM HUP
     set +e
@@ -1046,7 +1186,7 @@ finish() {
     fi
     if (( locked && !failed && !committed && rc != 0 )); then
         if (( opening )); then
-            run_json "$cli" system drain --mode drain >/dev/null && verified_drained "$cli" || failed=1
+            run_json "$cli" system drain --mode drain >/dev/null && verified_idle "$cli" draining || failed=1
         fi
         # Stop anything started on the candidate before restoring the launchers.
         for ((n=${#started[@]}-1;n>=0;n--)); do unit_action stop "${started[n]}" || failed=1; done
@@ -1060,15 +1200,22 @@ finish() {
             restore_launchers || failed=1
         fi
         if (( ! failed )); then
-            for ((n=${#stopped[@]}-1;n>=0;n--)); do unit_action start "${stopped[n]}" || failed=1; done
+            for ((n=${#stopped[@]}-1;n>=0;n--)); do
+                i=${stopped[n]}
+                if [[ -n $wrapped_agent && ${service_files[i]} == "$wrapped_agent" ]]; then
+                    start_service "$i" "$previous_cli" || failed=1
+                else
+                    unit_action start "$i" || failed=1
+                fi
+            done
             if (( old_observer )); then
-                run_json "$cli" system observer-start >/dev/null &&
-                    snapshot=$(runtime "$cli") && [[ $(observer_state <<< "$snapshot") == live ]] || failed=1
+                run_json "$previous_cli" system observer-start >/dev/null &&
+                    snapshot=$(runtime "$previous_cli") && [[ $(observer_state <<< "$snapshot") == live ]] || failed=1
             fi
         fi
         if (( restore_admission && ! failed )); then
-            run_json "$cli" system drain --mode open >/dev/null &&
-                snapshot=$(runtime "$cli") && [[ $(admission <<< "$snapshot") == open ]] || failed=1
+            run_json "$previous_cli" system drain --mode open >/dev/null &&
+                snapshot=$(runtime "$previous_cli") && [[ $(admission <<< "$snapshot") == open ]] || failed=1
         fi
     fi
     if (( failed )); then
@@ -1105,11 +1252,15 @@ locked=1
 while (($#)); do
     if [[ $1 == --no-services ]]; then no_services=1; shift; continue; fi
     if [[ $1 == --macos-local-sign ]]; then local_sign=1; shift; continue; fi
+    if [[ $1 == --confirm-wrapper-homes ]]; then confirm_wrapper_homes=1; shift; continue; fi
     (($# >= 2)) && [[ -n $2 ]] || die "missing argument to $1"
     case $1 in
         --closeout) closeout=$2 ;;
         --closeout-sha256) closeout_sha=$2 ;;
         --launch-agent) requested_agents+=("$2") ;;
+        --env-wrapper)
+            [[ -z $env_wrapper ]] || die 'supply --env-wrapper once'
+            env_wrapper=$2 ;;
         --user-unit) requested_units+=("$2") ;;
         --skills-source) skill_source=$2 ;;
         --skills-dir) skills_dir=$2 ;;
@@ -1123,6 +1274,11 @@ done
 [[ $os == Linux || ${#requested_units[@]} == 0 ]] || die '--user-unit requires Linux'
 (( ! no_services || (${#requested_agents[@]} == 0 && ${#requested_units[@]} == 0) )) ||
     die '--no-services cannot be combined with explicit services'
+(( ! confirm_wrapper_homes )) || [[ -n $env_wrapper ]] || die '--confirm-wrapper-homes requires --env-wrapper'
+if [[ -n $env_wrapper ]]; then
+    [[ $os == Darwin && ${#requested_agents[@]} == 1 ]] || die '--env-wrapper requires one explicit --launch-agent on macOS'
+    [[ $env_wrapper == /* && -f $env_wrapper && -x $env_wrapper ]] || die '--env-wrapper requires an absolute executable path'
+fi
 [[ ( -z $skill_source && -z $skills_dir ) || ( -n $skill_source && -n $skills_dir ) ]] ||
     die 'skill source and destination must be specified together'
 [[ ( -z $closeout && -z $closeout_sha ) || ( -n $closeout && $closeout_sha =~ ^[0-9a-f]{64}$ ) ]] ||
@@ -1156,6 +1312,8 @@ if [[ $os == Darwin ]]; then
             login_home=$(account_home) || login_home=
             domain_home=$(launchctl getenv HOME 2>/dev/null) || domain_home=
             domain_state=$(launchctl getenv ATO_HOME 2>/dev/null) || domain_state=
+            domain_codex=
+            if [[ -n $env_wrapper ]]; then domain_codex=$(launchctl getenv CODEX_HOME 2>/dev/null) || domain_codex=; fi
             if [[ -z $domain_home ]]; then domain_home=$login_home; fi
         fi
         for file in "${requested_agents[@]}"; do add_agent "$file" 1; done
@@ -1200,8 +1358,10 @@ elif (( existing || ${#requested_units[@]} )); then
     fi
 fi
 
-[[ -x $cli || ( $existing == 0 && ${#service_ids[@]} == 0 ) ]] ||
+[[ -x $previous_cli || ( $existing == 0 && ${#service_ids[@]} == 0 ) ]] ||
     die "existing launchers or state need the previous CLI at $cli for handover"
+had_predecessor=0
+if [[ -x $previous_cli ]]; then had_predecessor=1; fi
 
 for name in ato ato-webhook; do
     path=$bindir/$name
@@ -1252,14 +1412,14 @@ if [[ -n $skills_dir ]]; then
     fi
 fi
 
-if [[ -x $cli ]]; then
+if (( had_predecessor )); then
     # A restored database may still open on the old CLI but be refused by
     # the candidate. Repair eligible files before testing either runtime.
     if [[ -f $state_home/v2/ato.db || -f $state_home/tasks.db ]] &&
         run_json "$candidate" system upgrade-permissions --confirm | jq -e '.repaired_files > 0' >/dev/null; then
         remember 'repaired private ledger modes'
     fi
-    if response=$("$cli" system runtime-status); then
+    if response=$("$previous_cli" system runtime-status); then
         before=$(jq -es 'select(length == 1 and .[0].ok == true) | .[0].data' <<< "$response") || die 'invalid old runtime report'
     elif jq -e '.error.code == "FORBIDDEN"' <<< "$response" >/dev/null; then
         die 'old runtime still reports FORBIDDEN after checking private database file permissions; check ownership and OS access for this instance'
@@ -1268,32 +1428,36 @@ if [[ -x $cli ]]; then
     observer_state <<< "$before" >/dev/null || die 'cannot establish old Observer state'
     check_idle "$before" || die 'active or unresolved work, or incomplete runtime evidence; reconcile it before retrying'
     remember "original admission: $original"
-    if [[ $original == open ]]; then
+    handover_admission=draining
+    if [[ -n $wrapped_agent ]]; then
+        # The controller has already paused dispatch. The node has no local drain operation.
+        handover_admission=$original
+    elif [[ $original == open ]]; then
         restore_admission=1
         remember 'draining'
-        run_json "$cli" system drain --mode drain >/dev/null || die 'failed to drain old runtime'
+        run_json "$previous_cli" system drain --mode drain >/dev/null || die 'failed to drain old runtime'
     fi
-    verified_drained "$cli" || die 'old runtime did not drain cleanly'
+    verified_idle "$previous_cli" "$handover_admission" || die 'old runtime is busy or its admission state is unexpected'
     for ((i=0;i<${#service_ids[@]};i++)); do
         stopped+=("$i")
         remember "stopping ${service_ids[i]}"
         unit_action stop "$i" || die "failed to unload ${service_ids[i]}"
     done
-    after=$(runtime "$cli") || die 'cannot inspect old Observer'
+    after=$(runtime "$previous_cli") || die 'cannot inspect old Observer'
     observed=$(observer_state <<< "$after") || die 'cannot inspect old Observer'
     if [[ $observed == live ]]; then
         old_observer=1
         remember 'stopping Observer'
-        run_json "$cli" system observer-stop >/dev/null || die 'failed to stop old Observer'
+        run_json "$previous_cli" system observer-stop >/dev/null || die 'failed to stop old Observer'
     fi
-    after=$(runtime "$cli") || die 'cannot verify old Observer'
+    after=$(runtime "$previous_cli") || die 'cannot verify old Observer'
     [[ $(observer_state <<< "$after") == stopped ]] || die 'old Observer still live'
     if (( schema_upgrade )); then
         mkdir -p "$state_home/upgrade-backups"
         upgrade_backup=$(mktemp -d "$state_home/upgrade-backups/schema7.XXXXXXXX")
         remember "standalone schema 7 backup: $upgrade_backup/source"
     fi
-    verified_drained "$cli" || die 'old runtime no longer quiescent'
+    verified_idle "$previous_cli" "$handover_admission" || die 'old runtime is busy or its admission state changed'
 fi
 
 for ((i=0;i<${#definition_paths[@]};i++)); do
@@ -1321,13 +1485,15 @@ if (( schema_upgrade )); then
     run_json "$cli" system migrate --target local --confirm | jq -e '.local == 8' >/dev/null ||
         die 'standalone migration did not confirm schema 8'
 fi
-if [[ -e $lock/old-ato || -L $lock/old-ato ]]; then
-    verified_drained "$cli" || die 'new runtime cannot verify drained state'
+if (( had_predecessor )); then
+    verified_idle "$cli" "$handover_admission" || die 'new runtime cannot verify quiescence and expected admission'
 fi
 for ((n=${#stopped[@]}-1;n>=0;n--)); do
     i=${stopped[n]}
     started+=("$i")
     remember "starting ${service_ids[i]}"
+    # A wrapped node can start a detached Observer before opening its listener.
+    if [[ ${service_files[i]} == "$wrapped_agent" && -n $wrapped_agent ]]; then observer_started=1; fi
     start_service "$i" || die "failed to restart ${service_ids[i]}"
 done
 if ((old_observer)); then
@@ -1338,7 +1504,7 @@ if ((old_observer)); then
     [[ $(observer_state <<< "$after") == live ]] || die 'new Observer not ready'
 fi
 if ((restore_admission)); then
-    verified_drained "$cli" || die 'new runtime changed before reopening admission'
+    verified_idle "$cli" draining || die 'new runtime changed before reopening admission'
     opening=1
     remember 'opening admission'
     run_json "$cli" system drain --mode open >/dev/null
