@@ -127,13 +127,24 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 }
 
 type Control struct {
-	Fence      ports.ParentFence
-	Command    ports.CommandID // Durable cluster command; blank for local controls.
-	Kind       ports.CommandKind
-	Actor      ports.PrincipalID
-	Acceptance *ports.AcceptanceBinding
-	Note       []byte
-	Resolution ports.GitOID
+	Fence          ports.ParentFence
+	Command        ports.CommandID // Durable cluster command; blank for local controls.
+	Kind           ports.CommandKind
+	Actor          ports.PrincipalID
+	Acceptance     *ports.AcceptanceBinding
+	Note           []byte
+	Resolution     ports.GitOID
+	ExpectedResume *ports.ResumeBinding
+}
+
+func ResumeMatches(expected ports.ResumeBinding, epoch ports.Epoch, member *ports.ChildSnapshot) bool {
+	if expected.Epoch == nil || *expected.Epoch != epoch {
+		return false
+	}
+	if member == nil {
+		return expected.Run == nil && expected.Generation == nil
+	}
+	return record.Equal(expected.Run, member.RunID) && record.Equal(expected.Generation, &member.Generation)
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
@@ -187,6 +198,15 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	}
 	switch ctl.Kind {
 	case ports.CommandResume:
+		if expected := ctl.ExpectedResume; expected != nil {
+			var member *ports.ChildSnapshot
+			if name != "" {
+				member = &ch
+			}
+			if !ResumeMatches(*expected, c.snapshot.Epoch, member) {
+				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+			}
+		}
 		if err := e.resume(ctx, c, name); err != nil {
 			return err
 		}
