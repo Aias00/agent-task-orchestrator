@@ -79,6 +79,37 @@ func TestPiBatchLifecycle(t *testing.T) {
 	}
 }
 
+func TestCodexBatchLoopGuardWorkerResult(t *testing.T) {
+	payload := syntheticFixture(t, "codex-loop-guard.txt")
+	a := Adapter{Config: Config{Env: []string{"HOME=" + t.TempDir()},
+		Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}}}
+	a.Exec = recordedExec{workerHelp: ports.ProviderCodex, run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+		output := slices.Index(cmd.Argv, "-o")
+		if output < 0 || output+1 >= len(cmd.Argv) {
+			t.Fatal("Codex batch command did not provide an output path")
+		}
+		if err := os.WriteFile(cmd.Argv[output+1], payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		exit := 0
+		return ports.ProcessResult{
+			Stdout:   []byte(`{"type":"thread.started","thread_id":"fixture-thread"}` + "\n" + `{"type":"turn.completed"}`),
+			Stderr:   []byte("fixture stderr"),
+			ExitCode: &exit,
+			Code:     ok,
+			Cleanup:  ports.ProcessExited,
+		}, nil
+	}}
+
+	result, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCodex, ports.WorkerBatch))
+	if err != nil || result.Status != ports.WorkerFailed || result.Blocker != string(ports.ErrWorkerLoopDetected) ||
+		result.Termination == nil || result.Termination.Code != ports.ErrWorkerLoopDetected ||
+		result.Termination.Reason != strings.TrimSpace(string(payload)) || result.Termination.Execution != "unknown" ||
+		result.Termination.SideEffects != "unknown" {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+}
+
 func TestCursorAcceptedFinalEnvelopes(t *testing.T) {
 	assistant := func(value string) string {
 		return string(jsonData(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": value}}}}))

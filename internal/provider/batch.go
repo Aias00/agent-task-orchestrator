@@ -263,8 +263,9 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 }
 
 // codexTerminationDiagnostic accepts only the provider/runtime's stable
-// termination prefixes. Ordinary worker prose that happens to mention tools
-// or interruptions remains an INVALID_PROTOCOL result.
+// termination prefixes and Codex's loop-guard worker-result sentence.
+// Ordinary worker prose that happens to mention tools or interruptions remains
+// an INVALID_PROTOCOL result.
 func codexTerminationDiagnostic(payload, stdout, stderr []byte, runtime ports.WorkerTransport) *ports.WorkerTerminationDiagnostic {
 	for _, raw := range [][]byte{payload, stderr} {
 		for _, line := range bytes.Split(raw, []byte("\n")) {
@@ -288,6 +289,9 @@ func codexTerminationLine(value string, runtime ports.WorkerTransport) *ports.Wo
 	lower := strings.ToLower(text)
 	code := ports.ErrorCode("")
 	switch {
+	case strings.HasPrefix(lower, "this turn was stopped before it reached the model:") &&
+		strings.Contains(lower, "same tool call") && strings.Contains(lower, "same result every time"):
+		code = ports.ErrWorkerLoopDetected
 	case strings.HasPrefix(lower, "worker terminated by loop guard:") &&
 		(strings.Contains(lower, "write_stdin") || strings.Contains(lower, "repeated tool call")):
 		code = ports.ErrWorkerLoopDetected

@@ -62,7 +62,9 @@ report `PROVIDER_EXECUTABLE_MISMATCH`. Failed capability probes report
 Authentication failures are reported by the selected provider during execution.
 
 Codex batch loop-guard and provider-turn interruptions are recorded as typed
-termination diagnostics. The task remains `EXECUTION_UNKNOWN` because a
+termination diagnostics. The loop guard can surface a worker result beginning
+`This turn was stopped before it reached the model`, followed by the repeated
+tool-call explanation. The task remains `EXECUTION_UNKNOWN` because a
 submitted turn does not prove whether a tool side effect completed. Inspect
 the `worker_finished` and `worker_failure_evidence` trace entries for the
 redacted termination reason, runtime, and bounded stdout/stderr context.

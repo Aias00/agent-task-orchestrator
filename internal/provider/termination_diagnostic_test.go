@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -20,6 +21,15 @@ func TestCodexTerminationDiagnosticRecognizesTypedEvidence(t *testing.T) {
 				t.Fatalf("diagnostic = %+v", d)
 			}
 		})
+	}
+}
+
+func TestCodexTerminationDiagnosticRecognizesRealLoopGuardEvidence(t *testing.T) {
+	payload := syntheticFixture(t, "codex-loop-guard.txt")
+	d := codexTerminationDiagnostic(payload, []byte(`{"type":"turn.completed"}`), []byte("stderr"), ports.WorkerBatch)
+	if d == nil || d.Code != ports.ErrWorkerLoopDetected || d.Reason != strings.TrimSpace(string(payload)) ||
+		d.Execution != "unknown" || d.SideEffects != "unknown" {
+		t.Fatalf("diagnostic = %+v", d)
 	}
 }
 

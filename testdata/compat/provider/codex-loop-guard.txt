@@ -1,0 +1,1 @@
+This turn was stopped before it reached the model: the agent ran the same tool call 9 times in a row and got the same result every time (exec {"cmd":"git status --short","workdir":"[REDACTED]"} returned the same result)
