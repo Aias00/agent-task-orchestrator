@@ -1,0 +1,86 @@
+package presentation
+
+import (
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+type workerReceiptView struct {
+	Provider        ports.ProviderKind         `json:"provider"`
+	Protocol        string                     `json:"protocol"`
+	Kind            string                     `json:"kind"`
+	Fact            ports.WorkerDiagnosticFact `json:"fact"`
+	MeasuredVersion string                     `json:"measured_version,omitempty"`
+	Task            ports.TaskID               `json:"task_id"`
+	Run             ports.RunID                `json:"run_id"`
+	Event           ports.EventID              `json:"event_id"`
+}
+
+func diagnosticFactAt(f ports.WorkerDiagnosticFact, now time.Time, current bool) ports.WorkerDiagnosticFact {
+	f = contract.WorkerFactAt(f, now)
+	if !current && f.ObservedAt != nil {
+		f.State, f.NextStep = ports.WorkerExpired, "inspect_evidence"
+	}
+	return f
+}
+
+func nodeWorkerDiagnostics(node ports.NodeObservation, now time.Time) map[string]any {
+	rows := contract.PublicWorkerDiagnostics(node.Capabilities.WorkerDiagnostics)
+	for i := range rows {
+		r := &rows[i]
+		at := func(f ports.WorkerDiagnosticFact) ports.WorkerDiagnosticFact {
+			return diagnosticFactAt(f, now, node.Current)
+		}
+		r.Installation, r.Preflight = at(r.Installation), at(r.Preflight)
+		r.CLILogin, r.Model, r.Quota = at(r.CLILogin), at(r.Model), at(r.Quota)
+		for j := range r.Sandbox {
+			r.Sandbox[j].Fact = at(r.Sandbox[j].Fact)
+		}
+	}
+	var receipts []workerReceiptView
+	in := node.Capabilities.WorkerReceipts
+	for _, r := range in[:min(len(in), ports.WorkerReceiptLimit)] {
+		r, ok := contract.PublicWorkerReceipt(r)
+		if !ok || r.Node == nil || *r.Node != node.Binding {
+			continue
+		}
+		fact := diagnosticFactAt(r.Fact, now, node.Current && node.Ready)
+		receipts = append(receipts, workerReceiptView{r.Provider, r.Protocol, r.Kind, fact, r.MeasuredVersion, r.Task, r.Run, r.EventID})
+	}
+	out := map[string]any{}
+	if len(rows) > 0 {
+		out["workers"] = rows
+		repositories := make([]map[string]any, 0, min(len(node.RepositoryStates), 64))
+		for _, state := range node.RepositoryStates[:min(len(node.RepositoryStates), 64)] {
+			if contract.ValidAlias(string(state.Alias)) {
+				repositories = append(repositories, map[string]any{
+					"alias": state.Alias, "access": nodeRepositoryAccess(state, now, node.Current),
+				})
+			}
+		}
+		if len(repositories) != 0 {
+			out["repositories"] = repositories
+		}
+	}
+	if len(receipts) > 0 {
+		out["run_receipts"] = receipts
+	}
+	if f := node.Capabilities.WorktreeStorage; f != nil && f.Source == ports.WorkerStorageSource {
+		out["worktree_storage"] = diagnosticFactAt(*f, now, node.Current)
+	}
+	return out
+}
+
+func nodeRepositoryAccess(state ports.RepositoryState, now time.Time, current bool) ports.WorkerDiagnosticFact {
+	fact, next := ports.WorkerPassed, "none"
+	switch state.Error {
+	case "", ports.ErrBaseCommitUnavailable:
+	case ports.ErrInvalidRepo:
+		fact, next = ports.WorkerFailedState, "check_repository"
+	default:
+		fact, next = ports.WorkerUnknown, "inspect_evidence"
+	}
+	return diagnosticFactAt(contract.WorkerFact(fact, ports.WorkerRepositorySource, state.ObservedAt, next), now, current)
+}

@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	dshVersion  = "0.2.2-rc.2"
-	dshProvider = "deepseek-official"
-	dshBaseURL  = "https://api.deepseek.com/anthropic"
-	dshResolve  = `
+	dshVersion     = "0.2.2-rc.2"
+	dshMinimumNode = "24.9.0"
+	dshProvider    = "deepseek-official"
+	dshBaseURL     = "https://api.deepseek.com/anthropic"
+	dshResolve     = `
 const {createRequire} = require('node:module');
 const resolve = createRequire(process.argv[1]);
 const packages = ['headless', 'base'].map(id => {
@@ -178,6 +179,10 @@ func overlay(cfg DSHConfig, mode ports.SandboxMode, selection DSHModel) []map[st
 }
 
 func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.WorkerRequest, diagnostic *ports.DSHCapabilityFacts) (ports.SHA256, error) {
+	return a.dshFingerprintWithFacts(ctx, cfg, req, diagnostic, true)
+}
+
+func (a Adapter) dshFingerprintWithFacts(ctx context.Context, cfg DSHConfig, req ports.WorkerRequest, diagnostic *ports.DSHCapabilityFacts, probeIncompatible bool) (ports.SHA256, error) {
 	if a.Exec == nil {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
@@ -214,14 +219,24 @@ func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.Wo
 		headlessVersion, baseVersion = field[string](packages[0], "version"), field[string](packages[1], "version")
 	}
 	if diagnostic != nil {
-		diagnostic.NodeVersion = &node
+		diagnostic.NodeVersion = a.dshPublicVersion(node)
 		diagnostic.HeadlessVersion = a.dshPublicVersion(headlessVersion)
 		diagnostic.BaseVersion = a.dshPublicVersion(baseVersion)
+	}
+	probeVersion := func() (string, error) {
 		cli, err := probe(cfg.Executable, "--version")
+		version := strings.TrimSpace(string(cli))
+		if diagnostic != nil {
+			diagnostic.Version = a.dshPublicVersion(version)
+		}
+		return version, err
+	}
+	var cliVersion string
+	if diagnostic != nil && probeIncompatible {
+		cliVersion, err = probeVersion()
 		if err != nil {
 			return "", err
 		}
-		diagnostic.Version = a.dshPublicVersion(strings.TrimSpace(string(cli)))
 	}
 	version := strings.Split(node, ".")
 	major, errMajor := strconv.Atoi(version[0])
@@ -232,18 +247,14 @@ func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.Wo
 	if len(packages) != 2 || headlessVersion != dshVersion || baseVersion != dshVersion {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	if diagnostic != nil {
-		if diagnostic.Version == nil || *diagnostic.Version != dshVersion {
-			return "", contract.Error(ports.ErrUnsupportedCapability, nil)
-		}
-	} else {
-		cli, err := probe(cfg.Executable, "--version")
+	if diagnostic == nil || !probeIncompatible {
+		cliVersion, err = probeVersion()
 		if err != nil {
 			return "", err
 		}
-		if strings.TrimSpace(string(cli)) != dshVersion {
-			return "", contract.Error(ports.ErrUnsupportedCapability, nil)
-		}
+	}
+	if cliVersion != dshVersion || diagnostic != nil && probeIncompatible && diagnostic.Version == nil {
+		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	headless, base := field[string](packages[0], "file"), field[string](packages[1], "file")
 	lib := filepath.Join(filepath.Dir(headless), "lib")

@@ -176,18 +176,31 @@ func (a Adapter) env(run string) []string {
 }
 
 func regularPath(path string, executable bool) string {
+	resolved, _ := resolveRegularPath(path, executable)
+	return resolved
+}
+
+func resolveRegularPath(path string, executable bool) (string, error) {
 	if !filepath.IsAbs(path) {
-		return ""
+		return "", nil
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() || executable && unix.Access(resolved, unix.X_OK) != nil {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return resolved
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
+	if executable {
+		if err := unix.Access(resolved, unix.X_OK); err != nil {
+			return "", err
+		}
+	}
+	return resolved, nil
 }
 
 func privateDir(path string) error {

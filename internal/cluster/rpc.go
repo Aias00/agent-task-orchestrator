@@ -28,6 +28,7 @@ const maxRPCBytes = 8 << 20
 // Baseline v2 nodes ignore this request header, and baseline controllers
 // strictly decode the response. Expand the typed evidence only on opt-in.
 const repositoryStatesHeader = "Ato-Node-Repository-States"
+const workerDiagnosticsHeader = "Ato-Node-Worker-Diagnostics"
 const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
 const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
@@ -107,7 +108,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil))
 		return
 	}
-	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader} {
+	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader, workerDiagnosticsHeader} {
 		if len(r.Header.Values(key)) > 1 {
 			reply(envelope.Fail(ports.ErrUsage, "", nil))
 			return
@@ -195,8 +196,13 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		data = nodeEvidenceForWire(evidence, r.Header.Get(nodeEvidenceHeader) == workerDetailsV1)
 	}
-	if v, ok := data.(ports.NodeObservation); ok && r.Header.Get(repositoryStatesHeader) != "1" {
-		v.RepositoryStates = nil
+	if v, ok := data.(ports.NodeObservation); ok {
+		if r.Header.Get(repositoryStatesHeader) != "1" {
+			v.RepositoryStates = nil
+		}
+		if r.Header.Get(workerDiagnosticsHeader) != "1" {
+			v.Capabilities = v.Capabilities.WithoutWorkerDiagnostics()
+		}
 		data = v
 	}
 	if !extendedChecks {
@@ -526,6 +532,7 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	req.Header.Set(nodeCapabilitiesHeader, hostCheckV1)
 	if name == "health" {
 		req.Header.Set(repositoryStatesHeader, "1")
+		req.Header.Set(workerDiagnosticsHeader, "1")
 	}
 	if name == "evidence" || name == "workflow_evidence" {
 		req.Header.Set(nodeEvidenceHeader, workerDetailsV1)

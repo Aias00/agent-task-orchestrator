@@ -283,14 +283,19 @@ type CapabilityWitness struct {
 }
 
 type DoctorRequest struct {
+	InspectOnly      bool // Skip executable help probes.
 	ProbeVersions    bool
 	ProbeDSHProvider *SandboxMode // Explicit live probe only.
 }
 
 type DoctorReport struct {
-	Declarations []CapabilityDeclaration
-	Diagnostics  []CapabilityDiagnostic
-	Witnesses    []CapabilityWitness
+	Declarations      []CapabilityDeclaration
+	Diagnostics       []CapabilityDiagnostic
+	Witnesses         []CapabilityWitness
+	WorkerDiagnostics []WorkerDiagnostic        `json:"worker_diagnostics,omitempty"`
+	WorkerReceipts    []WorkerDiagnosticReceipt `json:"worker_receipts,omitempty"`
+	WorktreeStorage   *WorkerDiagnosticFact     `json:"worktree_storage,omitempty"`
+	RepositoryAccess  *WorkerDiagnosticFact     `json:"repository_access,omitempty"`
 }
 
 type ProviderDoctor interface {

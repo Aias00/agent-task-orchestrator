@@ -16,21 +16,21 @@ var (
 	otherAgentBanner = regexp.MustCompile(`(?im)^[ \t]*(?:grok build tui|usage:[ \t]+(?:grok|codex|claude|pi)(?:[ \t].*)?)[ \t\r]*$`)
 )
 
-func (a Adapter) cursorPreflight(ctx context.Context, exe string) (ports.ErrorCode, string) {
+func (a Adapter) cursorPreflight(ctx context.Context, exe string) (ports.ErrorCode, string, string) {
 	help, code := a.probeWorkerHelp(ctx, exe, ports.ProviderCursor, []string{"--help"})
 	if code != ok {
-		return code, probeReason(code)
+		return code, probeReason(code), probeReasonCode(code)
 	}
 	if otherAgentBanner.MatchString(help) {
-		return ports.ErrProviderExecutableMismatch, "help identifies a different provider"
+		return ports.ErrProviderExecutableMismatch, "help identifies a different provider", "identity_mismatch"
 	}
 	if !cursorBanner.MatchString(help) {
-		return ports.ErrProviderProbeFailed, "help is missing the Cursor identity banner"
+		return ports.ErrProviderProbeFailed, "help is missing the Cursor identity banner", "identity_mismatch"
 	}
 	if option := missingHelpOption(help, []string{"--print", "--output-format", "stream-json", "--workspace", "--sandbox", "--mode", "--trust", "--force"}); option != "" {
-		return ports.ErrProviderProbeFailed, "help is missing " + option
+		return ports.ErrProviderProbeFailed, "help is missing " + option, "protocol_mismatch"
 	}
-	return ok, ""
+	return ok, "", "identity_and_protocol_match"
 }
 
 func missingHelpOption(help string, required []string) string {
@@ -53,6 +53,19 @@ func probeReason(code ports.ErrorCode) string {
 		return "help probe stopped"
 	default:
 		return "help probe failed or exceeded its output limit"
+	}
+}
+
+func probeReasonCode(code ports.ErrorCode) string {
+	switch code {
+	case ports.ErrProviderProbeTimeout:
+		return "probe_timeout"
+	case ports.ErrCleanupBlocked:
+		return "cleanup_blocked"
+	case ports.ErrStopped:
+		return "probe_stopped"
+	default:
+		return "probe_failed"
 	}
 }
 
@@ -100,7 +113,7 @@ func (a Adapter) probeExecutable(ctx context.Context, exe string, kind ports.Pro
 	}
 }
 
-func (a Adapter) workerPreflight(ctx context.Context, exe string, kind ports.ProviderKind, transport ports.WorkerTransport) (ports.ErrorCode, string) {
+func (a Adapter) workerPreflight(ctx context.Context, exe string, kind ports.ProviderKind, transport ports.WorkerTransport) (ports.ErrorCode, string, string) {
 	if kind == ports.ProviderCursor {
 		return a.cursorPreflight(ctx, exe)
 	}
@@ -126,24 +139,24 @@ func (a Adapter) workerPreflight(ctx context.Context, exe string, kind ports.Pro
 		banner = piBanner
 		required = append(slices.Clone(args[:len(args)-1]), "--print", "--mode", "json", "--tools", "--extension", "--session")
 	default:
-		return ports.ErrUnsupportedCapability, "unsupported worker provider"
+		return ports.ErrUnsupportedCapability, "unsupported worker provider", "protocol_mismatch"
 	}
 	help, code := a.probeWorkerHelp(ctx, exe, kind, args)
 	if code != ok {
-		return code, probeReason(code)
+		return code, probeReason(code), probeReasonCode(code)
 	}
 	if !banner.MatchString(help) {
 		for _, identity := range workerHelpIdentities {
 			if identity.kind != kind && identity.pattern.MatchString(help) {
-				return ports.ErrProviderExecutableMismatch, "expected " + string(kind) + " CLI identity"
+				return ports.ErrProviderExecutableMismatch, "expected " + string(kind) + " CLI identity", "identity_mismatch"
 			}
 		}
-		return ports.ErrProviderProbeFailed, "help is missing the expected " + string(kind) + " CLI banner"
+		return ports.ErrProviderProbeFailed, "help is missing the expected " + string(kind) + " CLI banner", "protocol_mismatch"
 	}
 	if option := missingHelpOption(help, required); option != "" {
-		return ports.ErrProviderProbeFailed, "help is missing " + option
+		return ports.ErrProviderProbeFailed, "help is missing " + option, "protocol_mismatch"
 	}
-	return ok, ""
+	return ok, "", "identity_and_protocol_match"
 }
 
 var (

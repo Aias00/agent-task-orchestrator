@@ -3,6 +3,8 @@ package record
 import (
 	"slices"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -23,6 +25,42 @@ func PublicCapabilities(r ports.DoctorReport, node ports.NodeBinding) ports.Doct
 	for i := range out.Diagnostics {
 		out.Diagnostics[i].Path = nil
 		out.Diagnostics[i].Detail = ""
+		if version := out.Diagnostics[i].Version; version != nil {
+			out.Diagnostics[i].Version = nil
+			if token := contract.ReportedWorkerVersion(version); token != "" {
+				out.Diagnostics[i].Version = &token
+			}
+		}
+	}
+	out.WorkerDiagnostics = contract.PublicWorkerDiagnostics(r.WorkerDiagnostics)
+	if r.WorktreeStorage != nil && r.WorktreeStorage.Source == ports.WorkerStorageSource {
+		f := contract.PublicWorkerFact(*r.WorktreeStorage)
+		out.WorktreeStorage = &f
+	}
+	if node == (ports.NodeBinding{}) && r.RepositoryAccess != nil {
+		f := contract.PublicWorkerFact(*r.RepositoryAccess)
+		out.RepositoryAccess = &f
+	}
+	for _, receipt := range r.WorkerReceipts[:min(len(r.WorkerReceipts), ports.WorkerReceiptLimit)] {
+		receipt, ok := contract.PublicWorkerReceipt(receipt)
+		if !ok {
+			continue
+		}
+		if node == (ports.NodeBinding{}) {
+			if receipt.Node != nil || receipt.Repository != "" {
+				continue
+			}
+		} else {
+			if receipt.Node == nil || *receipt.Node != node || node.Instance == "" || !contract.ValidAlias(string(receipt.Repository)) {
+				continue
+			}
+			receipt.Node = &node
+		}
+		if receipt.Generation != nil {
+			generation := *receipt.Generation
+			receipt.Generation = &generation
+		}
+		out.WorkerReceipts = append(out.WorkerReceipts, receipt)
 	}
 	for _, w := range r.Witnesses {
 		if !BoundCapability(w, node) {

@@ -31,6 +31,7 @@ type NodeObserver struct {
 	Runtime          func(context.Context) (ports.RuntimeInstance, error)
 	Capabilities     func(context.Context) (ports.DoctorReport, error)
 	Witnesses        CapabilityStore
+	WorkerReceipts   func(context.Context, ports.NodeBinding) ([]ports.WorkerDiagnosticReceipt, error)
 }
 
 func (o NodeObserver) Observe(ctx context.Context) (ports.NodeObservation, error) {
@@ -56,6 +57,14 @@ func (o NodeObserver) Observe(ctx context.Context) (ports.NodeObservation, error
 		report.Witnesses, err = o.Witnesses.CapabilityWitnesses(ctx, o.Binding)
 		if err != nil {
 			return v, err
+		}
+	}
+	if o.WorkerReceipts != nil {
+		readCtx, cancel := context.WithTimeout(ctx, time.Second)
+		receipts, readErr := o.WorkerReceipts(readCtx, o.Binding)
+		cancel()
+		if readErr == nil {
+			report.WorkerReceipts = receipts
 		}
 	}
 	v.Capabilities = record.PublicCapabilities(report, o.Binding)
