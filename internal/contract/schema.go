@@ -28,8 +28,11 @@ func submissionSchema(cluster bool) object {
 		"covers_parent": combine(arrayRule(memberRule, 1, 64), object{"uniqueItems": true}),
 	})
 	parentWorker := withCriterionProperties(dagWorker, object{"final_only": object{"type": "boolean", "const": true}})
+	consumption := schema(object{"child_key": memberRule, "deliverable": memberRule}, "child_key", "deliverable")
 	childProps := object{"child_key": memberRule, "depends_on": combine(arrayRule(memberRule, 0, 64), object{"uniqueItems": true}),
-		"worker_contract": childWorker, "reviewer": fields["reviewer"]}
+		"worker_contract": childWorker, "reviewer": fields["reviewer"],
+		"deliverables": combine(arrayRule(memberRule, 0, 64), object{"uniqueItems": true}),
+		"consumes":     combine(arrayRule(consumption, 0, 64), object{"uniqueItems": true})}
 	childReq := []string{"child_key", "depends_on", "worker_contract"}
 	parentProps := object{"schema_version": fields["schema_version"], "repo": fields["repo"], "base_ref": fields["base_ref"],
 		"worker_contract": parentWorker, "reviewer": fields["reviewer"], "guardrails": fields["guardrails"],

@@ -34,6 +34,11 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 	preview := object{"valid": true, "role": "parent", "repo": repo,
 		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel,
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
+	graph, err := ParentDependencyGraph(d)
+	if err != nil {
+		return nil, err
+	}
+	preview["dependency_graph"] = graph
 	if d.Integration == nil {
 		order := make([]string, 0, len(d.Children))
 		for _, child := range d.Children {
@@ -173,7 +178,7 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	atSelectedNode := cluster && (*request.Source.Node == *out.Integration || *request.Source.Node == *out.FinalExecution)
 	for _, item := range children {
 		entry, _ := item.(object)
-		if !hasFields(entry, childRequired, []string{"reviewer"}) {
+		if !hasFields(entry, childRequired, []string{"reviewer", "deliverables", "consumes"}) {
 			return ports.ParentDefinition{}, bad
 		}
 		name, _ := entry["child_key"].(string)
@@ -197,6 +202,9 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 			return ports.ParentDefinition{}, err
 		}
 		n := ports.ChildDefinition{Name: name, DependsOn: deps, Spec: child}
+		if err := readChildDeliverables(entry, &n, invalidSpec); err != nil {
+			return ports.ParentDefinition{}, err
+		}
 		if cluster {
 			n.Execution, ok = nodeID(entry["execution_node_id"])
 			if !ok {
@@ -314,6 +322,9 @@ func orderChildren(children []ports.ChildDefinition) ([]ports.ChildDefinition, e
 			out = append(out, byName[name])
 		}
 	}
+	if err := validateDeliverableSources(out, byName); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -325,6 +336,16 @@ func parentObject(parent ports.ParentDefinition) object {
 		node := object{"id": child.Name, "depends_on": child.DependsOn, "spec": child.Spec.Document}
 		if child.Execution != nil {
 			node["node_id"] = *child.Execution
+		}
+		if len(child.Deliverables) != 0 {
+			node["deliverables"] = child.Deliverables
+		}
+		if len(child.Consumes) != 0 {
+			consumes := make([]object, 0, len(child.Consumes))
+			for _, ref := range child.Consumes {
+				consumes = append(consumes, object{"child_key": ref.ChildKey, "deliverable": ref.Deliverable})
+			}
+			node["consumes"] = consumes
 		}
 		nodes = append(nodes, node)
 	}
@@ -410,6 +431,7 @@ func sameParentPlan(a, b ports.ParentDefinition) bool {
 	for i, child := range a.Children {
 		other := b.Children[i]
 		if child.Name != other.Name || !slices.Equal(child.DependsOn, other.DependsOn) ||
+			!slices.Equal(child.Deliverables, other.Deliverables) || !slices.Equal(child.Consumes, other.Consumes) ||
 			child.Execution == nil || other.Execution == nil || *child.Execution != *other.Execution ||
 			!sameCriterionCoverage(child.Spec.Contract.Acceptance, other.Spec.Contract.Acceptance) {
 			return false
@@ -552,10 +574,13 @@ func readFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports
 	for i, item := range items {
 		n, _ := item.(object)
 		deps, ok := textList(n["depends_on"], 64, ValidToken, true)
-		if !ok || !slices.IsSorted(deps) || n["id"] != order[i] || !hasFields(n, nodeRequired, nil) {
+		if !ok || !slices.IsSorted(deps) || n["id"] != order[i] || !hasFields(n, nodeRequired, []string{"deliverables", "consumes"}) {
 			return ports.ParentDefinition{}, bad
 		}
 		child := ports.ChildDefinition{Name: order[i], DependsOn: deps}
+		if err := readChildDeliverables(n, &child, ports.ErrStateCorrupt); err != nil {
+			return ports.ParentDefinition{}, err
+		}
 		childRepo := repo
 		if cluster || placement != nil {
 			child.Execution, ok = nodeID(n["node_id"])
@@ -719,7 +744,7 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 		deps, valid := textList(child["depends_on"], 64, ValidToken, true)
 		name, _ := child["child_key"].(string)
 		execution, assigned := nodeID(child["execution_node_id"])
-		if !hasFields(child, []string{"child_key", "depends_on", "worker_contract", "execution_node_id"}, []string{"reviewer"}) ||
+		if !hasFields(child, []string{"child_key", "depends_on", "worker_contract", "execution_node_id"}, []string{"reviewer", "deliverables", "consumes"}) ||
 			!valid || !assigned || !ValidToken(name) {
 			return ports.ParentDefinition{}, bad
 		}
@@ -729,9 +754,13 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 		if err != nil {
 			return ports.ParentDefinition{}, err
 		}
-		out.Children = append(out.Children, ports.ChildDefinition{
+		def := ports.ChildDefinition{
 			Name: name, DependsOn: deps, Execution: execution, Spec: ports.FrozenSpec{Contract: ports.WorkerContract{Acceptance: criteria}},
-		})
+		}
+		if err := readChildDeliverables(child, &def, invalidSpec); err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		out.Children = append(out.Children, def)
 	}
 	out.Children, err = orderChildren(out.Children)
 	if err != nil {
