@@ -139,7 +139,10 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 	worktreeTask.Repository = ex.Frozen.Repo
 	// A replacement keeps the public task ID and uses a generation-scoped branch.
 	worktreeTask.LocalTaskID = &checkout
-	wt := ports.Worktree{Task: worktreeTask, Path: filepath.Join(b.Git.WorktreesDir, string(checkout)), Ref: "ato/" + string(checkout), Base: ex.Manifest.Base}
+	wt, err := b.Git.ExpectedWorktree(worktreeTask, ex.Manifest.Base)
+	if err != nil {
+		return empty, err
+	}
 	if _, err = os.Lstat(wt.Path); os.IsNotExist(err) {
 		checkoutSpec := ex.Frozen
 		checkoutSpec.Base = ex.Manifest.Base

@@ -342,7 +342,7 @@ func (s *Local) archiveTask(ctx context.Context, id ports.TaskID, member *archiv
 		return out, err
 	}
 	return ports.ArchiveReceipt{TaskID: id, ParentID: saved.Binding.Parent, Generation: saved.Binding.Generation,
-		RunID: saved.Binding.Run, State: end, Path: wt.Path, ArchivePath: fs.Path(saved.Location),
+		RunID: saved.Binding.Run, State: end, Path: wt.Path, ArchivePath: fs.Path(wt, saved.Location),
 		Head: saved.Location.Head, Ref: saved.Binding.Ref}, nil
 }
 

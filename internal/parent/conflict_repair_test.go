@@ -425,8 +425,17 @@ func TestLocalConflictRepairReadyCandidateCannotCrossOwner(t *testing.T) {
 
 func TestLocalConflictRepairReplaysReadyCandidateAndContinues(t *testing.T) {
 	f := repairSetup(t, `{"status":"resolved","files":{"collision.txt":"left\nright\n"}}`, false)
+	custom, err := filepath.EvalSymlinks(t.TempDir())
+	mustRepair(t, err)
+	var target gitops.WorktreeStorage
+	f.git.LocalStorage = &gitops.LocalWorktreeStorage{StateRoot: filepath.Dir(f.path), Current: func() (gitops.WorktreeStorage, error) {
+		return target, nil
+	}}
+	custom = filepath.Join(custom, "storage")
+	target, err = f.git.LocalStorage.Initialize(custom)
+	mustRepair(t, err)
 	f.restart(repairCrash{Parents: f.store})
-	err := f.engine.TickLocal(t.Context(), f.parent)
+	err = f.engine.TickLocal(t.Context(), f.parent)
 	if !errors.Is(err, errRepairCrash) {
 		t.Fatalf("did not interrupt after publishing candidate: %v", err)
 	}
@@ -450,6 +459,13 @@ func TestLocalConflictRepairReplaysReadyCandidateAndContinues(t *testing.T) {
 		if string(data) != want {
 			t.Fatalf("%s = %q", path, data)
 		}
+	}
+	target = gitops.WorktreeStorage{}
+	proofID := record.StableTaskID(f.parent, "repair/"+receipt.Key)
+	proof, err := f.git.ExpectedWorktree(ports.TaskBinding{ID: proofID, Repository: p.Definition.Spec.Repo}, p.Definition.Spec.Base)
+	mustRepair(t, err)
+	if filepath.Dir(proof.Path) != filepath.Join(custom, "worktrees") || filepath.Dir(wt) != f.git.WorktreesDir {
+		t.Fatalf("repair or integration changed placement: proof %s, integration %s", proof.Path, wt)
 	}
 	f.restart(f.store)
 	for i := 0; i < 3; i++ {

@@ -73,7 +73,7 @@ web web-search-deepseek web-deepseek-api web-fetch-http tool-web mcp-resources
 
 func (a Adapter) dshInstallationPath(path, worktree, run string, executable bool) string {
 	path = regularPath(path, executable)
-	if path == "" {
+	if path == "" || a.Config.ManagedWorktreePath != nil && a.Config.ManagedWorktreePath(path) {
 		return ""
 	}
 	protected := []string{worktree, run}

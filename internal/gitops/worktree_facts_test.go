@@ -12,7 +12,7 @@ import (
 func TestLiveWorktreeFactsAreNarrowAndReadOnly(t *testing.T) {
 	t.Setenv("ATO_HOME", t.TempDir())
 	t.Setenv("CODEX_HOME", t.TempDir())
-	_, wt, spec := syntheticRepository(t, false)
+	r, wt, spec := syntheticRepository(t, false)
 	ctx := context.Background()
 	run := func(root string, args ...string) {
 		t.Helper()
@@ -31,7 +31,7 @@ func TestLiveWorktreeFactsAreNarrowAndReadOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.Path, "private-untracked-name"), []byte("private-data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	facts, err := InspectWorktrees(ctx, spec.Repo, func(_ context.Context, path, branch string) (string, string) {
+	facts, err := r.InspectWorktrees(ctx, spec.Repo, func(_ context.Context, path, branch string) (string, string) {
 		if path != wt.Path || branch != wt.Ref {
 			t.Fatalf("wrong managed worktree binding: %q %q", path, branch)
 		}
@@ -43,7 +43,7 @@ func TestLiveWorktreeFactsAreNarrowAndReadOnly(t *testing.T) {
 	for _, f := range facts.Worktrees {
 		switch f.Name {
 		case filepath.Base(wt.Path):
-			if !f.Managed || !f.Locked || f.GitStatus != "dirty" || f.Ancestry != "not_reachable" || f.ATOLedger != "blocked" {
+			if !f.Managed || !f.Locked || f.StorageLock || f.GitStatus != "dirty" || f.Ancestry != "not_reachable" || f.ATOLedger != "blocked" {
 				t.Fatalf("unsafe worktree evidence: %+v", f)
 			}
 		case "candidate":

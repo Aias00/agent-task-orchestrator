@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -133,7 +132,10 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 
 func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports.Worktree, ports.FrozenSpec, error) {
 	task := c.Run.Task
-	wt := ports.Worktree{Task: task, Path: filepath.Join(r.WorktreesDir, string(taskID(task))), Ref: branchName(taskID(task)), Base: c.Expected}
+	wt, err := r.ExpectedWorktree(task, c.Expected)
+	if err != nil {
+		return wt, ports.FrozenSpec{}, err
+	}
 	if c.Ref != branchRef(taskID(task)) || c.Product.Base != c.Expected || c.Product.Branch != wt.Ref || c.Product.Run.RunID != c.Run.RunID ||
 		c.Run.RunID == "" || !oidPattern.MatchString(string(c.Commit)) || !oidPattern.MatchString(string(c.Tree)) {
 		return wt, ports.FrozenSpec{}, failure(ports.ErrInvalidEvidence, "invalid publication candidate binding")

@@ -67,6 +67,7 @@ var errorDescriptions = map[ports.ErrorCode]errorDescription{
 	ports.ErrHostGitConflict:             {4, "The task ref differs from the frozen base and the verified candidate."},
 	ports.ErrHostGitFailed:               {4, "Host Git finalization could not publish the verified product."},
 	ports.ErrLaunchFailed:                {4, "The run failed to start."},
+	ports.ErrWorktreeStorageUnavailable:  {4, "Configured worktree storage is unavailable."},
 	ports.ErrCleanupBlocked:              {4, "Execution cleanup could not be verified."},
 	ports.ErrACPXDeliveryUnknown:         {4, "An ACP review prompt may have been sent. Its outcome is unresolved."},
 	ports.ErrRequestConflict:             {4, "The request key was already used with different arguments."},

@@ -34,12 +34,45 @@ func (r *Repository) policy(ctx context.Context, wt ports.Worktree) (ports.Froze
 func branchName(id ports.TaskID) string { return "ato/" + string(id) }
 func branchRef(id ports.TaskID) string  { return "refs/heads/" + branchName(id) }
 
+// ExpectedWorktree locates a reserved checkout or its historical default path.
+// It does not select the storage root for a new checkout.
+func (r *Repository) ExpectedWorktree(task ports.TaskBinding, base ports.GitOID) (ports.Worktree, error) {
+	wt, _, err := r.expectedWorktree(task, base)
+	return wt, err
+}
+
+func (r *Repository) expectedWorktree(task ports.TaskBinding, base ports.GitOID) (ports.Worktree, WorktreeStorage, error) {
+	id := taskID(task)
+	wt := ports.Worktree{Task: task, Ref: branchName(id), Base: base}
+	var storage WorktreeStorage
+	if !taskPattern.MatchString(string(id)) || !filepath.IsAbs(r.WorktreesDir) ||
+		!filepath.IsAbs(task.Repository.Root) || !filepath.IsAbs(string(task.Repository.Key)) {
+		return wt, storage, failure(ports.ErrBindingChanged, "invalid task worktree binding")
+	}
+	wt.Path = filepath.Join(r.WorktreesDir, string(id))
+	if r.LocalStorage != nil {
+		p, _, err := r.LocalStorage.placement(task)
+		if err != nil {
+			return wt, storage, err
+		}
+		storage = p.Storage
+		if storage.Root != "" {
+			wt.Path = filepath.Join(storage.Root, "worktrees", string(id))
+		}
+	}
+	return wt, storage, nil
+}
+
 func (r *Repository) binding(wt ports.Worktree) error {
-	id := taskID(wt.Task)
-	if !taskPattern.MatchString(string(id)) || !oidPattern.MatchString(string(wt.Base)) ||
-		!filepath.IsAbs(r.WorktreesDir) || !filepath.IsAbs(wt.Task.Repository.Root) || !filepath.IsAbs(string(wt.Task.Repository.Key)) ||
-		wt.Path != filepath.Join(r.WorktreesDir, string(id)) || wt.Ref != branchName(id) {
+	expected, storage, err := r.expectedWorktree(wt.Task, wt.Base)
+	if err != nil {
+		return err
+	}
+	if !oidPattern.MatchString(string(wt.Base)) || wt.Path != expected.Path || wt.Ref != expected.Ref {
 		return failure(ports.ErrBindingChanged, "invalid task worktree binding")
+	}
+	if storage.Root != "" {
+		return r.LocalStorage.available(storage, "worktrees")
 	}
 	return nil
 }
@@ -66,9 +99,12 @@ func verifyRoot(ctx context.Context, root string, repoKey ports.RepoKey) error {
 
 func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec ports.FrozenSpec) (ports.Worktree, error) {
 	id := taskID(task)
-	wt := ports.Worktree{Task: task, Path: filepath.Join(r.WorktreesDir, string(id)), Ref: branchName(id), Base: spec.Base}
-	if err := r.binding(wt); err != nil {
+	wt, _, err := r.expectedWorktree(task, spec.Base)
+	if err != nil {
 		return wt, err
+	}
+	if !oidPattern.MatchString(string(spec.Base)) {
+		return wt, failure(ports.ErrBindingChanged, "invalid task worktree base")
 	}
 	if spec.Repo.Key != task.Repository.Key || spec.Repo.Root != task.Repository.Root {
 		return wt, failure(ports.ErrBindingChanged, "requested repository differs from frozen placement")
@@ -82,7 +118,22 @@ func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec po
 	if err := verifyRoot(ctx, root, task.Repository.Key); err != nil {
 		return wt, err
 	}
-	if err := privateDir(r.WorktreesDir); err != nil {
+	var storage WorktreeStorage
+	if r.LocalStorage != nil {
+		storage, err = r.LocalStorage.reserve(task, filepath.Join(r.WorktreesDir, string(id)))
+		if err != nil {
+			return wt, err
+		}
+	}
+	if storage.Root != "" {
+		wt.Path = filepath.Join(storage.Root, "worktrees", string(id))
+		// Keep the mount in use until Git finishes. Never create a missing custom directory here.
+		dir, err := r.LocalStorage.openStorageDir(storage, "worktrees")
+		if err != nil {
+			return wt, err
+		}
+		defer dir.Close()
+	} else if err := privateDir(r.WorktreesDir); err != nil {
 		return wt, err
 	}
 	if _, err := os.Lstat(wt.Path); err == nil {
@@ -106,6 +157,9 @@ func (r *Repository) Create(ctx context.Context, task ports.TaskBinding, spec po
 		return wt, failure(ports.ErrBindingChanged, "existing task branch differs from the frozen base")
 	}
 	args := []string{"worktree", "add"}
+	if storage.Root != "" {
+		args = append(args, "--lock", "--reason", storageLockReason(storage))
+	}
 	if code == 1 {
 		args = append(args, "-b", wt.Ref, wt.Path, base)
 	} else {
@@ -163,13 +217,9 @@ func (r *Repository) Verify(ctx context.Context, wt ports.Worktree) (ports.Workt
 		return wt, err
 	}
 	// Bind the exact linked checkout, not a repo with a spoofed common dir.
-	gitdir, err := gitText(ctx, wt.Path, nil, "rev-parse", "--absolute-git-dir")
+	gitdir, err := linkedGitDir(ctx, wt)
 	if err != nil {
 		return wt, err
-	}
-	gitdir, err = filepath.EvalSymlinks(gitdir)
-	if err != nil || filepath.Dir(gitdir) != filepath.Join(string(wt.Task.Repository.Key), "worktrees") {
-		return wt, failure(ports.ErrBindingChanged, "linked Git metadata changed")
 	}
 	marker := filepath.Join(wt.Path, ".git")
 	if _, err = readRegular(marker, 64<<10); err != nil {
@@ -192,6 +242,18 @@ func (r *Repository) Verify(ctx context.Context, wt ports.Worktree) (ports.Workt
 	return wt, nil
 }
 
+func linkedGitDir(ctx context.Context, wt ports.Worktree) (string, error) {
+	gitdir, err := gitText(ctx, wt.Path, nil, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	gitdir, err = filepath.EvalSymlinks(gitdir)
+	if err != nil || filepath.Dir(gitdir) != filepath.Join(string(wt.Task.Repository.Key), "worktrees") {
+		return "", failure(ports.ErrBindingChanged, "linked Git metadata changed")
+	}
+	return gitdir, nil
+}
+
 func (r *Repository) Remove(ctx context.Context, wt ports.Worktree) error {
 	if err := r.binding(wt); err != nil {
 		return err
@@ -210,7 +272,17 @@ func (r *Repository) Remove(ctx context.Context, wt ports.Worktree) error {
 	if err != nil {
 		return err
 	}
-	if _, err = git(ctx, root, env, nil, "worktree", "remove", "--force", wt.Path); err != nil {
+	args := []string{"worktree", "remove", "--force"}
+	if filepath.Dir(wt.Path) != r.WorktreesDir {
+		gitdir, err := linkedGitDir(ctx, wt)
+		if err != nil {
+			return err
+		}
+		if r.storageOwnsLock(wt, gitdir) {
+			args = append(args, "--force")
+		}
+	}
+	if _, err = git(ctx, root, env, nil, append(args, wt.Path)...); err != nil {
 		return failure(ports.ErrCleanupBlocked, "Git worktree removal failed")
 	}
 	return nil

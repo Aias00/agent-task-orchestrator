@@ -40,6 +40,38 @@ acceptance, and run outcomes intact, including legacy and mismatched
 products. It works with the current local SQLite schemas and task schema 5
 and parent schema 2 without upgrading either ledger.
 
+## Configure storage for new local worktrees
+
+Use the same `ATO_HOME` for these commands and for task dispatch.
+
+```sh
+ato system worktree-storage get
+ato system worktree-storage set /Volumes/data/ato-local
+ato system worktree-storage reset
+```
+
+Choose an absolute, symlink-free path with an existing parent. On macOS,
+mount the volume before running `set`. ATO can create the final directory.
+An existing directory must be private, owned by the ATO account, and empty
+on first setup. ATO initializes sibling `worktrees` and `worktree-archives`
+directories on that filesystem. `get` reports the selected root and whether
+its storage is available.
+
+A running local scheduler reads the setting when it reserves each new
+checkout. Restart is unnecessary. Existing checkouts and archives keep
+their original locations, including across `reset`. The default root is
+`$ATO_HOME/v2` or `$ATO_HOME` for a classic Go layout. ATO keeps its database,
+artifacts, runtime and notification state in the instance directory. Keep
+`worktree-placements` in the instance backup and keep the storage directory's
+`.ato-worktree-storage` identity file with its checkouts and archives.
+
+When a selected volume is unavailable, new reservations for that volume
+fail with `WORKTREE_STORAGE_UNAVAILABLE`. Reconnect the volume and retry.
+You can select a different root for future checkouts while the old volume is
+unavailable. Tasks on the old volume still require it for checkout operations.
+ATO locks the Git worktree registrations for custom storage so Git can
+preserve them while the volume is disconnected.
+
 ## Unknown external execution
 
 When archive reports `EXECUTION_UNKNOWN`, independently verify that the

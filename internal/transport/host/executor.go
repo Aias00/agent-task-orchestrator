@@ -20,6 +20,7 @@ import (
 var Version = "2.5.0"
 
 type settings struct {
+	WorktreeStorage   gitops.WorktreeStorage  `json:"worktree_storage"`
 	Guest             *platform.GuestSettings `json:"macos_test_guest"`
 	ProgressMinutes   json.RawMessage         `json:"progress_notification_interval_minutes"`
 	Notifications     *bool                   `json:"notifications_enabled"`
@@ -134,6 +135,9 @@ func credentialNames() []string {
 }
 
 func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, adapter provider.Adapter) *runtime.Executor {
+	if git != nil && git.LocalStorage != nil {
+		adapter.Config.ManagedWorktreePath = git.LocalStorage.Contains
+	}
 	workers := make(map[ports.ProviderKind]ports.WorkerAdapter)
 	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi, ports.ProviderDSH} {
 		workers[kind] = adapter

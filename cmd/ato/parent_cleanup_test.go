@@ -112,6 +112,8 @@ fi
 		t.Fatalf("missing %s for %s: %+v", kind, member, report)
 		return ports.ParentCleanupWorktree{}
 	}
+	custom := filepath.Join(f.root, "parent-storage")
+	f.call(t, "system", "worktree-storage", "set", custom)
 	selected := start("cleanup-selected")
 	wait("completed parent", func() bool {
 		if err := services.ParentEngine.TickLocal(ctx, selected); err != nil {
@@ -128,6 +130,13 @@ fi
 	done := parent(selected)
 	child, final := done.Children[0], done.Final
 	childPath := row(child.Task.ID).Worktree.Path
+	integration := record.Get[record.Object](value[record.Object](t, final.Manifest.Document), "integration")
+	for _, path := range []string{childPath, row(final.Task.ID).Worktree.Path, record.Get[string](integration, "worktree_path")} {
+		if filepath.Dir(path) != filepath.Join(custom, "worktrees") {
+			t.Fatalf("running scheduler did not pick up worktree storage: %s", path)
+		}
+	}
+	f.call(t, "system", "worktree-storage", "reset")
 	waitExit := func(member ports.ChildSnapshot) {
 		t.Helper()
 		wait("executor exit", func() bool {
@@ -224,6 +233,9 @@ fi
 	other := start("cleanup-other")
 	parallel := parent(other).Children[0]
 	otherPath := row(parallel.Task.ID).Worktree.Path
+	if filepath.Dir(otherPath) != layout.WorktreesDir {
+		t.Fatalf("running scheduler did not pick up reset: %s", otherPath)
+	}
 	wait("other worker readiness", func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "worker-ready"))
 		return err == nil

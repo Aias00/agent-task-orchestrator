@@ -287,14 +287,18 @@ fi
 `+fixtureWorkerOK)
 	args := f.spec(t, `{"objective":"Edit app.py without touching README","scope":"app.py","authorization":"local fixture","max_attempts":1,
 		"acceptance":[{"id":"check","kind":"command","description":"pass","checks":[["/usr/bin/true"]]}]}`, `,"guardrails":{"protected_paths":["README.md"]}`)
+	custom := filepath.Join(f.root, "custom-storage")
+	f.call(t, "system", "worktree-storage", "set", custom)
 	task := runtimeTaskID(t, f.call(t, append([]string{"run", "--foreground"}, args...)...))
 	blocked := requireRuntimeState(t, f, task, "blocked", ports.ErrGuardrailViolation)
 	f.call(t, "stop", string(task))
 	requireRuntimeState(t, f, task, "stopped", ports.ErrStopped)
 	requireNoError(t, os.WriteFile(filepath.Join(f.root, "repair"), nil, 0600))
+	f.call(t, "system", "worktree-storage", "reset")
 	f.call(t, "resume", string(task), "--foreground")
 	done := requireRuntimeState(t, f, task, "completed", "")
-	if blocked.Spec.Digest != done.Spec.Digest || blocked.Worktree.Path != done.Worktree.Path {
+	if blocked.Spec.Digest != done.Spec.Digest || blocked.Worktree.Path != done.Worktree.Path ||
+		filepath.Dir(done.Worktree.Path) != filepath.Join(custom, "worktrees") {
 		t.Fatal("resume changed frozen binding")
 	}
 }

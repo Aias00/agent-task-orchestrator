@@ -152,7 +152,7 @@ func (r *Repository) InspectCleanup(ctx context.Context, wt ports.Worktree) (Cle
 		s.Committed = nul(raw)
 	}
 	s.Digest, err = cleanupContents(ctx, wt.Path, s.gitdir, "", s.Head)
-	if err == nil && locked {
+	if err == nil && locked && !r.storageOwnsLock(wt, s.gitdir) {
 		err = failure(ports.ErrCleanupBlocked, "cleanup checkout is locked")
 	}
 	return s, err
@@ -320,8 +320,11 @@ func copyCleanupEntry(ctx context.Context, h hash.Hash, root *os.Root, path, dst
 // ArchiveCleanup materializes and checks an independent Git checkout before
 // publishing it. A pending receipt can reuse the same archive after failure.
 func (r *Repository) ArchiveCleanup(ctx context.Context, wt ports.Worktree, parent ports.TaskID, s CleanupSnapshot, commits []ports.GitOID) (string, error) {
+	if err := r.binding(wt); err != nil {
+		return "", err
+	}
 	if !taskPattern.MatchString(string(parent)) || !filepath.IsAbs(r.ArtifactsDir) ||
-		inside(r.ArtifactsDir, wt.Task.Repository.Root) || inside(r.ArtifactsDir, r.WorktreesDir) || !digestPattern.MatchString(string(s.Digest)) {
+		inside(r.ArtifactsDir, wt.Task.Repository.Root) || inside(r.ArtifactsDir, filepath.Dir(wt.Path)) || !digestPattern.MatchString(string(s.Digest)) {
 		return "", failure(ports.ErrBindingChanged, "cleanup archive placement is invalid")
 	}
 	dir := filepath.Join(r.ArtifactsDir, "cleanup", string(parent))

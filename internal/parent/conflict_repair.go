@@ -3,6 +3,7 @@ package parent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,8 +58,10 @@ func selectRepairWorker(repo, worktrees string) string {
 		return ""
 	}
 	for _, root := range []string{repo, worktrees} {
-		root, err = filepath.EvalSymlinks(root)
-		if err != nil {
+		real, err := filepath.EvalSymlinks(root)
+		if err == nil {
+			root = real
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return ""
 		}
 		if relative, err := filepath.Rel(root, path); err != nil || filepath.IsLocal(relative) {
@@ -71,7 +74,13 @@ func selectRepairWorker(repo, worktrees string) string {
 func newConflictRepair(git *gitops.Repository) *conflictRepair {
 	inspect := platform.Inspector{}
 	return &conflictRepair{git: GitIntegration{Git: git}, exec: platform.Executor{Inspector: inspect},
-		inspect: inspect, worker: func(repo string) string { return selectRepairWorker(repo, git.WorktreesDir) }}
+		inspect: inspect, worker: func(repo string) string {
+			program := selectRepairWorker(repo, git.WorktreesDir)
+			if git.LocalStorage != nil && git.LocalStorage.Contains(program) {
+				return ""
+			}
+			return program
+		}}
 }
 
 func repairError(reason ports.ErrorCode) error {
@@ -101,8 +110,10 @@ func (r *conflictRepair) repairWorktrees(ctx context.Context, ex ports.ChildExec
 	spec := ex.Frozen
 	spec.Base, spec.SharedEnvironmentLinks = before, nil
 	id := record.StableTaskID(ex.Parent, "repair/"+key)
-	proof = ports.Worktree{Task: ports.TaskBinding{ID: id, Repository: spec.Repo},
-		Path: filepath.Join(r.git.Git.WorktreesDir, string(id)), Ref: "ato/" + string(id), Base: before}
+	proof, err = r.git.Git.ExpectedWorktree(ports.TaskBinding{ID: id, Repository: spec.Repo}, before)
+	if err != nil {
+		return
+	}
 	if !contract.ValidOID(before) || !contract.ValidOID(incoming) ||
 		record.Get[ports.SHA256](fields, "parent_spec_sha256") != ex.Authority.Definition.Digest {
 		err = repairError("REPAIR_INVALID_EVIDENCE")

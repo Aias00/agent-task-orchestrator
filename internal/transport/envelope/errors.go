@@ -16,7 +16,7 @@ func exitClass(code ports.ErrorCode) int {
 		ports.ErrTaskControlUnsupported, ports.ErrClusterTaskConfigRequired, ports.ErrClusterSchemaMismatch,
 		ports.ErrLocalSchemaMismatch, ports.ErrClusterUnavailable, ports.ErrLeaseLost,
 		ports.ErrNodeUnavailable, ports.ErrNodeProtocolError, ports.ErrNodeTimeout, ports.ErrNodeAuthRequired,
-		ports.ErrNodeIdentityMismatch, ports.ErrNodeCapacity, ports.ErrBaseCommitUnavailable,
+		ports.ErrNodeIdentityMismatch, ports.ErrNodeCapacity, ports.ErrBaseCommitUnavailable, ports.ErrWorktreeStorageUnavailable,
 		ports.ErrArtifactTooLarge, ports.ErrRuntimeHandoverIncompatible, ports.ErrRuntimeDraining,
 		ports.ErrExecutionUnknown, ports.ErrInputDeliveryUnknown, ports.ErrCodexAppUnsupported,
 		ports.ErrBusy, ports.ErrNotResumable, ports.ErrStopped, ports.ErrStaleRequest,

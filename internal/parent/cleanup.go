@@ -107,8 +107,8 @@ func (b LocalBackend) cleanupMember(ctx context.Context, c *checkpoint, ch ports
 				binding.Generation, binding.LocalTaskID = &gen, &id
 				binding.Repository = repo
 			}
-			wt := ports.Worktree{Task: binding, Path: filepath.Join(b.Git.WorktreesDir, string(id)), Ref: "ato/" + string(id), Base: base}
-			w = &cleanupWorktree{worktree: wt, ParentCleanupWorktree: ports.ParentCleanupWorktree{
+			wt, err := b.Git.ExpectedWorktree(binding, base)
+			w = &cleanupWorktree{worktree: wt, invalid: err != nil, ParentCleanupWorktree: ports.ParentCleanupWorktree{
 				ID: id, Task: ch.Task.ID, Member: ch.Task.ChildName, Generation: gen, Kind: kind, Repository: repo.Key, Path: wt.Path, Branch: wt.Ref, Base: base,
 			}}
 			byID[id] = w

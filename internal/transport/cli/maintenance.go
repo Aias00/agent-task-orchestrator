@@ -27,6 +27,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return 0, false
 	}
 	group, action := argv[0], argv[1]
+	if group == "system" && action == "worktree-storage" {
+		return runWorktreeStorage(ctx, opts, argv[2:]), true
+	}
 	if group == "system" && action == "check-worker-test-env" {
 		return runWorkerProbe(ctx, opts, argv[2:]), true
 	}
@@ -99,4 +102,20 @@ func runGuestTest(ctx context.Context, opts Options, argv []string) int {
 	}
 	opts.MCPMode = true
 	return emit(opts, envelope.Fail(result.Code, "", nil))
+}
+
+func runWorktreeStorage(ctx context.Context, opts Options, argv []string) int {
+	if len(argv) == 0 {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Use ato system worktree-storage get, set ABSOLUTE_PATH, or reset.", nil))
+	}
+	var path string
+	switch {
+	case len(argv) == 1 && (argv[0] == "get" || argv[0] == "reset"):
+	case len(argv) == 2 && argv[0] == "set":
+		path = argv[1]
+	default:
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Use ato system worktree-storage get, set ABSOLUTE_PATH, or reset.", nil))
+	}
+	result, err := host.ConfigureWorktreeStorage(ctx, host.LayoutFromEnv(), argv[0], path)
+	return emitValue(opts, result, err)
 }

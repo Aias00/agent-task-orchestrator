@@ -21,9 +21,10 @@ func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 	defer db.close()
 	h := newIngress(db, cfg)
 	facts := gitops.WorktreeFacts{Repo: "tetherd"}
-	for i := 1; i <= 9; i++ {
+	for i := 1; i <= 10; i++ {
 		id := fmt.Sprintf("task-%032x", i)
-		facts.Worktrees = append(facts.Worktrees, gitops.WorktreeFact{Name: id, Branch: "ato/" + id, Head: strings.Repeat("1", 40), Managed: true, GitStatus: "clean", Ancestry: "reachable", ATOLedger: "eligible"})
+		facts.Worktrees = append(facts.Worktrees, gitops.WorktreeFact{Name: id, Branch: "ato/" + id, Head: strings.Repeat("1", 40), Managed: true,
+			GitStatus: "clean", Ancestry: "reachable", ATOLedger: "eligible", Locked: i == 1 || i == 10, StorageLock: i == 1})
 	}
 	var removed []string
 	ato := newSubmitter(cfg.endpoint, cfg.token)
@@ -50,7 +51,7 @@ func TestCleanupUsesDeliveredListAndSkipsChangedHead(t *testing.T) {
 	sendConversation(t, h, "om_list", "oc_example", "", "", "查看可清理的工作树")
 	stepFixture(t, worker.step)
 	stepFixture(t, messaging.step)
-	if len(replies) != 1 || !strings.Contains(replies[0], "9. "+facts.Worktrees[8].Name) {
+	if len(replies) != 1 || !strings.Contains(replies[0], "9. "+facts.Worktrees[8].Name) || strings.Contains(replies[0], facts.Worktrees[9].Name) {
 		t.Fatal(replies)
 	}
 	first := facts.Worktrees[0].Name

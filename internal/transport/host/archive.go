@@ -54,8 +54,8 @@ func ArchiveWorktree(ctx context.Context, layout Layout, caller ports.Caller, re
 		}
 		defer parents.Close()
 	}
-	git := &gitops.Repository{WorktreesDir: filepath.Join(root, "worktrees")}
-	fs := gitops.WorktreeArchive{Repository: git, Directory: filepath.Join(root, "worktree-archives")}
+	git := &gitops.Repository{WorktreesDir: filepath.Join(root, "worktrees"), LocalStorage: localWorktreeStorage(root)}
+	fs := gitops.WorktreeArchive{Repository: git}
 	return store.ArchiveWorktree(ctx, parents, req, fs)
 }
 

@@ -297,7 +297,11 @@ func TestWorktreeArchiveParentLegacyCLI(t *testing.T) {
 	}
 	_, err = os.Stat(old.Path)
 	requireNoError(t, err)
-	archiveCLI(t, f, "", append(args, "--restore")...)
+	f.call(t, "system", "worktree-storage", "set", filepath.Join(f.root, "new-storage"))
+	restored := archiveCLI(t, f, "", append(args, "--restore")...)
+	if restored.Path != wt.Path || restored.ArchivePath != got.ArchivePath {
+		t.Fatalf("legacy restore changed placement: %+v", restored)
+	}
 	for ledger, want := range map[*sql.DB]int{db: 5, parentDB: 2} {
 		var version int
 		requireNoError(t, ledger.QueryRow("PRAGMA user_version").Scan(&version))

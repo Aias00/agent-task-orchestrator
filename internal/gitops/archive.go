@@ -23,8 +23,15 @@ type WorktreeArchive struct {
 
 var archiveName = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
-func (a WorktreeArchive) Path(loc ports.ArchiveLocation) string {
-	return filepath.Join(a.Directory, loc.Name)
+func (a WorktreeArchive) directory(wt ports.Worktree) string {
+	if a.Directory != "" {
+		return a.Directory
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(wt.Path)), "worktree-archives")
+}
+
+func (a WorktreeArchive) Path(wt ports.Worktree, loc ports.ArchiveLocation) string {
+	return filepath.Join(a.directory(wt), loc.Name)
 }
 
 func archiveBindingError() error {
@@ -126,33 +133,38 @@ func archiveText(dir *os.File, name string) (string, error) {
 }
 
 func (a WorktreeArchive) openDirectories(wt ports.Worktree, create bool) (src, vault *os.File, err error) {
-	if a.Repository.binding(wt) != nil || filepath.Dir(a.Directory) != filepath.Dir(a.Repository.WorktreesDir) ||
-		inside(a.Directory, wt.Task.Repository.Root) || inside(a.Directory, string(wt.Task.Repository.Key)) {
+	if err := a.Repository.binding(wt); err != nil {
+		return nil, nil, err
+	}
+	checkoutDir, directory := filepath.Dir(wt.Path), a.directory(wt)
+	if filepath.Dir(directory) != filepath.Dir(checkoutDir) ||
+		inside(directory, wt.Task.Repository.Root) || inside(directory, string(wt.Task.Repository.Key)) {
 		return nil, nil, archiveBindingError()
 	}
-	src, err = openArchiveDir(a.Repository.WorktreesDir)
+	src, err = openArchiveDir(checkoutDir)
 	if err != nil {
 		return nil, nil, archiveBindingError()
 	}
+	source := src
 	defer func() {
 		if err != nil {
-			src.Close()
+			source.Close()
 		}
 	}()
-	if create {
-		state, err := openArchiveDir(filepath.Dir(a.Directory))
+	if create && checkoutDir == a.Repository.WorktreesDir {
+		state, err := openArchiveDir(filepath.Dir(directory))
 		if err != nil {
 			return src, nil, archiveBindingError()
 		}
 		defer state.Close()
-		if err = unix.Mkdirat(int(state.Fd()), filepath.Base(a.Directory), 0700); err != nil && !errors.Is(err, unix.EEXIST) {
+		if err = unix.Mkdirat(int(state.Fd()), filepath.Base(directory), 0700); err != nil && !errors.Is(err, unix.EEXIST) {
 			return src, nil, archiveIOError()
 		}
 		if err = state.Sync(); err != nil {
 			return src, nil, archiveIOError()
 		}
 	}
-	vault, err = openArchiveDir(a.Directory)
+	vault, err = openArchiveDir(directory)
 	if err != nil {
 		return src, nil, archiveBindingError()
 	}
@@ -302,7 +314,7 @@ func (a WorktreeArchive) move(ctx context.Context, wt ports.Worktree, loc ports.
 		return archiveBindingError()
 	}
 
-	name, archived := filepath.Base(wt.Path), a.Path(loc)
+	name, archived := filepath.Base(wt.Path), a.Path(wt, loc)
 	from, to, fromName, toName := src, vault, name, loc.Name
 	if restore {
 		from, to, fromName, toName = vault, src, loc.Name, name

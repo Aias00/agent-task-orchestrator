@@ -185,6 +185,7 @@ const (
 	ErrNodeAuthRequired            ErrorCode = "NODE_AUTH_REQUIRED"
 	ErrNodeIdentityMismatch        ErrorCode = "NODE_IDENTITY_MISMATCH"
 	ErrNodeCapacity                ErrorCode = "NODE_CAPACITY"
+	ErrWorktreeStorageUnavailable  ErrorCode = "WORKTREE_STORAGE_UNAVAILABLE"
 	ErrBaseCommitUnavailable       ErrorCode = "BASE_COMMIT_UNAVAILABLE"
 	ErrArtifactTooLarge            ErrorCode = "ARTIFACT_TOO_LARGE"
 	ErrRuntimeHandoverIncompatible ErrorCode = "RUNTIME_HANDOVER_INCOMPATIBLE"

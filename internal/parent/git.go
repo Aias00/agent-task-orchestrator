@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -95,7 +94,10 @@ func (g GitIntegration) checkout(ctx context.Context, ex ports.ChildExecution, i
 	spec := ex.Frozen
 	spec.Base, spec.SharedEnvironmentLinks = initial, nil
 	task := ports.TaskBinding{ID: id, Repository: spec.Repo}
-	wt := ports.Worktree{Task: task, Path: filepath.Join(g.Git.WorktreesDir, string(id)), Ref: "ato/" + string(id), Base: initial}
+	wt, err := g.Git.ExpectedWorktree(task, initial)
+	if err != nil {
+		return wt, err
+	}
 	if _, err := os.Lstat(wt.Path); err == nil {
 		return g.Git.Verify(ctx, wt)
 	} else if !errors.Is(err, os.ErrNotExist) {

@@ -96,13 +96,18 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	if err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
+	nodeStore := nodeJournalExists(layout.NodeJournalDB)
+	if !nodeStore {
+		git.WorktreesDir = filepath.Join(root, "worktrees")
+		git.LocalStorage = localWorktreeStorage(root)
+	}
 	workspaces := filepath.Join(root, "task-workspaces")
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
 		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
-		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeJournalExists(layout.NodeJournalDB),
+		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeStore,
 		RejectMaterial:  materialGuard(nil),
 		FollowupVersion: Version, WorkspaceDir: workspaces, CreateWorkspace: gitops.CreateWorkspace,
 	}

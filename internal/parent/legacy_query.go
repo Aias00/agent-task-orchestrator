@@ -1,7 +1,6 @@
 package parent
 
 import (
-	"path/filepath"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -16,8 +15,10 @@ func (b LocalBackend) legacyQueryBinding(ex ports.ChildExecution, t ports.TaskRe
 		return false, bad
 	}
 	matches := func(checkout ports.TaskID) bool {
-		return t.Worktree.Path == filepath.Join(b.Git.WorktreesDir, string(checkout)) &&
-			strings.TrimPrefix(t.Worktree.Ref, "refs/heads/") == "ato/"+string(checkout)
+		binding := ex.Child.Task
+		binding.LocalTaskID, binding.Repository = &checkout, ex.Frozen.Repo
+		expected, err := b.Git.ExpectedWorktree(binding, t.Worktree.Base)
+		return err == nil && t.Worktree.Path == expected.Path && strings.TrimPrefix(t.Worktree.Ref, "refs/heads/") == expected.Ref
 	}
 	if !matches(generationCheckout(ex, ex.Child.Generation)) {
 		fields := record.Get[record.Object](record.Object{"child": ex.Child.Document}, "child")

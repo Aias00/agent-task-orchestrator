@@ -53,6 +53,7 @@ type Config struct {
 	CodexLocalSockets         []string
 	ACPX                      *ACPXConfig
 	DSH                       *DSHConfig
+	ManagedWorktreePath       func(string) bool
 }
 
 // Adapter shares host process ownership and sandbox policy across the

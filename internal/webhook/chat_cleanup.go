@@ -46,7 +46,7 @@ type cleanupList struct {
 func cleanupCandidates(facts gitops.WorktreeFacts) []cleanupCandidate {
 	var result []cleanupCandidate
 	for _, f := range facts.Worktrees {
-		if f.Main || f.Locked || f.Prunable || f.Detached || f.Bare || !f.Managed || f.GitStatus != "clean" ||
+		if f.Main || f.Locked && !f.StorageLock || f.Prunable || f.Detached || f.Bare || !f.Managed || f.GitStatus != "clean" ||
 			f.Ancestry != "reachable" || f.ATOLedger != "eligible" || !contract.ValidOID(ports.GitOID(f.Head)) ||
 			!contract.ValidID(f.Name, "task") || f.Branch != "ato/"+f.Name {
 			continue

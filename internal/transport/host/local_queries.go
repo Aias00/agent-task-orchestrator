@@ -75,7 +75,7 @@ func (q *LocalQueries) WorktreeFacts(ctx context.Context, c ports.Caller, alias 
 		return nil, contract.Error(ports.ErrForbidden, nil)
 	}
 	repo := q.Repos[alias]
-	return gitops.InspectWorktrees(ctx, repo, func(ctx context.Context, path, branch string) (string, string) {
+	return q.Git.InspectWorktrees(ctx, repo, func(ctx context.Context, path, branch string) (string, string) {
 		id := strings.TrimPrefix(branch, "ato/")
 		if q.Store == nil || !contract.ValidID(id, "task") {
 			return "", "unknown"

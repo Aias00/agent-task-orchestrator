@@ -24,26 +24,28 @@ type WorktreeFacts struct {
 }
 
 type WorktreeFact struct {
-	Name      string `json:"name"`
-	Branch    string `json:"branch,omitempty"`
-	Head      string `json:"head,omitempty"`
-	Main      bool   `json:"main"`
-	Detached  bool   `json:"detached"`
-	Locked    bool   `json:"locked"`
-	Prunable  bool   `json:"prunable"`
-	Bare      bool   `json:"bare"`
-	Managed   bool   `json:"ato_branch"`
-	GitStatus string `json:"git_status"`
-	Ancestry  string `json:"ancestry"`
-	ATOState  string `json:"ato_task_state,omitempty"`
-	ATOLedger string `json:"ato_cleanup_ledger,omitempty"`
+	Name        string `json:"name"`
+	Branch      string `json:"branch,omitempty"`
+	Head        string `json:"head,omitempty"`
+	Main        bool   `json:"main"`
+	Detached    bool   `json:"detached"`
+	Locked      bool   `json:"locked"`
+	StorageLock bool   `json:"ato_storage_lock,omitempty"`
+	Prunable    bool   `json:"prunable"`
+	Bare        bool   `json:"bare"`
+	Managed     bool   `json:"ato_branch"`
+	GitStatus   string `json:"git_status"`
+	Ancestry    string `json:"ancestry"`
+	ATOState    string `json:"ato_task_state,omitempty"`
+	ATOLedger   string `json:"ato_cleanup_ledger,omitempty"`
+	lockReason  string
 }
 
 // ManagedWorktreeState receives a Git-listed checkout path for ledger binding.
 // The path never enters the report.
 type ManagedWorktreeState func(context.Context, string, string) (state, cleanup string)
 
-func InspectWorktrees(ctx context.Context, repo ports.Repository, managed ManagedWorktreeState) (WorktreeFacts, error) {
+func (r *Repository) InspectWorktrees(ctx context.Context, repo ports.Repository, managed ManagedWorktreeState) (WorktreeFacts, error) {
 	report := WorktreeFacts{Repo: repo.Alias, ObservedAt: time.Now().UTC(), Worktrees: []WorktreeFact{}}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -81,7 +83,13 @@ func InspectWorktrees(ctx context.Context, repo ports.Repository, managed Manage
 			if managed != nil && strings.HasPrefix(fact.Branch, "ato/task-") {
 				fact.ATOState, fact.ATOLedger = managed(ctx, path, fact.Branch)
 			}
+			if fact.Locked {
+				id := ports.TaskID(strings.TrimPrefix(fact.Branch, "ato/"))
+				wt := ports.Worktree{Task: ports.TaskBinding{ID: id, Repository: repo}, Path: path}
+				fact.StorageLock = r.matchesStorageLock(wt, fact.lockReason)
+			}
 		}
+		fact.lockReason = ""
 		report.Worktrees = append(report.Worktrees, observeWorktree(ctx, repo, report.ReferenceOID, path, fact))
 	}
 	return report, nil
@@ -107,6 +115,7 @@ func parseWorktreeFact(record string) (WorktreeFact, string) {
 			fact.Managed = fact.Managed || strings.HasPrefix(value, "refs/heads/ato/task-")
 		case "locked":
 			fact.Locked = true
+			fact.lockReason = value
 		case "prunable":
 			fact.Prunable = true
 		case "bare":

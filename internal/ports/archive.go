@@ -59,5 +59,5 @@ type ArchiveWorktrees interface {
 	Prepare(context.Context, Worktree) (ArchiveLocation, error)
 	Archive(context.Context, Worktree, ArchiveLocation, bool) error
 	Restore(context.Context, Worktree, ArchiveLocation) error
-	Path(ArchiveLocation) string
+	Path(Worktree, ArchiveLocation) string
 }

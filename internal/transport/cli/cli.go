@@ -386,6 +386,8 @@ func runSystem(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "worktree-storage":
+		return runWorktreeStorage(ctx, opts, argv[1:])
 	case "quota-grant", "quota-revoke":
 		if len(argv) != 3 || opts.Host == nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -636,6 +638,6 @@ func emit(opts Options, res envelope.Result) int {
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
-	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.")
+	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")
 	_, _ = fmt.Fprintln(w, "Record a local operator's foreground delivery with ato project close-foreground TASK_ID --help.")
 }

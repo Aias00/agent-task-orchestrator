@@ -9,6 +9,8 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 3. Preview a local parent with `ato project validate --repo /absolute/repo --spec ./parent.json`. Submit with `ato run --repo /absolute/repo --spec ./parent.json --request-id KEY`. Use `--repo @alias` with a configured alias. Replay the same key with the same arguments, then use `ato status --task-id ID` to follow the parent.
 4. Status responses include `progress` (UP-01), `criterion_evidence` / `verification_plan` (UP-07A shadow), and node capability fields when bound (UP-08A).
 
+For per-instance checkout placement and same-filesystem archive and restore, see [local worktree storage](worktree-archive.md#configure-storage-for-new-local-worktrees).
+
 For ingress references, task and run history, and remote node evidence, see the [lifecycle trace queries](lifecycle-trace.md).
 
 ## Network REST and MCP
