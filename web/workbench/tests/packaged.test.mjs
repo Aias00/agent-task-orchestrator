@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { posix } from 'node:path';
+import test from 'node:test';
+import { mountPaths, readRoute, routeHref } from '../src/board-routes.ts';
+
+const origin = 'https://ato.invalid';
+const mount = '/cluster/workbench/board/';
+const api = '/cluster/workbench/api/v1/';
+const release = new URL('../release/', import.meta.url);
+const readRelease = (file) => readFile(new URL(file, release), 'utf8');
+const manifest = JSON.parse(await readRelease('.vite/manifest.json'));
+const html = await readRelease('index.html');
+const hashedAsset = /^assets\/[-\w]+-[-\w]{8}\.(js|css|woff2)$/;
+
+function startupAssets(entry) {
+   const visited = new Set();
+   const files = new Set();
+   function collect(key) {
+      if (visited.has(key)) return;
+      visited.add(key);
+      const item = manifest[key];
+      assert.ok(item, 'manifest entry missing: ' + key);
+      files.add(item.file);
+      for (const css of item.css ?? []) files.add(css);
+      for (const imported of item.imports ?? []) collect(imported);
+   }
+   collect(entry);
+   if (manifest['style.css']) collect('style.css');
+   return [...files];
+}
+
+test('the shipped Vite page and manifest reference exactly the local hashed startup assets', async () => {
+   const entry = manifest['index.html'];
+   assert.equal(entry.isEntry, true);
+   assert.match(entry.file, /\.js$/);
+   const expected = startupAssets('index.html');
+   assert.equal(expected.filter((file) => file.endsWith('.css')).length, 1);
+   const htmlRefs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
+   assert.deepEqual(htmlRefs.toSorted(), expected.map((file) => './' + file).toSorted());
+   assert.doesNotMatch(html, /<base\b|<script(?![^>]*\bsrc=)/i);
+   assert.match(html, /<meta name="ato-board-base" content=""\s*\/>/);
+   assert.match(html, /<meta name="ato-api-base" content=""\s*\/>/);
+
+   const files = new Set();
+   for (const item of Object.values(manifest)) {
+      for (const file of [item.file, ...(item.assets ?? []), ...(item.css ?? [])]) {
+         assert.match(file, hashedAsset);
+         files.add(file);
+      }
+      for (const key of [...item.imports ?? [], ...item.dynamicImports ?? []]) assert.ok(manifest[key]);
+   }
+   assert.deepEqual((await readdir(new URL('assets/', release))).toSorted(), [...files].map((file) => posix.basename(file)).toSorted());
+   for (const file of files) {
+      const bytes = await readFile(new URL(file, release));
+      assert.ok(bytes.length, file + ' is empty');
+      if (file.endsWith('.woff2')) assert.equal(bytes.subarray(0, 4).toString('ascii'), 'wOF2');
+   }
+   const cssFile = expected.find((file) => file.endsWith('.css'));
+   const css = await readRelease(cssFile);
+   const resources = [...css.matchAll(/url\(\s*["']?([^)'"]+)["']?\s*\)/g)].map((match) => match[1]);
+   assert.ok(resources.some((ref) => ref.endsWith('.woff2')), 'expected bundled fonts');
+   assert.match(css, /prefers-reduced-motion/);
+   for (const ref of resources.filter((url) => !url.startsWith('data:'))) {
+      assert.doesNotMatch(ref, /^(?:\/|[a-z][a-z\d+.-]*:)/i);
+      assert.ok(files.has(posix.join(posix.dirname(cssFile), ref)), ref + ' missing from the package');
+   }
+   const js = await readRelease(entry.file);
+   assert.match(js, /execution-board/);
+   assert.match(js, /If-None-Match/);
+   assert.match(await readRelease('LICENSE-Circle.md'), /lndev-ui \| Circle Template/);
+   assert.match(await readRelease('LICENSE-Geist.txt'), /SIL OPEN FONT LICENSE/i);
+   assert.match(await readRelease('LICENSE-Tailwind-CSS.txt'), /Tailwind Labs/);
+   assert.match(await readRelease('THIRD-PARTY.md'), /## react-dom - 19\./);
+});
+
+test('Go can anchor the manifest assets at a subpath during a full member deep-link refresh', () => {
+   const target = { root_task_id: 'task-root', task_id: 'task-child + one', run_id: 'run-2' };
+   const filters = { project_id: 'hello/world', display_phase: 'running', search: '检查 + 收据' };
+   const href = routeHref(mount, { view: 'board', target, filters });
+   const url = new URL(href, origin);
+   assert.match(url.pathname, /^\/cluster\/workbench\/board\/tasks\/task-root\/task-child%20%2B%20one$/);
+   assert.deepEqual(readRoute(url, mount), { view: 'board', target, filters });
+   const startup = startupAssets('index.html').map((file) => new URL(mount + file, url.href));
+   assert.ok(startup.every(({ pathname }) => pathname.startsWith(mount + 'assets/')));
+   assert.deepEqual(mountPaths(origin, startup[0].href, mount, api), { base: mount, api });
+   assert.deepEqual(mountPaths(origin, startup[0].href), { base: mount, api });
+   assert.deepEqual(mountPaths(origin, origin + '/tools/assets/index.js'), { base: '/tools/', api: undefined });
+   assert.throws(() => mountPaths(origin, startup[0].href, mount, '//other.invalid/api/'));
+});
+
+test('a standalone-task link retains its run, original view and filters', () => {
+   const target = { root_task_id: 'task-one', task_id: 'task-one', run_id: 'run-1' };
+   const route = { view: 'standalone', target, filters: { search: 'one' } };
+   const url = new URL(routeHref(mount, route), origin);
+   assert.equal(url.pathname, mount + 'tasks/task-one');
+   assert.deepEqual(readRoute(url, mount), route);
+   assert.equal(readRoute(new URL(mount + 'inbox', origin), mount).filters.assigned_to_me, true);
+});

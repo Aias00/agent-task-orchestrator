@@ -34,6 +34,7 @@ type NodeObservation struct {
 	Repositories []RepoAlias
 	Runtime      *RuntimeInstance
 	Capabilities DoctorReport
+	Board        []BoardObservation `json:",omitempty"`
 }
 
 type CommandKind string
@@ -326,6 +327,7 @@ type NodeParentValidation struct {
 	Definition   ParentDefinition
 	Repository   Repository
 	Capabilities DoctorReport
+	Board        []BoardObservation `json:",omitempty"`
 	Runtime      RuntimeInstance
 }
 

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -32,17 +33,19 @@ import (
 
 // Service binds gateway dispatch to REST routes from catalog.
 type Service struct {
-	Config       auth.Config
-	ConfigSource func() auth.Config
-	Gateway      *gateway.Gateway
-	Ops          map[ports.Operation]catalog.OperationMeta
-	MCPPath      string
-	Cluster      bool
-	BasePath     string              // Optional single URL path segment under which the service is mounted.
-	Role         string              // Optional service role for telemetry ("standalone", "cluster").
-	Telemetry    *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
-	AccessLog    AccessLogger        // Optional structured access logger.
-	routes       []catalog.Route
+	Config               auth.Config
+	ConfigSource         func() auth.Config
+	Gateway              *gateway.Gateway
+	Ops                  map[ports.Operation]catalog.OperationMeta
+	MCPPath              string
+	Cluster              bool
+	BasePath             string              // Optional single URL path segment under which the service is mounted.
+	Role                 string              // Optional service role for telemetry ("standalone", "cluster").
+	Telemetry            *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
+	AccessLog            AccessLogger        // Optional structured access logger.
+	ExecutionBoardAssets *ExecutionBoardAssets
+	routes               []catalog.Route
+	boardSequence        atomic.Int64
 }
 
 func (s *Service) currentConfig() auth.Config {
@@ -191,9 +194,16 @@ func (s *Service) NewHandler() http.Handler {
 	api := &auth.Boundary{ConfigSource: s.currentConfig, Handler: inner, Reject: s.reject}
 	browser := taskBrowser{service: s, basePath: basePath}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (s.Gateway.Backend.Projects != nil || !s.Cluster && s.Ops[ports.OpSubmit].Operation != "") && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
-			browser.serveWorkbench(w, r)
-			return
+		p := r.URL.Path
+		if p == workbenchPath || strings.HasPrefix(p, workbenchPath+"/") {
+			cfg := s.currentConfig()
+			board := p == boardPath || strings.HasPrefix(p, boardPath+"/") ||
+				strings.TrimSuffix(p, "/") == workbenchAPIPath+"execution-board"
+			if board || s.legacyWorkbenchAvailable() ||
+				cfg.ExecutionBoardEnabled && strings.HasPrefix(p, workbenchAPIPath) {
+				browser.serveWorkbench(w, r.WithContext(auth.WithConfig(r.Context(), cfg)))
+				return
+			}
 		}
 		if s.Ops[ports.OpTaskSurface].Operation == ports.OpTaskSurface && strings.HasPrefix(r.URL.Path, presentation.TaskWebPrefix) {
 			browser.serve(w, r)
@@ -293,10 +303,10 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath stri
 		s.recordTelemetry(r, "other", envelope.HTTPStatus(res), 0, p.Name, res.IngressID, ports.ErrNotFound)
 		return
 	}
-	s.serveOperation(w, r, matched)
+	s.serveOperation(w, r, matched, false)
 }
 
-func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched matchedRoute) {
+func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched matchedRoute, board bool) {
 	start := time.Now()
 	rt := matched.route
 	principal, ok := auth.PrincipalFromContext(r.Context())
@@ -309,6 +319,10 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
 	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	args, err := s.parseRequest(r, rt, matched.vars)
+	if err == nil && board && (catalog.Mutations[rt.Operation] && (len(r.Header.Values("Idempotency-Key")) != 1 || r.Header.Get("Idempotency-Key") == "") ||
+		rt.Operation == ports.OpAnswer && args["occurrence_id"] == nil) {
+		err = &ports.APIError{Code: ports.ErrUsage}
+	}
 	if err != nil {
 		res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, envelope.FromError(err))
 		status := envelope.HTTPStatus(res)
@@ -322,7 +336,19 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	}
 	ctx, cancel := context.WithTimeout(traceCtx, 15*time.Second)
 	defer cancel()
+	if board && rt.Operation == ports.OpActionItems {
+		args["questions_only"] = true
+	}
+	var sequence ports.Revision
+	if rt.Operation == ports.OpExecutionBoard {
+		sequence = s.nextBoardSequence()
+	}
 	res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, s.Gateway.Call(ctx, caller, rt.Operation, args))
+	if rt.Operation == ports.OpExecutionBoard && res.OK {
+		status := s.writeExecutionBoard(w, r, caller, args, res, sequence)
+		s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, "")
+		return
+	}
 	status := envelope.HTTPStatus(res)
 	if !res.OK && res.Error != nil && res.Error.Code == ports.ErrAuthRequired {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -358,7 +384,9 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			if _, bound := vars[key]; len(vals) != 1 || bound {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
-			if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
+			if rt.Operation == ports.OpExecutionBoard {
+				args[key] = vals[0]
+			} else if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
 				args[key] = json.Number(vals[0])
 			} else if !collaboration && rt.Operation != ports.OpActionItems && rt.Operation != ports.OpReviews &&
 				key != "path" && (vals[0] == "true" || vals[0] == "false") {
@@ -485,11 +513,15 @@ func write(w http.ResponseWriter, res envelope.Result) {
 }
 
 func writeStatus(w http.ResponseWriter, res envelope.Result, status int) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeEnvelopeBody(w, res, status)
+}
+
+func writeEnvelopeBody(w http.ResponseWriter, res envelope.Result, status int) {
 	if res.IngressID != "" {
 		w.Header().Set(ingress.Header, res.IngressID)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(res)

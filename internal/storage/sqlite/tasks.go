@@ -305,7 +305,7 @@ func (s *Local) Events(ctx context.Context, id ports.TaskID, cursor *ports.Event
 			e.OccurredAt = record.Time(at)
 			return e, err
 		}
-		query := "SELECT id,run_id,kind,detail_json,created_at FROM events WHERE task_id=?"
+		query := "SELECT id,run_id,kind,detail_json,created_at FROM events WHERE task_id=? AND kind<>'execution_board_phase'"
 		var e error
 		if cursor == nil {
 			out, e = readRows(ctx, tx, scan, query+" ORDER BY id DESC LIMIT ?", id, limit)

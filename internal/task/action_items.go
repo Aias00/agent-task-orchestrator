@@ -191,6 +191,27 @@ func ActionRecoveryEvent(doc ports.JSONDocument, run *ports.RunID) *ports.EventI
 	return nil
 }
 
+// AnswerableActionItems applies current question binding and answer authority
+// before the caller computes counts or cursors.
+func AnswerableActionItems(rows []ports.ActionItem, authorize func(ports.TaskID) (bool, error)) ([]ports.ActionItem, error) {
+	out := rows[:0]
+	for _, row := range rows {
+		if row.Type != ports.ActionQuestion || row.Freshness != "current" ||
+			actionOccurrence(row.Occurrence, row, ports.CommandAnswer) == nil {
+			continue
+		}
+		ok, err := authorize(row.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			row.AllowedActions = []string{"inspect", "answer"}
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
 // PageActionItems binds a continuation to the authorized view and selectors.
 // Each label represents one boundary in that view. A refresh of the same
 // observation may advance its timestamp without changing the boundary.
@@ -202,6 +223,12 @@ func PageActionItems(c ports.Caller, key string, req ports.ActionItemsRequest, r
 	}
 	if limit < 1 || limit > 100 {
 		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	if req.QuestionsOnly {
+		key += "\x00questions"
+		gaps = slices.DeleteFunc(gaps, func(gap ports.ActionItemGap) bool {
+			return gap.Code == "product_binding_unavailable"
+		})
 	}
 	slices.SortFunc(rows, func(a, b ports.ActionItem) int {
 		return cmp.Or(cmp.Compare(a.TaskID, b.TaskID), cmp.Compare(a.Type, b.Type), cmp.Compare(a.ID, b.ID))

@@ -14,11 +14,9 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
@@ -50,9 +48,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	expected := fs.String("expected-policy-sha256", "", "")
 	var full, internal bool
 	var ingressID, source string
-	var basePath *string
+	var basePath, dist *string
 	if action == "serve" {
 		basePath = httpBasePathFlag(fs)
+		dist = fs.String("execution-board-dist", "", "serve a Vite execution board release from this directory")
 	}
 	if action == "trace" {
 		fs.BoolVar(&full, "full", false, "")
@@ -68,7 +67,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	projectOperation := catalog.WorkbenchOperation(op)
 	var overview bool
 	if op == ports.OpStatus {
-		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
 	}
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" {
 		if _, ok := catalog.Metadata(op); !ok {
@@ -167,12 +166,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.ProtectedValues = cfg.Secrets
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
-		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	gw.Backend.Ingress = cfg.Store
+	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.Store)
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -183,6 +180,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		store = auth.NewConfigStore(cfg.Auth)
 		backend := &reloadableClusterService{Service: service, config: store}
 		gw.Backend.Commands = backend
+		gw.Backend.ExecutionBoard.Reader = backend
 		wireProjectConfigReload(projects, store, backend)
 	}
 	if projects != nil {
@@ -191,10 +189,15 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
+		assets, closeAssets, err := loadExecutionBoardRelease(*dist)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer closeAssets()
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		api := (&http.Service{
 			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
-			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster",
+			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster", ExecutionBoardAssets: assets,
 		}).NewHandler()
 		h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, *basePath)
 		if err != nil {

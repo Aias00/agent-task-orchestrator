@@ -113,7 +113,7 @@ func LifecycleFacts(kind, raw string) (string, map[string]any) {
 		"acpx_ack_intent", "acpx_ack", "acpx_capability_witness", "question_opened", "question_answered", "acceptance_recorded",
 		"task_input_stored", "task_input_snapshot", "task_input_offer", "native_input_grant", "native_input_offered", "native_input_ack",
 		"native_input_reconciled", "task_input_continuation_required", "host_git_finalization", "stop_requested", "stop_observed",
-		"run_settled", "dependency_manifest", "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent":
+		"run_settled", "execution_stage_changed", "dependency_manifest", "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent":
 	default:
 		return "unclassified_event", nil
 	}
@@ -144,6 +144,12 @@ func LifecycleFacts(kind, raw string) (string, map[string]any) {
 	for key, prefix := range map[string]string{"ingress_id": "ingress", "operation_id": "op", "command_id": "command", "notice_id": "notice", "request_id": "request"} {
 		if v := Get[string](doc, key); contract.ValidID(v, prefix) {
 			facts[key] = v
+		}
+	}
+	if kind == "execution_stage_changed" {
+		switch stage := Get[string](doc, "stage"); stage {
+		case "implement", "review_rework", "verification_repair", "verify", "review":
+			facts["stage"] = stage
 		}
 	}
 	if kind == "node_command" {

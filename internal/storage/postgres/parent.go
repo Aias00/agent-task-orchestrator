@@ -41,7 +41,16 @@ type clusterParent struct {
 }
 
 func (s *Store) parent(ctx context.Context, tx pgx.Tx, id ports.TaskID, lock bool) (clusterParent, error) {
+	query := parentSelect + " WHERE id=$1"
+	if lock {
+		query += " FOR UPDATE"
+	}
+	return s.scanParent(tx.QueryRow(ctx, query, id))
+}
+
+func (s *Store) scanParent(row pgx.Row) (clusterParent, error) {
 	var p clusterParent
+	var id ports.TaskID
 	var owner ports.PrincipalID
 	var spec, state string
 	var digest ports.SHA256
@@ -50,11 +59,7 @@ func (s *Store) parent(ctx context.Context, tx pgx.Tx, id ports.TaskID, lock boo
 	var at float64
 	var leaseOwner *ports.OwnerID
 	var until *time.Time
-	query := parentSelect + " WHERE id=$1"
-	if lock {
-		query += " FOR UPDATE"
-	}
-	e := tx.QueryRow(ctx, query, id).Scan(&id, &owner, &spec, &digest, &state, &stop, &epoch, &at, &leaseOwner, &fence, &until)
+	e := row.Scan(&id, &owner, &spec, &digest, &state, &stop, &epoch, &at, &leaseOwner, &fence, &until)
 	if e != nil {
 		return p, e
 	}

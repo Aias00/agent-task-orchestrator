@@ -36,15 +36,18 @@ func (p Principal) HasScope(op ports.Operation) bool {
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
 type Config struct {
-	StdioPrincipal  ports.PrincipalID
-	CredentialNames []string
-	AllowedHosts    map[string]bool
-	AllowedOrigins  map[string]bool
-	MaxBodyBytes    int64
-	Principals      map[ports.PrincipalID]Principal
-	Repositories    map[ports.RepoAlias]ports.Repository
-	InsightPricing  ports.InsightPricing
-	protectedTokens map[string]struct{}
+	ExecutionBoardEnabled bool
+	ExecutionBoardActions bool
+	generation            uint64
+	StdioPrincipal        ports.PrincipalID
+	CredentialNames       []string
+	AllowedHosts          map[string]bool
+	AllowedOrigins        map[string]bool
+	MaxBodyBytes          int64
+	Principals            map[ports.PrincipalID]Principal
+	Repositories          map[ports.RepoAlias]ports.Repository
+	InsightPricing        ports.InsightPricing
+	protectedTokens       map[string]struct{}
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.
