@@ -100,16 +100,23 @@ func deliveryAddress(root, address string) (string, string) {
 }
 
 func observeRemoteDelivery(ctx context.Context, objects, address, protocol string, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
+	result, _ := diagnoseRemoteDelivery(ctx, objects, address, protocol, source, ref)
+	return result
+}
+
+// diagnoseRemoteDelivery also returns a redacted transport reason for a
+// remote_unavailable observation when Git's output identifies one.
+func diagnoseRemoteDelivery(ctx context.Context, objects, address, protocol string, source ports.GitOID, ref string) (ports.RemoteDeliveryObservation, string) {
 	result := ports.RemoteDeliveryObservation{State: "remote_unavailable", At: time.Now().UTC()}
 	if !contract.ValidOID(source) || !contract.ValidLandingBranchRef(ref) {
 		result.State = "proof_unavailable"
-		return result
+		return result, ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	root, err := os.MkdirTemp("", "ato-remote-delivery-")
 	if err != nil {
-		return result
+		return result, ""
 	}
 	defer os.RemoveAll(root)
 	format := "sha1"
@@ -117,18 +124,20 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 		format = "sha256"
 	}
 	if _, err := git(ctx, root, nil, nil, "init", "--bare", "--template=", "--object-format="+format, "."); err != nil {
-		return result
+		return result, ""
 	}
 	env := deliveryEnvironment(protocol)
-	settings := []string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
-	seen, code, err := gitLimit(ctx, root, env, nil, 8192, append(settings, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
+	settings := append([]string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"},
+		hostDeliverySettings(address, protocol)...)
+	var stderr diagnosticBuffer
+	seen, code, err := gitLimitStderr(ctx, root, env, nil, 8192, &stderr, append(settings, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
 	result.At = time.Now().UTC()
 	if code == 2 {
 		result.State = "target_absent"
-		return result
+		return result, ""
 	}
 	if err != nil {
-		return result
+		return result, diagnoseDelivery(stderr.buf.Bytes())
 	}
 	// ls-remote treats its pattern as a ref suffix. Select the full ref.
 	var head string
@@ -136,18 +145,18 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 		if oid, name, _ := strings.Cut(line, "\t"); name == ref {
 			if head != "" || !contract.ValidOID(ports.GitOID(oid)) {
 				result.State = "proof_unavailable"
-				return result
+				return result, ""
 			}
 			head = oid
 		}
 	}
 	if head == "" {
 		result.State = "target_absent"
-		return result
+		return result, ""
 	}
 	if len(head) != len(source) {
 		result.State = "proof_unavailable"
-		return result
+		return result, ""
 	}
 	result.Head = ports.GitOID(head)
 	// The remote supplies the ref tip. If the primary already has its objects,
@@ -157,38 +166,39 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 	if kind, err := gitText(ctx, root, localObjects, "cat-file", "-t", head); err == nil && kind == "commit" {
 		if _, err := git(ctx, root, localObjects, nil, "merge-base", "--is-ancestor", string(source), head); err == nil {
 			result.State = "verified"
-			return result
+			return result, ""
 		}
 	}
-	_, err = git(ctx, root, env, nil, append(settings, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+	stderr = diagnosticBuffer{}
+	_, _, err = gitLimitStderr(ctx, root, env, nil, 64*1024*1024, &stderr, append(settings, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
 		"--", address, ref)...)
 	if err != nil {
-		return result
+		return result, diagnoseDelivery(stderr.buf.Bytes())
 	}
 	fetched, err := gitText(ctx, root, nil, "rev-parse", "--verify", "FETCH_HEAD")
 	if err != nil || fetched != head {
 		result.State = "proof_unavailable"
-		return result
+		return result, ""
 	}
 	shallow, err := gitText(ctx, root, nil, "rev-parse", "--is-shallow-repository")
 	if err != nil || shallow != "false" {
 		result.State = "proof_unavailable"
-		return result
+		return result, ""
 	}
 	if kind, err := gitText(ctx, root, nil, "cat-file", "-t", head); err != nil || kind != "commit" {
 		result.State = "proof_unavailable"
-		return result
+		return result, ""
 	}
 	// A complete, connected fetch of the branch contains every ancestor.
 	// The source need not be present locally after a remote rewrite.
 	kind, err := git(ctx, root, nil, []byte(string(source)+"\n"), "cat-file", "--batch-check=%(objecttype)")
 	if err == nil && strings.TrimSpace(string(kind)) == string(source)+" missing" {
 		result.State = "not_contained"
-		return result
+		return result, ""
 	}
 	if err != nil || strings.TrimSpace(string(kind)) != "commit" {
 		result.State = "proof_unavailable"
-		return result
+		return result, ""
 	}
 	_, code, err = gitLimit(ctx, root, nil, nil, 1024, "merge-base", "--is-ancestor", string(source), head)
 	switch {
@@ -199,7 +209,7 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 	default:
 		result.State = "proof_unavailable"
 	}
-	return result
+	return result, ""
 }
 
 func deliveryEnvironment(protocol string) []string {
