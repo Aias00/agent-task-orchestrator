@@ -345,7 +345,7 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	case ports.EvidenceIncidents:
 		keys = []string{"incidents", "next_cursor"}
 	case ports.EvidenceDelivery:
-		keys = []string{"run", "disposition", "source_instance"}
+		keys = []string{"run", "disposition", "source_instance", "trace_source_instance", "offline", "observed_at"}
 	case ports.EvidenceRunUsage:
 		keys = []string{"runs", "next_cursor"}
 	case ports.EvidenceTimeline:

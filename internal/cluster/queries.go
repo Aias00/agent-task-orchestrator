@@ -705,7 +705,8 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 	}
 	defer cancel()
 	timeline := r.TimelineOptions() != nil
-	if timeline || r.Evidence != nil && (r.Evidence.RunEnvironment != nil ||
+	delivery := r.Evidence != nil && r.Evidence.Section != nil && *r.Evidence.Section == ports.EvidenceDelivery
+	if timeline || delivery || r.Evidence != nil && (r.Evidence.RunEnvironment != nil ||
 		r.Evidence.Section != nil && *r.Evidence.Section == ports.EvidenceChecks) {
 		if row.Task.Repository != b.Repository || b.Node != nil && row.Placement.Node != *b.Node {
 			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &b.ID)
@@ -718,6 +719,15 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		}
 	}
 	data, err := s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	if delivery && (errorCode(err) == ports.ErrNodeUnavailable || errorCode(err) == ports.ErrNodeTimeout) {
+		facts := ports.StandaloneDelivery{Instance: row.Placement.Node.Instance, Offline: true, ObservedAt: row.ObservedAt}
+		if row.Snapshot != nil && row.ObservedAt != nil {
+			fields := record.Get[record.Object](record.Object{"task": row.Snapshot.Document}, "task")
+			facts.Disposition.State = record.Get[string](fields, "worktree_state")
+		}
+		doc, err := json.Marshal(facts)
+		return ports.NodeEvidence{Evidence: &ports.EvidenceView{Target: b, Section: ports.EvidenceDelivery, Document: doc}}, err
+	}
 	if offlineTimeline(err, r) {
 		return timelineUnavailable(ctx, s.Authority.NodeInventory, b, row.Placement.Node, r), nil
 	}
@@ -857,6 +867,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	if q.Timeline != nil && section != string(ports.EvidenceTrace) {
 		return ports.EvidenceView{}, contract.Error(ports.ErrUsage, nil)
 	}
+	if section == string(ports.EvidenceDelivery) && (b.Kind != ports.StandaloneTask || q.Target.ChildTaskID != nil) {
+		return ports.EvidenceView{}, contract.Error(ports.ErrNotFound, nil)
+	}
 	if p != nil && ch == nil {
 		if q.RunEnvironment != nil {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &b.ID)
@@ -920,6 +933,19 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if section == string(ports.EvidenceDelivery) {
+		var facts ports.StandaloneDelivery
+		if data.Evidence.Section != ports.EvidenceDelivery ||
+			json.Unmarshal(data.Evidence.Document, &facts) != nil ||
+			facts.Run != nil && !record.Equal(&facts.Run.ID, q.Run) ||
+			!record.Equal(data.Evidence.Target.Generation, b.Generation) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		// Project the typed, path-free fields only.
+		data.Evidence.Target = publicTask(b)
+		data.Evidence.Document, err = json.Marshal(facts)
+		return *data.Evidence, err
 	}
 	if q.Attempt != nil {
 		var fields struct {

@@ -4,91 +4,87 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
-// The selected run and task-level disposition deliberately have separate
-// bindings. In particular, archiving an old checkout does not settle a run.
-type StandaloneDelivery struct {
-	Instance    ports.InstanceID `json:"source_instance"`
-	Run         *deliveryRun     `json:"run,omitempty"`
-	Disposition disposition      `json:"disposition"`
-}
-
-type deliveryRun struct {
-	ID            ports.RunID      `json:"run_id"`
-	Checks        []deliveryCheck  `json:"checks"`
-	Passed        *bool            `json:"checks_passed,omitempty"`
-	Failure       *ports.ErrorCode `json:"checks_failure,omitempty"`
-	ChecksEvent   *ports.EventID   `json:"checks_event_id,omitempty"`
-	ChecksAt      *float64         `json:"checks_at,omitempty"`
-	Product       *ports.ProductID `json:"product_id"`
-	Commit        *ports.GitOID    `json:"commit"`
-	ProductSource string           `json:"product_source"`
-	ProductEvent  *ports.EventID   `json:"product_event_id,omitempty"`
-	ProductAt     *float64         `json:"product_at,omitempty"`
-}
-
-type deliveryCheck struct {
-	Criterion string           `json:"criterion_id"`
-	State     string           `json:"state"`
-	Receipt   string           `json:"receipt_id"`
-	Instance  ports.InstanceID `json:"source_instance"`
-	Row       *int64           `json:"check_row_id,omitempty"`
-	Attempt   *ports.Attempt   `json:"attempt,omitempty"`
-	At        *float64         `json:"recorded_at"`
-}
-
-type disposition struct {
-	State string         `json:"state"`
-	Event *lifecycleFact `json:"last_completion,omitempty"`
-}
-
-type lifecycleFact struct {
-	ID   ports.EventID `json:"event_id"`
-	Kind string        `json:"kind"`
-	At   *float64      `json:"at"`
-}
-
-func (s *Local) StandaloneDeliveryFacts(ctx context.Context, task ports.TaskID, run *ports.RunID) (facts StandaloneDelivery, err error) {
+func (s *Local) StandaloneDeliveryFacts(ctx context.Context, task ports.TaskBinding, run *ports.RunID) (facts ports.StandaloneDelivery, err error) {
+	if key, err := s.timelineKey(false); err == nil {
+		facts.TraceSource, _ = s.timelineSource(task.Node, key)
+	}
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		facts.Instance = s.instance
-		if err := tx.QueryRowContext(ctx, "SELECT worktree_state FROM tasks WHERE id=?", task).Scan(&facts.Disposition.State); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT worktree_state FROM tasks WHERE id=?", task.ID).Scan(&facts.Disposition.State); err != nil {
 			return err
 		}
-		var last lifecycleFact
-		err := tx.QueryRowContext(ctx, `SELECT id,kind,created_at FROM events WHERE task_id=?
-			AND kind IN (?,?,?) ORDER BY id DESC LIMIT 1`, task, ports.WorktreeArchivedEvent,
-			ports.WorktreeRestoredEvent, "worktree_removed").Scan(&last.ID, &last.Kind, &last.At)
+		var last ports.WorktreeDispositionEvent
+		err := tx.QueryRowContext(ctx, `SELECT id,kind,created_at,run_id FROM events WHERE task_id=?
+			AND kind IN (?,?,?) ORDER BY id DESC LIMIT 1`, task.ID, ports.WorktreeArchivedEvent,
+			ports.WorktreeRestoredEvent, "worktree_removed").Scan(&last.ID, &last.Kind, &last.At, &last.Run)
 		if err == nil {
 			facts.Disposition.Event = &last
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if run == nil {
-			return nil
+		var kind string
+		switch facts.Disposition.State {
+		case "archiving":
+			kind = ports.WorktreeArchiveIntentEvent
+		case "restoring":
+			kind = ports.WorktreeRestoreIntentEvent
 		}
-		side, err := s.readRunCompareSide(ctx, tx, task, *run, false)
-		if err != nil {
-			return err
-		}
-		r := &deliveryRun{ID: side.RunID, Checks: []deliveryCheck{}, Product: side.ProductID,
-			Commit: side.Commit, ProductSource: side.ProductSource, ProductEvent: side.ProductEventID, ProductAt: side.ProductAt}
-		r.Passed, r.Failure, r.ChecksEvent = side.ChecksPassed, side.ChecksFailure, side.ChecksEventID
-		if r.ChecksEvent != nil {
-			if err := tx.QueryRowContext(ctx, "SELECT created_at FROM events WHERE task_id=? AND run_id=? AND id=?",
-				task, *run, *r.ChecksEvent).Scan(&r.ChecksAt); err != nil {
+		if kind != "" {
+			var intent ports.WorktreeDispositionEvent
+			err := tx.QueryRowContext(ctx, `SELECT id,kind,created_at,run_id FROM events WHERE task_id=?
+				AND kind=? ORDER BY id DESC LIMIT 1`, task.ID, kind).Scan(&intent.ID, &intent.Kind, &intent.At, &intent.Run)
+			if err == nil {
+				facts.Disposition.Intent = &intent
+			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
-		if side.RetentionOnly {
+		if run == nil {
+			return nil
+		}
+		side, err := s.readRunCompareSide(ctx, tx, task.ID, *run, false)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r := &ports.DeliveryRun{ID: side.RunID, Checks: []ports.DeliveryCheck{}, Product: side.ProductID,
+			Commit: side.Commit, ProductSource: side.ProductSource, ProductEvent: side.ProductEventID, ProductAt: side.ProductAt}
+		r.Passed, r.Failure, r.ChecksEvent = side.ChecksPassed, side.ChecksFailure, side.ChecksEventID
+		var batchRows []int64
+		if r.ChecksEvent != nil {
+			var document string
+			if err := tx.QueryRowContext(ctx, "SELECT created_at,detail_json FROM events WHERE task_id=? AND run_id=? AND id=?",
+				task.ID, *run, *r.ChecksEvent).Scan(&r.ChecksAt, &document); err != nil {
+				return err
+			}
+			d, err := record.Decode[record.Object](document)
+			if err != nil {
+				return err
+			}
+			batchRows = record.Get[[]int64](d, "check_row_ids")
+		}
+		if side.RetentionOnly || (side.State != "completed" && side.State != "passed") {
 			r.Commit = nil
 		}
 		for _, c := range side.Checks {
-			r.Checks = append(r.Checks, deliveryCheck{Criterion: c.CriterionID, State: c.State,
+			if batchRows != nil && (c.Receipt.RowID == nil || !slices.Contains(batchRows, *c.Receipt.RowID)) {
+				continue
+			}
+			check := ports.DeliveryCheck{Criterion: c.CriterionID, State: c.State,
 				Receipt: c.Receipt.ReceiptID, Instance: c.Receipt.Instance, Row: c.Receipt.RowID,
-				Attempt: c.Receipt.Binding.Attempt, At: c.RecordedAt})
+				Attempt: c.Receipt.Binding.Attempt, Product: c.Receipt.Binding.ProductID, At: c.RecordedAt}
+			if c.Receipt.Event != nil {
+				check.Event = &c.Receipt.Event.ID
+			}
+			r.Checks = append(r.Checks, check)
 		}
 		facts.Run = r
 		return nil

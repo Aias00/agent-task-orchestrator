@@ -64,6 +64,13 @@ func deliveryReadback(t *testing.T, f *localFixture, app *application.Projects, 
 		t.Fatalf("workbench lost the task delivery: %+v", recorded)
 	}
 
+	facts := decode[application.TaskDeliveryFacts](t, rest("GET", "/api/v1/tasks/"+string(root)+"/delivery-facts", "", nil))
+	if facts.TaskID != root || len(facts.Reports) != 2 || facts.Reports[0].URL != reviewURL ||
+		facts.Reports[0].Actor != string(recorded.Actor) || facts.Reports[0].Commit != "" ||
+		facts.Reports[1].Source != "historical_settlement" || facts.Reports[1].URL != reviewURL {
+		t.Fatalf("task delivery read lost the authorized task-level reports: %+v", facts)
+	}
+
 	resources := projectPath + "/resources"
 	resource := decode[ports.ProjectResource](t, rest("POST", resources, "capture-delivery", map[string]any{
 		"repo": "demo", "paths": []string{"interface.txt"}, "nodes": []string{"local"},

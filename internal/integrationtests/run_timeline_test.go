@@ -584,12 +584,31 @@ func testTimelineNode(t *testing.T) {
 		len(first.Events) != 1 || first.Events[0].Ref.TaskID != public.ID {
 		t.Fatalf("invalid node page or leaked host identity: %+v", first)
 	}
+	deliveryArgs := url.Values{"section": {"standalone_delivery"}, "run_id": {string(runOne)}}
+	readDelivery := func() ports.StandaloneDelivery {
+		t.Helper()
+		res := get(deliveryArgs)
+		requireReply(t, res, "")
+		return decode[ports.StandaloneDelivery](t, res.Data)
+	}
+	delivery := readDelivery()
+	if delivery.Offline || delivery.Run == nil || delivery.Run.ID != runOne || delivery.TraceSource != first.SourceInstance ||
+		delivery.Disposition.State != "present" {
+		t.Fatalf("delivery lost execution-node binding: %+v", delivery)
+	}
+	a.task.Snapshot = &ports.StatusView{Document: json.RawMessage(`{"worktree_state":"present"}`)}
+	a.task.ObservedAt = &a.observed
 	params := url.Values{"page_cursor": {*first.NextCursor}, "limit": {"1"}}
 	disconnected = true
 	offline := readTimeline(t, get(params))
 	if offline.Source != binding.Node || offline.Gap == nil || offline.Gap.Reason != "source_unavailable" ||
 		offline.Gap.LastObservedAt == nil || offline.ResyncRequired || offline.NextCursor != nil || offline.CheckpointCursor != nil {
 		t.Fatalf("disconnect advanced the cursor or omitted the gap: %+v", offline)
+	}
+	stale := readDelivery()
+	if !stale.Offline || stale.Run != nil || stale.ObservedAt == nil || !stale.ObservedAt.Equal(a.observed) ||
+		stale.Disposition.State != "present" {
+		t.Fatalf("offline delivery did not preserve the last disposition observation: %+v", stale)
 	}
 	disconnected = false
 	next := readTimeline(t, get(params))

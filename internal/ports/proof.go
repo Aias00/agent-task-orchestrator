@@ -161,10 +161,10 @@ type RunCompareCriterion struct {
 }
 
 type RunCompareSide struct {
-	ProductSource    string
-	ProductEventID   *EventID
-	ProductAt        *float64
-	RetentionOnly    bool // Cleanup's retained HEAD is not a published task commit.
+	ProductSource   string
+	ProductEventID  *EventID
+	ProductAt       *float64
+	RetentionOnly   bool // Cleanup's retained HEAD is not a published task commit.
 	RunID           RunID
 	Kind            RunKind
 	State           string

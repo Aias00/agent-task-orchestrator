@@ -178,6 +178,8 @@ export function preferBoardPage(previous: BoardPage | undefined, incoming: Board
    return !previous || incoming.snapshot_sequence >= previous.snapshot_sequence;
 }
 
+type TaskReadPath = '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
+
 export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    const taskPath = (target: Target) => 'tasks/' + encodeURIComponent(target.root_task_id);
    const childSelector = (target: Target): Record<string, string> =>
@@ -208,7 +210,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    }
 
    async function readTaskData<T extends { task_id?: string }>(
-      target: Target, path: '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts',
+      target: Target, path: TaskReadPath,
       query: Record<string, string>, signal: AbortSignal,
    ): Promise<T> {
       const params = new URLSearchParams({ ...query, ...childSelector(target) });
@@ -234,6 +236,10 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return { page: normalizeBoard(await unwrap<WirePage>(result)), etag: result.headers.get('ETag') ?? undefined };
       },
       readTaskData,
+      taskReadHref(target: Target, path: TaskReadPath, query: Record<string, string> = {}) {
+         const params = new URLSearchParams({ ...query, ...childSelector(target) }).toString();
+         return apiBase + taskPath(target) + path + (params ? '?' + params : '');
+      },
       async readViews(project: string, signal: AbortSignal, cursor?: string) {
          const params = new URLSearchParams(cursor ? { cursor } : {});
          const page = await unwrap<ViewPage>(await get(viewPath(project), params, new Headers({ Accept: 'application/json' }), signal));

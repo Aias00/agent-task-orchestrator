@@ -141,3 +141,57 @@ test('packaged inbox opens a blocked task and shows the current delivery receipt
       await browser.close();
    }
 });
+
+test('packaged standalone detail refreshes reports without sending a mutation', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to run the listener-free browser fixture',
+}, async () => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   try {
+      const page = await browser.newPage({ locale: 'en-GB' });
+      page.setDefaultTimeout(4_000);
+      const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+      const responses = [];
+      let denied = false;
+      await page.route(origin + '/**', (route) => {
+         const request = route.request();
+         const { pathname, searchParams } = new URL(request.url());
+         const wrap = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+         if (pathname.includes('/api/')) responses.push(request.method());
+         if (pathname.endsWith('/execution-board')) {
+            return wrap({ groups: [{ root: { ...card, display_phase: 'passed' }, members: [], summary: {} }], filters: {},
+               assigned_count: 0, snapshot_sequence: 1 });
+         }
+         if (pathname.endsWith('/delivery-facts')) {
+            if (denied) return route.fulfill({ status: 404, json: { schema_version: 1, ok: false, error: { code: 'NOT_FOUND' } } });
+            return wrap({ task_id, reports: [{ source: 'issue.delivery_recorded', ref: 'issue-fixture@3',
+               actor: 'Controller', url: 'https://github.invalid/fixture/demo/commit/04e08151' }] });
+         }
+         if (searchParams.get('section') === 'standalone_delivery') {
+            return wrap({ task_id, source_instance: 'fixture', disposition: { state: 'archived' },
+               cleanup: { ingress_id: 'cleanup-fixture', outcome: 'failed', reason: 'PRODUCT_CHANGED' },
+               run: { run_id, commit: null, checks: ['lint', 'tests'].map((criterion_id) => ({ criterion_id, state: 'passed' })) } });
+         }
+         if (pathname.endsWith('/trace')) return wrap({ task_id, run_id, trace_version: 1, events: [] });
+         if (pathname.endsWith('/evidence')) return wrap({ task_id, runs: [] });
+         if (pathname.endsWith('/inputs')) return wrap({ task_id, inputs: [] });
+         if (pathname.includes('/api/')) return wrap({ task_id, run_id, status: 'completed', role: 'standalone' });
+         if (pathname.startsWith(base + 'assets/')) return route.fulfill({ path: new URL(pathname.slice(base.length), release).pathname });
+         return route.fulfill({ contentType: 'text/html', body: html });
+      });
+      await page.goto(origin + base + 'tasks/' + task_id);
+      const summary = page.getByRole('region', { name: 'Delivery evidence' });
+      await summary.getByText('Host checks 2/2 passed').waitFor();
+      await summary.getByText('Task commit unrecorded').waitFor();
+      await summary.getByText('Archived', { exact: true }).waitFor();
+      await summary.getByText('PRODUCT_CHANGED').waitFor();
+      await summary.getByRole('link', { name: /04e08151/ }).waitFor();
+      denied = true;
+      await page.reload();
+      await summary.getByText('Host checks 2/2 passed').waitFor();
+      assert.equal(await summary.getByRole('link', { name: /04e08151/ }).count(), 0);
+      assert.ok(responses.length > 0 && responses.every((method) => method === 'GET'));
+   } finally {
+      await browser.close();
+   }
+});

@@ -20,9 +20,9 @@ type TaskDeliveryReport struct {
 	URL        string     `json:"url,omitempty"`
 	Error      string     `json:"error,omitempty"`
 	Provider   string     `json:"provider,omitempty"`
+	Repository string     `json:"repository,omitempty"`
 	Base       string     `json:"base,omitempty"`
 	Commit     string     `json:"commit,omitempty"`
-	HeadCommit string     `json:"head_commit,omitempty"`
 	State      string     `json:"state,omitempty"`
 }
 
@@ -42,9 +42,6 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 		if err != nil {
 			return err
 		}
-		if link.Issue == "" {
-			return api(ports.ErrNotFound)
-		}
 		issue = link.Issue
 		return nil
 	})
@@ -52,6 +49,19 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 		return empty, err
 	}
 	target := ports.TaskTarget{TaskID: root}
+	if issue == "" {
+		if a.Tasks == nil {
+			return empty, api(ports.ErrNotFound)
+		}
+		binding, err := a.Tasks.AuthorizeTask(ctx, c, target, ports.OpEvidence)
+		if err != nil {
+			return empty, err
+		}
+		if !bindingForTarget(binding, target) {
+			return empty, api(ports.ErrNotFound)
+		}
+		return TaskDeliveryFacts{TaskID: root, Reports: []TaskDeliveryReport{}}, nil
+	}
 	if err := a.AuthorizeIssueTask(ctx, c, issue, target, ports.OpEvidence); err != nil {
 		return empty, err
 	}
@@ -89,7 +99,7 @@ func (a *Projects) TaskDeliveryFacts(ctx context.Context, c ports.Caller, root p
 		}
 		if f := row.Fact; f != nil {
 			r := TaskDeliveryReport{Source: "historical_vcs", Ref: string(row.ID), Provider: f.Provider,
-				URL: f.URL, State: f.State, Base: f.Base, HeadCommit: string(f.Commit)}
+				URL: f.URL, State: f.State, Repository: f.Repository, Base: f.Base}
 			if f.State == "merged" {
 				r.Commit = string(f.MergeCommit)
 			}
