@@ -44,6 +44,12 @@ npm --prefix web/workbench test
 
 启用 `execution_board_actions` 后，有 `human` 权限的会话可提交绑定实例的答复。集群接收请求时显示“已提交”，查到决定回执并用原请求键确认答复结果后显示“已落账”。实例冲突时刷新目标和问题。恢复使用 `control` 权限与独立请求键，提交后按实际运行状态刷新。人工验收仍通过原工作台或 CLI 办理。
 
+## 目标与简报
+
+面板按需读取 `brief`、`tasks/{task_id}/goal`、`tasks/{task_id}/changes`、`tasks/{task_id}/events/{event_id}` 和带 `history_view` 的 `tasks`，沿用工作台的同源会话与读授权。简报按权威端排序，历史与变更按返回的游标翻页。事件路径始终使用流的任务 ID，父工作流的事件保留成员为主体。切换任务或刷新会取消旧读取，重连后重新查询。缺少接口时其余工作台仍可使用。
+
+五项功能的迁移案例见[执行工作台](../../docs/zh/go/execution-workbench.md#目标与简报)。`web/workbench/tests/goals-brief.test.mjs` 使用 Chromium 运行真实 `release/`，所有接口响应来自离线合成夹具。
+
 ## 浏览器 smoke
 
 使用本机已安装的 Playwright Chromium，从仓库根目录运行。将 `ATO_BOARD_PLAYWRIGHT` 指向 Playwright 的 ESM 入口。如浏览器安装在用户缓存中，设置 `PLAYWRIGHT_BROWSERS_PATH` 为其绝对路径。

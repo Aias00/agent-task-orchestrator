@@ -338,6 +338,17 @@ func TestInterventionNoticeClusterStalledRoute(t *testing.T) {
 		t.Fatalf("missing exact cluster stall destination: %+v", rows)
 	}
 	url := path + "/" + rows[0].ID
+	settings := filepath.Join(f.local.Layout.StateRoot, "settings.json")
+	if err := os.WriteFile(settings, []byte(`{"notification_mode":"quiet"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pending := read(); len(pending) != 0 {
+		t.Fatalf("quiet mode exposed sendable stall: %+v", pending)
+	}
+	routeStatus(t, routeRequest(f, "alice", http.MethodPost, url+"/begin", "", ""), http.StatusConflict)
+	if err := os.WriteFile(settings, []byte(`{"notification_mode":"verbose"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	intent := routeData[ports.BoardNotice](t, routeRequest(f, "alice", http.MethodPost, url+"/begin", "", ""))
 	verify := routeData[ports.BoardNotice](t, routeRequest(f, "alice", http.MethodGet, url+"?attempt_id="+intent.Attempt, "", ""))
 	if verify.Attempt != intent.Attempt || verify.State != ports.BoardNoticeUncertain || verify.UpdatedAt == nil {

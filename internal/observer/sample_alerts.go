@@ -170,30 +170,79 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 	if err == nil && failureErr == nil && o.d.Policy != nil && row.Summary.State == "running" && row.Origin.Kind == "codex" &&
 		row.Summary.Task.ParentID == nil && row.Origin.SessionID != nil && uuid.MatchString(*row.Origin.SessionID) &&
 		run != nil && d.Phase == ports.RunRunning && d.StartedAt != nil {
-		policy, e := o.d.Policy(ctx, &row.Summary.Task.Repository.Key)
-		if e != nil {
-			return e
-		}
-		start := time.Unix(0, int64(*d.StartedAt*1e9))
-		key := ports.ProgressKey(string(*run), start, at, policy.ProgressInterval)
-		if key != "" && !keys[key] && policy.Enabled && !slices.Contains(policy.Muted, row.Summary.Task.Repository.Key) {
-			body := progressBody(id, *run, start, at, d)
-			if reader, ok := o.d.Rows.(ports.HostCheckHandoffTx); ok {
-				if h, err := reader.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: id}); err == nil {
-					if g := task.HostCheckTaskGuidance(h, row, run); g != nil && g.Phase != "" {
-						task.SetHostContinuationStage(g, d.Stage)
-						body += " " + g.Description()
-					}
-				}
-			}
-			err = o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
-				Target: row.Origin.SessionID, Origin: row.Origin, Repository: row.Summary.Task.Repository, Body: body})
-		}
+		err = o.sampleProgress(ctx, row, *run, at, d, history)
 	}
 	if failureErr != nil {
 		return failureErr
 	}
 	return err
+}
+
+func (o *Observer) sampleProgress(ctx context.Context, row ports.TaskRecord, run ports.RunID, at time.Time, d sampleDetail, history []ports.Notification) error {
+	id, repo := row.Summary.Task.ID, row.Summary.Task.Repository
+	policy, err := o.d.Policy(ctx, &repo.Key)
+	if err != nil || !policy.ProgressEnabled() || slices.Contains(policy.Muted, repo.Key) {
+		return err
+	}
+	start := time.Unix(0, int64(*d.StartedAt*1e9))
+	window := ports.ProgressKey(string(run), start, at, policy.ProgressInterval)
+	if window == "" {
+		return nil
+	}
+
+	var body string
+	var milestone ports.SHA256
+	if policy.Mode == ports.NotificationNormal {
+		body = progressMilestone(id, run, d)
+		if body == "" {
+			return nil
+		}
+		milestone = ports.SHA256(digest(body))
+	}
+	key := ports.NextProgressKey(window, milestone, slices.Values(history))
+	if key == "" {
+		return nil
+	}
+	if policy.Mode != ports.NotificationNormal {
+		body = progressBody(id, run, start, at, d)
+		if reader, ok := o.d.Rows.(ports.HostCheckHandoffTx); ok {
+			if h, err := reader.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: id}); err == nil {
+				if g := task.HostCheckTaskGuidance(h, row, &run); g != nil && g.Phase != "" {
+					task.SetHostContinuationStage(g, d.Stage)
+					body += " " + g.Description()
+				}
+			}
+		}
+	}
+	return o.d.Outbox.Enqueue(ctx, ports.Notification{TaskID: id, Kind: ports.NoticeProgress, DedupeKey: key,
+		Target: row.Origin.SessionID, Origin: row.Origin, Repository: repo, Body: body, State: ports.NoticePending})
+}
+
+func progressMilestone(id ports.TaskID, run ports.RunID, d sampleDetail) string {
+	if d.Owner != ports.ProcessLive {
+		return ""
+	}
+	switch d.Stage {
+	case "implement", "verify", "review", "review_rework", "verification_repair", "host_finalization":
+	default:
+		return ""
+	}
+	if d.Stage == "verify" && d.Checks == nil {
+		return ""
+	}
+	body := fmt.Sprintf("ATO 任务 %s，运行 %s，阶段 %s。", id, run, d.Stage)
+	if d.Attempt > 0 {
+		body += fmt.Sprintf("当前第 %d 轮。", d.Attempt)
+	}
+	if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Result != nil {
+		check := d.Checks.LastSettled
+		result := "failed"
+		if check.Result.Passed {
+			result = "passed"
+		}
+		body += fmt.Sprintf("第 %d 轮宿主检查 %s，事件 %d。", check.Attempt, result, check.Result.Event)
+	}
+	return body
 }
 
 func progressBody(id ports.TaskID, run ports.RunID, start, at time.Time, d sampleDetail) string {
@@ -285,7 +334,7 @@ func (o *Observer) failureFingerprint(ctx context.Context, task ports.TaskID, ru
 	}
 }
 
-func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification) (ports.NoticeState, error) {
+func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification, mode ports.NotificationMode) (ports.NoticeState, error) {
 	if !strings.HasPrefix(n.DedupeKey, "watchdog:") || n.DedupeKey == "watchdog:" {
 		return ports.NoticeCancelled, nil
 	}
@@ -315,6 +364,9 @@ func (o *Observer) watchdogNoticeState(ctx context.Context, n ports.Notification
 		if n.DedupeKey == "watchdog:"+a.ID && a.State == "active" && sameID(a.RunID, runID(sample.Run)) {
 			if !sameSampleTime(a.LastSeenAt, sample.At) {
 				return ports.NoticePending, nil
+			}
+			if mode == ports.NotificationQuiet && a.Kind != unhandledFailure {
+				return ports.NoticeMuted, nil
 			}
 			if a.Kind == ports.WatchdogStalled {
 				started := o.Status().StartedAt

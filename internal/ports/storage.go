@@ -117,9 +117,10 @@ type RemovalWitness struct {
 }
 
 type WorktreeRemoval struct {
-	Validate func(context.Context, Worktree) error
-	Retain   func(context.Context, Worktree) (RemovalWitness, error)
-	Remove   func(context.Context, Worktree, RemovalWitness) error
+	Retirement *TaskRetirementConfirmation
+	Validate   func(context.Context, Worktree) error
+	Retain     func(context.Context, Worktree) (RemovalWitness, error)
+	Remove     func(context.Context, Worktree, RemovalWitness) error
 }
 
 type ProductRetention interface {

@@ -10,6 +10,8 @@ import (
 )
 
 type cleanupRetirement struct {
+	history       *ports.TaskRetirementConfirmation
+	member        ports.TaskID
 	confirmations map[ports.SHA256]bool
 	checkUse      func(context.Context, string) error
 }
@@ -128,4 +130,39 @@ func (e *Engine) retireReviewed(ctx context.Context, c *checkpoint, store cleanu
 		}
 	}
 	return out, nil
+}
+
+// RetireHistoryCheckout applies the parent cleanup protocol to one reviewed
+// clean, merged checkout. An empty member selects the parent's checkouts.
+func (e *Engine) RetireHistoryCheckout(ctx context.Context, id, member ports.TaskID, proof ports.TaskRetirementConfirmation, checkUse func(context.Context, string) error) (ports.ParentCleanupReport, error) {
+	r := &cleanupRetirement{confirmations: make(map[ports.SHA256]bool, 1), checkUse: checkUse, history: &proof, member: member}
+	if proof.Token != "" {
+		r.confirmations[proof.Token] = true
+	}
+	return e.cleanupLocal(ctx, id, proof.Token != "", r)
+}
+
+func (r *cleanupRetirement) historyToken(w cleanupWorktree, s gitops.CleanupSnapshot, base ports.SHA256, main ports.GitOID) (ports.SHA256, error) {
+	identity, err := s.RetirementIdentity(w.worktree)
+	if err != nil {
+		return "", err
+	}
+	proof := *r.history
+	proof.Token = ""
+	var revision ports.Revision
+	if w.current != nil {
+		revision = w.current.Revision
+	}
+	data, err := json.Marshal(struct {
+		Version        int
+		Proof          ports.TaskRetirementConfirmation
+		Base           ports.SHA256
+		MemberRevision ports.Revision
+		Main           ports.GitOID
+		Identity       string
+	}{1, proof, base, revision, main, identity})
+	if err != nil {
+		return "", err
+	}
+	return contract.SHA256(data), nil
 }

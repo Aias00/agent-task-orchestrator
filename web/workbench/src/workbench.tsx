@@ -1,13 +1,14 @@
 import { errorNotice, type Notice } from './locale';
 import { useLocale } from '@/locale-provider';
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BarChart3, FolderKanban } from 'lucide-react';
+import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
 import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
 import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
 import { GroupedIssuesView } from './components/common/issues/grouped-issues-view';
 import { InsightsPanel, insightsPanelID } from './components/common/issues/insights-panel';
+import { GoalsBrief } from './components/common/issues/goals-brief';
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
@@ -41,9 +42,11 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
    const [viewVersion, setViewVersion] = useState(0);
    const [denied, setDenied] = useState<Notice>();
    const [insightsOpen, setInsightsOpen] = useState(false);
+   const [briefOpen, setBriefOpen] = useState(false);
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
    const insightsTrigger = useRef<HTMLButtonElement>(null);
+   const briefTrigger = useRef<HTMLButtonElement>(null);
    const drawer = useIsMobile(1024);
    const { view, target } = route;
    const collection = displayCollection(view, route.filters.project_id);
@@ -122,6 +125,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
          }
          setSelection(undefined);
          setDenied(undefined);
+         setBriefOpen(false);
       };
       window.addEventListener('popstate', readLocation);
       return () => window.removeEventListener('popstate', readLocation);
@@ -158,6 +162,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
       }
       setDenied(undefined);
       setSelection(undefined);
+      setBriefOpen(false);
    }
 
    function clickLink(event: MouseEvent) {
@@ -232,6 +237,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
 
    const detailError = denied || task.error || error;
    const detail = !denied && !accessDenied ? task.detail : undefined;
+   const briefData = denied || accessDenied ? undefined : data;
    const displayContent = data && readViews && (filters.project_id
       ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
          canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
@@ -247,6 +253,11 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
             header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
                sort={display.sort} onSort={onSort} onResetSort={onResetSort}
                collection={view === 'projects' ? undefined : collection} displayContent={displayContent}
+               briefControl={briefData && <Button ref={briefTrigger} type="button" size="xs" className="shrink-0"
+                  variant="ghost" title={t('goalsBrief')} aria-label={t('goalsBrief')} aria-haspopup="dialog"
+                  aria-expanded={briefOpen} aria-controls={briefOpen ? 'goals-brief' : undefined} onClick={() => setBriefOpen(true)}>
+                  <ClipboardList aria-hidden="true" className="size-4" /><span className="hidden lg:inline">{t('goalsBrief')}</span>
+               </Button>}
                insightsControl={insightsAvailable && <Button ref={insightsTrigger} type="button" size="xs" className="size-7"
                   variant={insightsVisible ? 'secondary' : 'ghost'} title={t('insights')} aria-label={t('insights')}
                   aria-expanded={insightsVisible} aria-haspopup={drawer ? 'dialog' : undefined}
@@ -328,6 +339,10 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
             </IssueDetails>}
             {selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
                loading={peek.loading} href={linkFor(selectedCard)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
+            {briefOpen && briefData && <GoalsBrief data={briefData} initialTask={target}
+               refreshVersion={refreshVersion} refresh={refresh} close={() => setBriefOpen(false)}
+               restoreFocus={() => briefTrigger.current?.focus({ preventScroll: true })}
+               openTask={task => navigate({ view, filters, target: task }, false)} />}
          </MainLayout>
       </div>
    );

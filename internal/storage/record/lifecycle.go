@@ -188,3 +188,25 @@ func LifecycleFacts(kind, raw string) (string, map[string]any) {
 	}
 	return kind, facts
 }
+
+// DAGLifecycleFacts applies the public lifecycle allowlist to a scheduler receipt.
+func DAGLifecycleFacts(kind, raw string) (string, map[string]any) {
+	switch kind {
+	case "parent_admitted", "parent_checkpoint", "parent_stop_requested", "member_checkpoint":
+	default:
+		return "unclassified_event", nil
+	}
+	doc, _ := Decode[Object](raw)
+	facts := make(map[string]any)
+	for _, key := range []string{"generation", "launch_attempt", "control_epoch"} {
+		if n, err := strconv.ParseInt(string(doc[key]), 10, 64); err == nil && n >= 0 {
+			facts[key] = n
+		}
+	}
+	for _, key := range []string{"stop_requested", "manifest_frozen"} {
+		if v := string(doc[key]); v == "true" || v == "false" {
+			facts[key] = v == "true"
+		}
+	}
+	return kind, facts
+}

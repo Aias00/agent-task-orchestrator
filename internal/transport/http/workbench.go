@@ -39,7 +39,7 @@ func (s *Service) projectWorkbenchAvailable() bool {
 
 func workbenchTaskOperation(op ports.Operation) bool {
 	switch op {
-	case ports.OpList, ports.OpSubmit, ports.OpArtifact, ports.OpArtifactRead:
+	case ports.OpList, ports.OpSubmit, ports.OpArtifact, ports.OpArtifactRead, ports.OpTaskGoal, ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
 		return true
 	default:
 		return false
@@ -657,8 +657,9 @@ func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, 
 		http.NotFound(w, r)
 		return
 	}
-	board := cfg.ExecutionBoardEnabled && (create || boardTaskOperation(op, true))
-	if board && (create || !boardTaskOperation(op, false)) && !cfg.ExecutionBoardActions {
+	boardHistory := op == ports.OpList && r.URL.Query().Get("history_view") != ""
+	board := cfg.ExecutionBoardEnabled && (create || boardHistory || boardTaskOperation(op, true))
+	if board && !boardHistory && (create || !boardTaskOperation(op, false)) && !cfg.ExecutionBoardActions {
 		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
 		return
 	}

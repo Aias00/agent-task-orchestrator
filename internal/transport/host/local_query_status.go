@@ -18,6 +18,14 @@ import (
 )
 
 func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.StatusRequest) (ports.StatusView, error) {
+	view, err := q.statusTarget(ctx, c, req)
+	if err == nil {
+		view.Task.History, err = q.historySummary(ctx, c, view.Task.Task)
+	}
+	return view, err
+}
+
+func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req ports.StatusRequest) (ports.StatusView, error) {
 	if err := q.authorize(ctx, c, ports.OpStatus, &req.Target, nil); err != nil {
 		return ports.StatusView{}, err
 	}

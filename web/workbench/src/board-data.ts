@@ -5,6 +5,7 @@ import { filterParams } from './board-routes.ts';
 import { normalizeInsights } from './board-insights.ts';
 import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
 import type { InputReceiptSurface, NodeInventory } from './worker-evidence.ts';
+import { eventOwner, type Brief, type ChangeEvent, type Changes, type Goal, type HistoryPage, type HistoryView } from './goals-brief-data.ts';
 
 export type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
 
@@ -236,8 +237,46 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    }
 
    const viewPath = (project: string) => 'projects/' + encodeURIComponent(project) + '/views';
+   const taskProjectionPath = (task: string, section: string) => 'tasks/' + encodeURIComponent(task) + '/' + section;
+
+   async function readProjection<T>(path: string, query: Record<string, string>, signal: AbortSignal) {
+      return unwrap<T>(await get(path, new URLSearchParams(query), new Headers({ Accept: 'application/json' }), signal));
+   }
 
    return {
+      async readBrief(expand: boolean, signal: AbortSignal) {
+         const brief = await readProjection<Brief>('brief', expand ? { expand: 'true' } : {}, signal);
+         if (!Array.isArray(brief.tasks)) throw new WorkbenchError('projectionUnavailable');
+         return brief;
+      },
+      async readGoal(task: string, signal: AbortSignal) {
+         const goal = await readProjection<Goal>(taskProjectionPath(task, 'goal'), {}, signal);
+         if (goal.task_id !== task) throw new WorkbenchError('wrongTask');
+         return goal;
+      },
+      async readHistory(view: HistoryView, cursor: string | undefined, signal: AbortSignal) {
+         const result = await readProjection<HistoryPage>('tasks', { history_view: view, limit: '20', ...(cursor && { cursor }) }, signal);
+         if (!Array.isArray(result.tasks)) throw new WorkbenchError('projectionUnavailable');
+         return result;
+      },
+      async readChanges(task: string, since: string, signal: AbortSignal) {
+         const page = await readProjection<Changes>(taskProjectionPath(task, 'changes'), { since, limit: '20' }, signal);
+         if (page.task_id !== task) throw new WorkbenchError('wrongTask');
+         if (!Array.isArray(page.events)) throw new WorkbenchError('projectionUnavailable');
+         if (page.events.some((event) => !matchesChangeOwner(event, task)) ||
+             page.has_more && (!page.next_cursor || eventOwner(page.next_cursor) !== task || page.next_cursor === since)) {
+            throw new WorkbenchError('wrongTask');
+         }
+         return page;
+      },
+      async readChangeEvent(task: string, eventID: string, signal: AbortSignal) {
+         if (eventOwner(eventID) !== task) throw new WorkbenchError('wrongTask');
+         const event = await readProjection<ChangeEvent>(taskProjectionPath(task, 'events/' + eventID), {}, signal);
+         if (event.event_id !== eventID || !matchesChangeOwner(event, task)) {
+            throw new WorkbenchError('wrongTask');
+         }
+         return event;
+      },
       async readBoard(filters: Filters, query: BoardQuery, etag: string | undefined, signal: AbortSignal): Promise<BoardResult> {
          const params = filterParams(filters);
          if (query.cursor) params.set('cursor', query.cursor);
@@ -341,6 +380,10 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key, signal);
       },
    };
+}
+
+function matchesChangeOwner(event: ChangeEvent, task: string) {
+   return eventOwner(event.event_id) === task && (event.event_id.startsWith('dag:') || event.task_id === task);
 }
 
 export type WorkbenchData = ReturnType<typeof createHTTPData>;

@@ -12,7 +12,10 @@
 | `ato run --repo PATH --spec FILE --after TASK_ID [--request-id KEY]` | Queue a standalone task behind another local standalone task in the same Git repository |
 | `ato guest-test -- COMMAND [ARG ...]` | Run tests from the current Git worktree in a configured [macOS test VM](macos-guest-test.md) |
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
+| `ato brief [--repo .] [--expand]` | Read the prioritized local task brief. [Task brief](task-brief.md) |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
+| `ato status TASK_ID --since EVENT_ID [--limit N]` | Replay local task changes after a sequence cursor. [Task brief](task-brief.md#follow-one-task) |
+| `ato evidence EVENT_ID [--task-id TASK_ID]` | Open one local runtime or workflow event. [Task brief](task-brief.md#open-the-evidence-behind-a-change) |
 | `ato watch TASK_ID [--interval 1s] [--json]` | Follow worker activity, checks and review rounds. Use `--json` for one event per output line. |
 | `ato stop TASK_ID` | Durably request STOP and verify owned execution cleanup |
 | `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` |

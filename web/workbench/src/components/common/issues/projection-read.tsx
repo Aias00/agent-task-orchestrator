@@ -1,0 +1,27 @@
+import { useEffect, useState } from 'react';
+import { BoardRequestError } from '@/board-data';
+import { useLocale } from '@/locale-provider';
+import { errorNotice, type Notice } from '@/locale';
+
+export function useProjection<T>(read: (signal: AbortSignal) => Promise<T>) {
+   const [result, setResult] = useState<{ read: typeof read; value?: T; error?: Notice }>();
+   useEffect(() => {
+      const request = new AbortController();
+      read(request.signal).then(
+         value => { if (!request.signal.aborted) setResult({ read, value }); },
+         error => {
+            if (request.signal.aborted) return;
+            const unavailable = error instanceof BoardRequestError &&
+               (error.code === 'UNSUPPORTED_CAPABILITY' || error.status === 404 && !error.code);
+            setResult({ read, error: unavailable ? { key: 'projectionUnavailable' } : errorNotice(error, 'projectionLoadFailed') });
+         },
+      );
+      return () => request.abort();
+   }, [read]);
+   return result?.read === read ? result : { value: undefined, error: undefined };
+}
+
+export function ProjectionStatus({ error }: { error?: Notice }) {
+   const { t, formatNotice } = useLocale();
+   return <p role="status" className="text-muted-foreground">{error ? formatNotice(error) : t('projectionLoading')}</p>;
+}

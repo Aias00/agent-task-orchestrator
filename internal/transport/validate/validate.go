@@ -240,6 +240,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			}
 		}
 	case ports.OpList:
+		if v, ok := out["history_view"]; ok {
+			view, valid := v.(string)
+			if !valid || !task.ValidHistoryView(ports.TaskHistoryView(view)) {
+				return nil, usage()
+			}
+		}
 		optionalText(out, "repo")
 		if _, ok := out["local_repo_path"]; ok {
 			if _, err := requireText(out, "local_repo_path"); err != nil || out["repo"] != nil {
@@ -300,6 +306,16 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		}
 		if _, err := requireTask(out, "task_id"); err != nil {
 			return nil, err
+		}
+		return out, nil
+	case ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
+		return out, taskReadArguments(op, out, cluster)
+	case ports.OpTaskGoal:
+		if cluster {
+			return nil, contract.Error(ports.ErrNotFound, nil)
+		}
+		if _, err := requireTask(out, "task_id"); err != nil || len(out) != 1 {
+			return nil, usage()
 		}
 		return out, nil
 	case ports.OpStatus:
@@ -720,6 +736,7 @@ func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 		"force":            localCLI && op == ports.OpResume,
 		"foreground":       localCLI && (op == ports.OpSubmit || op == ports.OpResume),
 		"local_repo_path":  localCLI && op == ports.OpList,
+		"history_view":     op == ports.OpList,
 		"overview":         op == ports.OpStatus,
 		"command_cursor":   cluster && op == ports.OpStatus,
 		"command_limit":    cluster && op == ports.OpStatus,

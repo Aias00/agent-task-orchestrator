@@ -121,8 +121,11 @@ func setInterventionNextStep(n *ports.InterventionNotice) {
 			return
 		case ports.NoticeMuted:
 			n.NextStep = "Inspect this task in the workbench. Check the notification policy for this repository."
-			if d.Reason == ports.TaskFailureMuted {
+			switch d.Reason {
+			case ports.TaskFailureMuted:
 				n.NextStep = "Inspect this task in the workbench. Check the failure notification policy for this task."
+			case ports.NotificationModeSuppressed:
+				n.NextStep = "Inspect this task in the workbench. Check the instance notification mode."
 			}
 		case ports.NoticeUnqueued:
 			if d.Reason == "AWAITING_OBSERVER" {
