@@ -10,9 +10,8 @@ import (
 
 // ConfigStore publishes read-only configurations. Its zero value is not ready to use.
 type ConfigStore struct {
-	active  atomic.Pointer[Config]
-	version atomic.Uint64
-	mu      sync.Mutex
+	active atomic.Pointer[Config]
+	mu     sync.Mutex
 }
 
 // NewConfigStore publishes a copy of initial as generation 1.
@@ -28,9 +27,16 @@ func (s *ConfigStore) Current() Config { return *s.Snapshot() }
 // Snapshot returns the active configuration as a read-only pointer.
 func (s *ConfigStore) Snapshot() *Config { return s.active.Load() }
 
-// Version reports the latest published generation. A separate Snapshot call
-// may observe a different generation if a writer publishes concurrently.
-func (s *ConfigStore) Version() uint64 { return s.version.Load() }
+// Version reports the latest published generation.
+func (s *ConfigStore) Version() uint64 {
+	if cfg := s.Snapshot(); cfg != nil {
+		return cfg.Generation()
+	}
+	return 0
+}
+
+// Generation identifies the policy snapshot pinned to a request.
+func (c Config) Generation() uint64 { return c.generation }
 
 // Swap copies and publishes next, returning its generation.
 func (s *ConfigStore) Swap(next Config) uint64 {
@@ -61,8 +67,9 @@ func (s *ConfigStore) publish(next Config) uint64 {
 			next.protectedTokens[p.Token] = struct{}{}
 		}
 	}
+	next.generation = s.Version() + 1
 	s.active.Store(&next)
-	return s.version.Add(1)
+	return next.generation
 }
 
 // ProtectedTokens returns a copy of the active and previously published
@@ -89,6 +96,10 @@ func cloneConfig(cfg Config) Config {
 		p.Repos = maps.Clone(p.Repos)
 		p.WorkspaceOwners = maps.Clone(p.WorkspaceOwners)
 		p.WorktreeRepos = maps.Clone(p.WorktreeRepos)
+		p.NotificationTargets = maps.Clone(p.NotificationTargets)
+		for channel, targets := range p.NotificationTargets {
+			p.NotificationTargets[channel] = slices.Clone(targets)
+		}
 		cfg.Principals[name] = p
 	}
 	cfg.Repositories = maps.Clone(cfg.Repositories)

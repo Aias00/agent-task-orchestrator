@@ -137,6 +137,7 @@ type ExecutionPhaseFacts struct {
 	Run                 *ExecutionRunObservation
 	DependenciesReady   bool // Confirmed for the frozen set, including a known empty set.
 	DependenciesPending bool // Also true for a known outstanding edge whose identity is hidden.
+	Dependencies        []ExecutionDependency
 	WaitingFor          []ExecutionDependency
 	Responsible         ExecutionResponsible // Authority attribution for blocked, reconciling, and queued.
 
@@ -177,6 +178,7 @@ type ExecutionCard struct {
 	PhaseSince     *time.Time               `json:"phase_since"`
 	LastObservedAt *time.Time               `json:"last_observed_at"`
 	ChecksPassedAt *time.Time               `json:"checks_passed_at"`
+	Dependencies   []ExecutionDependency    `json:"dependencies,omitempty"`
 	WaitingFor     []ExecutionDependency    `json:"waiting_for,omitempty"`
 	Reconciliation *ExecutionReconciliation `json:"reconciliation,omitempty"`
 	MissingSources []ActionItemGap          `json:"missing_sources"`

@@ -1,0 +1,306 @@
+import { BoardRequestError, type WorkbenchData } from './board-data.ts';
+import { canAppearInInbox, sameTask, type Card, type Dependency, type ProductBinding, type Target } from './board-model.ts';
+
+interface RunRef {
+   run_id: string;
+   state?: string;
+   outcome?: string | null;
+   error_code?: string | null;
+   created_at?: number | string;
+}
+
+export interface RunUsage extends RunRef {
+   failure?: string;
+   provider?: string;
+   model?: string;
+   input_tokens: number | null;
+   output_tokens: number | null;
+   total_tokens: number | null;
+   reasoning_tokens: number | null;
+   cache_read_tokens: number | null;
+   cache_write_tokens: number | null;
+   native_cost: number | null;
+   currency?: string;
+}
+
+interface ExecutionHandoff {
+   status: string;
+   selected_revision: number;
+   dispatch_event_id?: number;
+}
+
+interface StatusData {
+   task_id: string;
+   parent_task_id?: string | null;
+   role: string;
+   status: string;
+   reason?: string;
+   child_key?: string;
+   execution_node_id?: string;
+   generation?: number;
+   run_id?: string;
+   active_run?: RunRef;
+   execution?: RunRef;
+   run_history?: RunRef[];
+   execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
+}
+
+interface DependencyPin extends ProductBinding {
+   node: string;
+   commit?: string;
+}
+
+export interface Handoff extends Dependency {
+   pin?: DependencyPin;
+   waiting?: boolean;
+}
+
+interface RegisteredReceipt extends ProductBinding {
+   receipt_id: string;
+   at?: number | null;
+}
+
+interface ManifestData {
+   task_id: string;
+   generation?: number;
+   run_id?: string;
+   input_sha256?: string;
+   registered_receipt?: RegisteredReceipt;
+   manifest?: { dependencies?: DependencyPin[] } | null;
+}
+
+export interface HostCheck {
+   task_id: string;
+   check_id?: string;
+   run_id?: string;
+   generation?: number | null;
+   product_id?: string;
+   source_instance?: string;
+   state: string;
+   result?: {
+      event_id: number;
+      passed: boolean;
+      failure?: string;
+      failed_criteria?: string[];
+      receipt_ids?: string[];
+      diagnostics?: { criterion_id: string; command_index: number; code: string; returncode: number }[];
+   };
+}
+
+interface EventRef {
+   task_id: string;
+   run_id: string;
+   event_id: number;
+   source_instance: string;
+}
+
+export interface TraceEvent {
+   id: number;
+   kind: string;
+   run_id: string;
+   created_at: number;
+   evidence_ref: EventRef;
+}
+
+export interface Timeline {
+   task_id: string;
+   run_id: string;
+   trace_version: number;
+   generation?: number;
+   source?: string;
+   source_instance?: string;
+   events?: TraceEvent[] | null;
+   next_cursor?: string | null;
+   checkpoint_cursor?: string | null;
+   gap?: { reason: string; last_observed_at?: number } | null;
+   resync_required?: boolean;
+   lifecycle?: {
+      dispatch?: EventRef | null;
+      started?: EventRef | null;
+      terminal?: { outcome: string; settled_at: number } | null;
+      gaps?: string[] | null;
+   };
+}
+
+interface UsagePage {
+   task_id: string;
+   runs?: RunUsage[] | null;
+   next_cursor?: number | null;
+}
+
+interface InboxData {
+   task_id: string;
+   next_cursor?: number | null;
+   requests?: {
+      request_id: string; task_id: string; question: string;
+      occurrence?: { occurrence_id: string; kind: string; task_id: string; question_id: string; run_id?: string; generation?: number };
+   }[];
+}
+
+export interface CurrentQuestion {
+   id: string;
+   occurrenceId: string;
+   text: string;
+}
+
+export interface TaskDetail {
+   card: Card;
+   selectedRun?: string;
+   runs: RunRef[];
+   usage?: RunUsage;
+   nextUsageCursor?: number | null;
+   dependencies: Handoff[];
+   inputDigest?: string;
+   executionHandoff?: ExecutionHandoff;
+   checks?: HostCheck;
+   registeredReceipt?: RegisteredReceipt;
+   timeline?: Timeline;
+   questions?: CurrentQuestion[];
+   unavailable: string[];
+}
+
+async function optional<T>(promise: Promise<T>, field: string, unavailable: string[]) {
+   try {
+      return await promise;
+   } catch (error) {
+      if (!(error instanceof BoardRequestError) || error.status === 401 || error.status === 403) throw error;
+      unavailable.push(field);
+   }
+}
+
+export async function readTimeline(data: WorkbenchData, target: Target, run: string, signal: AbortSignal, cursor?: string) {
+   const query: Record<string, string> = { trace_version: '1', run_id: run, limit: '20' };
+   if (cursor) query.page_cursor = cursor;
+   const page = await data.readTaskData<Timeline>(target, '/trace', query, signal);
+   if (page.trace_version !== 1 || page.run_id !== run || page.events?.some((event) =>
+      event.run_id !== run || event.evidence_ref.run_id !== run || event.evidence_ref.task_id !== target.task_id ||
+      event.evidence_ref.source_instance !== page.source_instance)) {
+      throw new Error('Trace 返回了其他运行或来源的事件。');
+   }
+   return page;
+}
+
+export function readUsage(data: WorkbenchData, target: Target, signal: AbortSignal, cursor?: number) {
+   return data.readTaskData<UsagePage>(target, '/evidence', {
+      section: 'run_usage', limit: '20', ...(cursor != null ? { cursor: String(cursor) } : {}),
+   }, signal);
+}
+
+export function handoffs(planned: Dependency[], waiting: Dependency[], pins: DependencyPin[]): Handoff[] {
+   const edges = new Map<string, Handoff>();
+   const key = (edge: Dependency) => edge.upstream_task_id || edge.upstream_key;
+   for (const edge of planned) {
+      const id = key(edge);
+      if (id) edges.set(id, edge);
+   }
+   for (const edge of waiting) {
+      const id = key(edge);
+      if (id) edges.set(id, { ...edges.get(id), ...edge, waiting: true });
+   }
+   for (const pin of pins) {
+      const edge = edges.get(pin.task_id);
+      if (edge) edges.set(pin.task_id, { ...edge, pin });
+   }
+   return [...edges.values()];
+}
+
+function matchesCurrent(card: Card, run?: string | null, generation?: number | null) {
+   return Boolean(run) && run === card.run_id && (generation ?? null) === (card.generation ?? null);
+}
+
+async function readQuestions(data: WorkbenchData, target: Target, card: Card, signal: AbortSignal) {
+   const pending = new Map(card.questions?.filter((ref) => ref.occurrence_id)
+      .map((ref) => [ref.question_id, ref.occurrence_id!]));
+   const questions: CurrentQuestion[] = [];
+   let cursor = 0;
+   while (pending.size) {
+      const page = await data.readTaskData<InboxData>(target, '/inbox', { limit: '100', cursor: String(cursor) }, signal);
+      for (const row of page.requests ?? []) {
+         const o = row.occurrence;
+         if (o?.kind === 'answer' && row.task_id === target.task_id && o.task_id === target.task_id &&
+             o.question_id === row.request_id && (o.run_id ?? null) === (card.run_id ?? null) &&
+             (o.generation ?? null) === (card.generation ?? null) && pending.get(row.request_id) === o.occurrence_id) {
+            pending.delete(row.request_id);
+            questions.push({ id: row.request_id, text: row.question, occurrenceId: o.occurrence_id });
+         }
+      }
+      if (page.next_cursor == null) break;
+      if (!Number.isSafeInteger(page.next_cursor) || page.next_cursor <= cursor) throw new Error('问题分页无效。');
+      cursor = page.next_cursor;
+   }
+   return questions;
+}
+
+export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false): Promise<TaskDetail> {
+   const unavailable: string[] = [];
+   const result = await optional(data.readBoard(
+      target.task_id === target.root_task_id ? {} : { search: target.task_id },
+      { root: target.root_task_id }, undefined, signal), '当前看板摘要', unavailable);
+   const lane = result && 'page' in result && result.page.groups.find((entry) => entry.root_task_id === target.root_task_id);
+   const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
+   if (projected?.kind === 'parent') {
+      return { card: projected, runs: [], dependencies: [], unavailable };
+   }
+   const status = await data.readTaskData<StatusData>(target, '', {}, signal);
+   if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
+      throw new Error('任务不属于此根任务。');
+   }
+   const run = status.run_id || status.active_run?.run_id || status.execution?.run_id || projected?.run_id || undefined;
+   const card: Card = {
+      ...projected,
+      root_task_id: target.root_task_id, task_id: target.task_id,
+      title: projected?.title || status.child_key || target.task_id,
+      kind: status.role === 'final_acceptance' ? 'final' : status.role === 'child' || status.role === 'parent' ? status.role : 'standalone',
+      display_phase: projected?.display_phase ?? 'unknown',
+      raw_status: status.status, reason: projected?.reason || status.reason,
+      node: projected?.node || status.execution_node_id, generation: status.generation, run_id: run,
+   };
+   // Authority and observation are read independently. Preserve only the title
+   // if the card's run changed between the two reads.
+   if (projected && ((projected.run_id ?? null) !== (run ?? null) ||
+       (projected.generation ?? null) !== (status.generation ?? null))) {
+      return {
+         card: {
+            root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
+            display_phase: 'unknown', raw_status: card.raw_status, generation: card.generation, run_id: run,
+         },
+         selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['运行绑定已变化，请刷新后查看证据'],
+      };
+   }
+
+   const selectedRun = target.run_id || run || status.run_history?.[0]?.run_id;
+   const member = card.kind === 'child' || card.kind === 'final';
+   const inspectManifest = member && (!selectedRun || selectedRun === run);
+   const inspectRun = !preview && card.kind !== 'parent' && Boolean(selectedRun);
+   const selectedCurrent = Boolean(selectedRun && selectedRun === run);
+   const inspectQuestions = (!target.run_id || selectedCurrent) && canAppearInInbox(card);
+   const [manifest, usage, check, timeline, questions] = await Promise.all([
+      inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), '交接证据', unavailable) : undefined,
+      inspectRun ? optional(readUsage(data, target, signal), 'Token 用量', unavailable) : undefined,
+      selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), '宿主检查', unavailable) : undefined,
+      inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'Trace', unavailable) : undefined,
+      inspectQuestions ? optional(readQuestions(data, target, card, signal), '问题详情', unavailable) : undefined,
+   ]);
+   const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
+   const receipt = pins?.registered_receipt;
+   const registeredReceipt = receipt?.task_id === card.task_id && receipt.product_id === card.product_id &&
+      matchesCurrent(card, receipt.run_id, receipt.generation) ? receipt : undefined;
+   const checks = check?.check_id && matchesCurrent(card, check.run_id, check.generation) &&
+      (!card.product_id || card.product_id === check.product_id) ? check : undefined;
+   const runs = new Map<string, RunRef>();
+   for (const row of [status.active_run, ...(status.run_history ?? []), ...(usage?.runs ?? [])]) {
+      if (row?.run_id) runs.set(row.run_id, { ...runs.get(row.run_id), ...row });
+   }
+   if (run && !runs.has(run)) runs.set(run, { run_id: run });
+   if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
+
+   return {
+      card, selectedRun, runs: [...runs.values()], usage: usage?.runs?.find((row) => row.run_id === selectedRun),
+      nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, unavailable,
+      dependencies: handoffs(card.dependencies ?? [], [...card.waiting_for ?? [], ...card.reconciliation?.affected_dependencies ?? []],
+         pins?.manifest?.dependencies ?? []),
+      inputDigest: pins?.input_sha256,
+      executionHandoff: selectedCurrent && status.execution_evidence?.run_id === selectedRun
+         ? status.execution_evidence?.handoff : undefined,
+   };
+}

@@ -1,0 +1,27 @@
+import type { Option } from '@/board-model';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+
+const all = 'all:';
+
+export function Filter({ label, options, value, onChange }: {
+   label: string;
+   options: readonly Option[];
+   value?: string;
+   onChange: (value: string | undefined) => void;
+}) {
+   const shown = value && !options.some((option) => option.id === value)
+      ? [...options, { id: value, label: value }] : options;
+
+   return (
+      <Select value={value ? 'option:' + value : all}
+         onValueChange={(token) => onChange(token === all ? undefined : token.slice('option:'.length))}>
+         <SelectTrigger className="w-auto max-w-48 min-w-20 h-7 bg-background text-xs" aria-label={label}>
+            <SelectValue />
+         </SelectTrigger>
+         <SelectContent>
+            <SelectItem value={all}>{label}</SelectItem>
+            {shown.map(({ id, label }) => <SelectItem key={id} value={'option:' + id}>{label}</SelectItem>)}
+         </SelectContent>
+      </Select>
+   );
+}

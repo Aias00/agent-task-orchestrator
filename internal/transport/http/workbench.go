@@ -12,9 +12,14 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation/web"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
 const workbenchPath = "/workbench"
+
+func (s *Service) legacyWorkbenchAvailable() bool {
+	return s.Gateway.Backend.Projects != nil || !s.Cluster && s.Ops[ports.OpSubmit].Operation != ""
+}
 
 func workbenchTaskOperation(op ports.Operation) bool {
 	switch op {
@@ -56,8 +61,7 @@ func (b *taskBrowser) authenticate(ctx context.Context, credential string) (auth
 }
 
 func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
-	cfg := b.service.currentConfig()
-	r = r.WithContext(auth.WithConfig(r.Context(), cfg))
+	cfg := b.service.requestConfig(r.Context())
 	host := strings.ToLower(r.Host)
 	secure := cfg.AllowedOrigins["https://"+host]
 	plain := loopbackHost(host) && cfg.AllowedOrigins["http://"+host]
@@ -69,7 +73,7 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		origin := r.Header.Values("Origin")
 		if len(origin) != 1 || !(secure && origin[0] == "https://"+host || plain && origin[0] == "http://"+host) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
@@ -77,27 +81,15 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		}
 		secure = strings.HasPrefix(origin[0], "https://")
 	}
-	p, session := b.principal(r, catalog.ProjectList)
-	if api, ok := strings.CutPrefix(r.URL.Path, workbenchPath+"/api/v1/"); ok {
-		if p.Name == "" {
-			http.Error(w, "Sign in required", http.StatusUnauthorized)
-			return
-		}
-		r = r.Clone(auth.WithPrincipal(r.Context(), p))
-		r.URL.Path = "/api/v1/" + api
-		matched, ok := matchRoute(r.Method, r.URL.Path, b.service.routes)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		op := matched.route.Operation
-		if !(catalog.WorkbenchOperation(op) || workbenchTaskOperation(op)) || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
-			http.NotFound(w, r)
-			return
-		}
-		b.service.serveOperation(w, r, matched)
+	if r.URL.Path == boardPath || strings.HasPrefix(r.URL.Path, boardPath+"/") {
+		b.serveBoard(w, r)
 		return
 	}
+	if api, ok := strings.CutPrefix(r.URL.Path, workbenchAPIPath); ok {
+		b.serveWorkbenchAPI(w, r, api)
+		return
+	}
+	p, session := b.principal(r, catalog.ProjectList)
 	if r.Method == http.MethodGet {
 		var script string
 		switch r.URL.Path {
@@ -205,4 +197,42 @@ func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 		LocalTasks: p.Authority == ports.LocalAuthority && p.HasScope(ports.OpList),
 		Submit:     p.Authority == ports.LocalAuthority && p.TaskWorkspaces && p.HasScope(ports.OpSubmit),
 	})
+}
+
+func (b *taskBrowser) serveWorkbenchAPI(w http.ResponseWriter, r *http.Request, api string) {
+	cfg := b.service.requestConfig(r.Context())
+	apiPath := "/api/v1/" + api
+	matched, ok := matchRoute(r.Method, apiPath, b.service.routes)
+	if r.Method == executionBoardRoute.Method && strings.TrimSuffix(apiPath, "/") == executionBoardRoute.Path {
+		matched, ok = matchedRoute{route: executionBoardRoute}, true
+	}
+	op := matched.route.Operation
+	board := cfg.ExecutionBoardEnabled && boardTaskOperation(op, cfg.ExecutionBoardActions)
+	legacyAvailable := b.service.legacyWorkbenchAvailable()
+	if !board && (op == ports.OpExecutionBoard || !legacyAvailable) {
+		http.NotFound(w, r)
+		return
+	}
+	required := catalog.ProjectList
+	if board {
+		required = ""
+		w.Header().Add("Vary", "Cookie")
+	}
+	p, _ := b.principal(r, required)
+	if p.Name == "" {
+		if board {
+			write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+		} else {
+			http.Error(w, "Sign in required", http.StatusUnauthorized)
+		}
+		return
+	}
+	legacy := legacyAvailable && (catalog.WorkbenchOperation(op) || workbenchTaskOperation(op))
+	if !ok || !board && !legacy || catalog.IsResourceOperation(op) && b.service.Gateway.ProjectResourceBackend() == nil {
+		http.NotFound(w, r)
+		return
+	}
+	r = r.Clone(auth.WithPrincipal(r.Context(), p))
+	r.URL.Path = apiPath
+	b.service.serveOperation(w, r, matched, board)
 }

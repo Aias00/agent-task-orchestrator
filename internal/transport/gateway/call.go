@@ -19,6 +19,10 @@ import (
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
+	switch op {
+	case ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+		return g.boardNotifications(ctx, caller, op, args)
+	}
 	if _, historical := catalog.HistoricalOperations[op]; historical {
 		return g.callAutomation(ctx, caller, op, args)
 	}
@@ -51,13 +55,17 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if err != nil {
 		return envelope.FromError(err)
 	}
+	authorityOp := op
+	if boardRequest(ctx) && op == ports.OpInbox {
+		authorityOp = ports.OpAnswer
+	}
 	if caller.Origin != ports.OriginCLI {
-		if p, ok := auth.PrincipalFromContext(ctx); ok && !p.HasScope(op) {
+		if p, ok := auth.PrincipalFromContext(ctx); ok && (!p.HasScope(op) || !p.HasScope(authorityOp)) {
 			return envelope.Fail(ports.ErrForbidden, "", nil)
 		}
 	}
 	if g.Backend.Authorizer != nil {
-		req := ports.AuthorityRequest{Caller: caller, Operation: op}
+		req := ports.AuthorityRequest{Caller: caller, Operation: authorityOp}
 		if tid, ok := normalized["task_id"].(string); ok {
 			t := ports.TaskID(tid)
 			req.Task = &ports.TaskTarget{TaskID: t}
@@ -73,6 +81,10 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 		scope, err := g.Backend.Authorizer.Authorize(ctx, req)
 		if err != nil {
 			return envelope.FromError(err)
+		}
+		if boardRequest(ctx) && (op == ports.OpInbox || op == ports.OpDecisionReceipt) && (req.Task == nil || scope.Task == nil ||
+			scope.Task.Kind == ports.ParentTask && req.Task.ChildTaskID == nil) {
+			return envelope.Fail(ports.ErrParentTaskControl, "", nil)
 		}
 		if attempt := ports.Ingress(ctx); attempt != nil && scope.Repo != nil {
 			attempt.Repository = scope.Repo.Alias
@@ -130,6 +142,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.projectResources(ctx, caller, op, args)
 	}
 	switch op {
+	case ports.OpExecutionBoard:
+		q, err := validate.ExecutionBoardQuery(args)
+		if err != nil {
+			return nil, err
+		}
+		return g.Backend.ExecutionBoard.Page(ctx, caller, q)
 	case ports.OpRuntimeStatus:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
@@ -359,7 +377,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
 		}
-		return g.Backend.Queries.DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
+		receipt, err := g.Backend.Queries.DecisionReceipt(ctx, caller, ports.DecisionRequest{Target: targetFromArgs(args), OccurrenceID: args["occurrence_id"].(string)})
+		if err == nil && boardRequest(ctx) && receipt.Occurrence.Kind != ports.CommandAnswer {
+			return nil, contract.Error(ports.ErrNotFound, nil)
+		}
+		return receipt, err
 	case ports.OpAnswer:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			return c.Answer(ctx, caller, ports.AnswerRequest{
@@ -512,7 +534,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		req.Commands.Limit = &n
 	}
 	if req.Overview && req.Target.ChildTaskID != nil {
-		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
+		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a root task ID.")
 	}
 	view, err := g.Backend.Queries.Status(ctx, caller, req)
 	if err != nil {
@@ -524,13 +546,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	}
 	ports.BindIngress(ctx, view.Task.Task, active, nil)
 	if req.Overview {
-		if view.Parent == nil || view.Parent.Task.ID != req.Target.TaskID {
-			return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
-		}
-		allowed := g.parentAllowed(ctx, caller)
-		overview := g.parentOverview(ctx, caller, presentation.VisibleParent(*view.Parent, allowed), allowed)
-		overview.RequirementCoverage = view.RequirementCoverage
-		return overview, nil
+		return g.statusOverview(ctx, caller, view, req.Target.TaskID)
 	}
 	result := g.presentStatus(view)
 	checkpoint := view.Parent
@@ -711,7 +727,7 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	var req ports.InboxRequest
+	req := ports.InboxRequest{CurrentOnly: boardRequest(ctx)}
 	if id, ok := args["task_id"].(string); ok {
 		req.Target = &ports.TaskTarget{TaskID: ports.TaskID(id)}
 		if child, ok := args["child_task_id"].(string); ok {

@@ -1087,9 +1087,15 @@ func (q *LocalQueries) Inbox(ctx context.Context, c ports.Caller, req ports.Inbo
 	if p == nil {
 		return q.App.Inbox(ctx, c, req)
 	}
+	if req.CurrentOnly && child == nil {
+		return ports.Page[ports.Question]{}, contract.Error(ports.ErrParentTaskControl, nil)
+	}
 	members := append(slices.Clone(p.Children), p.Final)
 	if child != nil {
 		members = []ports.ChildSnapshot{*child}
+	}
+	if req.CurrentOnly && (p.Stop || p.Status == "completed" || p.Status == "notifying") {
+		members = nil
 	}
 	return q.inbox(ctx, req.Target.TaskID, members, req.Page)
 }

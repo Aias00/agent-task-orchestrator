@@ -309,7 +309,7 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	case ports.EvidenceManifest:
 		keys = []string{"repo", "role", "backend", "status", "reason", "generation", "run_id",
 			"parent_status", "stop_requested", "execution", "execution_policy", "execution_deadline",
-			"input_sha256", "manifest", "children", "final_acceptance", "runtime_evidence"}
+			"input_sha256", "manifest", "registered_receipt", "children", "final_acceptance", "runtime_evidence"}
 	case ports.EvidenceSpec:
 		if view.Target.ParentID == nil {
 			out["section"] = string(view.Section)

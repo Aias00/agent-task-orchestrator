@@ -1,0 +1,357 @@
+package cluster
+
+import (
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+type boardView struct {
+	authority ports.ClusterBoardAuthorityView
+	principal ports.PrincipalID
+	grant     PrincipalGrant
+	protected []string
+}
+
+func (v boardView) project(id ports.TaskID) (*ports.ProjectID, bool) {
+	p, linked := v.authority.Projects[id]
+	if !linked {
+		return nil, true
+	}
+	return &p, p != ""
+}
+
+func (v boardView) canSeeParent(p ports.ParentSnapshot) bool {
+	for node, repo := range p.Definition.NodeRepositories {
+		if !v.grant.Repositories[node][repo.Alias] {
+			return false
+		}
+	}
+	return true
+}
+
+func (v boardView) title(spec ports.FrozenSpec, fallback string) string {
+	title, _, _ := strings.Cut(strings.TrimSpace(spec.Contract.Objective), "\n")
+	for _, secret := range v.protected {
+		if secret != "" {
+			title = strings.ReplaceAll(title, secret, "[redacted]")
+		}
+	}
+	for len(title) > 320 {
+		_, size := utf8.DecodeLastRuneInString(title)
+		title = title[:len(title)-size]
+	}
+	if title == "" {
+		return fallback
+	}
+	return title
+}
+
+func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSnapshot {
+	f := ports.ExecutionPhaseFacts{
+		ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: ports.ExecutionBinding{TaskID: row.Task.ID}},
+		Kind:                    ports.StandaloneTask, RawStatus: row.Status, Node: &row.Placement.Node.Node,
+		Title: v.title(row.Spec, ""), LastObservedAt: row.ObservedAt, StopRequested: row.Desired == "stop",
+		StopSettled: row.Status == "stopped" || row.Status == "cancelled", DependenciesReady: true,
+		Responsible: ports.ResponsibleNode, Technical: presentation.ExecutionTechnicalContract(row.Spec),
+	}
+	if row.Fault != nil {
+		f.RawReason, f.Responsible = *row.Fault, ports.ResponsibleController
+	}
+	if row.Snapshot != nil {
+		cp := record.Get[standaloneActionCheckpoint](record.Object{"snapshot": row.Snapshot.Document}, "snapshot")
+		if cp.Reason != nil && f.RawReason == "" && cp.Status == string(row.Status) {
+			f.RawReason = *cp.Reason
+		}
+		f.RunID = cp.Execution.RunID
+		if f.RunID != nil && *f.RunID == cp.Product.RunID && contract.ValidProduct(cp.Product.ID) {
+			f.ProductID = cp.Product.ID
+			input := cp.Product.InputSHA
+			if input == nil {
+				input = cp.ActionDetails.InputSHA
+			}
+			if input == nil {
+				input = cp.Product.TaskInput.SHA
+			}
+			if input != nil {
+				f.InputSHA = *input
+			}
+			if !f.StopRequested && cp.manualPending(row.Spec) && cp.Status == string(row.Status) {
+				binding := f.ExecutionProductBinding
+				f.ManualPending = &binding
+			}
+		}
+	}
+	f.AllowedActions = v.actions(true)
+	questionsCurrent := row.Desired != "stop" && row.Status != "queued" && row.Status != "dispatch_unknown" &&
+		row.Status != "reconciling" && row.Fault == nil
+	count := v.observe(&f, row.Placement.Node, row.Placement.LocalTaskID, questionsCurrent, row.Spec.Reviewer, "")
+	v.authorityPhase(&f)
+	return ports.ExecutionBoardGroupSnapshot{Root: f, Summary: ports.ExecutionGroupSummary{TotalCount: 1, ExecutionCount: count}}
+}
+
+func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnapshot {
+	root := presentation.ParentExecutionPhaseFacts(p)
+	root.Title, root.AllowedActions = v.title(p.Definition.Spec, ""), v.actions(p.Task.Owner == v.principal)
+	v.authorityPhase(&root)
+	group := ports.ExecutionBoardGroupSnapshot{Root: root, Summary: ports.ExecutionGroupSummary{MaxParallel: p.Definition.MaxParallel}}
+
+	frozen := make(map[string]ports.ChildDefinition, len(p.Definition.Children)+1)
+	for _, def := range p.Definition.Children {
+		frozen[def.Name] = def
+	}
+	final, _ := definition(p, "__final__")
+	frozen[final.Name] = final
+
+	byKey := make(map[string]*ports.ExecutionPhaseFacts, len(frozen))
+	seen := make(map[ports.TaskID]bool, len(frozen))
+	sites := record.Get[map[ports.NodeID]record.Object](record.Get[record.Object](
+		record.Object{"definition": p.Definition.Document}, "definition"), "capabilities")
+	var active int
+	for _, ch := range append(slices.Clone(p.Children), p.Final) {
+		def, defined := frozen[ch.Task.ChildName]
+		if !defined || ch.Task.ID == "" || def.Execution == nil || byKey[def.Name] != nil || seen[ch.Task.ID] {
+			continue
+		}
+		nodeID := *def.Execution
+		repo, ok := p.Definition.NodeRepositories[nodeID]
+		if !ok || !v.grant.Repositories[nodeID][repo.Alias] {
+			continue
+		}
+		f := presentation.MemberExecutionPhaseFacts(p, ch, boardRepairAuthorized(p, ch, def))
+		f.Node, f.Title = &nodeID, v.title(def.Spec, def.Name)
+		f.Technical = presentation.ExecutionTechnicalContract(def.Spec)
+		f.LastObservedAt = task.ParentActionObservation(ch).ObservedAt
+		f.AllowedActions = v.actions(p.Task.Owner == v.principal)
+		node := v.authority.Nodes[nodeID].Binding
+		node.Node = nodeID
+		if pinned := record.Get[ports.InstanceID](sites[nodeID], "instance_id"); pinned != "" {
+			node.Instance = pinned
+		}
+		var manifest ports.SHA256
+		if ch.Manifest != nil {
+			manifest = ch.Manifest.Digest
+		}
+		group.Summary.ExecutionCount += v.observe(&f, node, ch.Task.ID, !p.Stop &&
+			(p.Status != "completed" && p.Status != "stopped") && ch.State == "waiting_input", def.Spec.Reviewer, manifest)
+		if f.ActiveWorker != nil {
+			group.Summary.ObservedMembers++
+			if *f.ActiveWorker {
+				active++
+			}
+		}
+		byKey[def.Name] = &f
+		seen[ch.Task.ID] = true
+	}
+	clear(seen)
+	for _, ch := range append(slices.Clone(p.Children), p.Final) {
+		f := byKey[ch.Task.ChildName]
+		if f == nil || f.TaskID != ch.Task.ID || seen[ch.Task.ID] {
+			continue
+		}
+		seen[ch.Task.ID] = true
+		v.dependencies(f, frozen[ch.Task.ChildName], ch.Manifest, byKey)
+		v.authorityPhase(f)
+		if f.Kind == ports.FinalTask || f.ChildKey == "__final__" {
+			group.FinalAcceptance = f
+			continue
+		}
+		group.Members = append(group.Members, *f)
+	}
+	if group.Summary.ObservedMembers > 0 {
+		group.Summary.ActiveWorkers = &active
+	}
+	group.Summary.Passed, group.Summary.ChildCount = presentation.ExecutionChildProgress(p.Definition, group.Members)
+	group.Summary.TotalCount = len(group.Members)
+	return group
+}
+
+func (v boardView) actions(controlOwner bool) []string {
+	out := []string{"inspect"}
+	if v.grant.Scopes[ports.ScopeHuman] {
+		out = append(out, "answer")
+	}
+	if controlOwner && v.grant.Scopes[ports.ScopeControl] {
+		out = append(out, "resume", "stop", "input_add")
+	}
+	return out
+}
+
+func (v boardView) dependencies(f *ports.ExecutionPhaseFacts, def ports.ChildDefinition, manifest *ports.IntegrationManifest, visible map[string]*ports.ExecutionPhaseFacts) {
+	for _, name := range def.DependsOn {
+		upstream := visible[name]
+		if upstream == nil {
+			f.DependenciesPending = true
+			continue
+		}
+		edge := ports.ExecutionDependency{UpstreamTaskID: upstream.TaskID, UpstreamKey: name}
+		var passed *ports.ExecutionProductBinding
+		if upstream.ParentCheckpoint != nil {
+			passed = upstream.ParentCheckpoint.Passed
+		}
+		if passed != nil {
+			edge.Product = passed
+		}
+		satisfied := passed != nil
+		if satisfied && manifest != nil && manifest.Base != "" {
+			satisfied = slices.ContainsFunc(manifest.Dependencies, func(d ports.DependencyProduct) bool {
+				return d.ChildName == name && d.TaskID == passed.TaskID && d.ProductID == passed.ProductID &&
+					passed.RunID != nil && d.RunID == *passed.RunID && passed.Generation != nil && d.Generation == *passed.Generation
+			})
+		}
+		f.Dependencies = append(f.Dependencies, edge)
+		if !satisfied {
+			f.WaitingFor = append(f.WaitingFor, edge)
+			f.DependenciesPending = true
+		}
+	}
+	f.DependenciesReady = !f.DependenciesPending
+	if f.RawStatus == "invalidating" || f.RawStatus == "invalidated" || f.RawStatus == "resetting" {
+		f.Reconciliation = &ports.ExecutionReconciliation{Reason: f.RawReason, Affected: f.WaitingFor}
+		if f.ProductID != "" {
+			product := f.ExecutionProductBinding
+			f.Reconciliation.Product = &product
+		}
+	}
+}
+
+func (v boardView) authorityPhase(f *ports.ExecutionPhaseFacts) {
+	if f.PhaseSince != nil {
+		return
+	}
+	phase := presentation.ProjectExecutionPhase("", *f).DisplayPhase
+	switch phase {
+	case ports.PhaseUnknown, ports.PhaseWaitingDependency, ports.PhaseAwaitingParentReceipt, ports.PhaseNeedsInput:
+		return
+	case ports.PhaseRunning, ports.PhaseVerifying:
+		if f.Kind != ports.ParentTask && f.RawStatus != "integrating" {
+			return
+		}
+	}
+	p, found := v.authority.Phases[f.TaskID]
+	if found && p.Stop == f.StopRequested && p.State == f.RawStatus &&
+		record.Equal(p.Generation, f.Generation) && record.Equal(p.RunID, f.RunID) {
+		f.PhaseSince = &p.Since
+	}
+}
+
+func boardRepairAuthorized(p ports.ParentSnapshot, ch ports.ChildSnapshot, def ports.ChildDefinition) bool {
+	rc := record.CurrentConflictRepair(p.Task.ID, ch, record.Get[record.Object](record.Object{"child": ch.Document}, "child"))
+	return rc.Authorization != "" && rc.Authorization == task.ConflictRepairAuthorization(p.Definition.Spec.Contract, def.Spec.Contract)
+}
+
+func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding, local ports.TaskID, questionsCurrent bool,
+	reviewer *ports.ReviewerConfig, manifest ports.SHA256) int {
+	sample, present := v.authority.Observations[f.TaskID]
+	intended := v.authority.Nodes[node.Node]
+	bound := present && sample.Node.Node == node.Node && sample.TaskID == local &&
+		record.Equal(sample.RunID, f.RunID) && record.Equal(sample.Generation, f.Generation)
+	if bound {
+		f.LastObservedAt = &sample.ObservedAt
+		if sample.Node == node && f.Technical != nil {
+			boardTechnicalProof(f, reviewer, manifest, sample.Product)
+		}
+	}
+	gap := func(code string) {
+		source := node
+		if bound {
+			source = sample.Node
+		}
+		f.MissingSources = append(f.MissingSources, ports.ActionItemGap{
+			Source: string(source.Node), SourceInstance: source.Instance, TaskID: f.TaskID, ObservedAt: f.LastObservedAt, Code: code,
+		})
+	}
+	switch {
+	case node.Instance == "" || intended.Binding != node || bound && sample.Node != node:
+		gap("source_binding_unavailable")
+	case !intended.Current || !intended.Ready:
+		gap("source_unavailable")
+	case f.RunID == nil:
+		return 0
+	case !bound:
+		gap("checkpoint_unavailable")
+	case !boardFresh(v.authority.Now, sample.ObservedAt, task.ActionObservationTTL):
+		gap("checkpoint_stale")
+	default:
+		if sample.ActiveWorkerAt != nil && boardFresh(v.authority.Now, *sample.ActiveWorkerAt, ports.WorkerActivityTTL) {
+			f.ActiveWorker, f.ActiveWorkerAt, f.Activity = sample.ActiveWorker, sample.ActiveWorkerAt, sample.Activity
+			f.Run = &ports.ExecutionRunObservation{ExecutionBinding: f.ExecutionBinding, Current: true,
+				Active: sample.RunActive, Stage: sample.Stage, ChecksOnly: sample.ChecksOnly}
+		}
+		if questionsCurrent {
+			seen := make(map[ports.RequestID]bool, len(sample.Questions))
+			var opened *time.Time
+			for _, q := range sample.Questions {
+				if seen[q.ID] {
+					continue
+				}
+				seen[q.ID] = true
+				occurrence := task.PublicActionOccurrence(q.Occurrence, local, f.TaskID)
+				if occurrence != nil && q.OpenedAt != nil && !q.OpenedAt.After(sample.ObservedAt) && (opened == nil || q.OpenedAt.Before(*opened)) {
+					opened = q.OpenedAt
+				}
+				f.Questions = append(f.Questions, ports.ExecutionQuestion{
+					Item: ports.ActionItem{Type: ports.ActionQuestion, ID: string(q.ID), TaskID: f.TaskID,
+						RunID: f.RunID, Generation: f.Generation, Source: string(node.Node), SourceInstance: node.Instance,
+						ObservedAt: f.LastObservedAt, Freshness: "current", Occurrence: occurrence},
+					CanAnswer: v.grant.Scopes[ports.ScopeHuman],
+				})
+			}
+			if opened != nil && presentation.ProjectExecutionPhase("", *f).DisplayPhase == ports.PhaseNeedsInput {
+				f.PhaseSince = opened
+			}
+			if sample.QuestionsPartial {
+				gap("question_refs_incomplete")
+			} else if len(f.Questions) == 0 && f.RawStatus == "waiting_input" {
+				gap("question_refs_unavailable")
+			}
+		}
+		if f.Run != nil && f.Run.Active && sample.StageSince != nil && !sample.StageSince.After(sample.ObservedAt) && f.RawStatus != "integrating" {
+			phase := presentation.ProjectExecutionPhase("", *f).DisplayPhase
+			if phase == ports.PhaseRunning && f.ConflictRepair == nil || phase == ports.PhaseVerifying {
+				f.PhaseSince = sample.StageSince
+			}
+		}
+	}
+	if present && sample.Node == node && sample.TaskID == local &&
+		(f.Generation == nil || sample.Generation != nil && *sample.Generation <= *f.Generation) {
+		return sample.ExecutionCount
+	}
+	return 0
+}
+
+func boardTechnicalProof(f *ports.ExecutionPhaseFacts, reviewer *ports.ReviewerConfig, manifest ports.SHA256, proof *ports.BoardVerifiedProduct) {
+	if proof == nil || !contract.ValidProduct(proof.ID) {
+		return
+	}
+	if f.Generation == nil {
+		if f.ProductID != proof.ID || f.InputSHA != proof.InputSHA {
+			return
+		}
+	} else {
+		if manifest == "" || proof.ManifestSHA != manifest || f.ProductID != "" && f.ProductID != proof.ID {
+			return
+		}
+		f.ProductID, f.InputSHA = proof.ID, manifest
+	}
+	if proof.ChecksPassedAt != nil {
+		f.ChecksPassedAt = proof.ChecksPassedAt
+		f.Technical.Checks = &ports.ExecutionCheckEvidence{Binding: f.ExecutionProductBinding, PassedCriteria: f.Technical.CommandCriteria}
+	}
+	if reviewer != nil && reviewer.Digest != "" && proof.ReviewerSHA == reviewer.Digest {
+		binding := f.ExecutionProductBinding
+		f.Technical.ReviewPassed = &binding
+	}
+}
+
+func boardFresh(now, at time.Time, ttl time.Duration) bool {
+	age := now.Sub(at)
+	return age >= -time.Second && age <= ttl
+}

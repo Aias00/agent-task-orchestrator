@@ -1,6 +1,7 @@
-package presentation
+package execution
 
 import (
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
@@ -34,7 +35,7 @@ func StandaloneExecutionPhaseFacts(t ports.TaskRecord, currentRun *ports.RunID) 
 func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts {
 	f := executionFacts(p.Task, nil, p.Status)
 	f.Kind = ports.ParentTask
-	f.RawReason = ports.ErrorCode(checkpointCode(stringField(p.Document, "reason")))
+	f.RawReason = executionReason(p.Document, "reason")
 	f.StopRequested = p.Stop
 	f.StopSettled = terminalExecutionStop(p.Status)
 	return f
@@ -46,12 +47,18 @@ func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts
 func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapshot, repairAuthorized bool) ports.ExecutionPhaseFacts {
 	f := executionFacts(member.Task, member.RunID, ports.TaskState(member.State))
 	f.Generation = &member.Generation
-	f.RawReason = ports.ErrorCode(checkpointCode(stringField(member.Document, "error")))
+	f.RawReason = executionReason(member.Document, "error")
 	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{}
 	f.StopRequested = p.Stop
-	cleanup := descendantCleanup(member)
+	fields := executionObject(member.Document)
+	cleanup := record.Get[*ports.DescendantCleanup](fields, "descendant_cleanup")
+	if cleanup != nil && (member.RunID == nil || cleanup.Run != *member.RunID || cleanup.Generation != member.Generation) {
+		cleanup = nil
+	}
 	f.StopSettled = terminalExecutionStop(p.Status) || terminalExecutionStop(f.RawStatus) && cleanup != nil && cleanup.IsSettled()
-	if currentArtifact(member) {
+	a := member.Artifact
+	if a != nil && a.ProductID != "" && member.RunID != nil && a.TaskID == member.Task.ID &&
+		a.Generation == member.Generation && a.RunID == *member.RunID {
 		f.ProductID = member.Artifact.ProductID
 		if member.Manifest != nil {
 			f.InputSHA = member.Manifest.Digest
@@ -86,7 +93,7 @@ func executionConflictRepair(p ports.ParentSnapshot, member ports.ChildSnapshot,
 	if key == "" {
 		return nil
 	}
-	r := record.CurrentConflictRepair(p.Task.ID, member, publicObject(member.Document))
+	r := record.CurrentConflictRepair(p.Task.ID, member, executionObject(member.Document))
 	if r.State == "" || r.Key != key || r.Epoch != p.Epoch || member.Manifest.Digest == "" || r.Manifest != member.Manifest.Digest ||
 		r.Owner != p.Task.Owner || r.Spec != p.Definition.Digest {
 		return nil
@@ -103,11 +110,23 @@ func ObserveExecutionRun(run ports.RunRecord, current bool) *ports.ExecutionRunO
 	return &ports.ExecutionRunObservation{
 		ExecutionBinding: executionRunBinding(run.Binding), Current: current,
 		Active:     run.State == ports.RunRunning && run.FinishedAt == nil && !run.Stop,
-		Stage:      stringField(run.Stage, "stage_id"),
+		Stage:      record.Get[string](executionObject(run.Stage), "stage_id"),
 		ChecksOnly: run.Kind == ports.RunRecheck || run.Preparation != nil && (run.Preparation.ChecksOnly || run.Preparation.VerificationOnly),
 	}
 }
 
 func executionRunBinding(run ports.RunBinding) ports.ExecutionBinding {
 	return ports.ExecutionBinding{TaskID: run.Task.ID, RunID: &run.RunID, Generation: run.Task.Generation}
+}
+
+func executionObject(doc ports.JSONDocument) record.Object {
+	return record.Get[record.Object](record.Object{"doc": doc}, "doc")
+}
+
+func executionReason(doc ports.JSONDocument, field string) ports.ErrorCode {
+	code := record.Get[string](executionObject(doc), field)
+	if contract.ValidToken(code) {
+		return ports.ErrorCode(code)
+	}
+	return ""
 }

@@ -16,17 +16,18 @@ import (
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
-	Name             ports.PrincipalID
-	Token            string
-	Scopes           map[ports.Scope]bool
-	Repos            map[ports.RepoAlias]bool
-	WorktreeRepos    map[ports.RepoAlias]bool
-	WorkspaceOwners  map[ports.PrincipalID]bool
-	TaskWorkspaces   bool
-	Authority        ports.Authority
-	DSHSession       ports.DSHSessionID
-	LocalMaintenance bool // Opt in to standalone task maintenance over authenticated REST.
-	Personal         bool // Explicitly enrolled for browser sign-in.
+	Name                ports.PrincipalID
+	Token               string
+	Scopes              map[ports.Scope]bool
+	Repos               map[ports.RepoAlias]bool
+	WorktreeRepos       map[ports.RepoAlias]bool
+	WorkspaceOwners     map[ports.PrincipalID]bool
+	TaskWorkspaces      bool
+	Authority           ports.Authority
+	DSHSession          ports.DSHSessionID
+	LocalMaintenance    bool // Opt in to standalone task maintenance over authenticated REST.
+	NotificationTargets map[ports.NotificationChannel][]string
+	Personal            bool // Explicitly enrolled for browser sign-in.
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.
@@ -36,15 +37,18 @@ func (p Principal) HasScope(op ports.Operation) bool {
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
 type Config struct {
-	StdioPrincipal  ports.PrincipalID
-	CredentialNames []string
-	AllowedHosts    map[string]bool
-	AllowedOrigins  map[string]bool
-	MaxBodyBytes    int64
-	Principals      map[ports.PrincipalID]Principal
-	Repositories    map[ports.RepoAlias]ports.Repository
-	InsightPricing  ports.InsightPricing
-	protectedTokens map[string]struct{}
+	ExecutionBoardEnabled bool
+	ExecutionBoardActions bool
+	generation            uint64
+	StdioPrincipal        ports.PrincipalID
+	CredentialNames       []string
+	AllowedHosts          map[string]bool
+	AllowedOrigins        map[string]bool
+	MaxBodyBytes          int64
+	Principals            map[ports.PrincipalID]Principal
+	Repositories          map[ports.RepoAlias]ports.Repository
+	InsightPricing        ports.InsightPricing
+	protectedTokens       map[string]struct{}
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.

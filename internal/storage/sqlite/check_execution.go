@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -193,21 +194,38 @@ func readCheckTerminal(ctx context.Context, tx *sql.Tx, out *ports.CheckExecutio
 			!record.Equal(record.Get[*ports.Revision](doc, "input_revision"), out.Input) {
 			return record.Error(ports.ErrStateCorrupt)
 		}
-		receiptIDs, e := readRows(ctx, tx, func(row scanner) (string, error) {
-			var id string
-			err := row.Scan(&id)
-			return id, err
-		}, `SELECT receipt_id FROM checks WHERE task_id=? AND run_id=? AND attempt=?
+		type receiptSummary struct {
+			id, criterion string
+			diagnostic    string
+		}
+		receipts, e := readRows(ctx, tx, func(row scanner) (receiptSummary, error) {
+			var r receiptSummary
+			err := row.Scan(&r.id, &r.criterion, &r.diagnostic)
+			return r, err
+		}, `SELECT receipt_id,criterion_id,COALESCE(diagnostic_json,'null') FROM checks WHERE task_id=? AND run_id=? AND attempt=?
 			AND id IN (SELECT value FROM json_each(?, '$.check_row_ids')) ORDER BY id`, out.Task, out.Run, out.Attempt, raw)
 		if e != nil {
 			return e
 		}
-		if len(receiptIDs) != len(record.Get[[]int64](doc, "check_row_ids")) {
+		if len(receipts) != len(record.Get[[]int64](doc, "check_row_ids")) {
 			return record.Error(ports.ErrStateCorrupt)
 		}
-		out.State = "finished"
-		out.Result = &ports.CheckExecutionResult{Event: event, Passed: *passed, ReceiptIDs: receiptIDs,
+		result := &ports.CheckExecutionResult{Event: event, Passed: *passed,
 			Failure: record.Get[*ports.ErrorCode](doc, "failure"), Failed: record.Get[[]string](doc, "failed_criteria")}
+		for _, row := range receipts {
+			result.ReceiptIDs = append(result.ReceiptIDs, row.id)
+			if len(result.Diagnostics) >= 20 || !contract.ValidToken(row.criterion) {
+				continue
+			}
+			var diagnostic *ports.CheckExecutionDiagnostic
+			if json.Unmarshal([]byte(row.diagnostic), &diagnostic) != nil || diagnostic == nil ||
+				diagnostic.Command < 1 || !contract.ValidToken(string(diagnostic.Code)) {
+				continue
+			}
+			diagnostic.Criterion = row.criterion
+			result.Diagnostics = append(result.Diagnostics, *diagnostic)
+		}
+		out.State, out.Result = "finished", result
 	} else if record.Get[ports.EventID](doc, "reconciled_event_id") == out.Dispatch {
 		out.State = "operator_reconciled"
 	} else if record.Get[ports.ErrorCode](doc, "exit_reason") == ports.ErrStopped {

@@ -1,4 +1,4 @@
-package presentation
+package execution
 
 import (
 	"slices"
@@ -15,8 +15,12 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	if root == "" {
 		root = f.TaskID
 	}
-	questions, questionGaps, answerable := executionQuestions(f)
-	phase, responsible, reason, next := executionPhase(f, len(questions) != 0)
+	questions, questionGaps, openQuestion := executionQuestions(f)
+	phase, responsible, reason, next := executionPhase(f, openQuestion)
+	if phase == ports.PhaseAwaitingAcceptance || phase == ports.PhaseReconciling {
+		questions = nil
+	}
+	answerable := len(questions) != 0
 	card := ports.ExecutionCard{
 		RootTaskID: root, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
 		Kind: f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
@@ -24,7 +28,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		Reason: reason, NextStep: next, Review: executionReview(f),
 		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
-		WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
+		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},
 	}
@@ -39,6 +43,10 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 			continue // Manual acceptance stays at the original entry point.
 		case "answer":
 			if !answerable {
+				continue
+			}
+		case "resume":
+			if openQuestion {
 				continue
 			}
 		}
@@ -153,7 +161,7 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 	}
 	var refs []ports.ExecutionQuestionRef
 	var gaps []ports.ActionItemGap
-	var answerable bool
+	var openQuestion bool
 	for _, question := range f.Questions {
 		item := question.Item
 		if item.Type != ports.ActionQuestion {
@@ -165,25 +173,26 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 		switch {
 		case !sameExecutionRun(f.ExecutionBinding, binding) || !contract.ValidID(item.ID, "request"):
 			code = "question_binding_unavailable"
+		case (f.Kind == ports.ChildTask || f.Kind == ports.FinalTask) && f.RunID == nil:
+			code = "question_binding_unavailable"
 		case item.Freshness != "current":
 			code = "question_stale"
 		default:
-			ref := ports.ExecutionQuestionRef{QuestionID: id}
+			openQuestion = true
 			o := item.Occurrence
 			if o == nil || o.Version != 1 || !task.ValidOccurrence(o.ID) || o.Kind != ports.CommandAnswer || o.QuestionID != id ||
 				!sameExecutionRun(f.ExecutionBinding, ports.ExecutionBinding{TaskID: o.TaskID, RunID: o.RunID, Generation: o.Generation}) {
 				code = "question_occurrence_unavailable"
 			} else if question.CanAnswer {
-				ref.OccurrenceID, answerable = o.ID, true
+				refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID})
 			}
-			refs = append(refs, ref)
 		}
 		if code != "" {
 			gaps = append(gaps, ports.ActionItemGap{TaskID: f.TaskID, Source: item.Source,
 				SourceInstance: item.SourceInstance, ObservedAt: item.ObservedAt, Code: code})
 		}
 	}
-	return refs, gaps, answerable
+	return refs, gaps, openQuestion
 }
 
 func executionOwner(actual, fallback, alternative ports.ExecutionResponsible) ports.ExecutionResponsible {

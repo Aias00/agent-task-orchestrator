@@ -153,7 +153,25 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	if err := services.openProjects(ctx); err != nil {
 		return nil, errors.Join(err, services.Close())
 	}
+	services.configureExecutionBoard(auth)
 	return services, nil
+}
+
+func (s *Services) configureExecutionBoard(trust LocalTrust) {
+	reader := sqlite.ExecutionBoard{Tasks: s.Local, Parents: s.Parents, Auth: trust,
+		AuthorizeBinding: trust.authorizeExecutionBoardBinding, ProtectTitle: protectExecutionBoardTitle}
+	if projects := s.Gateway.Backend.Projects; projects != nil {
+		reader.Projects = projects.Repository
+	}
+	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
+	if !s.App.NodeStore {
+		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust)}
+	}
+}
+
+func protectExecutionBoardTitle(ctx context.Context, title string) string {
+	cfg, _ := auth.ConfigFromContext(ctx)
+	return string(provider.Redact([]byte(title), cfg.ProtectedTokens()))
 }
 
 func repositoriesFromEnv(ctx context.Context, codec contract.Codec) (map[ports.RepoAlias]ports.Repository, error) {
@@ -233,6 +251,7 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.Gateway.Backend.Authorizer = trust
 	s.Gateway.Backend.Pricing = cfg.InsightPricing
 	s.configureProjects(cfg)
+	s.configureExecutionBoard(trust)
 	s.stripLauncherCredentials(cfg.CredentialNames, cfg.ProtectedTokens()...)
 	return nil
 }

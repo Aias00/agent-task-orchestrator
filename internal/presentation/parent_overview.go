@@ -6,11 +6,13 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 // ParentOverview is the compact status projection of an authorized checkpoint.
 type ParentOverview struct {
+	DisplayPhase        ports.DisplayPhase           `json:"display_phase,omitempty"`
 	TaskID              ports.TaskID                 `json:"task_id"`
 	Status              string                       `json:"status"`
 	Reason              string                       `json:"reason,omitempty"`
@@ -34,6 +36,7 @@ type OverviewMemberStatus struct {
 }
 
 type MemberOverview struct {
+	DisplayPhase ports.DisplayPhase `json:"display_phase,omitempty"`
 	OverviewMemberStatus
 	DescendantCleanup *ports.DescendantCleanup `json:"descendant_cleanup,omitempty"`
 	Category          string                   `json:"category"`
@@ -209,4 +212,37 @@ func VisibleParent(p ports.ParentSnapshot, allowed func(ports.ActionHint) bool) 
 		p.Final = ports.ChildSnapshot{}
 	}
 	return p
+}
+
+// ApplyExecutionPhases annotates the existing overview with persisted phases for
+// the matching authority binding. The status read and board read can race.
+func (o *ParentOverview) ApplyExecutionPhases(group ports.ExecutionBoardGroup, parent ports.ParentSnapshot) {
+	if group.Root.RawStatus == parent.Status {
+		o.DisplayPhase = group.Root.DisplayPhase
+	}
+	cards := make(map[ports.TaskID]ports.ExecutionCard, len(group.Members)+1)
+	for _, card := range group.Members {
+		cards[card.TaskID] = card
+	}
+	if group.FinalAcceptance != nil {
+		cards[group.FinalAcceptance.TaskID] = *group.FinalAcceptance
+	}
+	matches := func(member ports.ChildSnapshot) ports.DisplayPhase {
+		card, ok := cards[member.Task.ID]
+		if ok && card.RawStatus == ports.TaskState(member.State) &&
+			record.Equal(card.RunID, member.RunID) && record.Equal(card.Generation, &member.Generation) {
+			return card.DisplayPhase
+		}
+		return ""
+	}
+	phases := make(map[ports.TaskID]ports.DisplayPhase, len(parent.Children))
+	for _, member := range parent.Children {
+		phases[member.Task.ID] = matches(member)
+	}
+	for i := range o.Children {
+		o.Children[i].DisplayPhase = phases[o.Children[i].TaskID]
+	}
+	if o.FinalAcceptance != nil {
+		o.FinalAcceptance.DisplayPhase = matches(parent.Final)
+	}
 }

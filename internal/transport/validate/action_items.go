@@ -24,6 +24,10 @@ func actionItemsArguments(args map[string]any) error {
 			if _, err := requireTask(args, field); err != nil {
 				return err
 			}
+		case "questions_only":
+			if value != true && value != false && value != "true" && value != "false" {
+				return usage()
+			}
 		case "limit":
 			if _, err := requireIntRange(args, field, 1, 100); err != nil {
 				return err
