@@ -227,3 +227,37 @@ func TestWorkerBlockerSensitiveDetailsAtPublicBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerBlockedHandoffPreservesGuardrailsAndCheckFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		guardrails map[string]any
+		reason     ports.ErrorCode
+		checks     int
+	}{
+		{"protected_edit", map[string]any{"protected_paths": []string{"app.py"}}, ports.ErrGuardrailViolation, 0},
+		{"failed_check", nil, "CHECKS_FAILED", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReviewRegression(t, nil, tc.guardrails, func(worker map[string]any) {
+				worker["max_attempts"] = 1
+				worker["commit_on_completion"] = true
+			})
+			edit := r.onWorker
+			r.onWorker = func(req ports.WorkerRequest) ports.WorkerResult {
+				w := edit(req)
+				w.Status, w.AcceptanceSuggestions = ports.WorkerBlocked, []string{"fixture"}
+				return w
+			}
+			checks := 0
+			r.onCheck = func(ports.ExecRequest) int {
+				checks++
+				return 1
+			}
+			row := r.run(t, "blocked", tc.reason)
+			if checks != tc.checks || row.HostGit != nil {
+				t.Fatalf("checks=%d publication=%+v", checks, row.HostGit)
+			}
+		})
+	}
+}

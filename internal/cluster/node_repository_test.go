@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -162,7 +163,7 @@ func TestConcurrentStandaloneAutoFetch(t *testing.T) {
 	defer func() { <-slot.(chan struct{}) }()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	if node.ensureBase(ctx, repo, oid) || ctx.Err() != context.DeadlineExceeded {
+	if node.fetchNodeBase(ctx, repo, string(oid)) != "" || ctx.Err() != context.DeadlineExceeded {
 		t.Fatal("waiter ignored its deadline")
 	}
 }
@@ -192,7 +193,7 @@ func TestAutoFetchAdvertisedBranchesFallback(t *testing.T) {
 	repo, old, oid := repositoryFixture(t)
 	reject := &rejectOIDFetch{t: t, oid: oid}
 	before := repoGit(t, repo.Root, "show-ref")
-	if !fetchBase(t.Context(), repo, "upstream", oid, reject) || reject.calls != 3 || commitAt(t.Context(), repo, string(oid)) != oid {
+	if gitops.FetchNodeBase(t.Context(), repo, "upstream", string(oid), reject) != oid || reject.calls != 3 || commitAt(t.Context(), repo, string(oid)) != oid {
 		t.Fatal("fallback failed")
 	}
 	if repoGit(t, repo.Root, "show-ref") != before || commitAt(t.Context(), repo, "HEAD") != old {
@@ -222,7 +223,44 @@ func TestRepositoryStatesFollowAliasGrants(t *testing.T) {
 
 func TestAutoFetchPolicyDefaults(t *testing.T) {
 	var policy AutoFetchPolicy
-	if policy.enabled("demo") || policy.remote() != "origin" || policy.timeout() != 30*time.Second {
+	if !policy.enabled("demo") || policy.remote() != "origin" || policy.timeout() != 30*time.Second {
 		t.Fatal("unexpected defaults")
+	}
+	for _, config := range []string{`{"enabled":false}`, `{"enabled":true,"repositories":[]}`} {
+		if err := json.Unmarshal([]byte(config), &policy); err != nil || policy.enabled("demo") {
+			t.Fatalf("explicit policy %s enabled fetching: %v", config, err)
+		}
+	}
+}
+
+func TestAutoFetchNodeBaseRef(t *testing.T) {
+	repo, old, ancestor := repositoryFixture(t)
+	writer := filepath.Join(filepath.Dir(repo.Root), "writer")
+	tip := ports.GitOID(repoGit(t, writer, "rev-parse", "HEAD"))
+	repoGit(t, repo.Root, "remote", "rename", "upstream", "origin")
+	b := ports.NodeBinding{Node: "worker", Instance: "fixture"}
+	n := Node{Binding: b, Codec: contract.Codec{Exec: platform.Executor{}, ATOHome: t.TempDir()},
+		Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo}}
+	refs := repoGit(t, repo.Root, "show-ref")
+	check := func(ref, want ports.GitOID) {
+		t.Helper()
+		source := repositoryValidationSource(t, repo.Alias, b.Node, ref, false)
+		v, err := n.Validate(t.Context(), b, source)
+		if err != nil || v.Spec.Base != want || !strings.Contains(string(v.Spec.Document), `"base_ref":"`+string(want)+`"`) ||
+			!strings.Contains(string(v.Preview), `"base_commit":"`+string(want)+`"`) {
+			t.Fatalf("ref %s: base %s, error %v", ref, v.Spec.Base, err)
+		}
+	}
+	check(ancestor, ancestor)
+	check("main", tip)
+	check("origin/main", tip)
+	if repoGit(t, repo.Root, "show-ref") != refs {
+		t.Fatal("validation changed local refs")
+	}
+	repoGit(t, repo.Root, "remote", "remove", "origin")
+	check("main", old)
+	missing := repositoryValidationSource(t, repo.Alias, b.Node, "missing", false)
+	if _, err := n.Validate(t.Context(), b, missing); errorCode(err) != ports.ErrBaseCommitUnavailable {
+		t.Fatalf("missing offline branch: %v", err)
 	}
 }

@@ -84,7 +84,11 @@ func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, 
 		AND started.run_id=finished.run_id AND started.id<finished.id
 		WHERE started.task_id=? AND started.run_id=? AND started.kind='worker_started' AND finished.kind='worker_finished'
 		AND json_extract(started.detail_json,'$.attempt')=? AND json_extract(finished.detail_json,'$.attempt')=?
-		AND json_extract(finished.detail_json,'$.status')='completed')`, task, workerRun, workerAttempt, workerAttempt).Scan(&worker); e != nil {
+		AND (json_extract(finished.detail_json,'$.status')='completed' OR
+			(json_extract(finished.detail_json,'$.status')='blocked' AND json_extract(finished.detail_json,'$.reported')=1
+			AND COALESCE(json_extract(finished.detail_json,'$.exit_code'),0)=0
+			AND (? OR json_array_length(finished.detail_json,'$.acceptance_suggestions')>0))))`,
+		task, workerRun, workerAttempt, workerAttempt, recovery != nil).Scan(&worker); e != nil {
 		return "", e
 	}
 	if !worker {

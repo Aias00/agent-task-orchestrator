@@ -365,6 +365,11 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 		if err != nil {
 			return ports.WorkerResult{}, err
 		}
+		// Codex starts its managed proxy only with workspace networking enabled.
+		// The grant controls destinations and already supplies the CLI setting.
+		if len(grant.Args) != 0 {
+			req.Sandbox.NetworkAccess = nil
+		}
 		run := a.runBatch
 		if req.Agent.Transport == ports.WorkerAppServer {
 			run = a.runAppServer

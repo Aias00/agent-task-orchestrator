@@ -55,7 +55,7 @@ func TestProviderMigrationCodexSocketScope(t *testing.T) {
 		{"opted_in", ports.SandboxWorkspaceWrite, nil, []string{}, true},
 		{"absent", ports.SandboxWorkspaceWrite, nil, nil, false},
 		{"read_only", ports.SandboxReadOnly, nil, []string{}, false},
-		{"explicit_offline", ports.SandboxWorkspaceWrite, &off, []string{}, false},
+		{"explicit_offline", ports.SandboxWorkspaceWrite, &off, []string{}, true},
 		{"explicit_online", ports.SandboxWorkspaceWrite, &on, []string{}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -71,6 +71,9 @@ func TestProviderMigrationCodexSocketScope(t *testing.T) {
 				return
 			}
 			config := strings.Join(g.Args, " ")
+			if strings.Contains(config, `domains={"?*"="deny"}`) != (test.network == &off) {
+				t.Fatalf("unexpected domain policy: %s", config)
+			}
 			for _, expected := range []string{"enabled=true", "allow_local_binding=true", "allow_upstream_proxy=false",
 				"unix_sockets={", quote(work) + ` = "allow"`, quote(g.TempDir) + ` = "allow"`} {
 				if !strings.Contains(config, expected) {

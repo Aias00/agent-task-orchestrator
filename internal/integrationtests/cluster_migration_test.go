@@ -112,7 +112,7 @@ func TestClusterRESTAndMCPDiscoverFixedPlacement(t *testing.T) {
 			base := decode[clusterTestJSON](t, decode[clusterTestJSON](t, variants[0]["properties"])["base_ref"])
 			required := decode[[]string](t, variants[1]["required"])
 			if !slices.Contains(decode[[]string](t, opVariants[0]["required"]), "node") ||
-				!strings.Contains(string(base["pattern"]), "[0-9a-f]{40}") ||
+				decode[int](t, base["maxLength"]) != 255 ||
 				!slices.Contains(required, "integration_node_id") || !slices.Contains(required, "final_node_id") ||
 				!slices.Contains(decode[[]string](t, child["required"]), "execution_node_id") {
 				t.Fatalf("cluster placement missing from schema %s", raw)

@@ -146,7 +146,7 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 			return ports.ParentDefinition{}, bad
 		}
 		base, _ := raw["base_ref"].(string)
-		if !ValidOID(ports.GitOID(base)) {
+		if !validNodeBase(base) {
 			return ports.ParentDefinition{}, bad
 		}
 		if request.Source.Node == nil {
@@ -724,7 +724,7 @@ func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, er
 	items, list := raw["children"].([]any)
 	base, _ := raw["base_ref"].(string)
 	if !intOK || !finalOK || !parallelOK || !list || len(items) == 0 || len(items) > 64 ||
-		!ValidOID(ports.GitOID(base)) {
+		!validNodeBase(base) {
 		return out, bad
 	}
 	out.Spec.Base, out.MaxParallel = ports.GitOID(base), int(parallel)

@@ -260,7 +260,9 @@ func TestCodexBatchUsesFrozenRoleAndFlags(t *testing.T) {
 			!strings.Contains(flags, "--sandbox workspace-write") || !strings.Contains(flags, `approval_policy="never"`) ||
 			!strings.Contains(flags, modelFlag) || !strings.Contains(flags, "mcp_servers.present.enabled=false") ||
 			!strings.Contains(flags, "mcp_servers.inline-example.enabled=false") ||
-			!strings.Contains(flags, "sandbox_workspace_write.network_access=false") || strings.Contains(flags, "--strict-config") ||
+			strings.Contains(flags, "sandbox_workspace_write.network_access=false") != (runtime.GOOS != "darwin") ||
+			strings.Contains(flags, `domains={"?*"="deny"}`) != (runtime.GOOS == "darwin") ||
+			strings.Contains(flags, "--strict-config") != (runtime.GOOS == "darwin") ||
 			strings.Contains(flags, "missing") || strings.Contains(flags, "fake") || strings.Contains(flags, "injected") ||
 			strings.Contains(flags, "synthetic-config-token") || strings.Contains(strings.Join(cmd.Env, " "), "synthetic-secret") {
 			t.Fatalf("incorrect frozen execution: %+v", cmd)
@@ -452,7 +454,17 @@ var appTestMux sync.Mutex
 type noSignals struct{ ports.ProcessInspector }
 
 func TestAppServerTerminalBeforeReply(t *testing.T) {
+	testSocketAppServer(t, nil)
+}
+
+func TestLocalSocketAppServerOffline(t *testing.T) {
+	testSocketAppServer(t, new(false))
+}
+
+func testSocketAppServer(t *testing.T, network *bool) {
+	t.Helper()
 	req := workerRequest(t, ports.ProviderCodex, ports.WorkerAppServer)
+	req.Sandbox.NetworkAccess = network
 	work, err := filepath.EvalSymlinks(req.Worktree)
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +485,7 @@ func TestAppServerTerminalBeforeReply(t *testing.T) {
 		if runtime.GOOS == "darwin" {
 			shortTmp = envValue(cmd.Env, "TMPDIR")
 			if !strings.HasPrefix(shortTmp, "/private/tmp/ato-w-") || !slices.Contains(cmd.Argv, "--strict-config") ||
-				!slices.Contains(cmd.Argv, "sandbox_workspace_write.network_access=true") ||
+				!slices.Contains(cmd.Argv, "sandbox_workspace_write.network_access=true") || strings.Contains(strings.Join(cmd.Argv, " "), `domains={"?*"="deny"}`) != (network != nil) ||
 				!slices.Contains(cmd.Argv, `shell_environment_policy.set.GOCACHE="`+filepath.Join(shortTmp, "go-build")+`"`) {
 				t.Fatalf("native worker did not receive the local proxy settings: %v", cmd.Argv)
 			}
@@ -490,6 +502,10 @@ func TestAppServerTerminalBeforeReply(t *testing.T) {
 	}
 	if field[string](child.threadParams, "model") != "host-native" || field[object](child.threadParams, "config")["model_reasoning_effort"] != nil {
 		t.Fatalf("native model precedence was not applied: %v", child.threadParams)
+	}
+	cfg := field[object](child.threadParams, "config")
+	if string(cfg["sandbox_workspace_write.network_access"]) == "false" && shortTmp != "" {
+		t.Fatal("thread/start disabled the managed proxy")
 	}
 	if shortTmp != "" {
 		if _, err := os.Stat(shortTmp); !os.IsNotExist(err) {

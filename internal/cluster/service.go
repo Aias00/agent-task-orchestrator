@@ -158,6 +158,17 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 		if v.Runtime.Binding == nil || *v.Runtime.Binding != node.Binding || v.Runtime.Declaration != node.Runtime.Declaration || v.Repository != v.Definition.Spec.Repo {
 			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
+		// Pin a moving branch once for every subsequent placement.
+		if !contract.ValidOID(placement.Spec.Base) {
+			if !contract.ValidOID(v.Definition.Spec.Base) {
+				return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+			}
+			placement.Spec.Base = v.Definition.Spec.Base
+			source, err = contract.ResolveNodeSource(source, func(string) ports.GitOID { return placement.Spec.Base })
+			if err != nil {
+				return out, nil, err
+			}
+		}
 		checked, err := contract.ReadNodeParent(v.Definition.Document, v.Repository, placement)
 		if err != nil || checked.Digest != v.Definition.Digest {
 			return out, nil, contract.Error(ports.ErrBindingChanged, nil)

@@ -225,6 +225,7 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			return out, err
 		}
 	}
+	var workerRecovery *ports.VerificationRecheckEvidence
 	switch p.Kind {
 	case ports.RunInitial:
 		if t.active != nil || t.Summary.State != "queued" || t.Stop {
@@ -240,11 +241,15 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			return out, record.Error(ports.ErrNotResumable)
 		}
 		if hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+			workerRecovery, err = blockedWorkerRecovery(ctx, tx, t)
+			if err != nil {
+				return out, err
+			}
 			d, err := pendingVerificationEnvironment(ctx, tx, t)
 			if err != nil {
 				return out, err
 			}
-			if d == nil || (p.ChecksOnly && t.Reviewer != nil) {
+			if d == nil && workerRecovery == nil || (p.ChecksOnly && t.Reviewer != nil) {
 				return out, record.Error(ports.ErrNotResumable)
 			}
 		}
@@ -310,6 +315,11 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stage_json=NULL,stop_requested=0,status='queued',reason=NULL,
 		revision=revision+1,updated_at=? WHERE id=? AND revision=?`, p.RunID, now, p.Task.ID, t.Revision); err != nil {
 		return out, err
+	}
+	if workerRecovery != nil {
+		if _, err := s.event(ctx, tx, p.Task.ID, &p.RunID, "worker_blocked_recheck_prepared", workerRecovery); err != nil {
+			return out, err
+		}
 	}
 	facts := runLifecycleFacts(ctx, p)
 	if t.active != nil && t.Summary.State == "blocked" && t.Summary.Blocker != nil && *t.Summary.Blocker == "REVIEW_CHANGES_REQUESTED" {

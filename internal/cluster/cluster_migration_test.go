@@ -592,8 +592,9 @@ func TestClusterParentValidationOnlyReturnsAliasBindings(t *testing.T) {
 		t.Fatalf("standalone validation accepted no node: %v", err)
 	}
 	source.Node = &b.Node
-	if _, err := n.Validate(t.Context(), b, source); errorCode(err) != ports.ErrInvalidSpec {
-		t.Fatalf("cluster node accepted moving ref: %v", err)
+	resolved, err := n.Validate(t.Context(), b, source)
+	if err != nil || resolved.Spec.Base != bundle.Commit {
+		t.Fatalf("node validation of HEAD resolved to %q, want %q, error %v", resolved.Spec.Base, bundle.Commit, err)
 	}
 }
 

@@ -112,7 +112,7 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	if err != nil {
 		return p, set, err
 	}
-	if r.prep.Kind != ports.RunRecheck || r.inputs.Revision == 0 {
+	if r.prep.Kind != ports.RunRecheck || r.inputs.Revision == 0 || r.unpublishedVerificationRecovery() {
 		p.InputRevision, p.InputSHA256 = &r.inputs.Revision, &r.inputs.Digest
 	} else if old := r.task.Product; old != nil && old.ID == p.ID {
 		p.InputRevision, p.InputSHA256 = old.InputRevision, old.InputSHA256

@@ -19,7 +19,7 @@ func SubmissionSchema(cluster bool) (ports.JSONDocument, error) {
 func submissionSchema(cluster bool) object {
 	fields := specProperties()
 	if cluster {
-		fields["base_ref"] = commitRule
+		fields["base_ref"] = stringRule(1, 255, `^(?![-./]|@$)(?!.*(?:\.\.|@\{|//|/\.|\.lock(?:/|$)|[./]$))[^\s\u0000-\u001f\u007f~^:?*\[\\$\u0060;&|<>()]+$`)
 	}
 	single := schema(fields, taskRequired...)
 	worker := fields["worker_contract"].(object)

@@ -243,12 +243,12 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if !ok || strings.HasPrefix(selector, "-") || strings.IndexFunc(selector, invalidBaseCharacter) >= 0 {
 		return blank, Error(invalidSpec, nil)
 	}
-	if source.Node != nil && !ValidOID(ports.GitOID(selector)) {
+	if source.Node != nil && !validNodeBase(selector) {
 		return blank, Error(invalidSpec, nil)
 	}
 	baseBytes, gitErr := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", selector+"^{commit}")
 	base := ports.GitOID(strings.TrimSpace(string(baseBytes)))
-	if source.Node != nil && (gitErr != nil || string(base) != selector) {
+	if source.Node != nil && (gitErr != nil || !ValidOID(base) || ValidOID(ports.GitOID(selector)) && string(base) != selector) {
 		return blank, Error(ports.ErrBaseCommitUnavailable, nil)
 	}
 	if gitErr != nil || !ValidOID(base) {
@@ -270,6 +270,38 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 		}
 		return SHA256(data), nil
 	})
+}
+
+// ResolveNodeSource pins a literal selector before normalization. The resolver
+// can leave it unchanged to use the local repository (including offline nodes).
+func ResolveNodeSource(source ports.SpecSource, resolve func(string) ports.GitOID) (ports.SpecSource, error) {
+	raw, err := readSpecSource(source)
+	if err != nil {
+		return source, err
+	}
+	selector, ok := raw["base_ref"].(string)
+	if !ok || !validNodeBase(selector) {
+		return source, Error(invalidSpec, nil)
+	}
+	if oid := resolve(selector); oid != "" && string(oid) != selector {
+		raw["base_ref"] = string(oid)
+		source.RawSpec, err = Encode(raw)
+	}
+	return source, err
+}
+
+func validNodeBase(ref string) bool {
+	if ref == "" || len(ref) > 255 || ref == "@" || strings.HasPrefix(ref, "-") || strings.HasSuffix(ref, ".") ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.ContainsAny(ref, "~^:?*[") ||
+		strings.IndexFunc(ref, invalidBaseCharacter) >= 0 {
+		return false
+	}
+	for part := range strings.SplitSeq(ref, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 func invalidBaseCharacter(r rune) bool {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
@@ -423,5 +424,64 @@ func TestVerificationFingerprintEnvironmentRecoverableBeforePublication(t *testi
 	if f.calls != 1 || first.Product == nil || final.Product == nil || final.Product.ID != first.Product.ID ||
 		final.HostGit == nil || final.HostGit.State != ports.EffectApplied {
 		t.Fatalf("worker=%d publication=%+v", f.calls, final.HostGit)
+	}
+}
+
+func TestWorkerBlockedHostVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		edit, suggest, recover bool
+	}{
+		{"verify", true, true, false},
+		{"empty", false, true, false},
+		{"recheck", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFingerprintFixture(t, 1, "", nil, func(_, worker map[string]any) {
+				worker["commit_on_completion"] = true
+			})
+			// Exercise the same inherited PATH and credential filtering as the
+			// host executor, including command lookup by the check's child shell.
+			t.Setenv("PATH", f.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("ATO_SERVER_TOKEN_FIXTURE", "synthetic-host-credential")
+			checks := f.engine.Checks.(verification.Checks)
+			checks.Env = nil
+			f.engine.Checks = checks
+			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-check"), []byte("#!/bin/sh\ntest -z \"$ATO_SERVER_TOKEN_FIXTURE\" && fixture-child\n"), 0700))
+			fingerprintMust(t, os.WriteFile(filepath.Join(f.bin, "fixture-child"), []byte("#!/bin/sh\nexit 0\n"), 0700))
+			f.engine.Workers[ports.ProviderCodex] = fingerprintWorker(func(req ports.WorkerRequest) ports.WorkerResult {
+				f.calls++
+				w := ports.WorkerResult{Reported: true, Status: ports.WorkerBlocked, ExitCode: new(0)}
+				if tc.edit {
+					fingerprintMust(t, os.WriteFile(filepath.Join(req.Worktree, "added.txt"), []byte("edit"), 0600))
+				}
+				if tc.suggest {
+					w.AcceptanceSuggestions = []string{"behavior"}
+				}
+				return w
+			})
+			if tc.recover {
+				_, err := f.store.AppendInput(t.Context(), f.prep.Task, "fixture", ports.OriginCLI, ports.InputAddRequest{Text: "Prior worker input", Mutation: ports.Mutation{Key: new(ports.RequestKey("prior-input"))}})
+				fingerprintMust(t, err)
+			}
+			if !tc.suggest || !tc.edit {
+				row := f.run(t, "blocked", "WORKER_BLOCKED")
+				if row.HostGit != nil {
+					t.Fatal("blocked worker published before verification")
+				}
+				if !tc.recover {
+					return
+				}
+				app := application.Local{Rows: f.store, Worktrees: f.engine.Worktrees}
+				prep, err := app.PrepareRecheck(t.Context(), row, false)
+				fingerprintMust(t, err)
+				f.prep = prep
+				f.prepare(t, ports.RunRecheck)
+			}
+			final := f.run(t, "completed", "")
+			if f.calls != 1 || final.HostGit == nil || final.HostGit.State != ports.EffectApplied {
+				t.Fatalf("worker calls %d, publication %+v", f.calls, final.HostGit)
+			}
+		})
 	}
 }

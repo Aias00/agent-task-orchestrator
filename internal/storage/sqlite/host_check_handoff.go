@@ -727,7 +727,9 @@ func (s *Local) validateAutomaticHostCheckReceipts(ctx context.Context, tx *sql.
 		JOIN events r ON r.task_id=d.task_id AND r.run_id=d.run_id AND r.id>d.id AND r.kind='worker_dispatch_resolved'
 			AND json_extract(r.detail_json,'$.dispatch_id')=d.id AND json_extract(r.detail_json,'$.state')='applied'
 		JOIN events f ON f.task_id=d.task_id AND f.run_id=d.run_id AND f.id>r.id AND f.kind='worker_finished'
-			AND json_extract(f.detail_json,'$.dispatch_id')=d.id AND json_extract(f.detail_json,'$.status')='completed'
+			AND json_extract(f.detail_json,'$.dispatch_id')=d.id AND (json_extract(f.detail_json,'$.status')='completed'
+				OR (json_extract(f.detail_json,'$.status')='blocked' AND json_array_length(f.detail_json,'$.acceptance_suggestions')>0
+				    AND COALESCE(json_extract(f.detail_json,'$.exit_code'),0)=0))
 			AND json_extract(f.detail_json,'$.reported')=1
 		WHERE d.task_id=? AND d.run_id=? AND d.kind='worker_dispatch_open'
 		AND json_extract(d.detail_json,'$.attempt')=? AND json_extract(d.detail_json,'$.revision')=?

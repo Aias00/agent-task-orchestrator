@@ -38,7 +38,7 @@ type SocketGrant struct {
 // setting selects the default. An explicitly configured empty list still opts in.
 func CodexWorkerSockets(worktree, run string, policy ports.SandboxPolicy, dirs []string) (SocketGrant, error) {
 	grant := SocketGrant{TempDir: filepath.Join(run, "tmp")}
-	if runtime.GOOS != "darwin" || policy.Mode != ports.SandboxWorkspaceWrite || policy.NetworkAccess != nil || dirs == nil {
+	if runtime.GOOS != "darwin" || policy.Mode != ports.SandboxWorkspaceWrite || (policy.NetworkAccess != nil && *policy.NetworkAccess) || dirs == nil {
 		return grant, nil
 	}
 	for _, dir := range dirs {
@@ -78,7 +78,14 @@ func CodexWorkerSockets(worktree, run string, policy ports.SandboxPolicy, dirs [
 	for i, path := range keys {
 		keys[i] = quote(path) + ` = "allow"`
 	}
-	proxy := `features.network_proxy={enabled=true,allow_local_binding=true,allow_upstream_proxy=false,proxy_url="http://127.0.0.1:0",socks_url="socks5://127.0.0.1:0",unix_sockets={` + strings.Join(keys, ", ") + "}}"
+	// Loopback connections go directly through the Seatbelt local-binding
+	// grant. Deny every nonempty destination at the HTTP/SOCKS proxy, even
+	// if lower-priority Codex configuration allows external domains.
+	domainPolicy := ""
+	if policy.NetworkAccess != nil && !*policy.NetworkAccess {
+		domainPolicy = `domains={"?*"="deny"},`
+	}
+	proxy := `features.network_proxy={enabled=true,allow_local_binding=true,allow_upstream_proxy=false,proxy_url="http://127.0.0.1:0",socks_url="socks5://127.0.0.1:0",` + domainPolicy + `unix_sockets={` + strings.Join(keys, ", ") + "}}"
 	grant = SocketGrant{Args: []string{"--strict-config", "-c", proxy, "-c", "sandbox_workspace_write.network_access=true",
 		"-c", "shell_environment_policy.set.GOTMPDIR=" + quote(tmp), "-c", "shell_environment_policy.set.GOCACHE=" + quote(filepath.Join(tmp, "go-build"))},
 		TempDir: tmp, privateDir: dir}

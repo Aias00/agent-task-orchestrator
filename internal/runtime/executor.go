@@ -589,7 +589,19 @@ func (r *execution) drive(ctx context.Context) error {
 			case ports.WorkerNeedsInput:
 				return r.question(ctx, w)
 			case ports.WorkerBlocked:
-				return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
+				if !w.Reported || len(w.AcceptanceSuggestions) == 0 || w.ExitCode != nil && *w.ExitCode != 0 {
+					return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
+				}
+				call, cancel := short(ctx)
+				diff, err := productDiff(call, r.engine.Products, r.wt)
+				cancel()
+				if err != nil {
+					return err
+				}
+				if len(diff.Files) == 0 {
+					return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
+				}
+				track.passed("execution_failure")
 			case ports.WorkerFailed:
 				track.ExecutionFailures++
 				track.Category = "execution_failure"

@@ -1,0 +1,102 @@
+package gitops
+
+import (
+	"bytes"
+	"context"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+// FetchNodeBase downloads objects from a host-configured remote without writing
+// refs, FETCH_HEAD, or the worktree. The caller bounds the fetch and resolves
+// the returned object to a commit before freezing the task.
+func FetchNodeBase(ctx context.Context, repo ports.Repository, remote, ref string, executor ports.Exec) ports.GitOID {
+	oid := ports.GitOID(ref)
+	if !contract.ValidOID(oid) {
+		name := remoteBaseName(remote, ref)
+		if name == "" {
+			return ""
+		}
+		lines, ok := runFetchGit(ctx, repo, remote, executor, nil, "ls-remote", "--", remote, name)
+		if !ok {
+			return ""
+		}
+		oid = ""
+		for line := range strings.Lines(string(lines)) {
+			hash, advertised, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			if advertised == name && contract.ValidOID(ports.GitOID(hash)) {
+				oid = ports.GitOID(hash)
+				break
+			}
+		}
+		if oid == "" {
+			return ""
+		}
+	}
+	if fetchBase(ctx, repo, remote, oid, executor) {
+		return oid
+	}
+	return ""
+}
+
+func remoteBaseName(remote, ref string) string {
+	switch {
+	case strings.HasPrefix(ref, "refs/heads/"), strings.HasPrefix(ref, "refs/tags/"):
+		return ref
+	case strings.HasPrefix(ref, "refs/remotes/"+remote+"/"):
+		ref = strings.TrimPrefix(ref, "refs/remotes/"+remote+"/")
+	case strings.HasPrefix(ref, "refs/"):
+		return ""
+	default:
+		ref = strings.TrimPrefix(ref, remote+"/")
+	}
+	if ref == "HEAD" {
+		return ref
+	}
+	return "refs/heads/" + ref
+}
+
+func runFetchGit(ctx context.Context, repo ports.Repository, remote string, executor ports.Exec, stdin []byte, args ...string) ([]byte, bool) {
+	options := []string{"/usr/bin/git", "-C", repo.Root, "--git-dir=" + string(repo.Key), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		"-c", "remote." + remote + ".followRemoteHEAD=never", "-c", "credential.interactive=false"}
+	out, err := executor.Run(ctx, ports.ExecRequest{Role: ports.ProcessProbe, Argv: append(options, args...),
+		Directory: "/", Stdin: stdin, NewSession: true, MaxOutputBytes: 1 << 20,
+		Env: []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/usr/bin/false", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "GIT_NO_LAZY_FETCH=1",
+			"GIT_ALLOW_PROTOCOL=file:http:https:ssh:git"}}, ports.ExecHooks{})
+	return out.Stdout, err == nil && !out.Truncated && out.ExitCode != nil && *out.ExitCode == 0
+}
+
+func fetchBase(ctx context.Context, repo ports.Repository, remote string, oid ports.GitOID, executor ports.Exec) bool {
+	run := func(stdin []byte, args ...string) ([]byte, bool) {
+		return runFetchGit(ctx, repo, remote, executor, stdin, args...)
+	}
+	// Empty refmap and source-only refspecs bypass the remote's configured
+	// destinations, including mirror mappings. Do not write FETCH_HEAD.
+	fetch := []string{"fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-auto-maintenance",
+		"--no-write-commit-graph", "--no-write-fetch-head", "--refmap="}
+	if _, ok := run(nil, append(fetch, "--", remote, string(oid))...); ok {
+		return true
+	}
+	// Some servers only allow fetching advertised branch tips. Fetch those
+	// by name so an ancestor needed for validation is also brought in.
+	refs, ok := run(nil, "ls-remote", "--heads", "--", remote)
+	if !ok {
+		return false
+	}
+	var sources bytes.Buffer
+	for line := range strings.Lines(string(refs)) {
+		hash, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		if !ok || !contract.ValidOID(ports.GitOID(hash)) || !strings.HasPrefix(ref, "refs/heads/") || strings.ContainsAny(ref, ":*\r\n\x00") {
+			return false
+		}
+		sources.WriteString(ref + "\n")
+	}
+	if sources.Len() == 0 {
+		return false
+	}
+	_, ok = run(sources.Bytes(), append(fetch, "--stdin", "--", remote)...)
+	return ok
+}

@@ -300,6 +300,35 @@ func pendingVerificationEnvironment(ctx context.Context, tx *sql.Tx, t taskRow) 
 	return &d, nil
 }
 
+// blockedWorkerRecovery identifies the settled worker before preparation
+// replaces the active run. Older attempts can lack a retained snapshot. In
+// that case the verification executor pins the live product before checks.
+func blockedWorkerRecovery(ctx context.Context, tx *sql.Tx, t taskRow) (*ports.VerificationRecheckEvidence, error) {
+	if !t.present || t.HostGit != nil || t.Summary.State != "blocked" || t.Summary.Blocker == nil ||
+		*t.Summary.Blocker != "WORKER_BLOCKED" {
+		return nil, nil
+	}
+	var e ports.VerificationRecheckEvidence
+	if t.active == nil {
+		return &e, nil
+	}
+	e.WorkerRun = *t.active
+	err := tx.QueryRowContext(ctx, `SELECT f.id, json_extract(f.detail_json,'$.attempt'),
+		COALESCE((SELECT json_extract(a.detail_json,'$.snapshot.product_id') FROM events a
+		  WHERE a.task_id=f.task_id AND a.run_id=f.run_id AND a.kind=? AND a.id<f.id
+		    AND json_extract(a.detail_json,'$.dispatch_id')=json_extract(f.detail_json,'$.dispatch_id')
+		  ORDER BY a.id DESC LIMIT 1),'')
+		FROM events f WHERE f.task_id=? AND f.run_id=? AND f.kind='worker_finished'
+		AND json_extract(f.detail_json,'$.status')='blocked' AND json_extract(f.detail_json,'$.reported')=1
+		AND COALESCE(json_extract(f.detail_json,'$.exit_code'),0)=0
+		ORDER BY f.id DESC LIMIT 1`, ports.AttemptAfterEvent, t.Summary.Task.ID, *t.active).
+		Scan(&e.FailureEvent, &e.WorkerAttempt, &e.Product)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &e, nil
+	}
+	return &e, err
+}
+
 func (s *Local) VerificationRecoveryCandidate(ctx context.Context, target ports.TaskBinding) (out *ports.ProductID, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		t, err := s.task(ctx, tx, target.ID)
@@ -308,6 +337,14 @@ func (s *Local) VerificationRecoveryCandidate(ctx context.Context, target ports.
 		}
 		if !taskBindingMatches(t.Summary.Task, target) {
 			return record.Error(ports.ErrBindingChanged)
+		}
+		if worker, err := blockedWorkerRecovery(ctx, tx, t); err != nil || worker != nil {
+			if worker != nil {
+				// A non-nil, empty candidate defers the snapshot until the
+				// executor owns the retained worktree.
+				out = &worker.Product
+			}
+			return err
 		}
 		d, err := pendingVerificationEnvironment(ctx, tx, t)
 		if d != nil {
@@ -358,12 +395,59 @@ func (s *Local) BindVerificationRecheck(ctx context.Context, b ports.RunBinding,
 			bound = true
 			return nil
 		}
+		var prepared string
+		err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='worker_blocked_recheck_prepared'`,
+			b.Task.ID, b.RunID).Scan(&prepared)
+		if err == nil {
+			worker, err := record.Decode[ports.VerificationRecheckEvidence](prepared)
+			if err != nil {
+				return err
+			}
+			if worker.Product != "" && worker.Product != product {
+				return record.Error(ports.ErrProductChanged)
+			}
+			rows, err := inputs(ctx, tx, b.Task.ID)
+			if err != nil {
+				return err
+			}
+			if len(rows) > 0 {
+				source, err := s.snapshot(ctx, tx, ports.RunBinding{Task: b.Task, RunID: worker.WorkerRun}, rows, false)
+				if err != nil {
+					return err
+				}
+				if int(source.Revision) != len(rows) {
+					return record.Error(ports.ErrInputPending)
+				}
+			}
+			worker.Run, worker.Product = b.RunID, product
+			_, err = s.event(ctx, tx, b.Task.ID, &b.RunID, ports.VerificationRecheckEvent, worker)
+			bound = err == nil
+			return err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		d, err := pendingVerificationEnvironment(ctx, tx, t)
 		if err != nil || d == nil {
 			return err
 		}
 		if d.Product != product {
 			return record.Error(ports.ErrProductChanged)
+		}
+		if t.HostGit == nil && t.Spec.Contract.CommitOnCompletion {
+			rows, err := inputs(ctx, tx, b.Task.ID)
+			if err != nil {
+				return err
+			}
+			if len(rows) > 0 {
+				input, err := s.snapshot(ctx, tx, b, rows, false)
+				if err != nil {
+					return err
+				}
+				if !record.Equal(t.Product.InputRevision, &input.Revision) || !record.Equal(t.Product.InputSHA256, &input.Digest) {
+					return record.Error(ports.ErrInputPending)
+				}
+			}
 		}
 		e := ports.VerificationRecheckEvidence{Product: product, Run: b.RunID, FailureEvent: d.Event}
 		failedRun, err := s.run(ctx, tx, t, d.Run)

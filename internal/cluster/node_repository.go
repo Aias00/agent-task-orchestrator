@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -19,6 +20,22 @@ type AutoFetchPolicy struct {
 	Repositories   []ports.RepoAlias `json:"repositories,omitempty"`
 	Remote         string            `json:"remote,omitempty"`
 	TimeoutSeconds *int              `json:"timeout_seconds,omitempty"`
+}
+
+// An explicit policy keeps the repository allowlist, including an empty one.
+func (p *AutoFetchPolicy) UnmarshalJSON(data []byte) error {
+	type policy AutoFetchPolicy
+	var decoded policy
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&decoded); err != nil {
+		return err
+	}
+	if decoded.Repositories == nil {
+		decoded.Repositories = []ports.RepoAlias{}
+	}
+	*p = AutoFetchPolicy(decoded)
+	return nil
 }
 
 func (p AutoFetchPolicy) remote() string {
@@ -55,6 +72,9 @@ func (p AutoFetchPolicy) Validate(repos map[ports.RepoAlias]ports.Repository) er
 }
 
 func (p AutoFetchPolicy) enabled(alias ports.RepoAlias) bool {
+	if !p.Enabled && p.Repositories == nil && p.Remote == "" && p.TimeoutSeconds == nil {
+		return true
+	}
 	return p.Enabled && slices.Contains(p.Repositories, alias)
 }
 
@@ -84,23 +104,23 @@ func (p AutoFetchPolicy) ObserveRepository(ctx context.Context, repo ports.Repos
 }
 
 func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecNormalization, normalize func(context.Context, ports.SpecNormalization) (T, error)) (T, error) {
-	result, err := normalize(ctx, request)
-	if errorCode(err) != ports.ErrBaseCommitUnavailable || !n.AutoFetch.enabled(request.Source.RepoAlias) {
-		return result, err
-	}
-	var raw struct {
-		Base ports.GitOID `json:"base_ref"`
-	}
-	if json.Unmarshal(request.Source.RawSpec, &raw) != nil || !contract.ValidOID(raw.Base) {
-		return result, err
-	}
-	if !n.ensureBase(ctx, request.Repository, raw.Base) {
-		return result, err
+	if request.Source.Node != nil && n.AutoFetch.enabled(request.Source.RepoAlias) {
+		source, err := contract.ResolveNodeSource(request.Source, func(ref string) ports.GitOID {
+			if oid := ports.GitOID(ref); contract.ValidOID(oid) && commitAt(ctx, request.Repository, ref) == oid {
+				return oid
+			}
+			return n.fetchNodeBase(ctx, request.Repository, ref)
+		})
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		request.Source = source
 	}
 	return normalize(ctx, request)
 }
 
-func (n *Node) ensureBase(ctx context.Context, repo ports.Repository, oid ports.GitOID) bool {
+func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref string) ports.GitOID {
 	ctx, cancel := context.WithTimeout(ctx, n.AutoFetch.timeout())
 	defer cancel()
 	lock, _ := n.fetchLocks.LoadOrStore(repo.Key, make(chan struct{}, 1))
@@ -109,58 +129,28 @@ func (n *Node) ensureBase(ctx context.Context, repo ports.Repository, oid ports.
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
-		return false
+		return ""
 	}
 	if verifyRepository(ctx, repo) != nil {
-		return false
+		return ""
 	}
 	// Another validator may already have fetched this commit.
-	if commitAt(ctx, repo, string(oid)) == oid {
-		return true
+	oid := ports.GitOID(ref)
+	if contract.ValidOID(oid) && commitAt(ctx, repo, ref) == oid {
+		return oid
 	}
 	remote := n.AutoFetch.remote()
 	// An unknown remote argument to fetch can be interpreted as a local path.
 	if url, err := bundleGitText(ctx, repo.Root, "--git-dir="+string(repo.Key), "config", "--get", "remote."+remote+".url"); err != nil || url == "" {
-		return false
+		return ""
 	}
-	return fetchBase(ctx, repo, remote, oid, platform.Executor{})
-}
-
-func fetchBase(ctx context.Context, repo ports.Repository, remote string, oid ports.GitOID, executor ports.Exec) bool {
-	run := func(stdin []byte, args ...string) ([]byte, bool) {
-		options := []string{"/usr/bin/git", "-C", repo.Root, "--git-dir=" + string(repo.Key), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-			"-c", "remote." + remote + ".followRemoteHEAD=never", "-c", "credential.interactive=false"}
-		out, err := executor.Run(ctx, ports.ExecRequest{Role: ports.ProcessProbe, Argv: append(options, args...),
-			Directory: "/", Stdin: stdin, NewSession: true, MaxOutputBytes: 1 << 20,
-			Env: []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-				"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/usr/bin/false", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "GIT_NO_LAZY_FETCH=1",
-				"GIT_ALLOW_PROTOCOL=file:http:https:ssh:git"}}, ports.ExecHooks{})
-		return out.Stdout, err == nil && !out.Truncated && out.ExitCode != nil && *out.ExitCode == 0
+	fetched := gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
+	if fetched == "" {
+		return ""
 	}
-	// Empty refmap and source-only refspecs bypass the remote's configured
-	// destinations, including mirror mappings. Do not write FETCH_HEAD.
-	fetch := []string{"fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-auto-maintenance",
-		"--no-write-commit-graph", "--no-write-fetch-head", "--refmap="}
-	if _, ok := run(nil, append(fetch, "--", remote, string(oid))...); ok {
-		return true
+	commit := commitAt(ctx, repo, string(fetched))
+	if contract.ValidOID(oid) && commit != oid {
+		return ""
 	}
-	// Some servers only allow fetching advertised branch tips. Fetch those
-	// by name so an ancestor needed for validation is also brought in.
-	refs, ok := run(nil, "ls-remote", "--heads", "--", remote)
-	if !ok {
-		return false
-	}
-	var sources bytes.Buffer
-	for line := range strings.Lines(string(refs)) {
-		hash, ref, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		if !ok || !contract.ValidOID(ports.GitOID(hash)) || !strings.HasPrefix(ref, "refs/heads/") || strings.ContainsAny(ref, ":*\r\n\x00") {
-			return false
-		}
-		sources.WriteString(ref + "\n")
-	}
-	if sources.Len() == 0 {
-		return false
-	}
-	_, ok = run(sources.Bytes(), append(fetch, "--stdin", "--", remote)...)
-	return ok
+	return commit
 }

@@ -131,9 +131,20 @@ Unix sockets access to the worktree and a short private `TMPDIR`. The worker's
 Go temporary files and build cache also use that directory. Additional
 absolute directories in the list allow binding and connecting to sockets
 throughout those directories. For suites that hard-code macOS `/tmp`, use
-`["/private/tmp"]`. The proxy's domain policy controls external destinations.
-An explicit task `permissions.network_access` takes precedence. Remove the
-setting to restore the default. This uses Codex CLI 0.171.0 proxy configuration.
+`["/private/tmp"]`. With task `permissions.network_access: false`, local tests retain loopback
+and allowlisted Unix sockets, and the managed proxy denies external destinations.
+An omitted network permission uses the host proxy policy. Explicit `true` uses
+the task's network grant. Remove the host setting to restore the default. This uses Codex CLI 0.171.0 proxy configuration.
+
+Host verification commands inherit the executor service's `PATH`. Add absolute
+tool directories to that service's `PATH` for checks that invoke programs such
+as PostgreSQL's `initdb` and `pg_ctl`.
+
+Cluster nodes resolve branch names such as `main` or `origin/main` against the
+configured remote and freeze the resulting commit. With no explicit `auto_fetch`
+policy, nodes use `origin` for registered repositories. Explicit policies retain
+their repository allowlist. If the remote is unavailable, a locally resolvable
+base still works.
 
 Git-backed tasks accept up to 16 absolute directory paths in
 `worker_contract.permissions.writable_roots`. The default is an empty list.

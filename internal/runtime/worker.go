@@ -246,6 +246,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 				break
 			}
 		}
+		result.AcceptanceSuggestions = suggestions
 		if len(suggestions) != 0 {
 			receipt["acceptance_suggestions"] = suggestions
 		}
