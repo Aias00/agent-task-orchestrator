@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "status": "not_run",
+  "source": "ato/spec.py::strict_json,canonical_json,sha256_bytes at 7e9e1f8",
+  "canonical": [
+    {
+      "id": "unicode-order-and-escaping",
+      "input": "{ \"😀\": [\"中\", \"<&>\", \"\\u2028\\u2029\"], \"é\": \"e\\u0301\", \"𐀀\": \"astral\", \"\\ue000\": \"bmp\", \"a\": \"\\u0000\\b\\t\\n\\f\\r\\u001f\\\"\\\\/\" }",
+      "expected_utf8": "{\"a\":\"\\u0000\\b\\t\\n\\f\\r\\u001f\\\"\\\\/\",\"é\":\"é\",\"\":\"bmp\",\"𐀀\":\"astral\",\"😀\":[\"中\",\"<&>\",\"\u2028\u2029\"]}"
+    },
+    {
+      "id": "valid-escaped-surrogate-pair",
+      "input": "{\"x\":\"\\ud83d\\ude42\"}",
+      "expected_utf8": "{\"x\":\"🙂\"}"
+    },
+    {
+      "id": "missing-null-empty-and-types",
+      "input": "{\"values\":[1,1.0,-0,-0.0,null,true,false],\"null\":null,\"empty_list\":[],\"empty_object\":{}}",
+      "expected_utf8": "{\"empty_list\":[],\"empty_object\":{},\"null\":null,\"values\":[1,1.0,0,-0.0,null,true,false]}"
+    },
+    {
+      "id": "null-present",
+      "input": "{\"x\":null}",
+      "expected_utf8": "{\"x\":null}"
+    },
+    {
+      "id": "null-absent",
+      "input": "{}",
+      "expected_utf8": "{}"
+    },
+    {
+      "id": "decimal-float-boundaries",
+      "input": "{\"x\":[1.00e+00,1e15,1e16,1e-4,1e-5,1e-6,-1e-999,1e-999,5e-324,1.7976931348623157e308,0.10000000000000001,9007199254740993.0]}",
+      "expected_utf8": "{\"x\":[1.0,1000000000000000.0,1e+16,0.0001,1e-05,1e-06,-0.0,0.0,5e-324,1.7976931348623157e+308,0.1,9007199254740992.0]}"
+    },
+    {
+      "id": "unbounded-integer-precision",
+      "input": "{\"x\":[9007199254740993,9223372036854775807,-9223372036854775808,9223372036854775808,123456789012345678901234567890123456789]}",
+      "expected_utf8": "{\"x\":[9007199254740993,9223372036854775807,-9223372036854775808,9223372036854775808,123456789012345678901234567890123456789]}"
+    },
+    {
+      "id": "request-digest-retains-canonical-repository-binding",
+      "profile": "local_request",
+      "input": "{\"operation\":\"submit\",\"arguments\":{\"spec\":{\"reviewer\":null},\"repo\":\"demo\",\"repository_binding\":{\"root\":\"/fixture/示例 repo\",\"key\":\"/fixture/示例 repo\"}}}",
+      "expected_utf8": "{\"arguments\":{\"repo\":\"demo\",\"repository_binding\":{\"key\":\"/fixture/示例 repo\",\"root\":\"/fixture/示例 repo\"},\"spec\":{\"reviewer\":null}},\"operation\":\"submit\"}"
+    },
+    {
+      "id": "check-receipt-argv",
+      "profile": "host_check",
+      "input": "{\"task_id\":\"task-00000000000000000000000000000001\",\"criterion_id\":\"snapshot\",\"state\":\"passed\",\"invocations\":[{\"argv\":[\"fixture-check\",\"name with spaces\",\"中文/<&>\",\"--literal=$X\"],\"returncode\":0,\"passed\":true}]}",
+      "expected_utf8": "{\"criterion_id\":\"snapshot\",\"invocations\":[{\"argv\":[\"fixture-check\",\"name with spaces\",\"中文/<&>\",\"--literal=$X\"],\"passed\":true,\"returncode\":0}],\"state\":\"passed\",\"task_id\":\"task-00000000000000000000000000000001\"}"
+    },
+    {
+      "id": "node-command-binding",
+      "profile": "cluster_command",
+      "input": "{\"version\":7,\"task_id\":\"task-00000000000000000000000000000001\",\"payload\":{},\"kind\":\"stop\"}",
+      "expected_utf8": "{\"kind\":\"stop\",\"payload\":{},\"task_id\":\"task-00000000000000000000000000000001\",\"version\":7}"
+    },
+    {
+      "id": "legacy-frozen-timeout",
+      "profile": "normalized_spec_object",
+      "input": "{\"schema_version\":1,\"repo\":\"/fixture/repo\",\"repo_key\":\"/fixture/repo\",\"base_ref\":\"0000000000000000000000000000000000000001\",\"worker_contract\":{\"timeout_seconds\":600,\"scope\":\"Synthetic fixture\",\"sandbox\":\"workspace-write\",\"objective\":\"Check stored JSON\",\"max_attempts\":3,\"authorization\":\"Read fixture\",\"agent\":{\"kind\":\"codex\"},\"acceptance\":[{\"kind\":\"manual\",\"id\":\"manual\",\"description\":\"Record result\"}]},\"reviewer\":null,\"worktree\":{\"shared_env_links\":[]}}",
+      "expected_utf8": "{\"base_ref\":\"0000000000000000000000000000000000000001\",\"repo\":\"/fixture/repo\",\"repo_key\":\"/fixture/repo\",\"reviewer\":null,\"schema_version\":1,\"worker_contract\":{\"acceptance\":[{\"description\":\"Record result\",\"id\":\"manual\",\"kind\":\"manual\"}],\"agent\":{\"kind\":\"codex\"},\"authorization\":\"Read fixture\",\"max_attempts\":3,\"objective\":\"Check stored JSON\",\"sandbox\":\"workspace-write\",\"scope\":\"Synthetic fixture\",\"timeout_seconds\":600},\"worktree\":{\"shared_env_links\":[]}}"
+    }
+  ],
+  "rejected": [
+    {"id": "duplicate-key", "input": "{\"a\":0,\"a\":1}", "code": "INVALID_JSON"},
+    {"id": "nested-duplicate-decoded-key", "input": "{\"x\":[{\"a\":1,\"\\u0061\":2}]}", "code": "INVALID_JSON"},
+    {"id": "nonfinite-constant", "input": "{\"x\":NaN}", "code": "INVALID_JSON"},
+    {"id": "nonfinite-infinity", "input": "{\"x\":-Infinity}", "code": "INVALID_JSON"},
+    {"id": "overflow-float", "input": "{\"x\":1e309}", "code": "INVALID_JSON"},
+    {"id": "malformed-utf8", "input_hex": "7b2278223a22ff227d", "code": "INVALID_JSON"},
+    {"id": "invalid-utf8-surrogate-scalar", "input_hex": "7b2278223a22eda080227d", "code": "INVALID_JSON"},
+    {"id": "unpaired-surrogate-escape", "input": "{\"x\":\"\\ud800\"}", "code": "INVALID_JSON"},
+    {"id": "bom", "input_hex": "efbbbf7b7d", "code": "INVALID_JSON"},
+    {"id": "raw-control", "input_hex": "7b2278223a2200227d", "code": "INVALID_JSON"},
+    {"id": "leading-zero", "input": "{\"x\":01}", "code": "INVALID_JSON"},
+    {"id": "trailing-garbage", "input": "{}{}", "code": "INVALID_JSON"},
+    {"id": "non-object", "input": "[]", "code": "INVALID_JSON"},
+    {"id": "over-byte-cap", "prefix": "{\"x\":\"", "repeat": "x", "repeat_count": 16777210, "suffix": "\"}", "code": "INVALID_JSON"}
+  ],
+  "digest_only": [
+    {"id": "zero-input-frozen-prefix", "profile": "task_input_snapshot", "expected_utf8": "[]"},
+    {"id": "ordered-check-receipt-list", "profile": "product_checks", "expected_utf8": "[\"receipt-a\",\"receipt-b\"]"},
+    {"id": "host-git-empty-tree-rows", "profile": "host_git_product", "expected_utf8": "[\"host-git-v1\",\"0000000000000000000000000000000000000001\",[]]"}
+  ]
+}
