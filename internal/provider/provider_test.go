@@ -94,6 +94,24 @@ func TestWorkerStreamTerminals(t *testing.T) {
 	}
 }
 
+func TestPiRequiresTerminalForCurrentAnswer(t *testing.T) {
+	first := string(bytes.TrimSpace(syntheticFixture(t, "pi.jsonl"))) + "\n"
+	second := `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"second"}]}}`
+	req := ports.WorkerRequest{}
+	for _, suffix := range []string{`{"type":"agent_start"}`, `{"type":"turn_start"}`, second} {
+		if _, _, err := piResult(t.Context(), req, []byte(first+suffix)); err == nil {
+			t.Fatalf("accepted truncated stream ending in %s", suffix)
+		}
+	}
+	for _, end := range []string{"agent_end", "agent_settled"} {
+		stream := first + second + "\n" + `{"type":"` + end + `"}` + "\n" + `{"type":"session","id":"tail"}`
+		doc, _, err := piResult(t.Context(), req, []byte(stream))
+		if err != nil || string(doc) != "second" {
+			t.Fatalf("%s: answer=%q err=%v", end, doc, err)
+		}
+	}
+}
+
 func TestDSHTerminalBindsNativeSession(t *testing.T) {
 	var stream dshStream
 	rows := bytes.Split(bytes.TrimSpace(syntheticFixture(t, "dsh.jsonl")), []byte("\n"))

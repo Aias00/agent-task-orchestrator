@@ -388,8 +388,11 @@ func piResult(ctx context.Context, req ports.WorkerRequest, stdout []byte) ([]by
 			return nil, nil, err
 		}
 		switch field[string](row, "type") {
+		case "agent_start", "turn_start", "message_start", "message_update":
+			final = nil
+			terminal = false
 		case "agent_end", "agent_settled":
-			terminal = true
+			terminal = final != nil
 		case "session":
 			if session == "" {
 				session = field[string](row, "id")
@@ -397,6 +400,7 @@ func piResult(ctx context.Context, req ports.WorkerRequest, stdout []byte) ([]by
 		case "message_end":
 			msg := field[object](row, "message")
 			if field[string](msg, "role") == "assistant" {
+				terminal = false
 				final = msg
 				messages = append(messages, msg)
 			}

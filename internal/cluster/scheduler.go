@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -32,7 +33,7 @@ type Scheduler struct {
 
 // Tick claims one standalone task. Unknown commands are handled exclusively
 // by reconciliation. The PG command state is durable before any RPC write.
-func (s *Scheduler) Tick(ctx context.Context) (bool, error) {
+func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 	if s.Owner == "" || s.RPCTimeout <= 0 || s.LeaseDuration <= s.RPCTimeout {
 		return false, contract.Error(ports.ErrUsage, nil)
 	}
@@ -43,7 +44,9 @@ func (s *Scheduler) Tick(ctx context.Context) (bool, error) {
 	defer func() {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.RPCTimeout)
 		defer cancel()
-		_ = s.Authority.ReleaseLease(c, *l)
+		if releaseErr := s.Authority.ReleaseLease(c, *l); releaseErr != nil {
+			err = errors.Join(err, fmt.Errorf("release lease for task %s: %w", l.TaskID, releaseErr))
+		}
 	}()
 	t, err := s.Authority.FenceTask(ctx, *l, nil)
 	if err != nil {
