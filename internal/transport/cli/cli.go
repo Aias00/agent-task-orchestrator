@@ -48,6 +48,9 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		opts.MCPMode = configArgs[0] == "mcp"
 		return runCluster(ctx, opts, configArgs), true
 	}
+	if argv[0] == "cluster" && len(argv) > 1 && argv[1] == "inbox" && controllerInboxFlag(argv[2:]) {
+		return runCluster(ctx, opts.withDefaults(), argv[1:]), true
+	}
 	switch argv[0] {
 	case "run":
 		return 0, runHelp(opts.withDefaults().Err, argv[1:])
@@ -83,6 +86,9 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		}
 		fallthrough
 	case "list", "inbox":
+		if argv[0] == "inbox" && controllerInboxFlag(argv[1:]) {
+			return runTaskCommand(ctx, opts.withDefaults(), argv), true
+		}
 		// Explicit stdio principal selection still uses ConfigureLocal.
 		if argv[0] != "inbox" && slices.ContainsFunc(argv[1:], func(arg string) bool {
 			key, _, _ := strings.Cut(arg, "=")
@@ -232,7 +238,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var selected, node string
 	registry := os.Getenv(sourcesEnv)
 	control := catalog.SourceControl(mapCommand(argv[0]))
-	if control || argv[0] == "decision-receipt" || argv[0] == "receipts" || (registry != "" || opts.Gateway.Backend.ResolveTaskLink != nil) && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
+	hasSources := registry != "" || opts.Gateway.Backend.ResolveTaskLink != nil || argv[0] == "inbox" && controllerInboxFlag(argv[1:])
+	if control || argv[0] == "decision-receipt" || argv[0] == "receipts" || hasSources && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
 		controlSelector(fs, "source", "configured task source ID", &selected)
 	}
 	if argv[0] == "list" || argv[0] == "inbox" {
@@ -249,7 +256,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var timeout *int64
 	var generation int64
 	var foreground, checkHistory, details, overview, force bool
-	var aggregate bool
+	var aggregate, controller bool
 	var historyView ports.TaskHistoryView
 	var statusConfig string
 	args := map[string]any{}
@@ -294,7 +301,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "receipt ID for detail or acknowledgment")
 	if argv[0] == "receipt-ack" {
-		fs.StringVar(&followThrough, "follow-through", "", "record claim or diagnose for the current notice occurrence")
+		fs.StringVar(&followThrough, "follow-through", "", "record read, claim, or diagnose for the current notice occurrence")
 	}
 	controlSelector(fs, "parent-task-id", "", &parentID)
 	if argv[0] == "resume" {
@@ -353,6 +360,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		}
 	} else if argv[0] == "inbox" {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+		controllerInboxFlagSet(fs, &controller)
 		fs.StringVar(&listCursor, "cursor", "", "")
 	} else {
 		fs.Int64Var(&cursor, "cursor", 0, "")
@@ -474,6 +482,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	if flags["source"] && (selected == "" || flags["config"]) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "Select a configured task source.", nil))
+	}
+	if controller && !aggregate {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Use inbox --aggregate --controller.", nil))
+	}
+	if controller {
+		return localControllerInbox(ctx, opts, registry, selected, args)
 	}
 	explicitSource := flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":") || strings.Contains(parentID, ":")
 	if explicitSource && opts.Gateway.Backend.ResolveTaskLink != nil {
@@ -890,6 +904,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench with ato web [--task-id ID [--child-task-id ID] [--run-id ID]] [--print-url].")
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
+	_, _ = fmt.Fprintln(w, "Catch up read-only with ato inbox --aggregate --controller [--parent-task-id P --consumer KEY].")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")
 	_, _ = fmt.Fprintln(w, "Inspect local checkout discrepancies, active alerts and historical incidents with ato system runtime-status --issues.")
 	_, _ = fmt.Fprintln(w, "Check the candidate against local state with ato system upgrade-preflight [--closeout FILE --sha256 DIGEST].")
