@@ -134,6 +134,8 @@ func operationTable() []operation {
 				"cursor": intRule(1, math.MaxInt64), "receipt_id": stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))}),
 			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
 		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
+		op(ports.OpActionItems, read, false, "Page authorized human questions, manual acceptance, and reconciliation.",
+			object{"repo": aliasRule, "parent_task_id": taskIDRule, "cursor": shaRule, "limit": page["limit"]}),
 		op(ports.OpAnswer, human, true, "Record an explicit human answer.",
 			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, "")}),
 			"task_id", "question_id", "answer", "request_id"),
@@ -172,7 +174,7 @@ func operationProperties(entry operation, cluster bool) object {
 	props := maps.Clone(entry.properties)
 	if cluster {
 		switch entry.op {
-		case ports.OpValidate, ports.OpSubmit, ports.OpList:
+		case ports.OpValidate, ports.OpSubmit, ports.OpList, ports.OpActionItems:
 			props["node"] = aliasRule
 		case ports.OpStatus:
 			props["command_cursor"], props["command_limit"] = intRule(0, math.MaxInt64), intRule(1, 100)

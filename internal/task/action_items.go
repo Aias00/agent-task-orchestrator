@@ -1,0 +1,206 @@
+package task
+
+import (
+	"cmp"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+const ActionObservationTTL = 90 * time.Second
+
+func UnknownActionState(state string, reason *ports.ErrorCode) bool {
+	return state == "unknown" || state == "dispatch_unknown" || reason != nil &&
+		(*reason == ports.ErrExecutionUnknown || *reason == ports.ErrInputDeliveryUnknown || *reason == "DISPATCH_UNKNOWN")
+}
+
+func NeedsManualAcceptance(state string, reason *ports.ErrorCode) bool {
+	return state == "awaiting_acceptance" || state == "blocked" && reason != nil && *reason == "MANUAL_REQUIRED"
+}
+
+func HasManualCriteria(spec ports.FrozenSpec) bool {
+	return slices.ContainsFunc(spec.Contract.Acceptance, func(c ports.Criterion) bool { return c.Kind == ports.ManualCriterion })
+}
+
+func ManualActionPending(t ports.TaskRecord) bool {
+	p := t.Product
+	if t.Stop || p == nil || p.Base != t.Spec.Base || t.LegacyAdvisoryCompletion {
+		return false
+	}
+	if !NeedsManualAcceptance(string(t.Summary.State), t.Summary.Blocker) && !(t.Summary.State == "completed" && HasManualCriteria(t.Spec)) {
+		return false
+	}
+	if t.Acceptance == nil {
+		return true
+	}
+	var approval struct {
+		Disposition string          `json:"disposition"`
+		Product     ports.ProductID `json:"product_id"`
+		Run         ports.RunID     `json:"run_id"`
+		Base        ports.GitOID    `json:"base_commit"`
+	}
+	return json.Unmarshal(t.Acceptance.Detail, &approval) != nil || approval.Disposition != "accepted" ||
+		approval.Product != p.ID || approval.Run != p.Run.RunID || approval.Base != p.Base
+}
+
+func ActionItemBase(b ports.TaskBinding, repo ports.RepoAlias, node *ports.NodeBinding, o ports.ActionObservation, freshness string) ports.ActionItem {
+	item := ports.ActionItem{TaskID: b.ID, ParentID: b.ParentID, Repo: repo, RunID: o.RunID, Generation: b.Generation,
+		Source: "local", SourceSeq: o.SourceSeq, ObservedAt: o.ObservedAt, Freshness: freshness, AllowedActions: []string{"inspect"}}
+	if node != nil {
+		item.Source, item.SourceInstance = string(node.Node), node.Instance
+	}
+	return item
+}
+
+func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports.ActionObservation, manual, unknown bool, unknownID string) []ports.ActionItem {
+	questions := slices.Clone(obs.Questions)
+	slices.Sort(questions)
+	for _, id := range slices.Compact(questions) {
+		if contract.ValidID(string(id), "request") {
+			item := base
+			item.Type, item.ID = ports.ActionQuestion, string(id)
+			rows = append(rows, item)
+		}
+	}
+	if manual && obs.RunID != nil && contract.ValidProduct(obs.ProductID) {
+		item := base
+		item.Type, item.ID = ports.ActionAcceptance, string(obs.ProductID)
+		if obs.InputSHA != nil && contract.ValidSHA(*obs.InputSHA) {
+			item.InputSHA = obs.InputSHA
+		}
+		rows = append(rows, item)
+	}
+	if unknown {
+		item := base
+		item.RecoveryEvent = obs.RecoveryEvent
+		if unknownID == "" {
+			unknownID = string(base.TaskID)
+			if obs.RunID != nil {
+				unknownID = string(*obs.RunID)
+			}
+		} else {
+			// An uncertain dispatch can follow a different, already observed run.
+			item.RunID, item.RecoveryEvent = nil, nil
+		}
+		item.Type, item.ID = ports.ActionReconciliation, unknownID
+		rows = append(rows, item)
+	}
+	return rows
+}
+
+// ParentActionObservation trusts only references for the current run and
+// generation. A manual approval always follows the DAG's exact artifact pin.
+func ParentActionObservation(ch ports.ChildSnapshot) ports.ActionObservation {
+	o := record.Get[ports.ActionObservation](record.Get[record.Object](record.Object{"child": ch.Document}, "child"), "action_items")
+	if !record.Equal(o.RunID, ch.RunID) || o.Generation == nil || *o.Generation != ch.Generation {
+		o = ports.ActionObservation{RunID: ch.RunID}
+	}
+	o.ProductID, o.InputSHA = "", nil
+	a := ch.Artifact
+	if ParentAwaitingAcceptance(ch) && a != nil && ch.Manifest != nil &&
+		a.TaskID == ch.Task.ID && a.Generation == ch.Generation && ch.RunID != nil && a.RunID == *ch.RunID {
+		o.ProductID, o.InputSHA = a.ProductID, &ch.Manifest.Digest
+	}
+	switch ch.State {
+	case "waiting_input", "unknown", "running", "blocked":
+	default:
+		o.Questions = nil
+	}
+	return o
+}
+
+func ParentAwaitingAcceptance(ch ports.ChildSnapshot) bool {
+	if ch.State != "awaiting_acceptance" {
+		return false
+	}
+	if ch.Approval == nil || ch.Artifact == nil || ch.Manifest == nil {
+		return true
+	}
+	pin := ports.AcceptanceBinding{ProductID: ch.Artifact.ProductID, RunID: ch.Artifact.RunID, Generation: ch.Generation, InputSHA256: ch.Manifest.Digest}
+	return *ch.Approval != pin
+}
+
+func ActionRecoveryEvent(doc ports.JSONDocument, run *ports.RunID) *ports.EventID {
+	if run == nil {
+		return nil
+	}
+	fields := record.Get[record.Object](record.Object{"status": doc}, "status")
+	for _, section := range []string{"execution_uncertainty", "recovery"} {
+		witness := record.Get[record.Object](fields, section)
+		if record.Get[ports.RunID](witness, "run_id") != *run {
+			continue
+		}
+		for _, key := range []string{"event_id", "worker_event_id"} {
+			if event := record.Get[*ports.EventID](witness, key); event != nil && *event > 0 {
+				return event
+			}
+		}
+	}
+	return nil
+}
+
+// PageActionItems binds a continuation to the authorized view and selectors.
+// Each label represents one boundary in that view. A refresh of the same
+// observation may advance its timestamp without changing the boundary.
+func PageActionItems(c ports.Caller, key string, req ports.ActionItemsRequest, rows []ports.ActionItem, gaps []ports.ActionItemGap) (ports.ActionItemsPage, error) {
+	out := ports.ActionItemsPage{Items: []ports.ActionItem{}, MissingSources: []ports.ActionItemGap{}}
+	limit := req.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > 100 {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	slices.SortFunc(rows, func(a, b ports.ActionItem) int {
+		return cmp.Or(cmp.Compare(a.TaskID, b.TaskID), cmp.Compare(a.Type, b.Type), cmp.Compare(a.ID, b.ID))
+	})
+	slices.SortFunc(gaps, func(a, b ports.ActionItemGap) int {
+		return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.TaskID, b.TaskID))
+	})
+	out.Count = len(rows)
+	out.MissingSources = append(out.MissingSources, gaps...)
+
+	digest := hmac.New(sha256.New, []byte(key))
+	enc := json.NewEncoder(digest)
+	_ = enc.Encode([]any{"ato-action-items-v1", c.Authority, c.Principal, req.Repo, req.Node, req.ParentID})
+	for _, row := range rows {
+		row.ObservedAt, row.SourceSeq = nil, nil
+		_ = enc.Encode(row)
+	}
+	for _, gap := range gaps {
+		gap.ObservedAt = nil
+		_ = enc.Encode(gap)
+	}
+	scope := digest.Sum(nil)
+	cursorAt := func(i int) string {
+		d := hmac.New(sha256.New, scope)
+		row := rows[i]
+		_ = json.NewEncoder(d).Encode([]any{row.TaskID, row.Type, row.ID})
+		return hex.EncodeToString(d.Sum(nil))
+	}
+	start := 0
+	if req.Cursor != "" {
+		for start < len(rows) && !hmac.Equal([]byte(req.Cursor), []byte(cursorAt(start))) {
+			start++
+		}
+		if start == len(rows) {
+			return out, contract.Error(ports.ErrStaleRequest, nil)
+		}
+		start++
+	}
+	end := min(start+limit, len(rows))
+	out.Items = append(out.Items, rows[start:end]...)
+	out.HasMore = end < len(rows)
+	if out.HasMore {
+		next := cursorAt(end - 1)
+		out.NextCursor = &next
+	}
+	return out, nil
+}

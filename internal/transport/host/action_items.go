@@ -1,0 +1,146 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req ports.ActionItemsRequest) (out ports.ActionItemsPage, err error) {
+	if req.Node != nil {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	if q.App != nil && q.App.NodeStore {
+		return out, contract.Error(ports.ErrForbidden, nil)
+	}
+	if err := q.authorize(ctx, c, ports.OpActionItems, nil, req.Repo); err != nil {
+		return out, err
+	}
+	principal, _ := auth.PrincipalFromContext(ctx)
+	local := c == auth.LocalCaller()
+	visible := func(id ports.TaskID) (bool, error) {
+		err := q.authorize(ctx, c, ports.OpActionItems, &ports.TaskTarget{TaskID: id}, req.Repo)
+		var api *ports.APIError
+		if errors.As(err, &api) && api.Code == ports.ErrNotFound {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	repoAlias := func(repo ports.Repository) ports.RepoAlias {
+		if req.Repo != nil {
+			return *req.Repo
+		}
+		var aliases []ports.RepoAlias
+		for alias, registered := range q.Repos {
+			if repoMatches(repo, registered) && (local || principal.Repos[alias]) {
+				aliases = append(aliases, alias)
+			}
+		}
+		slices.Sort(aliases)
+		if len(aliases) > 0 {
+			return aliases[0]
+		}
+		return ""
+	}
+	var rows []ports.ActionItem
+	facts, err := q.Store.ActionItemTasks(ctx)
+	if err != nil {
+		return out, err
+	}
+	members := map[ports.TaskID]sqlite.ActionItemTask{}
+	for _, fact := range facts {
+		if fact.Origin == "child_task" {
+			members[fact.Task.ID] = fact
+			continue
+		}
+		if req.ParentID != nil || fact.Task.Kind != ports.StandaloneTask {
+			continue
+		}
+		if req.Repo != nil && !repoMatches(q.Repos[*req.Repo], fact.Task.Repository) {
+			continue
+		}
+		alias := repoAlias(fact.Task.Repository)
+		if !local && alias == "" {
+			continue
+		}
+		ok, err := visible(fact.Task.ID)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			base := task.ActionItemBase(fact.Task, alias, nil, fact.ActionObservation, "current")
+			rows = task.AppendActionItems(rows, base, fact.ActionObservation, fact.Manual, fact.Unknown, "")
+		}
+	}
+	if q.Parent == nil && req.ParentID != nil {
+		return out, contract.Error(ports.ErrNotFound, nil)
+	}
+	if q.Parent != nil {
+		authority, ok := q.Parent.Service.Authority.(*sqlite.Parents)
+		if !ok {
+			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		ids, err := authority.LocalParentIDs(ctx)
+		if err != nil {
+			return out, err
+		}
+		if req.ParentID != nil && !slices.Contains(ids, *req.ParentID) {
+			return out, contract.Error(ports.ErrNotFound, nil)
+		}
+		for _, id := range ids {
+			if req.ParentID != nil && id != *req.ParentID {
+				continue
+			}
+			p, err := authority.Parent(ctx, id)
+			if err != nil {
+				return out, err
+			}
+			alias := repoAlias(p.Task.Repository)
+			if req.Repo != nil && !repoMatches(q.Repos[*req.Repo], p.Task.Repository) || !local && alias == "" {
+				if req.ParentID != nil {
+					return out, contract.Error(ports.ErrNotFound, nil)
+				}
+				continue
+			}
+			ok, err := visible(id)
+			if err != nil {
+				return out, err
+			}
+			if !ok {
+				if req.ParentID != nil {
+					return out, contract.Error(ports.ErrNotFound, nil)
+				}
+				continue
+			}
+			for _, ch := range append(slices.Clone(p.Children), p.Final) {
+				obs := task.ParentActionObservation(ch)
+				obs.Questions, obs.RecoveryEvent, obs.ObservedAt = nil, nil, &p.Updated
+				unknown := task.UnknownActionState(ch.State, nil)
+				if fact, found := members[ch.Task.ID]; found && repoMatches(fact.Task.Repository, ch.Task.Repository) &&
+					record.Equal(fact.RunID, ch.RunID) && ch.RunID != nil {
+					if !p.Stop && ch.State != "stopped" && ch.State != "invalidated" && ch.State != "invalidating" {
+						obs.Questions = fact.Questions
+					}
+					obs.RecoveryEvent = fact.RecoveryEvent
+					unknown = unknown || fact.Unknown
+				}
+				base := task.ActionItemBase(ch.Task, alias, nil, obs, "current")
+				rows = task.AppendActionItems(rows, base, obs, !p.Stop && task.ParentAwaitingAcceptance(ch), unknown, "")
+			}
+		}
+	}
+	grants, err := json.Marshal(principal.Repos)
+	if err != nil {
+		return out, err
+	}
+	key := auth.ActionItemsCursorKey(ctx, c, q.Layout.TasksDB) + "\x00" + string(grants)
+	return task.PageActionItems(c, key, req, rows, nil)
+}
