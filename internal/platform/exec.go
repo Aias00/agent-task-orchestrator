@@ -311,7 +311,7 @@ func (c *child) Reap(ctx context.Context) (ports.ProcessResult, error) {
 
 func (c *child) finish(ctx context.Context) (ports.ProcessResult, error) {
 	result := ports.ProcessResult{Code: ProcessError, Cleanup: ports.ProcessUnknown}
-	cleaned, err := c.inspector.stopGroup(ctx, c.group, 0, true)
+	cleaned, err := c.inspector.stopGroup(ctx, c.group, 0, true, nil)
 	result.Cleanup = cleaned
 	if err != nil || cleaned != ports.ProcessExited {
 		return result, errors.Join(ErrProcessUnknown, err)
@@ -444,7 +444,7 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 	if stopped || err != nil {
 		c := process.(*child)
 		c.reapMu.Lock()
-		_, stopErr := e.Inspector.stopGroup(cleanup, c.group, 0, true)
+		_, stopErr := e.Inspector.stopGroup(cleanup, c.group, 0, true, nil)
 		c.reapMu.Unlock()
 		err = errors.Join(err, stopErr)
 	}

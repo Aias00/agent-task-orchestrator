@@ -2,22 +2,16 @@ package provider
 
 import (
 	"os"
-	"path/filepath"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/pelletier/go-toml/v2"
 )
 
-func (a Adapter) codexFlags(grant platform.SocketGrant) []string {
-	configured := a.Config.CodexConfiguredMCP
-	if configured == nil && len(a.Config.CodexDisabledMCP) != 0 && a.Config.CodexHome != "" {
-		configured = codexMCPNames(filepath.Join(a.Config.CodexHome, "config.toml"))
-	}
-	return append(platform.CodexMCPArgs(a.Config.CodexDisabledMCP, configured), grant.Args...)
-}
-
 func codexMCPNames(path string) map[string]bool {
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return map[string]bool{}
+	}
+	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
 	f, err := os.Open(path)

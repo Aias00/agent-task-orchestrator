@@ -228,6 +228,18 @@ func (s *Local) Run(ctx context.Context, id ports.RunID) (out ports.RunRecord, e
 	return
 }
 
+func (s *Local) RunForTask(ctx context.Context, taskID ports.TaskID, id ports.RunID) (out ports.RunRecord, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, e := s.task(ctx, tx, taskID)
+		if e != nil {
+			return e
+		}
+		out, e = s.run(ctx, tx, t, id)
+		return e
+	})
+	return
+}
+
 func (s *Local) Runs(ctx context.Context, id ports.TaskID) (out []ports.RunRecord, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		t, e := s.task(ctx, tx, id)

@@ -45,6 +45,11 @@ const fixturePrincipalToken = "synthetic-principal-token-0123456789"
 
 func newMaintenanceNode(t *testing.T) *maintenanceFixture {
 	t.Helper()
+	return newMaintenanceNodeAt(t, "edge")
+}
+
+func newMaintenanceNodeAt(t *testing.T, node ports.NodeID) *maintenanceFixture {
+	t.Helper()
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
 		t.Skip("requires temporary local Git worktrees")
 	}
@@ -75,7 +80,7 @@ func newMaintenanceNode(t *testing.T) *maintenanceFixture {
 	journal, err := sqlite.OpenNode(f.ctx, path, contract.Codec{}, false)
 	must(t, err)
 	t.Cleanup(func() { must(t, journal.Close()) })
-	binding, err := journal.BindNode(f.ctx, "fixture", "edge")
+	binding, err := journal.BindNode(f.ctx, "fixture", node)
 	must(t, err)
 	h := &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &binding}
 	launch := launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {

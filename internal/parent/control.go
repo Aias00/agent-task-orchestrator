@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 func (e *Engine) invalidate(ctx context.Context, c *checkpoint, name string) error {
@@ -127,14 +128,16 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 }
 
 type Control struct {
-	ChecksOnly bool
-	Fence      ports.ParentFence
-	Command    ports.CommandID // Durable cluster command; blank for local controls.
-	Kind       ports.CommandKind
-	Actor      ports.PrincipalID
-	Acceptance *ports.AcceptanceBinding
-	Note       []byte
-	Resolution ports.GitOID
+	ChecksOnly   bool
+	Fence        ports.ParentFence
+	Command      ports.CommandID // Durable cluster command; blank for local controls.
+	Kind         ports.CommandKind
+	Actor        ports.PrincipalID
+	Origin       ports.Origin
+	OccurrenceID string
+	Acceptance   *ports.AcceptanceBinding
+	Note         []byte
+	Resolution   ports.GitOID
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
@@ -338,15 +341,31 @@ func (c *checkpoint) rebuild(name string) error {
 
 func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
 	ch := c.child(name)
+	digest := contract.SHA256(ctl.Note)
+	var occurrenceID string
+	if ctl.Acceptance != nil {
+		occurrenceID = task.MemberDecision(ch.Task.ID, *ctl.Acceptance).ID
+	}
+	if ctl.OccurrenceID != "" && ctl.OccurrenceID != occurrenceID {
+		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+	}
+	if found, err := replayMemberAcceptance(ch, occurrenceID, digest); err != nil || found {
+		return err
+	}
 	if c.snapshot.Stop {
 		return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
 	}
-	if ch.Artifact == nil || ch.Manifest == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") ||
-		ctl.Acceptance == nil || len(ctl.Note) > 8192 || !utf8.Valid(ctl.Note) || bytes.IndexByte(ctl.Note, 0) >= 0 ||
+	if task.MemberAcceptance(ch) == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") {
+		if ctl.OccurrenceID != "" {
+			return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+		}
+		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
+	}
+	if ctl.Acceptance == nil || len(ctl.Note) > 8192 || !utf8.Valid(ctl.Note) || bytes.IndexByte(ctl.Note, 0) >= 0 ||
 		strings.TrimSpace(string(ctl.Note)) == "" || ctl.Actor == "" {
 		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
 	}
-	want := ports.AcceptanceBinding{ProductID: ch.Artifact.ProductID, RunID: ch.Artifact.RunID, Generation: ch.Generation, InputSHA256: ch.Manifest.Digest}
+	want := *task.MemberAcceptance(ch)
 	if want != *ctl.Acceptance {
 		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
 	}
@@ -372,7 +391,6 @@ func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Con
 		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
 	}
 	n := c.nodes[name]
-	digest := contract.SHA256(ctl.Note)
 	if ch.Approval != nil {
 		prior := record.Get[record.Object](n, "acceptance")
 		if *ch.Approval != want || record.Get[ports.SHA256](prior, "evidence_sha256") != digest {
@@ -380,8 +398,12 @@ func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Con
 		}
 		return nil
 	}
+	now := record.Now()
+	if err := rememberMemberAcceptance(n, ch.Task.ID, want, ports.Caller{Principal: ctl.Actor, Origin: ctl.Origin}, now, digest); err != nil {
+		return err
+	}
 	_ = n.Set("acceptance", map[string]any{"actor": ctl.Actor, "product_id": want.ProductID, "run_id": want.RunID,
-		"generation": want.Generation, "input_sha256": want.InputSHA256, "evidence_sha256": digest, "recorded_at": record.Now()})
+		"generation": want.Generation, "input_sha256": want.InputSHA256, "evidence_sha256": digest, "recorded_at": now})
 	c.set(name, "passed", "")
 	c.status("queued", nil)
 	return nil

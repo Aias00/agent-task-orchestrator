@@ -29,7 +29,8 @@ func (s *Local) LegacyNodeControlReceipt(ctx context.Context, b ports.TaskBindin
 		switch j.Command.Kind {
 		case ports.CommandAnswer:
 			id := record.Get[ports.RequestID](args, "question_id")
-			if !contract.ValidID(string(id), "request") || j.PreviousRunID == nil {
+			occurrence := record.Get[string](args, "occurrence_id")
+			if !contract.ValidID(string(id), "request") || j.PreviousRunID == nil && occurrence == "" {
 				return nil
 			}
 			q, err := question(ctx, tx, id)
@@ -40,16 +41,32 @@ func (s *Local) LegacyNodeControlReceipt(ctx context.Context, b ports.TaskBindin
 				return err
 			}
 			answer := record.Get[*string](args, "answer")
-			if q.TaskID != b.ID || !record.Equal(q.RunID, j.PreviousRunID) || q.State != "answered" ||
-				q.ResolvedAt == nil || q.Answer == nil || !record.Equal(q.Answer, answer) {
+			if q.TaskID != b.ID || q.ResolvedAt == nil || q.Answer == nil || !record.Equal(q.Answer, answer) {
 				return nil
 			}
-			raw, err := record.JSON(map[string]any{"request_id": q.ID, "task_id": b.ID, "state": q.State, "answered_at": record.Unix(*q.ResolvedAt)})
+			if occurrence != "" {
+				if q.Decision == nil || q.Decision.Occurrence.ID != occurrence {
+					return nil
+				}
+			} else if q.State != "answered" || !record.Equal(q.RunID, j.PreviousRunID) {
+				return nil
+			}
+			detail := map[string]any{"request_id": q.ID, "task_id": b.ID, "state": "answered", "answered_at": record.Unix(*q.ResolvedAt)}
+			if q.Decision != nil {
+				detail["decision"] = q.Decision
+			}
+			raw, err := record.JSON(detail)
 			if err != nil {
 				return err
 			}
 			result.RunID, result.Detail = q.RunID, record.Document(raw)
 		case ports.CommandAccept:
+			if occurrence := record.Get[string](args, "occurrence_id"); occurrence != "" {
+				saved, err := savedAcceptance(ctx, tx, b, ports.AcceptRequest{OccurrenceID: occurrence, Note: []byte(record.Get[string](args, "evidence")),
+					ExpectedProduct: record.Get[*ports.ProductID](args, "product_id")})
+				out = saved
+				return err
+			}
 			if t.LegacyAdvisoryCompletion || t.Acceptance == nil || t.Product == nil || j.PreviousRunID == nil ||
 				!record.Equal(t.Acceptance.RunID, j.PreviousRunID) {
 				return nil

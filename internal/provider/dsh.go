@@ -425,7 +425,7 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	if err != nil {
 		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "DSH outer sandbox is unavailable.", nil), nil
 	}
-	child, err := a.Exec.Start(ctx, prepared.Exec, req.Hooks.Exec)
+	child, err := a.Exec.Start(ctx, prepared.Exec, workerExecHooks(req, dshLaunch(prepared)))
 	if err != nil {
 		code := executionCode(ports.ProcessResult{}, err)
 		clean = code != ports.ErrCleanupBlocked
@@ -442,6 +442,7 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	var stream dshStream
+	var witnessErr error
 	exiting, framingLost := false, false
 	code := ok
 	for !exiting && !framingLost {
@@ -469,7 +470,15 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 			if len(data) >= 32<<10 && field[string](frame, "type") != "final" && stream.issue == "" {
 				stream.issue = "DSH_OUTPUT_TRUNCATED"
 			}
+			hadSession := stream.session != ""
 			stream.receive(frame)
+			if !hadSession && stream.session != "" && stream.issue == "" &&
+				(prepared.Report.Declaration.Protocol == "seatbelt" || prepared.Report.Declaration.Protocol == "bubblewrap-apparmor") {
+				witnessErr = workerWitness(ctx, req, child, "dsh_session_under_wrapper", "")
+			}
+		}
+		if witnessErr != nil {
+			break
 		}
 	}
 	var exit *int
@@ -502,6 +511,9 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	if cleanupErr != nil {
 		clean = false
 		return workerFailure(ports.WorkerBlocked, ports.ErrCleanupBlocked, "DSH process cleanup could not be verified.", exit), nil
+	}
+	if witnessErr != nil {
+		return ports.WorkerResult{}, witnessErr
 	}
 	if code == ports.ErrStopped {
 		return workerFailure(ports.WorkerBlocked, code, "DSH worker stopped.", exit), nil

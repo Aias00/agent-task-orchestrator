@@ -41,11 +41,12 @@ type TaskCreation struct {
 }
 
 type RunClaim struct {
-	TaskID         TaskID
-	RunID          RunID
-	Identity       ProcessIdentity
-	LaunchToken    SHA256
-	RuntimeVersion string
+	TaskID           TaskID
+	RunID            RunID
+	Identity         ProcessIdentity
+	LaunchToken      SHA256
+	RuntimeVersion   string
+	EnvironmentScope SHA256
 }
 
 type RunProgress struct {
