@@ -320,6 +320,11 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
+	if op == ports.OpAnswer || op == ports.OpAccept {
+		if receipt, ready, err := appliedDecisionAdmission(r); ready {
+			return receipt, err
+		}
+	}
 	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
 }
 
@@ -341,6 +346,28 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 		return out, err
 	}
 	kind := ports.CommandKind(op)
+	commandArgs := intent.Arguments
+	if kind == ports.CommandAccept && ch != nil {
+		if occurrence, _ := args["occurrence_id"].(string); occurrence != "" && args["product_id"] == nil {
+			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
+				return out, err
+			} else if prior != nil {
+				return *prior, nil
+			}
+			resolved, err := parent.ResolveMemberAcceptance(*ch, ports.AcceptRequest{OccurrenceID: occurrence})
+			if err != nil {
+				return out, err
+			}
+			args["product_id"], args["run_id"], args["generation"], args["input_sha256"] = resolved.ProductID, resolved.RunID, resolved.Generation, resolved.InputSHA256
+			payload, err := contract.Encode(args)
+			if err != nil {
+				return out, err
+			}
+			// Keep the external request digest stable across retries. The
+			// derived fields are part of the authority's frozen command.
+			commandArgs = payload
+		}
+	}
 	for _, value := range s.ProtectedValues {
 		if kind.StandaloneMaintenance() && value != "" && documentHas(intent.Arguments, value) {
 			return out, contract.Error(ports.ErrUsage, &b.ID)
@@ -359,7 +386,7 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			name = &p.Final.Task.ChildName
 			intent.TaskID = &p.Final.Task.ID
 		}
-		r, err = s.Authority.EnqueueParentControl(ctx, ports.ParentControlAdmission{Request: intent, ParentID: p.Task.ID, ChildName: name, Kind: kind, Arguments: intent.Arguments})
+		r, err = s.Authority.EnqueueParentControl(ctx, ports.ParentControlAdmission{Request: intent, ParentID: p.Task.ID, ChildName: name, Kind: kind, Arguments: commandArgs})
 	} else {
 		if op == ports.OpResolve {
 			return out, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
@@ -391,13 +418,20 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 	return s.control(ctx, c, ports.OpResume, q.Mutation, args)
 }
 func (s Service) Answer(ctx context.Context, c ports.Caller, q ports.AnswerRequest) (ports.ControlReceipt, error) {
-	return s.control(ctx, c, ports.OpAnswer, q.Mutation, map[string]any{"question_id": q.QuestionID, "answer": q.Answer})
+	args := map[string]any{"question_id": q.QuestionID, "answer": q.Answer}
+	if q.OccurrenceID != "" {
+		args["occurrence_id"] = q.OccurrenceID
+	}
+	return s.control(ctx, c, ports.OpAnswer, q.Mutation, args)
 }
 func (s Service) Recover(ctx context.Context, c ports.Caller, q ports.RecoverRequest) (ports.ControlReceipt, error) {
 	return s.control(ctx, c, ports.OpRecover, q.Mutation, map[string]any{"run_id": q.RunID, "recovery_token": q.RecoveryToken, "evidence_sha256": q.EvidenceSHA256})
 }
 func (s Service) Accept(ctx context.Context, c ports.Caller, q ports.AcceptRequest) (ports.ControlReceipt, error) {
 	args := map[string]any{"evidence": string(q.Note)}
+	if q.OccurrenceID != "" {
+		args["occurrence_id"] = q.OccurrenceID
+	}
 	if q.Binding != nil {
 		args["product_id"], args["run_id"], args["generation"], args["input_sha256"] = q.Binding.ProductID, q.Binding.RunID, q.Binding.Generation, q.Binding.InputSHA256
 	}

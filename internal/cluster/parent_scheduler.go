@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type ParentSchedulerAuthority interface {
@@ -104,18 +105,31 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 			Commit     ports.GitOID     `json:"commit"`
 			Evidence   string           `json:"evidence"`
 			ChecksOnly bool             `json:"checks_only"`
+			Occurrence string           `json:"occurrence_id"`
+			Origin     ports.Origin     `json:"_decision_origin"`
 		}
 		if json.Unmarshal(cmd.Arguments, &args) != nil {
 			err = contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 			break
 		}
 		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence),
-			ChecksOnly: args.ChecksOnly}
+			ChecksOnly: args.ChecksOnly, OccurrenceID: args.Occurrence, Origin: args.Origin}
 		if cmd.Kind == ports.CommandAccept {
 			ctl.Acceptance = &ports.AcceptanceBinding{ProductID: args.Product, RunID: args.Run, Generation: args.Generation, InputSHA256: args.Input}
 		}
 		err = s.Engine.ControlLeased(withParentCommand(ctx, cmd.ID), l, ctl)
-		result = map[string]any{"parent_task_id": p.Task.ID, "operation": cmd.Kind}
+		details := map[string]any{"parent_task_id": p.Task.ID, "operation": cmd.Kind}
+		if err == nil && cmd.Kind == ports.CommandAccept {
+			current, readErr := s.Authority.Parent(ctx, p.Task.ID)
+			if readErr != nil {
+				return readErr
+			}
+			member := decisionMemberByName(current, cmd.Target.ChildName)
+			if decision, ok := parent.ReadMemberDecision(member, task.MemberDecision(member.Task.ID, *ctl.Acceptance).ID); ok {
+				details["decision"] = decision
+			}
+		}
+		result = details
 	case ports.CommandAnswer, ports.CommandRecover:
 		result, err = s.member(ctx, l, p, cmd)
 	default:
@@ -197,7 +211,7 @@ func (s *ParentScheduler) member(ctx context.Context, l ports.TaskLease, p ports
 	if err != nil {
 		return nil, err
 	}
-	if receipt.Task.ID != ex.Child.Task.ID || !equal(receipt.RunID, f.RunID) {
+	if receipt.Task.ID != ex.Child.Task.ID || !matchesMemberControlRun(receipt, f, cmd.Kind, cmd.Arguments) {
 		return nil, contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 	}
 	switch receipt.State {

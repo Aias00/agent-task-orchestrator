@@ -41,8 +41,10 @@ type RecoverRequest struct {
 
 type AnswerRequest struct {
 	Mutation
-	QuestionID RequestID
-	Answer     string
+	QuestionID   RequestID
+	Answer       string
+	OccurrenceID string
+	Actor        Caller // Injected by the authenticated application or node command.
 }
 
 type AcceptanceBinding struct {
@@ -54,8 +56,11 @@ type AcceptanceBinding struct {
 
 type AcceptRequest struct {
 	Mutation
-	Binding *AcceptanceBinding // Required for child/final, forbidden for standalone.
-	Note    []byte             // CLI may read an authorized evidence file.
+	Binding         *AcceptanceBinding // Explicit DAG binding for clients without an occurrence ID.
+	OccurrenceID    string
+	Actor           Caller     // Injected by the authenticated application or node command.
+	Note            []byte     // CLI may read an authorized evidence file.
+	ExpectedProduct *ProductID // Standalone node command witness, set by cluster admission.
 }
 
 type ResolveRequest struct {
@@ -281,6 +286,7 @@ type StatusView struct {
 	Document             JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
 	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
+	AcceptanceOccurrence *DecisionOccurrence     `json:",omitempty"`
 }
 
 type WorkflowRunObservation struct {
@@ -334,6 +340,7 @@ type TaskQueries interface {
 	Reviews(context.Context, Caller, ReviewsRequest) (ReviewPage, error)
 	Evidence(context.Context, Caller, EvidenceRequest) (EvidenceView, error)
 	Inbox(context.Context, Caller, InboxRequest) (Page[Question], error)
+	DecisionReceipt(context.Context, Caller, DecisionRequest) (DecisionReceipt, error)
 	InputList(context.Context, Caller, InputListRequest) (InputListView, error)
 	Receipts(context.Context, Caller, ReceiptsRequest) (ReceiptsView, error)
 	Binding(context.Context, Caller, TaskID) (AgentBinding, error)
@@ -371,6 +378,8 @@ type Question struct {
 	Answer       *string
 	OpenedAt     time.Time
 	ResolvedAt   *time.Time
+	Occurrence   *DecisionOccurrence `json:",omitempty"`
+	Decision     *DecisionReceipt    `json:",omitempty"`
 }
 
 type Operation string

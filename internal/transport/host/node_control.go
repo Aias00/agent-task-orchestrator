@@ -9,8 +9,6 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -151,28 +149,50 @@ func (h *RuntimeHost) ReconcileLegacyControl(ctx context.Context, b ports.TaskBi
 
 func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, row ports.TaskRecord, op ports.Operation, actor ports.PrincipalID, raw ports.JSONDocument) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
-	if row.Stop && op != ports.OpRecover && !(op == ports.OpAnswer && b.ParentID != nil) {
-		return out, contract.Error(ports.ErrStopped, &b.ID)
-	}
 	var args struct {
-		Question    ports.RequestID  `json:"question_id"`
-		Answer      string           `json:"answer"`
-		Run         ports.RunID      `json:"run_id"`
-		Token       ports.SHA256     `json:"recovery_token"`
-		EvidenceSHA ports.SHA256     `json:"evidence_sha256"`
-		Evidence    string           `json:"evidence"`
-		Product     *ports.ProductID `json:"product_id"`
+		Question         ports.RequestID   `json:"question_id"`
+		Answer           string            `json:"answer"`
+		Run              ports.RunID       `json:"run_id"`
+		Token            ports.SHA256      `json:"recovery_token"`
+		EvidenceSHA      ports.SHA256      `json:"evidence_sha256"`
+		Evidence         string            `json:"evidence"`
+		Product          *ports.ProductID  `json:"product_id"`
+		Occurrence       string            `json:"occurrence_id"`
+		Origin           ports.Origin      `json:"_decision_origin"`
+		ParentRun        *ports.RunID      `json:"_run_id"`
+		ParentGeneration *ports.Generation `json:"_generation"`
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return out, contract.Error(ports.ErrUsage, &b.ID)
 	}
+	if row.Stop && op != ports.OpRecover && args.Occurrence == "" && !(op == ports.OpAnswer && b.ParentID != nil) {
+		return out, contract.Error(ports.ErrStopped, &b.ID)
+	}
+	caller := ports.Caller{Principal: actor, Origin: args.Origin}
 	m := ports.Mutation{Target: ports.TaskTarget{TaskID: b.ID}}
 	switch op {
 	case ports.OpAnswer:
 		if !contract.ValidID(string(args.Question), "request") || strings.TrimSpace(args.Answer) == "" {
 			return out, contract.Error(ports.ErrUsage, &b.ID)
 		}
-		q, err := h.App.Control.RecordAnswer(ctx, b.ID, ports.AnswerRequest{Mutation: m, QuestionID: args.Question, Answer: args.Answer})
+		q, err := h.App.Rows.Question(ctx, args.Question)
+		if err != nil {
+			return out, err
+		}
+		if q.TaskID != b.ID {
+			return out, contract.Error(ports.ErrNotFound, &b.ID)
+		}
+		if q.State == "open" {
+			if b.ParentID == nil && row.Stop {
+				return out, contract.Error(ports.ErrStopped, &b.ID)
+			}
+			if b.ParentID != nil && args.ParentGeneration != nil && (!sameRunID(q.RunID, args.ParentRun) ||
+				q.Occurrence != nil && q.Occurrence.Generation != nil && *q.Occurrence.Generation != *args.ParentGeneration) {
+				return out, contract.Error(ports.ErrStaleRequest, &b.ID)
+			}
+		}
+		q, err = h.App.Control.RecordAnswer(ctx, b.ID, ports.AnswerRequest{Mutation: m, QuestionID: args.Question, Answer: args.Answer,
+			Actor: caller, OccurrenceID: args.Occurrence})
 		if err != nil {
 			return out, err
 		}
@@ -181,7 +201,11 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 			t := float64(q.ResolvedAt.UnixNano()) / 1e9
 			at = &t
 		}
-		detail, err := contract.Encode(map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "answered_at": at})
+		receipt := map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "answered_at": at}
+		if q.Decision != nil {
+			receipt["decision"] = q.Decision
+		}
+		detail, err := json.Marshal(receipt)
 		return ports.ControlReceipt{Task: b, RunID: q.RunID, State: ports.EffectApplied, Detail: detail}, err
 	case ports.OpRecover:
 		if !contract.ValidID(string(args.Run), "run") || !contract.ValidSHA(args.Token) || !contract.ValidSHA(args.EvidenceSHA) {
@@ -197,33 +221,12 @@ func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, 
 		r.Binding.Task = b
 		return h.App.Runs.RecordRecovery(ctx, ports.RecoveryResolution{Run: r.Binding, Token: args.Token, Evidence: args.EvidenceSHA, Actor: actor})
 	case ports.OpAccept:
-		if args.Product != nil || b.Kind != ports.StandaloneTask || row.Worktree == nil {
+		if b.Kind != ports.StandaloneTask || args.Product != nil && (args.Occurrence == "" || !contract.ValidProduct(*args.Product)) {
 			return out, contract.Error(ports.ErrUsage, &b.ID)
 		}
-		path, err := runtime.WorktreeLockPath(h.App.StateRoot, b.ID)
-		if err != nil {
-			return out, err
-		}
-		lease, err := h.App.Locks.Acquire(ctx, path, true)
-		if err != nil {
-			return out, err
-		}
-		defer lease.Release()
-		current, _, err := h.bound(ctx, b)
-		if err != nil {
-			return out, err
-		}
-		if current.Worktree == nil || current.Revision != row.Revision {
-			return out, contract.Error(ports.ErrBindingChanged, &b.ID)
-		}
-		p, err := h.App.Products.Snapshot(ctx, runtime.Worktree(*current.Worktree))
-		if err != nil {
-			return out, err
-		}
-		if err = task.ValidateAcceptance(current, &p.ID, nil, nil, nil); err != nil {
-			return out, err
-		}
-		return h.App.Control.RecordAcceptance(ctx, current, ports.AcceptRequest{Mutation: m, Note: []byte(args.Evidence)})
+		out, err := h.App.AcceptStandalone(ctx, row, ports.AcceptRequest{Mutation: m, Note: []byte(args.Evidence), OccurrenceID: args.Occurrence, Actor: caller, ExpectedProduct: args.Product})
+		out.Task = b
+		return out, err
 	}
 	return out, contract.Error(ports.ErrUnsupportedCapability, &b.ID)
 }

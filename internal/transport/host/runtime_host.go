@@ -148,6 +148,12 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		v, err := h.Queries.Store.ReadReviews(ctx, b.ID, *req.Reviews)
 		out.Reviews = &v
 		return out, err
+	case ports.OpDecisionReceipt:
+		decision, err := h.Queries.Store.ReadDecision(ctx, b.ID, req.DecisionOccurrence)
+		if err == nil {
+			out.Decision = &decision
+		}
+		return out, err
 	case ports.OpInbox:
 		if req.Inbox == nil {
 			break
