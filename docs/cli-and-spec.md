@@ -32,6 +32,7 @@
 | `ato agent ask TASK_ID --kind K --question Q --reason R` | Open a human question in `ato inbox` |
 | `ato system status` | Inspect v2 runtime, Observer heartbeat, and notification counts |
 | `ato system notification-policy [--repo PATH]` | Inspect global notification and repo mute policy |
+| `ato system notification-policy --task-id TASK_ID [--mute-failures \| --unmute-failures]` | Inspect or change failure muting for one local task |
 | `ato system observer-start` / `observer-stop` | Start or stop the background Observer/Watchdog daemon |
 
 `ato project evidence TASK_ID` reads task evidence, with `--section` to select a

@@ -245,7 +245,7 @@ func notificationError(alert ports.WatchdogAlert) any {
 		return nil
 	}
 	switch *alert.NotificationError {
-	case "DELIVERY_UNCONFIRMED", "LEGACY_DELIVERY_UNCONFIRMED", "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "QUESTION_NOT_OPEN":
+	case ports.TaskFailureMuted, "DELIVERY_UNCONFIRMED", "LEGACY_DELIVERY_UNCONFIRMED", "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "QUESTION_NOT_OPEN":
 		return *alert.NotificationError
 	}
 	if alert.NotificationState == "unknown" {

@@ -113,6 +113,26 @@ Missing settings use the default. The Observer reads changes during sampling
 and delivery. Inspect the effective interval with `ato system notification-policy`.
 Global notification and repository mute settings also apply.
 
+Use the full local Task ID to mute, inspect, or unmute failure notifications.
+
+```sh
+ato system notification-policy --task-id "$TASK_ID" --mute-failures
+ato system notification-policy --task-id "$TASK_ID"
+ato system notification-policy --task-id "$TASK_ID" --unmute-failures
+```
+
+The response reports the saved setting in `task_failure_muted` and the first
+applicable policy in `task_failure_mute_reason`. The setting applies to
+the local Observer's origin failure notice and its `UNHANDLED_FAILURE` watchdog
+fallback. It persists across Observer restarts and later runs of the same task.
+Other task IDs, questions, completions, stops, and ordinary progress follow
+their existing policy. Failure diagnostics remain available in status and trace.
+
+Muting records pending and claimed failures as `muted` up to the point where
+the outbox commits send intent. Receipts already marked `sent` or `unknown`
+retain their delivery history. Unmuting allows new failures under the current
+repository and global settings. Suppressed notices stay muted in history.
+
 When a local standalone task from a Codex session reaches `stopped`, ATO
 queues one stop notice for its originating session. The notice identifies
 the task and its run when one exists. Repeated STOP requests share the

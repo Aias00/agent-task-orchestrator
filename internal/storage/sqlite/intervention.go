@@ -81,9 +81,9 @@ func readInterventionReceipt(ctx context.Context, tx *sql.Tx, row taskRow, gener
 			}
 		}
 		err := tx.QueryRowContext(ctx, `SELECT a.id,COALESCE(json_extract(a.evidence_json,'$.baseline_only'),0)
-			FROM watchdog_alerts a WHERE a.task_id=? AND a.run_id IS ? AND a.code='UNHANDLED_FAILURE'
+			FROM watchdog_alerts a WHERE a.task_id=? AND a.run_id IS ? AND a.code=?
 			AND a.state='active' AND a.first_seen>=? AND COALESCE(json_extract(a.evidence_json,'$.reason'),'')=?
-			ORDER BY a.first_seen DESC LIMIT 1`, id, row.active, since, out.Reason).Scan(&alert, &baseline)
+			ORDER BY a.first_seen DESC LIMIT 1`, id, row.active, ports.WatchdogUnhandledFailure, since, out.Reason).Scan(&alert, &baseline)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, "", err
 		}
@@ -155,7 +155,7 @@ func (s *Local) competingIntervention(ctx context.Context, tx *sql.Tx, row *noti
 func interventionError(state ports.NoticeState, code *ports.ErrorCode) ports.ErrorCode {
 	if code != nil {
 		switch *code {
-		case "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "NO_ORIGIN_DESTINATION", "WATCHDOG_ALERT_INACTIVE", "FAILURE_INACTIVE":
+		case ports.TaskFailureMuted, "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET", "NO_ORIGIN_DESTINATION", "WATCHDOG_ALERT_INACTIVE", "FAILURE_INACTIVE":
 			return *code
 		}
 	}

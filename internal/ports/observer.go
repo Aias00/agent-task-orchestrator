@@ -124,7 +124,11 @@ type NotificationPolicy struct {
 // QueueOccupied is a pre-send delay. The notification is still pending.
 const QueueOccupied ErrorCode = "CODEX_QUEUE_OCCUPIED"
 
-const WatchdogStalled = "EXECUTION_STALLED"
+const (
+	WatchdogStalled                    = "EXECUTION_STALLED"
+	WatchdogUnhandledFailure           = "UNHANDLED_FAILURE"
+	TaskFailureMuted         ErrorCode = "TASK_FAILURE_MUTED"
+)
 
 // InterventionNotice binds delivery evidence to one current task occurrence.
 // Destination is a display label. Native session IDs and receipt IDs stay private.

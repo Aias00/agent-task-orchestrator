@@ -18,7 +18,7 @@ import (
 const (
 	executionUnverified = "EXECUTION_UNVERIFIED"
 	scopeChanged        = "DECLARED_SCOPE_CHANGED"
-	unhandledFailure    = "UNHANDLED_FAILURE"
+	unhandledFailure    = ports.WatchdogUnhandledFailure
 )
 
 type stepFacts struct {

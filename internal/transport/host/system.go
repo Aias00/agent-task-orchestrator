@@ -11,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 func NotificationSchema(ctx context.Context, layout Layout, mode ports.NotificationSchemaMode) (int, error) {
@@ -22,15 +23,7 @@ func (s *Services) NotificationPolicy(ctx context.Context, repo string) (map[str
 	if err != nil {
 		return nil, err
 	}
-	muted := cfg.MutedRepos
-	if muted == nil {
-		muted = []json.RawMessage{}
-	}
-	policy := cfg.noticePolicy()
-	out := map[string]any{"notifications_enabled": policy.Enabled,
-		"progress_notification_interval_minutes": int64(policy.ProgressInterval / time.Minute),
-		"stall_notification_minutes":             int64(policy.StallInterval / time.Minute),
-		"muted_repos":                            muted, "repo": nil, "repo_muted": nil}
+	out := notificationPolicyView(cfg)
 	if repo != "" {
 		c := contract.Codec{Exec: platform.Executor{}, ATOHome: s.Layout.Home}
 		r, err := c.ResolveRepository(ctx, repo)
@@ -40,6 +33,68 @@ func (s *Services) NotificationPolicy(ctx context.Context, repo string) (map[str
 		out["repo"], out["repo_muted"] = r.Root, cfg.muted(r.Root)
 	}
 	return out, nil
+}
+
+// TaskNotificationPolicy is a trusted local CLI operation against the task ledger.
+func (s *Services) TaskNotificationPolicy(ctx context.Context, id ports.TaskID, set *bool) (map[string]any, error) {
+	if s.Local == nil || s.App == nil || s.App.NodeStore {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if err := contract.RequireID(string(id), "task"); err != nil {
+		return nil, err
+	}
+	op := ports.OpStatus
+	if set != nil {
+		op = ports.OpResume
+	}
+	scope, err := s.App.Authorization.Authorize(ctx, ports.AuthorityRequest{
+		Caller: auth.LocalCaller(), Operation: op, Task: &ports.TaskTarget{TaskID: id},
+	})
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := readSettings(s.Layout)
+	if err != nil {
+		return nil, err
+	}
+	var muted bool
+	if set == nil {
+		muted, err = s.Local.TaskFailureMuted(ctx, id)
+	} else {
+		muted = *set
+		err = s.Local.SetTaskFailureMuted(ctx, id, muted)
+	}
+	if err != nil {
+		return nil, err
+	}
+	repo := scope.Task.Repository.Root
+	repoMuted := cfg.muted(repo)
+	out := notificationPolicyView(cfg)
+	out["repo"], out["repo_muted"] = repo, repoMuted
+	out["task_id"], out["task_failure_muted"] = id, muted
+	var reason any
+	switch {
+	case repoMuted:
+		reason = "REPOSITORY_MUTED"
+	case !cfg.noticePolicy().Enabled:
+		reason = "NOTIFICATIONS_DISABLED"
+	case muted:
+		reason = ports.TaskFailureMuted
+	}
+	out["task_failure_mute_reason"] = reason
+	return out, nil
+}
+
+func notificationPolicyView(cfg settings) map[string]any {
+	muted := cfg.MutedRepos
+	if muted == nil {
+		muted = []json.RawMessage{}
+	}
+	policy := cfg.noticePolicy()
+	return map[string]any{"notifications_enabled": policy.Enabled,
+		"progress_notification_interval_minutes": int64(policy.ProgressInterval / time.Minute),
+		"stall_notification_minutes":             int64(policy.StallInterval / time.Minute),
+		"muted_repos":                            muted, "repo": nil, "repo_muted": nil}
 }
 
 func (s *Services) SystemStatus(ctx context.Context, caller ports.Caller) (map[string]any, error) {

@@ -202,8 +202,24 @@ func runNotificationPolicy(ctx context.Context, opts Options, argv []string) int
 	fs := flag.NewFlagSet("notification-policy", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	repo := fs.String("repo", "", "")
-	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
+	var task *ports.TaskID
+	fs.Func("task-id", "exact local task ID", func(value string) error {
+		task = new(ports.TaskID(value))
+		return nil
+	})
+	mute := fs.Bool("mute-failures", false, "mute failure notices for the selected task")
+	unmute := fs.Bool("unmute-failures", false, "unmute failure notices for the selected task")
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil ||
+		*mute && *unmute || task == nil && (*mute || *unmute) || task != nil && *repo != "" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if task != nil {
+		var set *bool
+		if *mute || *unmute {
+			set = mute
+		}
+		value, err := opts.Host.TaskNotificationPolicy(ctx, *task, set)
+		return emitValue(opts, value, err)
 	}
 	value, err := opts.Host.NotificationPolicy(ctx, *repo)
 	return emitValue(opts, value, err)
