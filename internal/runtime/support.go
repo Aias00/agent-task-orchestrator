@@ -99,6 +99,9 @@ func terminalNotice(t ports.TaskRecord, run ports.RunID, attempt ports.Attempt, 
 	}
 	if kind == ports.NoticeFailure {
 		body = fmt.Sprintf("ATO 任务 %s 的运行 %s %s已阻塞 (%s)。请用 ato status 查看详情及处置状态。", id, run, round, reason)
+		if reason == ports.ErrHostCheckCapabilityMissing {
+			body = fmt.Sprintf("ATO 任务 %s 的运行 %s 正在等待授权检查主机。缺少 TCP loopback 监听与连接成功的证据。请用 ato status 查看检查节点和下一步。", id, run)
+		}
 	}
 	return &ports.Notification{
 		TaskID: t.Summary.Task.ID, Kind: kind, DedupeKey: string(kind) + ":" + id + ":" + string(run),

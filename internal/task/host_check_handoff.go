@@ -19,7 +19,7 @@ func ValidateHostCheckPlan(p ports.HostCheckPlan, spec ports.FrozenSpec) error {
 	invalid := contract.Error(ports.ErrInvalidEvidence, nil)
 	if p.Version != ports.HostCheckHandoffVersion || !contract.ValidRequestKey(string(p.Key)) ||
 		p.Dispatch.ID <= 0 || p.Attempt < 1 || p.InputRevision < 0 || !contract.ValidSHA(p.InputSHA) ||
-		p.Candidate.Base != spec.Base || !contract.ValidSHA(p.Spec) || p.Spec != spec.Digest || !validHostCandidate(p.Candidate) {
+		p.Candidate.Base != spec.Base || !contract.ValidSHA(p.Spec) || p.Spec != spec.Digest || !ValidHostCandidate(p.Candidate) {
 		return invalid
 	}
 	for _, expected := range []struct {
@@ -42,6 +42,9 @@ func ValidateHostCheckPlan(p ports.HostCheckPlan, spec ports.FrozenSpec) error {
 	if p.Offer.Executor.Node != p.Import.Executor.Node || p.Offer.Executor.Node != p.Resume.Executor.Node {
 		return invalid
 	}
+	if p.Environment != nil && (!validHostEnvironment(*p.Environment) || p.Candidate.SourceSHA == "") {
+		return invalid
+	}
 	// Select whole command criteria in frozen order. Partial command lists
 	// would give an incomplete account of a criterion.
 	next := 0
@@ -56,6 +59,16 @@ func ValidateHostCheckPlan(p ports.HostCheckPlan, spec ports.FrozenSpec) error {
 			if next >= len(p.Commands) || p.Commands[next].Criterion != c.ID || !slices.Equal(argv, p.Commands[next].Argv) {
 				return invalid
 			}
+			command := p.Commands[next]
+			for _, ids := range [][]string{command.Cases, command.Assertions, command.Artifacts} {
+				seen := make(map[string]bool, len(ids))
+				for _, id := range ids {
+					if !validHostFindingID(id) || seen[id] {
+						return invalid
+					}
+					seen[id] = true
+				}
+			}
 			next++
 		}
 	}
@@ -65,30 +78,47 @@ func ValidateHostCheckPlan(p ports.HostCheckPlan, spec ports.FrozenSpec) error {
 	return nil
 }
 
-func validHostCandidate(c ports.HostCheckCandidate) bool {
+func ValidHostCandidate(c ports.HostCheckCandidate) bool {
 	return contract.ValidOID(c.Base) &&
 		(c.Head == "" || contract.ValidOID(c.Head)) && (c.Tree == "" || contract.ValidOID(c.Tree)) &&
 		(c.PatchSHA == "" || contract.ValidSHA(c.PatchSHA)) && (c.SourceSHA == "" || contract.ValidSHA(c.SourceSHA)) &&
+		(c.IndexSHA == "" || contract.ValidSHA(c.IndexSHA)) &&
 		(c.Head != "" && c.Tree != "" || c.PatchSHA != "" || c.SourceSHA != "")
+}
+
+func validHostEnvironment(e ports.HostCheckEnvironment) bool {
+	return contract.ValidToken(e.OS) && contract.ValidToken(e.Arch) && contract.ValidSHA(e.Toolchain)
 }
 
 func ValidateHostCheckReport(report ports.HostCheckReport, h ports.HostCheckHandoff, lease ports.HostCheckLease) error {
 	invalid := contract.Error(ports.ErrInvalidEvidence, nil)
-	if report.PlanSHA != h.PlanSHA || report.Candidate != h.Plan.Candidate {
+	if report.PlanSHA != h.PlanSHA || !ValidHostCandidate(report.Candidate) ||
+		(report.Candidate != h.Plan.Candidate && !hostCheckEquivalent(*h.Plan, report)) {
 		return contract.Error(ports.ErrBindingChanged, nil)
+	}
+	if h.Plan.Environment != nil && (report.Environment == nil || *report.Environment != *h.Plan.Environment ||
+		report.InputRevision == nil || *report.InputRevision != h.Plan.InputRevision || report.InputSHA != h.Plan.InputSHA) {
+		return contract.Error(ports.ErrBindingChanged, nil)
+	}
+	if report.Equivalence != nil && !hostCheckEquivalent(*h.Plan, report) {
+		return invalid
 	}
 	if !contract.ValidRequestKey(string(report.Key)) || len(report.Commands) != len(h.Plan.Commands) ||
 		report.StartedAt.IsZero() || report.FinishedAt.Before(report.StartedAt) {
 		return invalid
 	}
-	for _, command := range report.Commands {
+	for i, command := range report.Commands {
+		if len(command.Excerpt) > 32<<10 || command.Code != "" && !contract.ValidToken(string(command.Code)) {
+			return invalid
+		}
 		switch command.Result {
 		case ports.HostCheckPassed:
 			if command.ExitCode == nil || *command.ExitCode != 0 {
 				return invalid
 			}
 		case ports.HostCheckFailed:
-			if command.ExitCode == nil {
+			if command.ExitCode == nil || h.Plan.Environment != nil && *command.ExitCode == 0 &&
+				!slices.ContainsFunc(command.Cases, failedHostFinding) && !slices.ContainsFunc(command.Assertions, failedHostFinding) {
 				return invalid
 			}
 		case ports.HostCheckSkipped:
@@ -101,19 +131,31 @@ func ValidateHostCheckReport(report ports.HostCheckReport, h ports.HostCheckHand
 		for _, findings := range [][]ports.HostCheckFinding{command.Cases, command.Assertions} {
 			seen := make(map[string]bool, len(findings))
 			for _, finding := range findings {
-				if strings.TrimSpace(finding.ID) == "" || strings.ContainsRune(finding.ID, 0) ||
+				if !validHostFindingID(finding.ID) ||
 					seen[finding.ID] || !validHostFinding(command.Result, finding.Result) {
 					return invalid
 				}
 				seen[finding.ID] = true
 			}
 		}
-		for _, refs := range [][]ports.HostCheckObjectRef{command.Artifacts, command.Logs} {
+		refsByKind := [][]ports.HostCheckObjectRef{command.Artifacts, command.Logs}
+		if report.Equivalence != nil {
+			refsByKind = append(refsByKind, report.Equivalence.Artifacts[i])
+		}
+		for _, refs := range refsByKind {
+			seen := make(map[string]bool, len(refs))
 			for _, ref := range refs {
-				if ref.Node != lease.Executor.Node || !contract.ValidRequestKey(ref.ID) || !contract.ValidSHA(ref.SHA256) {
+				if ref.Node != lease.Executor.Node || !contract.ValidRequestKey(ref.ID) || !contract.ValidSHA(ref.SHA256) || seen[ref.ID] {
 					return invalid
 				}
+				seen[ref.ID] = true
 			}
+		}
+		expected := h.Plan.Commands[i]
+		if command.Result == ports.HostCheckPassed &&
+			(!passedHostFindings(expected.Cases, command.Cases) || !passedHostFindings(expected.Assertions, command.Assertions) ||
+				!hasHostArtifacts(expected.Artifacts, command.Artifacts)) {
+			return invalid
 		}
 		for _, argv := range command.BuildArgs {
 			if len(argv) == 0 || argv[0] == "" || slices.ContainsFunc(argv, func(arg string) bool { return strings.ContainsRune(arg, 0) }) {
@@ -122,6 +164,99 @@ func ValidateHostCheckReport(report ports.HostCheckReport, h ports.HostCheckHand
 		}
 	}
 	return nil
+}
+
+func hasHostArtifacts(required []string, objects []ports.HostCheckObjectRef) bool {
+	for _, id := range required {
+		if !slices.ContainsFunc(objects, func(ref ports.HostCheckObjectRef) bool { return ref.ID == id }) {
+			return false
+		}
+	}
+	return true
+}
+
+func validHostFindingID(id string) bool {
+	return len(id) <= 256 && strings.TrimSpace(id) != "" && !strings.ContainsAny(id, "\x00\r\n")
+}
+
+func failedHostFinding(f ports.HostCheckFinding) bool {
+	return f.Result == ports.HostCheckFailed
+}
+
+func passedHostFindings(required []string, findings []ports.HostCheckFinding) bool {
+	for _, id := range required {
+		if !slices.ContainsFunc(findings, func(f ports.HostCheckFinding) bool { return f.ID == id && f.Result == ports.HostCheckPassed }) {
+			return false
+		}
+	}
+	return true
+}
+
+func hostCheckEquivalent(plan ports.HostCheckPlan, report ports.HostCheckReport) bool {
+	a, b, proof := plan.Candidate, report.Candidate, report.Equivalence
+	if plan.Environment == nil || proof == nil || proof.Planned != a || a.Base != b.Base ||
+		a.Head == "" || b.Head == "" || a.Head == b.Head || a.Tree == "" || a.Tree != b.Tree ||
+		a.PatchSHA != "" || b.PatchSHA != "" || a.IndexSHA != b.IndexSHA || a.SourceSHA == "" || a.SourceSHA != b.SourceSHA ||
+		len(proof.Artifacts) != len(report.Commands) {
+		return false
+	}
+	for i, command := range report.Commands {
+		if len(command.Artifacts) == 0 || !slices.Equal(command.Artifacts, proof.Artifacts[i]) {
+			return false
+		}
+	}
+	return len(report.Commands) != 0
+}
+
+func AssessHostCheck(h ports.HostCheckHandoff, observed ports.HostCheckCandidate) ports.HostCheckAssessment {
+	out := ports.HostCheckAssessment{Expected: h.Plan.Candidate, Observed: observed}
+	if h.Receipt == nil {
+		return out
+	}
+	report := h.Receipt.Report
+	out.Tested = report.Candidate
+	out.Applicable = h.Plan.Environment != nil && h.Input != nil && h.Input.ObjectsVerified &&
+		(observed == report.Candidate || observed == h.Plan.Candidate && hostCheckEquivalent(*h.Plan, report))
+	for i, result := range report.Commands {
+		criterion := h.Plan.Commands[i].Criterion
+		if !out.Applicable || result.Result != ports.HostCheckPassed {
+			if !slices.Contains(out.Rerun, criterion) {
+				out.Rerun = append(out.Rerun, criterion)
+			}
+		}
+		for _, f := range result.Cases {
+			if f.Result == ports.HostCheckFailed && !slices.Contains(out.FailedCases, f.ID) {
+				out.FailedCases = append(out.FailedCases, f.ID)
+			}
+		}
+		for _, f := range result.Assertions {
+			if f.Result == ports.HostCheckFailed && !slices.Contains(out.FailedAssertions, f.ID) {
+				out.FailedAssertions = append(out.FailedAssertions, f.ID)
+			}
+		}
+	}
+	return out
+}
+
+func HostCheckInputMatches(h ports.HostCheckHandoff, run ports.RunID, inputs ports.InputSnapshot) bool {
+	return h.Continuation != nil && h.Continuation.Run == run && h.Input != nil &&
+		inputs.Revision == h.Input.Revision && slices.ContainsFunc(ports.ActiveInputs(inputs.Records), func(in ports.InputRecord) bool {
+		return in.ID == h.Input.InputID && in.Revision == h.Input.Revision
+	})
+}
+
+func HostCheckPassedCriteria(h ports.HostCheckHandoff, candidate ports.HostCheckCandidate) []string {
+	assessment := AssessHostCheck(h, candidate)
+	if !assessment.Applicable {
+		return nil
+	}
+	var passed []string
+	for _, command := range h.Plan.Commands {
+		if !slices.Contains(assessment.Rerun, command.Criterion) && !slices.Contains(passed, command.Criterion) {
+			passed = append(passed, command.Criterion)
+		}
+	}
+	return passed
 }
 
 func validHostFinding(command, finding ports.HostCheckResult) bool {
@@ -133,4 +268,95 @@ func validHostFinding(command, finding ports.HostCheckResult) bool {
 	default:
 		return finding == ports.HostCheckPassed || finding == ports.HostCheckFailed || finding == ports.HostCheckSkipped
 	}
+}
+
+func HostCheckResumeGuidance(h ports.HostCheckHandoff) ports.HostCheckGuidance {
+	g := ports.HostCheckGuidance{State: h.State, Owner: ports.ProcessCheck, Environment: ports.ObservationUnknown, Missing: []string{"authorized host receipt"},
+		Next: "Have the authorized checker return the frozen command results."}
+	if h.Open == nil || h.Plan == nil {
+		return g
+	}
+	g.Open = h.Open.ID
+	if len(h.Leases) != 0 && h.State != ports.HostHandoffExpired {
+		g.Environment = h.Leases[len(h.Leases)-1].Claim.Probe.State
+	}
+	if h.State == ports.HostHandoffExpired {
+		g.Missing = []string{"prior execution reconciliation", "authorized host receipt"}
+		g.Next = "Reconcile the expired execution before the checker claims the plan again."
+	}
+	if h.Receipt != nil {
+		g.Receipt, g.Owner = h.Receipt.Event.ID, ports.ProcessExecutor
+		g.Missing, g.Next = []string{"verified task input"}, "Verify and import the receipt at the original execution authority."
+	}
+	if h.Input != nil {
+		g.Input = &h.Input.Revision
+		g.Missing, g.Next = []string{"original worker reconciliation"}, "Continue the original worker with the imported receipt."
+	}
+	expected := h.Plan.InputRevision
+	if h.Input != nil {
+		expected = h.Input.Revision
+	}
+	if h.StoredInput != nil && *h.StoredInput != expected && h.Continuation == nil {
+		g.Owner = ports.ProcessWorker
+		g.Missing = []string{"host checks for the updated input revision"}
+		g.Next = "Refresh the check plan for the current input; use explicit resume to reopen the worker when needed."
+	}
+	if h.Continuation != nil {
+		g.Run, g.Checks, g.Owner = &h.Continuation.Run, h.Continuation.Assessment, ports.ProcessWorker
+	}
+	return g
+}
+func ExplainHostCheck(h ports.HostCheckHandoff) *ports.HostCheckProgress {
+	if h.Open == nil || h.Plan == nil {
+		return nil
+	}
+	out := &ports.HostCheckProgress{State: h.State, Open: *h.Open, Executor: h.Plan.Execute.Executor,
+		WorkerProbe: h.Plan.WorkerProbe, HostProbe: h.Plan.HostProbe}
+	if n := len(h.Leases); n > 0 {
+		out.HostProbe = &h.Leases[n-1].Claim.Probe
+	}
+	if h.Receipt != nil {
+		out.Receipt = &h.Receipt.Event
+	}
+	switch h.State {
+	case ports.HostHandoffPending:
+		out.Missing, out.NextStep = "host_check_receipt", "Wait for the authorized host to execute the frozen checks."
+		if out.HostProbe == nil || out.HostProbe.State != ports.ObservationWitnessed {
+			out.Missing, out.NextStep = "host_loopback_probe", "Verify loopback bind and connect on the authorized execution host."
+		}
+	case ports.HostHandoffClaimed:
+		out.Missing, out.NextStep = "host_check_receipt", "Wait for the check host to record the result."
+	case ports.HostHandoffExpired:
+		out.Missing, out.NextStep = "prior_execution_resolution", "Reconcile the prior check process and lease before retrying."
+	case ports.HostHandoffReceived:
+		out.Missing, out.NextStep = "receipt_import", "Import the retained receipt into the original task."
+	case ports.HostHandoffImported:
+		out.Missing, out.NextStep = "worker_continuation", "Prepare the original worker continuation with the imported receipt."
+	}
+	if h.StoredInput != nil && (h.State == ports.HostHandoffReceived && *h.StoredInput != h.Plan.InputRevision ||
+		h.State == ports.HostHandoffImported && h.Input != nil && *h.StoredInput != h.Input.Revision) {
+		out.Missing, out.NextStep = "input_revision_match", "Reconcile the changed input with the retained check receipt."
+	}
+	return out
+}
+
+// ValidateMarkedHostChecks checks the runtime's automatic delegation policy.
+// Manual handoff callers have a separate plan validation contract.
+func ValidateMarkedHostChecks(p ports.HostCheckPlan, spec ports.FrozenSpec) error {
+	i := 0
+	for _, criterion := range spec.Contract.Acceptance {
+		if criterion.Kind != ports.CommandCriterion || !criterion.RequiresLoopback {
+			continue
+		}
+		for _, argv := range criterion.Checks {
+			if i >= len(p.Commands) || p.Commands[i].Criterion != criterion.ID || !slices.Equal(p.Commands[i].Argv, argv) {
+				return contract.Error(ports.ErrInvalidEvidence, nil)
+			}
+			i++
+		}
+	}
+	if i == 0 || i != len(p.Commands) {
+		return contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	return nil
 }

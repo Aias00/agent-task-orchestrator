@@ -46,6 +46,12 @@ type Executor struct {
 	// WorkerOptions supplies host profile arguments derived from the trusted
 	// origin and frozen selection. It cannot change the provider or transport.
 	WorkerOptions func(context.Context, ports.TaskRecord, ports.AgentSelection) ([]string, error)
+
+	HostCheckHandoffs     ports.HostCheckHandoffTx
+	HostCheckLauncher     ports.RunLauncher
+	HostCheckProbeCommand string
+	// HostCheckSites returns sites already authorized by task placement and repository grants.
+	HostCheckSites func(context.Context, ports.TaskBinding, ports.NodeBinding) ([]ports.HostCheckSite, error)
 }
 
 var _ ports.RunExecutor = (*Executor)(nil)
@@ -76,6 +82,11 @@ type execution struct {
 	goTestKey            ed25519.PrivateKey
 	recheckCandidate     *ports.ProductID
 	shutdown             context.Context
+
+	workerDispatch        ports.EventRef
+	workerLoopback        ports.HostCheckProbe
+	hostCheckReceipt      ports.EventID
+	hostCheckContinuation *pendingHostContinuation
 }
 
 type executorShutdownKey struct{}
@@ -176,6 +187,12 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		err = x.drive(ctx)
 	}
 	if err == nil {
+		if x.hostCheckContinuation != nil {
+			if err := lease.Release(); err != nil {
+				return err
+			}
+			return x.launchHostContinuation(ctx)
+		}
 		return nil
 	}
 	if record, readErr := x.recordState(ctx); readErr == nil {
@@ -382,6 +399,15 @@ func (r *execution) finishStop(ctx context.Context) error {
 	}
 	call, cancel := short(context.WithoutCancel(ctx))
 	defer cancel()
+	if r.stage == "host_check_handoff" {
+		run, err := r.engine.Rows.Run(call, r.binding.RunID)
+		if err != nil {
+			return err
+		}
+		if run.State == ports.RunSettled && run.Child != nil {
+			disposition = ports.ProcessUnknown
+		}
+	}
 	if disposition == ports.ProcessExited && r.verificationDispatch != nil {
 		run, err := r.engine.Rows.Run(call, r.binding.RunID)
 		exit, ok := r.engine.Verify.(ports.VerificationExitTx)
@@ -569,6 +595,10 @@ func (r *execution) drive(ctx context.Context) error {
 			continue
 		}
 		track.passed("guardrail")
+		r.hostCheckReceipt = 0
+		if handled, err := r.handoffChecks(ctx, p); handled || err != nil {
+			return err
+		}
 		p, checks, err := r.check(ctx, p)
 		if err != nil {
 			return err

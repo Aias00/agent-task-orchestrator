@@ -540,6 +540,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 	}
 	view.Checks, view.Criteria = checks, criteria
+	if slices.ContainsFunc(row.Spec.Contract.Acceptance, func(c ports.Criterion) bool { return c.RequiresLoopback }) {
+		handoff, err := q.Store.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: row.Summary.Task.ID})
+		if err != nil {
+			return view, err
+		}
+		view.Execution.HostCheck = task.ExplainHostCheck(handoff)
+	}
 	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
 		return ports.StatusView{}, err

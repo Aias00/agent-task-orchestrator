@@ -52,6 +52,7 @@ type SurfaceAcceptance struct {
 }
 
 type TaskSurfaceRow struct {
+	HostCheck     *ports.HostCheckProgress    `json:"host_check_handoff,omitempty"`
 	Quota         *ports.QuotaStatus          `json:"quota,omitempty"`
 	Criteria      []map[string]any            `json:"criterion_evidence,omitempty"`
 	Acceptance    *SurfaceAcceptance          `json:"acceptance,omitempty"`
@@ -387,7 +388,16 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 			out.NextStep = "wait_for_evidence"
 		}
 	}
+	if out.Reason == string(ports.ErrHostCheckHandoffPending) {
+		out.HostCheck = view.Execution.HostCheck
+		if out.HostCheck != nil && out.HostCheck.NextStep != "" {
+			out.NextStep = "host_check_handoff"
+		}
+	}
 	for i, action := range e.NextActions {
+		if out.HostCheck != nil && e.ActionNames[i] == "resume" {
+			continue
+		}
 		out.Actions = append(out.Actions, TaskSurfaceAction{Name: e.ActionNames[i], Task: action.Target.TaskID})
 	}
 	// A recorded question can be answered even if the host's idleness is

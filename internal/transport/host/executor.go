@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -18,6 +19,8 @@ import (
 )
 
 var Version = "2.5.0"
+
+var probePath = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 
 type settings struct {
 	WorktreeStorage   gitops.WorktreeStorage  `json:"worktree_storage"`
@@ -154,14 +157,23 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 		}
 	}
 	redactionSecrets := provider.Secrets(os.Environ(), secrets)
+	checks := verification.Checks{
+		Exec: adapter.Exec, Tx: store, Tasks: store, Products: git, FullDiff: git.FullDiff,
+		TransportCredentialNames: credentials, Handoffs: store,
+	}
+	probeCommand := ""
+	if exe, err := os.Executable(); err == nil && probePath.MatchString(exe) {
+		probeCommand = exe + " system check-worker-test-env loopback"
+	}
 	return &runtime.Executor{
 		Version: Version,
 		Rows:    store, Runs: store, Control: store, Material: store, Live: store, ACP: store,
 		Verify: store, Proof: store, Worktrees: git, Products: git, Publication: store,
 		Inspector: adapter.Inspector, Locks: platform.Locks{}, Codec: contract.Codec{},
-		Checks: verification.Checks{
-			Exec: adapter.Exec, Tx: store, Tasks: store, Products: git, FullDiff: git.FullDiff,
-			TransportCredentialNames: credentials,
+		Checks: checks, HostCheckHandoffs: store, HostCheckProbeCommand: probeCommand,
+		HostCheckSites: func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
+			return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks,
+				Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
 		},
 		Packages: verification.Packages{
 			Git: git, Exec: adapter.Exec, ProtectedValues: secrets,

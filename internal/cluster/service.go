@@ -405,6 +405,42 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			commandArgs = payload
 		}
 	}
+	if kind == ports.CommandResume {
+		var pending bool
+		var next string
+		if p == nil {
+			current, err := s.Authority.ClusterTask(ctx, b.ID)
+			if err != nil {
+				return out, err
+			}
+			if current.Desired == "run" && current.Snapshot != nil {
+				var saved struct {
+					Reason ports.ErrorCode          `json:"reason"`
+					Check  *ports.HostCheckProgress `json:"host_check_handoff"`
+				}
+				if json.Unmarshal(current.Snapshot.Document, &saved) == nil && saved.Reason == ports.ErrHostCheckHandoffPending {
+					pending = true
+					if saved.Check != nil {
+						next = saved.Check.NextStep
+					}
+				}
+			}
+		} else if ch != nil && !p.Stop {
+			fields := record.Object{"child": ch.Document}
+			pending = record.Get[ports.ErrorCode](record.Get[record.Object](fields, "child"), "error") == ports.ErrHostCheckHandoffPending
+		}
+		if pending {
+			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
+				return out, err
+			} else if prior != nil {
+				return *prior, nil
+			}
+			if next == "" {
+				next = "Inspect the authorized host check and its receipt in task status."
+			}
+			return out, contract.ErrorDetail(ports.ErrHostCheckHandoffPending, &b.ID, next)
+		}
+	}
 	if kind.StandaloneMaintenance() {
 		for _, value := range s.protectedValues() {
 			if value != "" && documentHas(intent.Arguments, value) {

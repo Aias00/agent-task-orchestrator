@@ -425,6 +425,9 @@ func (p *Parent) Append(codec ports.ContractCodec, b ports.TaskBinding, i ports.
 		return ports.InputRecord{}, false, e
 	}
 	r, created, e := AppendInput(codec, rows, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error {
+		if req.HostCheckRevision != nil && p.Stop {
+			return Error(ports.ErrStopped)
+		}
 		if p.Status == "completed" || p.Status == "notifying" {
 			return Error(ports.ErrInputTaskCompleted)
 		}

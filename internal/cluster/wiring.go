@@ -72,5 +72,11 @@ func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index P
 	service := Service{Authority: a, Auth: Grants{Authority: a, Principals: grants}, NodesRPC: nodes, RPCTimeout: timeout, Index: index}
 	scheduler := Scheduler{Authority: a, Nodes: nodes, Owner: owner, LeaseDuration: lease, RPCTimeout: timeout,
 		Parents: NewParentScheduler(parents, a, nodes, owner, lease, timeout)}
+	grant := func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {
+		return grants[owner].Repositories[node][repo]
+	}
+	scheduler.HostCheckGrant = grant
+	scheduler.Parents.Backend.HostCheckGrant = grant
+	scheduler.Parents.Engine.Backend = scheduler.Parents.Backend
 	return service, scheduler, nil
 }

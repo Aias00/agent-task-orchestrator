@@ -113,6 +113,8 @@ func (s *appServer) receive(ctx context.Context, row object, waiting int) (objec
 	case "item/completed":
 		item := field[object](params, "item")
 		switch field[string](item, "type") {
+		case "commandExecution":
+			return nil, observeWorkerLoopback(ctx, s.req, item, "commandExecution", "aggregatedOutput", "exitCode")
 		case "agentMessage":
 			phase := field[string](item, "phase")
 			if s.terminal == "" && (phase == "" || phase == "final_answer") {

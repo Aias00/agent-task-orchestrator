@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
@@ -402,6 +403,16 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return api(ports.ErrNotResumable)
 		}
 		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
+			if ledger, ok := a.Rows.(ports.HostCheckHandoffTx); ok {
+				ref := ports.HostCheckHandoffRef{Task: t.Summary.Task.ID}
+				h, err := ledger.ReadHostCheckHandoff(ctx, ref)
+				if err != nil {
+					return err
+				}
+				if progress := task.ExplainHostCheck(h); progress != nil && progress.NextStep != "" {
+					return contract.ErrorDetail(ports.ErrHostCheckHandoffPending, &ref.Task, progress.NextStep)
+				}
+			}
 			return api(ports.ErrHostCheckHandoffPending)
 		}
 		taskID := t.Summary.Task.ID
@@ -630,4 +641,22 @@ func (a *Local) preflight(ctx context.Context, spec ports.FrozenSpec) error {
 		return api(ports.ErrUnsupportedCapability)
 	}
 	return nil
+}
+
+func (a *Local) RetryHostCheck(ctx context.Context, c ports.Caller, target ports.TaskTarget) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	if !trustedLocal(c) || target.ChildTaskID != nil {
+		return out, api(ports.ErrForbidden)
+	}
+	call, cancel := rpc(ctx)
+	row, other, err := a.selectTask(call, c, ports.OpResume, target)
+	cancel()
+	if err != nil {
+		return out, err
+	}
+	executor, ok := a.Executor.(*atoruntime.Executor)
+	if other != nil || !ok || a.NodeStore {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
+	return executor.RetryHostCheck(ctx, row.Summary.Task)
 }

@@ -62,6 +62,7 @@ var errorDescriptions = map[ports.ErrorCode]errorDescription{
 	ports.ErrInputLimit:                  {4, "This task reached its input limit. Submit a new task for additional material."},
 	ports.ErrChecksRequired:              {4, "Current independent checks are required."},
 	ports.ErrVerificationEnvironment:     {4, "The execution host could not run independent checks."},
+	ports.ErrHostCheckCapabilityMissing:  {4, "An authorized execution host needs a current successful loopback bind and connect probe."},
 	ports.ErrHostCheckHandoffPending:     {4, "The original task is waiting for its host check receipt and authorized continuation."},
 	ports.ErrHostFinalizationPending:     {4, "The verified product is waiting for host Git finalization."},
 	ports.ErrHostGitScopeUnsupported:     {4, "Host Git finalization is available for standalone tasks only."},

@@ -349,6 +349,12 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "retry-host-check":
+		if len(argv) != 2 || opts.Host == nil || opts.Host.App == nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		receipt, err := opts.Host.App.RetryHostCheck(ctx, auth.LocalCaller(), ports.TaskTarget{TaskID: ports.TaskID(argv[1])})
+		return emitValue(opts, receipt, err)
 	case "migrate":
 		return migrateWorkbench(ctx, opts, argv[1:])
 	case "call":

@@ -394,6 +394,7 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 		return contract.Error(ports.ErrBusy, &c.snapshot.Task.ID)
 	}
 	found := false
+	var pending *ports.TaskID
 	for _, n := range c.order {
 		if name != "" && name != n {
 			continue
@@ -405,6 +406,10 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 		switch ch.State {
 		case "blocked", "waiting_input", "stopped":
 		default:
+			continue
+		}
+		if record.Get[ports.ErrorCode](c.nodes[n], "error") == ports.ErrHostCheckHandoffPending && !c.snapshot.Stop {
+			pending = &ch.Task.ID
 			continue
 		}
 		if ch.RunID == nil {
@@ -440,6 +445,9 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 		found = true
 	}
 	if !found {
+		if pending != nil {
+			return contract.ErrorDetail(ports.ErrHostCheckHandoffPending, pending, "Inspect the authorized host check and its receipt in task status.")
+		}
 		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
 	}
 	c.status("queued", nil)

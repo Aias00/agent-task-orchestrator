@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
 type workerDecision struct {
@@ -87,6 +88,7 @@ func classifyWorker(w ports.WorkerResult, runErr error, launched bool) workerDec
 func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerResult, workerDecision, error) {
 	var result ports.WorkerResult
 	var decision workerDecision
+	r.workerDispatch, r.workerLoopback = ports.EventRef{}, ports.HostCheckProbe{}
 	adapter := r.engine.Workers[r.agent.Kind]
 	if adapter == nil || r.agent.Transport == ports.WorkerAppServer && r.engine.Live == nil {
 		return result, decision, invalid(ports.ErrUnsupportedCapability)
@@ -149,6 +151,23 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	r.children.Unlock()
 	req := ports.WorkerRequest{Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
 		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ports.WithWorkerPickup(ctx, intent.Ref.ID))}
+	req.LoopbackProbeCommand = r.workerLoopbackCommand()
+	req.Hooks.WorkerLoopbackProbe = func(ctx context.Context, state ports.Observation) error {
+		if state != ports.ObservationWitnessed && state != ports.ObservationUnavailable {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+		node := ports.NodeBinding{Instance: intent.Ref.SourceInstance}
+		if r.binding.Task.Node != nil {
+			node = *r.binding.Task.Node
+		}
+		actor := hostCheckActor(node, ports.ProcessWorker)
+		probe, err := verification.LoopbackWitness(actor.Identity, state, "")
+		if err != nil {
+			return err
+		}
+		r.workerLoopback = probe
+		return r.recordWorkerLoopback(ctx, actor.Identity, intent.Ref, probe)
+	}
 	if r.task.Spec.Contract.QuotaRecovery && r.binding.Task.Kind == ports.StandaloneTask && r.binding.Task.Node == nil {
 		req.QuotaProbe = true
 		if ledger, ok := r.engine.Rows.(interface {
@@ -213,6 +232,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	receipt := map[string]any{"attempt": r.binding.Attempt, "status": result.Status, "dispatch_id": intent.Ref.ID,
 		"reported": result.Reported, "failure_code": result.FailureCode, "exit_code": result.ExitCode}
 	if decision.effect == ports.EffectApplied && result.Reported {
+		r.workerDispatch = intent.Ref
 		var suggestions []string
 		for _, criterion := range r.task.Spec.Contract.Acceptance {
 			if slices.Contains(result.AcceptanceSuggestions, criterion.ID) {
