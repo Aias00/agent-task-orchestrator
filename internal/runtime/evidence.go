@@ -86,8 +86,12 @@ func ReadExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 					handoff = &ports.Handoff{Version: 1, Producer: "runtime", Subtype: "worker_attempt", Status: "not_applicable",
 						Binding: binding, Dispatch: &ref, Inputs: ports.InputSnapshot{Revision: d.Revision, Digest: d.InputSHA}}
 				}
-			} else if handoff != nil && len(handoff.Evidence) > 0 && d.Handoff.ID == handoff.Evidence[0].ID && d.Handoff.TaskID == handoff.Evidence[0].TaskID &&
-				d.Handoff.SourceInstance == handoff.Evidence[0].SourceInstance && equal(d.Handoff.RunID, handoff.Evidence[0].RunID) {
+			} else {
+				if handoff == nil || len(handoff.Evidence) == 0 || !sameEvidenceRef(*d.Handoff, handoff.Evidence[0]) ||
+					handoff.Binding.Attempt != d.Attempt || handoff.Inputs.Revision != d.Revision || handoff.Inputs.Digest != d.InputSHA {
+					evidenceErr = invalid(ports.ErrInvalidEvidence)
+					return
+				}
 				handoff.Dispatch = &ref
 			}
 		case "worker_handoff":
@@ -131,5 +135,12 @@ func ReadExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 	if err != nil {
 		return progress, nil, err
 	}
-	return progress, handoff, evidenceErr
+	if evidenceErr != nil {
+		return progress, nil, evidenceErr
+	}
+	return progress, handoff, nil
+}
+
+func sameEvidenceRef(a, b ports.EventRef) bool {
+	return a.ID == b.ID && a.TaskID == b.TaskID && a.SourceInstance == b.SourceInstance && equal(a.RunID, b.RunID)
 }

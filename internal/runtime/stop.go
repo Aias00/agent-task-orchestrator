@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -74,8 +75,9 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 	}
 	// Give the protocol owner a bounded opportunity to interrupt, reap and
 	// finish its pending receipts before using process-group cleanup.
+	appServer := contract.EffectiveWorker(task.Spec.Contract).Transport == ports.WorkerAppServer
 	grace := 250 * time.Millisecond
-	if task.Spec.Contract.Agent.Transport == ports.WorkerAppServer || s.ACP != nil && hasACP(task.Reviewer) {
+	if appServer || s.ACP != nil && hasACP(task.Reviewer) {
 		grace = 4 * time.Second
 	}
 	until := time.Now().Add(grace)
@@ -144,7 +146,7 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 			}
 		}
 	}
-	if s.Live != nil && task.Spec.Contract.Agent.Transport == ports.WorkerAppServer {
+	if s.Live != nil && appServer {
 		if err = s.Live.RevokeLiveInput(settle, r.Binding); err != nil {
 			return receipt, err
 		}

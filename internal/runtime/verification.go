@@ -154,7 +154,11 @@ func checkFeedback(set ports.CheckSet) string {
 	return bounded(out.String(), 6000)
 }
 
-func (r *execution) checkRecheckCoverage(ctx context.Context, p ports.Product) error {
+func (r *execution) verificationOnly() bool {
+	return r.prep.VerificationOnly || r.prep.Kind == ports.RunRecheck
+}
+
+func (r *execution) requireVerificationCoverage(ctx context.Context, p ports.Product) error {
 	if r.prep.Kind != ports.RunRecheck || r.inputs.Revision == 0 {
 		return nil
 	}
@@ -225,7 +229,7 @@ func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error
 	if err := r.verifyProduct(ctx, p); err != nil {
 		return err
 	}
-	if err := r.checkRecheckCoverage(ctx, p); err != nil {
+	if err := r.requireVerificationCoverage(ctx, p); err != nil {
 		return err
 	}
 	err := r.settle(ctx, "completed", nil, "", nil)

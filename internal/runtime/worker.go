@@ -11,6 +11,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 )
 
 type workerDecision struct {
@@ -70,6 +71,9 @@ func classifyWorker(w ports.WorkerResult, runErr error, launched bool) workerDec
 		return workerDecision{effect: ports.EffectApplied}
 	}
 	reason := ports.ErrExecutionUnknown
+	if code == ports.ErrInputDeliveryUnknown {
+		reason = code
+	}
 	if code == "AUTH_BLOCKED" && w.AuthWitness != nil &&
 		slices.Contains([]string{"stderr", "stdout_diagnostic", "terminal_error"}, *w.AuthWitness) {
 		reason = code
@@ -110,8 +114,13 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 		return result, decision, err
 	}
 	call, cancel := short(ctx)
-	_, err = r.engine.Material.OfferInputs(call, r.binding, r.inputs, ports.ProcessWorker, nil, intent.PromptSHA)
+	offer, err := r.engine.Material.OfferInputs(call, r.binding, r.inputs, ports.ProcessWorker, nil, intent.PromptSHA)
 	if err == nil {
+		if offer.ID != 0 {
+			intent.Assembly.Items = append(intent.Assembly.Items, ports.ContextItem{
+				Kind: "input_offer", Included: true, Ref: &offer, Digest: &r.inputs.Digest,
+			})
+		}
 		intent, err = r.engine.Runs.OpenDispatch(call, intent)
 	}
 	cancel()
@@ -119,8 +128,7 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 		return result, decision, err
 	}
 	if err = r.event(ctx, "worker_started", map[string]any{"attempt": r.binding.Attempt, "kind": r.agent.Kind, "dispatch_id": intent.Ref.ID}); err != nil {
-		_ = r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil)
-		return result, decision, err
+		return result, decision, errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
 	}
 	if err = r.requireRunning(ctx); err != nil {
 		return result, decision, errors.Join(err, r.resolveWorker(ctx, intent, ports.EffectNotIssued, nil))
@@ -131,7 +139,11 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	req := ports.WorkerRequest{Dispatch: intent, Worktree: r.wt.Path, RuntimeDir: path, Prompt: prompt,
 		Sandbox: r.task.Spec.Contract.Sandbox, Agent: r.agent, ControllerArgs: args, Hooks: r.hooks(ctx)}
 	if r.agent.Transport == ports.WorkerAppServer {
-		req.LiveInput = &nativeDelivery{engine: r.engine, run: r.binding, inputs: r.inputs}
+		req.LiveInput = nativeDelivery{
+			NativeDelivery: provider.NativeDelivery{Tx: r.engine.Live, Tasks: r.engine.Rows, Materials: r.engine.Material, Run: r.binding, Selected: r.inputs},
+			localGrant: r.binding.Task.Node == nil && r.binding.Task.Kind == ports.StandaloneTask &&
+				r.task.Origin.Kind != "cluster" && r.task.Origin.Kind != "cluster_host_git",
+		}
 	}
 	var runErr error
 	result, runErr = adapter.RunWorker(ctx, req)
@@ -142,6 +154,20 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	launched := r.launched
 	r.children.Unlock()
 	decision = classifyWorker(result, runErr, launched)
+	var pendingInput bool
+	if req.LiveInput != nil {
+		call, cancel = short(ctx)
+		pending, readErr := r.engine.Live.UnresolvedLiveInput(call, r.binding.Task.ID)
+		cancel()
+		if readErr != nil {
+			return result, decision, readErr
+		}
+		pendingInput = len(pending) != 0
+		if pendingInput && decision.effect == ports.EffectNotIssued {
+			// A durable offer defeats the adapter's claim that no effect was issued.
+			decision = workerDecision{reason: ports.ErrInputDeliveryUnknown, effect: ports.EffectUnknown}
+		}
+	}
 	if err = r.resolveWorker(ctx, intent, decision.effect, errorPointer(decision.reason)); err != nil {
 		return result, decision, err
 	}
@@ -171,16 +197,10 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	if err = r.event(ctx, "worker_finished", receipt); err != nil {
 		return result, decision, err
 	}
+	if pendingInput {
+		return result, decision, invalid(ports.ErrInputDeliveryUnknown)
+	}
 	if req.LiveInput != nil {
-		call, cancel = short(ctx)
-		pending, readErr := r.engine.Live.UnresolvedLiveInput(call, r.binding.Task.ID)
-		cancel()
-		if readErr != nil {
-			return result, decision, readErr
-		}
-		if len(pending) > 0 {
-			return result, decision, invalid(ports.ErrInputDeliveryUnknown)
-		}
 		call, cancel = short(ctx)
 		err = r.engine.Live.RevokeLiveInput(call, r.binding)
 		cancel()
@@ -199,7 +219,7 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 	if d.effect == ports.EffectNotIssued {
 		f.Execution, f.SideEffects = "none", "none"
 	}
-	if d.reason == "AUTH_BLOCKED" {
+	if d.reason == "AUTH_BLOCKED" && result.AuthWitness != nil {
 		f.Source, f.Category = *result.AuthWitness, "auth"
 	}
 	fingerprint, err := contract.Digest([]string{string(r.agent.Kind), string(r.agent.Transport), f.Source, string(f.Code), f.Category, f.Phase})
