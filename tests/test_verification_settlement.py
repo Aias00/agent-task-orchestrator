@@ -493,8 +493,10 @@ class VerificationSettlementTests(unittest.TestCase):
         notices = self.store.list_notifications(tid)
         self.assertEqual([n["kind"] for n in notices], ["failure", "failure", "failure"])
         self.assertEqual(len({n["dedupe_key"] for n in notices}), 3)
-        sender = Mock(return_value=(True, "synthetic-receipt", ""))
+        receipts = [f"aaaaaaaa-bbbb-cccc-dddd-{i:012x}" for i in range(3)]
+        sender = Mock(side_effect=[(True, receipt, "") for receipt in receipts])
         self.assertEqual(observer.dispatch_pending(self.store, sender=sender)["sent"], 3)
+        self.assertEqual({row["receipt_id"] for row in self.store.list_notifications(tid)}, set(receipts))
         self.assertEqual(observer.dispatch_pending(self.store, sender=sender)["sent"], 0)
         self.assertEqual(sender.call_count, 3)
         self.assertTrue(all(call.args[1] == session for call in sender.call_args_list))

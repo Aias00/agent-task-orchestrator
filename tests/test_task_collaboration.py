@@ -167,9 +167,13 @@ class ExecutionMaterialTests(WorkflowFixture):
         args = {"task_id": identity, "consumer": "workflow-controller"}
         prior = collaboration.read_receipts(self.engine.store.get(identity), args, "@local")["receipts"]
         self.assertTrue(any(e["child_id"] == child and e["reason"] == "INPUT_PENDING" for e in prior))
+        # The scheduler used the vacant slot to launch c while a was blocked.
+        self.finish(identity, "b")
         self.engine.resume(identity, node_id="a")
         self.launch.reset_mock()
-        self.engine.tick(identity)
+        restarted = self.engine.tick(identity)["nodes"]["a"]
+        self.assertEqual(restarted["state"], "launching")
+        self.assertNotEqual(restarted["run_id"], first["nodes"]["a"]["run_id"])
         prompts = []
 
         def worker(req):

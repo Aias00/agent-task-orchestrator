@@ -783,16 +783,16 @@ def request_stop(store: Store, task_id: str) -> dict:
         pending = store.acpx_review(task_id, unresolved=True, run_id=run_id)
         if pending and (not pending["bridge_closed"] or not _is_run_live(run)):
             return _stop_acpx_review(store, task_id, run, pending)
-        if runtime_live.enabled(task) and _is_run_live(run):
-            # Let the owning adapter interrupt its turn and record the matched terminal.
+        # Let the live owner observe STOP and record the adapter or verification
+        # outcome before escalating to PID-identity-checked group cleanup.
+        observed = run
+        if (runtime_live.enabled(task) or run["child_pid"]) and run["pid"] != os.getpid():
             grace = time.monotonic() + 5
-            while _is_run_live(run) and time.monotonic() < grace:
+            while _is_run_live(observed) and time.monotonic() < grace:
                 time.sleep(0.05)
-                run = store.get_run(run_id)
-            if run["phase"] == "settled" and run["child_pid"] is None:
-                return task_status_view(store, task_id)
+                observed = store.get_run(run_id)
         # An in-process recheck observes the durable STOP and closes its own children.
-        if run["kind"] == "recheck" and _is_run_live(run):
+        if observed["kind"] == "recheck" and _is_run_live(observed):
             return task_status_view(store, task_id)
 
         def stop_recorded(row, prefix):

@@ -28,7 +28,11 @@ COMPLETED = {"status": "completed", "summary": "fixture", "blocker": "", "next_s
 
 class DshWorkerTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/var/tmp"))).resolve()
+        directory = Path(tempfile.gettempdir()).resolve()
+        # Linux hides host /tmp and /run, so the installed CLI must be outside them.
+        if sys.platform == "linux" and (directory.is_relative_to("/tmp") or directory.is_relative_to("/run")):
+            directory = Path("/var/tmp")
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=directory))).resolve()
         self.worktree = self.root / "worktree"
         self.runtime = self.root / "runtime"
         self.worktree.mkdir()

@@ -54,7 +54,7 @@ if mode == "sleep":
     (runtime / "pids.json").write_text(json.dumps([os.getpid(), child.pid]))
     time.sleep(60)
 elif mode == "question":
-    if "Use 4 spaces" in prompt:
+    if "\\nA: Use 4 spaces\\n" in prompt:
         pathlib.Path("answer.txt").write_text("Use 4 spaces")
         print(json.dumps({"type": "result", "result": json.dumps(done)}))
     else:
@@ -128,15 +128,14 @@ class CursorTests(unittest.TestCase):
         })
         return repo, sp
 
-    def test_completed_raw_fenced_assistant_and_result(self):
+    def test_completed_raw_fenced_and_terminal_results(self):
         text = json.dumps(DONE)
         fence = "```json\n" + text + "\n```"
         assistant = lambda value: json.dumps({"type": "assistant", "message": {
             "role": "assistant", "content": [{"type": "text", "text": value}]}})
         cases = [text, json.dumps(DONE, indent=2), fence, self.event(DONE),
-                 json.dumps({"type": "result", "result": DONE}), assistant(text), assistant(fence),
+                 json.dumps({"type": "result", "result": DONE}),
                  json.dumps({"type": "result", "result": fence}),
-                 assistant(text) + '\n{"type":"result","subtype":"success"}',
                  '{"type":"system","subtype":"init"}\n' + assistant("working") + "\n" + self.event(DONE),
                  # Real cursor-agent concatenates pre-tool narration + final assistant fenced JSON in result.result.
                  assistant("Creating file.") + "\n" + assistant(fence) + "\n"
@@ -230,11 +229,14 @@ class CursorTests(unittest.TestCase):
 
     def test_invalid_results_and_nonzero_never_succeed(self):
         text = json.dumps(DONE)
+        assistant = json.dumps({"type": "assistant", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": text}]}})
         values = ["", "done", "prefix " + text, "```json\n" + text + "\n```\nextra", "[]",
                   json.dumps(dict(DONE, extra="field")), json.dumps(dict(DONE, summary=" ")),
                   json.dumps(dict(DONE, status="failed")), json.dumps(dict(DONE, next_step=3)),
                   json.dumps(dict(DONE, summary="x" * 8193)),
                   '{"status":"blocked",' + text[1:], text.replace('"Finished"', 'NaN'),
+                  assistant, assistant + '\n{"type":"result","subtype":"success"}',
                   json.dumps({"type": "tool_result", "result": text}),
                   self.event(DONE) + '\n{"type":"result","result":"bad final result"}',
                   self.event(DONE) + '\n{"type":"error","message":"unknown failure"}',
@@ -311,6 +313,7 @@ class CursorTests(unittest.TestCase):
         doc = base.doctor_all(probe_versions=True)
         self.assertEqual({k: v for k, v in doc["worker"]["cursor"].items() if k != "modes"}, {
             "kind": "cursor", "available": True, "executable": str(managed_exe), "version": "cursor-fixture 1.0",
+            "task_input": {"delivery": "next_run", "live_steer": False, "runtime_acknowledgment": False},
         })
         self.assertNotIn("cursor", doc["reviewers"])
         os.environ["ATO_CURSOR_BIN"] = str(self.root / "missing")
@@ -346,11 +349,11 @@ class CursorTests(unittest.TestCase):
         self.assertTrue(all(row["origin"] == {} for row in captures))
 
     def test_malformed_json_and_nonzero_exit_preserve_unknown_without_replay(self):
+        repo, sp = self.spec()
+        store = Store()
         for mode in ("retry-json", "retry-exit"):
             with self.subTest(mode=mode):
-                repo, sp = self.spec()
                 os.environ["CURSOR_FIXTURE_MODE"] = mode
-                store = Store()
                 code, result = run_cli(["run", "--repo", str(repo), "--spec", str(sp), "--foreground"], store=store)
                 view = result["data"]
                 self.assertEqual((code, view["status"], view["reason"]), (0, "blocked", "EXECUTION_UNKNOWN"))

@@ -282,7 +282,12 @@ class CrossReviewTests(JointFixture):
         self.store.update_run(old_run, pid=999999, pid_identity="not-live")
         view = executor.task_status_view(self.store, tid)["review_panel"]
         self.assertEqual((view["state"], view["response_completed"]), ("incomplete", 1))
-        self.store.update_task(tid, status="blocked", reason="OWNER_NOT_LIVE")
+        stopped = executor.request_stop(self.store, tid)
+        self.assertEqual((stopped["status"], stopped["reason"]), ("blocked", "EXECUTION_UNKNOWN"))
+        with self.assertRaises(TaskError) as unreconciled:
+            executor.validate_resume(self.store, tid)
+        self.assertEqual(unreconciled.exception.code, "EXECUTION_UNKNOWN")
+        self.reconcile_interrupted_review(tid)
         calls = []
 
         def review(req):

@@ -21,7 +21,7 @@ from ato.cluster.transport import NodeClient
 from ato.cluster.workflow_backend import ClusterEngine, RemoteBackend
 from ato.cluster.workflow_products import BUNDLE_FORMAT, Bundles, verify_pack_size
 from ato.cluster.workflow_scheduler import WorkflowScheduler
-from ato.spec import TaskError, canonical_json, new_id, result_envelope, sha256_bytes
+from ato.spec import EXECUTION_POLICY, TaskError, canonical_json, new_id, result_envelope, sha256_bytes
 from test_core_and_store import init_repo
 
 
@@ -59,9 +59,9 @@ class SchedulerRegressions(unittest.TestCase):
             with self.subTest(code=code):
                 store = Mock()
                 store.claim.return_value = {"task_id": "task", "node_id": "node", "epoch": 1}
-                store.pending.return_value = {"command_id": "command"}
+                store.pending.return_value = {"command_id": "command", "kind": "resume"}
                 client = Mock()
-                client.call.side_effect = [None, TaskError(code)]
+                client.call.side_effect = [EXECUTION_POLICY, TaskError(code)]
                 scheduler = Scheduler(SimpleNamespace(lease_seconds=60), store=store, client=client, owner_id="controller")
                 self.assertTrue(scheduler.tick())
                 settle, other = (store.unknown, store.reject) if code == "BUSY" else (store.reject, store.unknown)
@@ -160,7 +160,7 @@ class NodeAndTransferRegressions(unittest.TestCase):
 
         def snapshot(*_):
             self.assertFalse(authority.active)
-            return {}
+            return {"execution": {**EXECUTION_POLICY, "state": "unknown", "verified": False, "run_id": None}}
 
         node._effect = run_effect
         node.snapshot = snapshot
@@ -186,7 +186,8 @@ class NodeAndTransferRegressions(unittest.TestCase):
         cfg = SimpleNamespace(cluster_id="cluster", node_id="node", worker_environment=dict)
         node = NodeService(cfg, authority=authority, local_store=Mock(), journal=NodeJournal(self.root / "journal"))
         task = {"task_id": task_id, "local_task_id": task_id, "control_version": 1, "desired": "run",
-                "repo": "repo", "raw_spec": {}, "spec_sha256": "digest", "frozen": {"document": {}}}
+                "repo": "repo", "raw_spec": {}, "spec_sha256": "digest",
+                "frozen": {"document": {}, "preview": EXECUTION_POLICY}}
         command = {"command_id": cmd_id, "kind": "submit", "version": 1, "payload": {}}
         authority.fence = Mock(return_value=task)
         node.freeze = Mock(return_value=SimpleNamespace(spec_sha256="digest", document={},
@@ -202,7 +203,9 @@ class NodeAndTransferRegressions(unittest.TestCase):
                 "ato.cluster.node.executor.submit_normalized", side_effect=prepare), self.assertRaises(TaskError) as exc:
             node._effect(task, command, {"owner_id": "controller", "epoch": 1})
         self.assertEqual(exc.exception.code, "STOPPED")
+        node.freeze.assert_called_once_with("repo", {}, historical=False)
         authority.fence.assert_called_once()
+        self.assertIsNone(node.journal.get(command))
 
     def test_workflow_rpc_releases_authority_for_reads_and_fences_after_writes(self):
         authority = Transactions()

@@ -178,11 +178,12 @@ def invoke(req):
                                  stop_check=req.stop_check,on_child=req.on_child,timeout=60)
 def worker(req):
     if kind == 'worker':
-        invoke(req)
+        rc, _, _, code = invoke(req)
+        return WorkerResult('blocked', 'fixture interrupted', blocker=code, raw_exit=rc)
     return WorkerResult('completed','fixture')
 def reviewer(req):
-    invoke(req)
-    return ReviewResult(False,'STOPPED')
+    _, _, _, code = invoke(req)
+    return ReviewResult(False,code)
 executor.execute_run(Store(Path(db)),task_id,run_id,worker_runner=worker,reviewer_runner=reviewer)
 """
         runner = subprocess.Popen([sys.executable, "-c", script, kind, str(child), task["id"],
@@ -213,7 +214,11 @@ executor.execute_run(Store(Path(db)),task_id,run_id,worker_runner=worker,reviewe
                 code, result = run_cli(["stop", task["id"]], store=store)
                 self.assertEqual(code, 0, result)
                 runner.wait(timeout=10)
-                self.assertEqual(result["data"]["status"], "stopped")
+                view = result["data"]
+                expected = ("blocked", "EXECUTION_UNKNOWN") if kind == "worker" else ("stopped", "STOPPED")
+                self.assertEqual((view["status"], view["reason"]), expected)
+                self.assertEqual(bool(view["recovery"]), kind == "worker")
+                self.assertTrue(view["execution"]["stop_requested"])
                 self.assertTrue(all(not self.live(pid) for pid in pids))
                 row = store.get_run(task["active_run_id"])
                 self.assertIsNone(row["child_pid"])
@@ -223,7 +228,9 @@ executor.execute_run(Store(Path(db)),task_id,run_id,worker_runner=worker,reviewe
         store, task, runner, pids = self.background("worker")
         runner.send_signal(signal.SIGTERM)
         runner.wait(timeout=10)
-        self.assertEqual(store.get_task(task["id"])["status"], "stopped")
+        view = executor.task_status_view(store, task["id"])
+        self.assertEqual((view["status"], view["reason"]), ("blocked", "EXECUTION_UNKNOWN"))
+        self.assertIsNotNone(view["recovery"])
         self.assertTrue(all(not self.live(pid) for pid in pids))
 
     def test_stop_rechecks_late_child_and_fails_closed(self):

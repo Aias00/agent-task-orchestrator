@@ -150,8 +150,8 @@ def prepare_runtime(runtime: Path) -> None:
 def record_worker_output(req: WorkerRequest, stdout: bytes, stderr: bytes) -> None:
     secrets = secret_values()
     for name, data in (("stdout.jsonl", stdout), ("stderr.log", stderr)):
-        safe = redact_secrets(data.decode("utf-8", "replace"), secrets)
-        (req.runtime_dir / name).write_text(safe, encoding="utf-8")
+        safe = redact_secrets(data.decode("utf-8", "surrogateescape"), secrets)
+        (req.runtime_dir / name).write_bytes(safe.encode("utf-8", "surrogateescape"))
 
 
 def record_review_output(req: ReviewRequest, stdout: bytes, stderr: bytes) -> None:

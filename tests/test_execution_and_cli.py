@@ -6,11 +6,13 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
-from ato import cli, executor
+from ato import cli, executor, process
 from ato.adapters.base import WorkerResult
 from ato.runtime_failure import Failure
 from ato.spec import TaskError
@@ -381,18 +383,38 @@ class ExecutionAndCLITests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertIn("codex", doc["data"]["worker"])
 
-                # Background run spawns detached runner; stop cleanly settles it.
-                with patch.dict(os.environ, {"ATO_CODEX_BIN": "/bin/sleep"}):
+                # Wait for a real detached batch dispatch before testing STOP and recovery.
+                worker = base / "codex-fixture"
+                ready = base / "worker.pid"
+                worker.write_text(f"#!{sys.executable}\n"
+                                  "import os, time\nfrom pathlib import Path\n"
+                                  f"Path({str(ready)!r}).write_text(str(os.getpid()))\n"
+                                  "time.sleep(30)\n")
+                worker.chmod(0o700)
+                with patch.dict(os.environ, {"ATO_CODEX_BIN": str(worker)}):
                     code, submitted = run_cli(["run", "--repo", str(repo), "--spec", str(sp)], store=store)
                     self.assertEqual(code, 0)
                     tid = submitted["data"]["task_id"]
-                    code, ask = run_cli(["agent", "ask", tid, "--kind", "clarification",
-                                         "--question", "Confirm?", "--reason", "test"], store=store)
-                    self.assertEqual(code, 0)
-                    self.assertEqual(ask["data"]["state"], "open")
-                    code, stopped = run_cli(["stop", tid], store=store)
-                    self.assertEqual(code, 0)
-                    self.assertEqual(stopped["data"]["status"], "stopped")
+                    try:
+                        deadline = time.monotonic() + 10
+                        while not (ready.exists() and ready.stat().st_size) and time.monotonic() < deadline:
+                            time.sleep(.05)
+                        pid = int(ready.read_text())
+                        run = store.get_run(submitted["data"]["execution"]["run_id"])
+                        self.assertEqual(run["child_pid"], pid)
+                        code, ask = run_cli(["agent", "ask", tid, "--kind", "clarification",
+                                             "--question", "Confirm?", "--reason", "test"], store=store)
+                        self.assertEqual(code, 0)
+                        self.assertEqual(ask["data"]["state"], "open")
+                    finally:
+                        code, stopped = run_cli(["stop", tid], store=store)
+                    self.assertEqual(code, 0, stopped)
+                    view = stopped["data"]
+                    self.assertEqual((view["status"], view["reason"]), ("blocked", "EXECUTION_UNKNOWN"))
+                    self.assertTrue(view["execution"]["stop_requested"])
+                    self.assertIsNotNone(view["recovery"])
+                    self.assertIsNone(store.get_run(run["id"])["child_pid"])
+                    self.assertEqual(process.disposition(pid, run["child_pid_identity"]), "absent")
 
 
 if __name__ == "__main__":

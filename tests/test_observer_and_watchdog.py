@@ -26,7 +26,16 @@ class ObserverAndWatchdogTests(unittest.TestCase):
                                          {"id": "retired", "origin_kind": "workflow"}]
         store.get_watchdog.return_value = None, []
         sampler = watchdog.Sampler(store, interval=60)
-        with patch("ato.watchdog.subprocess.Popen") as spawn, patch("ato.watchdog.config.ato_home"), patch(
+        spawn = Mock()
+
+        class SampleProcess:
+            returncode = None
+            wait = Mock()
+
+            def __init__(self, *args, **kwargs):
+                spawn(*args, **kwargs)
+
+        with patch("ato.watchdog.subprocess.Popen", SampleProcess), patch("ato.watchdog.config.ato_home"), patch(
                 "ato.watchdog.config.codex_home"):
             try:
                 sampler._start_next(10.0)
@@ -34,6 +43,7 @@ class ObserverAndWatchdogTests(unittest.TestCase):
                 self.assertIn("child", spawn.call_args.args[0])
             finally:
                 sampler._close_job()
+        SampleProcess.wait.assert_called_once_with()
 
     def test_one_parent_observation_error_does_not_block_next_notice(self):
         store = Mock()

@@ -65,7 +65,8 @@ class ExecutionPolicyTests(unittest.TestCase):
 
     def test_native_late_ack_and_correlated_terminal_have_no_execution_deadline(self):
         clock = VirtualClock()
-        request = SimpleNamespace(prompt="fixture", stop_check=lambda: False, live_input=None,
+        request = SimpleNamespace(prompt="fixture", runtime_dir=Path("/synthetic/runtime"),
+                                  stop_check=lambda: False, live_input=None,
                                   runtime_event=Mock(), on_activity=Mock())
         session = codex_app_server.Session(Mock(), request)
         self.addCleanup(session.selector.close)
@@ -94,7 +95,8 @@ class ExecutionPolicyTests(unittest.TestCase):
 
     def test_native_stop_keeps_a_short_interrupt_deadline(self):
         clock = VirtualClock()
-        request = SimpleNamespace(prompt="fixture", stop_check=lambda: clock.now >= 7201,
+        request = SimpleNamespace(prompt="fixture", runtime_dir=Path("/synthetic/runtime"),
+                                  stop_check=lambda: clock.now >= 7201,
                                   live_input=None, runtime_event=None)
         session = codex_app_server.Session(Mock(), request)
         self.addCleanup(session.selector.close)

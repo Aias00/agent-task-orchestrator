@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from ato.adapters import agy, claude, codex, cursor, pi, sandbox
-from ato.adapters.base import ReviewRequest, WorkerRequest
+from ato.adapters.base import ReviewRequest, WorkerRequest, record_worker_output
 
 
 class AdapterBoilerplateTests(unittest.TestCase):
@@ -51,6 +51,17 @@ class AdapterBoilerplateTests(unittest.TestCase):
                     self.assertTrue((runtime / "tmp").is_dir())
                     self.assertEqual((runtime / "stdout.jsonl").read_bytes(), stdout)
                     self.assertEqual((runtime / "stderr.log").read_bytes(), stderr)
+
+    def test_worker_stream_redaction_preserves_other_bytes(self):
+        runtime = self.root / "redaction"
+        runtime.mkdir()
+        req = WorkerRequest("task-fixture", "codex", self.worktree, runtime, "Synthetic task")
+        secret = "synthetic-worker-secret-123"
+        with patch.dict(os.environ, {"ATO_TEST_API_KEY": secret}):
+            record_worker_output(req, b"\xff" + secret.encode() + b"\x00\r\n",
+                                 b"\xfe" + secret.encode() + b"\r")
+        self.assertEqual((runtime / "stdout.jsonl").read_bytes(), b"\xff[redacted]\x00\r\n")
+        self.assertEqual((runtime / "stderr.log").read_bytes(), b"\xfe[redacted]\r")
 
     def test_successful_workers_keep_vendor_envelope_parsing_and_default_sandbox(self):
         output = {"status": "completed", "summary": "Synthetic completion", "blocker": "", "next_step": ""}

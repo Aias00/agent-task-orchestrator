@@ -425,7 +425,7 @@ def doctor(*, probe: bool, sandbox_reports=None, provider_mode: str | None = Non
 def _provider_probe(settings: Settings, key: str, mode: str) -> dict:
     """Explicit live probe on a synthetic worktree. It does not enroll the mode."""
     try:
-        with tempfile.TemporaryDirectory(prefix="ato-dsh-doctor-", dir="/var/tmp") as tmp:
+        with tempfile.TemporaryDirectory(prefix="ato-dsh-doctor-") as tmp:
             worktree, runtime = (Path(tmp) / name for name in ("workspace", "runtime"))
             worktree.mkdir()
             runtime.mkdir()

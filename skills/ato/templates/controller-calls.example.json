@@ -1,4 +1,9 @@
 {
+  "runtime_status": {},
+  "runtime_drain": {
+    "mode": "drain",
+    "request_id": "example-runtime-drain"
+  },
   "repositories": {},
   "validate": {
     "repo": "demo",
@@ -86,6 +91,21 @@
     "task_id": "task-00000000000000000000000000000001",
     "request_id": "example-resume-00000000000000000000000000000003"
   },
+  "recover": {
+    "task_id": "task-00000000000000000000000000000001",
+    "request_id": "example-recover",
+    "run_id": "run-00000000000000000000000000000001",
+    "recovery_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "input_add": {
+    "task_id": "task-00000000000000000000000000000001",
+    "request_id": "example-input-add",
+    "text": "Use the existing helper when adding the new check."
+  },
+  "input_list": {
+    "task_id": "task-00000000000000000000000000000001"
+  },
   "answer": {
     "task_id": "task-00000000000000000000000000000001",
     "question_id": "request-00000000000000000000000000000002",
@@ -93,6 +113,17 @@
     "request_id": "example-answer-00000000000000000000000000000004"
   },
   "parent_task_examples": {
+    "receipts": {
+      "task_id": "task-00000000000000000000000000000001",
+      "consumer": "example-controller"
+    },
+    "receipt_ack": {
+      "task_id": "task-00000000000000000000000000000001",
+      "consumer": "example-controller",
+      "request_id": "example-receipt-ack",
+      "cursor": 1,
+      "receipt_id": "receipt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
     "validate": {
       "repo": "demo",
       "spec": {

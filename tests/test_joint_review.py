@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ato import executor, joint_review, process
+from ato import executor, joint_review, process, runtime_recovery
 from ato.adapters.base import ReviewResult, WorkerResult
 from ato.spec import TaskError, canonical_json, normalize_spec, sha256_bytes
 from ato.store import Store, _DDL, SCHEMA_VERSION
@@ -66,6 +66,14 @@ class JointFixture(unittest.TestCase):
     def submit(self, runner, cfg=None):
         return executor.submit(self.store, self.repo, self.specification(cfg), foreground=True,
                                worker_runner=self.worker, reviewer_runner=runner)
+
+    def reconcile_interrupted_review(self, task_id):
+        pending = executor.task_status_view(self.store, task_id)["recovery"]
+        receipt = runtime_recovery.record(
+            self.store, task_id, run_id=pending["run_id"], recovery_token=pending["recovery_token"],
+            evidence_sha256=sha256_bytes(b"Synthetic review process has exited"), actor="fixture-human",
+        )
+        self.assertEqual(receipt["state"], "operator_reconciled")
 
 
 class JointConfigurationTests(JointFixture):
@@ -277,7 +285,12 @@ class JointExecutionTests(JointFixture):
         self.assertIsNone(view["review_panel"]["verdict"])
         history = joint_review.reviews(self.store, task["id"])
         self.assertEqual(history["items"][0]["state"], "incomplete")
-        self.store.update_task(task["id"], status="blocked", reason="OWNER_NOT_LIVE")
+        stopped = executor.request_stop(self.store, task["id"])
+        self.assertEqual((stopped["status"], stopped["reason"]), ("blocked", "EXECUTION_UNKNOWN"))
+        with self.assertRaises(TaskError) as unreconciled:
+            executor.validate_resume(self.store, task["id"])
+        self.assertEqual(unreconciled.exception.code, "EXECUTION_UNKNOWN")
+        self.reconcile_interrupted_review(task["id"])
         calls = []
         def fresh(req):
             calls.append(req.member_id)
@@ -303,6 +316,10 @@ class JointExecutionTests(JointFixture):
         view = executor.task_status_view(self.store, tid)
         self.assertIsNone(view["review"])
         self.assertFalse(view["review_panel"]["complete"])
+        with self.assertRaises(TaskError) as unreconciled:
+            executor.recheck(self.store, tid, checks_only=True)
+        self.assertEqual(unreconciled.exception.code, "EXECUTION_UNKNOWN")
+        self.reconcile_interrupted_review(tid)
         self.assertEqual(executor.recheck(self.store, tid, checks_only=True)["reason"], "REVIEW_REQUIRED")
 
     def test_stop_between_members_prevents_next_launch(self):

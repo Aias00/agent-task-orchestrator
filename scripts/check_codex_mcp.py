@@ -428,7 +428,11 @@ class Qualification:
 
 
 class EvidenceStore(Store):
-    def _init_schema(self):
+    def __init__(self, db_file: Path) -> None:
+        super().__init__(db_file)
+
+    def _init_schema(self, *, migrate_notifications: bool = False) -> None:
+        # Verification only reads existing evidence databases.
         require(self.db_file.is_file(), 'Missing evidence database')
 
     def _connect(self, *, readonly=False):
