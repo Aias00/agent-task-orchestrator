@@ -323,10 +323,11 @@ type StatusView struct {
 	Criteria             []CriterionEvidence
 	Review               *ReviewReceipt
 	Parent               *ParentSnapshot
-	SurfaceMember        *ChildSnapshot `json:"-"`
-	SurfaceStopped       bool           `json:"-"`
-	SurfaceRun           *RunID         `json:"-"`
-	SurfaceNode          *NodeID        `json:"-"`
+	ParentActivity       *ParentActivitySummary `json:"-"`
+	SurfaceMember        *ChildSnapshot         `json:"-"`
+	SurfaceStopped       bool                   `json:"-"`
+	SurfaceRun           *RunID                 `json:"-"`
+	SurfaceNode          *NodeID                `json:"-"`
 	NodeObservation      *NodeObservation
 	Document             JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`

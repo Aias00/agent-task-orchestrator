@@ -107,6 +107,13 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 	if req.TaskID != b.ID {
 		return out, contract.Error(ports.ErrBindingChanged, &b.ID)
 	}
+	if req.Activity != nil {
+		if req.Operation != ports.OpStatus || h.Node == nil || b.Node == nil || *h.Node != *b.Node {
+			return out, contract.Error(ports.ErrForbidden, &b.ID)
+		}
+		out.Activity = h.Queries.memberActivity(ctx, b, *req.Activity, h.Node)
+		return out, nil
+	}
 	if req.TimelineOptions() != nil {
 		return h.readTimeline(ctx, b.ID, req)
 	}

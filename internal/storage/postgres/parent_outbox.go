@@ -62,18 +62,37 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 	})
 }
 
-func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration) error {
-	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
-		p, err := s.parent(ctx, tx, id, true)
+func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, readers ...ports.ParentActivityReader) error {
+	read := func(tx pgx.Tx, lock bool) (p clusterParent, created, now time.Time, err error) {
+		p, err = s.parent(ctx, tx, id, lock)
 		if err != nil || p.Status != "running" {
+			return
+		}
+		var seconds float64
+		err = tx.QueryRow(ctx, "SELECT created_at,clock_timestamp() FROM ato_cluster.workflows WHERE id=$1", id).Scan(&seconds, &now)
+		return p, record.Time(seconds), now.UTC(), err
+	}
+	var samples []ports.MemberActivity
+	if len(readers) > 0 && readers[0] != nil {
+		var p clusterParent
+		var created, now time.Time
+		if err := s.tx(ctx, true, true, func(tx pgx.Tx) (err error) {
+			p, created, now, err = read(tx, false)
+			return err
+		}); err != nil {
 			return err
 		}
-		var created float64
-		var now time.Time
-		if err := tx.QueryRow(ctx, "SELECT created_at,clock_timestamp() FROM ato_cluster.workflows WHERE id=$1", id).Scan(&created, &now); err != nil {
+		if created.IsZero() || !p.ProgressDue(created, now, interval) {
+			return nil
+		}
+		samples = readers[0](ctx, p.ParentSnapshot)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		p, created, now, err := read(tx, true)
+		if err != nil || created.IsZero() {
 			return err
 		}
-		if !p.CaptureProgress(record.Time(created), now.UTC(), interval) {
+		if !p.CaptureProgress(created, now, interval, samples...) {
 			return nil
 		}
 		return saveParentOutbox(ctx, tx, &p.Parent)

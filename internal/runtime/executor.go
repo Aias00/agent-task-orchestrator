@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"os"
@@ -71,6 +72,7 @@ type execution struct {
 	lastActivity         time.Time
 	verificationDispatch *ports.EventRef
 	verificationUnissued bool
+	goTestKey            ed25519.PrivateKey
 	shutdown             context.Context
 }
 
@@ -262,6 +264,9 @@ func (r *execution) event(ctx context.Context, kind string, value any) error {
 
 func (r *execution) progress(ctx context.Context, stage string) error {
 	r.stage = stage
+	if stage == "verify" && r.goTestKey == nil && r.binding.Task.ParentID != nil && r.binding.Task.Generation != nil {
+		_, r.goTestKey, _ = ed25519.GenerateKey(nil)
+	}
 	doc, err := r.stageDocument("running")
 	if err != nil {
 		return err

@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
@@ -29,14 +30,15 @@ import (
 // LocalQueries completes TaskQueries for standalone local authority. Parent and
 // cluster projections remain on their respective TaskCommands backends.
 type LocalQueries struct {
-	App     *application.Local
-	Parent  *application.ParentCommands
-	Store   *sqlite.Local
-	Git     *gitops.Repository
-	Repos   map[ports.RepoAlias]ports.Repository
-	Auth    ports.Authorizer
-	Runtime string
-	Layout  Layout
+	App        *application.Local
+	Parent     *application.ParentCommands
+	Store      *sqlite.Local
+	Git        *gitops.Repository
+	Repos      map[ports.RepoAlias]ports.Repository
+	Auth       ports.Authorizer
+	Runtime    string
+	Layout     Layout
+	activities activitySamples
 }
 
 var _ ports.TaskQueries = (*LocalQueries)(nil)
@@ -255,6 +257,8 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				return ports.StatusView{}, err
 			}
 			if ch == nil {
+				activity := parentactivity.Summary(p, q.parentActivity(ctx, p), time.Now().UTC())
+				p.Activity = &activity
 				if req.Overview {
 					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p}, nil
 				}

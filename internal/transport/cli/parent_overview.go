@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -46,21 +47,44 @@ func writeParentOverview(out io.Writer, view presentation.ParentOverview) error 
 			counts = append(counts, fmt.Sprintf("%d %s", n, overviewLabel(category)))
 		}
 	}
-	fmt.Fprintf(table, "Children (%d)  %s\n\n", view.ChildCount, strings.Join(counts, ", "))
+	fmt.Fprintf(table, "Children (%d)  %s\n", view.ChildCount, strings.Join(counts, ", "))
+	if activity := view.Activity; activity != nil {
+		fmt.Fprintf(table, "Passed %d/%d\n", activity.Passed, activity.ChildCount)
+		if activity.FullRace+activity.Focused > 0 {
+			fmt.Fprintf(table, "Observed %d full race, %d focused Go tests across %d members", activity.FullRace, activity.Focused, activity.Observed)
+			if latest := parentactivity.LatestTest(*activity); latest != nil {
+				fmt.Fprintf(table, ", latest test with events has %d packages passed", *latest.PackagesPassed)
+			}
+			fmt.Fprintln(table)
+		}
+		if len(activity.Duplicate) > 0 {
+			fmt.Fprintln(table, "Overlapping full race tests in the same worktree")
+		}
+	}
+	fmt.Fprintln(table)
 	fmt.Fprintln(table, "CHILD / ID\tSTATUS\tREASON\tNEXT / OWNER\tWAITING FOR")
+	stages := make(map[ports.TaskID]string)
+	if view.Activity != nil {
+		for _, m := range view.Activity.Members {
+			stages[m.TaskID] = m.Stage
+		}
+	}
 	for _, row := range view.Children {
-		writeOverviewMember(table, row.ChildKey, row)
+		writeOverviewMember(table, row.ChildKey, row, stages[row.TaskID])
 	}
 	if view.FinalAcceptance != nil {
-		writeOverviewMember(table, "Final verifier", *view.FinalAcceptance)
+		writeOverviewMember(table, "Final verifier", *view.FinalAcceptance, stages[view.FinalAcceptance.TaskID])
 	} else {
 		fmt.Fprintln(table, "Final verifier\tunknown")
 	}
 	return table.Flush()
 }
 
-func writeOverviewMember(table io.Writer, name string, row presentation.MemberOverview) {
+func writeOverviewMember(table io.Writer, name string, row presentation.MemberOverview, stage string) {
 	status := row.Status
+	if stage != "" {
+		status += " (" + stage + ")"
+	}
 	if row.Category == "waiting_dependencies" {
 		status += " (dependencies)"
 	}
