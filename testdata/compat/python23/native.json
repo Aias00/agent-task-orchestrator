@@ -1,0 +1,50 @@
+[
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_approval_failure_is_not_success",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceApprovalFailure"],
+    "reason": "The production Go JSONL parser rejects a completed item whose MCP call status failed with an approval error. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_business_denial_is_not_success",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceBusinessDenial"],
+    "reason": "The production Go JSONL parser rejects a completed MCP call with ok=false across structured and text results. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_evidence_store_cannot_write",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceStoreCannotWrite"],
+    "reason": "The same SQLite opener used by Go verification lists an empty tasks table, rejects DELETE with SQLITE_READONLY, and preserves the database hash. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_incomplete_turn_fails",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceIncompleteTurn"],
+    "reason": "The production Go JSONL parser rejects a started turn without a completion marker, including a trailing incomplete turn. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_missing_and_stale_evidence_fail_without_client_invocation",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceMissingAndStalePrecedeClient"],
+    "reason": "The Go verifier returns file-not-found or stale source before the synthetic client can record a call, with a fresh manifest as invocation control. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_prose_is_not_native_tool_evidence",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceProseIsNotToolEvidence"],
+    "reason": "A completed agent message claiming MCP success contributes zero calls, and an ATO-named item from a foreign server fails the identity check. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_raw_event_hash_tamper_fails",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceRawEventHashTamper"],
+    "reason": "The Go verifier rejects raw JSONL modified after recording its SHA-256 digest, leaving that artifact intact. No Python interpreter is required."
+  },
+  {
+    "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_unhashed_artifact_fails",
+    "status": "added-go",
+    "targets": ["internal/nativeevidence::TestNativeEvidenceUnhashedArtifact"],
+    "reason": "The Go verifier rejects a manifest naming all required sessions when a required artifact has no hash, even if the file exists. No Python interpreter is required."
+  }
+]
