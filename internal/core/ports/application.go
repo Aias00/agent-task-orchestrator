@@ -51,10 +51,10 @@ type Mutation struct {
 type ResumeRequest struct {
 	Mutation
 	ReuseWorktree RunID // Explicit local parent continuation of this stopped run.
-	Automatic  bool // Internal repair and historical replay. A durable STOP is never cleared.
-	Force      bool // Local operator explicitly reopens a parked host-check worker.
-	Foreground bool
-	Expected   *ResumeBinding
+	Automatic     bool  // Internal repair and historical replay. A durable STOP is never cleared.
+	Force         bool  // Local operator explicitly reopens a parked host-check worker.
+	Foreground    bool
+	Expected      *ResumeBinding
 }
 
 // ResumeBinding pins a resumed task to the execution the user reviewed.
@@ -412,6 +412,7 @@ type StatusView struct {
 	Quota                     *QuotaStatus                `json:",omitempty"`
 	HostCheckHandoff          *HostCheckGuidance          `json:",omitempty"`
 	Intervention              *InterventionNotice         `json:"-"`
+	FollowThrough             []NoticeFollowThrough       `json:"-"`
 	RetryLineage              *RetryLineage               `json:"retry_lineage,omitempty"`
 	RemoteDelivery            []RemoteDeliveryReceipt     `json:"remote_delivery,omitempty"`
 

@@ -97,13 +97,14 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 				s.CanReadRoute != nil && !s.CanReadRoute(ctx, c, route) {
 				continue
 			}
-			if card.Kind == ports.ParentTask || card.TaskID != card.RootTaskID {
+			if s.Board != nil {
 				current, _, err := s.currentWithGroups(ctx, c, route, groups)
 				if err != nil || current.RawStatus != card.RawStatus || !ports.Equal(current.RunID, card.RunID) ||
 					!ports.Equal(current.Generation, card.Generation) {
 					continue
 				}
 				card.BlockerIncident, card.BlockerBinding = current.BlockerIncident, current.BlockerBinding
+				card.LegacyIncident = current.LegacyIncident
 			}
 			events, _, err := boardNoticeEvents(route, card, nil)
 			if err != nil {
@@ -143,6 +144,13 @@ func (s BoardNotifications) interventionDelivery(ctx context.Context, c ports.Ca
 	card ports.ExecutionCard, event ports.BoardNotice) (ports.InterventionDelivery, error) {
 	out := ports.InterventionDelivery{Destination: string(route.Channel), RouteID: route.ID}
 	receipt, err := s.Store.BoardNotice(ctx, route.ID, event.ID)
+	if ports.Is(err, ports.ErrNotFound) {
+		if prior, found, e := s.legacyBoardEffect(ctx, card, nil, event); e != nil {
+			return out, e
+		} else if found {
+			receipt, err = prior, nil
+		}
+	}
 	if err != nil && !ports.Is(err, ports.ErrNotFound) {
 		return out, err
 	}

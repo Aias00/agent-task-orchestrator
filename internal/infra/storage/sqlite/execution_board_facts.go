@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -317,7 +318,7 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 	return
 }
 
-const boardQuestionFields = `id,task_id,kind,created_at,
+const boardQuestionFields = `id,task_id,kind,created_at,question,reason,
 	(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id
 		AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1),
 	(SELECT json_extract(e.detail_json,'$.occurrence') FROM events e WHERE e.task_id=questions.task_id
@@ -326,7 +327,7 @@ const boardQuestionFields = `id,task_id,kind,created_at,
 func scanBoardQuestion(row scanner) (q ports.Question, err error) {
 	var at float64
 	var occurrence *string
-	if err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &at, &q.RunID, &occurrence); err != nil {
+	if err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &at, &q.Text, &q.Reason, &q.RunID, &occurrence); err != nil {
 		return
 	}
 	q.OpenedAt = record.Time(at)
@@ -376,6 +377,10 @@ func boardBoundProduct(t taskRow, run *ports.RunID) *ports.Product {
 func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
 	f.Title = boardTitle(r.Spec.Contract.Objective)
 	f.HostCheck = r.hostCheck
+	if r.settled && !r.Stop && r.Summary.State == "blocked" && r.stage != nil &&
+		r.Summary.Blocker != nil && *r.Summary.Blocker == f.RawReason && record.Equal(r.active, f.RunID) {
+		f.NoticeEvidence = notice.Settled(record.Document(*r.stage), f.RunID, f.RawReason)
+	}
 	if n := r.intervention; n != nil && record.Equal(n.RunID, f.RunID) && record.Equal(n.Generation, f.Generation) {
 		f.Intervention = n
 	}
@@ -591,7 +596,7 @@ func (r boardLocalRow) applyQuestions(instance ports.InstanceID, f *ports.Execut
 			boardGap(f, instance, &q.OpenedAt, "question_occurrence_unavailable")
 		}
 		for _, item := range items {
-			f.Questions = append(f.Questions, ports.ExecutionQuestion{Item: item})
+			f.Questions = append(f.Questions, ports.ExecutionQuestion{Item: item, Topic: notice.DecisionTopic(q)})
 		}
 	}
 	if f.RawStatus == "waiting_input" && len(f.Questions) == 0 {

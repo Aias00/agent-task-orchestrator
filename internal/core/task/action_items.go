@@ -7,14 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
-	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
-const ActionObservationTTL = 90 * time.Second
+const ActionObservationTTL = ports.ActionObservationTTL
 
 // TerminalState reports states that no longer admit automatic recovery or
 // action-item generation. Their failure and execution records remain audit
@@ -113,6 +112,19 @@ func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports
 		rows = append(rows, item)
 	}
 	return rows
+}
+
+func AppendFollowThroughItem(rows []ports.ActionItem, base ports.ActionItem, f ports.NoticeFollowThrough) []ports.ActionItem {
+	if !f.Current || base.TaskID != f.TaskID || !ports.Equal(base.RunID, f.RunID) || !ports.Equal(base.Generation, f.Generation) {
+		return rows
+	}
+	switch f.State {
+	case ports.FollowPending, ports.FollowClaimed, ports.FollowDiagnosing:
+		base.Type, base.ID, base.FollowThrough = ports.ActionNoticeFollowThrough, f.ID, &f
+		return append(rows, base)
+	default:
+		return rows
+	}
 }
 
 // The observation comes from the mutation authority. Keep its opaque ID

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -85,6 +86,9 @@ func deliverBoardCodex(ctx context.Context, s application.BoardNotifications, c 
 		return err
 	}
 	body := fmt.Sprintf("ATO %s · %s\n%s", intent.TaskID, intent.Kind, intent.Path)
+	if summary := notice.DeliverySummary(intent); summary != "" {
+		body = fmt.Sprintf("ATO %s\n任务 %s · %s", summary, intent.TaskID, intent.Path)
+	}
 	if intent.Kind == ports.BoardNoticeStalled {
 		body = fmt.Sprintf("ATO %s 的运行 %s 仍存活，长时间无可见进展。\n%s", intent.TaskID, *intent.RunID, intent.Path)
 	}

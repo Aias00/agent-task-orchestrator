@@ -462,6 +462,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		})
 	case ports.OpReceiptAck:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
+			if action, ok := args["follow_through"].(string); ok {
+				return c.ReceiptAck(ctx, caller, ports.ReceiptAckRequest{
+					ParentID: ports.TaskID(args["task_id"].(string)), Key: ports.RequestKey(args["request_id"].(string)),
+					FollowThrough: &ports.FollowThroughReceipt{Action: ports.FollowThroughAction(action), Occurrence: args["occurrence_id"].(string)},
+				})
+			}
 			cursor := args["cursor"].(int64)
 			return c.ReceiptAck(ctx, caller, ports.ReceiptAckRequest{
 				ParentID:  ports.TaskID(args["task_id"].(string)),

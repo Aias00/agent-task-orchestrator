@@ -226,7 +226,7 @@ func (r *Repository) RepairLanding(ctx context.Context, wt ports.Worktree, prior
 		round = plan.Round
 	}
 	if round >= min(3, max(1, spec.Contract.MaxAttempts)) {
-		return false, failure(ports.ErrLandingRepairBlocked, "landing repair budget exhausted")
+		return false, failure(ports.ErrLandingRepairBlocked, ports.LandingBudgetExhausted)
 	}
 	if prior != nil {
 		current, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)

@@ -12,13 +12,16 @@ import (
 // A failed observation is not permission to withdraw a pinned product.
 // Keep the first cause across driver restarts, independently of worker budgets.
 type revalidation struct {
-	First    ports.ErrorCode `json:"first_error"`
-	Step     string          `json:"first_step"`
-	Since    time.Time       `json:"since"`
-	Last     ports.ErrorCode `json:"last_error"`
-	LastStep string          `json:"last_step"`
-	Failures int             `json:"failures"`
-	Next     *time.Time      `json:"next,omitempty"`
+	First      ports.ErrorCode   `json:"first_error"`
+	Step       string            `json:"first_step"`
+	Since      time.Time         `json:"since"`
+	Last       ports.ErrorCode   `json:"last_error"`
+	LastStep   string            `json:"last_step"`
+	Failures   int               `json:"failures"`
+	Next       *time.Time        `json:"next,omitempty"`
+	Run        *ports.RunID      `json:"run_id,omitempty"`
+	Generation *ports.Generation `json:"generation,omitempty"`
+	Product    ports.ProductID   `json:"product_id,omitempty"`
 }
 
 func retryableRead(reason ports.ErrorCode) bool {
@@ -44,6 +47,10 @@ func (e *Engine) unconfirmed(ctx context.Context, c *checkpoint, name, step stri
 	}
 	if failure.Failures == 0 {
 		failure = revalidation{First: reason, Step: step, Since: now}
+	}
+	child := c.child(name)
+	if child.Artifact != nil {
+		failure.Run, failure.Generation, failure.Product = child.RunID, &child.Generation, child.Artifact.ProductID
 	}
 	failure.Failures++
 	failure.Last, failure.LastStep, failure.Next = reason, step, nil

@@ -177,7 +177,7 @@ func (s *Local) SaveProgress(ctx context.Context, p ports.RunProgress) error {
 					return record.Error(ports.ErrInvalidEvidence)
 				}
 				return s.saveWorkerActivity(ctx, tx, p.Run, p.Event.Detail)
-			case "retry_predecessor", "retry_replacement", "retry_failure_delivery":
+			case "retry_predecessor", "retry_replacement", "retry_failure_delivery", followThroughEvent:
 				return record.Error(ports.ErrInvalidEvidence)
 			}
 			if _, e = s.event(ctx, tx, p.Run.Task.ID, &p.Run.RunID, p.Event.Kind, p.Event.Detail); e != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 )
 
 var (
@@ -307,6 +308,8 @@ func (s BoardNotifications) Receipt(ctx context.Context, c ports.Caller, routeID
 		if !current {
 			return ports.BoardNotice{}, contract.Error(ports.ErrStaleRequest, nil)
 		}
+		notice.Summary = routedSummary(card, notice)
+		notice.InvalidSummary = false
 	}
 	return notice, nil
 }
@@ -340,6 +343,8 @@ func (s BoardNotifications) Begin(ctx context.Context, c ports.Caller, channel p
 	// Old pending rows may predate incident correlation. Bind at send intent
 	// using the current view, then require the same binding at verification.
 	next.Incident = occurrenceIncident(card, notice)
+	next.Summary = routedSummary(card, next)
+	next.InvalidSummary = false
 	next.Attempt, err = contract.NewID("claim")
 	if err != nil {
 		return ports.BoardNotice{}, err
@@ -538,6 +543,15 @@ func (s BoardNotifications) currentWithGroups(ctx context.Context, c ports.Calle
 		return out, nil, contract.Error(ports.ErrNotFound, nil)
 	}
 	card.BlockerIncident, card.BlockerBinding = boardBlockerIncident(group, card)
+	card.LegacyIncident, _ = blockerIncident(group, card, true)
+	// boardBlockerIncident already checked member visibility and its current
+	// run and generation. Never search the group by reason alone.
+	if card.BlockerIncident != "" && card.BlockerBinding != nil && card.BlockerBinding.TaskID != card.TaskID {
+		member, _, ok := notificationCard(group, card.BlockerBinding.TaskID)
+		if ok && member.RawReason == card.RawReason {
+			card.NoticeEvidence = member.NoticeEvidence
+		}
+	}
 	if operatorGroup != nil {
 		other, _, visible := notificationCard(*operatorGroup, route.Task)
 		if visible && ports.Equal(card.RunID, other.RunID) && ports.Equal(card.Generation, other.Generation) {
@@ -548,6 +562,10 @@ func (s BoardNotifications) currentWithGroups(ctx context.Context, c ports.Calle
 }
 
 func boardBlockerIncident(group ports.ExecutionBoardGroup, card ports.ExecutionCard) (ports.SHA256, *ports.ExecutionBinding) {
+	return blockerIncident(group, card, false)
+}
+
+func blockerIncident(group ports.ExecutionBoardGroup, card ports.ExecutionCard, legacy bool) (ports.SHA256, *ports.ExecutionBinding) {
 	if card.DisplayPhase != ports.PhaseBlocked || card.StopFence || card.RootTaskID == "" {
 		return "", nil
 	}
@@ -574,7 +592,11 @@ func boardBlockerIncident(group ports.ExecutionBoardGroup, card ports.ExecutionC
 		if card.RunID == nil {
 			return "", nil
 		}
-		incident, _ := contract.Digest([]any{card.TaskID, card.RunID, card.RawStatus, card.RawReason})
+		facts := []any{card.TaskID, card.RunID, card.RawStatus, card.RawReason}
+		if !legacy {
+			facts = blockerIncidentFacts(card, facts)
+		}
+		incident, _ := contract.Digest(facts)
 		return incident, nil
 	}
 	if card.Generation == nil || card.ControlEpoch == nil {
@@ -584,8 +606,19 @@ func boardBlockerIncident(group ports.ExecutionBoardGroup, card ports.ExecutionC
 	if card.RunID == nil && card.PhaseSince != nil {
 		parts = append(parts, card.PhaseSince.UTC().Format(time.RFC3339Nano))
 	}
+	if !legacy {
+		parts = blockerIncidentFacts(card, parts)
+	}
 	incident, _ := contract.Digest(parts)
 	return incident, &card.ExecutionBinding
+}
+
+func blockerIncidentFacts(card ports.ExecutionCard, occurrence []any) []any {
+	opened := ""
+	if card.PhaseSince != nil {
+		opened = card.PhaseSince.UTC().Format(time.RFC3339Nano)
+	}
+	return append(occurrence, notice.BlockerSignal(card.RawReason, card.NoticeEvidence), card.Responsible, opened)
 }
 
 func notificationCard(group ports.ExecutionBoardGroup, id ports.TaskID) (ports.ExecutionCard, *ports.ExecutionCard, bool) {
@@ -613,6 +646,11 @@ func (s BoardNotifications) materialize(ctx context.Context, c ports.Caller, rou
 		if !s.canDisclose(ctx, c, route, event) {
 			continue
 		}
+		if _, legacy, err := s.legacyBoardEffect(ctx, card, final, event); err != nil {
+			return nil, err
+		} else if legacy {
+			continue
+		}
 		entry, err := s.Store.PutBoardNotice(ctx, event)
 		if err != nil {
 			return nil, err
@@ -625,6 +663,8 @@ func (s BoardNotifications) materialize(ctx context.Context, c ports.Caller, rou
 			return nil, err
 		}
 		if delay == "" {
+			entry.Summary = event.Summary
+			entry.InvalidSummary = false
 			pending = append(pending, entry)
 		}
 	}
@@ -637,7 +677,20 @@ func (s BoardNotifications) currentBoardNotice(ctx context.Context, c ports.Call
 		return false, err
 	}
 	for _, event := range events {
-		if event.ID == notice.ID && (notice.State == ports.BoardNoticePending || event.Incident == notice.Incident) {
+		matches := event.ID == notice.ID && (notice.State == ports.BoardNoticePending || event.Incident == notice.Incident)
+		if !matches && notice.State != ports.BoardNoticePending && card.LegacyIncident != "" && notice.Incident == card.LegacyIncident {
+			legacy, _ := boardNoticeID(card, final, event, false)
+			matches = legacy == notice.ID
+			if matches {
+				event.ID = notice.ID
+			}
+		}
+		if matches {
+			// A send intent with a summary is tied to that exact projection.
+			// Older attempts have no summary and keep their original binding.
+			if notice.State != ports.BoardNoticePending && (notice.InvalidSummary || notice.Summary != "" && notice.Summary != event.Summary) {
+				return false, nil
+			}
 			delay, err := s.deliveryDelay(ctx, c, route, card, event)
 			return delay == "", err
 		}
@@ -685,6 +738,16 @@ func (s BoardNotifications) deliveryDelay(ctx context.Context, c ports.Caller, r
 		if claimed || err != nil {
 			return "SAME_DESTINATION_INCIDENT", err
 		}
+		if card.LegacyIncident != "" && card.LegacyIncident != event.Incident {
+			old := event
+			old.Incident = card.LegacyIncident
+			// A retained legacy intent has no facts digest. Preserve the
+			// prior destination claim for its original run/checkpoint.
+			claimed, err = ledger.BoardIncidentClaimed(ctx, route, old)
+			if claimed || err != nil {
+				return "SAME_DESTINATION_INCIDENT", err
+			}
+		}
 	}
 	if intervention || route.Channel == ports.ChannelCodex && budget {
 		if n := card.Intervention; n != nil && (n.Event == event.Kind || budget && n.Event == ports.BoardNoticeBlocked) {
@@ -724,6 +787,30 @@ func reviewBudgetEvent(card ports.ExecutionCard, event ports.BoardNotice) bool {
 		}
 	}
 	return false
+}
+
+func routedSummary(card ports.ExecutionCard, event ports.BoardNotice) string {
+	reason := event.Reason
+	if reviewBudgetEvent(card, event) {
+		reason = "REVIEW_CHANGES_REQUESTED"
+	}
+	if event.Kind == ports.BoardNoticeBlocked && card.RawStatus == "integration_conflict" && reason == "" {
+		reason = "INTEGRATION_CONFLICT"
+	}
+	facts := card.NoticeEvidence
+	if event.Kind == ports.BoardNoticeAcceptance && (card.ChecksPassedAt == nil || card.ChecksPassedAt.IsZero() ||
+		card.ProductID == "" || card.ProductID != event.ProductID) {
+		facts.Checks = ""
+	}
+	if event.Kind == ports.BoardNoticeQuestion {
+		for _, q := range card.Questions {
+			if q.OccurrenceID != "" && q.OccurrenceID == event.OccurrenceID {
+				facts.Decision = q.Topic
+				break
+			}
+		}
+	}
+	return notice.RouteSummary(event.Kind, reason, facts)
 }
 
 func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard) ([]ports.BoardNotice, bool, error) {
@@ -767,6 +854,7 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 				event.Reason = card.Reason
 			}
 		}
+		event.Summary = routedSummary(card, event)
 		event.Incident = occurrenceIncident(card, event)
 		events = append(events, event)
 	}
@@ -804,21 +892,44 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 	}
 	for i := range events {
 		event := &events[i]
-		// The parent completion uses the final settlement binding even during
-		// notifying so that release at completed preserves the same dedupe key.
-		binding := event.ExecutionBinding
-		if event.Kind == ports.BoardNoticeCompleted && card.Kind == ports.ParentTask && final != nil {
-			binding = final.ExecutionBinding
-		}
-		revision := ""
-		if event.Kind != ports.BoardNoticeCompleted && event.Kind != ports.BoardNoticeQuestion && event.Kind != ports.BoardNoticeStalled && card.PhaseSince != nil {
-			revision = card.PhaseSince.UTC().String()
-		}
-		digest, err := contract.Digest([]any{route.ID, event.Kind, binding.TaskID, binding.RunID, binding.Generation, event.ProductID, event.OccurrenceID, event.Reason, revision})
+		id, err := boardNoticeID(card, final, *event, true)
 		if err != nil {
 			return nil, false, err
 		}
-		event.ID = string(digest)
+		event.ID = id
 	}
 	return events, card.DisplayPhase != ports.PhaseNotifying, nil
+}
+
+func boardNoticeID(card ports.ExecutionCard, final *ports.ExecutionCard, event ports.BoardNotice, signal bool) (string, error) {
+	// Parent completion keeps the final settlement binding while notifying.
+	binding := event.ExecutionBinding
+	if event.Kind == ports.BoardNoticeCompleted && card.Kind == ports.ParentTask && final != nil {
+		binding = final.ExecutionBinding
+	}
+	revision := ""
+	if event.Kind != ports.BoardNoticeCompleted && event.Kind != ports.BoardNoticeQuestion && event.Kind != ports.BoardNoticeStalled && card.PhaseSince != nil {
+		revision = card.PhaseSince.UTC().String()
+	}
+	identity := []any{event.RouteID, event.Kind, binding.TaskID, binding.RunID, binding.Generation, event.ProductID, event.OccurrenceID, event.Reason, revision}
+	if signal && event.Incident != "" && (event.Kind == ports.BoardNoticeBlocked || event.Kind == ports.BoardNoticeFailed) {
+		identity = append(identity, event.Incident)
+	}
+	digest, err := contract.Digest(identity)
+	return string(digest), err
+}
+
+func (s BoardNotifications) legacyBoardEffect(ctx context.Context, card ports.ExecutionCard, final *ports.ExecutionCard, event ports.BoardNotice) (ports.BoardNotice, bool, error) {
+	if event.Incident == "" || event.Kind != ports.BoardNoticeBlocked && event.Kind != ports.BoardNoticeFailed {
+		return ports.BoardNotice{}, false, nil
+	}
+	id, err := boardNoticeID(card, final, event, false)
+	if err != nil || id == event.ID {
+		return ports.BoardNotice{}, false, err
+	}
+	old, err := s.Store.BoardNotice(ctx, event.RouteID, id)
+	if ports.Is(err, ports.ErrNotFound) {
+		return ports.BoardNotice{}, false, nil
+	}
+	return old, old.State == ports.BoardNoticeSent || old.State == ports.BoardNoticeUncertain, err
 }

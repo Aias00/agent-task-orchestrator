@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -53,9 +54,11 @@ const (
 // BoardNotice is a bounded disclosure. External consumers use ID as the
 // delivery idempotency key and Attempt to bind a confirmation to Begin.
 type BoardNotice struct {
-	ID      string          `json:"delivery_id"`
-	RouteID string          `json:"route_id"`
-	Kind    BoardNoticeKind `json:"kind"`
+	Summary        string          `json:"summary,omitempty"`
+	InvalidSummary bool            `json:"-"`
+	ID             string          `json:"delivery_id"`
+	RouteID        string          `json:"route_id"`
+	Kind           BoardNoticeKind `json:"kind"`
 	ExecutionBinding
 	ProductID     ProductID                `json:"product_id,omitempty"`
 	Settlement    *ExecutionProductBinding `json:"settlement,omitempty"`
@@ -69,6 +72,25 @@ type BoardNotice struct {
 	Path          string                   `json:"path"`
 	UpdatedAt     *time.Time               `json:"updated_at,omitempty"`
 	DeliveryIssue ErrorCode                `json:"delivery_issue,omitempty"`
+}
+
+// UnmarshalJSON isolates the optional projection without relaxing the route,
+// occurrence, product, or delivery fields. A damaged intent is not a legacy
+// intent: it may be confirmed but cannot pass pre-send verification.
+func (n *BoardNotice) UnmarshalJSON(raw []byte) error {
+	type wire BoardNotice
+	var row struct {
+		wire
+		Summary json.RawMessage `json:"summary"`
+	}
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return err
+	}
+	*n = BoardNotice(row.wire)
+	if len(row.Summary) > 0 && (len(row.Summary) > 4096 || row.Summary[0] != '"' || json.Unmarshal(row.Summary, &n.Summary) != nil) {
+		n.Summary, n.InvalidSummary = "", true
+	}
+	return nil
 }
 
 // BoardNotificationStore persists routes and arbitrates transitions. Advance

@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
@@ -176,6 +177,14 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	_ = fields.Set("execution", map[string]any{"state": state, "verified": idle || state == "running", "stop_requested": row.Stop, "run_id": runID})
 	_ = fields.Set("execution_policy", ports.ObserverOnly)
 	_ = fields.Set("execution_deadline", nil)
+	// The authority stores Document only. Carry the bounded settlement, never
+	// the node's raw stage, and discard any earlier checkpoint on a retry.
+	delete(fields, "notice_evidence")
+	if idle && !row.Stop && out.Task.State == "blocked" && out.Run != nil && out.Run.Binding.Task.ID == b.ID {
+		if facts := notice.RunFacts(out.Run, out.Task.Blocker); facts.Reason != "" {
+			_ = fields.Set("notice_evidence", notice.Observation{Run: *runID, Evidence: facts})
+		}
+	}
 	if out.Intervention != nil {
 		_ = fields.Set("intervention_notice", out.Intervention)
 	}
