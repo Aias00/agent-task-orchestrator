@@ -231,6 +231,7 @@ async function projectDetail(panel, project, filter = { layout: "list" }) {
     field("经办人", "assignee", filter.assignee, "text", false),
   ];
   panel.append(el("h2", project.name), form(filters, "应用筛选", f => show(projectDetail, project, Object.fromEntries(f))));
+  panel.append(insightsPanel(path));
   const [saved, members, templates] = await Promise.all([
     optional(path + "/views", { items: [] }), optional(path + "/members", []), optional(path + "/templates", { items: [] }),
   ]);
@@ -348,10 +349,21 @@ async function issueDetail(panel, id) {
   panel.append(el("h2", issue.title), styled("p", "body", issue.objective),
     styled("p", "muted", [stages[issue.stage], issue.assignee, issue.priority, issue.due, ...(issue.labels || [])].filter(Boolean).join(" · ")));
   const members = await optional(projectPath(issue.project_id) + "/members", []);
+  panel.append(insightsPanel(path));
   const edit = writable && members.length;
   if (edit) issueForms(panel, issue, members);
   const tasks = el("section", "", el("h3", "任务、依赖与证据"));
   const events = el("section", "", el("h3", "时间线"));
+  const history = el("div");
+  const sources = styled("div", "columns");
+  const addEvent = (entry, at) => {
+    const time = Date.parse(at);
+    entry.dataset.time = String(time);
+    const next = [...history.children].find(candidate => Number(candidate.dataset.time) > time);
+    if (next) history.insertBefore(entry, next);
+    else history.append(entry);
+  };
+  events.append(sources, history);
   panel.append(tasks, events);
   const links = await request(path + "/task-links");
   if (!links.length) tasks.append(el("p", "尚无可见的任务。"));
@@ -361,15 +373,122 @@ async function issueDetail(panel, id) {
     const block = el("article", "", el("h3", item.purpose), graph(view));
     for (const row of [view.task, ...(view.members || [])]) {
       block.append(taskRow(issue, item, row, Boolean(members.length), row === view.task ? view.details : null));
+      if (row.kind !== "parent") sources.append(executionTimeline(taskPath(id, item.root_task_id), item.root_task_id, row, addEvent));
     }
     tasks.append(block);
   }
   const page = async (cursor = "") => {
     const timeline = await request(path + "/timeline" + query({ cursor }));
-    for (const event of timeline.items) events.append(eventRow(issue, event));
+    for (const event of timeline.items) addEvent(eventRow(issue, event), event.at);
     if (timeline.has_more) more(events, () => page(timeline.next_cursor));
   };
   await page();
+}
+
+const unknown = value => value ?? "未知";
+const formatMoney = (currency, amount) => currency + " " + amount.toLocaleString("zh-CN", { maximumSignificantDigits: 8 });
+const runtimeEventNames = {
+  worker_started: "执行开始", worker_dispatch_open: "派发已登记", worker_dispatch_resolved: "派发已核对",
+  worker_finished: "执行结束", worker_failure_evidence: "执行失败", runtime_incident: "运行故障",
+  checks_finished: "检查结束", checks_snapshot_changed: "检查结果更新", review_turn_recorded: "审阅回执",
+  task_input_snapshot: "输入快照", task_input_offer: "已提供输入", native_input_ack: "执行端确认输入",
+  worker_input_provided: "已提供输入", task_input_covered: "产物覆盖输入", runtime_reconciliation: "运行状态核对",
+  native_turn_started: "会话执行开始", native_turn_terminal: "会话执行结束",
+};
+
+function insightsPanel(path) {
+  const output = el("div");
+  const load = async (filters, cursor = "") => {
+    const report = await request(path + "/insights" + query({ ...filters, cursor }));
+    const page = el("section");
+    const summary = report.summary;
+    page.append(el("p", "运行 " + summary.runs + " · 失败 " + summary.failed_runs + " · 故障事件 " + summary.incident_events),
+      el("p", "已计量输入 " + summary.observed_input_tokens + " · 输出 " + summary.observed_output_tokens +
+        " · 输入或输出缺失 " + summary.unknown_usage_runs + " · 成本未知 " + summary.unknown_cost_runs));
+    for (const [label, values] of [["已记录费用", summary.observed_native_cost], ["预估费用", summary.estimated_cost]]) {
+      if (values) page.append(el("p", label + " · " + Object.entries(values).map(([c, v]) => formatMoney(c, v)).join("、") +
+        (label === "预估费用" ? " · 价目 " + report.price_version : "")));
+    }
+    if (report.incomplete || report.has_more) {
+      page.append(styled("p", "muted", "汇总覆盖当前读取的记录。部分任务还可续读，或其运行证据暂不可用。"));
+    }
+    const states = Object.entries(report.visible_task_states);
+    if (states.length) page.append(el("p", "可见任务 · " + states.map(([state, count]) => state + " " + count).join(" · ")));
+    if (report.node_capacity === null && path.startsWith("/projects/")) {
+      page.append(styled("p", "muted", "节点容量未知。"));
+    }
+    for (const n of report.node_capacity || []) {
+      page.append(el("p", n.node_id + " · " + (n.current && n.ready ? "可调度" : "不可调度") + " · 可用 " +
+        unknown(n.available) + " / " + n.slots + " · 保留 " + unknown(n.reserved) +
+        " · 最近核验 " + (n.observed_at ? new Date(n.observed_at).toLocaleString() : "未知")));
+    }
+    if (Object.keys(report.agents).length) {
+      page.append(group("按 Agent 汇总", ...Object.entries(report.agents).map(([agent, s]) =>
+        el("p", (agent || "未记录 Agent") + " · 运行 " + s.runs + " · 失败 " + s.failed_runs +
+          " · 已计量输入 " + s.observed_input_tokens + " · 输出 " + s.observed_output_tokens))));
+    }
+    for (const row of report.tasks) {
+      if (row.evidence_unavailable) page.append(styled("p", "muted", row.task_id + " · " + row.evidence_unavailable));
+      if (row.next_run_cursor !== undefined) {
+        const task = taskPath(row.issue_id, row.root_task_id);
+        const child = row.task_id === row.root_task_id ? "" : row.task_id;
+        const rest = el("div");
+        const read = async cursor => {
+          const result = await request(task + query({ operation: "evidence", section: "run_usage", child_task_id: child, cursor }));
+          rest.append(...result.runs.filter(r => (!filters.run_id || r.run_id === filters.run_id) &&
+            (!filters.agent || [r.provider, r.model].filter(Boolean).join("/") === filters.agent))
+            .map(r => insightRunCard({ ...r, task_id: row.task_id })));
+          if (result.next_cursor !== null) more(rest, () => read(result.next_cursor));
+        };
+        more(rest, () => read(row.next_run_cursor));
+        page.append(group("更多运行 · " + row.task_id, rest));
+      }
+    }
+    page.append(styled("div", "cards", "", ...report.runs.map(insightRunCard)));
+    output.append(page);
+    if (report.has_more) more(output, () => load(filters, report.next_cursor));
+  };
+  const loadFresh = async filters => {
+    output.replaceChildren();
+    await load(filters);
+  };
+  return group("运行、用量与故障",
+    form([field("Agent（provider 或 provider/model）", "agent", "", "text", false),
+      field("运行 ID", "run_id", "", "text", false)], "查看用量", f => loadFresh(Object.fromEntries(f))), output);
+}
+
+function insightRunCard(r) {
+  const price = r.native_cost !== null && r.native_cost !== undefined
+    ? formatMoney(r.currency, r.native_cost)
+    : r.estimate ? formatMoney(r.estimate.currency, r.estimate.amount) + " · 估算 · " + r.estimate.price_version : "未知";
+  return el("article", "", el("h3", r.agent || [r.provider, r.model].filter(Boolean).join("/") || "未记录 Agent"),
+    link(r.task_id, "/tasks/" + enc(r.task_id)), el("p", r.run_id),
+    el("p", [r.state, r.failure].filter(Boolean).join(" · ")),
+    el("p", "输入 " + unknown(r.input_tokens) + " · 输出 " + unknown(r.output_tokens) +
+      " · 缓存读 " + unknown(r.cache_read_tokens) + " · 缓存写 " + unknown(r.cache_write_tokens)),
+    r.total_tokens != null || r.reasoning_tokens != null
+      ? el("p", "报告总量 " + unknown(r.total_tokens) + " · 推理 " + unknown(r.reasoning_tokens)) : null,
+    el("p", "成本 " + price + " · 耗时 " + (r.elapsed_seconds == null ? "未知" : Math.round(r.elapsed_seconds) + " 秒") +
+      " · 故障事件 " + r.incident_events));
+}
+
+function executionTimeline(path, root, row, addEvent) {
+  const child = row.task_id === root ? "" : row.task_id;
+  const feedback = styled("p", "muted");
+  let cursor = "";
+  const read = async () => {
+    const hostPage = await request(path + query({ operation: "evidence", section: "execution_timeline", child_task_id: child, cursor }));
+    for (const event of hostPage.events) {
+      const caption = runtimeEventNames[event.kind] || event.kind;
+      addEvent(el("article", "", el("h3", caption), link(row.name || row.task_id, "/tasks/" + enc(row.task_id)),
+        styled("p", "muted", [new Date(event.at).toLocaleString(), event.run_id].filter(Boolean).join(" · "))), event.at);
+    }
+    cursor = String(hostPage.next_cursor);
+    feedback.textContent = hostPage.has_more ? "还有记录可读取。" : hostPage.events.length ? "已读取到当前记录。" : "没有新记录。";
+    update.textContent = hostPage.has_more ? "加载更多" : "从上次位置更新";
+  };
+  const update = button("读取执行时间线", read);
+  return group("执行时间线 · " + (row.name || row.task_id), feedback, update);
 }
 
 function issueForms(parent, issue, members) {

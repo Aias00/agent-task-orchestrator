@@ -207,6 +207,7 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.App.Authorization = trust
 	s.Queries.Auth, s.Queries.Repos = trust, cfg.Repositories
 	s.Gateway.Backend.Authorizer = trust
+	s.Gateway.Backend.Pricing = cfg.InsightPricing
 	s.stripLauncherCredentials(cfg.CredentialNames)
 	s.ConfigureProjectTasks(cfg)
 	return nil

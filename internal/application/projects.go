@@ -215,6 +215,17 @@ func (a *Projects) projectRole(tx ports.ProjectReadTx, caller ports.Caller, proj
 	return nil
 }
 
+func (a *Projects) ProjectForInsights(ctx context.Context, c ports.Caller, id ports.ProjectID) (out ports.Project, err error) {
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := a.projectRole(tx, c, id, ports.IssueRead); err != nil {
+			return err
+		}
+		out, err = tx.Project(id)
+		return err
+	})
+	return
+}
+
 func (a *Projects) SetProjectMember(ctx context.Context, caller ports.Caller, key ports.RequestKey,
 	m ports.ProjectMembership) (out ports.ProjectMembership, err error) {
 	if m.Role != ports.ProjectAdmin && m.Role != ports.ProjectMember && m.Role != ports.ProjectGuest {

@@ -40,6 +40,7 @@ type Config struct {
 	MaxBodyBytes    int64
 	Principals      map[ports.PrincipalID]Principal
 	Repositories    map[ports.RepoAlias]ports.Repository
+	InsightPricing  ports.InsightPricing
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.

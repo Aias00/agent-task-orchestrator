@@ -45,7 +45,8 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	allowed := w.cfg.allows(r.message, r.repo)
-	if allowed && r.outcome == "status_surface" && !w.cfg.routes[r.chat].taskIDs[r.taskID] {
+	route, _ := w.cfg.messageRoute(r.message)
+	if allowed && r.outcome == "status_surface" && !route.taskIDs[r.taskID] {
 		matches, err := w.store.bindings(ctx, control{message: r.message, repo: r.repo}, r.taskID, true)
 		if err != nil {
 			return false, err
@@ -102,7 +103,8 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		if err != nil {
 			return err
 		}
-		grantedStatus := c.kind == statusCommand && w.cfg.taskWebURL != "" && w.cfg.routes[c.chat].taskIDs[id]
+		route, _ := w.cfg.messageRoute(c.message)
+		grantedStatus := c.kind == statusCommand && w.cfg.taskWebURL != "" && route.taskIDs[id]
 		if len(matches) > 1 || (!grantedStatus && (len(matches) != 1 || !matches[0].accepted())) || len(parent) > 1 ||
 			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
 			return finish(unresolved(c))

@@ -602,7 +602,7 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
 			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, err
-		case "usage", "incidents":
+		case "usage", "incidents", "run_usage", "execution_timeline":
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)
@@ -621,6 +621,11 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if section == string(ports.EvidenceRunUsage) || section == string(ports.EvidenceTimeline) {
+		if string(data.Evidence.Section) != section || !record.Equal(data.Evidence.Target.Generation, b.Generation) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	if section == string(ports.EvidenceExecution) && ch != nil {
 		if data.Evidence.Section != ports.EvidenceExecution {

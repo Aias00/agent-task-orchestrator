@@ -109,7 +109,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
+		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	_, isWorkbench := catalog.WorkbenchFields[op]
 	if action == "serve" || action == "mcp" || action == "scheduler" || isWorkbench {
 		repo, err := cfg.Store.OpenProjects(ctx, false)

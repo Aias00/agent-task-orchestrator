@@ -239,11 +239,14 @@ const (
 	EvidenceRuntime   EvidenceSection = "runtime"
 	EvidenceUsage     EvidenceSection = "usage"
 	EvidenceIncidents EvidenceSection = "incidents"
+	EvidenceRunUsage  EvidenceSection = "run_usage"
+	EvidenceTimeline  EvidenceSection = "execution_timeline"
 )
 
 type EvidenceRequest struct {
 	Target        TaskTarget
 	Section       *EvidenceSection
+	Run           *RunID // Optional exact history selection for EvidenceRunUsage.
 	Cursor        *int64
 	Limit         *int
 	Stat          bool

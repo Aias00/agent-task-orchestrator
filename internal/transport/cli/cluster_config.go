@@ -57,14 +57,19 @@ func readConfig(path string, dst any) error {
 }
 
 type listenerPolicy struct {
-	AllowedHosts   []string `json:"allowed_hosts"`
-	AllowedOrigins []string `json:"allowed_origins"`
-	MaxBodyBytes   int64    `json:"max_body_bytes"`
+	AllowedHosts   []string             `json:"allowed_hosts"`
+	AllowedOrigins []string             `json:"allowed_origins"`
+	MaxBodyBytes   int64                `json:"max_body_bytes"`
+	InsightPricing ports.InsightPricing `json:"insight_pricing,omitempty"`
 }
 
 func (p listenerPolicy) boundary() (auth.Config, error) {
 	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
 	cfg := auth.Config{AllowedHosts: map[string]bool{}, AllowedOrigins: map[string]bool{}, MaxBodyBytes: p.MaxBodyBytes}
+	if !validInsightPricing(p.InsightPricing) {
+		return cfg, bad
+	}
+	cfg.InsightPricing = p.InsightPricing
 	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = 1 << 20
 	}

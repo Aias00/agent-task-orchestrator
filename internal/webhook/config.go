@@ -36,6 +36,7 @@ type config struct {
 	ATOTokenEnv string                 `json:"ato_token_env"`
 	Feishu      feishuConfig           `json:"feishu"`
 	Routes      map[string]routeConfig `json:"routes"`
+	Telegram    *telegramConfig        `json:"telegram,omitempty"`
 }
 
 type feishuConfig struct {
@@ -51,6 +52,7 @@ type routeConfig struct {
 	SenderOpenIDs []string        `json:"sender_open_ids"`
 	TaskIDs       []string        `json:"task_ids,omitempty"`
 	Repo          string          `json:"repo"`
+	Node          string          `json:"node,omitempty"`
 	Spec          json.RawMessage `json:"spec"`
 }
 
@@ -63,12 +65,14 @@ type settings struct {
 	feishu       feishuAdapter
 	feishuSecret string
 	routes       map[string]route
+	telegram     *telegramSettings
 }
 
 type route struct {
 	senders   map[string]bool
 	taskIDs   map[string]bool
 	repo      string
+	node      string
 	spec      map[string]json.RawMessage
 	worker    map[string]json.RawMessage
 	objective string
@@ -119,13 +123,23 @@ func compileSettings(cfg config) (settings, error) {
 		}
 		webOrigin = strings.TrimSuffix(web, submitPath)
 	}
-	if !contract.ValidToken(cfg.Feishu.TenantKey) || !feishuID(cfg.Feishu.AppID, "cli_") ||
-		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
-		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
-	}
 	token, err := secret(cfg.ATOTokenEnv, "ato_token_env")
 	if err != nil || strings.ContainsAny(token, " \t") {
 		return settings{}, errors.New("ato_token_env must name a bearer credential without whitespace")
+	}
+	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token, taskWebURL: webOrigin}
+	if cfg.Telegram != nil {
+		out.telegram, err = compileTelegram(*cfg.Telegram)
+		if err != nil {
+			return settings{}, err
+		}
+	}
+	if cfg.Feishu == (feishuConfig{}) && len(cfg.Routes) == 0 && out.telegram != nil {
+		return out, nil
+	}
+	if !contract.ValidToken(cfg.Feishu.TenantKey) || !feishuID(cfg.Feishu.AppID, "cli_") ||
+		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
+		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
 	}
 	key, err := secret(cfg.Feishu.EncryptKeyEnv, "encrypt_key_env")
 	if err != nil {
@@ -156,28 +170,48 @@ func compileSettings(cfg config) (settings, error) {
 		}
 		routes[chat] = r
 	}
-	adapter := newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
-	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token, taskWebURL: webOrigin,
-		feishu: adapter, feishuSecret: appSecret, routes: routes}, nil
+	out.feishu = newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
+	out.feishuSecret, out.routes = appSecret, routes
+	return out, nil
 }
 
 // A deferred operation must still be in the currently configured conversation.
 func (cfg settings) allows(m message, repo string) bool {
-	r, ok := cfg.routes[m.chat]
-	return m.provider == "feishu" && m.app == cfg.feishu.app && m.tenant == cfg.feishu.tenant &&
-		ok && r.repo == repo && r.senders[m.sender]
+	r, ok := cfg.messageRoute(m)
+	return ok && r.repo == repo && r.senders[m.sender]
 }
 
+func (cfg settings) messageRoute(m message) (route, bool) {
+	switch {
+	case m.provider == "feishu" && m.app == cfg.feishu.app && m.tenant == cfg.feishu.tenant:
+		r, ok := cfg.routes[m.chat]
+		return r, ok
+	case m.provider == "telegram" && cfg.telegram != nil && m.app == cfg.telegram.bot && m.tenant == "":
+		r, ok := cfg.telegram.routes[m.chat]
+		return r, ok
+	default:
+		return route{}, false
+	}
+}
+
+func feishuSender(id string) bool { return feishuID(id, "ou_") }
+
 func compileRoute(cfg routeConfig) (route, error) {
+	return compileChannelRoute(cfg, feishuSender)
+}
+
+func compileChannelRoute(cfg routeConfig, validSender func(string) bool) (route, error) {
 	var r route
-	if !contract.ValidAlias(cfg.Repo) || len(cfg.SenderOpenIDs) == 0 || len(cfg.SenderOpenIDs) > 128 {
-		return r, errors.New("invalid repo alias or sender list size")
+	if !contract.ValidAlias(cfg.Repo) || cfg.Node != "" && !contract.ValidAlias(cfg.Node) ||
+		len(cfg.SenderOpenIDs) == 0 || len(cfg.SenderOpenIDs) > 128 {
+		return r, errors.New("invalid repo alias, node alias or sender list size")
 	}
 	r.repo = cfg.Repo
+	r.node = cfg.Node
 	r.senders = make(map[string]bool, len(cfg.SenderOpenIDs))
 	for _, id := range cfg.SenderOpenIDs {
-		if !feishuID(id, "ou_") || r.senders[id] {
-			return route{}, errors.New("invalid or duplicate sender open ID")
+		if !validSender(id) || r.senders[id] {
+			return route{}, errors.New("invalid or duplicate sender ID")
 		}
 		r.senders[id] = true
 	}

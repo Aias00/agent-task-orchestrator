@@ -32,48 +32,51 @@ func (m issueChange) mutation() ports.IssueMutation {
 
 type workbenchArgs struct {
 	issueChange
-	Name        string               `json:"name"`
-	Title       string               `json:"title"`
-	Objective   string               `json:"objective"`
-	Workspace   ports.WorkspaceID    `json:"workspace_id"`
-	Project     ports.ProjectID      `json:"project_id"`
-	Repos       []ports.RepoAlias    `json:"repositories"`
-	Principal   ports.PrincipalID    `json:"principal"`
-	Role        ports.ProjectRole    `json:"role"`
-	Active      *bool                `json:"active"`
-	Assignee    ports.PrincipalID    `json:"assignee"`
-	Reason      string               `json:"reason"`
-	Stage       ports.IssueStage     `json:"stage"`
-	Search      string               `json:"search"`
-	Items       []issueChange        `json:"items"`
-	Text        string               `json:"text"`
-	Mentions    []ports.PrincipalID  `json:"mentions"`
-	Attachments []ports.Attachment   `json:"attachments"`
-	Attachment  string               `json:"attachment_id"`
-	Related     ports.IssueID        `json:"related_issue_id"`
-	Root        ports.TaskID         `json:"root_task_id"`
-	Task        ports.TaskID         `json:"task_id"`
-	Child       *ports.TaskID        `json:"child_task_id"`
-	Purpose     string               `json:"purpose"`
-	Primary     bool                 `json:"primary"`
-	Share       bool                 `json:"share"`
-	Repo        ports.RepoAlias      `json:"repo"`
-	Node        *ports.NodeID        `json:"node"`
-	Spec        json.RawMessage      `json:"spec"`
-	Dispatch    ports.DispatchID     `json:"dispatch_id"`
-	Operation   ports.Operation      `json:"operation"`
-	Arguments   json.RawMessage      `json:"arguments"`
-	Draft       ports.Draft          `json:"draft"`
-	DraftID     string               `json:"draft_id"`
-	Selected    []string             `json:"selected"`
-	Launch      bool                 `json:"dispatch"`
-	Template    ports.IssueTemplate  `json:"template"`
-	View        ports.SavedIssueView `json:"view"`
-	Kind        string               `json:"kind"`
-	Until       time.Time            `json:"until"`
-	Cursor      string               `json:"cursor"`
-	Limit       int                  `json:"limit"`
-	Snoozed     bool                 `json:"include_snoozed"`
+	Name        string                `json:"name"`
+	Title       string                `json:"title"`
+	Objective   string                `json:"objective"`
+	Workspace   ports.WorkspaceID     `json:"workspace_id"`
+	Project     ports.ProjectID       `json:"project_id"`
+	Repos       []ports.RepoAlias     `json:"repositories"`
+	Principal   ports.PrincipalID     `json:"principal"`
+	Role        ports.ProjectRole     `json:"role"`
+	Active      *bool                 `json:"active"`
+	Assignee    ports.PrincipalID     `json:"assignee"`
+	Reason      string                `json:"reason"`
+	Stage       ports.IssueStage      `json:"stage"`
+	Search      string                `json:"search"`
+	Items       []issueChange         `json:"items"`
+	Text        string                `json:"text"`
+	Mentions    []ports.PrincipalID   `json:"mentions"`
+	Attachments []ports.Attachment    `json:"attachments"`
+	Attachment  string                `json:"attachment_id"`
+	Related     ports.IssueID         `json:"related_issue_id"`
+	Root        ports.TaskID          `json:"root_task_id"`
+	Task        ports.TaskID          `json:"task_id"`
+	Child       *ports.TaskID         `json:"child_task_id"`
+	Purpose     string                `json:"purpose"`
+	Primary     bool                  `json:"primary"`
+	Share       bool                  `json:"share"`
+	Repo        ports.RepoAlias       `json:"repo"`
+	Node        *ports.NodeID         `json:"node"`
+	Spec        json.RawMessage       `json:"spec"`
+	Dispatch    ports.DispatchID      `json:"dispatch_id"`
+	Operation   ports.Operation       `json:"operation"`
+	Section     ports.EvidenceSection `json:"section"`
+	Agent       string                `json:"agent"`
+	Run         ports.RunID           `json:"run_id"`
+	Arguments   json.RawMessage       `json:"arguments"`
+	Draft       ports.Draft           `json:"draft"`
+	DraftID     string                `json:"draft_id"`
+	Selected    []string              `json:"selected"`
+	Launch      bool                  `json:"dispatch"`
+	Template    ports.IssueTemplate   `json:"template"`
+	View        ports.SavedIssueView  `json:"view"`
+	Kind        string                `json:"kind"`
+	Until       time.Time             `json:"until"`
+	Cursor      string                `json:"cursor"`
+	Limit       int                   `json:"limit"`
+	Snoozed     bool                  `json:"include_snoozed"`
 }
 
 func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operation, fields string, args map[string]any) envelope.Result {
@@ -167,6 +170,8 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 			break
 		}
 		return a.SetProjectMember(ctx, c, q.Key, ports.ProjectMembership{Project: q.Project, Principal: q.Principal, Role: q.Role, Active: *q.Active})
+	case catalog.ProjectInsights, catalog.IssueInsights:
+		return g.insights(ctx, c, q)
 	case catalog.IssueFind:
 		return a.FindIssues(ctx, c, ports.FindIssues{Project: q.Project, Search: q.Search, Stage: q.Stage, Assignee: q.Assignee, Cursor: q.Cursor, Limit: q.Limit})
 	case catalog.IssueGet:
@@ -319,6 +324,19 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	default:
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
+	if q.Section != "" {
+		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
+			q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		args["section"] = string(q.Section)
+	}
+	if q.Limit > 0 {
+		if q.Operation != ports.OpEvidence && q.Operation != ports.OpReviews {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		args["limit"] = q.Limit
+	}
 	authorization := q.Operation
 	if authorization == ports.OpTaskSurface {
 		authorization = ports.OpStatus
@@ -335,6 +353,21 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	if result.OK {
 		if err := a.AuthorizeIssueTask(ctx, c, q.ID, target, authorization); err != nil {
 			return nil, err
+		}
+		if q.Section == ports.EvidenceRunUsage {
+			var page ports.RunUsagePage
+			if json.Unmarshal(result.Data, &page) != nil || page.Runs == nil {
+				return nil, contract.Error(ports.ErrInvalidEvidence, nil)
+			}
+			id := q.Root
+			if q.Child != nil {
+				id = *q.Child
+			}
+			runs := make([]insightRun, 0, len(page.Runs))
+			for _, run := range page.Runs {
+				runs = append(runs, g.insightRun(run, q.ID, id))
+			}
+			return map[string]any{"task_id": id, "runs": runs, "next_cursor": page.Next}, nil
 		}
 	}
 	return result, nil

@@ -9,6 +9,7 @@ const (
 	ProjectCreate    ports.Operation = "project_create"
 	ProjectMembers   ports.Operation = "project_members"
 	ProjectMember    ports.Operation = "project_member"
+	ProjectInsights  ports.Operation = "project_insights"
 	IssueFind        ports.Operation = "issue_find"
 	IssueGet         ports.Operation = "issue_get"
 	IssueCreate      ports.Operation = "issue_create"
@@ -20,6 +21,7 @@ const (
 	IssueAttachment  ports.Operation = "issue_attachment"
 	IssueRelate      ports.Operation = "issue_relate"
 	IssueTimeline    ports.Operation = "issue_timeline"
+	IssueInsights    ports.Operation = "issue_insights"
 	IssueLinks       ports.Operation = "issue_links"
 	IssueLink        ports.Operation = "issue_link"
 	IssueDispatch    ports.Operation = "issue_dispatch"
@@ -49,6 +51,7 @@ var workbench = []struct {
 	{Route{"POST", "/api/v1/projects", ProjectCreate}, "workspace_id name repositories", "Create a project with repository aliases.", true},
 	{Route{"GET", "/api/v1/projects/{project_id}/members", ProjectMembers}, "project_id", "List project members.", false},
 	{Route{"POST", "/api/v1/projects/{project_id}/members", ProjectMember}, "project_id principal role active", "Set project membership.", true},
+	{Route{"GET", "/api/v1/projects/{project_id}/insights", ProjectInsights}, "project_id agent run_id cursor limit", "Read authorized project execution, usage and capacity.", false},
 	{Route{"GET", "/api/v1/issues", IssueFind}, "project_id search stage assignee cursor limit", "Search visible issues.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}", IssueGet}, "issue_id", "Read one visible issue.", false},
 	{Route{"POST", "/api/v1/issues", IssueCreate}, "project_id title objective", "Create an issue.", true},
@@ -60,11 +63,12 @@ var workbench = []struct {
 	{Route{"GET", "/api/v1/issues/{issue_id}/attachments/{attachment_id}", IssueAttachment}, "issue_id attachment_id", "Read a permitted immutable attachment.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/relationships", IssueRelate}, "issue_id revision related_issue_id", "Relate two visible issues.", true},
 	{Route{"GET", "/api/v1/issues/{issue_id}/timeline", IssueTimeline}, "issue_id cursor limit", "Page through authorized issue events.", false},
+	{Route{"GET", "/api/v1/issues/{issue_id}/insights", IssueInsights}, "issue_id agent run_id", "Read authorized issue execution and usage.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}/task-links", IssueLinks}, "issue_id", "List authorized task links.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/task-links", IssueLink}, "issue_id revision task_id purpose primary share", "Link an existing standalone or root task.", true},
 	{Route{"POST", "/api/v1/issues/{issue_id}/dispatches", IssueDispatch}, "issue_id revision repo node spec purpose share", "Queue native submission for an issue.", true},
 	{Route{"GET", "/api/v1/issues/{issue_id}/dispatches/{dispatch_id}", IssueDispatchGet}, "issue_id dispatch_id", "Read a dispatch receipt.", false},
-	{Route{"GET", "/api/v1/issues/{issue_id}/tasks/{root_task_id}", IssueTaskRead}, "issue_id root_task_id child_task_id operation cursor", "Read authorized task surface or evidence.", false},
+	{Route{"GET", "/api/v1/issues/{issue_id}/tasks/{root_task_id}", IssueTaskRead}, "issue_id root_task_id child_task_id operation section cursor limit", "Read authorized task surface or evidence.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/tasks/{root_task_id}/actions", IssueTaskAct}, "issue_id root_task_id child_task_id operation arguments", "Run a native input_add, answer, accept or resume operation on a linked task.", true},
 	{Route{"GET", "/api/v1/me/drafts", DraftList}, "cursor limit", "List the caller's private drafts.", false},
 	{Route{"POST", "/api/v1/me/drafts", DraftSave}, "draft", "Create or edit a private draft with optional template version and private messages.", true},

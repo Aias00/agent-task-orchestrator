@@ -3,6 +3,7 @@ package host
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -663,7 +664,7 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		return ports.EvidenceView{}, err
 	}
 	if parent != nil && child == nil {
-		if section == ports.EvidenceUsage || section == ports.EvidenceIncidents {
+		if section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}
 		if section == "" || section == ports.EvidenceManifest {
@@ -732,6 +733,33 @@ func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, 
 	}
 	view := ports.EvidenceView{Target: row.Summary.Task, Section: section}
 	switch section {
+	case ports.EvidenceRunUsage, ports.EvidenceTimeline:
+		cursor, limit := int64(0), 20
+		if req.Cursor != nil {
+			cursor = *req.Cursor
+		}
+		if req.Limit != nil {
+			limit = *req.Limit
+		}
+		var data any
+		var err error
+		if section == ports.EvidenceRunUsage {
+			agent := row.Spec.Contract.Agent
+			if agent.Model == nil {
+				agent.Model = row.Spec.Contract.LegacyModel
+			}
+			if row.Summary.Task.Kind == ports.FinalTask {
+				agent = ports.AgentSelection{}
+			}
+			data, err = q.Store.RunUsage(ctx, row.Summary.Task.ID, agent, req.Run, cursor, limit)
+		} else {
+			data, err = q.Store.ExecutionTimeline(ctx, row.Summary.Task.ID, cursor, limit)
+		}
+		if err != nil {
+			return view, err
+		}
+		view.Document, err = json.Marshal(data)
+		return view, err
 	case ports.EvidenceSpec:
 		raw, _ := contract.Encode(row.Spec)
 		view.Document = raw
