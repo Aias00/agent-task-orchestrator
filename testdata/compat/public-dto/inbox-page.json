@@ -1,0 +1,15 @@
+{
+  "requests": [
+    {
+      "request_id": "question-fixture",
+      "task_id": "task-fixture",
+      "kind": "question",
+      "question": "Continue?",
+      "reason": "NEEDS_INPUT",
+      "continuation": null,
+      "created_at": 100.125
+    }
+  ],
+  "count": 3,
+  "next_cursor": 2
+}

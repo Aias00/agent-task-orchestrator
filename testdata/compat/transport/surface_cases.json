@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "description": "Surface wiring cases (not executed in worker authorization)",
+  "cases": [
+    {
+      "id": "bootstrap-missing-db",
+      "expect": "gateway returns INTERNAL_ERROR for mutations when tasks.db absent"
+    },
+    {
+      "id": "bootstrap-local-home",
+      "env": {"ATO_HOME": "/tmp/ato-fixture"},
+      "expect": "Commands and LocalQueries wired via host.Bootstrap"
+    },
+    {
+      "id": "mcp-stdio-principal",
+      "command": ["mcp", "--stdio", "--config", "server.example.json"],
+      "expect": "Exactly one principal; tools/call envelope v1"
+    },
+    {
+      "id": "node-v2-path",
+      "path": "/node/v2/rpc",
+      "expect": "Distinct from transport/node v1 client path"
+    },
+    {
+      "id": "idempotency-rest",
+      "headers": {"Idempotency-Key": "req-fixture"},
+      "expect": "Journal replay via application.perform when wired"
+    }
+  ]
+}

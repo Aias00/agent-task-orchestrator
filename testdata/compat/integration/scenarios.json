@@ -1,0 +1,759 @@
+{
+  "source": "docs/go-rearchitecture-plan.md",
+  "cases": [
+    {
+      "id": "C01",
+      "title": "Canonical, golden and replay vectors",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/admission_test.go",
+          "symbol": "TestC01HistoricalReplayAcrossSQLiteAndREST"
+        },
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestCanonicalReferenceVectors"
+        },
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestNormalizeSpecGolden"
+        },
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestReplayFrozenTask"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestCanonicalReferenceVectors"
+        },
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestNormalizeSpecGolden"
+        },
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestReplayFrozenTask"
+        }
+      ],
+      "path": "contract → SQLite → ReplayTask; REST → Gateway → Application → contract",
+      "fault_and_assertions": "Legacy canonical bytes/digest and timeout, tampered digest, duplicate JSON, current digest comparison",
+      "coverage_boundary": "Static golden from compatibility fixture. Running the Python producer and comparing emitted historical ledgers needs separate authorization."
+    },
+    {
+      "id": "C02",
+      "title": "Transport operation and identity boundaries",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC02LegacyNodeWireStandalone"
+        },
+        {
+          "file": "internal/integrationtests/local_test.go",
+          "symbol": "TestC02TransportTaskBinding"
+        },
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestOperationAndReceiptBoundaries"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestNodeWireRejectsVersionRoleAndIncarnation"
+        },
+        {
+          "file": "internal/storage/postgres/authority_test.go",
+          "symbol": "TestLegacyParentMemberUsesPinnedScopeLeaseAndSlot"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/contract/compat_test.go",
+          "symbol": "TestOperationAndReceiptBoundaries"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestNodeWireRejectsVersionRoleAndIncarnation"
+        }
+      ],
+      "path": "CLI/REST → Gateway → LocalTrust → SQLite; v1 Node → cluster.Node → codec; REST → parent selector",
+      "fault_and_assertions": "Hidden repository, wrong node, foreign child selection, same frozen digest for REST and v1 validate",
+      "coverage_boundary": "The opt-in v1 fixture covers member query and wrong member/node; the PG fixture covers pinned incarnation and lease/slot. Live mixed controller/node compatibility remains unexecuted."
+    },
+    {
+      "id": "C03",
+      "title": "Task-scoped trace and historical list pagination",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC03HistoricalParentMemberPages"
+        },
+        {
+          "file": "internal/integrationtests/local_test.go",
+          "symbol": "TestC03TracePagesAndRevocation"
+        },
+        {
+          "file": "internal/task/rules_test.go",
+          "symbol": "TestTraceUsesScopedEventCursor"
+        },
+        {
+          "file": "internal/cluster/list_history_test.go",
+          "symbol": "TestListUsesMemberIDsAndCurrentGrantsAcrossHistoricalPages"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/task/rules_test.go",
+          "symbol": "TestTraceUsesScopedEventCursor"
+        },
+        {
+          "file": "internal/cluster/list_history_test.go",
+          "symbol": "TestListUsesMemberIDsAndCurrentGrantsAcrossHistoricalPages"
+        }
+      ],
+      "path": "REST → Gateway → LocalQueries → SQLite events and parent history → presentation",
+      "fault_and_assertions": "205 interleaved events per task, legacy unpaged response, terminal cursor, revoke access between trace and historical member pages",
+      "coverage_boundary": "Local historical pages exercise the actual SQLite backend. Keep the cluster list unit cases for node/site-grant combinations."
+    },
+    {
+      "id": "C04",
+      "title": "Request journal response loss and conflicting replay",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/local_test.go",
+          "symbol": "TestC04InputRequestLostResponse"
+        },
+        {
+          "file": "internal/integrationtests/admission_test.go",
+          "symbol": "TestC04SubmitLossReplaysOriginalRun"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestRequestJournalLossAndReplay"
+        },
+        {
+          "file": "internal/storage/postgres/authority_test.go",
+          "symbol": "TestAdmissionFaultRollsBackPlacementAndCommand"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestRequestJournalLossAndReplay"
+        },
+        {
+          "file": "internal/storage/postgres/authority_test.go",
+          "symbol": "TestAdmissionFaultRollsBackPlacementAndCommand"
+        }
+      ],
+      "path": "REST response writer → Gateway → Application → request ledger + local task/run/input ledgers",
+      "fault_and_assertions": "POST body response loss after commit, exact retry, changed payload, one worktree/run/revision",
+      "coverage_boundary": "Worktree and launcher side effects are instrumented in-process. Cross-version request receipt import remains separate."
+    },
+    {
+      "id": "C05",
+      "title": "Launch ownership and unknown recovery",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/runtime_test.go",
+          "symbol": "TestC05LaunchIntentCrashWindows"
+        },
+        {
+          "file": "internal/storage/sqlite/r2_test.go",
+          "symbol": "TestR2PreparedRequestAndUnclaimedLaunchOutcomes"
+        },
+        {
+          "file": "internal/storage/sqlite/r2_test.go",
+          "symbol": "TestR2ReservedLaunchRequiresTokenAndProcessRegistration"
+        },
+        {
+          "file": "internal/cluster/node_input_test.go",
+          "symbol": "TestNodeLaunchFailureOnlyReconcilesOriginalIntent"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/storage/sqlite/r2_test.go",
+          "symbol": "TestR2PreparedRequestAndUnclaimedLaunchOutcomes"
+        },
+        {
+          "file": "internal/storage/sqlite/r2_test.go",
+          "symbol": "TestR2ReservedLaunchRequiresTokenAndProcessRegistration"
+        },
+        {
+          "file": "internal/cluster/node_input_test.go",
+          "symbol": "TestNodeLaunchFailureOnlyReconcilesOriginalIntent"
+        }
+      ],
+      "path": "runtime.Launcher → SQLite launch intent/unclaimed receipt/owner",
+      "fault_and_assertions": "Deterministic no-spawn fault, ambiguous registration loss, duplicate claim and restart observation, stale settle after a synthetic worker-finished event",
+      "coverage_boundary": "Synthesized process observations. Actual child FD gate, process death after worker exit and recovery across process restart need OS validation."
+    },
+    {
+      "id": "C06",
+      "title": "Observer lifecycle and runtime ownership",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/admission_test.go",
+          "symbol": "TestC06RequestAndObserverHaveSeparateLifetimes"
+        },
+        {
+          "file": "internal/observer/observer_test.go",
+          "symbol": "TestLifecycleOwnsCancellationAndLease"
+        },
+        {
+          "file": "internal/task/rules_test.go",
+          "symbol": "TestUnknownAndOwnershipFences"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/observer/observer_test.go",
+          "symbol": "TestLifecycleOwnsCancellationAndLease"
+        },
+        {
+          "file": "internal/task/rules_test.go",
+          "symbol": "TestUnknownAndOwnershipFences"
+        }
+      ],
+      "path": "REST/application → detached launcher → SQLite → Observer lifecycle → REST status",
+      "fault_and_assertions": "Cancel the submitting request inside Launch, stop the Observer, retain the original active run",
+      "coverage_boundary": "Uses synthetic process birth and an Observer without sampling inventory. Full controller-process exit and long quiet periods need isolated platform tests."
+    },
+    {
+      "id": "C07",
+      "title": "PID/PGID and process cleanup",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/runtime_test.go",
+          "symbol": "TestC07StopPreservesUnprovenCleanup"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestWaitSweepsUnreapedLeaderGroup"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestReusedGroupIdentityIsNeverSignaled"
+        },
+        {
+          "file": "internal/storage/sqlite/r2_test.go",
+          "symbol": "TestR2StopExitRejectsReusedPIDWithGroupMembers"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestWaitSweepsUnreapedLeaderGroup"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestReusedGroupIdentityIsNeverSignaled"
+        },
+        {
+          "file": "internal/storage/sqlite/r2_test.go",
+          "symbol": "TestR2StopExitRejectsReusedPIDWithGroupMembers"
+        }
+      ],
+      "path": "REST → Application → Stopper → synthetic process inspector → SQLite STOP CAS",
+      "fault_and_assertions": "Inspection permission error, no signal for an unverified process group, stale run settlement and late progress",
+      "coverage_boundary": "OS PID/PGID reuse and descendant sweep remain in the platform-specific validation matrix."
+    },
+    {
+      "id": "C08",
+      "title": "Native ACK, epoch and STOP fences",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/runtime_test.go",
+          "symbol": "TestC08NativeAckDoesNotCoverInput"
+        },
+        {
+          "file": "internal/provider/provider_test.go",
+          "symbol": "TestSteerWrongTurnKeepsUnknownWithoutAck"
+        },
+        {
+          "file": "internal/storage/sqlite/r1_test.go",
+          "symbol": "TestACPAckUsesCurrentOwnerAndStopAfterIntent"
+        },
+        {
+          "file": "internal/storage/sqlite/r1_test.go",
+          "symbol": "TestACPAckEvidenceInsertFaultCannotRepeatWrite"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/provider/provider_test.go",
+          "symbol": "TestSteerWrongTurnKeepsUnknownWithoutAck"
+        },
+        {
+          "file": "internal/storage/sqlite/r1_test.go",
+          "symbol": "TestACPAckUsesCurrentOwnerAndStopAfterIntent"
+        },
+        {
+          "file": "internal/storage/sqlite/r1_test.go",
+          "symbol": "TestACPAckEvidenceInsertFaultCannotRepeatWrite"
+        }
+      ],
+      "path": "REST input → SQLite revision/grant → provider.NativeDelivery → runtime evidence",
+      "fault_and_assertions": "Lost ACK blocks another offer, wrong turn/epoch, duplicate ACK, STOP before send, ACK distinct from coverage",
+      "coverage_boundary": "Tests the delivery transaction. Cluster grant replacement and real JSON-RPC App Server lifecycle need separate validation."
+    },
+    {
+      "id": "C09",
+      "title": "Notice delivery and missing finish",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC09OutboxEffectFaultMatrix"
+        },
+        {
+          "file": "internal/observer/observer_test.go",
+          "symbol": "TestDeliveryGatesAndRestart"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestDeliveryAfterBeginLossAndReceiptCAS"
+        },
+        {
+          "file": "internal/observer/observer_test.go",
+          "symbol": "TestQueueReceipt"
+        },
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC09ParentExceptionFencesCurrentRevision"
+        },
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC09ParentExceptionStopsAtGenerationAndOrdinaryPass"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/observer/observer_test.go",
+          "symbol": "TestDeliveryGatesAndRestart"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestDeliveryAfterBeginLossAndReceiptCAS"
+        },
+        {
+          "file": "internal/observer/observer_test.go",
+          "symbol": "TestQueueReceipt"
+        }
+      ],
+      "path": "SQLite → Observer → QueueSender → scripted process result → SQLite history",
+      "fault_and_assertions": "Seven notice kinds × claim, begin, send, finish, success. Malformed response and lost finish preserve unknown. Parent exception coverage includes revision/recovery, generation replacement and an ordinary pass.",
+      "coverage_boundary": "Parent/watchdog facts are seeded. No native queue or account access."
+    },
+    {
+      "id": "C10",
+      "title": "Question transaction and parent completion witness",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC10QuestionRollbackAndAnswerBeforeBegin"
+        },
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC10ParentStopInvalidatesClaimedCompletion"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestQuestionAndOutboxRollbackOnInsertFault"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestParentNoticeRequiresCurrentFinalProductAndEpoch"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestQuestionAndOutboxRollbackOnInsertFault"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestParentNoticeRequiresCurrentFinalProductAndEpoch"
+        }
+      ],
+      "path": "SQLite question+outbox → REST Answer → SQLite Begin; parent Engine/SQLite epoch → parent outbox Begin",
+      "fault_and_assertions": "Trigger abort rolls back question, answer wins before begin, STOP invalidates a previously claimed final witness",
+      "coverage_boundary": "STOP race is deterministic through the SQLite storage transaction; real simultaneous parent scheduler activity is separate."
+    },
+    {
+      "id": "C11",
+      "title": "Local migration and writer fence",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC11CLIUpgradeRetainsNotificationHistory"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestLegacyDrainPersistsWithoutChangingSchema"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestSchemaRollbackFencesOpenWriterAndQuarantines"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestLegacyDrainPersistsWithoutChangingSchema"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestSchemaRollbackFencesOpenWriterAndQuarantines"
+        }
+      ],
+      "path": "CLI maintenance → host layout → SQLite rollback/drain/upgrade → stale writer/history",
+      "fault_and_assertions": "Sent and unknown retained, pending quarantined, late writer fenced, legacy pending inserted while at v5",
+      "coverage_boundary": "Synthetic schema-5 state created by inverse migration plus a historical row. Archived deployment databases need authorized snapshot verification."
+    },
+    {
+      "id": "C12",
+      "title": "Host checks, drift and read-only review",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/verification_test.go",
+          "symbol": "TestC12HostChecksRecordExecutionWithoutApprovingDrift"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestHostChecksUsesFrozenArgvAndRecordedAttempt"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestCheckProductDriftCannotCreateApproval"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestReadOnlyReviewRejectsMutationEvenWithValidVerdict"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestCrossReviewUsesDurableInitialsAndFreshSettlementWitness"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestHostChecksUsesFrozenArgvAndRecordedAttempt"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestCheckProductDriftCannotCreateApproval"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestReadOnlyReviewRejectsMutationEvenWithValidVerdict"
+        },
+        {
+          "file": "internal/verification/verification_test.go",
+          "symbol": "TestCrossReviewUsesDurableInitialsAndFreshSettlementWitness"
+        }
+      ],
+      "path": "verification.Checks → synthetic exec/product → SQLite verification transaction",
+      "fault_and_assertions": "Unfrozen argv, credential alias removal/redaction, product drift preserves receipt without approval, STOP before late check",
+      "coverage_boundary": "Panel and reviewer mutation tests remain as linked component cases. Full worker/executor/reviewer panel and late receipts need a dedicated runtime fixture."
+    },
+    {
+      "id": "C13",
+      "title": "Git product, binary/mode diff, CAS and recovery",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/verification_test.go",
+          "symbol": "TestC13GitCASAndRESTDiff"
+        },
+        {
+          "file": "internal/gitops/gitops_test.go",
+          "symbol": "TestRawProductBinaryModePathAndCAS"
+        },
+        {
+          "file": "internal/runtime/publication_test.go",
+          "symbol": "TestR2LocalPublicationObservesPriorCandidateWithoutCAS"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/gitops/gitops_test.go",
+          "symbol": "TestRawProductBinaryModePathAndCAS"
+        },
+        {
+          "file": "internal/runtime/publication_test.go",
+          "symbol": "TestR2LocalPublicationObservesPriorCandidateWithoutCAS"
+        }
+      ],
+      "path": "REST → SQLite → Git diff; Git candidate → CAS → reconcile",
+      "fault_and_assertions": "Executable binary, symlink, Gitlink, original ref before effect, lost post-CAS receipt, foreign ref protection",
+      "coverage_boundary": "Opt-in ATO_INTEGRATION_GIT=1. Uses a synthetic local repository. Integrated durable publication crash stages remain linked component cases."
+    },
+    {
+      "id": "C14",
+      "title": "Parent rebuild, generations, manifests and final",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC14ParentSlotAndMemberStatus"
+        },
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC14ParentStopFencesStaleGenerationAndFinal"
+        },
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC14RebuildRetainsMemberAndRunHistory"
+        },
+        {
+          "file": "internal/parent/state_test.go",
+          "symbol": "TestRebuildRetainsActiveDescendantBinding"
+        },
+        {
+          "file": "internal/parent/state_test.go",
+          "symbol": "TestFinalKeepsOriginalVerificationBase"
+        },
+        {
+          "file": "internal/storage/sqlite/child_manifest_test.go",
+          "symbol": "TestChildManifestGenerationReceiptRetainsHistory"
+        },
+        {
+          "file": "internal/storage/sqlite/parent_launch_test.go",
+          "symbol": "TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError"
+        },
+        {
+          "file": "internal/cluster/status_merge_test.go",
+          "symbol": "TestStatusMergesOnlyBoundPublicExecutionEvidence"
+        },
+        {
+          "file": "internal/presentation/runtime_evidence_test.go",
+          "symbol": "TestParentRuntimeEvidenceKeepsUnknownUsageAndGroupsFinalIncidents"
+        },
+        {
+          "file": "internal/presentation/member_evidence_test.go",
+          "symbol": "TestMemberEvidenceKeepsPublicBindingAndOmitsBundleInternals"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/parent/state_test.go",
+          "symbol": "TestRebuildRetainsActiveDescendantBinding"
+        },
+        {
+          "file": "internal/parent/state_test.go",
+          "symbol": "TestFinalKeepsOriginalVerificationBase"
+        },
+        {
+          "file": "internal/storage/sqlite/child_manifest_test.go",
+          "symbol": "TestChildManifestGenerationReceiptRetainsHistory"
+        },
+        {
+          "file": "internal/storage/sqlite/parent_launch_test.go",
+          "symbol": "TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError"
+        },
+        {
+          "file": "internal/cluster/status_merge_test.go",
+          "symbol": "TestStatusMergesOnlyBoundPublicExecutionEvidence"
+        },
+        {
+          "file": "internal/presentation/runtime_evidence_test.go",
+          "symbol": "TestParentRuntimeEvidenceKeepsUnknownUsageAndGroupsFinalIncidents"
+        }
+      ],
+      "path": "parent.Engine → SQLite workflow checkpoint → REST parent selector",
+      "fault_and_assertions": "Integration disconnect retains max_parallel slot, final remains pending, stale rebuild epoch and stale checkpoint fenced after STOP. Rebuild preserves the child task ID and the previous run in generation history, and fences stale generation controls",
+      "coverage_boundary": "Local rebuild and checkpoint history use SQLite. Cross-node rebuild, real dependency products, and final/recheck execution remain separate."
+    },
+    {
+      "id": "C15",
+      "title": "Cluster lease, unknown and input transaction",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/postgres_test.go",
+          "symbol": "TestC15PostgresCapacityAfterSchedulerDisconnect"
+        },
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC15ControllerHandoffAfterLostNodeResponse"
+        },
+        {
+          "file": "internal/storage/postgres/authority_test.go",
+          "symbol": "TestExpiredLeaseAndUnknownKeepCapacityReserved"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestOfflineUnknownOnlyReconciles"
+        },
+        {
+          "file": "internal/storage/postgres/distributed_fences_test.go",
+          "symbol": "TestTaskCommandInputsSerializesAppendAndStop"
+        },
+        {
+          "file": "internal/cluster/node_legacy_parent_test.go",
+          "symbol": "TestLegacyWorkflowReplaysRetainedRunAfterLostFence"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/storage/postgres/authority_test.go",
+          "symbol": "TestExpiredLeaseAndUnknownKeepCapacityReserved"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestOfflineUnknownOnlyReconciles"
+        },
+        {
+          "file": "internal/storage/postgres/distributed_fences_test.go",
+          "symbol": "TestTaskCommandInputsSerializesAppendAndStop"
+        }
+      ],
+      "path": "cluster.Scheduler → RPCClient → in-process transport; optional private PostgreSQL → scheduler",
+      "fault_and_assertions": "Competing controller, stale epoch, ambiguous apply, reconcile-only, actual capacity remains reserved in PG fixture",
+      "coverage_boundary": "Default uses an in-process lease authority. ATO_INTEGRATION_POSTGRES=1 adds a disposable socket-only PostgreSQL. No external cluster or DSN."
+    },
+    {
+      "id": "C16",
+      "title": "Role, version and node identity",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC16RESTMCPCredentialsAndNodeIncarnation"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestNodeWireRejectsVersionRoleAndIncarnation"
+        },
+        {
+          "file": "internal/storage/postgres/capability_test.go",
+          "symbol": "TestNodeCapabilityProtocolMatrix"
+        },
+        {
+          "file": "internal/provider/provider_test.go",
+          "symbol": "TestTransportCredentialAliasesExcluded"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestNodeWireRejectsVersionRoleAndIncarnation"
+        },
+        {
+          "file": "internal/storage/postgres/capability_test.go",
+          "symbol": "TestNodeCapabilityProtocolMatrix"
+        },
+        {
+          "file": "internal/provider/provider_test.go",
+          "symbol": "TestTransportCredentialAliasesExcluded"
+        }
+      ],
+      "path": "REST/MCP auth boundary → shared Gateway; node RPC handler → node identity/observation",
+      "fault_and_assertions": "Host, Origin, Bearer, wrong principal with a claimed session ID, wrong protocol/incarnation and positive health",
+      "coverage_boundary": "Stateless MCP. Full listener bootstrap topology and v1/v2 mixed-role workflow still depend on main integration."
+    },
+    {
+      "id": "C17",
+      "title": "Guest paths, sandboxes and MCP exclusions",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/platform_test.go",
+          "symbol": "TestC17ProviderPolicyAndPreExecFailure"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestSeatbeltSensitivePathAndExplicitNetworkRules"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestGuestArchiveExcludesRepositoryAndHostAliases"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestGuestPinAndMCPExclusion"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestSeatbeltSensitivePathAndExplicitNetworkRules"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestGuestArchiveExcludesRepositoryAndHostAliases"
+        },
+        {
+          "file": "internal/platform/platform_test.go",
+          "symbol": "TestGuestPinAndMCPExclusion"
+        }
+      ],
+      "path": "provider.Adapter → platform Codex policy/sandbox → scripted exec",
+      "fault_and_assertions": "MCP name filtering, explicit no-network precedence over socket opt-in, credential aliases, unsupported reviewer sandbox and EAGAIN",
+      "coverage_boundary": "No sandbox or guest executable runs. Seatbelt/AppArmor/guest-test enforcement requires platform authorization."
+    },
+    {
+      "id": "C18",
+      "title": "Version before Bootstrap, initialization retry and drain rollback",
+      "test_sources": [
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC18VersionAndPartialInitializationRetry"
+        },
+        {
+          "file": "internal/integrationtests/observer_test.go",
+          "symbol": "TestC18ReportingVersionPreservesHistoricalOwner"
+        },
+        {
+          "file": "internal/transport/cli/maintenance_test.go",
+          "symbol": "TestStandaloneVersionAndInitialization"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestLegacyDrainPersistsWithoutChangingSchema"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestSchemaRollbackFencesOpenWriterAndQuarantines"
+        }
+      ],
+      "execution": "not_run",
+      "component_test_sources": [
+        {
+          "file": "internal/transport/cli/maintenance_test.go",
+          "symbol": "TestStandaloneVersionAndInitialization"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestLegacyDrainPersistsWithoutChangingSchema"
+        },
+        {
+          "file": "internal/storage/sqlite/storage_test.go",
+          "symbol": "TestSchemaRollbackFencesOpenWriterAndQuarantines"
+        }
+      ],
+      "path": "CLI version/initialize → host Bootstrap/SQLite; REST runtime → stored run owner + host observation",
+      "fault_and_assertions": "Version before DB open, interrupted multi-ledger initialize and retry, retained historical owner version and stale birth",
+      "coverage_boundary": "No actual binary replacement or package install. Authorized staging and old owner process verification remain separate."
+    }
+  ],
+  "execution": "not_run",
+  "wire_fixtures": [
+    "node-v1-hidden-repo.json",
+    "node-v1-wrong-node.json",
+    "node-v1-workflow-query.json"
+  ]
+}

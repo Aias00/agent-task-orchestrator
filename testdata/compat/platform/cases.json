@@ -1,0 +1,91 @@
+{
+  "status": "not_run",
+  "baseline": "7e9e1f8",
+  "ports_baseline": "fb1de624152626d00358263c1da091bf1ab6bc94",
+  "cases": [
+    {
+      "id": "C07-live-and-zombie-birth",
+      "fixture": "Linux proc stat command containing spaces and parentheses, synthetic boot ID; Darwin libproc birth with start_sec and start_usec",
+      "assert": "Python birth SHA256 byte parity, live/reused/absent/unknown distinction, unreaped zombie retains identity",
+      "gate": "isolated Linux and macOS hosts"
+    },
+    {
+      "id": "C07-spawn-gate-and-reap",
+      "fixture": "Local stub executable writes a sentinel, Started callback rejects; separate detached command exits while a descendant ignores TERM",
+      "assert": "No target after rejected callback or early gate EOF, TERM/KILL affects only original group, leader waited after cleanup",
+      "gate": "isolated subprocess fixtures"
+    },
+    {
+      "id": "C07-recovery-anchor",
+      "fixture": "Same PID with wrong birth, vanished group leader with old member witness, no witness, permission denied, member forks during cleanup",
+      "assert": "Wrong identity receives no signal, lost ownership or permission remains unknown, Linux pidfd and Darwin PID-version signaling retain exact identity",
+      "gate": "isolated Linux and Darwin native fault injection"
+    },
+    {
+      "id": "C07-lock-and-unix-listener",
+      "fixture": "Shared/exclusive flock contention against a second process; Unix socket with exact stale signature, foreign socket, unsafe symlink parent, live listener and replaced pathname",
+      "assert": "Cross-language lock contention, only exact owned stale socket removed, stable socket lock and ordinary shutdown",
+      "gate": "isolated synthetic directories and 103-byte path limit"
+    },
+    {
+      "id": "C07-r1-acp-launch-witness",
+      "fixture": "Synthetic ACP started frame carrying an original launchId plus a child with observed PID, birth, parent and group; repeat with a mismatching launchId, stale birth and STOP before ACK",
+      "assert": "The original launchId and independently verified ProcessGroup bind the same launch and dispatch. Invalid bindings prevent ACK. A fenced ACK interruption preserves the unresolved original intent",
+      "gate": "providers and storage integration with synthetic ACP frames and local subprocesses"
+    },
+    {
+      "id": "C12-review-tripwire",
+      "fixture": "Assume-unchanged, skip-worktree, symlink targets, changed HEAD/index, unreadable file, large file, read-only reviewer attempts ordinary and sensitive writes",
+      "assert": "Mutation and unknown are independently observable, reviewer packet shows missing patch evidence, no reviewer mutation can qualify for acceptance",
+      "gate": "isolated Git repositories and synthetic reviewer"
+    },
+    {
+      "id": "C12-r1-review-settlement-witness",
+      "fixture": "Synthetic review group with a host snapshot and current task revision; repeat with a missing witness, changed product, changed fingerprint, or stale task revision",
+      "assert": "Successful cross-review settlement requires the host Product bound to the current task revision and a valid read-only tripwire. Abort can retain interruption evidence without a new witness",
+      "gate": "verification and storage integration in isolated Git worktrees"
+    },
+    {
+      "id": "C13-raw-products",
+      "fixture": "CRLF with .gitattributes, staged ignored additions, original tracked ignored file, bytes containing NUL, executable bit, symlink text, Gitlink, non-UTF-8 Git path on Linux, SHA-1/SHA-256 repos",
+      "assert": "host-git-v1 and historical fingerprint IDs match the corresponding v2.4.0 byte domains; actual index unchanged by private index export",
+      "gate": "Python/Go differential and golden vectors"
+    },
+    {
+      "id": "C13-candidate-ref-and-artifact",
+      "fixture": "Prepared commit, product edits before CAS, unrelated tip, STOP/input revision fence, failure before/after update-ref, binary patch chunk corruption and offsets, retained dependency diamond and MERGE_HEAD",
+      "assert": "No ref movement before journaling, exact candidate reconciliation only, no unrelated update, manifest and chunk digest and ancestry preserved",
+      "gate": "isolated temporary worktrees and synthetic process crash injection"
+    },
+    {
+      "id": "C13-r23-product-retention",
+      "fixture": "Accepted product in an isolated task worktree, with and without host Git finalization. Repeat with changed working bytes and a mismatched branch tip",
+      "assert": "Retention binds the expected product ID and returns the retained head and tree. Cleanup CAS can publish against the previous branch tip. Detached retention preserves the branch. A host-finalized product must match the committed raw tree",
+      "gate": "isolated application cleanup and Git integration"
+    },
+    {
+      "id": "C12-r23-full-product-diff",
+      "fixture": "More than 200 changed files with changes to assume-unchanged and skip-worktree entries beyond the public preview limit",
+      "assert": "FullDiff exposes the change rows needed by check and review selection, including hidden entries beyond the public preview",
+      "gate": "isolated Git and verification integration"
+    },
+    {
+      "id": "C17-outer-sandbox-enforcement",
+      "fixture": "Real sandbox binaries with synthetic file command and AppArmor enforce/complain/missing, workspace-write and read-only, nested case-variant .git/.ENV, git link pointer, hardlink and socket sources, DSH private config",
+      "assert": "Enforcing mounts/profile and mode, denied protected writes and host aliases, explicit network false isolates network, unsupported remains a diagnostic",
+      "gate": "opt-in synthetic enforcement on macOS/Linux"
+    },
+    {
+      "id": "C17-native-codex-local-sockets",
+      "fixture": "Configured MCP exclusions, unknown names, macOS approved local roots, long runtime path and explicit network false",
+      "assert": "Only declared existing transports disabled, loopback-only proxy has no upstream and explicit network policy takes precedence",
+      "gate": "isolated native config and future provider validation"
+    },
+    {
+      "id": "C17-macos-guest",
+      "fixture": "Temporary source tree with nested repository, Gitlink, hardlink, symlink and shell metacharacters; synthetic Ed25519 pin and host with wrong hw.model",
+      "assert": "Pinned loopback SSH, complete archive gates exec, excluded entries absent, no SSH shell argv expansion, remote directory cleanup and status propagation",
+      "gate": "guest test runs only after explicit behavior authorization"
+    }
+  ]
+}

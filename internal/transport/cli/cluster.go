@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
+)
+
+func runCluster(ctx context.Context, opts Options, argv []string) int {
+	if len(argv) == 0 {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	action := argv[0]
+	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
+	fs.SetOutput(opts.Err)
+	config := fs.String("config", "", "")
+	address := fs.String("host", "127.0.0.1", "")
+	port := fs.String("port", "8788", "")
+	cert := fs.String("tls-cert", "", "")
+	key := fs.String("tls-key", "", "")
+	uds := fs.String("uds", "", "")
+	stdio := fs.Bool("stdio", false, "")
+	confirm := fs.Bool("confirm", false, "")
+	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
+	expected := fs.String("expected-policy-sha256", "", "")
+	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
+	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
+		if _, ok := catalog.LocalOperations[op]; !ok {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+	}
+	args := map[string]any{}
+	for _, name := range []string{"repo", "spec", "node", "task_id", "child_task_id", "parent_task_id", "cursor", "limit",
+		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "consumer", "receipt_id", "mode", "text",
+		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
+		name := name
+		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
+	}
+	for _, name := range []string{"check_history", "stat"} {
+		name := name
+		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
+	}
+	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
+		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	cfg, err := loadController(ctx, *config)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	defer cfg.Store.Pool.Close()
+	switch action {
+	case "init":
+		report, err := cfg.Store.Initialize(ctx)
+		return emitValue(opts, report, err)
+	case "migrate":
+		report, err := cfg.Store.Migrate(ctx, *confirm)
+		return emitValue(opts, report, err)
+	case "rollback-check":
+		report, err := cfg.Store.CheckPythonRollback(ctx, *targetSchema, *confirm)
+		return emitValue(opts, report, err)
+	case "configure":
+		report, err := cfg.Store.Configure(ctx, ports.SHA256(*expected), *confirm)
+		return emitValue(opts, report, err)
+	}
+	if _, err = cfg.Store.Health(ctx, ports.Caller{}); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	owner, err := contract.NewID("controller")
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	service, scheduler, err := cluster.NewController(cfg.Store, cfg.Store, cfg.Store, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	service.ProtectedValues = cfg.Secrets
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
+	switch action {
+	case "serve":
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
+	case "mcp":
+		if !*stdio || principal.Name == "" {
+			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
+		}
+		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
+			return envelope.ExitCode(ports.ErrInternal)
+		}
+		return 0
+	case "scheduler":
+		err = scheduler.Run(ctx, time.Second, func(err error) { _, _ = fmt.Fprintln(opts.Err, envelope.FromError(err).Error.Code) })
+		if ctx.Err() != nil {
+			return 0
+		}
+		return emitValue(opts, nil, err)
+	}
+	if principal.Name == "" {
+		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
+	}
+	if path, ok := args["spec"].(string); ok {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return emit(opts, envelope.Fail(ports.ErrInvalidSpec, "", nil))
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrInvalidSpec, "", nil))
+		}
+		args["spec"], err = validate.StrictObject(raw)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+	}
+	if !principal.HasScope(op) {
+		return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
+	}
+	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
+	return emit(opts, gw.Call(auth.WithPrincipal(ctx, principal), caller, op, args))
+}

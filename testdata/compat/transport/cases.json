@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "source_baseline": "7e9e1f825365ee79eb2c8bdf34a3b4c389ea975e",
+  "groups": [
+    {
+      "id": "C02-auth-envelope",
+      "cases": [
+        {
+          "id": "rest-missing-bearer",
+          "surface": "rest",
+          "request": {"method": "GET", "path": "/api/v1/repositories"},
+          "expect": {"http_status": 401, "error_code": "AUTH_REQUIRED", "envelope_ok": false}
+        },
+        {
+          "id": "rest-forbidden-host",
+          "surface": "rest",
+          "request": {"method": "GET", "path": "/api/v1/runtime", "headers": {"Host": "evil.example", "Authorization": "Bearer test"}},
+          "expect": {"http_status": 403, "error_code": "FORBIDDEN"}
+        },
+        {
+          "id": "cli-usage",
+          "surface": "cli",
+          "argv": ["status"],
+          "expect": {"exit_code": 2, "error_code": "USAGE"}
+        }
+      ]
+    },
+    {
+      "id": "C03-trace-pagination",
+      "cases": [
+        {
+          "id": "trace-limit-bound",
+          "surface": "mcp",
+          "tool": "ato_trace",
+          "arguments": {"task_id": "task-00000000000000000000000000000001", "limit": 21},
+          "expect": {"error_code": "USAGE"}
+        },
+        {
+          "id": "trace-default-legacy",
+          "surface": "rest",
+          "request": {"method": "GET", "path": "/api/v1/tasks/task-00000000000000000000000000000001/trace"},
+          "expect": {"envelope_ok": true, "note": "no cursor/limit selects legacy recent-200 projection"}
+        }
+      ]
+    },
+    {
+      "id": "C16-mcp-session",
+      "cases": [
+        {
+          "id": "mcp-stateless-principal-pin",
+          "surface": "mcp",
+          "note": "Each configured principal must receive a dedicated Server; sessions cannot inherit another actor."
+        },
+        {
+          "id": "mcp-tool-without-list-still-replays",
+          "surface": "mcp",
+          "tool": "ato_submit",
+          "note": "Historical journal replay must reach gateway before MCP discovery gating."
+        }
+      ]
+    },
+    {
+      "id": "node-wire-v1",
+      "cases": [
+        {
+          "id": "node-protocol-mismatch",
+          "operation": "health",
+          "body": {"protocol": 0, "cluster_id": "cluster-a", "node_id": "node-a", "operation": "health", "arguments": {}},
+          "expect": {"error_code": "UNSUPPORTED_VERSION", "protocol": 1}
+        },
+        {
+          "id": "node-identity-mismatch",
+          "body": {"protocol": 1, "cluster_id": "cluster-a", "node_id": "node-b", "operation": "health", "arguments": {}},
+          "expect": {"error_code": "NODE_IDENTITY_MISMATCH"}
+        }
+      ]
+    }
+  ]
+}
