@@ -57,7 +57,7 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runNode(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
-	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
+	case "list", "status", "task-surface", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
 		return runProject(ctx, opts, argv[1:])
@@ -89,7 +89,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var text, consumer, receipt, parentID string
 	var timeout int64
 	var generation int64
-	var foreground, checkHistory bool
+	var foreground, checkHistory, details bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -119,6 +119,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.Int64Var(&generation, "generation", -1, "")
 	fs.BoolVar(&foreground, "foreground", false, "")
 	fs.BoolVar(&checkHistory, "check-history", false, "")
+	fs.BoolVar(&details, "details", false, "show questions and input receipts")
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
 	} else {
@@ -174,6 +175,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if listCursor != "" {
 		args["cursor"] = listCursor
 	}
+	if details {
+		args["details"] = true
+	}
 	if checkHistory {
 		args["check_history"] = true
 	}
@@ -206,7 +210,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 
 func mapCommand(name string) ports.Operation {
 	switch name {
-	case "input-add", "input-list", "receipt-ack":
+	case "input-add", "input-list", "receipt-ack", "task-surface":
 		return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 	case "run":
 		return ports.OpSubmit
@@ -238,6 +242,10 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "migrate":
+		return migrateWorkbench(ctx, opts, argv[1:])
+	case "call":
+		return callWorkbench(ctx, opts, argv[1:])
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -384,6 +392,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
+	defer startWorkbenchWorker(ctx, opts.Gateway)()
 	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
 }
 
@@ -411,6 +420,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
+	defer startWorkbenchWorker(ctx, opts.Gateway)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
@@ -435,5 +445,5 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
 }

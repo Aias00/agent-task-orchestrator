@@ -32,6 +32,7 @@ type config struct {
 	Listen      string                 `json:"listen"`
 	StateDir    string                 `json:"state_dir"`
 	ATOURL      string                 `json:"ato_url"`
+	TaskWebURL  string                 `json:"task_web_url,omitempty"`
 	ATOTokenEnv string                 `json:"ato_token_env"`
 	Feishu      feishuConfig           `json:"feishu"`
 	Routes      map[string]routeConfig `json:"routes"`
@@ -48,6 +49,7 @@ type feishuConfig struct {
 
 type routeConfig struct {
 	SenderOpenIDs []string        `json:"sender_open_ids"`
+	TaskIDs       []string        `json:"task_ids,omitempty"`
 	Repo          string          `json:"repo"`
 	Spec          json.RawMessage `json:"spec"`
 }
@@ -56,6 +58,7 @@ type settings struct {
 	listen       string
 	stateDir     string
 	endpoint     string
+	taskWebURL   string
 	token        string
 	feishu       feishuAdapter
 	feishuSecret string
@@ -64,6 +67,7 @@ type settings struct {
 
 type route struct {
 	senders   map[string]bool
+	taskIDs   map[string]bool
 	repo      string
 	spec      map[string]json.RawMessage
 	worker    map[string]json.RawMessage
@@ -107,6 +111,14 @@ func compileSettings(cfg config) (settings, error) {
 	if err != nil {
 		return settings{}, err
 	}
+	var webOrigin string
+	if cfg.TaskWebURL != "" {
+		web, err := atoEndpoint(cfg.TaskWebURL)
+		if err != nil {
+			return settings{}, errors.New("task_web_url must be an HTTPS origin or a loopback HTTP origin")
+		}
+		webOrigin = strings.TrimSuffix(web, submitPath)
+	}
 	if !contract.ValidToken(cfg.Feishu.TenantKey) || !feishuID(cfg.Feishu.AppID, "cli_") ||
 		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
 		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
@@ -145,7 +157,7 @@ func compileSettings(cfg config) (settings, error) {
 		routes[chat] = r
 	}
 	adapter := newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
-	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
+	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token, taskWebURL: webOrigin,
 		feishu: adapter, feishuSecret: appSecret, routes: routes}, nil
 }
 
@@ -168,6 +180,16 @@ func compileRoute(cfg routeConfig) (route, error) {
 			return route{}, errors.New("invalid or duplicate sender open ID")
 		}
 		r.senders[id] = true
+	}
+	if len(cfg.TaskIDs) > 128 {
+		return route{}, errors.New("too many existing task IDs")
+	}
+	r.taskIDs = make(map[string]bool, len(cfg.TaskIDs))
+	for _, id := range cfg.TaskIDs {
+		if !contract.ValidID(id, "task") || r.taskIDs[id] {
+			return route{}, errors.New("invalid or duplicate task ID")
+		}
+		r.taskIDs[id] = true
 	}
 	if len(cfg.Spec) > maxSpecBytes || json.Unmarshal(cfg.Spec, &r.spec) != nil {
 		return route{}, errors.New("invalid or oversized spec")

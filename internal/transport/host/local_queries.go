@@ -240,23 +240,37 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				}
 				return view, nil
 			}
+			if req.Surface {
+				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
+			}
 			row, active, err := q.Store.WatchdogTarget(ctx, ch.Task.ID)
 			if err != nil {
 				var api *ports.APIError
 				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
 					return ports.StatusView{}, err
 				}
-				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}}, nil
+				view := presentation.MemberSurfaceView(p, *ch)
+				if req.Surface {
+					return view, nil
+				}
+				return ports.StatusView{Task: view.Task}, nil
 			}
 			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
 				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {
 				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
+				if req.Surface {
+					return presentation.MemberSurfaceView(p, *ch), nil
+				}
 				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
 					Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
 			}
 			view, err := q.status(ctx, req, row, active)
 			view.Task.Task = ch.Task
 			view.Task.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
+			if req.Surface && err == nil {
+				ch.Observation = &view
+				return presentation.MemberSurfaceView(p, *ch), nil
+			}
 			return view, err
 		}
 	}
@@ -350,6 +364,15 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 		view.Execution.Inputs = inputs
 		view.Execution.Handoff = handoff
+		if p := row.Product; p != nil && contract.ValidProduct(p.ID) && p.InputRevision != nil && p.InputSHA256 != nil &&
+			contract.ValidSHA(*p.InputSHA256) && contract.ValidID(string(p.Run.RunID), "run") {
+			view.Execution.InputCoverage = &ports.InputCoverage{
+				Product: p.ID, Run: p.Run.RunID, Revision: *p.InputRevision, Generation: row.Summary.Task.Generation,
+			}
+			if p.Run.RunID == run.Binding.RunID {
+				view.Execution.InputCoverage.At = run.FinishedAt
+			}
+		}
 		if handoff != nil {
 			bound := *run
 			bound.Binding.Attempt = handoff.Binding.Attempt
@@ -595,18 +618,28 @@ func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row po
 	for i := range view.Events {
 		event := &view.Events[i]
 		switch event.Kind {
-		case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot", "task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident":
+		case "task_input_snapshot", "task_input_offer", "native_input_ack", "native_input_offered",
+			"worker_input_provided", "task_input_covered":
+			if req.InputReceipts {
+				event.Detail = presentation.InputReceiptDetail(*event)
+			} else {
+				event.Detail = nil
+			}
+		case "worker_dispatch_open", "worker_handoff", "dependency_manifest", "native_input_grant", "runtime_incident":
 			// These internal records can contain private paths, inputs or
 			// provider metadata. Publish only the event reference in trace.
 			event.Detail = nil
 		}
 	}
 	if run != nil {
+		view.RunID = &run.Binding.RunID
+		if req.InputReceipts {
+			return view, nil
+		}
 		progress, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
 			return ports.TraceView{}, err
 		}
-		view.RunID = &run.Binding.RunID
 		view.Execution = &ports.ExecutionView{Policy: ports.ObserverOnly, Inputs: progress, Handoff: handoff}
 	}
 	return view, nil
