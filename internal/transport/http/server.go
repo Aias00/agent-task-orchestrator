@@ -363,7 +363,12 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if stream && r.Header.Get("Last-Event-ID") != "" {
 		args["after_cursor"] = r.Header.Get("Last-Event-ID")
 	}
-	ctx, cancel := context.WithTimeout(traceCtx, 15*time.Second)
+	timeout := 15 * time.Second
+	if workerTimeout := catalog.WorkerVersionTimeout(rt.Operation, args["refresh"] == true); workerTimeout > 0 {
+		timeout = workerTimeout + 5*time.Second
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
+	}
+	ctx, cancel := context.WithTimeout(traceCtx, timeout)
 	defer cancel()
 	if board && rt.Operation == ports.OpActionItems {
 		args["questions_only"] = true
@@ -438,7 +443,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			} else if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
 				args[key] = json.Number(vals[0])
 			} else if !collaboration && rt.Operation != ports.OpActionItems && rt.Operation != ports.OpReviews &&
-				key != "path" && (vals[0] == "true" || vals[0] == "false") {
+				key != "path" && (catalog.WorkerVersionOperations[rt.Operation].Operation == "" || key == "refresh") && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]
@@ -587,6 +592,9 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 	}
 	paths := map[string]any{}
 	for _, rt := range catalog.RoutesFor(ops) {
+		if _, worker := catalog.WorkerVersionOperations[rt.Operation]; worker && !cluster {
+			continue
+		}
 		entry := map[string]any{
 			"operationId": string(rt.Operation),
 			"description": ops[rt.Operation].Description,
@@ -605,7 +613,7 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			entry["parameters"] = parameters
 		}
 		switch rt.Operation {
-		case ports.OpSubmit, ports.OpValidate, ports.OpResume:
+		case ports.OpSubmit, ports.OpValidate, ports.OpResume, ports.OpWorkerVersionUpgrade:
 			var body map[string]json.RawMessage
 			if err := json.Unmarshal(schemas[rt.Operation], &body); err != nil {
 				return nil, err
@@ -648,7 +656,7 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 				entry["operationId"] = "create_board_notification_route"
 				entry["parameters"] = append(parameters, openAPIParameter("Idempotency-Key", "header"))
 			}
-		case ports.OpActivity, ports.OpReviews, ports.OpReceipts:
+		case ports.OpActivity, ports.OpReviews, ports.OpReceipts, ports.OpWorkerVersions, ports.OpWorkerVersionPreview, ports.OpWorkerVersionStatus:
 			if rt.Operation == ports.OpActivity {
 				name := "activity"
 				if strings.HasSuffix(rt.Path, "/stream") {
@@ -675,7 +683,7 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			params := make([]map[string]any, 0, len(names))
 			for _, name := range names {
 				location := "query"
-				if name == "task_id" {
+				if strings.Contains(rt.Path, "{"+name+"}") {
 					location = "path"
 				}
 				params = append(params, map[string]any{"name": name, "in": location, "required": slices.Contains(schema.Required, name), "schema": schema.Properties[name]})

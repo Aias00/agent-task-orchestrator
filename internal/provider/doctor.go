@@ -70,12 +70,12 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 				report.Detail = "DSH worker is unconfigured or its explicit installation settings are invalid."
 			} else {
 				exe = cfg.Executable
-				if workerPolicy == nil && !req.ProbeVersions {
+				if workerPolicy == nil && (!req.ProbeVersions || a.Config.measureRejectedWorkers) {
 					available := false
 					report.Available = &available
 					report.Detail = "DSH requires a matching package fingerprint, configured model and credential, and a verified sandbox mode. Run doctor with version probing."
 				}
-				if req.ProbeVersions {
+				if req.ProbeVersions && !a.Config.measureRejectedWorkers {
 					facts := &ports.DSHCapabilityFacts{}
 					if diagnostic == nil {
 						facts = nil
@@ -134,6 +134,12 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 		if worker != nil {
 			installed = worker.installed
 			if worker.code != ok {
+				if diagnostic != nil && req.ProbeVersions && a.Config.measureRejectedWorkers && worker.rejected != "" {
+					diagnostic.MeasuredVersion = a.rejectedWorkerVersion(ctx, worker.rejected, d.Provider, ports.WorkerTransport(d.Protocol), diagnostic)
+					if diagnostic.MeasuredVersion != "" {
+						report.Version = &diagnostic.MeasuredVersion
+					}
+				}
 				available := false
 				report.Installed, report.Available, report.Reason = &installed, &available, &worker.code
 				out.Diagnostics = append(out.Diagnostics, report)
@@ -152,7 +158,13 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 			if !containsSecret([]byte(exe), a.secrets()) && !strings.ContainsFunc(exe, unicode.IsControl) {
 				report.Path = &exe
 			}
-			if req.ProbeVersions && d.Provider != ports.ProviderDSH && d.Provider != ports.ProviderACPX {
+			if req.ProbeVersions && a.Config.measureRejectedWorkers && diagnostic != nil && contract.ManagedWorker(d.Provider) {
+				diagnostic.MeasuredVersion, diagnostic.VersionProbe = a.measuredWorkerVersion(ctx, exe, d.Provider)
+				if diagnostic.MeasuredVersion != "" {
+					report.Version = &diagnostic.MeasuredVersion
+					diagnostic.SelectedVersion, diagnostic.VersionSource = diagnostic.MeasuredVersion, "cli_version"
+				}
+			} else if req.ProbeVersions && !a.Config.measureRejectedWorkers && d.Provider != ports.ProviderDSH && d.Provider != ports.ProviderACPX {
 				version, done := versions[exe]
 				if !done {
 					version = a.version(ctx, exe, d.Provider)

@@ -141,6 +141,23 @@ func PublicWorkerDiagnostics(rows []ports.WorkerDiagnostic) []ports.WorkerDiagno
 			d.Selection = "unknown"
 		}
 		d.SelectionReason = workerSelectionReason(d.SelectionReason)
+		switch d.VersionProbe {
+		case "measured", "unknown", "login_required", "keychain_locked", "quota_limited":
+		default:
+			d.VersionProbe = ""
+		}
+		switch d.Management {
+		case "available", "remote_disabled", "source_unconfigured", "source_invalid", "explicit_pin", "unsupported":
+		default:
+			d.Management = ""
+		}
+		available := d.AvailableVersions
+		d.AvailableVersions = nil
+		for _, version := range available[:min(len(available), 32)] {
+			if ExactWorkerVersion(version) && !slices.Contains(d.AvailableVersions, version) {
+				d.AvailableVersions = append(d.AvailableVersions, version)
+			}
+		}
 		d.SelectedVersion, d.MeasuredVersion = WorkerVersion(d.SelectedVersion), WorkerVersion(d.MeasuredVersion)
 		d.RequiredVersion, d.MinimumVersion = WorkerVersion(d.RequiredVersion), WorkerVersion(d.MinimumVersion)
 		d.MinimumNode, d.MeasuredNode = WorkerVersion(d.MinimumNode), WorkerVersion(d.MeasuredNode)

@@ -224,10 +224,8 @@ func (s *appServer) rpc(ctx context.Context, method string, params any, interrup
 	}
 }
 
-func (s *appServer) initialize(ctx context.Context, tmp string) (object, error) {
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	info, err := s.rpc(startup, "initialize", map[string]any{"clientInfo": map[string]string{"name": "ato", "version": "2.4.0"}}, false)
+func (s *appServer) handshake(ctx context.Context) (object, error) {
+	info, err := s.rpc(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "ato", "version": "2.4.0"}}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +234,17 @@ func (s *appServer) initialize(ctx context.Context, tmp string) (object, error) 
 			return nil, contract.Error(ports.ErrCodexAppUnsupported, nil)
 		}
 	}
-	if err := s.wire.write(startup, map[string]string{"method": "initialized"}); err != nil {
+	if err := s.wire.write(ctx, map[string]string{"method": "initialized"}); err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
+func (s *appServer) initialize(ctx context.Context, tmp string) (object, error) {
+	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	info, err := s.handshake(startup)
+	if err != nil {
 		return nil, err
 	}
 	req := s.req

@@ -176,6 +176,19 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			key = &kk
 		}
 		return g.Backend.Commands.SetDrain(ctx, caller, ports.DrainRequest{Key: key, Mode: mode})
+	case ports.OpWorkerVersions, ports.OpWorkerVersionPreview, ports.OpWorkerVersionUpgrade, ports.OpWorkerVersionStatus:
+		service, ok := g.Backend.Health.(interface {
+			WorkerVersions(context.Context, ports.Caller, ports.NodeID, bool) ([]ports.WorkerVersionInventory, error)
+			ManageWorkerVersion(context.Context, ports.Caller, ports.Operation, ports.NodeID, ports.WorkerVersionRequest) (ports.WorkerVersionReceipt, error)
+		})
+		if !ok {
+			return nil, missing("WorkerVersions")
+		}
+		node, _ := args["node"].(string)
+		if op == ports.OpWorkerVersions {
+			return service.WorkerVersions(ctx, caller, ports.NodeID(node), args["refresh"] == true)
+		}
+		return service.ManageWorkerVersion(ctx, caller, op, ports.NodeID(node), validate.WorkerVersionRequest(args))
 	case ports.OpRepositoryProvision:
 		provisioner, ok := g.Backend.Commands.(interface {
 			ProvisionRepository(context.Context, ports.Caller, ports.RepositoryProvision) (ports.RepositoryRegistration, error)

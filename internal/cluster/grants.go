@@ -12,9 +12,10 @@ import (
 )
 
 type PrincipalGrant struct {
-	ManagedNodes map[ports.NodeID]bool
-	Scopes       map[ports.Scope]bool
-	Repositories map[ports.NodeID]map[ports.RepoAlias]bool
+	ManagedNodes           map[ports.NodeID]bool
+	WorkerMaintenanceNodes map[ports.NodeID]bool
+	Scopes                 map[ports.Scope]bool
+	Repositories           map[ports.NodeID]map[ports.RepoAlias]bool
 }
 
 type Grants struct {
@@ -38,7 +39,17 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}
 	out.Principal, out.Scope = c.Principal, op.Scope
-	if r.Operation == ports.OpRepositoryProvision {
+	switch r.Operation {
+	case ports.OpWorkerVersionUpgrade, ports.OpWorkerVersionStatus:
+		if r.Node != nil && !p.WorkerMaintenanceNodes[*r.Node] || r.Node == nil && len(p.WorkerMaintenanceNodes) == 0 {
+			return out, contract.Error(ports.ErrForbidden, nil)
+		}
+		return out, nil
+	case ports.OpWorkerVersions, ports.OpWorkerVersionPreview:
+		if r.Node != nil && p.WorkerMaintenanceNodes[*r.Node] {
+			return out, nil
+		}
+	case ports.OpRepositoryProvision:
 		if r.Node != nil && !p.ManagedNodes[*r.Node] || r.Node == nil && len(p.ManagedNodes) == 0 {
 			return out, contract.Error(ports.ErrForbidden, nil)
 		}
@@ -115,5 +126,22 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 		return out, contract.Error(ports.ErrNotFound, nil)
 	}
 	out.Task, out.Repo, out.Node = &t.Task, &t.Task.Repository, &t.Placement.Node
+	return out, nil
+}
+
+func (a Grants) workerVisibility(ctx context.Context, id ports.PrincipalID) (map[ports.NodeID]bool, error) {
+	p, err := a.principalGrant(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[ports.NodeID]bool)
+	for node, repos := range p.Repositories {
+		out[node] = len(repos) > 0
+	}
+	for node, enabled := range p.WorkerMaintenanceNodes {
+		if enabled {
+			out[node] = true
+		}
+	}
 	return out, nil
 }

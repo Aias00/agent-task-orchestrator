@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -104,11 +105,18 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	adapter.Config.ManagedBin = "" // Discovery derives the managed directory from the launch environment.
 	adapter.Config.TransportCredentialNames = append(adapter.Config.TransportCredentialNames, c.Boundary.CredentialNames...)
 	adapter.Config.TransportCredentialValues = protected
-	report, err := adapter.Diagnose(ctx, ports.DoctorRequest{})
+	versions := &provider.WorkerVersions{Adapter: adapter, Config: cfg.WorkerReleases, Maintenance: s.Local.LockWorkerMaintenance}
+	if err := versions.Recover(ctx); err != nil {
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Code != ports.ErrBusy && api.Code != ports.ErrStateCorrupt {
+			return nil, errors.Join(err, closeAll())
+		}
+	}
+	_, err = versions.Refresh(ctx)
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	report.WorktreeStorage = nodeWorktreeStorageFact(layout)
+	worktreeStorage := nodeWorktreeStorageFact(layout)
 
 	s.Queries.Repos = c.Boundary.Repositories
 	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
@@ -147,7 +155,11 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 			WorkerReceipts: func(ctx context.Context, node ports.NodeBinding) ([]ports.WorkerDiagnosticReceipt, error) {
 				return s.Local.WorkerDiagnosticReceipts(ctx, &node, c.Boundary.Repositories)
 			},
-			Capabilities: func(context.Context) (ports.DoctorReport, error) { return report, nil },
+			Capabilities: func(context.Context) (ports.DoctorReport, error) {
+				report := versions.Cached()
+				report.WorktreeStorage = worktreeStorage
+				return report, nil
+			},
 		}
 	}
 	node, err := cluster.BindNode(ctx, authority.ClusterID(), c.ID, cluster.NodeDependencies{
@@ -185,6 +197,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		node.HostChecks = &cluster.NodeHostChecks{Store: s.Local, Git: s.Queries.Git, Checks: checks,
 			Root: root, Locks: platform.Locks{}, Inspector: inspector, Lifetime: ctx, Continue: s.App.ContinueHostCheck}
 	}
+	node.WorkerVersions = versions
 	s.Node = node
 	s.Runtime.Node = &node.Binding
 	s.App.RejectMaterial = materialGuard(c.Boundary.CredentialNames, protected...)

@@ -8,6 +8,7 @@
 - [Runtime reliability](runtime-reliability.md)
 - [Observer execution policy](observer-execution-policy.md)
 - [Worker and reviewer configuration](workers.md)
+- [Worker CLI version management](worker-version-management.md)
 - [REST and MCP deployment](mcp-api.md)
 - [MCP controller setup](mcp-controller.md)
 - [Node authority proxy](node-authority-proxy.md)

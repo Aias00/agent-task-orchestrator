@@ -59,6 +59,44 @@ func publicWorkerActivity(raw json.RawMessage, run ports.RunID, at time.Time) *p
 	return &a
 }
 
+// workerActivityFields projects a validated summary for the strict status encoder.
+func workerActivityFields(a *ports.WorkerActivitySummary) map[string]any {
+	out := map[string]any{
+		"run_id": a.Run, "state": a.State, "coverage": a.Coverage, "basis": a.Basis, "next_step": a.Next,
+	}
+	if a.Attempt != 0 {
+		out["attempt"] = a.Attempt
+	}
+	if a.WaitFor != "" {
+		out["waiting_for"] = a.WaitFor
+	}
+	if a.Pending != nil {
+		out["pending_tools"] = *a.Pending
+	}
+	if a.Reason != "" {
+		out["reason"] = a.Reason
+	}
+	if a.Recent != nil {
+		out["recent"] = workerActivityEvidenceFields(a.Recent)
+	}
+	if a.Waiting != nil {
+		out["waiting"] = workerActivityEvidenceFields(a.Waiting)
+	}
+	return out
+}
+
+func workerActivityEvidenceFields(e *ports.WorkerActivityEvidence) map[string]any {
+	a := e.Fact
+	fact := map[string]any{
+		"attempt": a.Attempt, "dispatch_id": a.Dispatch, "sequence": a.Sequence, "transport": a.Transport,
+		"stream": a.Stream, "phase": a.Phase, "tool": a.Tool, "call": a.Call,
+	}
+	if len(a.Children) != 0 {
+		fact["native_children"] = a.Children
+	}
+	return map[string]any{"event_id": e.Event, "at": e.At.Format(time.RFC3339Nano), "fact": fact}
+}
+
 func validWorkerActivityState(a ports.WorkerActivitySummary) bool {
 	if a.State != "blocked" && a.Reason != "" ||
 		a.State != "waiting_human" && a.State != "waiting_tool" && a.WaitFor != "" {

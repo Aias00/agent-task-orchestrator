@@ -216,7 +216,16 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 		}
 		command[0] = filepath.Join(mountWorktree, rel)
 	} else {
-		command[0] = exposeTemp(mounts, command[0])
+		if req.Role == ports.ProcessWorker && req.WorkerReleaseDir != "" {
+			pack, err := filepath.EvalSymlinks(req.WorkerReleaseDir)
+			if err != nil || filepath.Dir(command[0]) != filepath.Join(pack, "bin") {
+				return cmd, sandboxFailure("managed Worker package does not contain its entrypoint")
+			}
+			target := exposeTemp(mounts, pack)
+			command[0] = filepath.Join(target, "bin", filepath.Base(command[0]))
+		} else {
+			command[0] = exposeTemp(mounts, command[0])
+		}
 		if req.Role == ports.ProcessPreview && !within(command[0], "/usr") && !within(command[0], "/bin") &&
 			!within(command[0], mountRoot) {
 			mounts[command[0]] = command[0]

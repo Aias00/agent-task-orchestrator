@@ -23,6 +23,14 @@ type lease struct {
 }
 
 func (Locks) Acquire(ctx context.Context, path string, exclusive bool) (ports.FileLease, error) {
+	return acquireLock(ctx, path, exclusive, true)
+}
+
+func (Locks) TryAcquire(ctx context.Context, path string, exclusive bool) (ports.FileLease, error) {
+	return acquireLock(ctx, path, exclusive, false)
+}
+
+func acquireLock(ctx context.Context, path string, exclusive, wait bool) (ports.FileLease, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("lock path must be absolute")
 	}
@@ -54,7 +62,7 @@ func (Locks) Acquire(ctx context.Context, path string, exclusive bool) (ports.Fi
 			unix.Close(fd)
 			return nil, errors.Join(errors.New("lock path changed or acquisition was canceled"), err)
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		if !wait || !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
 			break
 		}
 		if err = pause(ctx, 25*time.Millisecond); err != nil {

@@ -3,6 +3,147 @@
   "plan_baseline": "d7b71a2",
   "operations": [
     {
+      "operation": "worker_versions",
+      "surface": {
+        "cluster_cli": "ato cluster worker-versions",
+        "rest": "GET /api/v1/worker-versions",
+        "mcp": "ato_worker_versions",
+        "local_cli": "ato agent worker-versions"
+      },
+      "source": [
+        "docs/worker-version-management.md"
+      ],
+      "go_target": "internal/cluster.Service",
+      "owner": "capabilities",
+      "permission": "read; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local CLI, cluster",
+      "implementation": "implemented",
+      "validation": {
+        "status": "not_run",
+        "command": [
+          "node",
+          "scripts/run_operation_matrix.mjs",
+          "--only",
+          "worker_versions"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestClusterWorkerVersionManagement": "Exercise the controller gateway and authenticated RPC with a synthetic release."
+        }
+      },
+      "binding": "execution node and instance; confirmed request ID for upgrade",
+      "go_source": [
+        "internal/cluster/worker_versions.go",
+        "internal/transport/cli/worker_versions.go"
+      ]
+    },
+    {
+      "operation": "worker_version_preview",
+      "surface": {
+        "cluster_cli": "ato cluster worker-version-preview",
+        "rest": "GET /api/v1/nodes/{node}/worker-versions/preview",
+        "mcp": "ato_worker_version_preview",
+        "local_cli": "ato agent worker-version-preview"
+      },
+      "source": [
+        "docs/worker-version-management.md"
+      ],
+      "go_target": "internal/cluster.Service",
+      "owner": "capabilities",
+      "permission": "read; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local CLI, cluster",
+      "implementation": "implemented",
+      "validation": {
+        "status": "not_run",
+        "command": [
+          "node",
+          "scripts/run_operation_matrix.mjs",
+          "--only",
+          "worker_version_preview"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestClusterWorkerVersionManagement": "Exercise the controller gateway and authenticated RPC with a synthetic release."
+        }
+      },
+      "binding": "execution node and instance; confirmed request ID for upgrade",
+      "go_source": [
+        "internal/cluster/worker_versions.go",
+        "internal/transport/cli/worker_versions.go"
+      ]
+    },
+    {
+      "operation": "worker_version_upgrade",
+      "surface": {
+        "cluster_cli": "ato cluster worker-version-upgrade",
+        "rest": "POST /api/v1/nodes/{node}/worker-versions/upgrade",
+        "mcp": "ato_worker_version_upgrade",
+        "local_cli": "ato agent worker-version-upgrade"
+      },
+      "source": [
+        "docs/worker-version-management.md"
+      ],
+      "go_target": "internal/cluster.Service",
+      "owner": "capabilities",
+      "permission": "maintain and explicit node grant; local CLI uses trusted OS operator",
+      "effect": "write",
+      "authority": "local CLI, cluster",
+      "implementation": "implemented",
+      "validation": {
+        "status": "not_run",
+        "command": [
+          "node",
+          "scripts/run_operation_matrix.mjs",
+          "--only",
+          "worker_version_upgrade"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestClusterWorkerVersionManagement": "Exercise the controller gateway and authenticated RPC with a synthetic release.",
+          "go_pg:./internal/integrationtests#TestClusterWorkerVersionManagement/postgres": "Exercise durable request replay and a reserved task fence with isolated PostgreSQL."
+        }
+      },
+      "binding": "execution node and instance; confirmed request ID for upgrade",
+      "go_source": [
+        "internal/cluster/worker_versions.go",
+        "internal/transport/cli/worker_versions.go"
+      ]
+    },
+    {
+      "operation": "worker_version_status",
+      "surface": {
+        "cluster_cli": "ato cluster worker-version-status",
+        "rest": "GET /api/v1/nodes/{node}/worker-versions/receipt",
+        "mcp": "ato_worker_version_status",
+        "local_cli": "ato agent worker-version-status"
+      },
+      "source": [
+        "docs/worker-version-management.md"
+      ],
+      "go_target": "internal/cluster.Service",
+      "owner": "capabilities",
+      "permission": "maintain and explicit node grant; local CLI uses trusted OS operator",
+      "effect": "read",
+      "authority": "local CLI, cluster",
+      "implementation": "implemented",
+      "validation": {
+        "status": "not_run",
+        "command": [
+          "node",
+          "scripts/run_operation_matrix.mjs",
+          "--only",
+          "worker_version_status"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestClusterWorkerVersionManagement": "Exercise the controller gateway and authenticated RPC with a synthetic release."
+        }
+      },
+      "binding": "execution node and instance; confirmed request ID for upgrade",
+      "go_source": [
+        "internal/cluster/worker_versions.go",
+        "internal/transport/cli/worker_versions.go"
+      ]
+    },
+    {
       "operation": "runtime_status",
       "surface": {
         "cluster_cli": "ato cluster runtime-status",

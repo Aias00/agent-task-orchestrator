@@ -148,6 +148,7 @@ type controllerFile struct {
 		FeishuFollowupTargets []string                               `json:"feishu_followup_targets,omitempty"`
 		Personal              bool                                   `json:"personal,omitempty"`
 		Scopes                []ports.Scope                          `json:"scopes"`
+		WorkerMaintenance     []ports.NodeID                         `json:"worker_maintenance_nodes,omitempty"`
 		ManagedNodes          []ports.NodeID                         `json:"managed_repository_nodes,omitempty"`
 		Grants                map[ports.NodeID][]ports.RepoAlias     `json:"grants"`
 		DSHSession            ports.DSHSessionID                     `json:"dsh_session_id"`
@@ -297,7 +298,7 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 	for id, raw := range file.Principals {
 		token := configuredPrincipalSecret(raw.TokenEnv, raw.TokenFile)
 		digest := contract.SHA256([]byte(token))
-		if !contract.ValidAlias(string(id)) || token == "" || seenTokens[digest] || len(raw.Grants) == 0 && len(raw.ManagedNodes) == 0 || len(raw.Scopes) == 0 {
+		if !contract.ValidAlias(string(id)) || token == "" || seenTokens[digest] || len(raw.Grants) == 0 && len(raw.ManagedNodes) == 0 && len(raw.WorkerMaintenance) == 0 || len(raw.Scopes) == 0 {
 			return out, bad
 		}
 		seenTokens[digest] = true
@@ -344,7 +345,14 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 			}
 			managed[id] = true
 		}
-		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants, ManagedNodes: managed}
+		workers := map[ports.NodeID]bool{}
+		for _, node := range raw.WorkerMaintenance {
+			if _, ok := nodes[node]; !ok || !scope[ports.ScopeMaintain] || workers[node] {
+				return out, bad
+			}
+			workers[node] = true
+		}
+		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants, ManagedNodes: managed, WorkerMaintenanceNodes: workers}
 		p := auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
 		if !configureNotificationTargets(&p, raw.NotificationTargets) || !configureFeishuFollowup(&p, raw.FeishuOperator, raw.FeishuFollowupTargets) || !registerDSHSession(&p, raw.DSHSession, dshSessions) {
 			return out, bad
@@ -353,6 +361,9 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 		policyPrincipal := map[string]any{"grants": policyGrants, "scopes": scopes, "token_sha256": digest}
 		if len(managed) > 0 {
 			policyPrincipal["managed_repository_nodes"] = managed
+		}
+		if len(workers) > 0 {
+			policyPrincipal["worker_maintenance_nodes"] = workers
 		}
 		if p.DSHSession != "" {
 			policyPrincipal["dsh_session_id"] = p.DSHSession

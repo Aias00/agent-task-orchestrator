@@ -79,7 +79,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	if kind != ports.ProviderCodex {
 		launch.SandboxBackend = "required_outer"
 		outer = &ports.SandboxRequest{Role: ports.ProcessWorker, Provider: kind, Policy: req.Sandbox,
-			Worktree: req.Worktree, RuntimeDir: req.RuntimeDir}
+			Worktree: req.Worktree, RuntimeDir: req.RuntimeDir, WorkerReleaseDir: a.installedWorkerPackage(kind, exe)}
 	}
 	output := filepath.Join(run, "worker-result.json")
 	switch kind {

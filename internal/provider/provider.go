@@ -43,6 +43,11 @@ const (
 type Config struct {
 	Env                       []string // nil inherits the host environment.
 	Executables               map[ports.ProviderKind]string
+	WorkerReleaseRoot         string
+	WorkerAdoptPins           []ports.ProviderKind
+	verifyPendingWorker       bool
+	isolateWorkerProbe        bool
+	measureRejectedWorkers    bool
 	ManagedBin                string
 	TransportCredentialNames  []string
 	TransportCredentialValues []string

@@ -2,14 +2,140 @@ package presentation
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
+
+func TestWatchdogWorkerActivityEncoding(t *testing.T) {
+	start, sampled, now := time.Unix(90, 0), time.Unix(100, 0), time.Unix(101, 0)
+	binding := ports.TaskBinding{ID: "task-fixture", Generation: new(ports.Generation(2))}
+	runBinding := ports.RunBinding{Task: binding, RunID: "run-fixture"}
+	evidence := &ports.WorkerActivityEvidence{Event: 12, At: sampled.Add(-time.Second), Fact: ports.WorkerProtocolActivity{
+		Attempt: 1, Dispatch: 9, Sequence: 2, Transport: ports.WorkerAppServer, Phase: "waiting", Tool: "native_agent",
+		Stream: strings.Repeat("a", 32), Call: strings.Repeat("b", 32), Children: []string{strings.Repeat("c", 32)},
+	}}
+	active := ports.WorkerActivitySummary{Run: runBinding.RunID, Attempt: 1, Coverage: "open", State: "active",
+		Basis: "worker_output", Next: "observe", Pending: new(0)}
+	waiting := ports.WorkerActivitySummary{Run: runBinding.RunID, Attempt: 1, Coverage: "open", State: "waiting_tool",
+		Basis: "provider_item", WaitFor: "provider_tool", Next: "inspect_trace", Pending: new(1), Recent: evidence, Waiting: evidence}
+	gap := ports.WorkerActivitySummary{Run: runBinding.RunID, Attempt: 1, Coverage: "partial", State: "unknown",
+		Basis: "activity_gap", Next: "inspect_trace", Recent: evidence}
+	exited := ports.WorkerActivitySummary{Run: runBinding.RunID, Attempt: 1, Coverage: "complete", State: "exited",
+		Basis: "run_settlement", Next: "inspect_status"}
+
+	for _, tc := range []struct {
+		name     string
+		activity *ports.WorkerActivitySummary
+		alter    func(*ports.WatchdogSample, map[string]any)
+		want     *ports.WorkerActivitySummary
+		state    string
+	}{
+		{name: "active", activity: &active, want: &active, state: "observing"},
+		{name: "waiting_tool", activity: &waiting, want: &waiting, state: "observing"},
+		{name: "gap", activity: &gap, want: &gap, state: "observing"},
+		{name: "terminal", activity: &exited, want: &exited, state: "settled"},
+		{name: "historical_without_activity", state: "observing"},
+		{name: "wrong_activity_run", activity: &waiting, state: "observing", alter: func(_ *ports.WatchdogSample, a map[string]any) {
+			a["run_id"] = "run-foreign"
+		}},
+		{name: "wrong_sample_run", activity: &waiting, state: "awaiting_sample", alter: func(sample *ports.WatchdogSample, _ map[string]any) {
+			other := runBinding
+			other.RunID = "run-foreign"
+			sample.Run = &other
+		}},
+		{name: "wrong_generation", activity: &waiting, state: "awaiting_sample", alter: func(sample *ports.WatchdogSample, _ map[string]any) {
+			sample.Task.Generation = new(ports.Generation(1))
+		}},
+		{name: "stale_sample", activity: &waiting, state: "stale", alter: func(sample *ports.WatchdogSample, _ map[string]any) {
+			sample.At = sampled.Add(-4 * time.Minute)
+		}},
+		{name: "invalid_guidance", activity: &waiting, state: "observing", alter: func(_ *ports.WatchdogSample, a map[string]any) {
+			a["next_step"] = "private-guidance-fixture"
+		}},
+		{name: "future_evidence", activity: &waiting, state: "observing", alter: func(_ *ports.WatchdogSample, a map[string]any) {
+			a["recent"].(map[string]any)["at"] = now
+		}},
+		{name: "private_fields", activity: &waiting, want: &waiting, state: "observing", alter: func(_ *ports.WatchdogSample, a map[string]any) {
+			a["prompt"] = "private-prompt-fixture"
+			a["waiting"].(map[string]any)["fact"].(map[string]any)["output"] = "private-output-fixture"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := ports.TaskRecord{Summary: ports.TaskSummary{Task: binding, State: "running"}, Revision: 4}
+			run := &ports.RunRecord{Binding: runBinding, State: ports.RunRunning}
+			report := ports.ObserverReport{Current: true, StartedAt: &start, Heartbeat: &now}
+			if tc.state == "settled" {
+				row.Summary.State, run.State, report = "completed", ports.RunSettled, ports.ObserverReport{}
+			}
+			sample := &ports.WatchdogSample{Task: binding, Run: &runBinding, Revision: row.Revision, At: sampled,
+				State: ports.ObservationWitnessed}
+			detail := map[string]any{"status": row.Summary.State, "execution": "active", "observer_started_at": 90, "interval_seconds": 30}
+			if tc.activity != nil {
+				var raw map[string]any
+				data, err := json.Marshal(tc.activity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &raw); err != nil {
+					t.Fatal(err)
+				}
+				if tc.alter != nil {
+					tc.alter(sample, raw)
+				}
+				detail["worker_activity"] = raw
+			}
+			var err error
+			sample.Detail, err = json.Marshal(detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := contract.Encode(Watchdog(row, run, sample, nil, report, now))
+			if err != nil {
+				t.Fatalf("encode watchdog: %v", err)
+			}
+			// Check both the host document and the status projector used for node reads.
+			projected := New().Status(ports.StatusView{Task: row.Summary, Run: run,
+				Document: append(append([]byte(`{"watchdog":`), doc...), '}')})
+			for _, body := range []json.RawMessage{doc, projected["watchdog"].(json.RawMessage)} {
+				var wire struct {
+					State       string `json:"state"`
+					Observation struct {
+						Current  bool            `json:"current"`
+						Activity json.RawMessage `json:"worker_activity"`
+					} `json:"observation"`
+				}
+				if err := json.Unmarshal(body, &wire); err != nil {
+					t.Fatal(err)
+				}
+				if wire.State != tc.state || wire.Observation.Current != (tc.state == "observing") {
+					t.Fatalf("watchdog qualification: %s", body)
+				}
+				if tc.want == nil {
+					if wire.Observation.Activity != nil {
+						t.Fatalf("unexpected worker activity: %s", wire.Observation.Activity)
+					}
+				} else {
+					want, err := json.Marshal(tc.want)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var gotFields, wantFields map[string]any
+					if json.Unmarshal(wire.Observation.Activity, &gotFields) != nil ||
+						json.Unmarshal(want, &wantFields) != nil || !reflect.DeepEqual(gotFields, wantFields) {
+						t.Fatalf("worker activity = %s, want %s", wire.Observation.Activity, want)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestWorkerActivityCorrelation(t *testing.T) {
 	now := time.Now()

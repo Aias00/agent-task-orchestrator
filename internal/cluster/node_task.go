@@ -60,6 +60,7 @@ type Node struct {
 	ValidatePlacement func(context.Context, ports.FrozenSpec, bool) error
 	Parent            *ParentNode
 	HostChecks        *NodeHostChecks
+	WorkerVersions    nodeWorkerVersions
 }
 
 var _ ports.NodeRPC = (*Node)(nil)
