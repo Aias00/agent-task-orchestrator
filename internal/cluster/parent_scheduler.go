@@ -103,12 +103,13 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 			Input      ports.SHA256     `json:"input_sha256"`
 			Commit     ports.GitOID     `json:"commit"`
 			Evidence   string           `json:"evidence"`
+			Automatic  bool             `json:"automatic"`
 		}
 		if json.Unmarshal(cmd.Arguments, &args) != nil {
 			err = contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 			break
 		}
-		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence)}
+		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence), Automatic: args.Automatic}
 		if cmd.Kind == ports.CommandAccept {
 			ctl.Acceptance = &ports.AcceptanceBinding{ProductID: args.Product, RunID: args.Run, Generation: args.Generation, InputSHA256: args.Input}
 		}

@@ -14,9 +14,18 @@ import (
 
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
+	if fields, ok := catalog.WorkbenchFields[op]; ok {
+		return g.workbench(ctx, caller, op, fields, args)
+	}
+	if _, automation := catalog.AutomationOperations[op]; automation {
+		return g.callAutomation(ctx, caller, op, args)
+	}
 	meta, ok := catalog.LocalOperations[op]
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
+	}
+	if catalog.Collaboration(op) {
+		return g.callCollaboration(ctx, caller, op, args)
 	}
 	validateArgs := validate.Arguments
 	if caller == auth.LocalCaller() {
@@ -74,6 +83,9 @@ func marshalData(data any) envelope.Result {
 }
 
 func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Operation, meta catalog.OperationMeta, args map[string]any) (any, error) {
+	if catalog.IsResourceOperation(op) {
+		return g.projectResources(ctx, caller, op, args)
+	}
 	switch op {
 	case ports.OpRuntimeStatus:
 		if g.Backend.Queries == nil {
@@ -161,6 +173,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.presentList(list), nil
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
+	case ports.OpTaskSurface:
+		return g.taskSurface(ctx, caller, args)
 	case ports.OpDiff:
 		return g.queryDiff(ctx, caller, args)
 	case ports.OpTrace:
@@ -215,6 +229,13 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpResume:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			req := ports.ResumeRequest{Mutation: mutationFromArgs(args)}
+			if v, ok := args["expected_binding"]; ok {
+				b, err := parseResumeBinding(v)
+				if err != nil {
+					return nil, err
+				}
+				req.Expected = &b
+			}
 			if v, ok := args["foreground"].(bool); ok {
 				req.Foreground = v
 			}
@@ -261,6 +282,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpAccept:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			req := ports.AcceptRequest{Mutation: mutationFromArgs(args)}
+			if note, ok := args["evidence"].(string); ok {
+				req.Note = []byte(note)
+			}
 			if product, ok := args["product_id"].(string); ok {
 				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
 					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
