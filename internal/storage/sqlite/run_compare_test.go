@@ -1,8 +1,10 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,7 +23,6 @@ func TestRunCompareSelectsLatestFailureAndLaterRepair(t *testing.T) {
 	left, right := runs[2], runs[4]
 	oldProduct := ports.ProductID("product-" + strings.Repeat("a", 64))
 	newProduct := ports.ProductID("product-" + strings.Repeat("b", 64))
-	oldCommit := ports.GitOID(strings.Repeat("a", 40))
 	newCommit := ports.GitOID(strings.Repeat("b", 40))
 	oldBase := ports.GitOID(strings.Repeat("c", 40))
 	newBase := ports.GitOID(strings.Repeat("d", 40))
@@ -85,7 +86,7 @@ func TestRunCompareSelectsLatestFailureAndLaterRepair(t *testing.T) {
 			{&left, "task_input_snapshot", map[string]any{"revision": 0, "sha256": inputSHA}},
 			{&left, "worker_dispatch_open", map[string]any{"attempt": 2, "revision": 0, "input_sha256": inputSHA, "spec_sha256": oldSpec, "handoff": handoff}},
 			{&left, "checks_finished", map[string]any{"attempt": 2, "passed": false, "product_id": oldProduct}},
-			{&left, "host_git_finalization", hostReceipt{State: "completed", Run: left, Verified: left, Product: oldProduct, Published: &oldCommit}},
+			{&left, "host_git_finalization", hostReceipt{State: "blocked", Run: left, Verified: left, Product: oldProduct}},
 			{&left, "worker_usage", compareUsageFixture(2, 5, nil, 0.25, nil)},
 			{&left, "worker_usage", compareUsageFixture(2, 8, nil, 0.50, nil)},
 			{nil, "task_generation", map[string]any{"generation": 2}},
@@ -132,7 +133,7 @@ func TestRunCompareSelectsLatestFailureAndLaterRepair(t *testing.T) {
 	if !record.Equal(a.InputRevision, new(ports.Revision(0))) || !record.Equal(b.InputRevision, new(ports.Revision(1))) ||
 		!record.Equal(a.InputSHA256, &inputSHA) || !record.Equal(b.InputSHA256, &inputSHA) ||
 		!record.Equal(a.ProductID, &oldProduct) || !record.Equal(b.ProductID, &newProduct) ||
-		!record.Equal(a.Commit, &oldCommit) || !record.Equal(b.Commit, &newCommit) {
+		a.Commit != nil || !record.Equal(b.Commit, &newCommit) {
 		t.Fatalf("input and product evidence: %+v / %+v", a, b)
 	}
 	if !record.Equal(a.DurationSeconds.Value, new(2.0)) || !record.Equal(b.DurationSeconds.Value, new(4.0)) ||
@@ -907,70 +908,1047 @@ func TestRunCompareShowsProductFromVerificationOnlyGuardrail(t *testing.T) {
 func TestRunCompareRecoversPublishedCommitAfterRecheck(t *testing.T) {
 	publishingRun := ports.RunID("run-00000000000000000000000000000001")
 	recheck := ports.RunID("run-00000000000000000000000000000002")
+	laterRun := ports.RunID("run-00000000000000000000000000000003")
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	otherProduct := ports.ProductID("product-" + strings.Repeat("b", 64))
 	commit := ports.GitOID(strings.Repeat("c", 40))
 	for _, tc := range []struct {
-		name                     string
-		retainedProduct, receipt ports.ProductID
-		state                    string
-		wantCommit               *ports.GitOID
-		wantChange               string
+		name, boundaryKind, fallbackField           string
+		retainedProduct, receipt, completion        ports.ProductID
+		receiptState, boundaryOutcome               string
+		tied, late, retainedByLaterRun, want        bool
+		ownedReceipt, pendingBeforeSettlement       bool
+		productFromCheckRows, productFromCompletion bool
+		staleCompletion, lateCompletion             bool
+		lateOwnedState                              string
+		lateOwnedNested                             bool
 	}{
-		{"matching receipt", product, product, "completed", &commit, "unchanged"},
-		{"unrelated receipt", product, otherProduct, "completed", nil, "unknown"},
-		{"unrelated retained product", otherProduct, otherProduct, "completed", nil, "unknown"},
-		{"incomplete receipt", product, product, "pending", nil, "unknown"},
+		{name: "publication before legacy settled_at", want: true},
+		{name: "publication after legacy settled_at", late: true},
+		{name: "owned publication before legacy settled_at", ownedReceipt: true, want: true},
+		{name: "late owned completion cannot replace timely publication", ownedReceipt: true, lateOwnedState: "completed", want: true},
+		{name: "late owned block cannot hide timely publication at settlement", ownedReceipt: true,
+			boundaryKind: "run_settled", lateOwnedState: "blocked", want: true},
+		{name: "late owned completion cannot replace inherited publication", boundaryKind: "recheck_completed", lateOwnedState: "completed", want: true},
+		{name: "late owned completion in both sources cannot replace inherited publication", boundaryKind: "recheck_completed",
+			lateOwnedState: "completed", lateOwnedNested: true, want: true},
+		{name: "late owned pending cannot hide inherited publication", boundaryKind: "run_settled", lateOwnedState: "pending", want: true},
+		{name: "late owned block cannot hide inherited publication", lateOwnedState: "blocked", want: true},
+		{name: "owned publication after legacy settled_at", ownedReceipt: true, late: true, fallbackField: "retained_commit"},
+		{name: "owned publication completes preliminary blocked settlement", ownedReceipt: true,
+			pendingBeforeSettlement: true, boundaryKind: "run_settled", boundaryOutcome: "blocked", late: true, want: true},
+		{name: "publication tied with legacy settlement precedes passing checks", tied: true, want: true},
+		{name: "publication tied with legacy settlement follows passing checks", tied: true, late: true, fallbackField: "retained_commit"},
+		{name: "historical legacy recheck after retained document moves", retainedByLaterRun: true, want: true},
+		{name: "historical legacy recheck identifies product from its selected check rows", productFromCheckRows: true, retainedByLaterRun: true, want: true},
+		{name: "late publication after retained document moves", late: true, retainedByLaterRun: true},
+		{name: "unrelated retained receipt", receipt: otherProduct, late: true},
+		{name: "unrelated retained product", retainedProduct: otherProduct, receipt: otherProduct, late: true},
+		{name: "incomplete retained receipt", receiptState: "pending", late: true},
+		{name: "publication before recheck completion", boundaryKind: "recheck_completed", want: true},
+		{name: "publication after recheck completion", boundaryKind: "recheck_completed", late: true},
+		{name: "historical recheck identifies product from its completion", boundaryKind: "recheck_completed", productFromCompletion: true, retainedByLaterRun: true, want: true},
+		{name: "completion supplies identity but publication is late", boundaryKind: "recheck_completed", productFromCompletion: true, retainedByLaterRun: true, late: true},
+		{name: "completion disagrees with checked product", boundaryKind: "recheck_completed", completion: otherProduct, retainedByLaterRun: true},
+		{name: "publication before legacy settlement", boundaryKind: "run_settled", want: true},
+		{name: "publication after legacy settlement", boundaryKind: "run_settled", late: true},
+		{name: "legacy settlement ignores modern completion from before the selected checks", boundaryKind: "run_settled", staleCompletion: true, want: true},
+		{name: "modern completion after legacy settlement cannot move the cutoff", boundaryKind: "run_settled", lateCompletion: true, late: true},
+		{name: "unsuccessful legacy settlement cannot authorize publication", boundaryKind: "run_settled", boundaryOutcome: "blocked"},
+		{name: "document commit cannot recover late publication", late: true, fallbackField: "commit"},
+		{name: "cleanup cannot recover late publication", late: true, fallbackField: "retained_commit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, ctx, task := fixtureLocal(t)
 			if err := s.write(ctx, func(tx *sql.Tx) error {
+				publicationAt, checkedAt := 3, 5
+				if tc.ownedReceipt {
+					publicationAt, checkedAt = 5, 4
+				}
+				if tc.late {
+					publicationAt = 7
+				}
+				if tc.tied {
+					publicationAt, checkedAt = 6, 6
+				}
+				if tc.boundaryKind != "" {
+					// The event sequence distinguishes receipts at the same timestamp.
+					publicationAt = 6
+				}
 				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
-					VALUES(?1,?3,'initial','settled','completed',1,2), (?2,?3,'recheck','settled','completed',3,4)`,
-					publishingRun, recheck, fixtureTask); err != nil {
+					VALUES(?1,?3,'initial','settled','completed',1,?4), (?2,?3,'recheck','settled','passed',4,6),
+						(?5,?3,'recheck','settled','completed',8,9)`,
+					publishingRun, recheck, fixtureTask, publicationAt, laterRun); err != nil {
 					return err
 				}
-				for _, check := range []struct {
-					run     ports.RunID
-					attempt ports.Attempt
-				}{{publishingRun, 2}, {recheck, 1}} {
-					if _, err := s.event(ctx, tx, fixtureTask, &check.run, "checks_finished", map[string]any{
-						"attempt": check.attempt, "passed": true, "product_id": product,
-					}); err != nil {
+				recordEvent := func(run ports.RunID, kind string, at int, detail any) error {
+					doc, err := record.JSON(detail)
+					if err != nil {
 						return err
 					}
+					_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at) VALUES(?,?,?,?,?)`,
+						fixtureTask, run, kind, doc, at)
+					return err
+				}
+				if err := recordEvent(publishingRun, "checks_finished", 2, map[string]any{
+					"attempt": 2, "passed": true, "product_id": product,
+				}); err != nil {
+					return err
 				}
 				receipt := hostReceipt{
 					State: "completed", Run: publishingRun, Verified: publishingRun,
 					Spec: task.Spec.Digest, Base: task.Spec.Base, Product: product, Commit: commit, Published: &commit,
 				}
-				if _, err := s.event(ctx, tx, fixtureTask, &publishingRun, "host_git_finalization", receipt); err != nil {
+				if tc.ownedReceipt {
+					receipt.Run, receipt.Verified = recheck, recheck
+				}
+				if !tc.late {
+					if err := recordEvent(receipt.Run, "host_git_finalization", publicationAt, receipt); err != nil {
+						return err
+					}
+				}
+				completed := map[string]any{"passed": true, "checks_passed": true, "product_id": product}
+				if tc.staleCompletion {
+					if err := recordEvent(recheck, "recheck_completed", 4, completed); err != nil {
+						return err
+					}
+				}
+				finished := map[string]any{"attempt": 1, "passed": true, "product_id": product}
+				if tc.productFromCompletion {
+					delete(finished, "product_id")
+				}
+				if tc.productFromCheckRows {
+					delete(finished, "product_id")
+					finished["attempt"] = 2
+					if _, err := tx.ExecContext(ctx, `INSERT INTO checks(task_id,run_id,criterion_id,state,receipt_id,attempt,product_id,base_commit,created_at)
+						VALUES(?1,?2,'check','failed','previous-attempt',1,?3,?5,4),
+							(?1,?2,'check','passed','selected-attempt',2,?4,?5,5)`,
+						fixtureTask, recheck, otherProduct, product, task.Spec.Base); err != nil {
+						return err
+					}
+				}
+				if err := recordEvent(recheck, "checks_finished", checkedAt, finished); err != nil {
 					return err
 				}
-				receipt.State, receipt.Product = tc.state, tc.receipt
-				doc, err := record.JSON(map[string]any{
-					"run_id": publishingRun, "product_id": tc.retainedProduct, "attempt": 2,
-					"base": task.Spec.Base, "host_finalization": receipt,
-				})
+				if tc.pendingBeforeSettlement {
+					pending := receipt
+					pending.State, pending.Published = "pending", nil
+					if err := recordEvent(recheck, "host_git_finalization", 5, pending); err != nil {
+						return err
+					}
+				}
+				if tc.boundaryKind != "" {
+					detail := map[string]any{"outcome": "completed"}
+					if tc.boundaryOutcome != "" {
+						detail["outcome"] = tc.boundaryOutcome
+					}
+					if tc.boundaryKind == "recheck_completed" {
+						detail = completed
+						if tc.completion != "" {
+							detail["product_id"] = tc.completion
+						}
+					}
+					if err := recordEvent(recheck, tc.boundaryKind, 6, detail); err != nil {
+						return err
+					}
+				}
+				if tc.late {
+					if err := recordEvent(receipt.Run, "host_git_finalization", publicationAt, receipt); err != nil {
+						return err
+					}
+				}
+				if tc.lateCompletion {
+					if err := recordEvent(recheck, "recheck_completed", 7, completed); err != nil {
+						return err
+					}
+				}
+				if tc.receipt != "" {
+					receipt.Product = tc.receipt
+				}
+				if tc.receiptState != "" {
+					receipt.State, receipt.Published = tc.receiptState, nil
+				}
+				retainedRun, retainedProduct := recheck, product
+				if tc.retainedByLaterRun {
+					retainedRun = laterRun
+				}
+				if tc.retainedProduct != "" {
+					retainedProduct = tc.retainedProduct
+				}
+				fields := map[string]any{
+					"run_id": retainedRun, "product_id": retainedProduct, "attempt": 2, "base": task.Spec.Base,
+				}
+				if tc.fallbackField == "" {
+					fields["host_finalization"] = receipt
+				} else {
+					fields[tc.fallbackField] = commit
+				}
+				doc, err := record.JSON(fields)
 				if err != nil {
 					return err
 				}
-				// Recheck settlement changes the document's run and preserves the publication.
-				_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?1,status='completed',
-					product_json=json_set(?2,'$.run_id',?1) WHERE id=?3`, recheck, doc, fixtureTask)
+				_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
+					product_json=? WHERE id=?`, retainedRun, doc, fixtureTask)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: publishingRun, RightRunID: recheck})
+			var wantCommit *ports.GitOID
+			wantProducerCommit := &commit
+			wantChange := "unknown"
+			if tc.want {
+				wantCommit, wantChange = &commit, "unchanged"
+			}
+			if tc.ownedReceipt || tc.late {
+				// Inherited receipts written after the recheck starts are also
+				// outside the publishing run's own event window.
+				wantProducerCommit, wantChange = nil, "unknown"
+			}
+			assertComparison := func() {
+				t.Helper()
+				view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: publishingRun, RightRunID: recheck})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := presentation.ProjectRunCompare(view)
+				if !record.Equal(got.Left.ProductID, &product) || !record.Equal(got.Right.ProductID, &product) ||
+					!record.Equal(got.Left.Commit, wantProducerCommit) || !record.Equal(got.Right.Commit, wantCommit) ||
+					got.Changes.Commit != wantChange {
+					t.Fatalf("published product comparison: %+v", got)
+				}
+			}
+			assertComparison()
+			if tc.lateOwnedState != "" {
+				late := hostReceipt{State: tc.lateOwnedState, Run: recheck, Verified: recheck,
+					Spec: task.Spec.Digest, Base: task.Spec.Base, Product: product, Commit: ports.GitOID(strings.Repeat("d", 40))}
+				if late.State == "completed" {
+					late.Published = &late.Commit
+				}
+				if err := s.write(ctx, func(tx *sql.Tx) error {
+					doc, err := record.JSON(late)
+					if err != nil {
+						return err
+					}
+					_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+						VALUES(?,?,'host_git_finalization',?,7)`, fixtureTask, recheck, doc)
+					if err == nil && tc.lateOwnedNested {
+						_, err = tx.ExecContext(ctx, `UPDATE tasks SET product_json=json_set(product_json,'$.host_finalization',json(?))
+							WHERE id=?`, doc, fixtureTask)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertComparison()
+			}
+		})
+	}
+}
+
+func TestRunCompareKeepsLegacyManualOnlyRechecksPublished(t *testing.T) {
+	s, ctx, _ := fixtureLocal(t)
+	producer := ports.RunID("run-00000000000000000000000000000001")
+	first := ports.RunID("run-00000000000000000000000000000002")
+	second := ports.RunID("run-00000000000000000000000000000003")
+	product := ports.ProductID("product-" + strings.Repeat("a", 64))
+	commit := ports.GitOID(strings.Repeat("c", 40))
+	const spec = `{"worker_contract":{"commit_on_completion":true,"acceptance":[{"id":"manual","kind":"manual"}]}}`
+	specSHA := record.Digest([]byte(spec))
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+			VALUES(?1,?4,'initial','settled','completed',1,8), (?2,?4,'recheck','settled','completed',11,16),
+				(?3,?4,'recheck','settled','completed',21,26)`, producer, first, second, fixtureTask); err != nil {
+			return err
+		}
+		event := func(run ports.RunID, kind string, at int, detail any) error {
+			doc, err := record.JSON(detail)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+				VALUES(?,?,?,?,?)`, fixtureTask, run, kind, doc, at)
+			return err
+		}
+		// Python _check_product, Store.save_checks and _recheck (1c6e711f).
+		// Manual-only acceptance leaves no command rows. Only the check start
+		// carries the attempt's product. Python settles the row before appending
+		// recheck_completed and has no run_settled event for these runs.
+		checks := func(run ports.RunID, at int) error {
+			if err := event(run, "runtime_run_owner", at, map[string]any{"role": "executor"}); err != nil {
+				return err
+			}
+			if err := event(run, "host_checks_started", at+1, map[string]any{
+				"execution_location": "execution_host", "attempt": 1, "product_id": product, "criteria": []string{},
+			}); err != nil {
+				return err
+			}
+			if err := event(run, "verification_dispatch_open", at+2, map[string]any{
+				"source": "host_checks", "execution": "unknown", "side_effects": "unknown",
+			}); err != nil {
+				return err
+			}
+			if err := event(run, "verification_dispatch_resolved", at+3, map[string]any{"source": "host_checks"}); err != nil {
+				return err
+			}
+			return event(run, "checks_finished", at+4, map[string]any{
+				"attempt": 1, "passed": true, "failed_criteria": []string{},
+			})
+		}
+		if err := checks(producer, 1); err != nil {
+			return err
+		}
+		// Store.finalize_host_git writes completion immediately after updating
+		// settled_at. The retained receipt still names the producer after recheck.
+		receipt := map[string]any{"state": "pending", "run_id": producer, "verified_run_id": producer,
+			"spec_sha256": specSHA, "branch": "ato/fixture", "base_commit": strings.Repeat("b", 40), "product_id": product}
+		if err := event(producer, "host_git_finalization", 6, receipt); err != nil {
+			return err
+		}
+		receipt["candidate_commit"], receipt["tree"], receipt["changed"] = commit, strings.Repeat("d", 40), true
+		if err := event(producer, "host_git_finalization", 7, receipt); err != nil {
+			return err
+		}
+		receipt["state"], receipt["commit"] = "completed", commit
+		if err := event(producer, "host_git_finalization", 9, receipt); err != nil {
+			return err
+		}
+		for i, run := range []ports.RunID{first, second} {
+			at := 11 + 10*i
+			if err := checks(run, at); err != nil {
+				return err
+			}
+			if err := event(run, "recheck_completed", at+6, map[string]any{
+				"passed": true, "checks_only": true, "checks_passed": true,
+			}); err != nil {
+				return err
+			}
+		}
+		// Python build_product does not put a run_id in the product document.
+		doc, err := record.JSON(map[string]any{"product_id": product, "base": receipt["base_commit"],
+			"branch": receipt["branch"], "worktree": "/fixture/checkout", "host_finalization": receipt})
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
+			spec_json=?,spec_sha256=?,product_json=? WHERE id=?`, second, spec, specSHA, doc, fixtureTask)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertComparison := func(left, right ports.RunID, leftProduct *ports.ProductID, leftCommit *ports.GitOID) {
+		t.Helper()
+		view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: left, RightRunID: right})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Left.Checks) != 0 || len(view.Right.Checks) != 0 ||
+			!record.Equal(view.Left.ProductID, leftProduct) || !record.Equal(view.Left.Commit, leftCommit) ||
+			!record.Equal(view.Right.ProductID, &product) || !record.Equal(view.Right.Commit, &commit) {
+			got, _ := record.JSON(view)
+			t.Fatalf("legacy manual-only comparison: %s", got)
+		}
+	}
+	assertComparison(producer, first, &product, &commit)
+	assertComparison(first, second, &product, &commit)
+
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		return affectedRow(tx, ctx, ports.ErrInvalidEvidence, `DELETE FROM events
+			WHERE task_id=? AND run_id=? AND kind='host_checks_started'`, fixtureTask, first)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertComparison(first, second, nil, nil)
+}
+
+func TestRunComparePublicationOwnerWindow(t *testing.T) {
+	const owner ports.RunID = "run-00000000000000000000000000000001"
+	const successor ports.RunID = "run-00000000000000000000000000000002"
+	product := ports.ProductID("product-" + strings.Repeat("a", 64))
+	commit := ports.GitOID(strings.Repeat("b", 40))
+	otherCommit := ports.GitOID(strings.Repeat("c", 40))
+	for _, tc := range []struct {
+		name, kind                        string
+		preliminary, event, nested        bool
+		lateCopy, reopen, legacySuccessor bool
+		conflictingDispatch               bool
+	}{
+		{name: "producer event before the next run", kind: "initial", event: true},
+		{name: "producer event first recorded after the next run", kind: "initial", lateCopy: true},
+		{name: "retry receipt cannot be replayed through the nested copy", kind: "host_finalize", lateCopy: true},
+		{name: "genuine nested producer receipt with a successful settlement", kind: "initial", nested: true},
+		{name: "nested producer settlement precedes tied legacy recheck checks", kind: "initial", nested: true, legacySuccessor: true},
+		{name: "recovery completion after a preliminary settlement", kind: "recheck", preliminary: true, event: true},
+		{name: "earliest matching recovery completion without a preliminary settlement", kind: "recheck", event: true, reopen: true},
+		{name: "genuine nested recovery without a preliminary settlement", kind: "recheck", nested: true},
+		{name: "late recovery completion with a preliminary settlement", kind: "recheck", preliminary: true, lateCopy: true},
+		{name: "late recovery completion without a preliminary settlement", kind: "recheck", lateCopy: true},
+		{name: "conflicting check dispatch bars owned and inherited publication", kind: "initial", event: true, conflictingDispatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ctx, _ := fixtureLocal(t)
+			// Both runs' events share a timestamp. Only their sequence establishes
+			// whether the receipt was available when the next run began.
+			event := func(tx *sql.Tx, run ports.RunID, kind string, detail any) error {
+				doc, err := record.JSON(detail)
+				if err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+					VALUES(?,?,?,?,5)`, fixtureTask, run, kind, doc)
+				return err
+			}
+			receipt := func(state string, oid ports.GitOID) hostReceipt {
+				h := hostReceipt{Run: owner, Verified: owner, Product: product, State: state, Commit: oid}
+				if state == "completed" {
+					h.Published = &oid
+				}
+				return h
+			}
+			retain := func(tx *sql.Tx, h hostReceipt) error {
+				doc, err := record.JSON(map[string]any{"run_id": successor, "product_id": product,
+					"host_finalization": h, "commit": h.Commit, "retained_commit": h.Commit})
+				if err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',product_json=? WHERE id=?`,
+					successor, doc, fixtureTask)
+				return err
+			}
+			if err := s.write(ctx, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+					VALUES(?1,?3,?4,'settled','completed',1,5),(?2,?3,'recheck','settled','completed',5,6)`,
+					owner, successor, fixtureTask, tc.kind); err != nil {
+					return err
+				}
+				checks := map[string]any{"attempt": 1, "passed": true, "product_id": product}
+				if tc.conflictingDispatch {
+					dispatch := map[string]any{"attempt": 1, "source": "checks", "product_id": "product-" + strings.Repeat("d", 64)}
+					if err := event(tx, owner, "verification_dispatch_open", dispatch); err != nil {
+						return err
+					}
+				}
+				if err := event(tx, owner, "checks_finished", checks); err != nil {
+					return err
+				}
+				if tc.kind != "initial" {
+					if err := event(tx, owner, "host_git_finalization", receipt("pending", commit)); err != nil {
+						return err
+					}
+				}
+				if tc.preliminary {
+					if err := event(tx, owner, "run_settled", map[string]string{"outcome": "blocked"}); err != nil {
+						return err
+					}
+				}
+				if tc.reopen {
+					if err := event(tx, owner, "host_git_finalization", receipt("completed", otherCommit)); err != nil {
+						return err
+					}
+				}
+				if tc.event {
+					if err := event(tx, owner, "host_git_finalization", receipt("completed", commit)); err != nil {
+						return err
+					}
+				}
+				if tc.reopen {
+					if err := event(tx, owner, "host_git_finalization", receipt("pending", otherCommit)); err != nil {
+						return err
+					}
+					if err := event(tx, owner, "host_git_finalization", receipt("completed", otherCommit)); err != nil {
+						return err
+					}
+				}
+				if tc.nested && tc.kind == "initial" {
+					if err := event(tx, owner, "run_settled", map[string]string{"outcome": "completed"}); err != nil {
+						return err
+					}
+				}
+				if err := event(tx, successor, "checks_finished", checks); err != nil {
+					return err
+				}
+				switch {
+				case tc.legacySuccessor:
+					if _, err := tx.ExecContext(ctx, `UPDATE runs SET settled_at=5 WHERE id=?`, successor); err != nil {
+						return err
+					}
+				default:
+					if err := event(tx, successor, "recheck_completed", checks); err != nil {
+						return err
+					}
+				}
+				if tc.kind == "recheck" && tc.nested {
+					// With no completion event on the owner, its settled_at
+					// must establish that the nested receipt precedes this recheck.
+					if _, err := tx.ExecContext(ctx, `UPDATE events SET created_at=6
+						WHERE task_id=? AND run_id=? AND kind='recheck_completed'`, fixtureTask, successor); err != nil {
+						return err
+					}
+				}
+				if tc.nested {
+					return retain(tx, receipt("completed", commit))
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			assertComparison := func(t *testing.T) {
+				t.Helper()
+				var want *ports.GitOID
+				if (tc.event || tc.nested) && !tc.conflictingDispatch {
+					want = &commit
+				}
+				view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: owner, RightRunID: successor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
+					if !record.Equal(side.ProductID, &product) || !record.Equal(side.Commit, want) {
+						got, _ := record.JSON(presentation.ProjectRunCompare(view))
+						t.Fatalf("unexpected publication for run %s: %s", side.RunID, got)
+					}
+				}
+			}
+			t.Run("before late events", assertComparison)
+			if err := s.write(ctx, func(tx *sql.Tx) error {
+				if err := event(tx, owner, "host_git_finalization", receipt("blocked", commit)); err != nil {
+					return err
+				}
+				late := receipt("completed", otherCommit)
+				if tc.lateCopy {
+					late = receipt("completed", commit)
+				}
+				if err := event(tx, owner, "host_git_finalization", late); err != nil {
+					return err
+				}
+				if !tc.nested {
+					return retain(tx, late)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Run("after late events", assertComparison)
+		})
+	}
+}
+
+func TestRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T) {
+	for _, history := range []string{"completion event", "nested completion"} {
+		t.Run(history, func(t *testing.T) {
+			testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t, history == "nested completion")
+		})
+	}
+}
+
+func testRunCompareKeepsBlockedProducerUnpublishedAfterRetry(t *testing.T, nestedOnly bool) {
+	t.Helper()
+	f := newR2Fixture(t, true, nil)
+	c, outcome := f.preparePublication(t, r2Run)
+	conflict := ports.ErrHostGitConflict
+	if err := f.FinishPublication(f.ctx, ports.GitPublication{
+		Candidate: c, State: ports.EffectRejected, Reason: &conflict,
+	}, outcome); err != nil {
+		t.Fatal(err)
+	}
+
+	current := f.current(t)
+	retry, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: r2Next,
+		Kind: ports.RunHostGit, Frozen: current.Spec, ExpectedRowRevision: current.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Run, outcome.Run = retry.Binding, retry.Binding
+	outcome.ExpectedRevision = f.current(t).Revision
+	if _, err = f.PublishAndFinish(f.ctx, c, outcome, func(context.Context) (ports.GitPublication, error) {
+		return ports.GitPublication{Candidate: c, State: ports.EffectApplied, RefHead: &c.Commit}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertComparison := func(t *testing.T) {
+		t.Helper()
+		view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: r2Next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := presentation.ProjectRunCompare(view)
+		if got.Left.State != "blocked" || got.Right.State != "completed" ||
+			!record.Equal(got.Left.ProductID, &c.Product.ID) || !record.Equal(got.Right.ProductID, &c.Product.ID) ||
+			got.Changes.ProductID != "unchanged" || got.Left.Commit != nil || !record.Equal(got.Right.Commit, &c.Commit) ||
+			got.Changes.Commit != "unknown" {
+			t.Fatalf("blocked producer and successful retry: %+v", got)
+		}
+	}
+	t.Run("after retry", assertComparison)
+	// Model a legacy store where only the retained receipt recorded completion.
+	if nestedOnly {
+		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
+				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
+					AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, r2Next)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("after removing the completion event", assertComparison)
+	}
+	conflicting := ports.GitOID(strings.Repeat("d", 40))
+	for _, tc := range []struct {
+		name, state string
+		owner       ports.RunID
+	}{
+		{"late retry pending", "pending", r2Next},
+		{"late retry block", "blocked", r2Next},
+		{"late retry completion", "completed", r2Next},
+		{"late blocked producer completion", "completed", r2Run},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			late := hostReceipt{State: tc.state, Run: tc.owner, Verified: r2Run, Product: c.Product.ID, Commit: conflicting}
+			if late.State == "completed" {
+				late.Published = &conflicting
+			}
+			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+				_, err := f.event(f.ctx, tx, fixtureTask, &late.Run, "host_git_finalization", late)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison(t)
+		})
+	}
+	const firstRecheck ports.RunID = "run-00000000000000000000000000000003"
+	const secondRecheck ports.RunID = "run-00000000000000000000000000000004"
+	for _, run := range []ports.RunID{firstRecheck, secondRecheck} {
+		set, checked := f.prepareRecheck(t, run, run == secondRecheck)
+		if run == firstRecheck {
+			f.approve(t, checked, set.ExpectedInputs.Digest)
+		}
+		if _, err := f.SettleRecheck(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "completed",
+			Product: &checked, ExpectedInputs: set.ExpectedInputs, ExpectedRevision: f.current(t).Revision},
+			func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: firstRecheck, RightRunID: secondRecheck})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
+		if !record.Equal(side.ProductID, &c.Product.ID) || !record.Equal(side.Commit, &c.Commit) {
+			t.Fatalf("recheck lost the retry's nested completion: %+v", side)
+		}
+	}
+	if err := f.RecordRemoval(f.ctx, f.current(t), c.Commit); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("after cleanup", assertComparison)
+}
+
+func TestRunCompareProducerPublicationWithoutPreliminarySettlement(t *testing.T) {
+	for _, kind := range []ports.RunKind{ports.RunInitial, ports.RunResume} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := newR2Fixture(t, true, nil)
+			producer := r2Run
+			if kind == ports.RunResume {
+				f.claim(t, r2Run)
+				if _, err := f.SettleRun(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "blocked",
+					ExpectedRevision: f.current(t).Revision}); err != nil {
+					t.Fatal(err)
+				}
+				producer = r2Next
+				current := f.current(t)
+				if _, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: producer,
+					Kind: kind, Frozen: current.Spec, ExpectedRowRevision: current.Revision}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candidate, outcome := f.preparePublication(t, producer)
+			if _, err := f.PublishAndFinish(f.ctx, candidate, outcome, func(context.Context) (ports.GitPublication, error) {
+				return ports.GitPublication{Candidate: candidate, State: ports.EffectApplied, RefHead: &candidate.Commit}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const recheck ports.RunID = "run-00000000000000000000000000000003"
+			set, checked := f.prepareRecheck(t, recheck, false)
+			f.approve(t, checked, set.ExpectedInputs.Digest)
+			if _, err := f.SettleRecheck(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "completed",
+				Product: &checked, ExpectedInputs: set.ExpectedInputs, ExpectedRevision: f.current(t).Revision},
+				func(context.Context) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison := func(want *ports.GitOID) {
+				t.Helper()
+				view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: producer, RightRunID: recheck})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
+					if side.State != "completed" || !record.Equal(side.ProductID, &candidate.Product.ID) || !record.Equal(side.Commit, want) {
+						got, _ := record.JSON(side)
+						t.Fatalf("run %s: want completed with product %s and published=%t, got %s", side.RunID, candidate.Product.ID, want != nil, got)
+					}
+				}
+			}
+			assertComparison(&candidate.Commit)
+
+			const completion = `task_id=? AND run_id=? AND kind='host_git_finalization'
+				AND json_extract(detail_json,'$.state')='completed'`
+			// Model partial history by removing the preliminary settlement. The
+			// publisher updates settled_at before recording the completed receipt.
+			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+				if err := affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
+					WHERE task_id=? AND run_id=? AND kind='run_settled'`, fixtureTask, producer); err != nil {
+					return err
+				}
+				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `UPDATE events SET created_at=(
+					SELECT settled_at+0.001 FROM runs WHERE id=events.run_id) WHERE `+completion, fixtureTask, producer)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison(&candidate.Commit)
+
+			// A copy appended after the recheck cannot stand in for the original
+			// completion, even when their timestamps tie.
+			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+					SELECT task_id,run_id,kind,detail_json,created_at FROM events WHERE `+completion, fixtureTask, producer)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison(&candidate.Commit)
+			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events WHERE id=(SELECT min(id)
+					FROM events WHERE `+completion+`)`, fixtureTask, producer)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison(nil)
+		})
+	}
+}
+
+func TestRunCompareRecoversVerificationRecheckNestedPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, eventHistory          string
+		moveRetained, noPreliminary bool
+	}{
+		{name: "event and nested receipt"},
+		{name: "nested receipt and pending candidate", eventHistory: "candidate"},
+		{name: "nested receipt and candidate-less pending event", eventHistory: "opening"},
+		{name: "nested receipt only", eventHistory: "none"},
+		{name: "candidate-less history after retained receipt moves", eventHistory: "opening", moveRetained: true},
+		{name: "completion event survives without a pending candidate", eventHistory: "completion"},
+		{name: "completion event survives with only a pending candidate", eventHistory: "candidate-completion"},
+		{name: "completion event survives without a pending candidate or preliminary settlement", eventHistory: "completion", noPreliminary: true},
+		{name: "completion event survives with only a pending candidate and no preliminary settlement", eventHistory: "candidate-completion", noPreliminary: true},
+		{name: "legacy recovery without a preliminary settlement", noPreliminary: true},
+		{name: "legacy recovery with only nested completion", eventHistory: "candidate", noPreliminary: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testRunCompareVerificationRecoveryPublication(t, tc.eventHistory, tc.moveRetained, tc.noPreliminary)
+		})
+	}
+}
+
+func (f r2Fixture) removePendingPublicationEvent(t *testing.T, run ports.RunID, withCandidate bool) {
+	t.Helper()
+	if err := f.write(f.ctx, func(tx *sql.Tx) error {
+		if err := affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
+			WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
+				AND json_extract(detail_json,'$.state')='pending'
+				AND (json_extract(detail_json,'$.candidate_commit') IS NOT NULL)=?`, fixtureTask, run, withCandidate); err != nil {
+			return err
+		}
+		// finishPublication settles the run before appending the receipt.
+		return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `UPDATE events SET created_at=(
+			SELECT settled_at+0.001 FROM runs WHERE id=events.run_id)
+			WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
+				AND json_extract(detail_json,'$.state')='completed'`, fixtureTask, run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testRunCompareVerificationRecoveryPublication(t *testing.T, eventHistory string, moveRetained, noPreliminary bool) {
+	t.Helper()
+	f := newR2FixtureWithVerificationPolicy(t, true, nil, ports.VerificationFingerprintV1)
+	f.finishWorker(t, r2Run)
+	failed, candidate := f.openChecks(t)
+	failed.Passed = false
+	check := &failed.Receipts[0]
+	check.State = "failed"
+	check.Invocations[0].Passed, check.Invocations[0].ExitCode = false, -1
+	check.Diagnostic = &ports.CheckDiagnostic{Code: ports.ErrCheckToolMissing, CommandIndex: 1, ExitCode: -1}
+	digest, err := contract.CheckReceiptDigest(fixtureTask, check.Criterion, check.State, check.Invocations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Proof.ReceiptID = string(digest)
+	if err := f.SaveProgress(f.ctx, ports.RunProgress{Run: f.run.Binding, Stage: record.Document(`{"stage_id":"verify","turn":1}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SaveChecks(f.ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	decision, err := f.DecideVerification(f.ctx, ports.VerificationDecision{Run: f.run.Binding,
+		Product: candidate.ID, Input: failed.ExpectedInputs, Dispatch: failed.Dispatch})
+	if err != nil || decision.Action != "host_recheck" {
+		t.Fatalf("verification recovery decision: %+v %v", decision, err)
+	}
+	reason := ports.ErrVerificationEnvironment
+	if _, err := f.SettleRun(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "blocked", Reason: &reason,
+		Product: &candidate, ExpectedRevision: f.current(t).Revision}); err != nil {
+		t.Fatal(err)
+	}
+	current := f.current(t)
+	if _, err := f.PrepareRun(f.ctx, ports.RunPreparation{Task: current.Summary.Task, RunID: r2Next,
+		Kind: ports.RunRecheck, Frozen: current.Spec, ExpectedRowRevision: current.Revision, VerificationOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.claim(t, r2Next)
+	if bound, err := f.BindVerificationRecheck(f.ctx, f.run.Binding, candidate.ID); err != nil || !bound {
+		t.Fatalf("bind verification recovery: bound=%t %v", bound, err)
+	}
+	passed, verified := f.openChecks(t)
+	if err := f.SaveChecks(f.ctx, passed); err != nil {
+		t.Fatal(err)
+	}
+	f.approve(t, verified, passed.ExpectedInputs.Digest)
+	publication, outcome := f.openPublication(t, passed.ExpectedInputs, verified)
+	assertComparison := func(t *testing.T, wantState string, wantCommit *ports.GitOID) {
+		t.Helper()
+		view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Run, RightRunID: r2Next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.Left.State != "blocked" || view.Right.State != wantState ||
+			!record.Equal(view.Left.ProductID, &candidate.ID) || !record.Equal(view.Right.ProductID, &candidate.ID) ||
+			view.Left.Commit != nil || !record.Equal(view.Right.Commit, wantCommit) {
+			t.Fatalf("producer and verification recovery: %+v", view)
+		}
+	}
+	t.Run("pending", func(t *testing.T) { assertComparison(t, "blocked", nil) })
+	if _, err := f.PublishAndFinish(f.ctx, publication, outcome, func(context.Context) (ports.GitPublication, error) {
+		return ports.GitPublication{Candidate: publication, State: ports.EffectApplied, RefHead: &publication.Commit}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if noPreliminary {
+		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `DELETE FROM events
+				WHERE task_id=? AND run_id=? AND kind='run_settled'`, fixtureTask, r2Next)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("completion event", func(t *testing.T) { assertComparison(t, "completed", &publication.Commit) })
+	// Model legacy stores with partial publication event history.
+	switch eventHistory {
+	case "completion", "candidate-completion":
+		f.removePendingPublicationEvent(t, r2Next, eventHistory == "completion")
+	case "":
+	default:
+		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(f.ctx, `DELETE FROM events
+				WHERE task_id=? AND run_id=? AND kind='host_git_finalization'
+					AND (json_extract(detail_json,'$.state')='completed' OR ?='none'
+						OR ?='opening' AND json_extract(detail_json,'$.candidate_commit') IS NOT NULL)`,
+				fixtureTask, r2Next, eventHistory, eventHistory)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if eventHistory != "" {
+		t.Run("partial event history", func(t *testing.T) { assertComparison(t, "completed", &publication.Commit) })
+	}
+
+	const later ports.RunID = "run-00000000000000000000000000000003"
+	set, checked := f.prepareRecheck(t, later, true)
+	if _, err := f.SettleRecheck(f.ctx, ports.RunOutcome{Run: f.run.Binding, State: "completed",
+		Product: &checked, ExpectedInputs: set.ExpectedInputs, ExpectedRevision: f.current(t).Revision},
+		func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	assertHistorical := func(t *testing.T, wantCommit *ports.GitOID) {
+		t.Helper()
+		view, err := f.RunCompare(f.ctx, fixtureTask, ports.RunComparePair{LeftRunID: r2Next, RightRunID: later})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, side := range []ports.RunCompareSide{view.Left, view.Right} {
+			if side.State != "completed" || !record.Equal(side.ProductID, &candidate.ID) || !record.Equal(side.Commit, wantCommit) {
+				t.Fatalf("historical verification recovery comparison: %+v", view)
+			}
+		}
+	}
+	assertHistorical(t, &publication.Commit)
+	for _, tc := range []struct {
+		name   string
+		passed bool
+	}{
+		{name: "late passing checks", passed: true},
+		{name: "late failed checks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+				return affectedRow(tx, f.ctx, ports.ErrInvalidEvidence, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+					SELECT task_id,run_id,kind,json_set(detail_json,'$.passed',json(?)),created_at FROM events
+					WHERE task_id=? AND run_id=? AND kind='checks_finished' ORDER BY id LIMIT 1`,
+					strconv.FormatBool(tc.passed), fixtureTask, r2Next)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison(t, "completed", &publication.Commit)
+			assertHistorical(t, &publication.Commit)
+		})
+	}
+	wantCommit := &publication.Commit
+	if moveRetained {
+		// The later run has settled, and a new product replaced the only completion witness.
+		if err := f.write(f.ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(f.ctx, `UPDATE tasks SET
+				product_json=json_remove(json_set(product_json,'$.product_id',?), '$.host_finalization')
+				WHERE id=?`, ports.ProductID("product-"+strings.Repeat("e", 64)), fixtureTask)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		wantCommit = nil
+		assertComparison(t, "completed", wantCommit)
+		assertHistorical(t, wantCommit)
+	}
+	for _, late := range []hostReceipt{
+		{State: "blocked", Run: r2Next, Verified: r2Next, Product: candidate.ID, Commit: publication.Commit},
+		{State: "completed", Run: r2Next, Verified: r2Next, Product: candidate.ID,
+			Commit: ports.GitOID(strings.Repeat("d", 40)), Published: new(ports.GitOID(strings.Repeat("d", 40)))},
+	} {
+		t.Run("after late "+late.State, func(t *testing.T) {
+			if err := f.write(f.ctx, func(tx *sql.Tx) error {
+				ref, err := f.event(f.ctx, tx, fixtureTask, &late.Run, "host_git_finalization", late)
+				if err == nil && moveRetained {
+					// Equal timestamps cannot move an event before the subsequent run.
+					_, err = tx.ExecContext(f.ctx, `UPDATE events SET created_at=(SELECT settled_at FROM runs WHERE id=?)
+						WHERE id=?`, r2Next, ref.ID)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertComparison(t, "completed", wantCommit)
+			assertHistorical(t, wantCommit)
+		})
+	}
+}
+
+func TestRunCompareBindsFinishedChecksToTheirDispatch(t *testing.T) {
+	producer := ports.RunID("run-00000000000000000000000000000001")
+	recheck := ports.RunID("run-00000000000000000000000000000002")
+	product := ports.ProductID("product-" + strings.Repeat("a", 64))
+	other := ports.ProductID("product-" + strings.Repeat("b", 64))
+	commit := ports.GitOID(strings.Repeat("c", 40))
+	matchedInput := record.Digest([]byte("matched dispatch input"))
+	for _, tc := range []struct {
+		name, reference            string
+		finishedProduct            *ports.ProductID
+		competing, missing, failed bool
+		wantProduct                *ports.ProductID
+		wantInput, wantCommit      bool
+	}{
+		{name: "explicit ID wins over a newer dispatch for the same attempt", reference: "matched",
+			competing: true, wantProduct: &product, wantInput: true, wantCommit: true},
+		{name: "legacy completion matches an earlier dispatch of its attempt",
+			wantProduct: &product, wantInput: true, wantCommit: true},
+		{name: "unresolvable reference falls back to the same attempt", reference: "foreign",
+			wantProduct: &product, wantInput: true, wantCommit: true},
+		{name: "other attempts and later dispatches cannot supply missing identity", missing: true},
+		{name: "finished product survives without a dispatch", missing: true, finishedProduct: &product,
+			wantProduct: &product, wantCommit: true},
+		{name: "explicit product conflict preserves the finished product", reference: "competing",
+			finishedProduct: &product, competing: true, wantProduct: &product},
+		{name: "failed checks can identify the product without inheriting the publication",
+			wantProduct: &product, failed: true, wantInput: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ctx, _ := fixtureLocal(t)
+			var finished ports.EventRef
+			if err := s.write(ctx, func(tx *sql.Tx) error {
+				outcome := "completed"
+				if tc.failed {
+					outcome = "failed"
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+					VALUES(?1,?3,'initial','settled','completed',1,2), (?2,?3,'recheck','settled',?4,3,4)`,
+					producer, recheck, fixtureTask, outcome); err != nil {
+					return err
+				}
+				dispatch := func(run ports.RunID, attempt int, p ports.ProductID, input ports.SHA256) (ports.EventRef, error) {
+					return s.event(ctx, tx, fixtureTask, &run, "verification_dispatch_open", map[string]any{
+						"source": "checks", "attempt": attempt, "product_id": p, "input_sha256": input, "input_revision": 1,
+					})
+				}
+				foreign, err := dispatch(producer, 2, other, "")
+				if err != nil {
+					return err
+				}
+				if _, err = s.event(ctx, tx, fixtureTask, &producer, "host_git_finalization", hostReceipt{
+					Run: producer, Verified: producer, Product: product, State: "completed", Commit: commit, Published: &commit,
+				}); err != nil {
+					return err
+				}
+				if _, err = s.event(ctx, tx, fixtureTask, &producer, "run_settled", map[string]any{"outcome": "completed"}); err != nil {
+					return err
+				}
+				attempt := 2
+				if tc.missing {
+					attempt = 1
+				}
+				matched, err := dispatch(recheck, attempt, product, matchedInput)
+				if err != nil {
+					return err
+				}
+				refs := map[string]ports.EventID{"matched": matched.ID, "foreign": foreign.ID}
+				if tc.competing {
+					ref, err := dispatch(recheck, 2, other, record.Digest([]byte("competing dispatch")))
+					if err != nil {
+						return err
+					}
+					refs["competing"] = ref.ID
+				}
+				detail := map[string]any{"attempt": 2, "passed": !tc.failed, "product_id": tc.finishedProduct}
+				if tc.reference != "" {
+					detail["dispatch_id"] = refs[tc.reference]
+				}
+				if finished, err = s.event(ctx, tx, fixtureTask, &recheck, "checks_finished", detail); err != nil {
+					return err
+				}
+				if _, err = dispatch(recheck, 2, other, record.Digest([]byte("subsequent dispatch"))); err != nil {
+					return err
+				}
+				_, err = s.event(ctx, tx, fixtureTask, &recheck, "run_settled", map[string]any{"outcome": outcome})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producer, RightRunID: recheck})
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := presentation.ProjectRunCompare(view)
-			if !record.Equal(got.Left.ProductID, &product) || !record.Equal(got.Right.ProductID, &product) ||
-				!record.Equal(got.Left.Commit, &commit) || !record.Equal(got.Right.Commit, tc.wantCommit) ||
-				got.Changes.Commit != tc.wantChange {
-				t.Fatalf("published product comparison: %+v", got)
+			var wantCommit *ports.GitOID
+			if tc.wantCommit {
+				wantCommit = &commit
+			}
+			var wantInput *ports.SHA256
+			if tc.wantInput {
+				wantInput = &matchedInput
+			}
+			if tc.reference == "competing" {
+				wantInput = new(record.Digest([]byte("competing dispatch")))
+			}
+			if !record.Equal(view.Left.ProductID, &product) || !record.Equal(view.Left.Commit, &commit) ||
+				!record.Equal(view.Right.ChecksEventID, &finished.ID) || !record.Equal(view.Right.ProductID, tc.wantProduct) ||
+				!record.Equal(view.Right.InputSHA256, wantInput) || !record.Equal(view.Right.Commit, wantCommit) {
+				t.Fatalf("dispatch-bound comparison: %+v", view)
 			}
 		})
 	}
@@ -1013,6 +1991,8 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 	if !record.Equal(pending.Right.ProductID, &product) || pending.Right.Commit != nil {
 		t.Fatalf("pending finalization retry: %+v", pending.Right)
 	}
+	second := first
+	second.State, second.Run, second.Published = "completed", secondRetry, &commit
 	if err := s.write(ctx, func(tx *sql.Tx) error {
 		first.State = "blocked"
 		if _, err := s.event(ctx, tx, fixtureTask, &firstRetry, "host_git_finalization", first); err != nil {
@@ -1022,21 +2002,35 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 			VALUES(?,?,'host_finalize','settled','completed',5,6)`, secondRetry, fixtureTask); err != nil {
 			return err
 		}
-		second := first
-		second.State, second.Run, second.Published = "completed", secondRetry, &commit
 		doc, err := record.JSON(second)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
-			product_json=json_set(product_json,'$.host_finalization',json(?)) WHERE id=?`, secondRetry, doc, fixtureTask); err != nil {
-			return err
-		}
-		_, err = s.event(ctx, tx, fixtureTask, &secondRetry, "host_git_finalization", second)
+		_, err = tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='completed',
+			product_json=json_set(product_json,'$.host_finalization',json(?)) WHERE id=?`, secondRetry, doc, fixtureTask)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+
+	retainedOnly, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producing, RightRunID: secondRetry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Equal(retainedOnly.Left.ProductID, &product) || retainedOnly.Left.Commit != nil ||
+		!record.Equal(retainedOnly.Right.ProductID, &product) || !record.Equal(retainedOnly.Right.Commit, &commit) {
+		t.Fatalf("nested receipt projected on the wrong run: %+v", retainedOnly)
+	}
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		ref, err := s.event(ctx, tx, fixtureTask, &secondRetry, "host_git_finalization", second)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE events SET created_at=6 WHERE id=?`, ref.ID)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: firstRetry, RightRunID: secondRetry})
 	if err != nil {
 		t.Fatal(err)
@@ -1047,24 +2041,249 @@ func TestRunCompareKeepsFinalizationRetryProductBeforePublication(t *testing.T) 
 		got.Left.Commit != nil || !record.Equal(got.Right.Commit, &commit) || got.Changes.Commit != "unknown" {
 		t.Fatalf("finalization retry comparison: %+v", got)
 	}
+	view, err = s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producing, RightRunID: secondRetry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Equal(view.Left.ProductID, &product) || view.Left.Commit != nil {
+		t.Fatalf("retained retry receipt leaked to its producer: %+v", view.Left)
+	}
+}
+
+func TestRunCompareResolvesRetryReceiptEvidence(t *testing.T) {
+	producer := ports.RunID("run-00000000000000000000000000000001")
+	retry := ports.RunID("run-00000000000000000000000000000002")
+	const laterRetry ports.RunID = "run-00000000000000000000000000000003"
+	const firstRecheck ports.RunID = "run-00000000000000000000000000000004"
+	const secondRecheck ports.RunID = "run-00000000000000000000000000000005"
+	product := ports.ProductID("product-" + strings.Repeat("a", 64))
+	other := ports.ProductID("product-" + strings.Repeat("b", 64))
+	commit := ports.GitOID(strings.Repeat("c", 40))
+	otherCommit := ports.GitOID(strings.Repeat("d", 40))
+	for _, tc := range []struct {
+		name, outcome, nestedState string
+		events                     []string
+		nestedOwner                ports.RunID
+		otherEvent, otherNested    bool
+		conflictingCandidate       bool
+		settledAt                  int
+		wantProduct                *ports.ProductID
+		wantCommit                 *ports.GitOID
+	}{
+		{name: "completed event", events: []string{"pending", "completed"}, wantProduct: &product, wantCommit: &commit},
+		{name: "completed nested receipt without events", nestedState: "completed", wantProduct: &product, wantCommit: &commit},
+		{name: "completed nested receipt advances a pending candidate", events: []string{"pending", "pending"},
+			nestedState: "completed", wantProduct: &product, wantCommit: &commit},
+		{name: "nested completion is too late for the first recheck", events: []string{"pending"},
+			nestedState: "completed", settledAt: 9, wantProduct: &product, wantCommit: &commit},
+		{name: "pending before both boundaries cannot date a late nested completion", events: []string{"pending"},
+			nestedState: "completed", settledAt: 12, wantProduct: &product, wantCommit: &commit},
+		{name: "completed event takes precedence over pending nested receipt", events: []string{"completed"},
+			nestedState: "pending", wantProduct: &product, wantCommit: &commit},
+		{name: "latest blocked event takes precedence over the nested completion", events: []string{"pending", "blocked"},
+			nestedState: "completed", wantProduct: &product},
+		{name: "blocked retry outcome rejects completed nested receipt", events: []string{"pending"},
+			outcome: "blocked", nestedState: "completed", wantProduct: &product},
+		{name: "failed retry outcome rejects a completed event", events: []string{"completed"}, outcome: "failed", wantProduct: &product},
+		{name: "latest event belongs to a different product", events: []string{"pending", "completed"},
+			otherEvent: true, nestedState: "completed", wantProduct: &other, wantCommit: &otherCommit},
+		{name: "latest event binds a different pending product", events: []string{"pending", "pending"},
+			otherEvent: true, nestedState: "completed", wantProduct: &other},
+		{name: "a different pending product supersedes an earlier completion", events: []string{"completed", "pending"},
+			otherEvent: true, wantProduct: &other},
+		{name: "nested receipt does not match its containing product", events: []string{"pending"},
+			otherNested: true, nestedState: "completed", wantProduct: &product},
+		{name: "nested receipt belongs to a later retry", events: []string{"pending"},
+			nestedOwner: laterRetry, nestedState: "completed", wantProduct: &product},
+		{name: "nested receipt conflicts with the recorded candidate", events: []string{"pending"},
+			conflictingCandidate: true, nestedState: "completed", wantProduct: &product},
+		{name: "pending nested receipt alone establishes identity", nestedState: "pending", wantProduct: &product},
+		{name: "producer document alone does not bind the retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ctx, _ := fixtureLocal(t)
+			if err := s.write(ctx, func(tx *sql.Tx) error {
+				outcome := tc.outcome
+				if outcome == "" {
+					outcome = "completed"
+				}
+				retrySettled := tc.settledAt
+				if retrySettled == 0 {
+					retrySettled = 4
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+					VALUES(?1,?3,'initial','settled','blocked',1,2), (?2,?3,'host_finalize','settled',?4,3,?6),
+						(?5,?3,'host_finalize','settled','completed',5,6)`,
+					producer, retry, fixtureTask, outcome, laterRetry, retrySettled); err != nil {
+					return err
+				}
+				event := func(run ports.RunID, kind string, at int, detail any) error {
+					doc, err := record.JSON(detail)
+					if err != nil {
+						return err
+					}
+					_, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+						VALUES(?,?,?,?,?)`, fixtureTask, run, kind, doc, at)
+					return err
+				}
+				receipt := func(run ports.RunID, state string, p ports.ProductID, candidate ports.GitOID) hostReceipt {
+					h := hostReceipt{Run: run, Verified: producer, State: state, Product: p, Commit: candidate}
+					if state == "completed" {
+						h.Published = &candidate
+					}
+					return h
+				}
+				if err := event(producer, "host_git_finalization", 2,
+					receipt(producer, "blocked", product, commit)); err != nil {
+					return err
+				}
+				for i, state := range tc.events {
+					p, candidate := product, commit
+					if tc.otherEvent && i == len(tc.events)-1 {
+						p, candidate = other, otherCommit
+					}
+					if err := event(retry, "host_git_finalization", 4,
+						receipt(retry, state, p, candidate)); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
+					VALUES(?1,?3,'recheck','settled','passed',7,8), (?2,?3,'recheck','settled','completed',10,11)`,
+					firstRecheck, secondRecheck, fixtureTask); err != nil {
+					return err
+				}
+				for i, run := range []ports.RunID{firstRecheck, secondRecheck} {
+					detail := map[string]any{"attempt": 1, "passed": true, "product_id": product}
+					if err := event(run, "checks_finished", 7+i*3, detail); err != nil {
+						return err
+					}
+					if run == secondRecheck {
+						if err := event(run, "recheck_completed", 11, detail); err != nil {
+							return err
+						}
+					}
+				}
+				fields := map[string]any{"run_id": producer, "product_id": product, "commit": commit, "retained_commit": commit}
+				if tc.nestedState != "" {
+					run, p, candidate := tc.nestedOwner, product, commit
+					if run == "" {
+						run = retry
+					}
+					if tc.otherNested {
+						p = other
+					}
+					if tc.conflictingCandidate {
+						candidate = otherCommit
+					}
+					fields["host_finalization"] = receipt(run, tc.nestedState, p, candidate)
+				}
+				doc, err := record.JSON(fields)
+				if err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(ctx, `UPDATE tasks SET product_json=? WHERE id=?`, doc, fixtureTask)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view, err := s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: producer, RightRunID: retry})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !record.Equal(view.Left.ProductID, &product) || view.Left.Commit != nil ||
+				!record.Equal(view.Right.ProductID, tc.wantProduct) || !record.Equal(view.Right.Commit, tc.wantCommit) {
+				t.Fatalf("producer and retry comparison: %+v", view)
+			}
+			view, err = s.RunCompare(ctx, fixtureTask, ports.RunComparePair{LeftRunID: firstRecheck, RightRunID: secondRecheck})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var firstCommit, secondCommit *ports.GitOID
+			if record.Equal(tc.wantProduct, &product) {
+				firstCommit, secondCommit = tc.wantCommit, tc.wantCommit
+			}
+			if tc.settledAt > 8 {
+				firstCommit = nil
+			}
+			if tc.settledAt > 11 {
+				secondCommit = nil
+			}
+			if tc.nestedOwner == laterRetry {
+				firstCommit, secondCommit = &commit, &commit
+			}
+			if !record.Equal(view.Left.ProductID, &product) || !record.Equal(view.Right.ProductID, &product) ||
+				!record.Equal(view.Left.Commit, firstCommit) || !record.Equal(view.Right.Commit, secondCommit) {
+				t.Fatalf("historical recheck comparison: %+v", view)
+			}
+		})
+	}
 }
 
 func TestRunCompareRecoversCleanupRetainedCommitForBoundRun(t *testing.T) {
+	t.Run("cleanup only", func(t *testing.T) {
+		testRunCompareCleanupCommit(t, ports.RunResume, "")
+	})
+	t.Run("older generation has a same-product blocked receipt", func(t *testing.T) {
+		testRunCompareCleanupCommit(t, ports.RunRecheck, "blocked")
+	})
+	t.Run("older generation has a same-product publication", func(t *testing.T) {
+		testRunCompareCleanupCommit(t, ports.RunRecheck, "completed")
+	})
+}
+
+func testRunCompareCleanupCommit(t *testing.T, cleanedKind ports.RunKind, previousReceiptState string) {
+	t.Helper()
 	s, ctx, task := fixtureLocal(t)
 	oldRun := ports.RunID("run-00000000000000000000000000000001")
 	cleanedRun := ports.RunID("run-00000000000000000000000000000002")
 	product := ports.ProductID("product-" + strings.Repeat("a", 64))
 	commit := ports.GitOID(strings.Repeat("b", 40))
+	oldOutcome := "failed"
+	var previousCommit *ports.GitOID
+	if previousReceiptState != "" {
+		oldOutcome = previousReceiptState
+		if previousReceiptState == "completed" {
+			previousCommit = new(ports.GitOID(strings.Repeat("c", 40)))
+		}
+	}
 	if err := s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,created_at,settled_at)
-			VALUES(?1,?3,'initial','settled','failed',1,2), (?2,?3,'resume','settled','completed',3,4)`,
-			oldRun, cleanedRun, fixtureTask); err != nil {
+			VALUES(?1,?3,'initial','settled',?4,1,2), (?2,?3,?5,'settled','completed',3,4)`,
+			oldRun, cleanedRun, fixtureTask, oldOutcome, cleanedKind); err != nil {
 			return err
 		}
 		if _, err := s.event(ctx, tx, fixtureTask, &oldRun, "checks_finished", map[string]any{
-			"attempt": 1, "passed": false, "product_id": product,
+			"attempt": 1, "passed": previousReceiptState != "", "product_id": product,
 		}); err != nil {
 			return err
+		}
+		if previousReceiptState != "" {
+			receipt := hostReceipt{State: previousReceiptState, Run: oldRun, Verified: oldRun, Product: product,
+				Published: previousCommit, Base: task.Spec.Base, Spec: task.Spec.Digest}
+			if _, err := s.event(ctx, tx, fixtureTask, &oldRun, "host_git_finalization", receipt); err != nil {
+				return err
+			}
+			if _, err := s.event(ctx, tx, fixtureTask, &oldRun, "run_settled", map[string]any{"outcome": oldOutcome}); err != nil {
+				return err
+			}
+			if _, err := s.event(ctx, tx, fixtureTask, nil, "task_generation", map[string]any{"generation": 2}); err != nil {
+				return err
+			}
+			if _, err := s.event(ctx, tx, fixtureTask, &cleanedRun, "checks_finished", map[string]any{
+				"attempt": 1, "passed": true, "product_id": product,
+			}); err != nil {
+				return err
+			}
+			if _, err := s.event(ctx, tx, fixtureTask, &cleanedRun, "run_settled", map[string]any{"outcome": "completed"}); err != nil {
+				return err
+			}
+			// The older owner is outside this generation even if its receipt
+			// was written after the replacement and names the cleanup commit.
+			late := hostReceipt{State: "completed", Run: oldRun, Verified: oldRun, Product: product,
+				Commit: commit, Published: &commit, Base: task.Spec.Base, Spec: task.Spec.Digest}
+			if _, err := s.event(ctx, tx, fixtureTask, &oldRun, "host_git_finalization", late); err != nil {
+				return err
+			}
 		}
 		doc, err := record.JSON(map[string]any{
 			"run_id": cleanedRun, "product_id": product, "base": task.Spec.Base, "retained_commit": commit,
@@ -1082,7 +2301,7 @@ func TestRunCompareRecoversCleanupRetainedCommitForBoundRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !record.Equal(view.Left.ProductID, &product) || view.Left.Commit != nil ||
+	if !record.Equal(view.Left.ProductID, &product) || !record.Equal(view.Left.Commit, previousCommit) ||
 		!record.Equal(view.Right.ProductID, &product) || !record.Equal(view.Right.Commit, &commit) {
 		t.Fatalf("retained product comparison: %+v", view)
 	}
