@@ -1,0 +1,214 @@
+package gitops
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+// MergeConflict carries the durable facts the workflow owner records for
+// explicit resolution. MERGE_HEAD and the conflicted index stay intact.
+type MergeConflict struct {
+	Child        string
+	Commit       ports.GitOID
+	PreviousHead ports.GitOID
+	Paths        []string
+}
+
+func (m *MergeConflict) Error() string {
+	return string(ports.ErrDecisionConflict) + ": dependency merge requires explicit resolution"
+}
+func (m *MergeConflict) Unwrap() error {
+	return failure(ports.ErrDecisionConflict, "dependency merge requires explicit resolution")
+}
+
+func ancestor(ctx context.Context, root string, before, after ports.GitOID) (bool, error) {
+	if !oidPattern.MatchString(string(before)) || !oidPattern.MatchString(string(after)) {
+		return false, failure(ports.ErrInvalidEvidence, "invalid commit ID")
+	}
+	_, code, err := gitLimit(ctx, root, nil, nil, 4096, "merge-base", "--is-ancestor", string(before), string(after))
+	if code == 1 {
+		return false, nil
+	}
+	return code == 0, err
+}
+
+func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktree, product ports.Product) (ports.Product, error) {
+	if err := r.binding(wt); err != nil {
+		return product, err
+	}
+	if product.Run.Task.ID != wt.Task.ID || product.Run.RunID == "" || product.Base != wt.Base ||
+		!strings.HasPrefix(string(product.ID), "product-") || !digestPattern.MatchString(strings.TrimPrefix(string(product.ID), "product-")) {
+		return product, failure(ports.ErrInvalidEvidence, "workflow product does not bind the current run")
+	}
+	retained, err := r.RetainProduct(ctx, wt, product.ID, false)
+	if err != nil {
+		return product, err
+	}
+	if retained.Commit == nil || retained.Tree == nil {
+		return product, failure(ports.ErrInvalidEvidence, "workflow product requires a retained Git tree")
+	}
+	yes, err := ancestor(ctx, wt.Path, wt.Base, *retained.Commit)
+	if err != nil {
+		return product, err
+	}
+	if !yes {
+		return product, failure(ports.ErrInvalidEvidence, "retained product does not descend from the frozen base")
+	}
+	ref := "refs/ato/workflow-products/" + string(taskID(wt.Task)) + "/" + string(product.ID)
+	old, code, err := gitLimit(ctx, wt.Path, nil, nil, 4096, "rev-parse", "--verify", "--quiet", ref)
+	if code == 0 && strings.TrimSpace(string(old)) == string(*retained.Commit) {
+		if err = directRef(ctx, wt.Path, ref); err != nil {
+			return product, err
+		}
+	} else {
+		if code != 1 {
+			return product, errors.Join(failure(ports.ErrInvalidEvidence, "workflow product reference differs from deterministic candidate"), err)
+		}
+		zero := strings.Repeat("0", len(*retained.Commit))
+		if _, err = git(ctx, wt.Path, nil, nil, "update-ref", "--no-deref", ref, string(*retained.Commit), zero); err != nil {
+			observed, checkErr := gitText(ctx, wt.Path, nil, "rev-parse", "--verify", ref)
+			if checkErr != nil || observed != string(*retained.Commit) {
+				return product, err
+			}
+			if err = directRef(ctx, wt.Path, ref); err != nil {
+				return product, err
+			}
+		}
+	}
+	product.Tree, product.Commit, product.RetainedCommit = retained.Tree, retained.Commit, retained.RetainedCommit
+	return product, nil
+}
+
+// MergeDependencies applies authorized, materialized dependency commits to an
+// isolated integration branch. The DAG owner supplies the ordered dependency
+// set and initial and resolution heads from its frozen manifest.
+func (r *Repository) MergeDependencies(ctx context.Context, wt ports.Worktree, integrated ports.GitOID, resolution *ports.GitOID, deps []ports.DependencyProduct) (ports.Worktree, error) {
+	if len(deps) == 0 {
+		if resolution != nil {
+			return wt, failure(ports.ErrInvalidEvidence, "resolution requires dependency products")
+		}
+		head := wt.Base
+		wt.Head = &head
+		return wt, nil
+	}
+	if _, err := r.branchHead(ctx, wt); err != nil {
+		return wt, err
+	}
+	env, err := checkoutEnv(ctx, wt.Path)
+	if err != nil {
+		return wt, err
+	}
+	for _, dep := range deps {
+		yes, err := ancestor(ctx, wt.Path, wt.Base, dep.Commit)
+		if err != nil {
+			return wt, err
+		}
+		tree, err := gitText(ctx, wt.Path, env, "rev-parse", "--verify", string(dep.Commit)+"^{tree}")
+		if err != nil || !yes || tree != string(dep.Tree) {
+			return wt, failure(ports.ErrInvalidEvidence, "dependency commit or tree does not match the frozen manifest")
+		}
+	}
+	conflict := func() error {
+		merge, code, err := gitLimit(ctx, wt.Path, env, nil, 4096, "rev-parse", "--verify", "--quiet", "MERGE_HEAD")
+		if code == 1 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		wanted := ports.GitOID(strings.TrimSpace(string(merge)))
+		for _, dep := range deps {
+			if dep.Commit != wanted {
+				continue
+			}
+			head, err := r.branchHead(ctx, wt)
+			if err != nil {
+				return err
+			}
+			paths, err := git(ctx, wt.Path, env, nil, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--diff-filter=U", "-z")
+			if err != nil {
+				return err
+			}
+			names := nul(paths)
+			return &MergeConflict{Child: dep.ChildName, Commit: wanted, PreviousHead: head, Paths: names[:min(len(names), diffFileLimit)]}
+		}
+		return failure(ports.ErrInvalidEvidence, "MERGE_HEAD does not match an authorized dependency")
+	}
+	if err = conflict(); err != nil {
+		return wt, err
+	}
+	head, err := r.branchHead(ctx, wt)
+	if err != nil {
+		return wt, err
+	}
+	yes, err := ancestor(ctx, wt.Path, wt.Base, head)
+	if err != nil {
+		return wt, err
+	}
+	if !yes {
+		return wt, failure(ports.ErrInvalidEvidence, "integration head does not descend from the initial base")
+	}
+	if resolution != nil && head != *resolution {
+		yes, err = ancestor(ctx, wt.Path, *resolution, head)
+		if err != nil {
+			return wt, err
+		}
+		if !yes || head != integrated {
+			return wt, failure(ports.ErrInvalidEvidence, "integration head does not contain the recorded resolution")
+		}
+	}
+	status, err := git(ctx, wt.Path, env, nil, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+	if err != nil {
+		return wt, err
+	}
+	for _, row := range nul(status) {
+		if len(row) < 4 || !excluded(row[3:], nil, false) {
+			return wt, failure(ports.ErrProductChanged, "integration worktree has pending changes")
+		}
+	}
+	env = append(env, "GIT_AUTHOR_NAME=ATO Host", "GIT_AUTHOR_EMAIL=ato-host@local", "GIT_COMMITTER_NAME=ATO Host", "GIT_COMMITTER_EMAIL=ato-host@local",
+		"GIT_AUTHOR_DATE=2000-01-01T00:00:00+00:00", "GIT_COMMITTER_DATE=2000-01-01T00:00:00+00:00")
+	for i, dep := range deps {
+		covered, err := ancestor(ctx, wt.Path, dep.Commit, head)
+		if err != nil {
+			return wt, err
+		}
+		if covered {
+			continue
+		}
+		for j, other := range deps {
+			if j == i || other.Commit == dep.Commit && j > i {
+				continue
+			}
+			covered, err = ancestor(ctx, wt.Path, dep.Commit, other.Commit)
+			if err != nil {
+				return wt, err
+			}
+			if covered {
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		_, code, err := gitLimit(ctx, wt.Path, env, nil, 4<<20, "-c", "commit.gpgsign=false", "-c", "rerere.enabled=false", "-c", "merge.autoStash=false",
+			"merge", "--no-ff", "--no-edit", "--no-verify", "-s", "ort", string(dep.Commit))
+		if err != nil {
+			if code == 1 {
+				if evidence := conflict(); evidence != nil {
+					return wt, evidence
+				}
+			}
+			return wt, errors.Join(failure(ports.ErrLaunchFailed, "Git dependency merge failed"), err)
+		}
+		head, err = r.branchHead(ctx, wt)
+		if err != nil {
+			return wt, err
+		}
+	}
+	wt.Head = &head
+	return wt, nil
+}

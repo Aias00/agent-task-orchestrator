@@ -1,0 +1,478 @@
+package gitops
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"golang.org/x/sys/unix"
+)
+
+type entry struct{ mode, oid string }
+type entries map[string]entry
+
+func readEntries(raw []byte, index bool) (entries, error) {
+	out := make(entries)
+	for _, line := range nul(raw) {
+		header, name, ok := strings.Cut(line, "\t")
+		fields := strings.Fields(header)
+		if !ok || !validPath(name) || len(fields) != 3 {
+			return nil, failure(ports.ErrHostGitFailed, "invalid Git tree or index entry")
+		}
+		oid := fields[2]
+		if index {
+			if fields[2] != "0" {
+				return nil, failure(ports.ErrCleanupBlocked, "resolve index conflicts before retaining a product")
+			}
+			oid = fields[1]
+		}
+		mode := fields[0]
+		if (mode != "100644" && mode != "100755" && mode != "120000" && mode != "160000") || !oidPattern.MatchString(oid) {
+			return nil, failure(ports.ErrHostGitFailed, "invalid Git mode or object ID")
+		}
+		out[name] = entry{mode, oid}
+	}
+	return out, nil
+}
+
+func excluded(name string, links []string, descendants bool) bool {
+	if name == ".codex/tasks" || strings.HasPrefix(name, ".codex/tasks/") {
+		return true
+	}
+	for _, link := range links {
+		if name == link || descendants && strings.HasPrefix(name, link+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func parentFD(rootFD int, path string) (int, string, error) {
+	path = strings.TrimSuffix(path, "/")
+	if !validPath(path) {
+		return -1, "", failure(ports.ErrInvalidEvidence, "invalid Git path")
+	}
+	parts := strings.Split(path, "/")
+	fd, err := unix.Dup(rootFD)
+	if err != nil {
+		return -1, "", err
+	}
+	unix.CloseOnExec(fd)
+	for _, part := range parts[:len(parts)-1] {
+		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		unix.Close(fd)
+		if err != nil {
+			return -1, "", err
+		}
+		fd = next
+	}
+	return fd, parts[len(parts)-1], nil
+}
+
+type visibleEntry struct {
+	stat unix.Stat_t
+	kind uint32
+	data []byte
+}
+
+func gone(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
+}
+
+func readVisible(rootFD int, name string, max int64) (*visibleEntry, error) {
+	fd, leaf, err := parentFD(rootFD, name)
+	if gone(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err = unix.Fstatat(fd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); gone(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := &visibleEntry{stat: st, kind: uint32(st.Mode) & unix.S_IFMT}
+	switch result.kind {
+	case unix.S_IFLNK:
+		for size := 256; size <= 1<<20; size *= 2 {
+			buf := make([]byte, size)
+			n, err := unix.Readlinkat(fd, leaf, buf)
+			if err != nil {
+				return nil, err
+			}
+			if n < size {
+				result.data = buf[:n]
+				break
+			}
+		}
+		if result.data == nil {
+			return nil, failure(ports.ErrInvalidEvidence, "symlink target exceeds collection limit")
+		}
+	case unix.S_IFREG:
+		fileFD, err := unix.Openat(fd, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, err
+		}
+		f := os.NewFile(uintptr(fileFD), leaf)
+		defer f.Close()
+		if err = unix.Fstat(fileFD, &st); err != nil {
+			return nil, err
+		}
+		if !sameMetadata(result.stat, st) {
+			return nil, failure(ports.ErrProductChanged, "file changed before reading product")
+		}
+		var source io.Reader = f
+		if max >= 0 {
+			source = io.LimitReader(f, max)
+		}
+		if result.data, err = io.ReadAll(source); err != nil {
+			return nil, err
+		}
+		if err = unix.Fstat(fileFD, &st); err != nil {
+			return nil, err
+		}
+		if !sameMetadata(result.stat, st) {
+			return nil, failure(ports.ErrProductChanged, "file changed while reading product")
+		}
+	}
+	if err = unix.Fstatat(fd, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, err
+	}
+	if !sameMetadata(result.stat, st) {
+		return nil, failure(ports.ErrProductChanged, "entry changed while reading product")
+	}
+	return result, nil
+}
+
+func sameMetadata(before, after unix.Stat_t) bool {
+	return before.Dev == after.Dev && before.Ino == after.Ino && before.Mode == after.Mode && before.Nlink == after.Nlink && before.Size == after.Size && before.Mtim == after.Mtim && before.Ctim == after.Ctim
+}
+
+func (v *visibleEntry) mode() string {
+	if v.kind == unix.S_IFLNK {
+		return "120000"
+	}
+	if v.stat.Mode&0100 != 0 {
+		return "100755"
+	}
+	return "100644"
+}
+
+func worktreeFD(root string) (int, error) {
+	return unix.Open(root, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
+}
+
+func headEnv(ctx context.Context, wt ports.Worktree) (string, []string, error) {
+	env, err := checkoutEnv(ctx, wt.Path)
+	if err != nil {
+		return "", nil, err
+	}
+	head, err := gitText(ctx, wt.Path, env, "rev-parse", "--verify", "HEAD")
+	return head, env, err
+}
+
+func fingerprint(ctx context.Context, root string, links []string) (string, error) {
+	env, err := checkoutEnv(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	head, err := gitText(ctx, root, env, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	staged, err := git(ctx, root, env, nil, "ls-files", "--stage", "-v", "-z")
+	if err != nil {
+		return "", err
+	}
+	other, err := git(ctx, root, env, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", err
+	}
+	names := map[string]bool{}
+	for _, line := range nul(staged) {
+		meta, name, ok := strings.Cut(line, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 4 {
+			return "", failure(ports.ErrInvalidEvidence, "invalid tripwire index entry")
+		}
+		names[name] = names[name] || fields[1] == "160000"
+	}
+	for _, name := range nul(other) {
+		if _, ok := names[name]; !ok {
+			names[name] = false
+		}
+	}
+	fd, err := worktreeFD(root)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Close(fd)
+	rows := make([][]any, 0, len(names))
+	for _, name := range sortedKeys(names) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if excluded(name, links, false) {
+			continue
+		}
+		if err := checkUTF8(name); err != nil {
+			return "", err
+		}
+		file, err := readVisible(fd, name, -1)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case file == nil:
+			rows = append(rows, []any{name, "missing"})
+		case file.kind == unix.S_IFLNK:
+			if err := checkUTF8(string(file.data)); err != nil {
+				return "", err
+			}
+			rows = append(rows, []any{name, "link", string(file.data)})
+		case file.kind == unix.S_IFREG:
+			rows = append(rows, []any{name, "file", uint32(file.stat.Mode) & 07777, sha(file.data)})
+		case file.kind == unix.S_IFDIR && names[name]:
+			var submodule any
+			dir := filepath.Join(root, name)
+			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+				submodule, err = gitText(ctx, dir, env, "rev-parse", "--verify", "HEAD")
+				if err != nil {
+					return "", err
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+			rows = append(rows, []any{name, "gitlink", submodule})
+		default:
+			rows = append(rows, []any{name, "other", file.kind})
+		}
+	}
+	payload, err := canonical(map[string]any{"head": head, "index": sha(staged), "entries": rows})
+	if err != nil {
+		return "", err
+	}
+	return sha(payload), nil
+}
+
+func rawOID(format string, data []byte) (string, error) {
+	var digest hash.Hash
+	switch format {
+	case "sha1":
+		digest = sha1.New()
+	case "sha256":
+		digest = sha256.New()
+	default:
+		return "", failure(ports.ErrHostGitFailed, "unsupported Git object format")
+	}
+	fmt.Fprintf(digest, "blob %d\x00", len(data))
+	digest.Write(data)
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+type rawProduct struct {
+	baseline, entries entries
+	id                ports.ProductID
+	env               []string
+}
+
+func rawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries) (rawProduct, error) {
+	var p rawProduct
+	env, err := checkoutEnv(ctx, wt.Path)
+	if err != nil {
+		return p, err
+	}
+	p.env = env
+	raw, err := git(ctx, wt.Path, env, nil, "ls-tree", "-rz", "--full-tree", string(wt.Base))
+	if err != nil {
+		return p, err
+	}
+	p.baseline, err = readEntries(raw, false)
+	if err != nil {
+		return p, err
+	}
+	raw, err = git(ctx, wt.Path, env, nil, "ls-files", "--stage", "-z")
+	if err != nil {
+		return p, err
+	}
+	staged, err := readEntries(raw, true)
+	if err != nil {
+		return p, err
+	}
+	raw, err = git(ctx, wt.Path, env, nil, "ls-files", "--cached", "--ignored", "--exclude-standard", "-z")
+	if err != nil {
+		return p, err
+	}
+	ignored := map[string]bool{}
+	for _, name := range nul(raw) {
+		ignored[name] = true
+	}
+	raw, err = git(ctx, wt.Path, env, nil, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return p, err
+	}
+	names := map[string]bool{}
+	for name := range p.baseline {
+		names[name] = true
+	}
+	for name := range staged {
+		if !ignored[name] {
+			names[name] = true
+		}
+	}
+	for _, name := range nul(raw) {
+		if !strings.HasSuffix(name, "/") {
+			names[name] = true
+		}
+	}
+	format, err := gitText(ctx, wt.Path, env, "rev-parse", "--show-object-format")
+	if err != nil {
+		return p, err
+	}
+	fd, err := worktreeFD(wt.Path)
+	if err != nil {
+		return p, err
+	}
+	defer unix.Close(fd)
+	rows := make([][3]string, 0, len(names))
+	p.entries = make(entries, len(names))
+	for _, name := range sortedKeys(names) {
+		if err := ctx.Err(); err != nil {
+			return p, err
+		}
+		original, had := p.baseline[name]
+		if excluded(name, links, true) {
+			if had {
+				p.entries[name] = original
+			}
+			continue
+		}
+		file, err := readVisible(fd, name, -1)
+		if err != nil {
+			return p, err
+		}
+		stagedEntry := staged[name]
+		if file == nil || file.kind == unix.S_IFDIR {
+			if stagedEntry.mode == "160000" {
+				p.entries[name] = stagedEntry
+				rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), stagedEntry.mode, stagedEntry.oid})
+			}
+			continue
+		}
+		if file.kind != unix.S_IFREG && file.kind != unix.S_IFLNK {
+			return p, failure(ports.ErrHostGitFailed, "unsupported file type in product")
+		}
+		oid, err := rawOID(format, file.data)
+		if err != nil {
+			return p, err
+		}
+		current := entry{file.mode(), oid}
+		p.entries[name] = current
+		rows = append(rows, [3]string{hex.EncodeToString([]byte(name)), current.mode, sha(file.data)})
+		if write && original.oid != current.oid {
+			if expected != nil && expected[name] != current {
+				return p, failure(ports.ErrProductChanged, "raw worktree changed")
+			}
+			written, err := git(ctx, wt.Path, env, file.data, "hash-object", "-w", "--stdin")
+			if err != nil || strings.TrimSpace(string(written)) != oid {
+				return p, failure(ports.ErrHostGitFailed, "raw Git blob could not be written")
+			}
+		}
+	}
+	payload, err := canonical([]any{"host-git-v1", wt.Base, rows})
+	if err != nil {
+		return p, err
+	}
+	p.id = ports.ProductID("product-" + sha(payload))
+	return p, nil
+}
+
+func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Product, error) {
+	if _, err := r.Verify(ctx, wt); err != nil {
+		return ports.Product{}, err
+	}
+	spec, err := r.policy(ctx, wt)
+	if err != nil {
+		return ports.Product{}, err
+	}
+	product := ports.Product{Base: wt.Base, Branch: wt.Ref}
+	if spec.Contract.CommitOnCompletion {
+		raw, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+		product.ID = raw.id
+		return product, err
+	}
+	current, err := fingerprint(ctx, wt.Path, spec.SharedEnvironmentLinks)
+	if err != nil {
+		return ports.Product{}, err
+	}
+	product.ID = ports.ProductID("product-" + current)
+	return product, nil
+}
+
+func (r *Repository) MutationFingerprint(ctx context.Context, wt ports.Worktree) (ports.SHA256, error) {
+	if _, err := r.Verify(ctx, wt); err != nil {
+		return "", err
+	}
+	spec, err := r.policy(ctx, wt)
+	if err != nil {
+		return "", err
+	}
+	digest, err := fingerprint(ctx, wt.Path, spec.SharedEnvironmentLinks)
+	return ports.SHA256(digest), err
+}
+
+// VerifyMutationFingerprint checks HEAD, the actual index and visible bytes
+// independently of the publication product mode.
+func (r *Repository) VerifyMutationFingerprint(ctx context.Context, wt ports.Worktree, before ports.SHA256) (ports.MutationWitness, error) {
+	witness := ports.MutationWitness{Before: before, State: ports.ObservationUnknown}
+	if !digestPattern.MatchString(string(before)) {
+		return witness, failure(ports.ErrInvalidEvidence, "review mutation witness has no valid before digest")
+	}
+	after, err := r.MutationFingerprint(ctx, wt)
+	if err != nil {
+		return witness, err
+	}
+	witness.After, witness.State = &after, ports.ObservationWitnessed
+	if after != before {
+		return witness, failure(ports.ErrProductChanged, "reviewer changed the worktree, Git index or HEAD")
+	}
+	return witness, nil
+}
+
+func writeTree(ctx context.Context, root string, env []string, files entries) (ports.GitOID, error) {
+	tmp, err := os.MkdirTemp("", "ato-retain-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	env = append(append([]string(nil), env...), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	if _, err = git(ctx, root, env, nil, "read-tree", "--empty"); err != nil {
+		return "", err
+	}
+	var rows bytes.Buffer
+	for _, name := range sortedKeys(files) {
+		row := files[name]
+		fmt.Fprintf(&rows, "%s %s\t%s\x00", row.mode, row.oid, name)
+	}
+	if len(files) > 0 {
+		if _, err = git(ctx, root, env, rows.Bytes(), "update-index", "-z", "--index-info"); err != nil {
+			return "", err
+		}
+	}
+	oid, err := gitText(ctx, root, env, "write-tree")
+	return ports.GitOID(oid), err
+}
