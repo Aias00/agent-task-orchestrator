@@ -43,6 +43,8 @@ type WaitTasksResult struct {
 
 var waitStateToken = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+const waitBindingRetry = 20 * time.Millisecond
+
 func (req WaitTasksRequest) Validate() error {
 	if len(req.TaskIDs) < 1 || len(req.TaskIDs) > 32 || req.Mode != "" && req.Mode != "any" && req.Mode != "all" ||
 		req.Timeout < 0 || req.Timeout > 10*time.Minute ||
@@ -67,8 +69,8 @@ func (req WaitTasksRequest) Validate() error {
 	return nil
 }
 
-// WaitForTasks observes task status until the requested states are seen. Each
-// cycle uses fresh reads and discards its results if a target loses access.
+// WaitForTasks observes task status until the requested states are seen. It
+// checks access before sampling and again before returning snapshots.
 func (s *Services) WaitForTasks(ctx context.Context, caller ports.Caller, req WaitTasksRequest) (WaitTasksResult, error) {
 	var empty WaitTasksResult
 	if err := req.Validate(); err != nil {
@@ -125,47 +127,24 @@ func (s *Services) WaitForTasks(ctx context.Context, caller ports.Caller, req Wa
 		}
 		return ctx.Err()
 	}
-	read := func(ctx context.Context, policy *auth.Config) (sample map[ports.TaskID]WaitTaskSnapshot, matched int, err error) {
-		if req.Mode == "any" && len(req.TaskIDs) > 1 && len(authorized) < len(req.TaskIDs) {
-			// Establish access to siblings even if their first status reads are
-			// skipped. Revocation can be reported as not found by the authorizer.
-			if err := verify(ctx, policy); err != nil || policyChanged(policy) {
-				return nil, 0, err
+	type statusResult struct {
+		snapshot WaitTaskSnapshot
+		err      error
+	}
+	status := func(ctx context.Context, id ports.TaskID) statusResult {
+		view, err := backend.Queries.Status(ctx, caller, ports.StatusRequest{
+			Target: ports.TaskTarget{TaskID: id}, Overview: true,
+		})
+		if err != nil {
+			if contract.PublicError(err).Code == ports.ErrBindingChanged {
+				return statusResult{}
 			}
+			return statusResult{err: waitAccessError(err, true)}
 		}
-		sample = make(map[ports.TaskID]WaitTaskSnapshot, len(req.TaskIDs))
-		for _, id := range req.TaskIDs {
-			if err := check(ctx, id); err != nil {
-				return sample, 0, err
-			}
-			if policyChanged(policy) {
-				return nil, 0, nil
-			}
-			view, err := backend.Queries.Status(ctx, caller, ports.StatusRequest{
-				Target: ports.TaskTarget{TaskID: id}, Overview: true,
-			})
-			if err != nil && contract.PublicError(err).Code != ports.ErrBindingChanged {
-				return sample, 0, waitAccessError(err, true)
-			}
-			if policyChanged(policy) {
-				return nil, 0, nil
-			}
-			if err != nil {
-				continue
-			}
-			if view.Task.Task.ID != id {
-				return sample, 0, contract.Error(ports.ErrBindingChanged, nil)
-			}
-			sample[id] = WaitTaskSnapshot{TaskID: id, State: view.Task.State}
-			if until[view.Task.State] {
-				matched++
-				if req.Mode == "any" {
-					// The caller will reauthorize every target before publishing.
-					break
-				}
-			}
+		if view.Task.Task.ID != id {
+			return statusResult{err: contract.Error(ports.ErrBindingChanged, nil)}
 		}
-		return sample, matched, nil
+		return statusResult{snapshot: WaitTaskSnapshot{TaskID: id, State: view.Task.State}}
 	}
 	start := time.Now()
 	wait, cancel := context.WithTimeout(ctx, req.Timeout)
@@ -177,6 +156,163 @@ func (s *Services) WaitForTasks(ctx context.Context, caller ports.Caller, req Wa
 	}
 	ticker := time.NewTicker(req.PollInterval)
 	defer ticker.Stop()
+
+	type asyncStatusResult struct {
+		index int
+		statusResult
+	}
+	type targetRead struct {
+		lastRound int
+		retryAt   time.Time
+	}
+	var results chan asyncStatusResult
+	var inFlight map[int]context.Context
+	if req.Mode == "any" && len(req.TaskIDs) > 1 {
+		// Keep tracking canceled reads across policy refreshes until they
+		// finish. Each target can have one outstanding read or result.
+		results = make(chan asyncStatusResult, len(req.TaskIDs))
+		inFlight = make(map[int]context.Context, len(req.TaskIDs))
+	}
+	read := func(ctx context.Context, policy *auth.Config) (map[ports.TaskID]WaitTaskSnapshot, int, error) {
+		if len(req.TaskIDs) > 1 && len(authorized) < len(req.TaskIDs) {
+			// Establish access to every target before a read can race with a
+			// revocation that the authorizer reports as not found.
+			if err := verify(ctx, policy); err != nil || policyChanged(policy) {
+				return nil, 0, err
+			}
+		}
+		sample := make(map[ports.TaskID]WaitTaskSnapshot, len(req.TaskIDs))
+		matched := 0
+		var grace <-chan time.Time
+		var reads []targetRead
+		var retryTimer *time.Timer
+		round := 1
+		if results != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			// Give quick reads a chance to finish in request order. If a read
+			// stalls, start the remaining reads within the sampling deadline.
+			deadline, _ := ctx.Deadline()
+			timer := time.NewTimer(min(20*time.Millisecond, time.Until(deadline)/2))
+			defer timer.Stop()
+			grace = timer.C
+			reads = make([]targetRead, len(req.TaskIDs))
+		}
+		for next := 0; ; {
+			if policyChanged(policy) {
+				return nil, 0, nil
+			}
+			index := -1
+			var nextRetry time.Time
+			if results == nil {
+				if next < len(req.TaskIDs) {
+					index = next
+				}
+			} else if len(inFlight) == 0 || grace == nil {
+				// Rotate through eligible targets so a refresh cannot keep
+				// restarting the first target while others are ready to read.
+				now := time.Now()
+				for offset := range req.TaskIDs {
+					candidate := (next + offset) % len(req.TaskIDs)
+					if inFlight[candidate] != nil {
+						continue
+					}
+					read := reads[candidate]
+					if read.lastRound != round || (!read.retryAt.IsZero() && !now.Before(read.retryAt)) {
+						index = candidate
+						break
+					}
+					if !read.retryAt.IsZero() && (nextRetry.IsZero() || read.retryAt.Before(nextRetry)) {
+						nextRetry = read.retryAt
+					}
+				}
+			}
+			var result statusResult
+			if index >= 0 {
+				id := req.TaskIDs[index]
+				next = index + 1
+				if err := check(ctx, id); err != nil || policyChanged(policy) {
+					return sample, 0, err
+				}
+				if err := ctx.Err(); err != nil {
+					return sample, 0, err
+				}
+				if results != nil {
+					reads[index] = targetRead{lastRound: round}
+					inFlight[index] = ctx
+					go func() { results <- asyncStatusResult{index, status(ctx, id)} }()
+					continue
+				}
+				result = status(ctx, id)
+			} else {
+				if len(inFlight) == 0 && nextRetry.IsZero() {
+					break
+				}
+				var retryC <-chan time.Time
+				if !nextRetry.IsZero() {
+					delay := time.Until(nextRetry)
+					if retryTimer == nil {
+						retryTimer = time.NewTimer(delay)
+						defer retryTimer.Stop()
+					} else {
+						retryTimer.Reset(delay)
+					}
+					retryC = retryTimer.C
+				}
+				select {
+				case finished := <-results:
+					readCtx := inFlight[finished.index]
+					delete(inFlight, finished.index)
+					if readCtx != ctx {
+						continue
+					}
+					index = finished.index
+					result = finished.statusResult
+				case <-retryC:
+					continue
+				case <-grace:
+					grace = nil
+					continue
+				case <-ticker.C:
+					round++
+					continue
+				case _, open := <-req.Wake:
+					if open {
+						round++
+					} else {
+						req.Wake = nil
+					}
+					continue
+				case <-ctx.Done():
+					return sample, 0, ctx.Err()
+				}
+			}
+			if result.err != nil {
+				return sample, 0, result.err
+			}
+			if policyChanged(policy) {
+				return nil, 0, nil
+			}
+			snapshot := result.snapshot
+			if snapshot.TaskID == "" {
+				if results != nil {
+					// Retry this target even while a sibling is still reading.
+					reads[index].retryAt = time.Now().Add(waitBindingRetry)
+				}
+				continue
+			}
+			sample[snapshot.TaskID] = snapshot
+			if until[snapshot.State] {
+				matched++
+				if req.Mode == "any" {
+					// The caller will reauthorize every target before publishing.
+					break
+				}
+			}
+		}
+		return sample, matched, nil
+	}
 	satisfied := false
 	for wait.Err() == nil {
 		readCtx, policy, err := waitPolicyContext(wait, caller, req.ConfigStore)
@@ -208,7 +344,7 @@ func (s *Services) WaitForTasks(ctx context.Context, caller ports.Caller, req Wa
 		if len(sample) < len(req.TaskIDs) {
 			// A concurrent transition invalidated a Status sample. Recheck
 			// with fresh authorization within the original deadline.
-			retry = time.NewTimer(20 * time.Millisecond)
+			retry = time.NewTimer(waitBindingRetry)
 			retryC = retry.C
 		}
 		select {
@@ -227,8 +363,9 @@ func (s *Services) WaitForTasks(ctx context.Context, caller ports.Caller, req Wa
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	// Recheck before publishing cached snapshots on timeout.
-	if !satisfied && len(authorized) != 0 {
+	// Recheck the caller and every target before publishing a timeout, even
+	// if the sampling deadline expired before any authorization completed.
+	if !satisfied {
 		verifyCtx, stopVerify := context.WithTimeout(ctx, time.Second)
 		defer stopVerify()
 		for {

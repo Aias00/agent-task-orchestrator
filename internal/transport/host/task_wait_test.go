@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -92,6 +93,35 @@ func TestWaitForTasksTimesOutDuringInitialRead(t *testing.T) {
 	if err != nil || !result.TimedOut || len(result.Matched) != 0 || len(result.Pending) != 0 {
 		t.Fatalf("timed-out initial read = %+v, %v", result, err)
 	}
+}
+
+func TestWaitForTasksVerifiesTimeoutBeforeSampling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var checked []ports.TaskID
+		s := waitFixture(func(context.Context, ports.TaskID) (ports.TaskState, error) {
+			t.Error("status was read after the sampling deadline")
+			return "completed", nil
+		})
+		caller := auth.NetworkCaller(auth.Principal{Name: "fixture", Authority: ports.LocalAuthority}, ports.OriginREST, ports.LocalAuthority)
+		result, err := s.WaitForTasks(t.Context(), caller, WaitTasksRequest{
+			TaskIDs: []ports.TaskID{waitFirst, waitSecond}, Timeout: time.Second,
+			Authorize: func(ctx context.Context, _ ports.Caller, id ports.TaskID) error {
+				checked = append(checked, id)
+				if len(checked) == 1 {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				if id == waitSecond {
+					return contract.Error(ports.ErrForbidden, nil)
+				}
+				return nil
+			},
+		})
+		if contract.PublicError(err).Code != ports.ErrForbidden || result.Matched != nil || result.Pending != nil ||
+			!slices.Equal(checked, []ports.TaskID{waitFirst, waitFirst, waitSecond}) {
+			t.Fatalf("expired wait = %+v, %v, checked = %v", result, err, checked)
+		}
+	})
 }
 
 func TestWaitForTasksKeepsLatestSnapshotOnPartialTimeout(t *testing.T) {
@@ -193,7 +223,7 @@ func TestWaitForTasksAnyMatchesDespiteAnotherBindingChange(t *testing.T) {
 	}
 }
 
-func TestWaitForTasksAnySkipsSlowSiblingStatus(t *testing.T) {
+func TestWaitForTasksAnyWithSlowSiblingStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		revokedErr ports.ErrorCode
@@ -203,47 +233,172 @@ func TestWaitForTasksAnySkipsSlowSiblingStatus(t *testing.T) {
 		{name: "grant hidden after revocation", revokedErr: ports.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				observed, readSibling := false, false
-				s := waitFixture(func(ctx context.Context, id ports.TaskID) (ports.TaskState, error) {
-					if id == waitFirst {
-						observed = true
-						return "completed", nil
-					}
-					readSibling = true
-					<-ctx.Done()
-					return "", ctx.Err()
-				})
-				verifiedSibling := false
-				start := time.Now()
-				const timeout = time.Second
-				result, err := s.WaitForTasks(t.Context(), auth.LocalCaller(), WaitTasksRequest{
-					TaskIDs: []ports.TaskID{waitFirst, waitSecond}, Timeout: timeout,
-					Authorize: func(_ context.Context, _ ports.Caller, id ports.TaskID) error {
-						if observed && id == waitSecond {
-							verifiedSibling = true
-							if tc.revokedErr != "" {
-								return contract.Error(tc.revokedErr, nil)
+			for _, order := range []struct {
+				name string
+				ids  []ports.TaskID
+			}{
+				{name: "fast first", ids: []ports.TaskID{waitFirst, waitSecond}},
+				{name: "slow first", ids: []ports.TaskID{waitSecond, waitFirst}},
+			} {
+				t.Run(order.name, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						var observed, readSibling atomic.Bool
+						siblingFinished := make(chan error, 1)
+						s := waitFixture(func(ctx context.Context, id ports.TaskID) (ports.TaskState, error) {
+							if id == waitFirst {
+								observed.Store(true)
+								return "completed", nil
+							}
+							readSibling.Store(true)
+							<-ctx.Done()
+							siblingFinished <- ctx.Err()
+							return "", ctx.Err()
+						})
+						verifiedSibling := false
+						start := time.Now()
+						const timeout = time.Second
+						result, err := s.WaitForTasks(t.Context(), auth.LocalCaller(), WaitTasksRequest{
+							TaskIDs: order.ids, Timeout: timeout,
+							Authorize: func(_ context.Context, _ ports.Caller, id ports.TaskID) error {
+								if observed.Load() && id == waitSecond {
+									verifiedSibling = true
+									if tc.revokedErr != "" {
+										return contract.Error(tc.revokedErr, nil)
+									}
+								}
+								return nil
+							},
+						})
+						if readSibling.Load() != (order.ids[0] == waitSecond) || !verifiedSibling || time.Since(start) >= timeout {
+							t.Fatalf("sibling read = %v, verified = %v, elapsed = %s, result = %+v, %v", readSibling.Load(), verifiedSibling, time.Since(start), result, err)
+						}
+						if readSibling.Load() {
+							if err := <-siblingFinished; !errors.Is(err, context.Canceled) {
+								t.Fatalf("slow sibling finished with %v", err)
 							}
 						}
-						return nil
-					},
+						if tc.revokedErr != "" {
+							if contract.PublicError(err).Code != ports.ErrForbidden || result.Matched != nil || result.Pending != nil {
+								t.Fatalf("revoked result = %+v, %v", result, err)
+							}
+							return
+						}
+						if err != nil || result.TimedOut || !slices.Equal(result.Matched, []WaitTaskSnapshot{{waitFirst, "completed"}}) || len(result.Pending) != 0 {
+							t.Fatalf("any result = %+v, %v", result, err)
+						}
+					})
 				})
-				if readSibling || !verifiedSibling || time.Since(start) >= timeout {
-					t.Fatalf("sibling read = %v, verified = %v, elapsed = %s, result = %+v, %v", readSibling, verifiedSibling, time.Since(start), result, err)
-				}
-				if tc.revokedErr != "" {
-					if contract.PublicError(err).Code != ports.ErrForbidden || result.Matched != nil || result.Pending != nil {
-						t.Fatalf("revoked result = %+v, %v", result, err)
-					}
-					return
-				}
-				if err != nil || result.TimedOut || !slices.Equal(result.Matched, []WaitTaskSnapshot{{waitFirst, "completed"}}) || len(result.Pending) != 0 {
-					t.Fatalf("any result = %+v, %v", result, err)
-				}
-			})
+			}
 		})
 	}
+}
+
+func TestWaitForTasksAnyResamplesWhileSiblingIsBlocked(t *testing.T) {
+	for _, order := range []struct {
+		name string
+		ids  []ports.TaskID
+	}{
+		{name: "fast first", ids: []ports.TaskID{waitFirst, waitSecond}},
+		{name: "slow first", ids: []ports.TaskID{waitSecond, waitFirst}},
+	} {
+		for _, trigger := range []string{"wake", "poll", "binding retry"} {
+			t.Run(order.name+"/"+trigger, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					wake := make(chan struct{}, 1)
+					fastStarted, slowStarted := make(chan struct{}), make(chan struct{})
+					var completed atomic.Bool
+					var fastChecks, fastReads, slowReads atomic.Int32
+					s := waitFixture(func(ctx context.Context, id ports.TaskID) (ports.TaskState, error) {
+						if id == waitSecond {
+							if slowReads.Add(1) == 1 {
+								close(slowStarted)
+							}
+							<-ctx.Done()
+							return "", ctx.Err()
+						}
+						read := fastReads.Add(1)
+						if checks := fastChecks.Load(); checks != read+1 {
+							t.Errorf("fast read %d had %d checks including initial authorization, want %d", read, checks, read+1)
+						}
+						if completed.Load() {
+							return "completed", nil
+						}
+						if read == 1 {
+							close(fastStarted)
+							if trigger == "binding retry" {
+								return "", contract.Error(ports.ErrBindingChanged, nil)
+							}
+						}
+						return "running", nil
+					})
+					req := WaitTasksRequest{TaskIDs: order.ids, Wake: wake, Timeout: time.Second, PollInterval: 5 * time.Second}
+					req.Authorize = func(_ context.Context, _ ports.Caller, id ports.TaskID) error {
+						if id == waitFirst {
+							fastChecks.Add(1)
+						}
+						return nil
+					}
+					if trigger == "poll" {
+						req.PollInterval = 100 * time.Millisecond
+					}
+					type outcome struct {
+						result WaitTasksResult
+						err    error
+					}
+					done := make(chan outcome, 1)
+					go func() {
+						result, err := s.WaitForTasks(t.Context(), auth.LocalCaller(), req)
+						done <- outcome{result, err}
+					}()
+					for _, started := range []<-chan struct{}{fastStarted, slowStarted} {
+						select {
+						case <-started:
+						case outcome := <-done:
+							t.Fatalf("wait ended before both reads started: %+v, %v", outcome.result, outcome.err)
+						}
+					}
+					// Let the wait loop process the first fast read before completing the task.
+					synctest.Wait()
+					completed.Store(true)
+					if trigger == "wake" {
+						wake <- struct{}{}
+					}
+					finished := <-done
+					synctest.Wait()
+					if finished.err != nil || finished.result.TimedOut || finished.result.ElapsedSeconds >= req.Timeout.Seconds() ||
+						!slices.Equal(finished.result.Matched, []WaitTaskSnapshot{{waitFirst, "completed"}}) ||
+						fastReads.Load() != 2 || slowReads.Load() != 1 {
+						t.Fatalf("any result = %+v, %v, fast reads = %d, slow reads = %d", finished.result, finished.err, fastReads.Load(), slowReads.Load())
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestWaitForTasksAllRejectsHiddenRevocationDuringFirstRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		revoked, reads := false, 0
+		s := waitFixture(func(_ context.Context, id ports.TaskID) (ports.TaskState, error) {
+			reads++
+			if id == waitFirst {
+				revoked = true
+			}
+			return "completed", nil
+		})
+		s.Gateway.Backend.Authorizer = waitAuthorize(func(_ context.Context, req ports.AuthorityRequest) (ports.AuthorizedScope, error) {
+			if revoked && req.Task.TaskID == waitSecond {
+				return ports.AuthorizedScope{}, contract.Error(ports.ErrNotFound, nil)
+			}
+			return ports.AuthorizedScope{}, nil
+		})
+		result, err := s.WaitForTasks(t.Context(), auth.LocalCaller(), WaitTasksRequest{
+			TaskIDs: []ports.TaskID{waitFirst, waitSecond}, Mode: "all", Timeout: time.Second,
+		})
+		if contract.PublicError(err).Code != ports.ErrForbidden || result.Matched != nil || result.Pending != nil || reads != 1 {
+			t.Fatalf("revoked result = %+v, %v, reads = %d", result, err, reads)
+		}
+	})
 }
 
 func TestWaitForTasksWakesOnChange(t *testing.T) {
