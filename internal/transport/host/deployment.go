@@ -428,6 +428,13 @@ func (q deploymentQueries) Repositories(ctx context.Context, c ports.Caller) ([]
 	if err != nil {
 		return nil, err
 	}
+	// The board uses this list for the host's registered checkout picker,
+	// including aliases not yet bound by a first admission. Peer placements
+	// come from the authorized inventory for each individual node.
+	if _, board := auth.BoardAccessFrom(ctx); board {
+		slices.Sort(registered)
+		return registered, nil
+	}
 	visible, err := q.Service.Repositories(ctx, c)
 	if err != nil {
 		return nil, err

@@ -335,6 +335,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		app.ControllerSubmit = services.submitEmbedded
 		services.Gateway.Backend.Ingress = db.Ingress()
 		services.Gateway.Backend.OpenTasks = services.openDeployment
+		services.Gateway.Backend.DefaultNode = binding.Node
 		services.Gateway.Backend.CheckTaskSession = db.Session().CheckSession
 		services.waitLedgers = []string{layout.controllerPath()}
 	}

@@ -26,6 +26,9 @@ type Backend struct {
 	Commands         ports.TaskCommands
 	Queries          ports.TaskQueries
 	Board            ports.ExecutionBoardService
+	// DefaultNode is set only for a proven in-process execution binding.
+	// A listener connected to a shared controller cannot infer one.
+	DefaultNode      ports.NodeID
 	Notification     ports.BoardNotificationService
 	SubmissionOrigin func(context.Context, ports.TaskBinding) (ports.SubmissionOrigin, error)
 	FailureMuted     func(context.Context, ports.TaskID) (bool, error)

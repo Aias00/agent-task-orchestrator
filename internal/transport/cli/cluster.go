@@ -376,7 +376,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
-		if err = mcpbridge.RunStdio(ctx, gw, principal, true); err != nil && ctx.Err() == nil {
+		if err = mcpbridge.RunStdio(auth.WithConfig(ctx, cfg.Auth), gw, principal, true); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0

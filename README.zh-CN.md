@@ -156,7 +156,8 @@ ato web
 连接远程服务时，填写包含部署路径前缀的完整看板网址。要直接启用 HTTPS，启动 `ato serve` 时同时指定 `--tls-cert` 和 `--tls-key`，并将看板地址改为 `https://` 开头。[连接与部署](docs/zh/workbench-self-hosting.md#连接执行看板)
 
 - **新建任务**。开启 `execution_board_actions` 且账号有提交权限时，可选择 Codex（默认）、Claude、Cursor、Pi 或 DSH，分别设置模型、验收命令和审阅方式。关闭再打开表单会保留草稿。单机用户可从「添加本地仓库」查看 [`ato repository add` 和授权步骤](docs/zh/workbench-self-hosting.md#添加本地仓库)。
-- **处理阻塞**。打开「待我处理」查看需要你答复的问题和决策。遇到追加复审轮次的请求，先从父任务进入对应子任务，查看审阅意见。要跨来源查看任务，请在服务端为登录账户配置 [`task_sources`](docs/unified-sources.md#rest-mcp-and-execution-workbench-reads)。
+- **浏览执行节点**。同一部署内，本机和已接入远程节点的授权任务及待办都在同一工作台。「全部节点」只筛选列表。新建表单独立选择执行节点，有本机执行节点的部署默认在本机执行。[执行工作台](docs/zh/go/execution-workbench.md)
+- **处理阻塞**。打开「待我处理」查看需要你答复的问题和决策。遇到追加复审轮次的请求，先从父任务进入对应子任务，查看审阅意见。
 - **核对执行结果**。在「执行结果」中对照 Worker 报告、宿主记录的文件变更、检查结果和审阅意见。通过「证据」和「交付」查看交接材料及验收情况。
 - **快速浏览看板**。按 `/` 搜索、`r` 刷新、`Esc` 返回列表。框选多张卡片可以批量复制任务 ID。
 - **查看 GitHub 活动**。切换到侧栏「GitHub」视图，可浏览授权仓库的年度热力图、每日动态、PR / Issue 与仓库同步状态。[GitHub 集成](docs/zh/github-integration.md)

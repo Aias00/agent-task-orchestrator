@@ -25,6 +25,9 @@ func BoardWorkerNodes(nodes []ports.NodeObservation) map[string]any {
 	for _, node := range nodes {
 		row := workerNodeFields(node, now)
 		row["capacity"], row["reservations"] = node.Capacity, node.Reservations
+		// The service has already filtered aliases by node grants. Diagnostic
+		// samples can be absent or truncated and cannot authorize placement.
+		row["repositories"] = node.Repositories
 		rows = append(rows, row)
 	}
 	return map[string]any{"nodes": rows}

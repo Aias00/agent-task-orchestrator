@@ -464,11 +464,11 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
                utility={data && (effectiveSubmit || validate && view !== 'inbox') && <>
-                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={({ task_id, task_source, ...submission }) => {
+                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} defaultNode={liveCaps?.default_node} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={({ task_id, task_source, ...submission }) => {
                      refresh();
                      navigate({ view: 'board', filters: {}, submission, target: { task_source, root_task_id: task_id, task_id } });
                   }} />}
-                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster}
+                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster} defaultNode={liveCaps?.default_node}
                      refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} />}
                </>}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">

@@ -30,8 +30,13 @@ func NewClusterGateway(service cluster.Service, pricing ports.InsightPricing, in
 			notifications.ParentOrigin = ledger.ParentBlockerDelivery
 		}
 	}
+	var defaultNode ports.NodeID
+	if service.LocalSite != nil {
+		defaultNode = service.LocalSite.Binding.Node
+	}
 	return &gateway.Gateway{Backend: gateway.Backend{
-		Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
+		DefaultNode: defaultNode,
+		Commands:    service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: pricing, Ingress: ingress,
 		Board: application.ExecutionBoard{Reader: service}, Notification: notifications,
 		OriginPolicy:     layout.submissionOriginPolicy,

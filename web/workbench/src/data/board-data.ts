@@ -40,6 +40,7 @@ interface GitHubSyncResult {
 }
 
 export interface BoardCapabilities {
+   default_node?: string;
    task_sources?: string[];
    can_act: boolean;
    can_submit: boolean;

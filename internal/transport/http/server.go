@@ -247,10 +247,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath stri
 	}
 	matched, ok := matchRoute(r.Method, r.URL.Path, s.routes)
 	if r.Method == http.MethodGet && r.URL.Path == executionBoardRoute.Path && s.requestConfig(r.Context()).ExecutionBoardEnabled {
-		p, _ := auth.PrincipalFromContext(r.Context())
-		if p.TaskSources != nil || p.Authority == ports.ClusterAuthority && r.Header.Get("ATO-Task-Principal") != "" {
-			matched, ok = matchedRoute{route: executionBoardRoute}, true
-		}
+		matched, ok = matchedRoute{route: executionBoardRoute}, true
 	}
 	if !ok {
 		res := envelope.Fail(ports.ErrNotFound, "", nil)
@@ -617,7 +614,7 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request, basePath strin
 		s.recordTelemetry("openapi", envelope.HTTPStatus(res), time.Since(start), ports.ErrAuthRequired)
 		return
 	}
-	doc, err := listenerDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority, principal.TaskSources != nil, principal.TaskSources != nil && s.requestConfig(r.Context()).ExecutionBoardEnabled, s.Gateway.Backend.OpenTasks != nil)
+	doc, err := listenerDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority, principal.TaskSources != nil, s.requestConfig(r.Context()).ExecutionBoardEnabled, s.Gateway.Backend.OpenTasks != nil)
 	if err != nil {
 		res := envelope.FromError(err)
 		write(w, res)
@@ -678,7 +675,7 @@ func listenerDocument(ops map[ports.Operation]catalog.OperationMeta, cluster, un
 	routes := catalog.RoutesFor(ops)
 	if board {
 		routes = append(routes, executionBoardRoute)
-		schemas[ports.OpExecutionBoard] = catalog.SourceSchema(ports.OpExecutionBoard, nil)
+		schemas[ports.OpExecutionBoard] = catalog.ExecutionBoardSchema(unified)
 	}
 	for _, rt := range routes {
 		if catalog.IsWorkerVersionOperation(rt.Operation) && !cluster {

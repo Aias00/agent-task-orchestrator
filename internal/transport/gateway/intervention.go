@@ -51,6 +51,7 @@ func (g *Gateway) presentSubmission(ctx context.Context, caller ports.Caller, re
 		}
 	}
 	if notice.NextStep != "" {
+		caller = g.notificationCaller(caller)
 		if p, ok := auth.PrincipalFromContext(ctx); ok && p.Name == caller.Principal && p.Authority == caller.Authority &&
 			p.HasScope(ports.OpBoardNotificationRead) {
 			service := g.Backend.notificationService()
@@ -129,12 +130,17 @@ func (g *Gateway) submissionIntervention(ctx context.Context, caller ports.Calle
 	return notice
 }
 
-func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, view ports.StatusView) *ports.InterventionNotice {
+func (g *Gateway) notificationCaller(caller ports.Caller) ports.Caller {
 	if g.Backend.IngressAuthority == ports.LocalAuthority {
 		// The enrolled host dispatches with a controller grant. Notification
 		// ownership and channel grants retain the listener's caller identity.
 		caller.Authority = ports.LocalAuthority
 	}
+	return caller
+}
+
+func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, view ports.StatusView) *ports.InterventionNotice {
+	caller = g.notificationCaller(caller)
 	doc := record.Get[record.Object](record.Object{"status": view.Document}, "status")
 	execution := record.Get[record.Object](doc, "execution")
 	if view.Run != nil && view.Run.Stop || view.Parent != nil && view.Parent.Stop ||

@@ -98,11 +98,11 @@ func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport s
 	allowedTools := make(map[string]ports.Operation)
 	hasResources := gw.ProjectResourceBackend() != nil
 	operations := catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil)
-	if principal.TaskSources != nil && board {
+	if board {
 		meta := operations[ports.OpExecutionBoard]
 		meta.MCPTool = "ato_execution_board"
 		operations[ports.OpExecutionBoard] = meta
-		schemas[ports.OpExecutionBoard] = catalog.SourceSchema(ports.OpExecutionBoard, nil)
+		schemas[ports.OpExecutionBoard] = catalog.ExecutionBoardSchema(principal.TaskSources != nil)
 	}
 	for op, meta := range operations {
 		_, workbench := catalog.WorkbenchFields[op]

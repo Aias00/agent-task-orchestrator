@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -253,6 +257,7 @@ func desktopEntrypoints(t *testing.T) {
 	cfg := peer.cfg
 	cfg.Repositories = map[ports.RepoAlias]ports.Repository{alias: peer.repo}
 	p := cfg.Principals["fixture"]
+	p.Personal = true
 	p.NodeGrants = map[ports.NodeID][]ports.RepoAlias{"west": {alias}}
 	p.TaskWorkspaces = true
 	p.DSHSession = "session-12345678-abcd-4321-abcd-000000000000"
@@ -262,6 +267,36 @@ func desktopEntrypoints(t *testing.T) {
 	store := auth.NewConfigStore(cfg)
 	api := &rest.Service{ConfigSource: store.Current, Gateway: s.Gateway, Ops: catalog.ServerOperations(ports.LocalAuthority, false), MCPPath: "/mcp"}
 	f := entrySurfaces{t: t, ctx: ctx, token: p.Token, handler: api.NewHandler(), options: cli.Options{Gateway: s.Gateway, Host: s}}
+	t.Run("embedded-placement-grants", func(t *testing.T) {
+		reader := p
+		reader.Repos = nil
+		peerOnly := cfg
+		peerOnly.Principals = map[ports.PrincipalID]auth.Principal{p.Name: reader}
+		store.Swap(peerOnly)
+		defer store.Swap(cfg)
+		boardCtx := auth.WithPrincipal(auth.WithConfig(ctx, store.Current()), reader)
+		caller := auth.NetworkCaller(reader, ports.OriginREST, reader.Authority)
+		board := func(op ports.Operation) json.RawMessage {
+			return f.ok(s.Gateway.CallBoard(boardCtx, caller, op, nil))
+		}
+		if rows := decode[struct{ Repositories []struct{ Alias string } }](t, board(ports.OpRepositories)); len(rows.Repositories) != 0 {
+			t.Fatalf("peer aliases escaped into host registration: %+v", rows.Repositories)
+		}
+		if !strings.Contains(string(f.ok(f.rest("GET", "repositories", nil, ""))), string(alias)) {
+			t.Fatal("deployment discovery lost the authorized peer alias")
+		}
+		reader.Scopes = map[ports.Scope]bool{ports.ScopeRead: true}
+		boardCtx = auth.WithPrincipal(boardCtx, reader)
+		nodes := decode[struct {
+			Nodes []struct {
+				Node  ports.NodeID      `json:"node_id"`
+				Repos []ports.RepoAlias `json:"repositories"`
+			}
+		}](t, board(ports.OpNodes))
+		if len(nodes.Nodes) != 1 || nodes.Nodes[0].Node != "west" || !slices.Equal(nodes.Nodes[0].Repos, []ports.RepoAlias{alias}) {
+			t.Fatalf("read-only placement visibility: %+v", nodes.Nodes)
+		}
+	})
 	body := map[string]any{"schema_version": 1, "repo": alias, "base_ref": peer.spec.Base,
 		"worker_contract": map[string]any{"objective": "surface fixture", "scope": "temporary checkout", "authorization": "isolated fixture only",
 			"acceptance": []any{map[string]any{"id": "inspect", "kind": "manual", "description": "inspect offline artifact"}}}}
@@ -370,6 +405,32 @@ func desktopEntrypoints(t *testing.T) {
 		t.Fatal("lost remote replay")
 	}
 	waitIdle(peerTask)
+	t.Run("enrolled-submission-routes", func(t *testing.T) {
+		for _, placement := range []struct {
+			key  string
+			args map[string]any
+			task ports.TaskID
+		}{{"entry-interactive", base, network}, {"entry-interactive-west", placed, peerTask}} {
+			replay := func() unifiedNoticeDestination {
+				return decode[unifiedNoticeDestination](t, f.ok(f.rest("POST", "tasks", placement.args, placement.key)))
+			}
+			if initial := replay(); initial.Task != placement.task || initial.Dest.RouteID != "" {
+				t.Fatalf("unexpected original destination: %+v", initial)
+			}
+			route := decode[ports.NotificationRoute](t, f.ok(f.rest("POST", "notification-routes", map[string]any{
+				"task_id": placement.task, "channel": ports.ChannelWorkbenchInbox, "target": p.Name,
+				"events": []string{string(ports.BoardNoticeBlocked)},
+			}, "subscribe-"+placement.key)))
+			if receipt := replay(); receipt.Task != placement.task || receipt.Dest.Destination != string(route.Channel) ||
+				receipt.Dest.State != ports.NoticeAvailable || receipt.Dest.RouteID != route.ID || route.ID == "" {
+				t.Fatalf("replay lost the enrolled listener's subscription: %+v", receipt)
+			}
+			f.ok(f.rest("POST", "notification-routes/"+route.ID+"/revoke", map[string]any{}, ""))
+			if receipt := replay(); receipt.Task != placement.task || receipt.Dest.RouteID != "" || receipt.Dest.Reason != "NO_ORIGIN_DESTINATION" {
+				t.Fatalf("replay retained a revoked subscription: %+v", receipt)
+			}
+		}
+	})
 	ids := map[ports.TaskID]ports.NodeID{local: "local", network: "local", remote: "west", peerTask: "west"}
 	// The CLI subprocess exercises the real read-only/standalone fast paths
 	// before Bootstrap. Every argument is an ordinary unqualified verb.
@@ -641,6 +702,55 @@ func desktopEntrypoints(t *testing.T) {
 	}
 }
 
+func checkControllerStdioBoard(t *testing.T, config string, args []string, ids map[ports.TaskID]ports.NodeID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	exe, err := os.Executable()
+	must(t, err)
+	t.Setenv("ATO_FIXTURE_EXECUTABLE", exe)
+	argv := append([]string{"-test.run=^TestEmbeddedCLIProcess$", "--"}, args...)
+	cmd := exec.CommandContext(ctx, exe, append(argv, "--stdio", "--config", config)...)
+	cmd.Stderr = os.Stderr
+	client := mcp.NewClient(&mcp.Implementation{Name: "board-fixture", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	must(t, err)
+	defer session.Close()
+	list, err := session.ListTools(ctx, nil)
+	must(t, err)
+	const tool = "ato_execution_board"
+	if !slices.ContainsFunc(list.Tools, func(row *mcp.Tool) bool { return row.Name == tool }) {
+		t.Fatal("configured stdio listener did not expose the board")
+	}
+	for _, node := range []ports.NodeID{"", "west"} {
+		filters := map[string]any{}
+		if node != "" {
+			filters["node"] = node
+		}
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: filters})
+		must(t, err)
+		if result.IsError || len(result.Content) != 1 {
+			t.Fatalf("stdio execution board failed for node %q: %+v", node, result.Content)
+		}
+		reply := decode[envelope.Result](t, []byte(result.Content[0].(*mcp.TextContent).Text))
+		requireReply(t, reply, "")
+		board := decode[ports.ExecutionBoardPage](t, reply.Data)
+		seen := map[ports.TaskID]bool{}
+		for _, group := range board.Groups {
+			id := group.Root.TaskID
+			if ids[id] == "" || node != "" && ids[id] != node || seen[id] {
+				t.Fatalf("unexpected task %s for stdio board node %q", id, node)
+			}
+			seen[id] = true
+		}
+		for id, site := range ids {
+			if (node == "" || site == node) && !seen[id] {
+				t.Fatalf("stdio board missing %s on %s", id, site)
+			}
+		}
+	}
+}
+
 // The ordinary CLI opens an independent database handle while the REST
 // and MCP listener pins the same controller policy.
 func sharedEntrypoints(t *testing.T, pg bool) {
@@ -684,7 +794,8 @@ func sharedEntrypoints(t *testing.T, pg bool) {
 		listener.Start()
 	}
 	doc := map[string]any{"cluster_id": "entry", "dsn_env": "ATO_CLUSTER_FIXTURE_DSN", "stdio_principal": "fixture", "allowed_hosts": []string{"fixture.invalid"},
-		"nodes": cfgNodes, "principals": map[string]any{"fixture": map[string]any{"token_env": "ATO_SERVER_TOKEN_FIXTURE", "scopes": []string{"read", "control", "maintain"}, "grants": map[string][]string{"west": {"demo"}, "edge": {"demo"}}}}}
+		"execution_board_enabled": true,
+		"nodes":                   cfgNodes, "principals": map[string]any{"fixture": map[string]any{"token_env": "ATO_SERVER_TOKEN_FIXTURE", "scopes": []string{"read", "control", "maintain"}, "grants": map[string][]string{"west": {"demo"}, "edge": {"demo"}}}}}
 	if pg {
 		pool, pgCtx := privatePostgres(t)
 		ctx = pgCtx
@@ -744,6 +855,13 @@ func sharedEntrypoints(t *testing.T, pg bool) {
 		ids[id] = siteID
 	}
 	f.assertRead(ids)
+	if !pg {
+		for _, args := range [][]string{{"mcp"}, {"cluster", "mcp"}} {
+			t.Run(strings.Join(args, "-")+"-stdio-board", func(t *testing.T) {
+				checkControllerStdioBoard(t, config, args, ids)
+			})
+		}
+	}
 	// Admission freezes the whole graph up front. Its parent and members
 	// remain addressable through the same listener and ordinary commands.
 	worker := func(label string) map[string]any {
