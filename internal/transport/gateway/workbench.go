@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -291,10 +292,16 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		if q.Operation == ports.OpAccept && (args["product_id"] == nil || args["run_id"] == nil) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
-		if err := a.AuthorizeIssueAction(ctx, c, q.ID, target, q.Operation); err != nil {
+		intent := application.IssueEffectRequest{Issue: q.ID, Target: target, Operation: q.Operation, Arguments: args}
+		nativeKey, prior, err := a.BeginIssueEffect(ctx, c, q.Key, intent)
+		if err != nil {
 			return nil, err
 		}
-		args["task_id"], args["request_id"] = string(q.Root), string(q.Key)
+		if prior != nil {
+			return prior, nil
+		}
+		args = maps.Clone(args)
+		args["task_id"], args["request_id"] = string(q.Root), string(nativeKey)
 		if q.Child != nil {
 			args["child_task_id"] = string(*q.Child)
 		}
@@ -302,7 +309,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		if !result.OK {
 			return result, nil
 		}
-		effect := ports.IssueTaskEffect{Action: q.Operation, Task: q.Root}
+		effect := ports.IssueTaskEffect{Action: q.Operation, Root: q.Root, Task: q.Root}
 		if q.Child != nil {
 			effect.Task = *q.Child
 		}
@@ -328,11 +335,14 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 				}
 			}
 		}
-		if !contract.ValidID(string(effect.Task), "task") || effect.State == "" || q.Child != nil && effect.Task != *q.Child {
+		if !contract.ValidID(string(effect.Task), "task") || effect.State == "" || q.Child != nil && effect.Task != *q.Child || q.Child == nil && effect.Task != q.Root {
 			return nil, contract.Error(ports.ErrRequestUnresolved, nil)
 		}
-		if err := a.RecordIssueEffect(ctx, c, q.ID, q.Key, effect); err != nil {
+		if err := a.FinishIssueEffect(ctx, c, q.Key, intent, effect); err != nil {
 			return nil, contract.Error(ports.ErrRequestUnresolved, nil)
+		}
+		if err := a.AuthorizeIssueAction(ctx, c, q.ID, target, q.Operation); err != nil {
+			return nil, err
 		}
 		return effect, nil
 	}
@@ -463,27 +473,18 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 		if role == ports.ProjectGuest {
 			continue
 		}
-		var repairRoot, repairMember ports.TaskID
+		var repairPending bool
 		if q.Kind == "" || q.Kind == "repair" {
-			flow, err := a.ReadIssueWorkflow(ctx, c, issue.ID)
-			if err == nil && flow != nil && flow.Repair.Pending() {
-				target := flow.Repair.Request.Target
-				links, err := a.IssueTaskLinks(ctx, c, issue.ID)
-				if err == nil {
-					for _, link := range links {
-						if link.Primary && link.Root == target.TaskID &&
-							(link.Owner == c.Principal || flow.Assignee == c.Principal ||
-								role == ports.ProjectAdmin && flow.Repair.AwaitingReceipt()) {
-							repairRoot, repairMember = target.TaskID, target.TaskID
-							if target.ChildTaskID != nil {
-								repairMember = *target.ChildTaskID
-							}
-							add("repair", repairRoot, repairMember, "")
-							out.Items[len(out.Items)-1].Repair = flow.Repair
-							break
-						}
-					}
+			repair, pending, err := a.IssueRepairForInbox(ctx, c, issue.ID)
+			repairPending = pending
+			if err == nil && repair != nil {
+				target := repair.Request.Target
+				repairMember := target.TaskID
+				if target.ChildTaskID != nil {
+					repairMember = *target.ChildTaskID
 				}
+				add("repair", target.TaskID, repairMember, "")
+				out.Items[len(out.Items)-1].Repair = repair
 			}
 		}
 		if issue.Assignee != "" && issue.Assignee != c.Principal {
@@ -520,7 +521,7 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 				}
 				switch row.Status {
 				case "failed", "needs_repair", "rejected":
-					if repairRoot != link.Root || repairMember != row.ID {
+					if !repairPending {
 						add("repair", link.Root, row.ID, "")
 					}
 				}

@@ -245,8 +245,8 @@ func (a *Projects) RevokeResource(ctx context.Context, caller ports.Caller, key 
 	return
 }
 
-func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectReadTx, caller ports.Caller, target ports.ResourceTarget,
-	op ports.Operation, teardown bool, placement **ports.NodeBinding) (resource ports.StoredProjectResource, err error) {
+func (a *Projects) environmentAccess(tx ports.ProjectReadTx, caller ports.Caller, target ports.ResourceTarget,
+	op ports.Operation, teardown bool) (resource ports.StoredProjectResource, err error) {
 	if a.Tasks == nil || a.ResourceNode == nil {
 		return resource, api(ports.ErrUnsupportedCapability)
 	}
@@ -277,6 +277,18 @@ func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectRe
 	if issue.Issue.Project != target.Project {
 		return resource, api(ports.ErrNotFound)
 	}
+	if op == ports.OpProjectResourceAction && caller.Principal != link.Owner && issue.Role != ports.ProjectAdmin {
+		return resource, api(ports.ErrForbidden)
+	}
+	return resource, nil
+}
+
+func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectReadTx, caller ports.Caller, target ports.ResourceTarget,
+	op ports.Operation, teardown bool, placement **ports.NodeBinding) (ports.StoredProjectResource, error) {
+	resource, err := a.environmentAccess(tx, caller, target, op, teardown)
+	if err != nil {
+		return resource, err
+	}
 	if err := a.checkResourcePlacement(ctx, caller, op, resource.Summary.Repository, []ports.NodeID{target.Node}, &resource.Repo); err != nil {
 		return resource, err
 	}
@@ -293,9 +305,6 @@ func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectRe
 	if !bindingForTarget(bound, target.Task) || bound.Repository.Key != resource.Repo.Key || bound.Repository.Root != resource.Repo.Root {
 		return resource, api(ports.ErrBindingChanged)
 	}
-	if op == ports.OpProjectResourceAction && caller.Principal != link.Owner && issue.Role != ports.ProjectAdmin {
-		return resource, api(ports.ErrForbidden)
-	}
 	if err := a.ResourceNode.Authorize(target.Node, bound); err != nil {
 		return resource, err
 	}
@@ -307,11 +316,35 @@ type resourceEffect struct {
 	Placement  *ports.NodeBinding
 	Repository ports.Repository
 	Snapshot   ports.SHA256
+	Phase      string `json:",omitempty"`
 }
 
 type resourceEffectReceipt struct {
 	ports.ResourceEnvironment
 	Pending *resourceEffect `json:"pending,omitempty"`
+}
+
+const resourceEffectOperation = "resource.environment"
+
+func sameResourceNode(a, b *ports.NodeBinding) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Cluster == b.Cluster && a.Node == b.Node
+}
+
+func (a *Projects) readEnvironmentReceipt(ctx context.Context, target ports.ResourceTarget, resource ports.StoredProjectResource,
+	action ports.ResourceAction, key ports.RequestKey) (ports.ResourceEnvironment, error) {
+	if node, ok := a.ResourceNode.(ports.ProjectResourceReceiptLookup); ok {
+		prior, err := node.EnvironmentReceipt(ctx, target, resource, action, key)
+		if err != nil {
+			return ports.ResourceEnvironment{}, err
+		}
+		if prior != nil {
+			return *prior, nil
+		}
+	}
+	return ports.ResourceEnvironment{}, api(ports.ErrRequestUnresolved)
 }
 
 func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller, key ports.RequestKey, target ports.ResourceTarget,
@@ -333,18 +366,27 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	}
 	target.Placement = nil
 	body := []any{target, action}
-	const operation = "resource.environment"
 	var intent *resourceEffect
 	var digest ports.SHA256
 	var resource ports.StoredProjectResource
 	nodeTarget := target
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+	check := func(tx ports.ProjectReadTx) error {
 		var err error
-		resource, err = a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &nodeTarget.Placement)
+		resource, err = a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, true, &nodeTarget.Placement)
+		return err
+	}
+	if err := a.Repository.Read(ctx, check); err != nil {
+		return out, err
+	}
+	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		current, err := a.environmentAccess(tx, caller, target, ports.OpProjectResourceAction, true)
 		if err != nil {
 			return err
 		}
-		prior, hash, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, operation, body)
+		if current.Repo != resource.Repo || current.Summary.Digest != resource.Summary.Digest || current.Summary.Revoked != resource.Summary.Revoked {
+			return api(ports.ErrBindingChanged)
+		}
+		prior, hash, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, resourceEffectOperation, body)
 		if err != nil {
 			return err
 		}
@@ -354,18 +396,19 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 			if intent == nil {
 				return nil
 			}
-			if !record.Equal(intent.Placement, nodeTarget.Placement) || intent.Repository != resource.Repo ||
+			if !sameResourceNode(intent.Placement, nodeTarget.Placement) || intent.Repository != resource.Repo ||
 				intent.Snapshot != resource.Summary.Digest {
 				return api(ports.ErrBindingChanged)
 			}
-		}
-		if prior != nil {
 			return nil
+		}
+		if !teardown && current.Summary.Revoked {
+			return api(ports.ErrForbidden)
 		}
 		if !teardown && tx.Mode() != ports.ProjectsActive {
 			return api(ports.ErrRuntimeDraining)
 		}
-		intent = &resourceEffect{Placement: nodeTarget.Placement, Repository: resource.Repo, Snapshot: resource.Summary.Digest}
+		intent = &resourceEffect{Placement: nodeTarget.Placement, Repository: resource.Repo, Snapshot: resource.Summary.Digest, Phase: "prepared"}
 		doc, err := json.Marshal(resourceEffectReceipt{Pending: intent})
 		if err != nil {
 			return err
@@ -373,32 +416,60 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		return tx.SaveResourceRequest(caller.Principal, key, digest, doc)
 	})
 	if err != nil || intent == nil {
+		if err == nil && out.Rejection != "" {
+			err = api(out.Rejection)
+		}
 		return out, err
 	}
 	var entries []ports.SnapshotEntry
-	if !teardown {
-		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-			var placement *ports.NodeBinding
-			current, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, false, &placement)
-			if err != nil {
-				return err
-			}
-			if !record.Equal(placement, intent.Placement) || current.Repo != intent.Repository || current.Summary.Digest != intent.Snapshot {
-				return api(ports.ErrBindingChanged)
-			}
+	var readOnly bool
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := check(tx); err != nil {
+			return err
+		}
+		if !sameResourceNode(nodeTarget.Placement, intent.Placement) || resource.Repo != intent.Repository || resource.Summary.Digest != intent.Snapshot {
+			return api(ports.ErrBindingChanged)
+		}
+		readOnly = !record.Equal(nodeTarget.Placement, intent.Placement) || !teardown && resource.Summary.Revoked
+		if !teardown && !readOnly {
+			var err error
 			entries, err = tx.ResourceEntries(target.Resource)
 			return err
-		})
-		if err != nil {
-			return out, err
 		}
+		return nil
+	})
+	if err != nil {
+		return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, err)
+	}
+	if readOnly && intent.Phase == "prepared" {
+		code := ports.ErrBindingChanged
+		if resource.Summary.Revoked {
+			code = ports.ErrForbidden
+		}
+		return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, api(code))
 	}
 	effect, err := projectDigest([]any{caller.Principal, key})
 	if err != nil {
 		return out, err
 	}
-	out, err = a.ResourceNode.Environment(ctx, nodeTarget, resource, entries, action, ports.RequestKey(effect))
-	if err != nil {
+	if !readOnly {
+		intent, out, err = a.issueEnvironment(ctx, caller, key, target, teardown, resource, intent, body, digest)
+		if err != nil {
+			return out, a.rejectUnissuedEnvironment(ctx, caller, key, body, digest, err)
+		}
+		if intent == nil {
+			if out.Rejection != "" {
+				return out, api(out.Rejection)
+			}
+			return out, nil
+		}
+		out, err = a.ResourceNode.Environment(ctx, nodeTarget, resource, entries, action, ports.RequestKey(effect))
+	}
+	if readOnly || isCode(err, ports.ErrNodeIdentityMismatch) {
+		out, err = a.readEnvironmentReceipt(ctx, nodeTarget, resource, action, ports.RequestKey(effect))
+	}
+	if err != nil && out.Rejection == "" {
+		out.State = "unknown"
 		return out, err
 	}
 	// Settlement needs the original binding and key even if access changed
@@ -406,7 +477,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	err = a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
-		prior, _, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, operation, body)
+		prior, _, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, resourceEffectOperation, body)
 		if err != nil {
 			return err
 		}
@@ -427,7 +498,70 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		}
 		return tx.SettleRequest(caller.Principal, key, digest, doc)
 	})
+	if err != nil {
+		out = ports.ResourceEnvironment{State: "unknown"}
+	} else if out.Rejection != "" {
+		err = api(out.Rejection)
+	}
 	return
+}
+
+func (a *Projects) issueEnvironment(ctx context.Context, caller ports.Caller, key ports.RequestKey, target ports.ResourceTarget,
+	teardown bool, resource ports.StoredProjectResource, frozen *resourceEffect, body any, digest ports.SHA256) (intent *resourceEffect, out ports.ResourceEnvironment, err error) {
+	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		current, err := a.environmentAccess(tx, caller, target, ports.OpProjectResourceAction, teardown)
+		if err != nil {
+			return err
+		}
+		if current.Repo != frozen.Repository || current.Summary.Digest != frozen.Snapshot || current.Summary.Revoked != resource.Summary.Revoked {
+			return api(ports.ErrBindingChanged)
+		}
+		prior, _, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, resourceEffectOperation, body)
+		if err != nil {
+			return err
+		}
+		if prior == nil {
+			return api(ports.ErrStateCorrupt)
+		}
+		intent = prior.Pending
+		if intent == nil {
+			out = prior.ResourceEnvironment
+			return nil
+		}
+		if intent.Phase != "prepared" {
+			return nil
+		}
+		intent.Phase = "issued"
+		doc, err := json.Marshal(prior)
+		if err != nil {
+			return err
+		}
+		return tx.UpdateResourceRequest(caller.Principal, key, digest, doc)
+	})
+	return
+}
+
+func (a *Projects) rejectUnissuedEnvironment(ctx context.Context, caller ports.Caller, key ports.RequestKey, body any, digest ports.SHA256, cause error) error {
+	if !definitiveDispatchDenial(cause) {
+		return cause
+	}
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+		prior, _, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, resourceEffectOperation, body)
+		if err != nil || prior == nil || prior.Pending == nil || prior.Pending.Phase != "prepared" {
+			return err
+		}
+		doc, err := json.Marshal(ports.ResourceEnvironment{Rejection: dispatchErrorCode(cause)})
+		if err != nil {
+			return err
+		}
+		return tx.SettleRequest(caller.Principal, key, digest, doc)
+	})
+	if err != nil {
+		return err
+	}
+	return cause
 }
 
 func (a *Projects) PreviewContent(ctx context.Context, caller ports.Caller, target ports.ResourceTarget, path string) (out ports.PreviewContent, err error) {

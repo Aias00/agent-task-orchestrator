@@ -229,7 +229,7 @@ func applyTeamAgent(doc map[string]any, agent ports.TeamAgentConfig, instruction
 	return nil
 }
 
-func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, tx ports.ProjectWriteTx, d ports.ProjectDispatchIntent) error {
+func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) error {
 	if len(d.Agents) == 0 {
 		return nil
 	}
@@ -242,12 +242,12 @@ func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, tx ports.Pro
 			return err
 		}
 	}
-	issue, err := tx.IssueRecord(d.Receipt.Issue)
+	issue, err := a.AuthorizeIssueIn(tx, d.Caller, d.Receipt.Issue, ports.IssueWrite)
 	if err != nil {
 		return err
 	}
 	for _, pick := range d.Agents {
-		_, _, candidate, err := a.pickTeamAgent(ctx, tx, d.Caller, issue.Project, d.Request.RepoAlias,
+		_, _, candidate, err := a.pickTeamAgent(ctx, tx, d.Caller, issue.Issue.Project, d.Request.RepoAlias,
 			ports.TeamPlacement{Agent: pick.Agent, Role: pick.Role, Required: pick.Required}, pick.Node)
 		if err != nil {
 			return err

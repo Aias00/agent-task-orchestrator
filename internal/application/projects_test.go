@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -508,5 +509,91 @@ func TestCollaborationDeliveryDispatchRejectsOnlyConfirmedAbsence(t *testing.T) 
 				t.Fatalf("submitted %d times", submissions)
 			}
 		})
+	}
+}
+
+type blockedContinuation struct {
+	ports.TeamTaskAuthority
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b blockedContinuation) ContinuationEvidence(ctx context.Context, _ ports.Caller, q ports.Continuation, _ ports.RepoAlias) (ports.ContinuationEvidence, error) {
+	close(b.entered)
+	select {
+	case <-ctx.Done():
+		return ports.ContinuationEvidence{}, ctx.Err()
+	case <-b.release:
+		return ports.ContinuationEvidence{Continuation: q, Commit: "1111111111111111111111111111111111111111"}, nil
+	}
+}
+
+func TestCollaborationDeliveryContinuationRechecksGrantsOutsideWriteLock(t *testing.T) {
+	f := projectSetup(t)
+	ctx := t.Context()
+	issue, native := triggerLinkedIssue(t, f)
+	member := f.person(t, "continuation-member", ports.ProjectMember)
+	other, err := f.app.CreateProject(ctx, operator, "other-project", f.main.Workspace, "Independent work", []ports.RepoAlias{"demo"})
+	projectMust(t, err)
+	q := ports.QueueIssueDispatch{IssueMutation: ports.IssueMutation{Issue: issue.ID, Expected: issue.Revision, Key: "concurrent-continuation"},
+		Repository: "demo", Purpose: "Reuse accepted output", Spec: ports.JSONDocument(`{"worker_contract":{"scope":"fixture"}}`),
+		Continuation: &ports.Continuation{Target: ports.TeamTaskTarget{TaskID: native.binding.ID},
+			Run: "run-11111111111111111111111111111111", Product: ports.ProductID("product-" + strings.Repeat("1", 64)), Material: "Add the follow-up"}}
+	type result struct {
+		receipt ports.DispatchReceipt
+		err     error
+	}
+	check := func(label string, run func(context.Context) (ports.DispatchReceipt, error), revoke bool) result {
+		t.Helper()
+		gate := blockedContinuation{entered: make(chan struct{}), release: make(chan struct{})}
+		f.app.TeamTasks = gate
+		work, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		done := make(chan result, 1)
+		go func() { receipt, err := run(work); done <- result{receipt, err} }()
+		select {
+		case <-gate.entered:
+		case r := <-done:
+			t.Fatalf("%s exited before checking native evidence: %v", label, r.err)
+		case <-work.Done():
+			t.Fatalf("%s did not reach native evidence", label)
+		}
+		write, stop := context.WithTimeout(ctx, time.Second)
+		_, createErr := f.other.CreateIssue(write, operator, ports.CreateIssue{Project: other.ID, Title: label, Objective: "Concurrent write", Key: ports.RequestKey("write-" + label)})
+		var revokeErr error
+		if revoke {
+			_, revokeErr = f.other.SetProjectMember(write, operator, ports.RequestKey("revoke-"+label), ports.ProjectMembership{
+				Project: f.main.ID, Principal: member.Principal, Role: ports.ProjectMember})
+		}
+		stop()
+		close(gate.release)
+		got := <-done
+		projectMust(t, createErr)
+		projectMust(t, revokeErr)
+		return got
+	}
+	queue := func(c context.Context) (ports.DispatchReceipt, error) { return f.app.QueueIssueDispatch(c, member, q) }
+	got := check("admission", queue, true)
+	projectCode(t, got.err, ports.ErrNotFound)
+	f.member(t, "continuation-restore", member.Principal, ports.ProjectMember, true)
+	got = check("readmission", queue, false)
+	projectMust(t, got.err)
+	queued := got.receipt
+	f.app.TeamTasks = nil
+	replay, err := queue(ctx)
+	projectMust(t, err)
+	if replay != queued {
+		t.Fatalf("retry did not use the frozen dispatch: %+v", replay)
+	}
+	f.app.Tasks = projectDispatchFixture{repo: ports.Repository{Alias: "demo", Root: "/fixture", Key: "/fixture/.git"},
+		submit: func(context.Context, ports.Caller, ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+			return ports.SubmissionReceipt{}, errors.New("revoked request crossed native boundary")
+		}}
+	got = check("issuance", func(c context.Context) (ports.DispatchReceipt, error) {
+		return f.app.DispatchProjectIntent(c, queued.ID)
+	}, true)
+	projectMust(t, got.err)
+	if got.receipt.State != ports.DispatchDenied || got.receipt.Failure != ports.ErrNotFound {
+		t.Fatalf("revoked continuation was not denied: %+v", got.receipt)
 	}
 }

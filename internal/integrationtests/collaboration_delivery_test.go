@@ -21,6 +21,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
@@ -67,6 +68,8 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 	must(t, err)
 	ingress := webhook.AutomationIngress{Sources: map[string]webhook.AutomationSource{"github-fixture": source}, Receiver: app}
 	app.TriggerSourceCurrent = ingress.Binding
+	f.cfg.Repositories = f.queries.Repos
+	app.TriggerGrantCurrent = host.ProjectTriggerGrant(f.cfg)
 	rules := projectPath + "/trigger-rules"
 	rule := ports.TriggerRule{ID: "release", Repository: "demo", Source: "github-fixture", Event: "pull_request.opened", State: "active",
 		Action: "create", Template: raw, Title: "Release paperwork", Objective: "Collect the approved interface and prepare delivery"}
@@ -221,7 +224,7 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 	app.Repository = rollbackPreviewWrite{repo}
 	firstStart := call("POST", envPath, "start-release-preview", start, true)
 	app.Repository = repo
-	requireReply(t, firstStart, ports.ErrStateCorrupt)
+	requireReply(t, firstStart, ports.ErrRequestUnresolved)
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		result := call("GET", envPath+"/content?node=local", "", nil, true)
@@ -243,7 +246,10 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 	app.Repository = rollbackPreviewWrite{repo}
 	firstCleanup := call("POST", envPath, "lost-cleanup-receipt", cleanup, true)
 	app.Repository = repo
-	requireReply(t, firstCleanup, ports.ErrStateCorrupt)
+	requireReply(t, firstCleanup, ports.ErrRequestUnresolved)
+	if data := decode[map[string]string](t, firstCleanup.Data); data["state"] != "unknown" {
+		t.Fatalf("lost preview response did not expose the retained request: %+v", data)
+	}
 	select {
 	case err := <-previewDone:
 		must(t, err)

@@ -102,6 +102,24 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
+	var recover func(context.Context, ports.RequestRecord) (ports.ControlReceipt, error)
+	if intent != nil && (op == ports.OpAccept || op == ports.OpResume && ctl.Automatic) {
+		ctl.LocalRequest = intent
+		recover = func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
+			latest, err := a.Service.Authority.Parent(ctx, p.Task.ID)
+			if err != nil {
+				return ports.ControlReceipt{}, err
+			}
+			run, found, err := parent.FindLocalControl(latest, *intent)
+			if err != nil {
+				return ports.ControlReceipt{}, err
+			}
+			if !found {
+				return ports.ControlReceipt{}, api(ports.ErrRequestUnresolved)
+			}
+			return retain(ctx, a.Local, *intent, receiptFor(binding, run, ports.EffectApplied, nil))
+		}
+	}
 	preflight := func(context.Context) error {
 		if ctl.Kind == ports.CommandAccept {
 			return parent.CheckAcceptanceBinding(p, ch, ctl.Acceptance, ctl.Note)
@@ -114,7 +132,7 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
 		err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl)
 		return receiptFor(binding, run, ports.EffectApplied, nil), err
-	}, nil, decodeControl(binding))
+	}, recover, decodeControl(binding))
 }
 
 func (a *ParentCommands) Stop(ctx context.Context, c ports.Caller, req ports.Mutation) (ports.ControlReceipt, error) {

@@ -174,6 +174,13 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	}
 	requireReply(t, action("wrong", "start", "wrong-node"), ports.ErrForbidden)
 	requireReply(t, action("start", "start", string(binding.Node)), "")
+	// This receipt must remain a definite rejection after the active launch
+	// stops. Otherwise replaying the same key would start another supervisor.
+	rejected := action("rejected-start", "start", string(binding.Node))
+	requireReply(t, rejected, ports.ErrBusy)
+	if got := decode[map[string]string](t, rejected.Data)["rejection"]; got != string(ports.ErrBusy) {
+		t.Fatalf("definite rejection was not exposed: %+v", rejected)
+	}
 	t.Cleanup(func() {
 		offline = false
 		target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node, Task: ports.TaskTarget{TaskID: b.ID}}
@@ -206,6 +213,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 		t.Fatalf("stop receipt: %+v", got)
 	}
 	requireReply(t, call("GET", contentPath, "", nil), ports.ErrNotFound)
+	requireReply(t, action("rejected-start", "start", string(binding.Node)), ports.ErrBusy)
 	select {
 	case err := <-done:
 		must(t, err)
@@ -310,10 +318,18 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	requireCode(t, pendingErr, ports.ErrNodeUnavailable)
 	must(t, revokeErr)
 	must(t, issueErr)
+	reopened, err := sqlite.OpenProjects(f.ctx, f.path, controller, false)
+	must(t, err)
+	defer reopened.Close()
+	app.Repository = resourceCollaborationStore{reopened}
 	requireReply(t, action("unresponsive-node", "prepare", string(binding.Node)), "")
 	requireReply(t, action("new-prepare-in-drain", "prepare", string(binding.Node)), ports.ErrRuntimeDraining)
 	must(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false))
 	must(t, sqlite.MigrateProjects(f.ctx, f.path, controller))
+	currentStore := app.Repository
+	app.Repository = rollbackPreviewWrite{currentStore}
+	requireReply(t, action("recorded-before-node-restart", "prepare", string(binding.Node)), ports.ErrRequestUnresolved)
+	app.Repository = currentStore
 	revoke := func() envelope.Result {
 		return call("POST", projectPath+"/resources/"+string(resource.ID)+"/revoke", "revoke", nil)
 	}
@@ -324,6 +340,12 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	handler.Node.Binding = authority.nodes[0].Binding
 	requireReply(t, call("GET", contentPath, "", nil), ports.ErrForbidden)
 	requireReply(t, revoke(), "")
+	requireReply(t, action("no-new-prepare-after-revocation", "prepare", string(binding.Node)), ports.ErrForbidden)
+	must(t, sqlite.DrainProjects(f.ctx, f.path, controller))
+	requireCode(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false), ports.ErrBusy)
+	requireReply(t, action("recorded-before-node-restart", "prepare", string(binding.Node)), "")
+	must(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false))
+	must(t, sqlite.MigrateProjects(f.ctx, f.path, controller))
 	select {
 	case err := <-done:
 		must(t, err)

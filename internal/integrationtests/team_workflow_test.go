@@ -355,7 +355,15 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		t.Fatalf("expected reviewable product: %+v", old)
 	}
 	act("advance", "review", map[string]any{"reason": "Ready for technical review", "target": target, "product_id": old.Artifact.ProductID})
-	must(t, accept(old))
+	acceptance := map[string]any{"operation": "accept", "child_task_id": old.Task.ID, "arguments": map[string]any{
+		"product_id": old.Artifact.ProductID, "run_id": old.Artifact.RunID, "generation": old.Generation,
+		"input_sha256": old.Manifest.Digest, "evidence": "Examined this product",
+	}}
+	acceptancePath := issuePath + "/tasks/" + string(root) + "/actions"
+	f.app.Journal = &lostNativeDecisionReceipt{RequestJournal: f.journal}
+	requireReply(t, call("POST", acceptancePath, "parent-native-acceptance", acceptance, true), ports.ErrRequestUnresolved)
+	f.app.Journal = f.journal
+	requireReply(t, call("POST", acceptancePath, "parent-native-acceptance", acceptance, true), "")
 	independent := teamChild(t, snapshot(), "independent")
 	must(t, accept(independent))
 	tick()

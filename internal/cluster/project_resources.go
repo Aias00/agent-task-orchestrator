@@ -154,6 +154,16 @@ func (a ProjectResources) Environment(ctx context.Context, t ports.ResourceTarge
 		projectEnvironment{Target: t, Resource: r, Entries: entries, Action: action, Key: key})
 }
 
+func (a ProjectResources) EnvironmentReceipt(ctx context.Context, t ports.ResourceTarget, r ports.StoredProjectResource,
+	action ports.ResourceAction, key ports.RequestKey) (*ports.ResourceEnvironment, error) {
+	node, err := a.currentNode(ctx, t.Node)
+	if err != nil {
+		return nil, err
+	}
+	return callProjectRPC[*ports.ResourceEnvironment](ctx, a, node.Binding, "project_environment_receipt",
+		projectEnvironment{Target: t, Resource: r, Action: action, Key: key})
+}
+
 func (a ProjectResources) Content(ctx context.Context, t ports.ResourceTarget, r ports.StoredProjectResource, path string) (ports.PreviewContent, error) {
 	if t.Placement == nil || t.Placement.Node != t.Node {
 		return ports.PreviewContent{}, contract.Error(ports.ErrBindingChanged, nil)
@@ -329,7 +339,22 @@ func (h RPCHandler) projectOperation(ctx context.Context, b ports.NodeBinding, r
 			if err := h.projectTarget(ctx, b, q, teardown); err != nil {
 				return ports.ResourceEnvironment{}, err
 			}
-			return h.ProjectNode.Environment(ctx, q.Target, q.Resource, q.Entries, q.Action, q.Key)
+			out, err := h.ProjectNode.Environment(ctx, q.Target, q.Resource, q.Entries, q.Action, q.Key)
+			if out.Rejection != "" {
+				return out, nil // the keyed node journal proves the rejection
+			}
+			return out, err
+		})
+	case "project_environment_receipt":
+		return invoke(ctx, b, req, func(ctx context.Context, b ports.NodeBinding, q projectEnvironment) (*ports.ResourceEnvironment, error) {
+			if err := h.projectTarget(ctx, b, q, true); err != nil {
+				return nil, err
+			}
+			lookup, ok := h.ProjectNode.(ports.ProjectResourceReceiptLookup)
+			if !ok {
+				return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+			}
+			return lookup.EnvironmentReceipt(ctx, q.Target, q.Resource, q.Action, q.Key)
 		})
 	default:
 		return nil, contract.Error(ports.ErrNotFound, nil)

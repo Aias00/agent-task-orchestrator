@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -296,14 +297,19 @@ func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports
 	}
 	var intent *ports.RequestIntent
 	var binding ports.TaskBinding
-	if parent, ok := a.Parent.(*ParentCommands); ok {
-		snapshot, err := parent.Service.Authority.Parent(ctx, id)
+	var dag *ports.ParentSnapshot
+	if commands, ok := a.Parent.(*ParentCommands); ok {
+		snapshot, err := commands.Service.Authority.Parent(ctx, id)
 		if err != nil && !isCode(err, ports.ErrNotFound) {
 			return nil, err
 		}
 		if err == nil {
+			dag = &snapshot
 			binding = snapshot.Task
 			args := map[string]any{"task_id": id, "child_task_id": nil, "acceptance": nil, "resolution": ports.GitOID(""), "note": []byte(nil), "automatic": true}
+			if q.Expected != nil {
+				args["expected_binding"] = q.Expected
+			}
 			intent, err = intentFor(c, ports.OpResume, q.Key, args, &binding.Repository, &binding)
 			if err != nil {
 				return nil, err
@@ -334,40 +340,41 @@ func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports
 		return &r, err
 	}
 	if binding.Kind != ports.StandaloneTask {
+		if dag != nil {
+			run, found, err := parent.FindLocalControl(*dag, *intent)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				r := receiptFor(binding, run, ports.EffectApplied, nil)
+				return &r, nil
+			}
+		}
 		return nil, nil
 	}
-	if repair {
-		lookup, ok := a.Runs.(ports.RunRequestLookup)
-		if !ok {
-			return nil, api(ports.ErrUnsupportedCapability)
-		}
-		run, err := lookup.PreparedRequestRun(ctx, binding, old.Intent)
-		if isCode(err, ports.ErrRequestUnresolved) {
-			// The journal entry predates the atomic run preparation.
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if run.Launch == nil {
-			return nil, api(ports.ErrRequestUnresolved)
-		}
+	run, err := a.preparedRequest(ctx, binding, *old)
+	if isCode(err, ports.ErrRequestUnresolved) && repair {
+		// The journal entry predates the atomic run preparation.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if run.Launch != nil {
 		state := run.Launch.Receipt.State
 		if run.Launch.Claimed && state == "" {
 			state = ports.EffectApplied
 		}
-		if state == "" || state == ports.EffectUnknown {
-			return nil, api(ports.ErrRequestUnresolved)
+		if state == ports.EffectApplied || state == ports.EffectRejected || state == ports.EffectNotIssued {
+			r := receiptFor(binding, &run.Binding.RunID, state, launchDetail(run.Launch.Receipt))
+			return &r, nil
 		}
-		r := receiptFor(binding, &run.Binding.RunID, state, launchDetail(run.Launch.Receipt))
-		return &r, nil
+	}
+	if repair {
+		return nil, api(ports.ErrRequestUnresolved)
 	}
 	if a.Launcher == nil {
 		return nil, nil
-	}
-	run, err := a.preparedRequest(ctx, binding, *old)
-	if err != nil {
-		return nil, err
 	}
 	observed, err := a.reconcileLaunch(ctx, run)
 	if err != nil {

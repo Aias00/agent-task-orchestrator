@@ -282,10 +282,52 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET acceptance_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, doc, record.Now(), id, t.Revision); e != nil {
 			return e
 		}
-		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", map[string]any{"product_id": t.Product.ID, "base_commit": t.Spec.Base, "receipt_id": detail["receipt_id"]}); e != nil {
+		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", map[string]any{"product_id": t.Product.ID,
+			"base_commit": t.Spec.Base, "receipt_id": detail["receipt_id"], "acceptance": record.Document(doc)}); e != nil {
 			return e
 		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied, Detail: record.Document(doc)}
+		return nil
+	})
+	return
+}
+
+func (s *Local) LookupAcceptance(ctx context.Context, binding ports.TaskBinding, req ports.AcceptRequest) (out *ports.ControlReceipt, err error) {
+	if req.Binding == nil || req.Target.TaskID != binding.ID {
+		return nil, record.Error(ports.ErrBindingChanged)
+	}
+	want := *req.Binding
+	var note *ports.SHA256
+	if len(req.Note) > 0 {
+		digest := record.Digest(req.Note)
+		note = &digest
+	}
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var doc string
+		e := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.acceptance') FROM events
+			WHERE task_id=? AND run_id=? AND kind='acceptance_recorded' AND json_extract(detail_json,'$.product_id')=?
+			AND json_type(detail_json,'$.acceptance')='object' ORDER BY id DESC LIMIT 1`, binding.ID, want.RunID, want.ProductID).Scan(&doc)
+		if errors.Is(e, sql.ErrNoRows) {
+			// The current receipt predates the expanded historical event.
+			t, e := s.task(ctx, tx, binding.ID)
+			if e != nil || t.Acceptance == nil {
+				return e
+			}
+			doc = string(t.Acceptance.Detail)
+		} else if e != nil {
+			return e
+		}
+		detail, e := record.Decode[struct {
+			Product ports.ProductID `json:"product_id"`
+			Run     ports.RunID     `json:"run_id"`
+			Note    *ports.SHA256   `json:"attachment_sha256"`
+		}](doc)
+		if e != nil {
+			return e
+		}
+		if detail.Product == want.ProductID && detail.Run == want.RunID && record.Equal(detail.Note, note) {
+			out = &ports.ControlReceipt{Task: binding, RunID: &want.RunID, State: ports.EffectApplied, Detail: record.Document(doc)}
+		}
 		return nil
 	})
 	return

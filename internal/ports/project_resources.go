@@ -80,6 +80,7 @@ type ResourceEnvironment struct {
 	Node      NodeID            `json:"node"`
 	State     string            `json:"state"`
 	Failure   ErrorCode         `json:"failure,omitempty"`
+	Rejection ErrorCode         `json:"rejection,omitempty"`
 	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
 }
 
@@ -95,6 +96,10 @@ type ProjectResourceNode interface {
 	Environment(context.Context, ResourceTarget, StoredProjectResource, []SnapshotEntry, ResourceAction, RequestKey) (ResourceEnvironment, error)
 	Content(context.Context, ResourceTarget, StoredProjectResource, string) (PreviewContent, error)
 	CleanupResource(context.Context, StoredProjectResource) error
+}
+
+type ProjectResourceReceiptLookup interface {
+	EnvironmentReceipt(context.Context, ResourceTarget, StoredProjectResource, ResourceAction, RequestKey) (*ResourceEnvironment, error)
 }
 
 type LocalProjectResourceNode interface {

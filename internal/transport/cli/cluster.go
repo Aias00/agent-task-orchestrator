@@ -125,9 +125,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		if action == "serve" || action == "mcp" || action == "scheduler" {
-			defer automationWorker(ctx, opts, gw)()
-		}
+	}
+	if action == "serve" || action == "mcp" || action == "scheduler" {
+		defer automationWorker(ctx, opts, gw)()
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {

@@ -97,9 +97,10 @@ type WorkbenchRecord struct {
 }
 
 // IssueTaskEffect identifies a native action and its retained receipt. The
-// issue timeline reveals concrete bindings only to the initiating principal.
+// issue timeline checks current task visibility before revealing the binding.
 type IssueTaskEffect struct {
 	Action   Operation   `json:"operation"`
+	Root     TaskID      `json:"root_task_id,omitempty"`
 	Task     TaskID      `json:"task_id"`
 	Run      *RunID      `json:"run_id,omitempty"`
 	Revision *Revision   `json:"input_revision,omitempty"`

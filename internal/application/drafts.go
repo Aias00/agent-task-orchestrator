@@ -265,8 +265,11 @@ func (a *Projects) PublishDraft(ctx context.Context, c ports.Caller, key ports.R
 					return out, err
 				}
 				event := ports.IssueEvent{Issue: result.Issue.ID, Revision: 1, Actor: c.Principal, Kind: "issue.dispatch_queued"}
-				receipt, err := a.insertIssueDispatch(ctx, tx, c, result.Issue, &event, q)
+				planned, err := a.planIssueDispatch(ctx, tx, c, result.Issue, q)
 				if err != nil {
+					return out, err
+				}
+				if err := insertPlannedDispatch(tx, &event, planned); err != nil {
 					return out, err
 				}
 				event.At, err = tx.Now()
@@ -276,7 +279,7 @@ func (a *Projects) PublishDraft(ctx context.Context, c ports.Caller, key ports.R
 				if err := tx.AppendEvent(event); err != nil {
 					return out, err
 				}
-				result.Dispatch = &receipt
+				result.Dispatch = &planned.Receipt
 			}
 			d.Published, d.Revision = result.Issue.ID, d.Revision+1
 			return result, putWorkbench(tx, "draft", string(c.Principal), d.ID, d.Revision-1, d)

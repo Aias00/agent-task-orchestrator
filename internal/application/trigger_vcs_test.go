@@ -76,6 +76,7 @@ func TestCollaborationDeliveryTriggerDelegationWakeHandoffAndNativeGates(t *test
 	github := makeSource("github", "continue")
 	ingress := webhook.AutomationIngress{Receiver: f.app, Sources: map[string]webhook.AutomationSource{"synthetic": synthetic, "github": github}}
 	f.app.TriggerSourceCurrent = ingress.Binding
+	f.app.TriggerGrantCurrent = func(_ ports.Caller, repo ports.RepoAlias, _ ports.Scope) bool { return repo == "demo" }
 	publish := func(id, action, source, event string, binding ports.SHA256, merge int64, root ports.TaskID) {
 		t.Helper()
 		_, err := f.app.PutTriggerRule(ctx, operator, application.TriggerAdminRequest{Key: ports.RequestKey("rule-" + id),

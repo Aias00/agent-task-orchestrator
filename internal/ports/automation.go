@@ -74,6 +74,7 @@ type TriggerRecord struct {
 	LeaseUntil time.Time
 	Attempt    int64
 	Issued     bool
+	Resume     *ResumeBinding `json:",omitempty"`
 }
 
 type VCSSubject struct {

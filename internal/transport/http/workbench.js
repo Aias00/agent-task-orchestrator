@@ -62,7 +62,7 @@ function recoveryPanel(scope, label, refresh, keep) {
     const savedKey = sessionStorage.key(n);
     if (!savedKey?.startsWith(prefix)) continue;
     const {path, method, body, id} = JSON.parse(sessionStorage.getItem(savedKey));
-    retry.push(el("p", body.purpose || body.title || id, button(label, async () => {
+    retry.push(el("p", body.purpose || body.title || body.action || body.operation || id, button(label, async () => {
       const result = await request(path, {method, body, requestID: id, recovery: scope, replay: true, keep});
       await refresh(result);
     })));
@@ -104,7 +104,7 @@ async function request(path, { method = "GET", body, requestID, fresh = false, r
   const result = await res.json();
   if (!result.ok) {
     const code = result.error.code;
-    if (res.status < 500 && !["REQUEST_UNRESOLVED", "EXECUTION_UNKNOWN", "BUSY"].includes(code)) pending?.clear();
+    if (result.data?.rejection || res.status < 500 && !["REQUEST_UNRESOLVED", "EXECUTION_UNKNOWN", "BUSY"].includes(code)) pending?.clear();
     const fields = result.data?.changed_fields?.join("、");
     const revision = result.data?.current?.revision;
     throw new Error(code + " · " + result.error.message +
@@ -625,6 +625,7 @@ function issueForms(parent, issue, members, managed) {
       })))),
     group("派发任务", dispatchForm(issue), recoveryPanel(issuePath(issue.id) + "/dispatches", "继续原派发",
       result => showDispatchReceipt(issue, result))),
+    recoveryPanel(issuePath(issue.id) + "/task-actions", "继续原任务操作", () => openIssue(issue.id)),
   );
 }
 
@@ -690,7 +691,7 @@ function taskRow(issue, item, row, member, details) {
       el("p", [r.stage, "修订 " + r.revision, r.run_id, r.current_run ? "当前运行" : "历史运行"].join(" · ")))));
   }
   const execute = (operation, args) => async (f, requestID) => {
-    await request(path + "/actions", { method: "POST", requestID, body: {
+    await request(path + "/actions", { method: "POST", requestID, recovery: issuePath(issue.id) + "/task-actions", body: {
       child_task_id: child || undefined, operation, arguments: args(f),
     }});
     await openIssue(issue.id);

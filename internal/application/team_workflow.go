@@ -86,6 +86,73 @@ func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id por
 	return a.projectIssueWorkflow(ctx, c, id, nil)
 }
 
+func (a *Projects) IssueRepairForInbox(ctx context.Context, c ports.Caller, id ports.IssueID) (out *ports.IssueRepair, pending bool, err error) {
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		visible, err := a.AuthorizeIssueIn(tx, c, id, ports.IssueWrite)
+		if err != nil {
+			return err
+		}
+		flow, err := tx.Workflow(id)
+		if err != nil || flow == nil || !flow.Repair.Pending() {
+			return err
+		}
+		pending = true
+		r := flow.Repair
+		allowed, err := a.teamEvidenceVisible(ctx, tx, c, id, r.Request.Target)
+		if err != nil || !allowed {
+			return err
+		}
+		if r.AwaitingReceipt() && visible.Role == ports.ProjectAdmin {
+			out = r
+			return nil
+		}
+		if r.ApplyKey != "" && r.Approver != c.Principal {
+			return nil
+		}
+		if err := a.authorizeRepairApprover(ctx, tx, c, id, r); err != nil {
+			return err
+		}
+		out = r
+		return nil
+	})
+	if accessDenied(err) {
+		return nil, pending, nil
+	}
+	return out, pending, err
+}
+
+func (a *Projects) authorizeRepairApprover(ctx context.Context, tx ports.ProjectReadTx, c ports.Caller, id ports.IssueID, r *ports.IssueRepair) error {
+	p, err := a.principal(tx, c)
+	if err != nil {
+		return err
+	}
+	target := ports.TaskTarget(r.Request.Target)
+	link, err := tx.PrimaryLink(a.Repository.Control(), target.TaskID)
+	if err != nil {
+		return err
+	}
+	if p.Kind != ports.HumanPrincipal || link.Issue != id || link.Owner != c.Principal || a.Tasks == nil {
+		return api(ports.ErrForbidden)
+	}
+	binding, err := a.Tasks.AuthorizeTask(ctx, c, target, ports.OpResume)
+	if err != nil {
+		return err
+	}
+	if !bindingForTarget(binding, target) || !r.Standalone && binding.Owner != c.Principal {
+		return api(ports.ErrForbidden)
+	}
+	if r.Standalone {
+		binding, err := a.Tasks.AuthorizeTask(ctx, c, target, ports.OpInputAdd)
+		if err != nil {
+			return err
+		}
+		if !bindingForTarget(binding, target) {
+			return api(ports.ErrForbidden)
+		}
+	}
+	return nil
+}
+
 // Project a retained action result on every response, including replays, using
 // the current issue and native task grants. The stored decision is untouched.
 func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID, retained *ports.IssueWorkflow) (out *ports.IssueWorkflow, err error) {

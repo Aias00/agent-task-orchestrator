@@ -66,7 +66,18 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	}
 	data, err := g.dispatch(ctx, caller, op, meta, normalized)
 	if err != nil {
-		return envelope.FromError(err)
+		result := envelope.FromError(err)
+		if view, ok := data.(ports.ResourceEnvironment); op == ports.OpProjectResourceAction && ok {
+			switch {
+			case view.Rejection != "":
+				result.Data, _ = json.Marshal(map[string]any{"rejection": view.Rejection})
+			case view.State == "unknown":
+				failure := result.Error.Code
+				result = envelope.Fail(ports.ErrRequestUnresolved, "", nil)
+				result.Data, _ = json.Marshal(map[string]any{"state": view.State, "failure": failure})
+			}
+		}
+		return result
 	}
 	return marshalData(data)
 }

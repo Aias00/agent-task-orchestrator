@@ -19,6 +19,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
@@ -117,12 +118,8 @@ func (a automationSettings) wire(repo ports.ProjectRepository, gw *gateway.Gatew
 		return a.ingress, contract.Error(ports.ErrBindingChanged, nil)
 	}
 	app.Remotes, app.TriggerSourceCurrent = a.remotes, a.ingress.Binding
-	app.TriggerGrantCurrent = func(c ports.Caller, alias ports.RepoAlias) bool {
-		if c == auth.LocalCaller() && repo.Control().Authority == ports.LocalAuthority {
-			return true
-		}
-		p, ok := cfg.Principals[c.Principal]
-		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[ports.ScopeControl]
+	if app.TriggerGrantCurrent == nil {
+		app.TriggerGrantCurrent = host.ProjectTriggerGrant(cfg)
 	}
 	app.TriggerDelegationCurrent = func(publisher, executor ports.Caller, repo ports.RepoAlias, action string) bool {
 		return slices.Contains(a.delegations, triggerDelegation{Publisher: publisher.Principal, Executor: executor.Principal, Repository: repo, Action: action})

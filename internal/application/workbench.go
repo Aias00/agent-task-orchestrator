@@ -348,7 +348,7 @@ func (a *Projects) AuthorizeIssueAction(ctx context.Context, c ports.Caller, iss
 	if !bindingForTarget(binding, target) {
 		return api(ports.ErrNotFound)
 	}
-	return a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	return a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		if _, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueWrite); err != nil {
 			return err
 		}
@@ -392,11 +392,114 @@ func (a *Projects) InboxIssue(ctx context.Context, c ports.Caller, id ports.Issu
 	return
 }
 
-// RecordIssueEffect appends one sanitized collaboration event for a native
-// receipt. The native request journal remains the authority for the effect.
-func (a *Projects) RecordIssueEffect(ctx context.Context, c ports.Caller, issue ports.IssueID, key ports.RequestKey, effect ports.IssueTaskEffect) error {
-	return a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		i, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueWrite)
+func effectTarget(root, task ports.TaskID) ports.TaskTarget {
+	target := ports.TaskTarget{TaskID: root}
+	if task != root {
+		target.ChildTaskID = &task
+	}
+	return target
+}
+
+func (a *Projects) issueEffectVisible(ctx context.Context, tx ports.ProjectReadTx, c ports.Caller, issue ports.IssueID, role ports.ProjectRole, effect ports.IssueTaskEffect) (bool, error) {
+	links, err := tx.Links(issue)
+	if err != nil {
+		return false, err
+	}
+	// Older events only retained the effective task ID. Test that exact ID
+	// against current primary links without assuming every receipt is a root.
+	for _, link := range links {
+		if !link.Primary || link.Control != a.Repository.Control() || role == ports.ProjectGuest && !link.Shared || effect.Root != "" && effect.Root != link.Root {
+			continue
+		}
+		_, err := a.authorizeLink(ctx, c, link, effectTarget(link.Root, effect.Task), ports.OpEvidence)
+		if err == nil {
+			return true, nil
+		}
+		if !accessDenied(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+type IssueEffectRequest struct {
+	Issue     ports.IssueID
+	Target    ports.TaskTarget
+	Operation ports.Operation
+	Arguments map[string]any
+}
+
+type issueEffectIntent struct {
+	Issue     ports.IssueID
+	Target    ports.TaskTarget
+	Operation ports.Operation
+	NativeKey ports.RequestKey
+	Receipt   *ports.IssueTaskEffect `json:",omitempty"`
+}
+
+const issueEffectOperation = "issue.native_action"
+
+// BeginIssueEffect binds an explicit request to one native key before sending
+// it. The digest binds the original arguments without copying human text into
+// the issue ledger. Recovery resubmits those same arguments to the authority.
+func (a *Projects) BeginIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest) (nativeKey ports.RequestKey, receipt *ports.IssueTaskEffect, err error) {
+	if err := a.AuthorizeIssueAction(ctx, c, q.Issue, q.Target, q.Operation); err != nil {
+		return "", nil, err
+	}
+	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		_, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
+		if err != nil {
+			return err
+		}
+		if err := a.requirePrimaryTeamLink(tx, q.Issue, q.Target.TaskID); err != nil {
+			return err
+		}
+		prior, digest, err := readProjectRequest[issueEffectIntent](tx, c, key, issueEffectOperation, q)
+		if err != nil {
+			return err
+		}
+		if prior != nil && prior.Receipt != nil {
+			nativeKey, receipt = prior.NativeKey, prior.Receipt
+			return nil
+		}
+		if tx.Mode() != ports.ProjectsActive {
+			return api(ports.ErrRuntimeDraining)
+		}
+		if prior != nil {
+			nativeKey = prior.NativeKey
+			return nil
+		}
+		// Keep the original key so requests made before this ledger was added
+		// can still recover their native receipt.
+		nativeKey = key
+		intent := issueEffectIntent{Issue: q.Issue, Target: q.Target, Operation: q.Operation, NativeKey: nativeKey}
+		doc, err := json.Marshal(intent)
+		if err != nil {
+			return err
+		}
+		return tx.SaveRequest(c.Principal, key, digest, doc)
+	})
+	return
+}
+
+// FinishIssueEffect retains the sanitized receipt even if access changed
+// during the native call. Subsequent replies still check the current grants.
+func (a *Projects) FinishIssueEffect(ctx context.Context, c ports.Caller, key ports.RequestKey, q IssueEffectRequest, effect ports.IssueTaskEffect) error {
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+		prior, digest, err := readProjectRequest[issueEffectIntent](tx, c, key, issueEffectOperation, q)
+		if err != nil {
+			return err
+		}
+		if prior == nil || prior.NativeKey == "" || prior.Operation != effect.Action || prior.Target.TaskID != effect.Root {
+			return api(ports.ErrBindingChanged)
+		}
+		if prior.Receipt != nil {
+			return nil
+		}
+		issue := q.Issue
+		i, err := tx.IssueRecord(issue)
 		if err != nil {
 			return err
 		}
@@ -404,10 +507,15 @@ func (a *Projects) RecordIssueEffect(ctx context.Context, c ports.Caller, issue 
 		if err != nil {
 			return err
 		}
-		_, err = tx.WorkbenchRecord("native_receipt", string(issue), string(id), 0)
-		if err == nil {
-			return nil
+		prior.Receipt = &effect
+		doc, err := json.Marshal(prior)
+		if err != nil {
+			return err
 		}
+		if err := tx.SettleRequest(c.Principal, key, digest, doc); err != nil {
+			return err
+		}
+		_, err = tx.WorkbenchRecord("native_receipt", string(issue), string(id), 0)
 		if !isCode(err, ports.ErrNotFound) {
 			return err
 		}
@@ -415,10 +523,7 @@ func (a *Projects) RecordIssueEffect(ctx context.Context, c ports.Caller, issue 
 		if err != nil {
 			return err
 		}
-		if err := putWorkbench(tx, "native_receipt", string(issue), string(id), 0, effect); err != nil {
-			return err
-		}
-		return tx.AppendEvent(ports.IssueEvent{Issue: issue, Revision: i.Issue.Revision, Actor: c.Principal,
+		return tx.AppendEvent(ports.IssueEvent{Issue: issue, Revision: i.Revision, Actor: c.Principal,
 			Kind: "issue.task_" + string(effect.Action), At: now, Effect: &effect})
 	})
 }

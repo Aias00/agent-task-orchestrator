@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"golang.org/x/sys/unix"
 )
 
@@ -286,11 +287,78 @@ func (c checkout) checkRevocation() error {
 	}
 }
 
+func (c checkout) reject(r *environmentRecord, key ports.RequestKey, action ports.ResourceAction, code ports.ErrorCode) (ports.ResourceEnvironment, error) {
+	view := r.View
+	if key != "" {
+		if r.Launches == nil {
+			r.Launches = make(map[ports.RequestKey]environmentReceipt)
+		}
+		view.Rejection = code
+		r.Launches[key] = environmentReceipt{Action: action, Launch: r.Launch, Result: &view}
+		if err := saveRecord(c.dir, *r); err != nil {
+			return r.View, err
+		}
+	}
+	return view, problem(code)
+}
+
+// EnvironmentReceipt reads the keyed node result without preparing a checkout
+// or continuing an interrupted operation.
+func (n Node) EnvironmentReceipt(ctx context.Context, target ports.ResourceTarget, resource ports.StoredProjectResource,
+	action ports.ResourceAction, key ports.RequestKey) (*ports.ResourceEnvironment, error) {
+	if !contract.ValidRequestKey(string(key)) {
+		return nil, problem(ports.ErrUsage)
+	}
+	c, err := n.checkout(target, resource)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(c.dir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	lease, err := c.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+	r, err := c.read(resource)
+	if err != nil {
+		return nil, err
+	}
+	if prior, ok := r.Teardowns[key]; ok {
+		if prior.Action != action {
+			return nil, problem(ports.ErrRequestConflict)
+		}
+		return prior.Result, nil
+	}
+	return previousLaunch(r, action, key)
+}
+
+func previousLaunch(r environmentRecord, action ports.ResourceAction, key ports.RequestKey) (*ports.ResourceEnvironment, error) {
+	prior, ok := r.Launches[key]
+	if !ok {
+		if r.Launch != key {
+			return nil, nil
+		}
+		prior = environmentReceipt{Action: ports.ResourceStart, Result: &r.View}
+	}
+	if prior.Action != action {
+		return nil, problem(ports.ErrRequestConflict)
+	}
+	if prior.Result == nil {
+		return nil, problem(ports.ErrStateCorrupt)
+	}
+	view := *prior.Result
+	if view.Rejection == "" && view.Failure == ports.ErrLaunchFailed && action == ports.ResourceStart {
+		view.Rejection = ports.ErrLaunchFailed
+	}
+	return &view, nil
+}
+
 func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, resource ports.StoredProjectResource,
 	entries []ports.SnapshotEntry, action ports.ResourceAction, key ports.RequestKey) (ports.ResourceEnvironment, error) {
-	if resource.Summary.Revoked && (action == ports.ResourcePrepare || action == ports.ResourceStart) {
-		return ports.ResourceEnvironment{}, problem(ports.ErrForbidden)
-	}
 	c, err := n.checkout(target, resource)
 	if err != nil {
 		return ports.ResourceEnvironment{}, err
@@ -311,27 +379,18 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 		return ports.ResourceEnvironment{}, err
 	}
 	defer lease.Release()
-	if action == ports.ResourcePrepare || action == ports.ResourceStart {
-		if err := c.checkRevocation(); err != nil {
-			return ports.ResourceEnvironment{}, err
-		}
-	}
 	r, err := c.read(resource)
 	if err != nil {
 		return r.View, err
 	}
 	if key != "" {
-		if prior, ok := r.Launches[key]; ok {
-			if prior.Action != action {
-				return r.View, problem(ports.ErrRequestConflict)
+		if prior, err := previousLaunch(r, action, key); err != nil {
+			return r.View, err
+		} else if prior != nil {
+			if prior.Rejection != "" {
+				return *prior, problem(prior.Rejection)
 			}
-			if prior.Result == nil {
-				return r.View, problem(ports.ErrStateCorrupt)
-			}
-			if prior.Result.Failure == ports.ErrLaunchFailed {
-				return *prior.Result, problem(ports.ErrLaunchFailed)
-			}
-			return *prior.Result, nil
+			return *prior, nil
 		}
 		if prior, ok := r.Teardowns[key]; ok {
 			if prior.Action != action {
@@ -344,17 +403,22 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 				return r.View, problem(ports.ErrBindingChanged)
 			}
 		}
-		if r.Launch == key {
-			if action != ports.ResourceStart {
-				return r.View, problem(ports.ErrRequestConflict)
+	}
+	if action == ports.ResourcePrepare || action == ports.ResourceStart {
+		if resource.Summary.Revoked {
+			return c.reject(&r, key, action, ports.ErrForbidden)
+		}
+		if err := c.checkRevocation(); err != nil {
+			if record.Is(err, ports.ErrForbidden) {
+				return c.reject(&r, key, action, ports.ErrForbidden)
 			}
-			return r.View, nil
+			return r.View, err
 		}
 	}
 	priorKey := r.PendingTeardown
 	canFinish := action == ports.ResourceCleanup || action == ports.ResourceStop && r.Teardowns[priorKey].Action == ports.ResourceStop
 	if priorKey != "" && action != ports.ResourceStatus && !canFinish {
-		return r.View, problem(ports.ErrCleanupBlocked)
+		return c.reject(&r, key, action, ports.ErrCleanupBlocked)
 	}
 	switch action {
 	case ports.ResourceStatus:
@@ -367,22 +431,26 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 		err = saveRecord(c.dir, r)
 	case ports.ResourceStart:
 		if resource.Summary.Preview == "" {
-			return r.View, problem(ports.ErrUnsupportedCapability)
+			return c.reject(&r, key, action, ports.ErrUnsupportedCapability)
 		}
 		decl, err := n.declaration(resource.Repo.Alias, resource.Summary.Preview)
 		if err != nil {
+			var denial *ports.APIError
+			if errors.As(err, &denial) {
+				return c.reject(&r, key, action, denial.Code)
+			}
 			return r.View, err
 		}
 		hash, err := digest(decl)
 		if err != nil || hash != resource.Summary.PreviewSHA {
-			return r.View, problem(ports.ErrBindingChanged)
-		}
-		if err := c.prepare(ctx, &r, entries); err != nil {
-			return r.View, err
+			return c.reject(&r, key, action, ports.ErrBindingChanged)
 		}
 		if r.View.State == "starting" || r.View.State == "running" || r.View.State == "stopping" ||
 			r.Group != nil || r.Supervisor != nil {
-			return r.View, problem(ports.ErrBusy)
+			return c.reject(&r, key, action, ports.ErrBusy)
+		}
+		if err := c.prepare(ctx, &r, entries); err != nil {
+			return r.View, err
 		}
 		// Preserve the last key when reading a journal from before the launch
 		// ledger was introduced. Such a record only knows its last view.
@@ -390,6 +458,11 @@ func (n Node) Environment(ctx context.Context, target ports.ResourceTarget, reso
 			r.rememberLaunch(r.Launch, ports.ResourceStart)
 		}
 		err = n.start(ctx, c, &r, decl, key)
+		if record.Is(err, ports.ErrLaunchFailed) {
+			view := r.View
+			view.Rejection = ports.ErrLaunchFailed
+			return view, err
+		}
 		return r.View, err
 	case ports.ResourceStop, ports.ResourceCleanup:
 		if key != "" && r.PendingTeardown != key {

@@ -353,7 +353,22 @@ func (a *Local) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequ
 			return out, err
 		}
 		return a.Control.RecordAcceptance(ctx, t, req)
-	}, nil, decodeControl(t.Summary.Task))
+	}, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
+		lookup, ok := a.Control.(interface {
+			LookupAcceptance(context.Context, ports.TaskBinding, ports.AcceptRequest) (*ports.ControlReceipt, error)
+		})
+		if !ok || req.Binding == nil {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		prior, err := lookup.LookupAcceptance(ctx, t.Summary.Task, req)
+		if err != nil {
+			return out, err
+		}
+		if prior == nil {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		return retain(ctx, a, *intent, *prior)
+	}, decodeControl(t.Summary.Task))
 }
 
 func (a *Local) SetDrain(ctx context.Context, c ports.Caller, req ports.DrainRequest) (ports.RuntimeReport, error) {

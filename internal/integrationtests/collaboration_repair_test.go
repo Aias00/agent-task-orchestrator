@@ -31,6 +31,19 @@ type workflowTaskVisibility struct {
 	denied bool
 }
 
+type lostNativeDecisionReceipt struct {
+	ports.RequestJournal
+	failed bool
+}
+
+func (j *lostNativeDecisionReceipt) FinishRequest(ctx context.Context, i ports.RequestIntent, detail ports.JSONDocument) (ports.RequestRecord, error) {
+	if i.Operation == ports.OpAccept && !j.failed {
+		j.failed = true
+		return ports.RequestRecord{}, contract.Error(ports.ErrRequestUnresolved, nil)
+	}
+	return j.RequestJournal.FinishRequest(ctx, i, detail)
+}
+
 func (a *workflowTaskVisibility) AuthorizeTask(ctx context.Context, c ports.Caller, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
 	if a.denied && op == ports.OpStatus {
 		return ports.TaskBinding{}, contract.Error(ports.ErrForbidden, nil)
@@ -227,6 +240,10 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 	}
 	advance("gate-pending-old", old.Product, ports.ErrChecksRequired)
 	continueFrom("continue-pending-old", old, ports.ErrChecksRequired)
+	f.app.Journal = &lostNativeDecisionReceipt{RequestJournal: f.journal}
+	accept("accepted-old", old, ports.ErrRequestUnresolved)
+	f.app.Journal = f.journal
+	project(true) // Native acceptance was already recorded even though its response was lost.
 	accept("accepted-old", old, "")
 	project(true)
 	advance("gate-old", old.Product, "")
@@ -288,6 +305,73 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 		approved[1].Product != current.Product || approved[1].Run == nil || *approved[1].Run != current.Run {
 		t.Fatalf("acceptance history lost authority bindings: %+v", approved)
 	}
+}
+
+func TestCollaborationDeliveryTaskActionSettlementAndCurrentVisibility(t *testing.T) {
+	f := newIssueWorkbench(t, newLocal(t))
+	issue, _ := deliveryStandalone(t, f, "blocked")
+	operator := auth.LocalCaller()
+	_, err := f.projects.SetProjectMember(f.ctx, operator, "allow-peer-reader", ports.ProjectMembership{
+		Project: f.project.ID, Principal: f.other.Name, Role: ports.ProjectMember, Active: true,
+	})
+	must(t, err)
+	path := "/api/v1/issues/" + string(issue.ID)
+	action := path + "/tasks/" + string(taskOne) + "/actions"
+	body := func(text string) map[string]any {
+		return map[string]any{"operation": "input_add", "arguments": map[string]string{"text": text}}
+	}
+	original := f.projects.Repository
+	f.projects.Repository = rollbackPreviewWrite{original}
+	requireReply(t, f.call(t, "POST", action, "durable-input", body("Original reviewer material")), ports.ErrRequestUnresolved)
+	inputs, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(inputs) != 1 {
+		t.Fatalf("native append count before recovery: %d", len(inputs))
+	}
+	reopened, err := sqlite.OpenProjects(f.ctx, f.path, "local", false)
+	must(t, err)
+	defer reopened.Close()
+	f.projects.Repository = reopened
+	requireReply(t, f.call(t, "POST", action, "durable-input", body("Changed material")), ports.ErrRequestConflict)
+	for range 2 {
+		replayed := f.call(t, "POST", action, "durable-input", body("Original reviewer material"))
+		requireReply(t, replayed, "")
+		if effect := decode[ports.IssueTaskEffect](t, replayed.Data); effect.Revision == nil || *effect.Revision != 1 || effect.Root != taskOne {
+			t.Fatalf("wrong replay receipt: %+v", effect)
+		}
+	}
+	inputs, err = f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(inputs) != 1 {
+		t.Fatalf("replay appended %d native inputs", len(inputs))
+	}
+	observe := func(token string, visible bool) {
+		t.Helper()
+		r := f.call(t, "GET", path+"/timeline", "", nil, token)
+		requireReply(t, r, "")
+		count := 0
+		for _, event := range decode[ports.ProjectPage[ports.IssueEvent]](t, r.Data).Items {
+			if event.Kind != "issue.task_input_add" {
+				continue
+			}
+			count++
+			if (event.Effect != nil) != visible || event.Effect != nil && (event.Effect.Task != taskOne || event.Effect.Revision == nil) {
+				t.Fatalf("unexpected effect projection: %+v", event.Effect)
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected one collaboration event, got %d", count)
+		}
+	}
+	actor := f.cfg.Principals["fixture"]
+	observe(actor.Token, true)
+	observe(f.other.Token, true)
+	revoked := actor
+	revoked.Repos = nil
+	f.cfg.Principals[actor.Name] = revoked
+	observe(actor.Token, false)
+	requireReply(t, f.call(t, "POST", action, "durable-input", body("Original reviewer material")), ports.ErrNotFound)
+	observe(f.other.Token, true)
 }
 
 func TestCollaborationDeliveryStandaloneRepairResumesOriginalContract(t *testing.T) {
@@ -393,6 +477,18 @@ func deliveryRepair(t *testing.T, mode string) {
 		}
 		requireReply(t, handoff("handoff-with-repair", "Different decision"), ports.ErrRequestConflict)
 		gate.denied = false
+		approverInbox := f.call(t, "GET", "/api/v1/me/inbox?kind=repair", "", nil)
+		requireReply(t, approverInbox, "")
+		if got := decode[ports.ProjectPage[ports.IssueInboxItem]](t, approverInbox.Data).Items; len(got) != 1 || got[0].Repair == nil {
+			t.Fatalf("task owner lost approval after handoff: %+v", got)
+		}
+		assigneeInbox := f.call(t, "GET", "/api/v1/me/inbox?kind=repair", "", nil, f.other.Token)
+		requireReply(t, assigneeInbox, "")
+		for _, item := range decode[ports.ProjectPage[ports.IssueInboxItem]](t, assigneeInbox.Data).Items {
+			if item.Repair != nil {
+				t.Fatalf("assignee without approval authority received the proposal as a todo: %+v", item)
+			}
+		}
 		approveRevision++
 	}
 	approve := func() *http.Request {
@@ -413,6 +509,11 @@ func deliveryRepair(t *testing.T, mode string) {
 			t.Fatal("drain discarded a pending repair")
 		}
 		newOwner := auth.NetworkCaller(f.other, ports.OriginREST, ports.LocalAuthority)
+		adminInbox := f.call(t, "GET", "/api/v1/me/inbox?kind=repair", "", nil, f.other.Token)
+		requireReply(t, adminInbox, "")
+		if got := decode[ports.ProjectPage[ports.IssueInboxItem]](t, adminInbox.Data).Items; len(got) != 1 || !got[0].Repair.AwaitingReceipt() {
+			t.Fatalf("reconciliation did not appear for the current administrator: %+v", got)
+		}
 		current, err := f.projects.AuthorizeIssue(auth.WithPrincipal(f.ctx, f.other), newOwner, issue.ID, ports.IssueWrite)
 		must(t, err)
 		body := map[string]any{"action": "reconcile_repair", "expected_revision": current.Revision, "reason": "Reconcile previous approval"}

@@ -25,7 +25,7 @@ type Projects struct {
 	TeamNodes                func(context.Context, ports.Caller) ([]ports.NodeObservation, error)
 	Remotes                  map[string]*vcs.Client
 	TriggerSourceCurrent     func(ports.ProjectID, string, string) ports.SHA256
-	TriggerGrantCurrent      func(ports.Caller, ports.RepoAlias) bool
+	TriggerGrantCurrent      func(ports.Caller, ports.RepoAlias, ports.Scope) bool
 	TriggerDelegationCurrent func(ports.Caller, ports.Caller, ports.RepoAlias, string) bool
 }
 

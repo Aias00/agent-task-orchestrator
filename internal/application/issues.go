@@ -363,10 +363,16 @@ func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue
 					event.Event.Dispatch = ""
 				}
 			}
-			if event.Event.Effect != nil && event.Event.Actor != caller.Principal {
-				event.Event.Effect = nil
-			}
 			item := event.Event
+			if item.Effect != nil {
+				allowed, err := a.issueEffectVisible(ctx, tx, caller, issue, visible.Role, *item.Effect)
+				if err != nil {
+					return err
+				}
+				if !allowed {
+					item.Effect = nil
+				}
+			}
 			if item.Repair != nil {
 				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Repair.Request.Target)
 				if err != nil {

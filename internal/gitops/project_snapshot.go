@@ -157,15 +157,20 @@ func CaptureProjectSnapshot(ctx context.Context, repo ports.Repository, selected
 	}
 	defer unix.Close(rootFD)
 	remaining := int64(snapshotLimit)
+	covered := make(map[string]string)
+	replacements := make(map[string]bool)
 	for _, name := range candidates {
 		if ignored[name] {
 			continue
 		}
-		safe, err := snapshotParents(rootFD, name)
+		safe, ancestor, err := snapshotParents(rootFD, name)
 		if err != nil {
 			return out, err
 		}
 		if !safe {
+			if _, tracked := base[name]; tracked && ancestor != "" {
+				covered[name] = ancestor
+			}
 			continue
 		}
 		current, err := readVisible(rootFD, name, remaining+1)
@@ -205,8 +210,22 @@ func CaptureProjectSnapshot(ctx context.Context, repo ports.Repository, selected
 			SnapshotFile: ports.SnapshotFile{Path: name, Digest: ports.SHA256(sha(current.data)), Size: len(current.data), Mode: mode},
 			Data:         current.data,
 		})
+		replacements[name] = true
 		remaining -= int64(len(current.data))
 	}
+	for name, ancestor := range covered {
+		if replacements[ancestor] {
+			out.Entries = append(out.Entries, ports.SnapshotEntry{SnapshotFile: ports.SnapshotFile{Path: name, Deleted: true}})
+		}
+	}
+	for name := range base {
+		for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
+			if replacements[dir] && covered[name] != dir {
+				return out, failure(ports.ErrHostGitConflict, "selected file would replace an excluded tracked path")
+			}
+		}
+	}
+	slices.SortFunc(out.Entries, func(a, b ports.SnapshotEntry) int { return strings.Compare(a.Path, b.Path) })
 	currentHead, err := gitText(ctx, root, nil, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil || currentHead != head {
 		return out, failure(ports.ErrBindingChanged, "source HEAD changed while capturing the snapshot")
@@ -231,37 +250,43 @@ func gitTextWithInput(ctx context.Context, root string, data []byte, args ...str
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
-func snapshotParents(root int, name string) (bool, error) {
+func snapshotParents(root int, name string) (bool, string, error) {
 	dir := filepath.Dir(name)
 	if dir == "." {
-		return true, nil
+		return true, "", nil
 	}
 	fd, err := unix.Dup(root)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer func() { unix.Close(fd) }()
+	var path string
 	for _, part := range strings.Split(dir, "/") {
+		path = filepath.Join(path, part)
 		next, err := unix.Openat(fd, part, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		if errors.Is(err, unix.ENOENT) {
-			return true, nil
+			return true, "", nil
 		}
 		if gone(err) {
-			return false, nil
+			var st unix.Stat_t
+			if unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
+				return false, path, nil
+			}
+			return false, "", nil
 		}
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		unix.Close(fd)
 		fd = next
 		var marker unix.Stat_t
 		if err := unix.Fstatat(fd, ".git", &marker, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-			return false, nil
+			return false, "", nil
 		} else if !errors.Is(err, unix.ENOENT) {
-			return false, err
+			return false, "", err
 		}
 	}
-	return true, nil
+	return true, "", nil
 }
 
 // ApplyProjectSnapshot is for a newly created, private checkout at the frozen
@@ -270,12 +295,16 @@ func ApplyProjectSnapshot(root string, entries []ports.SnapshotEntry, files []po
 	if len(entries) != len(files) {
 		return failure(ports.ErrStateCorrupt, "snapshot file manifest differs")
 	}
+	writes := make(map[string]bool)
 	for i, entry := range entries {
 		if entry.SnapshotFile != files[i] || !snapshotPath(entry.Path) || restrictedPath(entry.Path) ||
 			entry.Deleted && (len(entry.Data) != 0 || entry.Mode != 0 || entry.Size != 0 || entry.Digest != "") ||
 			!entry.Deleted && ((entry.Mode != 0644 && entry.Mode != 0755) || int(entry.Size) != len(entry.Data) ||
 				string(entry.Digest) != sha(entry.Data) || credentialContent.Match(entry.Data)) {
 			return failure(ports.ErrStateCorrupt, "snapshot payload differs from the frozen manifest")
+		}
+		if !entry.Deleted {
+			writes[entry.Path] = true
 		}
 	}
 	fd, err := unix.Open(root, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_RDONLY|unix.O_CLOEXEC, 0)
@@ -288,6 +317,34 @@ func ApplyProjectSnapshot(root string, entries []ports.SnapshotEntry, files []po
 			if err := applySnapshotEntry(fd, entry); err != nil {
 				return err
 			}
+		}
+	}
+	emptyDirs := make(map[string]bool)
+	for _, entry := range entries {
+		if !entry.Deleted {
+			continue
+		}
+		var dirs []string
+		for dir := filepath.Dir(entry.Path); dir != "."; dir = filepath.Dir(dir) {
+			if writes[dir] {
+				for _, path := range dirs {
+					emptyDirs[path] = true
+				}
+				break
+			}
+			dirs = append(dirs, dir)
+		}
+	}
+	dirs := sortedKeys(emptyDirs)
+	slices.Reverse(dirs) // descendants sort after their ancestors
+	for _, path := range dirs {
+		parent, name, err := parentFD(fd, path)
+		if err == nil {
+			err = unix.Unlinkat(parent, name, unix.AT_REMOVEDIR)
+			unix.Close(parent)
+		}
+		if err != nil && !errors.Is(err, unix.ENOENT) {
+			return err
 		}
 	}
 	for _, entry := range entries {

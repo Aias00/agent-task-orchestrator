@@ -179,7 +179,10 @@ func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Dec
 	if err != nil {
 		r.View.State, r.View.ExpiresAt, r.View.Failure = "failed", nil, ports.ErrLaunchFailed
 		r.rememberLaunch(key, ports.ResourceStart)
-		return errors.Join(err, saveRecord(c.dir, *r))
+		if saveErr := saveRecord(c.dir, *r); saveErr != nil {
+			return errors.Join(err, saveErr)
+		}
+		return problem(ports.ErrLaunchFailed)
 	}
 	r.Supervisor = &id
 	return saveRecord(c.dir, *r)

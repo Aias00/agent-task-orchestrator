@@ -338,12 +338,24 @@ function environmentPanel(path, resource, target) {
   const showState = r => result.replaceChildren(el("p", [r.state, r.node, r.failure, r.expires_at].filter(Boolean).join(" · ")));
   const panel = el("div", "", button("读取环境状态", async () => showState(await request(env + query(args)))), result);
   if (writable) {
+    const pending = el("div");
+    const recovery = env + query(args);
+    const refreshPending = () => pending.replaceChildren(...[recoveryPanel(recovery, "继续原预览操作", async r => {
+      showState(r);
+      refreshPending();
+    })].filter(Boolean));
     for (const [action, label] of [["prepare", "准备"], ["start", "启动"], ["stop", "停止"], ["cleanup", "清理"]]) {
       if (resource.revoked && (action === "prepare" || action === "start")) continue;
       panel.append(form([], label, async (_, requestID) => {
-        showState(await request(env, {method: "POST", requestID, body: {...args, action}}));
+        try {
+          showState(await request(env, {method: "POST", requestID, body: {...args, action}, recovery}));
+        } finally {
+          refreshPending();
+        }
       }));
     }
+    refreshPending();
+    panel.append(pending);
   }
   if (resource.preview && !resource.revoked) panel.append(form([field("预览文件", "path", "index.html")], "读取预览内容", async f => {
     const data = await request(env + "/content" + query({...args, path: f.get("path")}));

@@ -110,6 +110,7 @@ type ProjectWriteTx interface {
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	SaveResourceRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	UpdateResourceRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	SettleRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	InsertResource(StoredProjectResource, []SnapshotEntry) error
 	RevokeResource(ProjectResourceID) error
