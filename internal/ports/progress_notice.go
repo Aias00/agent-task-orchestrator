@@ -1,7 +1,9 @@
 package ports
 
 import (
+	"encoding/hex"
 	"fmt"
+	"iter"
 	"math"
 	"strconv"
 	"strings"
@@ -19,7 +21,8 @@ func ProgressKey(subject string, since, now time.Time, interval time.Duration) s
 
 // ProgressSubject returns the bound run or parent only while its configured window is current.
 func ProgressSubject(key string, now time.Time) (string, time.Duration) {
-	parts := strings.Split(key, ":")
+	window, _ := splitProgressKey(key)
+	parts := strings.Split(window, ":")
 	if len(parts) != 4 || parts[0] != "progress" || parts[1] == "" {
 		return "", 0
 	}
@@ -34,4 +37,60 @@ func ProgressSubject(key string, now time.Time) (string, time.Duration) {
 		return "", 0
 	}
 	return parts[1], interval
+}
+
+// ProgressMilestone returns the checkpoint digest carried by a normal summary.
+func ProgressMilestone(key string) SHA256 {
+	_, milestone := splitProgressKey(key)
+	return milestone
+}
+
+func splitProgressKey(key string) (string, SHA256) {
+	parts := strings.SplitN(key, ":", 5)
+	if len(parts) != 5 || parts[0] != "progress" || len(parts[4]) != 64 {
+		return key, ""
+	}
+	if _, err := hex.DecodeString(parts[4]); err != nil {
+		return key, ""
+	}
+	return key[:len(key)-65], SHA256(parts[4])
+}
+
+// NextProgressKey shares the window across modes and reports a normal
+// checkpoint only when it differs from the last one that may have reached
+// the destination. A muted or expired checkpoint does not become a baseline.
+func NextProgressKey(window string, milestone SHA256, history iter.Seq[Notification]) string {
+	if window == "" {
+		return ""
+	}
+	parts := strings.SplitN(window, ":", 4)
+	if len(parts) != 4 {
+		return ""
+	}
+	prefix := "progress:" + parts[1] + ":"
+	var last SHA256
+	var lastNotice Notification
+	for n := range history {
+		if n.Kind != NoticeProgress || !strings.HasPrefix(n.DedupeKey, prefix) {
+			continue
+		}
+		base, checkpoint := splitProgressKey(n.DedupeKey)
+		if base == window {
+			return ""
+		}
+		if milestone == "" || checkpoint == "" || (n.State != NoticeSent && n.State != NoticeUnknown) {
+			continue
+		}
+		if last == "" || n.UpdatedAt.After(lastNotice.UpdatedAt) ||
+			n.UpdatedAt.Equal(lastNotice.UpdatedAt) && n.DedupeKey > lastNotice.DedupeKey {
+			last, lastNotice = checkpoint, n
+		}
+	}
+	if milestone == "" {
+		return window
+	}
+	if milestone == last {
+		return ""
+	}
+	return window + ":" + string(milestone)
 }

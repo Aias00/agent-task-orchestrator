@@ -12,23 +12,29 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
 
-func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, ports.Caller, ports.TaskID) (ports.ErrorCode, error) {
-	return func(ctx context.Context, c ports.Caller, id ports.TaskID) (ports.ErrorCode, error) {
+func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, ports.Caller, ports.TaskID, ports.BoardNoticeKind) (ports.ErrorCode, error) {
+	return func(ctx context.Context, c ports.Caller, id ports.TaskID, kind ports.BoardNoticeKind) (ports.ErrorCode, error) {
 		cfg, err := readSettings(l)
 		if err != nil {
 			return "", err
 		}
-		if !cfg.noticePolicy().Enabled {
+		policy := cfg.noticePolicy()
+		if !policy.Enabled {
 			return "NOTIFICATIONS_DISABLED", nil
 		}
-		if len(cfg.MutedRepos) == 0 {
-			return "", nil
+		if len(cfg.MutedRepos) != 0 {
+			scope, err := a.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: id}})
+			if err != nil {
+				return "", err
+			}
+			if scope.Task != nil && cfg.muted(scope.Task.Repository.Root) {
+				return "REPOSITORY_MUTED", nil
+			}
 		}
-		scope, err := a.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: id}})
-		if err == nil && scope.Task != nil && cfg.muted(scope.Task.Repository.Root) {
-			return "REPOSITORY_MUTED", nil
+		if policy.Mode == ports.NotificationQuiet && kind == ports.BoardNoticeStalled {
+			return ports.NotificationModeSuppressed, nil
 		}
-		return "", err
+		return "", nil
 	}
 }
 

@@ -42,7 +42,7 @@ type BoardNotifications struct {
 	CanReadRoute    func(context.Context, ports.Caller, ports.NotificationRoute) bool
 	// PolicyCurrent detects a configuration reload during a task read.
 	PolicyCurrent func(context.Context) bool
-	DeliveryMute  func(context.Context, ports.Caller, ports.TaskID) (ports.ErrorCode, error)
+	DeliveryMute  func(context.Context, ports.Caller, ports.TaskID, ports.BoardNoticeKind) (ports.ErrorCode, error)
 	StallCurrent  func(context.Context, *time.Time) bool
 }
 
@@ -591,7 +591,7 @@ func (s BoardNotifications) deliveryDelay(ctx context.Context, c ports.Caller, r
 	}
 	intervention := event.Kind == ports.BoardNoticeBlocked || event.Kind == ports.BoardNoticeFailed || event.Kind == ports.BoardNoticeStalled
 	if s.DeliveryMute != nil && (intervention || route.Channel == ports.ChannelCodex) {
-		if reason, err := s.DeliveryMute(ctx, c, card.TaskID); reason != "" || err != nil {
+		if reason, err := s.DeliveryMute(ctx, c, card.TaskID, event.Kind); reason != "" || err != nil {
 			return reason, err
 		}
 	}

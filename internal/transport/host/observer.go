@@ -371,13 +371,24 @@ func queueBinary(configured string) (string, error) {
 }
 
 func (cfg settings) noticePolicy() ports.NotificationPolicy {
+	mode, source := ports.NotificationVerbose, "legacy_default"
+	if len(cfg.NotificationMode) != 0 {
+		var configured ports.NotificationMode
+		_ = json.Unmarshal(cfg.NotificationMode, &configured)
+		switch configured {
+		case ports.NotificationQuiet, ports.NotificationNormal, ports.NotificationVerbose:
+			mode, source = configured, "settings"
+		default:
+			source = "invalid_settings"
+		}
+	}
 	var minutes int64 = 10
 	if len(cfg.ProgressMinutes) != 0 {
 		if err := json.Unmarshal(cfg.ProgressMinutes, &minutes); err != nil {
 			minutes = 0
 		}
 	}
-	// Invalid intervals suppress progress only. Critical notices still use the normal policy.
+	// Invalid intervals suppress progress without changing the selected mode.
 	var interval time.Duration
 	if minutes > 0 && minutes <= math.MaxInt64/int64(time.Minute) {
 		interval = time.Duration(minutes) * time.Minute
@@ -389,7 +400,8 @@ func (cfg settings) noticePolicy() ports.NotificationPolicy {
 			stall = configured
 		}
 	}
-	return ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval,
+	return ports.NotificationPolicy{Mode: mode, ModeSource: source,
+		Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval,
 		StallInterval: time.Duration(stall) * time.Minute}
 }
 
@@ -409,11 +421,11 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			return err
 		}
 		policy := cfg.noticePolicy()
-		if !policy.Enabled || policy.ProgressInterval == 0 {
+		if !policy.ProgressEnabled() {
 			return nil
 		}
 		var sample ports.ParentActivityReader
-		if len(readers) > 0 && readers[0] != nil {
+		if policy.Mode != ports.NotificationNormal && len(readers) > 0 && readers[0] != nil {
 			// A slow or unreachable node must not delay checkpoint-only
 			// summaries for the rest of the due parents in this round.
 			until := time.Now().Add(10 * time.Second)
@@ -434,7 +446,7 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 				return err
 			}
 			for _, id := range ids {
-				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval, render, sample); err != nil && firstErr == nil {
+				if err := store.SampleParentProgress(ctx, id, policy.ProgressInterval, policy.Mode, render, sample); err != nil && firstErr == nil {
 					firstErr = err
 				}
 			}

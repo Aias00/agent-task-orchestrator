@@ -66,7 +66,7 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 	})
 }
 
-func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {
+func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, mode ports.NotificationMode, render record.ParentProgressRenderer, readers ...ports.ParentActivityReader) error {
 	read := func(tx pgx.Tx, lock bool) (p clusterParent, created, now time.Time, err error) {
 		p, err = s.parent(ctx, tx, id, lock)
 		if err != nil || p.Status != "running" || len(p.Definition.NodeRepositories) == 0 {
@@ -94,7 +94,7 @@ func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, inter
 		}); err != nil {
 			return err
 		}
-		if created.IsZero() || !p.ProgressDue(created, now, interval) {
+		if created.IsZero() || !p.ProgressDue(created, now, interval, mode) {
 			return nil
 		}
 		samples = readers[0](ctx, p.ParentSnapshot)
@@ -104,7 +104,7 @@ func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, inter
 		if err != nil || created.IsZero() {
 			return err
 		}
-		if !p.CaptureProgress(created, now, interval, render, samples...) {
+		if !p.CaptureProgress(created, now, interval, mode, render, samples...) {
 			return nil
 		}
 		return saveParentOutbox(ctx, tx, &p.Parent)
