@@ -38,6 +38,21 @@ type NodeTaskStore interface {
 	RevokeLiveInput(context.Context, ports.RunBinding) error
 }
 
+type verificationStore interface {
+	VerificationSnapshot(context.Context, ports.TaskBinding, bool) ([]ports.CheckReceipt, []ports.CriterionEvidence, error)
+}
+
+func (r LocalNodeRuntime) verification(ctx context.Context, target ports.TaskBinding, status *ports.StatusView, history bool) error {
+	if store, ok := r.Store.(verificationStore); ok && status != nil {
+		checks, criteria, err := store.VerificationSnapshot(ctx, target, history)
+		if err != nil {
+			return err
+		}
+		status.Checks, status.Criteria = checks, criteria
+	}
+	return nil
+}
+
 type LocalNodeRuntime struct {
 	Store        NodeTaskStore
 	Git          *gitops.Repository
@@ -400,7 +415,10 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 	if out.Evidence != nil {
 		out.Evidence.Target = t.Task
 	}
-	return out, nil
+	if q.Status != nil {
+		err = r.verification(ctx, local, out.Status, q.Status.CheckHistory)
+	}
+	return out, err
 }
 
 func (r LocalNodeRuntime) ApplyMemberControl(ctx context.Context, ex ports.ChildExecution, c ports.ParentCommand) (ports.ControlReceipt, error) {
@@ -411,5 +429,9 @@ func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.C
 }
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	q.TaskID = ex.Child.Task.ID
-	return r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
+	out, err := r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
+	if err == nil && q.Status != nil {
+		err = r.verification(ctx, ex.Child.Task, out.Status, q.Status.CheckHistory)
+	}
+	return out, err
 }

@@ -46,6 +46,14 @@ func (s *Scheduler) Tick(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, err
 	}
+	if inventory, ok := s.Authority.(interface {
+		CheckNodeProtocol(context.Context, ports.NodeBinding) error
+	}); ok {
+		if err = inventory.CheckNodeProtocol(ctx, t.Placement.Node); err != nil {
+			fault := errorCode(err)
+			return true, s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: *l, Fault: &fault})
+		}
+	}
 	command, err := s.Authority.PendingCommand(ctx, l.TaskID)
 	if err != nil {
 		return true, err

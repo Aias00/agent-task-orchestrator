@@ -91,15 +91,17 @@ func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObserv
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	for _, w := range o.Capabilities.Witnesses {
-		if w.Node == nil || *w.Node != o.Binding || (w.Binding.Task.Node != nil && *w.Binding.Task.Node != o.Binding) {
+		if !record.BoundCapability(w, o.Binding) || !slices.Contains(o.Repositories, w.Binding.Task.Repository.Alias) || w.At.After(*o.ObservedAt) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 	}
-	object := map[string]any{"ato_capability_witness_v1": o.Capabilities}
+	object := map[string]any{"protocol": nodeProtocol, "ato_capability_witness_v1": record.PublicCapabilities(o.Capabilities, o.Binding),
+		"ato_runtime_ready": nil, "runtime": nil}
 	if o.Runtime != nil {
 		if o.Runtime.Binding == nil || *o.Runtime.Binding != o.Binding {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		object["ato_runtime_ready"] = o.Ready && o.Current
 		r := o.Runtime.Declaration
 		object["runtime"] = map[string]any{"role": r.Role, "version": r.Version, "schema_version": r.Schema, "handover_protocol": r.Handover,
 			"execution_policy": r.Policy}
@@ -110,6 +112,7 @@ func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObserv
 	}
 	_, e = tx.Exec(ctx, `UPDATE ato_cluster.nodes SET heartbeat=clock_timestamp(),capabilities=coalesce(capabilities,'{}'::jsonb) ||
 		$1::jsonb || jsonb_build_object('ato_observed_at',$2::timestamptz) WHERE node_id=$3
+		AND $2::timestamptz BETWEEN clock_timestamp()-interval '90 seconds' AND clock_timestamp()+interval '90 seconds'
 		AND (capabilities->>'ato_observed_at' IS NULL OR (capabilities->>'ato_observed_at')::timestamptz<$2)`, doc, *o.ObservedAt, o.Binding.Node)
 	return e
 }

@@ -249,7 +249,17 @@ func capacity(ctx context.Context, tx pgx.Tx, node ports.NodeID) (out capacityRo
 	if err != nil {
 		return out, err
 	}
-	if !ready || out.instance == nil || len(out.binding) == 0 {
+	if !ready || out.instance == nil || *out.instance == "" || len(out.binding) == 0 || slots <= 0 {
+		return out, record.Error(ports.ErrNodeUnavailable)
+	}
+	var doc nodeCapabilityDocument
+	if len(out.capabilities) != 0 && json.Unmarshal(out.capabilities, &doc) != nil {
+		return out, record.Error(ports.ErrStateCorrupt)
+	}
+	if doc.Protocol != 0 && doc.Protocol != nodeProtocol {
+		return out, record.Error(ports.ErrUnsupportedVersion)
+	}
+	if doc.Ready != nil && !*doc.Ready {
 		return out, record.Error(ports.ErrNodeUnavailable)
 	}
 	var reserved int

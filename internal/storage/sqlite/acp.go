@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
@@ -188,6 +189,7 @@ func acpDispatchDocument(d ports.ACPDispatch) (string, error) {
 		(native["record_id"] != nil && record.Get[string](native, "record_id") != d.RecordID) {
 		return "", record.Error(ports.ErrBindingChanged)
 	}
+	delete(native, capabilityDetail)
 	if e = native.Set("record_id", d.RecordID); e != nil {
 		return "", e
 	}
@@ -214,6 +216,7 @@ func (r acpRow) boundDispatch(d ports.ACPDispatch) error {
 	if e != nil {
 		return e
 	}
+	delete(saved, capabilityDetail)
 	prior, e := record.JSON(saved)
 	if e != nil {
 		return e
@@ -253,6 +256,19 @@ func (s *Local) AuthorizeACPDispatch(ctx context.Context, d ports.ACPDispatch) e
 		encoded, e := record.JSON(launch)
 		if e != nil {
 			return e
+		}
+		if binding := capabilityBinding(d.Intent.Binding.Run, d.Intent.Binding.ConfigSHA, s.instance); binding != nil {
+			fields, e := record.Decode[record.Object](doc)
+			if e != nil {
+				return e
+			}
+			if e = fields.Set(capabilityDetail, binding); e != nil {
+				return e
+			}
+			doc, e = record.JSON(fields)
+			if e != nil {
+				return e
+			}
 		}
 		return affectedRow(tx, ctx, ports.ErrBindingChanged, `UPDATE acpx_reviews SET dispatch_json=?,launch_json=? WHERE request_id=? AND dispatch_json IS NULL AND bridge_closed=0`, doc, encoded, d.Intent.RequestID)
 	})
@@ -334,7 +350,57 @@ func (s *Local) RecordACPReceipt(ctx context.Context, r ports.ACPReceipt) error 
 			}
 			return nil
 		}
-		return affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE acpx_reviews SET receipt_json=? WHERE request_id=? AND receipt_json IS NULL", string(doc), i.RequestID)
+		if e = affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE acpx_reviews SET receipt_json=? WHERE request_id=? AND receipt_json IS NULL", string(doc), i.RequestID); e != nil {
+			return e
+		}
+		b := i.Binding.Run
+		binding := capabilityBinding(b, i.Binding.ConfigSHA, s.instance)
+		if binding == nil || row.dispatch == nil || !r.Accepted || r.State != ports.EffectApplied {
+			return nil
+		}
+		fields, e := record.Decode[record.Object](*row.dispatch)
+		if e != nil {
+			return e
+		}
+		frozen := record.Get[*capabilityEvidence](fields, capabilityDetail)
+		want, e := record.JSON(binding)
+		if e != nil {
+			return e
+		}
+		prior, e := record.JSON(frozen)
+		if e != nil {
+			return e
+		}
+		if want != prior {
+			return nil
+		}
+		// The durable receipt and its witness event commit together. The source
+		// validation also checks the correlated request, launch and native turn.
+		ref := ports.EventRef{SourceInstance: s.instance, TaskID: row.task, RunID: &row.run}
+		var at float64
+		e = tx.QueryRowContext(ctx, `SELECT id,created_at FROM events WHERE task_id=? AND run_id=?
+			AND kind='acpx_ack' AND json_extract(detail_json,'$.request_id')=?
+			AND json_extract(detail_json,'$.launch_id')=? AND json_extract(detail_json,'$.stage')='dispatch'
+			AND json_extract(detail_json,'$.applied')=1 ORDER BY id DESC LIMIT 1`,
+			row.task, row.run, i.RequestID, d.LaunchID).Scan(&ref.ID, &at)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		// The SQLite event source and node-journal incarnation are
+		// independent identities. Validate the native receipt against
+		// the local source and retain the original node binding below.
+		local := r
+		local.Dispatch.Intent.Binding.Run.Task.Node = nil
+		if _, e = provider.ACPWitness(local, ref, record.Time(at)); e != nil {
+			return nil
+		}
+		_, e = s.event(ctx, tx, row.task, &row.run, "acpx_capability_witness", map[string]any{
+			"request_id": i.RequestID, "ack_event_id": ref.ID, capabilityDetail: binding,
+		})
+		return e
 	})
 }
 

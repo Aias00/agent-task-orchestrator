@@ -46,9 +46,19 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 			(r.Inputs.Ref != nil && !sameCheckEvent(r.Inputs.Ref, snap.Ref)) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		profile, e := record.JSON(t.Spec.Contract.Acceptance)
+		if e != nil {
+			return e
+		}
+		binding := checkBindingV1{Version: 1, Source: s.instance, Spec: t.Spec.Digest, Criteria: record.Digest([]byte(profile)),
+			Generation: r.Binding.Task.Generation, ControlEpoch: r.Binding.Task.ControlEpoch, Node: r.Binding.Task.Node,
+			CWD: record.Digest([]byte(r.Worktree.Path)), Head: r.Worktree.Head}
+		if t.Reviewer != nil {
+			binding.Reviewer = &t.Reviewer.Digest
+		}
 		out, e = s.event(ctx, tx, r.Binding.Task.ID, &r.Binding.RunID, "verification_dispatch_open", map[string]any{
 			"source": "checks", "attempt": r.Binding.Attempt, "product_id": r.Snapshot, "base_commit": t.Spec.Base, "input_sha256": snap.Digest, "input_revision": snap.Revision,
-			"owner": r.Binding.Owner, "owner_epoch": r.Binding.OwnerEpoch, "input_snapshot": r.Inputs.Ref})
+			"owner": r.Binding.Owner, "owner_epoch": r.Binding.OwnerEpoch, "input_snapshot": r.Inputs.Ref, "check_binding": binding})
 		return e
 	})
 	return
@@ -116,7 +126,10 @@ func (s *Local) CurrentChecks(ctx context.Context, task ports.TaskID, run *ports
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		out, err = s.checkRows(ctx, tx, latestChecks+"SELECT "+checkFields+",0 FROM checks c JOIN latest l ON c.run_id=l.run_id AND c.attempt IS l.attempt WHERE c.task_id=? ORDER BY c.id",
 			task, run, run, task)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.bindCheckSources(ctx, tx, out)
 	})
 	return
 }
@@ -126,7 +139,10 @@ func (s *Local) CheckHistory(ctx context.Context, task ports.TaskID) (out []port
 		out, err = s.checkRows(ctx, tx, latestChecks+"SELECT "+checkFields+`,
 			NOT EXISTS(SELECT 1 FROM latest l WHERE c.run_id=l.run_id AND c.attempt IS l.attempt) FROM checks c WHERE c.task_id=? ORDER BY c.id`,
 			task, nil, nil, task)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.bindCheckSources(ctx, tx, out)
 	})
 	return
 }
@@ -145,7 +161,21 @@ func checkDiagnostic(r ports.CheckReceipt) (string, error) {
 	return record.JSON(d)
 }
 
+type checkBindingV1 struct {
+	Version      int                `json:"version"`
+	Source       ports.InstanceID   `json:"source_instance"`
+	Spec         ports.SHA256       `json:"spec_sha256"`
+	Criteria     ports.SHA256       `json:"criteria_sha256"`
+	CWD          ports.SHA256       `json:"cwd_sha256"`
+	Head         *ports.GitOID      `json:"head,omitempty"`
+	Generation   *ports.Generation  `json:"generation,omitempty"`
+	ControlEpoch *ports.Epoch       `json:"control_epoch,omitempty"`
+	Node         *ports.NodeBinding `json:"node,omitempty"`
+	Reviewer     *ports.SHA256      `json:"reviewer_sha256,omitempty"`
+}
+
 type checkDispatch struct {
+	Binding  *checkBindingV1  `json:"check_binding"`
 	Source   string           `json:"source"`
 	Attempt  ports.Attempt    `json:"attempt"`
 	Product  *ports.ProductID `json:"product_id"`
@@ -260,6 +290,11 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 			!sameCheckEvent(set.ExpectedInputs.Ref, d.Snapshot) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if d.Binding != nil && (d.Binding.Version != 1 || d.Binding.Source != s.instance || d.Binding.Spec != t.Spec.Digest ||
+			!record.Equal(d.Binding.Generation, run.Task.Generation) || !record.Equal(d.Binding.ControlEpoch, run.Task.ControlEpoch) ||
+			!record.Equal(d.Binding.Node, run.Task.Node)) {
+			return record.Error(ports.ErrBindingChanged)
+		}
 		failed, e := s.validateCheckReceipts(t, set)
 		if e != nil {
 			return e
@@ -308,21 +343,25 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 		if last != set.Dispatch.ID || len(existing) > 0 {
 			return record.Error(ports.ErrRequestConflict)
 		}
+		rowIDs := make([]int64, 0, len(set.Receipts))
 		for _, c := range set.Receipts {
 			diag, e := checkDiagnostic(c)
 			if e != nil {
 				return e
 			}
-			if _, e = tx.ExecContext(ctx, `INSERT INTO checks(task_id,run_id,criterion_id,state,receipt_id,output_excerpt,attempt,diagnostic_json,product_id,base_commit,created_at)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.TaskID, b.RunID, c.Criterion, c.State, c.Proof.ReceiptID, c.Excerpt, b.Attempt, diag, c.Proof.Binding.ProductID, b.Base, record.Now()); e != nil {
+			var id int64
+			e = tx.QueryRowContext(ctx, `INSERT INTO checks(task_id,run_id,criterion_id,state,receipt_id,output_excerpt,attempt,diagnostic_json,product_id,base_commit,created_at)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, b.TaskID, b.RunID, c.Criterion, c.State, c.Proof.ReceiptID, c.Excerpt, b.Attempt, diag, c.Proof.Binding.ProductID, b.Base, record.Now()).Scan(&id)
+			if e != nil {
 				return e
 			}
+			rowIDs = append(rowIDs, id)
 		}
 		if _, e = s.event(ctx, tx, b.TaskID, b.RunID, "checks_finished", map[string]any{"attempt": b.Attempt, "passed": set.Passed, "failed_criteria": failed,
-			"failure": set.Failure, "dispatch_id": set.Dispatch.ID, "product_id": b.ProductID, "input_sha256": d.Input, "input_revision": d.Revision}); e != nil {
+			"failure": set.Failure, "dispatch_id": set.Dispatch.ID, "check_row_ids": rowIDs, "check_binding": d.Binding, "product_id": b.ProductID, "input_sha256": d.Input, "input_revision": d.Revision}); e != nil {
 			return e
 		}
-		_, e = s.event(ctx, tx, b.TaskID, b.RunID, "verification_dispatch_resolved", map[string]any{"source": "checks", "dispatch_id": set.Dispatch.ID, "passed": set.Passed, "failure": set.Failure})
+		_, e = s.event(ctx, tx, b.TaskID, b.RunID, "verification_dispatch_resolved", map[string]any{"source": "checks", "dispatch_id": set.Dispatch.ID, "passed": set.Passed, "failure": set.Failure, "check_binding": d.Binding})
 		return e
 	})
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 // HeartbeatAuthority is implemented by the existing PostgreSQL store. Initial
@@ -18,16 +19,24 @@ type HeartbeatAuthority interface {
 
 // NodeObserver combines recorded runtime facts and explicitly collected local
 // diagnostics. Health does not call a provider or run a diagnostic probe.
+type CapabilityStore interface {
+	CapabilityWitnesses(context.Context, ports.NodeBinding) ([]ports.CapabilityWitness, error)
+}
+
 type NodeObserver struct {
 	Binding      ports.NodeBinding
 	Aliases      []ports.RepoAlias
 	Capacity     int
 	Runtime      func(context.Context) (ports.RuntimeInstance, error)
 	Capabilities func(context.Context) (ports.DoctorReport, error)
+	Witnesses    CapabilityStore
 }
 
 func (o NodeObserver) Observe(ctx context.Context) (ports.NodeObservation, error) {
 	v := ports.NodeObservation{Binding: o.Binding, Capacity: o.Capacity, Repositories: slices.Clone(o.Aliases), State: ports.ObservationUnknown}
+	if o.Runtime == nil || o.Capabilities == nil {
+		return v, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
 	r, err := o.Runtime(ctx)
 	if err != nil {
 		return v, err
@@ -42,25 +51,13 @@ func (o NodeObserver) Observe(ctx context.Context) (ports.NodeObservation, error
 	if err != nil {
 		return v, err
 	}
-	v.Capabilities.Declarations = append(v.Capabilities.Declarations, report.Declarations...)
-	for _, d := range report.Diagnostics {
-		// Installation paths and free-form diagnostic details stay on the node.
-		d.Path = nil
-		d.Detail = ""
-		v.Capabilities.Diagnostics = append(v.Capabilities.Diagnostics, d)
-	}
-	for _, w := range report.Witnesses {
-		if w.Node == nil || *w.Node != o.Binding || w.Binding.Task.Node == nil || *w.Binding.Task.Node != o.Binding ||
-			w.Binding.Task.ID == "" || w.Binding.RunID == "" || w.Binding.Attempt < 1 || w.Ref.TaskID != w.Binding.Task.ID ||
-			w.Ref.RunID == nil || *w.Ref.RunID != w.Binding.RunID || w.Ref.SourceInstance != o.Binding.Instance ||
-			w.Declaration.Protocol == "" || w.At.IsZero() || w.State != ports.ObservationWitnessed {
-			continue
+	if o.Witnesses != nil {
+		report.Witnesses, err = o.Witnesses.CapabilityWitnesses(ctx, o.Binding)
+		if err != nil {
+			return v, err
 		}
-		// Native thread and turn identifiers are retained in the execution-host
-		// evidence path. The heartbeat carries only the associated run and event.
-		w.Native = nil
-		v.Capabilities.Witnesses = append(v.Capabilities.Witnesses, w)
 	}
+	v.Capabilities = record.PublicCapabilities(report, o.Binding)
 	now := time.Now().UTC()
 	v.ObservedAt, v.Runtime, v.Current = &now, &r, r.Current
 	v.Ready = r.Current && r.State == ports.ObservationWitnessed
@@ -93,4 +90,14 @@ func (o NodeObserver) Heartbeat(ctx context.Context, a HeartbeatAuthority) error
 		return err
 	}
 	return a.RecordNodeHeartbeat(ctx, v)
+}
+
+// RecordHeartbeat publishes the same sanitized, durable observation that
+// serves node health. Registration still uses the configured token binding.
+func (n *Node) RecordHeartbeat(ctx context.Context, authority HeartbeatAuthority) error {
+	view, err := n.Health(ctx, n.Binding)
+	if err != nil {
+		return err
+	}
+	return authority.RecordNodeHeartbeat(ctx, view)
 }

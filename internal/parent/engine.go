@@ -342,7 +342,8 @@ func accepts(ch ports.ChildSnapshot, a ports.DependencyProduct, m ports.Integrat
 func uncertain(err error) bool {
 	switch code(err) {
 	case ports.ErrInternal, ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeProtocolError, ports.ErrNodeIdentityMismatch,
-		ports.ErrClusterUnavailable, ports.ErrLeaseLost, ports.ErrRequestUnresolved, ports.ErrExecutionUnknown, ports.ErrBusy, ports.ErrStaleRequest:
+		ports.ErrClusterUnavailable, ports.ErrLeaseLost, ports.ErrRequestUnresolved, ports.ErrExecutionUnknown, ports.ErrBusy, ports.ErrStaleRequest,
+		ports.ErrUnsupportedVersion:
 		return true
 	}
 	return false
@@ -405,9 +406,14 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 	if state != "reserved" && state != "preparing" {
 		return nil
 	}
+	ch = c.child(name)
 	for _, dep := range c.definitions[name].DependsOn {
-		if !verified[dep] || c.child(dep).State != "passed" {
+		up := c.child(dep)
+		if !verified[dep] || up.State != "passed" {
 			return nil
+		}
+		if !matchesDependencyPin(ch.Manifest, up) {
+			return e.invalidate(ctx, c, dep)
 		}
 	}
 	ex, err := c.execution(name)

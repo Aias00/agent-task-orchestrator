@@ -203,6 +203,9 @@ func (p Parent) Child(name string) (ports.ChildSnapshot, error) {
 }
 
 func dependency(d Object, name string, generation ports.Generation) ports.DependencyProduct {
+	if pinned := Get[*ports.Generation](d, "generation"); pinned != nil {
+		generation = *pinned
+	}
 	return ports.DependencyProduct{ChildName: name, TaskID: Get[ports.TaskID](d, "task_id"), RunID: Get[ports.RunID](d, "run_id"), Generation: generation,
 		ProductID: Get[ports.ProductID](d, "product_id"), Commit: Get[ports.GitOID](d, "commit"), Tree: Get[ports.GitOID](d, "tree"), Bundle: bundle(Get[Object](d, "bundle"))}
 }

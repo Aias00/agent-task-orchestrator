@@ -1,0 +1,13 @@
+{
+  "fixture_scope": "temporary PG schema version 5, temporary node journals, synthetic RPC endpoints",
+  "cases": [
+    {"id":"UP08A-v1-v2", "setup":"Go controller with Python protocol-1 and Go protocol-2 observations", "expect":"legacy diagnostic fields stay readable; typed Go effects to the Python peer fail closed before dispatch; old Go markerless reader compatibility uses typed handshake"},
+    {"id":"UP08A-future", "setup":"future protocol marker with an unrecognized optional report", "expect":"inventory remains readable, witness unknown, typed writes rejected"},
+    {"id":"UP08A-unknown-capacity", "setup":"missing or zero capacity in an observation, or full authoritative capacity", "expect":"unavailable or capacity rejection before new slot reservation; existing reservations retained"},
+    {"id":"UP08A-reorder", "setup":"new heartbeat then duplicate, older or wrong-incarnation heartbeat", "expect":"no replacement or refreshed timestamp from replay; different incarnation rejected; old Python full-document replacement removes optional Go witness"},
+    {"id":"UP08A-offline", "setup":"node disappears with a pinned run and reserved slot", "expect":"observations go stale, binding and occupancy stay; no resend or replacement execution"},
+    {"id":"UP08A-scope", "setup":"same node hosts two repositories, only one currently authorized; stale task or generation witness", "expect":"only witnesses in the exact authorized task, site and repository scope appear"},
+    {"id":"UP07A-parent-dependency", "setup":"a reserved child or final observes an upstream product with changed commit, tree, run, or generation", "expect":"the old manifest pin does not authorize launch; dependent subtree moves through the existing invalidation path"},
+    {"id":"UP07A-parent-offline-pin", "setup":"passed upstream has matching pinned tuple but execution node is offline", "expect":"dependency remains unobserved; pinned product is historical and cannot release or authorize another launch"}
+  ]
+}

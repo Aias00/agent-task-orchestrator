@@ -82,6 +82,14 @@ func parentSummary(p ports.ParentSnapshot) ports.TaskSummary {
 	return ports.TaskSummary{Task: publicTask(p.Task), State: p.Status, Blocker: reason, Updated: p.Updated}
 }
 
+func unavailableCriteria(spec ports.FrozenSpec, reason string) []ports.CriterionEvidence {
+	rows := make([]ports.CriterionEvidence, 0, len(spec.Contract.Acceptance))
+	for _, c := range spec.Contract.Acceptance {
+		rows = append(rows, ports.CriterionEvidence{Criterion: c, State: "pending", Reason: &reason})
+	}
+	return rows
+}
+
 func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusRequest) (ports.StatusView, error) {
 	var out ports.StatusView
 	b, p, ch, err := s.target(ctx, c, ports.OpStatus, q.Target, "")
@@ -111,10 +119,22 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.At = t.ObservedAt
 		out.Execution.Source = "cluster_snapshot"
 		out.Document = publicDocument(out.Document)
-		if q.CheckHistory {
+		snapshot := record.Get[record.Object](record.Get[record.Object](record.Object{"task": out.Document}, "task"), "execution")
+		run := record.Get[*ports.RunID](snapshot, "run_id")
+		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
+		if run != nil || q.CheckHistory {
 			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
-			if err == nil && r.Status != nil {
-				out.Checks, out.Criteria, out.Review = r.Status.Checks, r.Status.Criteria, r.Status.Review
+			if err == nil && r.Status != nil && r.Status.Task.Task.ID == t.Placement.LocalTaskID {
+				if q.CheckHistory {
+					out.Checks = r.Status.Checks
+				}
+				if run != nil && r.Status.Run != nil && r.Status.Run.Binding.RunID == *run &&
+					r.Status.Run.Binding.Task.ID == t.Placement.LocalTaskID {
+					out.Checks, out.Review = r.Status.Checks, r.Status.Review
+					if len(r.Status.Criteria) > 0 {
+						out.Criteria = r.Status.Criteria
+					}
+				}
 			}
 		}
 		return out, nil
@@ -122,12 +142,20 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	if ch != nil {
 		out.Task = childSummary(*ch, *p)
 		out.Execution = ports.ExecutionView{Policy: ports.ObserverOnly, Source: "parent_checkpoint", At: &p.Updated, Activity: ports.ObservationUnknown, Inputs: ch.Input}
-		if q.CheckHistory {
+		if d, err := definition(*p, ch.Task.ChildName); err == nil {
+			out.Criteria = unavailableCriteria(d.Spec, "source_unavailable")
+		}
+		if ch.RunID != nil {
 			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
-			if err == nil && r.Status != nil {
-				out.Checks, out.Criteria, out.Review = r.Status.Checks, r.Status.Criteria, r.Status.Review
+			if err == nil && r.Status != nil && r.Status.Run != nil && r.Status.Task.Task.ID == ch.Task.ID &&
+				r.Status.Run.Binding.RunID == *ch.RunID && r.Status.Run.Binding.Task.ID == ch.Task.ID {
+				out.Checks, out.Review = r.Status.Checks, r.Status.Review
+				if len(r.Status.Criteria) > 0 {
+					out.Criteria = r.Status.Criteria
+				}
 			}
 		}
+		parent.ApplyAcceptanceEvidence(*p, *ch, out.Criteria)
 		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
 		return out, nil
 	}
@@ -152,15 +180,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 }
 
 func explainMember(p ports.ParentSnapshot, ch ports.ChildSnapshot, summary ports.TaskSummary) ports.Explanation {
-	def, err := definition(p, ch.Task.ChildName)
-	if err != nil {
-		return ports.Explanation{}
-	}
-	facts := map[string]task.DependencyFact{}
-	for _, d := range p.Children {
-		facts[d.Task.ChildName] = task.DependencyFact{Child: d, Stopped: p.Stop}
-	}
-	deps, _ := task.DependencyGate(def, facts, p.Stop)
+	deps := parent.DependencyEvidence(p, ch)
 	return task.Explain(task.StatusFacts{Task: summary, RunID: ch.RunID, ReportedState: ch.State, HasExecution: ch.RunID != nil,
 		Stop: p.Stop, Source: "parent_checkpoint", ObservedAt: &p.Updated, Dependencies: deps, Inputs: ch.Input}).Explanation
 }
@@ -202,15 +222,25 @@ func (s Service) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObserva
 		n.Repositories = repos
 		witnesses := []ports.CapabilityWitness{}
 		for _, w := range n.Capabilities.Witnesses {
-			if !n.Current || w.Node == nil || *w.Node != n.Binding {
+			if !n.Current || !n.Ready || !record.BoundCapability(w, n.Binding) ||
+				!slices.Contains(repos, w.Binding.Task.Repository.Alias) {
 				continue
 			}
 			target := ports.TaskTarget{TaskID: w.Binding.Task.ID}
-			if _, err = s.authorize(ctx, c, ports.OpNodes, &target, nil, nil); err != nil {
+			scope, authErr := s.authorize(ctx, c, ports.OpNodes, &target, nil, nil)
+			if err = authErr; err != nil {
 				if missing(err) || errorCode(err) == ports.ErrForbidden {
 					continue
 				}
 				return nil, err
+			}
+			if scope.Task == nil || scope.Task.ID != w.Binding.Task.ID {
+				continue
+			}
+			if scope.Node != nil && *scope.Node != n.Binding ||
+				scope.Repo != nil && scope.Repo.Alias != w.Binding.Task.Repository.Alias ||
+				scope.Task.Generation != nil && !record.Equal(scope.Task.Generation, w.Binding.Task.Generation) {
+				continue
 			}
 			w.Binding.Task = publicTask(w.Binding.Task)
 			w.Native = nil

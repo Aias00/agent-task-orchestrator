@@ -8,6 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 type NodeDependencies struct {
@@ -47,7 +48,17 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 	runtime := LocalNodeRuntime{Store: d.Tasks, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
 	local := parent.LocalBackend{Store: d.Tasks, Git: d.Git, Launcher: d.Launcher, Runtime: d.Host, Live: d.Host.SyncMemberLive}
 	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories,
-		Observation:       func(c context.Context) (ports.NodeObservation, error) { return d.Observe(c, binding) },
+		Observation: func(c context.Context) (ports.NodeObservation, error) {
+			v, err := d.Observe(c, binding)
+			if err != nil {
+				return v, err
+			}
+			if store, ok := d.Tasks.(CapabilityStore); ok {
+				v.Capabilities.Witnesses, err = store.CapabilityWitnesses(c, binding)
+			}
+			v.Capabilities = record.PublicCapabilities(v.Capabilities, binding)
+			return v, err
+		},
 		ValidatePlacement: d.Host.ValidatePlacement, Parent: &ParentNode{Authority: d.Parents, Mirror: d.Mirror,
 			Backend: local, Integration: parent.GitIntegration{Git: d.Git}, Bundles: d.Bundles, Runtime: runtime}}, nil
 }

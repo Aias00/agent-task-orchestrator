@@ -149,7 +149,8 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 func mayBeUnknown(err error) bool {
 	switch errorCode(err) {
 	case ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeProtocolError, ports.ErrNodeIdentityMismatch,
-		ports.ErrClusterUnavailable, ports.ErrExecutionUnknown, ports.ErrRequestUnresolved, ports.ErrLeaseLost, ports.ErrBusy, ports.ErrInternal:
+		ports.ErrClusterUnavailable, ports.ErrExecutionUnknown, ports.ErrRequestUnresolved, ports.ErrLeaseLost, ports.ErrBusy, ports.ErrInternal,
+		ports.ErrUnsupportedVersion:
 		return true
 	}
 	return false

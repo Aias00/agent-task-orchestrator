@@ -68,10 +68,13 @@ func (s Service) healthNode(ctx context.Context, caller ports.Caller, op ports.O
 	if err != nil {
 		return node, err
 	}
-	if !node.Ready || !node.Current {
+	if node.Error != nil {
+		return node, contract.Error(*node.Error, nil)
+	}
+	if !node.Ready || !node.Current || node.Capacity <= 0 {
 		return node, contract.Error(ports.ErrNodeUnavailable, nil)
 	}
-	if node.Runtime == nil || node.Runtime.Declaration.Policy != ports.ObserverOnly {
+	if node.Runtime == nil || node.Runtime.Declaration.Policy != ports.ObserverOnly || node.Runtime.Declaration.Handover != ports.RuntimeHandoverVersion {
 		return node, contract.Error(ports.ErrRuntimeHandoverIncompatible, nil)
 	}
 	return node, nil
@@ -137,7 +140,7 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 		if err != nil {
 			return out, nil, err
 		}
-		if v.Runtime.Binding == nil || *v.Runtime.Binding != node.Binding || v.Repository != v.Definition.Spec.Repo {
+		if v.Runtime.Binding == nil || *v.Runtime.Binding != node.Binding || v.Runtime.Declaration != node.Runtime.Declaration || v.Repository != v.Definition.Spec.Repo {
 			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
 		checked, err := contract.ReadNodeParent(v.Definition.Document, v.Repository, placement)
@@ -145,9 +148,13 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
 		}
 		sites[id] = checked
+		// A placement freezes runtime identity and baseline diagnostics.
+		// Other task runs' operation receipts are scoped to those runs.
+		capabilities := record.PublicCapabilities(v.Capabilities, node.Binding)
+		capabilities.Witnesses = nil
 		caps[id], err = canonicalStruct(map[string]any{"runtime": map[string]any{"execution_policy": v.Runtime.Declaration.Policy,
 			"role": v.Runtime.Declaration.Role, "schema_version": v.Runtime.Declaration.Schema, "handover_protocol": v.Runtime.Declaration.Handover,
-			"version": v.Runtime.Declaration.Version}, "instance_id": node.Binding.Instance, "ato_capability_witness_v1": v.Capabilities})
+			"version": v.Runtime.Declaration.Version}, "instance_id": node.Binding.Instance, "ato_capability_witness_v1": capabilities})
 		if err != nil {
 			return out, nil, err
 		}

@@ -388,30 +388,9 @@ func (s *Store) NodeInventory(ctx context.Context) (out []ports.NodeObservation,
 			}
 			if o.Current {
 				o.State = ports.ObservationWitnessed
-				o.Ready = instance != nil
-				var capabilities struct {
-					Witness ports.DoctorReport `json:"ato_capability_witness_v1"`
-					Runtime *struct {
-						Role     string `json:"role"`
-						Version  string `json:"version"`
-						Schema   int    `json:"schema_version"`
-						Handover int    `json:"handover_protocol"`
-						Policy   string `json:"execution_policy"`
-					} `json:"runtime"`
-					At *time.Time `json:"ato_observed_at"`
-				}
-				if len(raw) > 0 && json.Unmarshal(raw, &capabilities) != nil {
-					return o, record.Error(ports.ErrStateCorrupt)
-				}
-				o.Capabilities = capabilities.Witness
-				if capabilities.At != nil {
-					o.ObservedAt = capabilities.At
-				}
-				if r := capabilities.Runtime; r != nil {
-					b := o.Binding
-					o.Runtime = &ports.RuntimeInstance{Binding: &b, ObservedAt: o.ObservedAt, Current: o.Current, State: ports.ObservationWitnessed,
-						Declaration: ports.RuntimeDeclaration{Role: r.Role, Version: r.Version, Schema: r.Schema, Handover: r.Handover, Policy: r.Policy}}
-				}
+			}
+			if e = applyNodeCapabilities(&o, raw); e != nil {
+				return o, e
 			}
 			return o, nil
 		})

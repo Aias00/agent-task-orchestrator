@@ -164,6 +164,7 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 	if e != nil || doc == nil {
 		return out, record.Error(ports.ErrInvalidEvidence)
 	}
+	delete(doc, capabilityDetail)
 	if e = doc.Set("attempt", b.Attempt); e != nil {
 		return out, e
 	}
@@ -261,6 +262,19 @@ func (s *Local) AppendProviderEvent(ctx context.Context, event ports.ProviderEve
 			}
 			if !matched {
 				return record.Error(ports.ErrStaleRequest)
+			}
+		}
+		if event.Kind == "native_input_ack" {
+			authority := record.Get[record.Object](doc, "authority")
+			if b.Task.Node != nil && b.OwnerEpoch != nil &&
+				record.Get[ports.NodeID](authority, "node_id") == b.Task.Node.Node &&
+				record.Get[ports.InstanceID](authority, "instance_id") == b.Task.Node.Instance &&
+				record.Equal(record.Get[*ports.Epoch](authority, "epoch"), b.OwnerEpoch) {
+				if binding := capabilityBinding(b, t.Spec.Digest, s.instance); binding != nil {
+					if e = doc.Set(capabilityDetail, binding); e != nil {
+						return e
+					}
+				}
 			}
 		}
 		out, e = s.event(ctx, tx, b.Task.ID, &b.RunID, event.Kind, doc)
