@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -35,7 +37,15 @@ func (s *Service) NewHandler() http.Handler {
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
 	}
-	return &auth.Boundary{Config: s.Config, Handler: inner}
+	api := &auth.Boundary{Config: s.Config, Handler: inner}
+	browser := taskBrowser{service: s, sessions: make(map[ports.SHA256]browserSession)}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Ops[ports.OpTaskSurface].Operation == ports.OpTaskSurface && strings.HasPrefix(r.URL.Path, presentation.TaskWebPrefix) {
+			browser.serve(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	})
 }
 
 func wrapMCP(next http.Handler, s *Service) http.Handler {
@@ -105,7 +115,15 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 	}
 	if r.Method == "GET" {
 		seen := map[string]bool{}
-		for key, vals := range r.URL.Query() {
+		query := r.URL.Query()
+		if rt.Operation == ports.OpTaskSurface {
+			var err error
+			query, err = url.ParseQuery(r.URL.RawQuery)
+			if _, overridesTask := query["task_id"]; err != nil || overridesTask {
+				return nil, &ports.APIError{Code: ports.ErrUsage}
+			}
+		}
+		for key, vals := range query {
 			if len(vals) != 1 || seen[key] {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}

@@ -16,6 +16,7 @@ import (
 type Principal struct {
 	Name      ports.PrincipalID
 	Token     string
+	Personal  bool // Explicitly enrolled for browser sign-in.
 	Scopes    map[ports.Scope]bool
 	Repos     map[ports.RepoAlias]bool
 	Authority ports.Authority

@@ -106,6 +106,7 @@ type controllerFile struct {
 	} `json:"nodes"`
 	Principals map[ports.PrincipalID]struct {
 		TokenEnv string                             `json:"token_env"`
+		Personal bool                               `json:"personal,omitempty"`
 		Scopes   []ports.Scope                      `json:"scopes"`
 		Grants   map[ports.NodeID][]ports.RepoAlias `json:"grants"`
 	} `json:"principals"`
@@ -216,7 +217,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 				return out, bad
 			}
 		}
-		if scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
+		if raw.Personal && !scope[ports.ScopeRead] || !raw.Personal && scope[ports.ScopeHuman] && scope[ports.ScopeControl] {
 			return out, bad
 		}
 		nodeGrants := map[ports.NodeID]map[ports.RepoAlias]bool{}
@@ -240,7 +241,7 @@ func loadController(ctx context.Context, path string) (controllerConfig, error) 
 			nodeGrants[node], policyGrants[node] = group, repos
 		}
 		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants}
-		cfg.Principals[id] = auth.Principal{Name: id, Token: token, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
+		cfg.Principals[id] = auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
 		policyPrincipals[id] = map[string]any{"grants": policyGrants, "scopes": scopes, "token_sha256": digest}
 	}
 	if cfg.StdioPrincipal != "" && cfg.Principals[cfg.StdioPrincipal].Name == "" {

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
@@ -90,11 +91,21 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if ch != nil {
 		run = ch.RunID
 	}
-	intent, err := intentFor(c, op, req.Key, map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}, &binding.Repository, &binding)
+	args := map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}
+	if ctl.ExpectedResume != nil {
+		args["expected_binding"] = ctl.ExpectedResume
+	}
+	intent, err := intentFor(c, op, req.Key, args, &binding.Repository, &binding)
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
-	return perform(ctx, a.Local, intent, nil, func(ctx context.Context) (ports.ControlReceipt, error) {
+	preflight := func(context.Context) error {
+		if expected := ctl.ExpectedResume; expected != nil && !parent.ResumeMatches(*expected, p.Epoch, ch) {
+			return api(ports.ErrStaleRequest)
+		}
+		return nil
+	}
+	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
 		err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl)
 		return receiptFor(binding, run, ports.EffectApplied, nil), err
 	}, nil, decodeControl(binding))
@@ -108,7 +119,36 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	if req.Foreground {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume})
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected})
+}
+
+// Answer keeps the authority's generation and run fixed through the local
+// question write. The request journal records the authenticated caller.
+func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequest) (ports.ControlReceipt, error) {
+	if !contract.ValidID(string(req.QuestionID), "request") || strings.TrimSpace(req.Answer) == "" ||
+		len(req.Answer) > 8192 || strings.ContainsRune(req.Answer, 0) {
+		return ports.ControlReceipt{}, api(ports.ErrUsage)
+	}
+	call, cancel := rpc(ctx)
+	defer cancel()
+	p, ch, err := a.Service.Target(call, c, ports.OpAnswer, req.Target, "")
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	if ch == nil {
+		return ports.ControlReceipt{}, api(ports.ErrParentTaskControl)
+	}
+	authority, ok := a.Service.Authority.(interface {
+		WithLocalAnswerFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
+	})
+	if !ok {
+		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
+	fence := ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName,
+		ControlEpoch: p.Epoch, Generation: ch.Generation, RunID: ch.RunID}
+	return a.recordAnswer(call, c, req, ch.Task, ch.RunID, func(ctx context.Context, write func(context.Context) error) error {
+		return authority.WithLocalAnswerFence(ctx, fence, ch.Task.ID, write)
+	})
 }
 
 func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequest) (ports.ControlReceipt, error) {

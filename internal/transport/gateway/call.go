@@ -161,6 +161,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.presentList(list), nil
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
+	case ports.OpTaskSurface:
+		return g.taskSurface(ctx, caller, args)
 	case ports.OpDiff:
 		return g.queryDiff(ctx, caller, args)
 	case ports.OpTrace:
@@ -215,6 +217,13 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpResume:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			req := ports.ResumeRequest{Mutation: mutationFromArgs(args)}
+			if v, ok := args["expected_binding"]; ok {
+				b, err := parseResumeBinding(v)
+				if err != nil {
+					return nil, err
+				}
+				req.Expected = &b
+			}
 			if v, ok := args["foreground"].(bool); ok {
 				req.Foreground = v
 			}

@@ -32,6 +32,14 @@ type ResumeRequest struct {
 	Mutation
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
+	Expected             *ResumeBinding
+}
+
+// ResumeBinding pins a resumed task to the execution the user reviewed.
+type ResumeBinding struct {
+	Run        *RunID      `json:"run_id"`
+	Generation *Generation `json:"generation"`
+	Epoch      *Epoch      `json:"control_epoch"`
 }
 
 type RecoverRequest struct {
@@ -155,6 +163,7 @@ type TaskList struct {
 type StatusRequest struct {
 	Target       TaskTarget
 	CheckHistory bool
+	Surface      bool `json:"-"` // Includes the frozen parent and member bindings for task surfaces.
 	Commands     InputPage
 	// Set by the authorized host, never by public status request parsing.
 	IncludeRecovery bool `json:",omitempty"`
@@ -166,9 +175,10 @@ type DiffRequest struct {
 }
 
 type TraceRequest struct {
-	Target TaskTarget
-	Cursor *EventID
-	Limit  *int
+	Target        TaskTarget
+	Cursor        *EventID
+	Limit         *int
+	InputReceipts bool `json:",omitempty"` // Internal evidence projection selected by the task surface.
 }
 
 // Nil paging input selects legacy recent-200. The codec emits page metadata
@@ -275,6 +285,9 @@ type StatusView struct {
 	Criteria        []CriterionEvidence
 	Review          *ReviewReceipt
 	Parent          *ParentSnapshot
+	SurfaceMember   *ChildSnapshot `json:"-"`
+	SurfaceStopped  bool           `json:"-"`
+	SurfaceRun      *RunID         `json:"-"`
 	NodeObservation *NodeObservation
 	Document        JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
@@ -290,14 +303,15 @@ type WorkflowRunObservation struct {
 }
 
 type ExecutionView struct {
-	Policy      string
-	Source      string
-	At          *time.Time
-	Current     bool
-	Activity    Observation
-	Inputs      InputProgress
-	Handoff     *Handoff
-	Explanation Explanation
+	Policy        string
+	Source        string
+	At            *time.Time
+	Current       bool
+	Activity      Observation
+	Inputs        InputProgress
+	Handoff       *Handoff
+	InputCoverage *InputCoverage
+	Explanation   Explanation
 }
 
 type Explanation struct {
@@ -379,6 +393,7 @@ const (
 	OpSubmit        Operation = "submit"
 	OpList          Operation = "list"
 	OpStatus        Operation = "status"
+	OpTaskSurface   Operation = "task_surface"
 	OpDiff          Operation = "diff"
 	OpReviews       Operation = "reviews"
 	OpTrace         Operation = "trace"

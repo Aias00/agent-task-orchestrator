@@ -377,6 +377,9 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 	if q.LegacyTimeoutSeconds != nil {
 		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
 	}
+	if q.Expected != nil {
+		args["expected_binding"] = q.Expected
+	}
 	return s.control(ctx, c, ports.OpResume, q.Mutation, args)
 }
 func (s Service) Answer(ctx context.Context, c ports.Caller, q ports.AnswerRequest) (ports.ControlReceipt, error) {
