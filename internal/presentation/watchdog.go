@@ -83,7 +83,7 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 	if matches && run != nil && sample.Task.ID == row.Summary.Task.ID &&
 		(current || run.State == ports.RunSettled && sampleError == nil && ports.TaskState(status) == row.Summary.State) {
 		if activity := publicWorkerActivity(raw["worker_activity"], run.Binding.RunID, sample.At); activity != nil {
-			observation["worker_activity"] = activity
+			observation["worker_activity"] = workerActivityFields(activity)
 		}
 	}
 	observation["current"] = current
