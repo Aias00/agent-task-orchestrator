@@ -100,12 +100,22 @@ func (e *Engine) RunLocal(ctx context.Context, interval time.Duration, onError f
 }
 
 func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.SubmissionReceipt, error) {
-	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: a.Request.Caller, Operation: ports.OpSubmit, Repo: &a.Definition.Spec.Repo.Alias})
+	repo, caller := a.Definition.Spec.Repo, a.Request.Caller
+	var alias *ports.RepoAlias
+	if repo.Alias != "" {
+		alias = &repo.Alias
+	} else if caller.Authority != ports.LocalAuthority || caller.Origin != ports.OriginCLI || caller.Principal != "@local" {
+		return ports.SubmissionReceipt{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: caller, Operation: ports.OpSubmit, Repo: alias})
 	if err != nil {
 		return ports.SubmissionReceipt{}, err
 	}
-	if scope.Principal != a.Request.Caller.Principal {
+	if scope.Principal != caller.Principal {
 		return ports.SubmissionReceipt{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	if alias != nil && (scope.Repo == nil || scope.Repo.Root != repo.Root || scope.Repo.Key != repo.Key) {
+		return ports.SubmissionReceipt{}, contract.Error(ports.ErrBindingChanged, nil)
 	}
 	p, err := s.Authority.FindParentRequest(ctx, a.Request)
 	if err != nil {

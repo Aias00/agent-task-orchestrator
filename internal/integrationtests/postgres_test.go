@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -31,10 +32,8 @@ func privatePostgres(t *testing.T) (*pgxpool.Pool, context.Context) {
 	control, err := exec.LookPath("pg_ctl")
 	must(t, err)
 	// Keep the Unix socket path within platform length limits.
-	socket, err := os.MkdirTemp("/tmp", "ato-it-pg-")
-	must(t, err)
-	t.Cleanup(func() { must(t, os.RemoveAll(socket)) })
-	database := filepath.Join(socket, "db")
+	database, observeIPC := postgresfixture.TempData(t, "ato-it-pg-")
+	socket := filepath.Dir(database)
 	admin := func(ctx context.Context, binary string, args ...string) error {
 		cmd := exec.CommandContext(ctx, binary, args...)
 		cmd.Dir = socket
@@ -57,10 +56,12 @@ func privatePostgres(t *testing.T) (*pgxpool.Pool, context.Context) {
 			must(t, admin(cleanup, control, "-D", database, "-m", "immediate", "-w", "stop"))
 		}
 	})
+	t.Cleanup(observeIPC)
 	must(t, admin(ctx, control, "-D", database, "-l", filepath.Join(socket, "postgres.log"), "-o", params, "-w", "start"))
 	for _, name := range []string{"PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGHOSTADDR", "PGPASSFILE", "PGPASSWORD"} {
 		t.Setenv(name, "")
 	}
+	observeIPC()
 	q := url.Values{"host": {socket}, "sslmode": {"disable"}, "port": {port}}
 	dsn := url.URL{Scheme: "postgresql", User: url.User("fixture"), Path: "/postgres", RawQuery: q.Encode()}
 	cfg, err := pgxpool.ParseConfig(dsn.String())

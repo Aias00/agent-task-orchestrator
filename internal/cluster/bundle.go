@@ -45,6 +45,8 @@ type bundleWire struct {
 	Length  int64         `json:"bytes"`
 	SHA     ports.SHA256  `json:"sha256"`
 	Ref     string        `json:"ref"`
+
+	document ports.JSONDocument
 }
 
 type legacyBundleBinding struct {
@@ -96,8 +98,8 @@ func canonicalStruct(v any) (ports.JSONDocument, error) {
 func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 	var w bundleWire
 	var fields map[string]json.RawMessage
-	canon, err := contract.VerifyDocument(m.Document, m.ID)
-	if err != nil || json.Unmarshal(canon, &fields) != nil || json.Unmarshal(canon, &w) != nil {
+	canon, err := contract.CanonicalJSON(m.Document)
+	if err != nil || contract.SHA256(canon) != m.ID || json.Unmarshal(canon, &fields) != nil || json.Unmarshal(canon, &w) != nil {
 		return w, invalidBundle()
 	}
 	bindingDoc, err := contract.CanonicalJSON(fields["binding"])
@@ -126,7 +128,8 @@ func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 		len(w.Commits) > maxCommits || !slices.IsSorted(w.Commits) || len(w.Parents) > maxCommits {
 		return w, invalidBundle()
 	}
-	expected, err := contract.Encode(map[string]any{"format": w.Format, "binding": bindingDoc, "commit": w.Commit, "tree": w.Tree,
+	// binding is a JSON document. The canonical byte slice is for digesting.
+	expected, err := contract.Encode(map[string]any{"format": w.Format, "binding": binding, "commit": w.Commit, "tree": w.Tree,
 		"initial_base": w.Base, "parents": w.Parents, "commits": w.Commits, "bytes": w.Length, "sha256": w.SHA, "ref": w.Ref})
 	if err != nil || !bytes.Equal(expected, canon) {
 		return w, invalidBundle()
@@ -139,6 +142,7 @@ func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 			return w, invalidBundle()
 		}
 	}
+	w.document = canon
 	return w, nil
 }
 
@@ -263,13 +267,13 @@ func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m port
 			return m, err
 		}
 	}
-	w := bundleWire{bundleFormat, b, m.Commit, m.Tree, m.Base, parents, commits, int64(len(data)), contract.SHA256(data), ref}
-	doc, err := contract.Encode(map[string]any{"format": w.Format, "binding": binding, "commit": w.Commit, "tree": w.Tree,
-		"initial_base": w.Base, "parents": w.Parents, "commits": w.Commits, "bytes": w.Length, "sha256": w.SHA, "ref": w.Ref})
+	size, digest := int64(len(data)), contract.SHA256(data)
+	doc, err := contract.Encode(map[string]any{"format": bundleFormat, "binding": binding, "commit": m.Commit, "tree": m.Tree,
+		"initial_base": m.Base, "parents": parents, "commits": commits, "bytes": size, "sha256": digest, "ref": ref})
 	if err != nil {
 		return m, err
 	}
-	m.Ref, m.Bytes, m.Digest, m.Document, m.ID = ref, w.Length, w.SHA, doc, contract.SHA256(doc)
+	m.Ref, m.Bytes, m.Digest, m.Document, m.ID = ref, size, digest, doc, contract.SHA256(doc)
 	if _, err = parseBundle(m); err != nil {
 		return m, err
 	}
@@ -533,7 +537,7 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 	if err = publishImport(ctx, repo, ref, m.Commit); err != nil {
 		return out, err
 	}
-	if err = atomicFile(s.path(m.ID, ".published.json"), m.Document); err != nil {
+	if err = atomicFile(s.path(m.ID, ".published.json"), w.document); err != nil {
 		return out, err
 	}
 	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

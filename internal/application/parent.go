@@ -19,6 +19,19 @@ type ParentCommands struct {
 
 var _ ports.TaskCommands = (*ParentCommands)(nil)
 
+func (a *Local) normalizeParent(ctx context.Context, req ports.SpecNormalization) (ports.ParentDefinition, error) {
+	definition, err := a.Codec.NormalizeParent(ctx, req)
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	for _, child := range definition.Children {
+		if err := a.preflight(ctx, child.Spec); err != nil {
+			return ports.ParentDefinition{}, err
+		}
+	}
+	return definition, nil
+}
+
 func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
 	var empty ports.SubmissionReceipt
 	if req.Foreground {
@@ -28,29 +41,29 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	if err != nil {
 		return empty, err
 	}
-	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
+	definition, err := a.normalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
 	if err != nil {
 		return empty, err
 	}
-	for _, child := range definition.Children {
-		if err := a.preflight(ctx, child.Spec); err != nil {
-			return empty, err
+	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
+	if req.RepoAlias == "" {
+		args["repo"] = repo.Root
+		if req.SpecDirectory != "" {
+			args["spec_directory"] = req.SpecDirectory
 		}
 	}
-	intent, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
+	key := req.Key
+	if key == nil && trustedLocal(c) {
+		id, err := contract.NewID("request")
+		if err != nil {
+			return empty, err
+		}
+		requestKey := ports.RequestKey(id)
+		key = &requestKey
+	}
+	intent, err := intentFor(c, ports.OpSubmit, key, args, &repo, nil)
 	if err != nil {
 		return empty, err
-	}
-	if intent == nil {
-		key, err := contract.NewID("request")
-		if err != nil {
-			return empty, err
-		}
-		requestKey := ports.RequestKey(key)
-		intent, err = intentFor(c, ports.OpSubmit, &requestKey, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
-		if err != nil {
-			return empty, err
-		}
 	}
 	origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
 	if a.Origin != nil {

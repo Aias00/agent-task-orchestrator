@@ -132,12 +132,12 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, patch, 
 			}
 		}
 	}
-	with := func(option string, omit []string) []string {
-		args := append(append([]string{}, diffFlags...), option)
+	with := func(omit []string, options ...string) []string {
+		args := append(append([]string{}, diffFlags...), options...)
 		args = append(args, revs...)
 		return append(args, pathArgs(omit)...)
 	}
-	raw, err := git(ctx, root, env, nil, with("--raw", excludes)...)
+	raw, err := git(ctx, root, env, nil, with(excludes, "--raw", "-z")...)
 	if err != nil {
 		return out, err
 	}
@@ -165,7 +165,7 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, patch, 
 		}
 	}
 	rows := map[string]ports.DiffFile{}
-	stats, err := git(ctx, root, env, nil, with("--numstat", excludes)...)
+	stats, err := git(ctx, root, env, nil, with(excludes, "--numstat", "-z")...)
 	if err != nil {
 		if !review {
 			return out, err
@@ -195,7 +195,7 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, patch, 
 	truncated := false
 	if patch {
 		omit := append(append([]string{}, excludes...), sortedKeys(out.Gaps)...)
-		presented, _, err = gitLimit(ctx, root, env, nil, diffPatchLimit+1, with("--patch", omit)...)
+		presented, _, err = gitLimit(ctx, root, env, nil, diffPatchLimit+1, with(omit, "--patch")...)
 		if len(presented) > diffPatchLimit {
 			truncated = true
 			presented = presented[:diffPatchLimit]
