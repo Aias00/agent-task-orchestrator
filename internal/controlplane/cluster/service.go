@@ -28,6 +28,7 @@ type ParentIndex interface {
 }
 
 type Service struct {
+	StandaloneOnly  bool
 	ActionPolicy    contract.ActionPolicy
 	Authority       ServiceAuthority
 	Auth            ports.Authorizer
@@ -130,6 +131,9 @@ func (s Service) normalizeWithNodes(ctx context.Context, caller ports.Caller, op
 		}
 		out.Spec, out.Preview = &v.Spec, v.Preview
 		return out, &node.Binding, map[ports.NodeID]ports.NodeObservation{node.Binding.Node: node}, nil
+	}
+	if s.StandaloneOnly {
+		return out, nil, nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	placement, err := contract.ClusterParentPlacement(source)
 	if err != nil {
@@ -534,7 +538,18 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 			return receipt, err
 		}
 	}
-	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
+	state := ports.EffectPrepared
+	if op == ports.OpStop && r.Command.State == ports.CommandAcknowledged {
+		// Replay the original admission even if an asynchronous STOP has
+		// since settled. Only an immediate acknowledgement was applied then.
+		var admission struct {
+			Dispatch ports.CommandState `json:"dispatch"`
+		}
+		if json.Unmarshal(r.Data, &admission) == nil && admission.Dispatch == ports.CommandAcknowledged {
+			state = ports.EffectApplied
+		}
+	}
+	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: state, Detail: publicDocument(r.Data)}, nil
 }
 
 func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.AdmissionReceipt, error) {

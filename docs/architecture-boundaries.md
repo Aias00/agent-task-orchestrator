@@ -73,6 +73,16 @@ apply delivery policy hooks. Gateway code has no concrete application fallback.
 | Notification routes, delivery attempts, and intervention policy | Optional notification service |
 | JSON envelopes, HTTP/MCP/CLI decoding, and ingress metadata | Transport adapters |
 
+## Cluster storage
+
+The controller and node proxy use the cluster authority interfaces for
+placement, command admission, input prefixes, and execution fences. The
+composition root selects an explicit database independently of node placement.
+The SQLite controller keeps controller receipts and checkpoints in a dedicated
+host-local file. Nodes keep their own execution state and journals. The
+PostgreSQL controller continues to own the shared multi-controller authority.
+[SQLite controller setup](sqlite-controller.md)
+
 ## Migration status
 
 Gateway and composition roots now inject ports-level capability interfaces.

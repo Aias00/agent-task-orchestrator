@@ -22,13 +22,13 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 type checkClusterAuthority struct {
@@ -205,7 +205,7 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	helper, err := os.Executable()
 	must(t, err)
 	argv := []string{helper, "-test.run=^TestFixtureHostSocketProcess$", "--", "socket"}
-	if probe != nil {
+	if probe != nil && mode != "sqlite" {
 		argv = []string{"/usr/bin/true"}
 	}
 	if mode == "startup" {
@@ -251,6 +251,10 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 	atGate, resume := make(chan struct{}), make(chan struct{})
 	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: sourceGit, Handoffs: f.store,
 		Exec: fixtureExec(func(ctx context.Context, q ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+			if sqliteCheckMode(mode) && q.Argv[0] == argv[0] {
+				remoteChecks.Add(1)
+				return (platform.Executor{}).Run(ctx, q, hooks)
+			}
 			localChecks.Add(1)
 			if q.Argv[0] != "/bin/sh" {
 				return ports.ProcessResult{}, errors.New("listening check ran at its source instead of the authorized destination")
@@ -404,8 +408,35 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		HostCheckGrant: func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {
 			return owner == binding.Owner && repo == f.repo.Alias && (node == source.Node || mode != "denied" && node == remote.Node)
 		}}
+	if sqliteCheckMode(mode) {
+		local.HostChecks.Probe = probe
+		local.HostChecks.Inspector = platform.Inspector{}
+		sqliteHandoff(t, f, local, &scheduler, raw, spec, binding)
+		remote = source
+	}
 	_, err = scheduler.Tick(f.ctx)
 	switch mode {
+	case "sqlite", "sqlite-input", "sqlite-stop":
+		must(t, err)
+		store := scheduler.Authority.(*sqlite.Controller)
+		verifyCheckRestart(t, f, store, binding)
+		if mode != "sqlite" {
+			verifyCheckImportFence(t, f, store, &scheduler, binding, mode)
+			if continuation != nil {
+				t.Fatal("fenced check resumed the original worker")
+			}
+			return
+		}
+		for until := time.Now().Add(20 * time.Second); continuation == nil && time.Now().Before(until); {
+			_, err = scheduler.Tick(f.ctx)
+			must(t, err)
+			time.Sleep(50 * time.Millisecond)
+		}
+		if continuation == nil {
+			t.Fatal("no continuation after restart")
+		}
+		a.inputs, err = store.ClusterInputs(f.ctx, binding.ID)
+		must(t, err)
 	case "wrong-instance":
 		requireCode(t, err, ports.ErrNodeIdentityMismatch)
 	case "wrong-digest":
@@ -500,6 +531,17 @@ func testClusterHostCheckPlacementWithProbe(t *testing.T, mode string, probe fun
 		t.Fatalf("missing remote business outcome: %+v", result)
 	}
 	must(t, executor.Execute(f.ctx, *continuation))
+	if mode == "sqlite" {
+		store := scheduler.Authority.(*sqlite.Controller)
+		_, err = scheduler.Tick(f.ctx)
+		must(t, err)
+		terminal, e := store.ClusterTask(f.ctx, binding.ID)
+		must(t, e)
+		if terminal.Placement.Reserved || terminal.Status != "completed" {
+			t.Fatalf("continuation did not complete: %s %s", terminal.Status, terminal.Snapshot.Document)
+		}
+	}
+
 	recorded, err := f.store.CurrentChecks(f.ctx, binding.ID, &continuation.RunID)
 	must(t, err)
 	if len(recorded) != 2 || recorded[0].Delegated == nil || recorded[0].Delegated.ID != handoff.Receipt.Event.ID ||

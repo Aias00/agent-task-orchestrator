@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/jackc/pgx/v5"
@@ -126,37 +125,7 @@ const saveHeartbeatSQL = `WITH receipt AS (SELECT clock_timestamp() AS at)
 	RETURNING heartbeat`
 
 func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObservation) error {
-	if o.ObservedAt == nil || o.ObservedAt.IsZero() {
-		return record.Error(ports.ErrInvalidEvidence)
-	}
-	seen := map[ports.RepoAlias]bool{}
-	for _, state := range o.RepositoryStates {
-		if seen[state.Alias] || !slices.Contains(o.Repositories, state.Alias) ||
-			state.HeadCommit != "" && !contract.ValidOID(state.HeadCommit) ||
-			state.RemoteHeadCommit != "" && !contract.ValidOID(state.RemoteHeadCommit) ||
-			state.Error != "" && state.Error != ports.ErrBaseCommitUnavailable && state.Error != ports.ErrInvalidRepo ||
-			state.ObservedAt.IsZero() || state.ObservedAt.After(*o.ObservedAt) {
-			return record.Error(ports.ErrInvalidEvidence)
-		}
-		seen[state.Alias] = true
-	}
-	for _, w := range o.Capabilities.Witnesses {
-		if !record.BoundCapability(w, o.Binding) || !slices.Contains(o.Repositories, w.Binding.Task.Repository.Alias) || w.At.After(*o.ObservedAt) {
-			return record.Error(ports.ErrBindingChanged)
-		}
-	}
-	object := map[string]any{"protocol": nodeProtocol, "ato_capability_witness_v1": record.PublicCapabilities(o.Capabilities, o.Binding),
-		"ato_repository_states": o.RepositoryStates, "ato_runtime_ready": nil, "runtime": nil}
-	if o.Runtime != nil {
-		if o.Runtime.Binding == nil || *o.Runtime.Binding != o.Binding {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		object["ato_runtime_ready"] = o.Ready && o.Current
-		r := o.Runtime.Declaration
-		object["runtime"] = map[string]any{"role": r.Role, "version": r.Version, "schema_version": r.Schema, "handover_protocol": r.Handover,
-			"execution_policy": r.Policy}
-	}
-	doc, e := record.JSON(object)
+	doc, e := record.HeartbeatDocument(o)
 	if e != nil {
 		return e
 	}
