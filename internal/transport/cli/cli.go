@@ -417,17 +417,23 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 }
 
 func runMCP(ctx context.Context, opts Options, argv []string) int {
+	opts.MCPMode = true
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var configPath string
 	var stdio bool
 	fs.StringVar(&configPath, "config", "", "")
 	fs.BoolVar(&stdio, "stdio", false, "")
-	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || !stdio || configPath == "" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	if !stdio {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	if opts.Host == nil {
+		services, err := host.Bootstrap(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer services.Close()
+		opts.Host, opts.Gateway = services, services.Gateway
 	}
 	cfg, err := LoadStdioServerConfig(ctx, configPath)
 	if err != nil {
