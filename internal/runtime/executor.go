@@ -279,7 +279,7 @@ func (r *execution) progress(ctx context.Context, stage string) error {
 }
 
 func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
-	return ports.ProviderHooks{
+	hooks := ports.ProviderHooks{
 		Exec: ports.ExecHooks{Stop: r.stopAndSample, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
 			return r.recordChildStart(ctx, g, nil)
 		}},
@@ -326,6 +326,11 @@ func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 			return r.engine.Live.SaveUsage(call, r.binding, []ports.UsageSample{sample})
 		},
 	}
+	if r.trackDescendants() {
+		hooks.Exec.Dispatched = r.descendantDispatch
+		hooks.Exec.Reaped = r.descendantReaped
+	}
+	return hooks
 }
 
 func (r *execution) touch() {

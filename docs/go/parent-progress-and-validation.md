@@ -56,6 +56,12 @@ CLI、REST 和 MCP 的父任务 status 返回 `requirement_coverage`，`ato stat
 
 运行中约每两秒采样已登记的 worker 或检查进程，每次最多扫描 500 毫秒，每个 run 最多保留 256 个身份。宿主沿可核验的父子链识别工作树中的 Go 测试和它们的子进程，已记录身份在脱离进程组或被重新托管后仍可核对。`unobserved` 表示缺少记录，`partial` 表示扫描或保留范围受限，`unavailable` 表示当前无法读取或核验收尾证据。两次采样之间产生并脱离父子链的进程、采样时不可见的进程以及旧版本未记录的进程均可能超出可观察范围。
 
+## 本机父任务工作树清理
+
+`ato project cleanup TASK` 预览每棵工作树的处理结果，`--confirm` 执行归档和移除。报告的 `descendant_evidence` 按 run 列出退出、PID 复用、仍存活和无法核验的已知身份数量，并用 `coverage_gaps` 说明历史覆盖缺口。
+
+新版记录将采样和收尾绑定到父任务、成员、run、代次、执行器身份及子进程启动事件。子进程的 Wait 所有者核实进程组清理并回收子进程后写入收尾证据。在 macOS 上，如果从启动门放行前到退出的内核记录能证明该子进程未派生后代，清理可以解除这一次启动的采样缺口。其他未解决的历史缺口、缺少收尾记录或绑定不符都会保留工作树。旧完整采样沿用已有核验规则，旧 `partial` 采样保留为 `legacy_sample_incomplete`。
+
 ## 等待同一次宿主检查
 
 对正在验证的成员，在 `ato project evidence TASK --section checks` 查询登记 ID。

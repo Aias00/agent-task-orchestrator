@@ -16,7 +16,7 @@ import (
 const cleanupReceipts = "worktree_cleanup"
 
 type cleanupStore interface {
-	ports.DescendantObservations
+	ReadDescendantHistory(context.Context, ports.TaskID, ports.RunID) (ports.DescendantHistory, error)
 	RuntimeIdle(context.Context, ports.TaskID, *ports.RunID) (bool, error)
 	WithParentWorktreeRemoval(context.Context, ports.TaskRecord, string, *ports.CleanupProduct, func() error) error
 }
@@ -30,9 +30,10 @@ type cleanupWorktree struct {
 }
 
 type cleanupGeneration struct {
-	runCleanup map[ports.RunID]ports.DescendantCleanup
-	repairs    []record.ConflictRepair
-	runIDs     map[ports.RunID]bool
+	runCleanup  map[ports.RunID]ports.DescendantCleanup
+	descendants []ports.ParentDescendantEvidence
+	repairs     []record.ConflictRepair
+	runIDs      map[ports.RunID]bool
 }
 
 func (e *Engine) CleanupLocal(ctx context.Context, id ports.TaskID, confirm bool) (ports.ParentCleanupReport, error) {
@@ -80,6 +81,7 @@ func (e *Engine) CleanupLocal(ctx context.Context, id ports.TaskID, confirm bool
 		for _, w := range worktrees {
 			result, show := e.cleanupOne(ctx, c, store, b.Git, w, saved[w.ID], blocked[w.Generation], confirm)
 			if show {
+				result.Descendants = generations[w.Generation].descendants
 				out.Worktrees = append(out.Worktrees, result)
 			}
 			if err := ctx.Err(); err != nil {
@@ -351,23 +353,34 @@ func (b LocalBackend) cleanupActivity(ctx context.Context, c *checkpoint, ch por
 			}
 			gen, known = currentGen, true
 		}
-		sample, err := store.ReadDescendantObservation(ctx, ch.Task.ID, id)
+		history, err := store.ReadDescendantHistory(ctx, ch.Task.ID, id)
 		if err != nil {
 			return nil, err
 		}
-		if !known && sample != nil && sample.Task == ch.Task.ID && sample.Parent == c.snapshot.Task.ID && sample.Run == id && generations[sample.Generation] != nil {
-			gen, known = sample.Generation, true
+		if !known && len(history.Observations) > 0 {
+			sample := history.Observations[0]
+			if sample.Task == ch.Task.ID && sample.Parent == c.snapshot.Task.ID && sample.Run == id && generations[sample.Generation] != nil {
+				gen, known = sample.Generation, true
+			}
 		}
 		result := generations[gen].runCleanup[id]
-		reason := cleanupRunActivity(ctx, inspector, c.snapshot.Task.ID, ch.Task.ID, gen, run, result, sample)
+		evidence, reason := cleanupRunActivity(ctx, inspector, c.snapshot.Task.ID, ch.Task.ID, gen, run, result, history)
+		if known {
+			generations[gen].descendants = append(generations[gen].descendants, evidence)
+		}
 		if reason == "" {
 			continue
 		}
 		if known {
-			blocked[gen] = reason
+			if blocked[gen] == "" {
+				blocked[gen] = reason
+			}
 		} else {
 			for candidate := range generations {
-				blocked[candidate] = reason
+				if blocked[candidate] == "" {
+					blocked[candidate] = reason
+				}
+				generations[candidate].descendants = append(generations[candidate].descendants, evidence)
 			}
 		}
 	}
@@ -379,49 +392,6 @@ func (b LocalBackend) cleanupActivity(ctx context.Context, c *checkpoint, ch por
 		}
 	}
 	return blocked, nil
-}
-
-func cleanupRunActivity(ctx context.Context, inspector ports.ProcessInspector, parent, task ports.TaskID,
-	gen ports.Generation, run ports.RunRecord, stop ports.DescendantCleanup, sample *ports.DescendantObservation) string {
-	if run.State != ports.RunSettled || run.Child != nil || !cleanupProcessGone(ctx, inspector, run.Executor) {
-		return "member_execution_unsettled"
-	}
-	if stop.Run != "" && (stop.Generation != gen || stop.Unverified != 0 ||
-		stop.Coverage != "sampled" && stop.Coverage != "unobserved") {
-		return "descendant_ownership_unverified"
-	}
-	if sample == nil {
-		// Verification-only runs can still start Go commands through checks.
-		rejected := run.Executor == nil && run.Launch != nil && !run.Launch.Claimed && run.Launch.Receipt.State == ports.EffectRejected
-		if run.Kind != ports.RunHostGit && !rejected {
-			return "descendant_ownership_unverified"
-		}
-		return ""
-	}
-	if sample.Task != task || sample.Run != run.Binding.RunID || sample.Parent != parent || sample.Generation != gen || sample.Partial {
-		return "descendant_ownership_unverified"
-	}
-	if stop.Coverage == "sampled" && stop.SampledAt != nil && stop.SampledAt.Equal(sample.At) &&
-		stop.Exited+stop.Replaced == len(sample.Processes) {
-		return ""
-	}
-	for _, id := range sample.Processes {
-		if !cleanupProcessGone(ctx, inspector, &id) {
-			return "descendant_execution_unsettled"
-		}
-	}
-	return ""
-}
-
-func cleanupProcessGone(ctx context.Context, inspector ports.ProcessInspector, id *ports.ProcessIdentity) bool {
-	if id == nil {
-		return true
-	}
-	if id.PID <= 1 || id.Birth == "" {
-		return false
-	}
-	o, err := inspector.Inspect(ctx, *id)
-	return err == nil && (o.Disposition == ports.ProcessAbsent || o.Disposition == ports.ProcessExited || o.Disposition == ports.ProcessOther)
 }
 
 func (e *Engine) cleanupOne(ctx context.Context, c *checkpoint, store cleanupStore, git *gitops.Repository,

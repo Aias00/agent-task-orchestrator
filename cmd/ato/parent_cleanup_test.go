@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -143,28 +144,77 @@ fi
 			return o.Disposition == ports.ProcessAbsent || o.Disposition == ports.ProcessExited || o.Disposition == ports.ProcessOther
 		})
 	}
-	// These synthetic commands launch no Go tests. Seed their settled samples
-	// so timing or partial process-table snapshots cannot mask cleanup behavior.
-	settleSample := func(member ports.ChildSnapshot, parentID ports.TaskID) {
+	clearSamples := func(member ports.ChildSnapshot) {
 		t.Helper()
-		waitExit(member)
-		at := time.Now().UTC()
-		raw, err := json.Marshal(ports.DescendantObservation{Version: 1, Parent: parentID, Task: member.Task.ID,
-			Run: *member.RunID, Generation: member.Generation, At: at})
+		_, err := db.ExecContext(ctx, `DELETE FROM events WHERE task_id=? AND run_id=? AND kind=?`,
+			member.Task.ID, *member.RunID, ports.DescendantObservationEvent)
+		requireNoError(t, err)
+	}
+	insertSample := func(member ports.ChildSnapshot, sample ports.DescendantObservation) {
+		t.Helper()
+		raw, err := json.Marshal(sample)
 		requireNoError(t, err)
 		_, err = db.ExecContext(ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at) VALUES(?,?,?,?,?)`,
-			member.Task.ID, *member.RunID, ports.DescendantObservationEvent, string(raw), record.Unix(at))
+			member.Task.ID, *member.RunID, ports.DescendantObservationEvent, string(raw), record.Unix(sample.At))
 		requireNoError(t, err)
 	}
-	settleSample(child, selected)
+	// Model a legacy run and both of its historical sample outcomes.
+	legacy := func(member ports.ChildSnapshot, parentID ports.TaskID) ports.DescendantObservation {
+		return ports.DescendantObservation{Version: 1, Parent: parentID, Task: member.Task.ID,
+			Run: *member.RunID, Generation: member.Generation, At: time.Now().UTC()}
+	}
+	waitExit(child)
+	clearSamples(child)
+	incomplete := legacy(child, selected)
+	incomplete.Partial = true
+	insertSample(child, incomplete)
+	insertSample(child, legacy(child, selected))
+	if entry := find(cleanup(selected, false), child.Task.ID, "execution"); entry.Action != "keep" || entry.Reason != "descendant_coverage_incomplete" {
+		t.Fatalf("later sample hid a legacy coverage gap: %+v", entry)
+	}
 	waitExit(final)
-	_, err = db.ExecContext(ctx, `DELETE FROM events WHERE task_id=? AND run_id=? AND kind=?`,
-		final.Task.ID, *final.RunID, ports.DescendantObservationEvent)
+	terminal, err := f.store.ReadDescendantObservation(ctx, final.Task.ID, *final.RunID)
 	requireNoError(t, err)
-	if entry := find(cleanup(selected, false), final.Task.ID, "execution"); entry.Action != "keep" || entry.Reason != "descendant_ownership_unverified" {
+	if terminal == nil || terminal.Version != 2 || !terminal.Reaped || runtime.GOOS == "darwin" && !terminal.NoForks {
+		t.Fatalf("final host check did not record its terminal witness: %+v", terminal)
+	}
+	clearSamples(final)
+	if entry := find(cleanup(selected, false), final.Task.ID, "execution"); entry.Action != "keep" || entry.Reason != "descendant_evidence_missing" {
 		t.Fatalf("cleanup accepted a verification run without descendant evidence: %+v", entry)
 	}
-	settleSample(final, selected)
+	partial := *terminal
+	partial.Reaped, partial.NoForks, partial.Partial = false, false, true
+	partial.Gaps = []string{"process_topology_incomplete"}
+	insertSample(final, partial)
+	if entry := find(cleanup(selected, false), final.Task.ID, "execution"); entry.Action != "keep" || entry.Reason != "descendant_coverage_incomplete" ||
+		len(entry.Descendants) != 1 || !slices.Contains(entry.Descendants[0].Gaps, "child_reap_evidence_missing") {
+		t.Fatalf("cleanup accepted a historical gap without a terminal witness: %+v", entry)
+	}
+	unresolved := *terminal
+	unresolved.NoForks, unresolved.Partial = false, true
+	insertSample(final, unresolved)
+	if entry := find(cleanup(selected, true), final.Task.ID, "execution"); entry.Action != "keep" || entry.Reason != "descendant_coverage_incomplete" ||
+		len(entry.Descendants) != 1 || !slices.Contains(entry.Descendants[0].Gaps, "process_topology_incomplete") {
+		t.Fatalf("terminal group cleanup concealed a coverage gap: %+v", entry)
+	}
+	clearSamples(final)
+	insertSample(final, partial)
+	moved := *terminal
+	moved.Run = *child.RunID
+	insertSample(final, moved)
+	if entry := find(cleanup(selected, true), final.Task.ID, "execution"); entry.Action != "keep" || entry.Reason != "descendant_ownership_unverified" {
+		t.Fatalf("cleanup accepted a terminal witness from another run: %+v", entry)
+	}
+	clearSamples(final)
+	insertSample(final, partial)
+	// Linux has no fork witness. Emulate the Darwin host receipt for cleanup
+	// projection tests on Linux, where the ordinary reap was checked above.
+	if runtime.GOOS != "darwin" {
+		terminal.NoForks, terminal.Partial = true, false
+	}
+	insertSample(final, *terminal)
+	clearSamples(child)
+	insertSample(child, legacy(child, selected))
 	if child.Artifact == nil || final.Artifact == nil {
 		t.Fatalf("missing bound history: %+v / %+v", child.Artifact, final.Artifact)
 	}
@@ -346,7 +396,9 @@ fi
 	// The other parent was running throughout cleanup. After STOP, its
 	// matching receipt permits a preview. A stale generation is retained.
 	requireNoError(t, os.Remove(hold))
-	settleSample(parallel, other)
+	waitExit(parallel)
+	clearSamples(parallel)
+	insertSample(parallel, legacy(parallel, other))
 	f.call(t, "stop", string(other))
 	requireNoError(t, services.ParentEngine.TickLocal(ctx, other))
 	waitExit(parallel)

@@ -8,71 +8,140 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+// The current child's sampling gaps are kept independently of earlier launches.
+// An exit witness can close only the coverage for its own launch.
 type descendantSampler struct {
-	next  time.Time
-	saved *ports.DescendantObservation
+	next       time.Time
+	saved      *ports.DescendantObservation
+	processes  []ports.ProcessIdentity
+	dispatched bool
+	sampled    bool
+	observed   bool
+	gaps       []string
+	pastGap    bool
+	reaped     bool
+}
+
+func (s *descendantSampler) start() {
+	s.pastGap = s.pastGap || s.dispatched && !s.reaped
+	s.next, s.saved = time.Time{}, nil
+	s.dispatched, s.sampled, s.observed, s.reaped = false, false, false, false
+	s.gaps = nil
+}
+
+func (s *descendantSampler) gap(reason string) {
+	if !slices.Contains(s.gaps, reason) {
+		s.gaps = append(s.gaps, reason)
+	}
+}
+
+func (r *execution) trackDescendants() bool {
+	t := r.binding.Task
+	return r.engine.ParentStopped != nil && t.ParentID != nil && t.Generation != nil
 }
 
 func (r *execution) stopAndSample(ctx context.Context) (bool, error) {
 	stop, err := r.stop(ctx)
-	if err == nil && !stop && r.engine.ParentStopped != nil && r.binding.Task.ParentID != nil && r.binding.Task.Generation != nil {
+	if err == nil && !stop && r.trackDescendants() {
 		r.sampleDescendants(ctx)
 	}
 	return stop, err
 }
 
-func (r *execution) sampleDescendants(ctx context.Context) {
-	ledger, ok := r.engine.Runs.(ports.DescendantObservations)
-	observer, available := r.engine.Inspector.(interface {
-		ObserveGoTestProcesses(context.Context, ports.ProcessIdentity, string) ([]ports.ProcessIdentity, bool)
-	})
-	if !ok || !available {
-		return
-	}
+func (r *execution) descendantDispatch(id ports.ProcessIdentity) {
 	r.children.Lock()
 	defer r.children.Unlock()
+	if r.group != nil && r.group.Leader == id {
+		r.descendants.dispatched = true
+	}
+}
+
+func (r *execution) sampleDescendants(ctx context.Context) {
+	r.children.Lock()
+	defer r.children.Unlock()
+	s := &r.descendants
 	now := time.Now()
-	if r.group == nil || now.Before(r.descendants.next) {
+	if r.group == nil || !s.dispatched || s.reaped || now.Before(s.next) {
 		return
 	}
-	r.descendants.next = now.Add(2 * time.Second)
+	s.next = now.Add(2 * time.Second)
 	scan, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	observed, complete := observer.ObserveGoTestProcesses(scan, r.group.Leader, r.wt.Path)
-	t := r.binding.Task
-	sample := ports.DescendantObservation{Version: 1, Task: t.ID, Parent: *t.ParentID, Run: r.binding.RunID,
-		Generation: *t.Generation, At: now.UTC(), Partial: !complete}
-	previous := r.descendants.saved
-	seen := make(map[ports.ProcessIdentity]bool)
-	if previous != nil {
-		sample.Partial = sample.Partial || previous.Partial
-		for _, id := range previous.Processes {
-			o, err := r.engine.Inspector.Inspect(scan, id)
-			if err == nil && (o.Disposition == ports.ProcessAbsent || o.Disposition == ports.ProcessExited) {
-				continue
-			}
-			seen[id] = true
-			sample.Processes = append(sample.Processes, id)
+	defer cancel()
+	observer, available := r.engine.Inspector.(interface {
+		ObserveGoTestProcesses(context.Context, ports.ProcessIdentity, string) ([]ports.ProcessIdentity, []string)
+	})
+	var observed []ports.ProcessIdentity
+	if available {
+		var gaps []string
+		observed, gaps = observer.ObserveGoTestProcesses(scan, r.group.Leader, r.wt.Path)
+		if len(gaps) == 1 && gaps[0] == ports.DescendantLaunchGatePending {
+			s.next = now.Add(100 * time.Millisecond)
+			return
 		}
+		s.sampled = s.sampled || len(gaps) == 0
+		for _, gap := range gaps {
+			s.gap(gap)
+		}
+	} else {
+		s.gap("process_observer_unavailable")
 	}
-	cancel()
-	for _, id := range observed {
-		if seen[id] {
+	s.observed = s.observed || len(observed) != 0
+	keep := make([]ports.ProcessIdentity, 0, len(s.processes))
+	for _, id := range s.processes {
+		o, err := r.engine.Inspector.Inspect(scan, id)
+		if err == nil && o.Identity == id && (o.Disposition == ports.ProcessAbsent || o.Disposition == ports.ProcessExited || o.Disposition == ports.ProcessOther) {
 			continue
 		}
-		if len(sample.Processes) == ports.MaxObservedDescendants {
-			sample.Partial = true
+		keep = append(keep, id)
+	}
+	for _, id := range observed {
+		if slices.Contains(keep, id) {
+			continue
+		}
+		if len(keep) == ports.MaxObservedDescendants {
+			s.gap("retained_identity_limit")
 			break
 		}
-		seen[id] = true
-		sample.Processes = append(sample.Processes, id)
+		keep = append(keep, id)
 	}
-	if previous != nil && sample.Partial == previous.Partial && slices.Equal(sample.Processes, previous.Processes) &&
-		now.Sub(previous.At) < 30*time.Second {
+	s.processes = keep
+	r.saveDescendants(ctx, now, false, false)
+}
+
+func (r *execution) descendantReaped(ctx context.Context, id ports.ProcessIdentity, noForks bool) {
+	r.children.Lock()
+	defer r.children.Unlock()
+	s := &r.descendants
+	if r.group == nil || r.group.Leader != id || !s.dispatched || s.reaped {
 		return
 	}
-	call, done := context.WithTimeout(ctx, 500*time.Millisecond)
+	noForks = noForks && !s.observed
+	if !s.sampled {
+		s.gap("live_sample_missing")
+	}
+	s.reaped = true
+	r.saveDescendants(ctx, time.Now(), true, noForks)
+	s.pastGap = s.pastGap || len(s.gaps) > 0 && !noForks
+}
+
+func (r *execution) saveDescendants(ctx context.Context, at time.Time, reaped, noForks bool) {
+	ledger, ok := r.engine.Runs.(ports.DescendantObservations)
+	if !ok {
+		return
+	}
+	s := &r.descendants
+	t := r.binding.Task
+	sample := ports.DescendantObservation{Version: 2, Task: t.ID, Parent: *t.ParentID, Run: r.binding.RunID,
+		Generation: *t.Generation, Leader: &r.group.Leader, At: at.UTC(),
+		Partial: s.pastGap || len(s.gaps) > 0 && !noForks, Reaped: reaped, NoForks: noForks,
+		Gaps: slices.Clone(s.gaps), Processes: s.processes}
+	if previous := s.saved; !reaped && previous != nil && slices.Equal(sample.Gaps, previous.Gaps) &&
+		slices.Equal(sample.Processes, previous.Processes) && at.Sub(previous.At) < 30*time.Second {
+		return
+	}
+	call, done := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
 	defer done()
 	if ledger.SaveDescendantObservation(call, r.binding, r.group.Leader, r.wt.Path, sample) == nil {
-		r.descendants.saved = &sample
+		s.saved = &sample
 	}
 }

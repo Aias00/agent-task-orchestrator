@@ -23,33 +23,59 @@ type ObservedGoTest struct {
 // process groups created by its shells. An unrelated member of the original
 // group alone is insufficient proof.
 func (p Inspector) ObserveGoTests(ctx context.Context, leader ports.ProcessIdentity, worktree string) (string, []ObservedGoTest, bool) {
-	return p.observeGoTests(ctx, leader, worktree, nil)
+	root, checks, gaps := p.observeGoTests(ctx, leader, worktree, nil)
+	return root, checks, len(gaps) == 0
 }
 
 // ObserveGoTestProcesses also follows the subprocesses of verified Go tests.
 // Ownership follows the parent chain, even across process-group boundaries.
-func (p Inspector) ObserveGoTestProcesses(ctx context.Context, leader ports.ProcessIdentity, worktree string) ([]ports.ProcessIdentity, bool) {
-	var processes []ports.ProcessIdentity
-	root, _, complete := p.observeGoTests(ctx, leader, worktree, &processes)
-	if root == "" {
-		return nil, false
+func (p Inspector) ObserveGoTestProcesses(ctx context.Context, leader ports.ProcessIdentity, worktree string) ([]ports.ProcessIdentity, []string) {
+	if reason := p.activityLeader(ctx, leader); reason != "" {
+		return nil, []string{reason}
 	}
-	return processes, complete
+	args, err := processArguments(leader.PID)
+	if err != nil {
+		return nil, []string{"leader_command_metadata_unavailable"}
+	}
+	if len(args) > 1 && args[1] == execGate {
+		return nil, []string{ports.DescendantLaunchGatePending}
+	}
+	var processes []ports.ProcessIdentity
+	root, _, gaps := p.observeGoTests(ctx, leader, worktree, &processes)
+	if root == "" {
+		return nil, gaps
+	}
+	return processes, gaps
 }
 
-func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdentity, worktree string, processes *[]ports.ProcessIdentity) (string, []ObservedGoTest, bool) {
-	if !p.activityLeader(ctx, leader) || !filepath.IsAbs(worktree) {
-		return "", nil, false
+func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdentity, worktree string, processes *[]ports.ProcessIdentity) (string, []ObservedGoTest, []string) {
+	if reason := p.activityLeader(ctx, leader); reason != "" {
+		return "", nil, []string{reason}
+	}
+	if !filepath.IsAbs(worktree) {
+		return "", nil, []string{"worktree_unverified"}
 	}
 	root, err := filepath.EvalSymlinks(worktree)
 	if err != nil {
-		return "", nil, false
+		return "", nil, []string{"worktree_unverified"}
 	}
 	rootInfo, err := os.Stat(root)
 	if err != nil || !rootInfo.IsDir() {
-		return "", nil, false
+		return "", nil, []string{"worktree_unverified"}
 	}
 	children, complete := activityChildren(ctx, leader.PID)
+	var gaps []string
+	gap := func(reason string) {
+		if ctx.Err() != nil {
+			reason = "sample_deadline"
+		}
+		if !slices.Contains(gaps, reason) {
+			gaps = append(gaps, reason)
+		}
+	}
+	if !complete {
+		gap("process_topology_incomplete")
+	}
 	type process struct {
 		id        ports.ProcessIdentity
 		parent    int
@@ -65,36 +91,40 @@ func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdent
 			}
 			current = step.parent
 		}
-		return true
+		return p.activityLeader(ctx, leader) == ""
 	}
 	pending := []int{leader.PID}
 	var checks []ObservedGoTest
 	for len(pending) > 0 {
 		if ctx.Err() != nil || len(witnesses) >= activityProcessLimit || len(checks) >= ports.ActivityMaxChecks {
-			complete = false
+			gap("sample_limit")
 			break
 		}
 		pid := pending[0]
 		pending = pending[1:]
 		if _, seen := witnesses[pid]; seen {
-			complete = false
+			gap("process_topology_changed")
 			continue
 		}
 		info, err := readProcess(pid)
 		if missing(err) || err == nil && info.zombie {
+			if len(children[pid]) > 0 {
+				gap("process_topology_changed")
+			}
 			continue
 		}
 		if err != nil {
-			complete = false
+			gap("process_identity_unavailable")
 			continue
 		}
 		id := info.identity(pid)
 		if pid == leader.PID {
 			if id != leader {
-				return "", nil, false
+				gap("leader_identity_changed")
+				return "", nil, gaps
 			}
 		} else if _, ok := witnesses[info.parent]; !ok {
-			complete = false
+			gap("process_topology_changed")
 			continue
 		}
 		underTest := pid != leader.PID && witnesses[info.parent].underTest
@@ -104,7 +134,7 @@ func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdent
 				*processes = append(*processes, id)
 				pending = append(pending, children[pid]...)
 			} else {
-				complete = false
+				gap("process_topology_changed")
 			}
 			continue
 		}
@@ -112,12 +142,12 @@ func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdent
 		if err != nil {
 			// An opaque process can conceal a Go command. Omit its
 			// descendants rather than risk counting a nested invocation.
-			complete = false
+			gap("command_metadata_unavailable")
 			continue
 		}
 		if !isGoTest(args) {
 			if len(pending)+len(children[pid])+len(witnesses) > activityProcessLimit {
-				complete = false
+				gap("sample_limit")
 				continue
 			}
 			pending = append(pending, children[pid]...)
@@ -127,7 +157,7 @@ func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdent
 		// are all part of this one top-level invocation.
 		inTree, atRoot := cwdInWorktree(rootInfo, cwd)
 		if !inTree {
-			complete = false
+			gap("go_test_worktree_unverified")
 			continue
 		}
 		kind := goTestKind(args, atRoot)
@@ -144,21 +174,24 @@ func (p Inspector) observeGoTests(ctx context.Context, leader ports.ProcessIdent
 				pending = append(pending, children[pid]...)
 			}
 		} else {
-			complete = false
+			gap("process_topology_changed")
 		}
 	}
-	if !p.activityLeader(ctx, leader) {
-		return "", nil, false
+	if reason := p.activityLeader(ctx, leader); reason != "" {
+		gap(reason)
+		// Each returned identity has already been checked against its whole
+		// ancestry. A later leader exit cannot erase these positive witnesses.
+		return root, nil, gaps
 	}
 	checks = slices.DeleteFunc(checks, func(check ObservedGoTest) bool {
 		current, err := p.Inspect(ctx, check.Identity)
 		if err == nil && current.Disposition == ports.ProcessLive {
 			return false
 		}
-		complete = false
+		gap("go_test_identity_changed")
 		return true
 	})
-	return root, checks, complete
+	return root, checks, gaps
 }
 
 func cwdInWorktree(root os.FileInfo, cwd string) (inside, atRoot bool) {
@@ -181,10 +214,19 @@ func cwdInWorktree(root os.FileInfo, cwd string) (inside, atRoot bool) {
 	return false, false
 }
 
-func (p Inspector) activityLeader(ctx context.Context, leader ports.ProcessIdentity) bool {
+func (p Inspector) activityLeader(ctx context.Context, leader ports.ProcessIdentity) string {
 	observed, err := p.Inspect(ctx, leader)
-	return err == nil && observed.Disposition == ports.ProcessLive &&
-		observed.GroupID != nil && *observed.GroupID == leader.PID
+	switch {
+	case ctx.Err() != nil:
+		return "sample_deadline"
+	case err != nil:
+		return "leader_identity_unavailable"
+	case observed.Disposition == ports.ProcessAbsent || observed.Disposition == ports.ProcessExited:
+		return "leader_exited_during_sample"
+	case observed.Disposition != ports.ProcessLive || observed.GroupID == nil || *observed.GroupID != leader.PID:
+		return "leader_identity_changed"
+	}
+	return ""
 }
 
 func insideWorktree(root, cwd string) bool {

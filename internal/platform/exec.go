@@ -35,6 +35,8 @@ type child struct {
 	in, out, errout *os.File
 	activity        func()
 	goTest          *goTestEvents
+	reaped          func(context.Context, ports.ProcessIdentity, bool)
+	forkWitness     func(bool) bool // guarded by mu, closes the witness on use
 	activityMu      sync.Mutex
 	mu              sync.Mutex
 	reapMu          sync.Mutex
@@ -148,10 +150,19 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 			return fail(&ports.APIError{Code: ports.ErrStopped, Message: "process stopped before dispatch"})
 		}
 	}
+	if hooks.Reaped != nil {
+		// The private launch gate is still blocked on its payload.
+		c.reaped = hooks.Reaped
+		c.forkWitness = watchForks(id.PID)
+	}
 	if _, err = pipes[3][1].Write(payload.Bytes()); err != nil {
+		c.finishForkWitness(false)
 		return fail(err)
 	}
 	pipes[3][1].Close()
+	if hooks.Dispatched != nil {
+		hooks.Dispatched(id)
+	}
 	return c, true, nil
 }
 
@@ -334,6 +345,10 @@ func (c *child) finish(ctx context.Context) (ports.ProcessResult, error) {
 	_ = c.CloseInput()
 	err = c.cmd.Wait()
 	if status := c.cmd.ProcessState; status != nil {
+		noForks := c.finishForkWitness(true)
+		if c.reaped != nil {
+			c.reaped(ctx, c.group.Leader, noForks)
+		}
 		code := status.ExitCode()
 		if wait, ok := status.Sys().(syscall.WaitStatus); ok && wait.Signaled() {
 			code = -int(wait.Signal())
@@ -342,6 +357,8 @@ func (c *child) finish(ctx context.Context) (ports.ProcessResult, error) {
 		if status.Success() {
 			result.Code = OK
 		}
+	} else {
+		c.finishForkWitness(false)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -353,9 +370,21 @@ func (c *child) finish(ctx context.Context) (ports.ProcessResult, error) {
 	return result, err
 }
 
+func (c *child) finishForkWitness(waited bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.forkWitness == nil {
+		return false
+	}
+	noForks := c.forkWitness(waited)
+	c.forkWitness = nil
+	return noForks
+}
+
 // CloseStreams releases the adapter's pipe descriptors after it has drained them.
 func CloseStreams(process ports.ChildProcess) error {
 	if c, ok := process.(*child); ok {
+		c.finishForkWitness(false)
 		return errors.Join(c.CloseInput(), c.out.Close(), c.errout.Close())
 	}
 	return nil
