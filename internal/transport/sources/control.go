@@ -21,6 +21,19 @@ import (
 
 const ControlSourceHeader = "ATO-Control-Source"
 const BoardControlHeader = "ATO-Board-Control"
+const DSHRegistrationHeader = "ATO-DSH-Registration"
+
+// DSHRegistration binds two authenticated principal registrations without
+// forwarding the session ID. The controller checks its own registration.
+func DSHRegistration(id ports.DSHSessionID) string {
+	return string(contract.SHA256([]byte("ato-dsh-registration-v1\x00" + string(id))))
+}
+
+func (c *ClusterReader) attachDSH(req *http.Request) {
+	if c.MCP && c.Principal != "" && c.DSH.Valid() {
+		req.Header.Set(DSHRegistrationHeader, DSHRegistration(c.DSH))
+	}
+}
 
 type ControlSelection struct {
 	ID      string
@@ -174,6 +187,7 @@ func (c *ClusterReader) Control(ctx context.Context, op ports.Operation, args ma
 		return envelope.FromError(err)
 	}
 	var nodeRef string
+	var parentSubmission bool
 	if op == ports.OpSubmit || op == ports.OpValidate {
 		node, ok := args["node"].(string)
 		if !ok {
@@ -186,6 +200,7 @@ func (c *ClusterReader) Control(ctx context.Context, op ports.Operation, args ma
 		}
 		args["spec"] = spec
 		if parent {
+			parentSubmission = true
 			delete(args, "node")
 		}
 	}
@@ -224,6 +239,9 @@ func (c *ClusterReader) Control(ctx context.Context, op ports.Operation, args ma
 	req.Header.Set(ControlSourceHeader, string(c.ID))
 	if c.Principal != "" {
 		req.Header.Set("ATO-Task-Principal", string(c.Principal))
+	}
+	if op == ports.OpSubmit || op == ports.OpValidate {
+		c.attachDSH(req)
 	}
 	if c.Board {
 		req.Header.Set(BoardControlHeader, "v1")
@@ -291,6 +309,13 @@ func (c *ClusterReader) Control(ctx context.Context, op ports.Operation, args ma
 	}
 	if receivedKey, exists := doc["request_id"]; exists && receivedKey != key {
 		return unknown()
+	}
+	if parentSubmission && c.DSH.Valid() {
+		if delivery, ok := doc["intervention_destination"].(map[string]any); ok && delivery["reason"] == "NO_ORIGIN_DESTINATION" {
+			delivery["reason"] = "ORIGIN_SESSION_UNVERIFIED"
+		} else if ok && delivery["route_id"] != nil && doc["intervention_origin_warning"] == nil {
+			doc["intervention_origin_warning"] = "ORIGIN_SESSION_UNVERIFIED"
+		}
 	}
 	bindRef(doc, string(c.ID))
 	if op == ports.OpSubmit {

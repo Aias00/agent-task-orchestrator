@@ -25,6 +25,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
@@ -324,13 +325,24 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	s.Gateway.Backend.Board = board
 	if !s.App.NodeStore {
 		notifications := application.BoardNotifications{Store: s.Local.BoardNotifications(), Board: board, AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
+		notifications.CodexReady = s.Layout.codexRouteReady
+		if s.Parents != nil {
+			notifications.ParentOrigin = (sqlite.LocalOutbox{Local: s.Local, Parents: s.Parents}).ParentBlockerDelivery
+		}
 		notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
 			report, _ := s.Layout.ObserverStatus(ctx)
 			return currentObserverSample(report, at)
 		}
 		s.Gateway.Backend.Notification = notifications
-		s.Gateway.Backend.SubmissionOrigin = func(ctx context.Context, id ports.TaskID) (ports.SubmissionOrigin, error) {
-			row, err := s.Local.Task(ctx, id)
+		s.Gateway.Backend.FailureMuted = s.Local.TaskFailureMuted
+		s.Gateway.Backend.PreviewOrigin = SubmissionOrigin
+		s.Gateway.Backend.OriginPolicy = s.Layout.submissionOriginPolicy
+		s.Gateway.Backend.SubmissionOrigin = func(ctx context.Context, task ports.TaskBinding) (ports.SubmissionOrigin, error) {
+			if task.Kind == ports.ParentTask && s.Parents != nil {
+				p, err := s.Parents.Parent(ctx, task.ID)
+				return record.ParentSubmissionOrigin(p), err
+			}
+			row, err := s.Local.Task(ctx, task.ID)
 			return row.Origin, err
 		}
 	}

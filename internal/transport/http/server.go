@@ -341,6 +341,14 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		caller.Origin = ports.OriginMCP
 		w.Header().Set("ATO-Status-Format", "mcp-v1")
 	}
+	if r.Header.Get("ATO-Task-Principal") != "" && (caller.Origin == ports.OriginMCP ||
+		forwarded != "" && (rt.Operation == ports.OpSubmit || rt.Operation == ports.OpValidate)) {
+		reg := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
+		headers := r.Header.Values(sources.DSHRegistrationHeader)
+		if len(headers) == 1 && reg.DSHSession.Valid() && headers[0] == sources.DSHRegistration(reg.DSHSession) {
+			caller = reg
+		}
+	}
 	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	var args map[string]any
 	var err error
@@ -407,7 +415,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		sequence = s.nextBoardSequence()
 	}
 	switch rt.Operation {
-	case ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+	case ports.OpSubmit, ports.OpValidate, ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
 		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
 	}
 	call := s.Gateway.Call

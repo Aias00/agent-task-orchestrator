@@ -61,6 +61,7 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
 		Reason: reason, NextStep: next, Review: executionReview(f), HostCheck: hostCheck,
 		Intervention: intervention, NeedsIntervention: needsIntervention,
+		StopFence: f.StopRequested || f.StopSettled, BlockingMember: f.BlockingMember,
 		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
 		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable || needsIntervention,
@@ -257,7 +258,7 @@ func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionR
 			} else {
 				budget = budget || f.RunID != nil && item.QuestionKind == ports.ReviewBudgetQuestion
 				if question.CanAnswer {
-					refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID})
+					refs = append(refs, ports.ExecutionQuestionRef{QuestionID: id, OccurrenceID: o.ID, ReviewBudget: item.QuestionKind == ports.ReviewBudgetQuestion})
 				}
 			}
 		}

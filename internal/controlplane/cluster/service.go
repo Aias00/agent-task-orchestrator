@@ -221,7 +221,11 @@ func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports
 	}
 	// Preview is the public contract. Normalized documents are private to PG
 	// and may contain checkout and repository paths.
-	return ports.ValidationReceipt{Preview: publicDocument(preview)}, nil
+	out := ports.ValidationReceipt{Preview: publicDocument(preview)}
+	if v.Parent != nil {
+		out.ParentOriginRepository = new(v.Parent.NotificationRepository(""))
+	}
+	return out, nil
 }
 
 func (s Service) buildClusterPreflight(ctx context.Context, caller ports.Caller, repo ports.RepoAlias, receipt ports.ValidationReceipt, observed map[ports.NodeID]ports.NodeObservation) (*ports.PreflightSummary, error) {
@@ -477,7 +481,7 @@ func submission(r ports.AdmissionReceipt) ports.SubmissionReceipt {
 
 func parentSubmission(p ports.ParentSnapshot) ports.SubmissionReceipt {
 	f := publicTask(p.Final.Task)
-	out := ports.SubmissionReceipt{Task: publicTask(p.Task), Final: &f}
+	out := ports.SubmissionReceipt{Task: publicTask(p.Task), Final: &f, InterventionRepository: new(p.Definition.NotificationRepository(""))}
 	for _, ch := range p.Children {
 		out.Children = append(out.Children, publicTask(ch.Task))
 	}

@@ -17,6 +17,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
@@ -136,7 +138,8 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 			}
 			args["request_id"] = key
 		}
-		return callSourceControl(ctx, opts, op, args)
+		origin, _ := host.SubmissionOrigin(ctx, caller)
+		return callSourceControl(gateway.WithSubmissionWarning(ctx, origin), opts, op, args)
 	}
 	src.SpecDirectory, src.RawSpec = filepath.Dir(path), raw
 	if flags.retryTask != "" || flags.retryRun != "" || flags.retryCommit != "" {
@@ -145,7 +148,7 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if !submit {
 		result, err := opts.Host.Queries.Validate(ctx, caller, src)
 		if err == nil && len(result.Preview) > 0 {
-			return finish(envelope.OKBytes(result.Preview))
+			return finish(envelope.OKBytes(opts.Gateway.PresentValidation(ctx, caller, result)))
 		}
 		return emitValue(opts, result, err)
 	}

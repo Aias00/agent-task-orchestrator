@@ -138,6 +138,19 @@ func bindTarget(doc document, source string, op ports.Operation, args document) 
 		}
 		doc["task_id"] = id
 	}
+	if op == ports.OpReceipts {
+		if doc["parent_id"] != args["task_id"] || doc["consumer"] != args["consumer"] {
+			return contract.Error(ports.ErrBindingChanged, nil)
+		}
+		if id := args["receipt_id"]; id != nil {
+			receipt, _ := doc["receipt"].(document)
+			if receipt == nil || receipt["receipt_id"] != id {
+				return contract.Error(ports.ErrBindingChanged, nil)
+			}
+			bindRef(receipt, source)
+		}
+		bindRows(doc["receipts"], source)
+	}
 	if op == ports.OpTaskSurface {
 		row, _ := doc["task"].(document)
 		if row == nil || row["task_id"] != args["task_id"] && row["task_id"] != args["child_task_id"] {

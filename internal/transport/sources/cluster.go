@@ -23,6 +23,7 @@ import (
 type ClusterReader struct {
 	view      ports.SHA256
 	Principal ports.PrincipalID
+	DSH       ports.DSHSessionID
 	MCP       bool
 	Board     bool
 	ID        ports.ClusterID
@@ -120,6 +121,7 @@ func (c *ClusterReader) getWithControlHealth(ctx context.Context, path string, o
 		req.Header.Set("ATO-Task-Principal", string(c.Principal))
 		if c.MCP && op == ports.OpStatus {
 			req.Header.Set("ATO-Status-Format", "mcp-v1")
+			c.attachDSH(req)
 		}
 		if c.Board && op != "" && op != ports.OpList {
 			req.Header.Set("ATO-Board-Read", "v1")

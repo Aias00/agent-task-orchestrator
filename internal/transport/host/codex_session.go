@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 func verifyCodexSession(ctx context.Context, home, id string) (bool, error) {
@@ -174,4 +176,44 @@ func SubmissionOrigin(ctx context.Context, caller ports.Caller) (ports.Submissio
 		}
 	}
 	return origin, nil
+}
+
+func (l Layout) submissionOriginPolicy(ctx context.Context, caller ports.Caller, repo ports.Repository, origin ports.SubmissionOrigin) ports.InterventionDelivery {
+	delivery := ports.InterventionDelivery{Destination: "workbench", State: ports.NoticeUnsupported, Reason: "ORIGIN_SESSION_UNVERIFIED"}
+	if origin.SessionID == nil {
+		return delivery
+	}
+	switch origin.Kind {
+	case "dsh":
+		if caller.Origin != ports.OriginMCP || !caller.DSHSession.Valid() || string(caller.DSHSession) != *origin.SessionID || !auth.PolicyCurrent(ctx) {
+			return delivery
+		}
+		delivery.Destination = "origin_dsh_inbox"
+	case "codex":
+		target := strings.ToLower(*origin.SessionID)
+		if !submissionUUID.MatchString(target) {
+			return delivery
+		}
+		verified, err := verifyCodexSession(ctx, privateHome("CODEX_HOME", ".codex"), target)
+		if err != nil || !verified {
+			return delivery
+		}
+		delivery.Destination = "origin_codex"
+		if queue, err := queueSender(l); err != nil || queue == nil || (provider.Adapter{}).ResolveExecutable(ports.ProviderCodex) == "" {
+			delivery.Reason = "ORIGIN_QUEUE_UNAVAILABLE"
+			return delivery
+		}
+	}
+	policy, err := l.ParentNotificationPolicy(ctx, repo)
+	switch {
+	case err != nil:
+		delivery.Reason = "NOTIFICATION_POLICY_UNAVAILABLE"
+	case !policy.Enabled:
+		delivery.State, delivery.Reason = ports.NoticeMuted, "NOTIFICATIONS_DISABLED"
+	case slices.Contains(policy.Muted, repo.Key):
+		delivery.State, delivery.Reason = ports.NoticeMuted, "REPOSITORY_MUTED"
+	default:
+		delivery.State, delivery.Reason = ports.NoticeAvailable, ""
+	}
+	return delivery
 }

@@ -68,24 +68,44 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		return waitFlags(ctx, opts.withDefaults(), argv[1:]), true
 	case "trace":
 		return traceFlags(ctx, opts.withDefaults(), argv[1:]), true
-	case "decision-receipt":
-		if slices.ContainsFunc(argv[1:], func(arg string) bool {
-			key, value, assigned := strings.Cut(arg, "=")
-			if key == "--source" || key == "-source" {
-				return true
-			}
-			if !assigned {
-				value = arg
-			}
-			_, err := sources.ParseRef(value)
-			return err == nil
-		}) {
+	case "decision-receipt", "receipts":
+		if routedReceipt(argv[1:]) {
 			return runTaskCommand(ctx, opts.withDefaults(), argv), true
 		}
 		return 0, false
 	default:
 		return 0, false
 	}
+}
+
+// A consumer key may itself be a valid qualified task reference.
+func routedReceipt(args []string) bool {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		if _, err := sources.ParseRef(args[0]); err == nil {
+			return true
+		}
+		args = args[1:]
+	}
+	for len(args) > 0 {
+		key, value, assigned := strings.Cut(args[0], "=")
+		args = args[1:]
+		switch key {
+		case "--source", "-source":
+			return true
+		case "--task-id", "-task-id", "--child-task-id", "-child-task-id":
+			if !assigned && len(args) > 0 {
+				value, args = args[0], args[1:]
+			}
+			if _, err := sources.ParseRef(value); err == nil {
+				return true
+			}
+		case "--consumer", "-consumer":
+			if !assigned && len(args) > 0 {
+				args = args[1:]
+			}
+		}
+	}
+	return false
 }
 
 // Run parses argv and either starts a listener or dispatches a single operation.
@@ -167,7 +187,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	control := catalog.SourceControl(mapCommand(argv[0]))
 	if control {
 		controlSelector(fs, "source", "configured task source ID", &selected)
-	} else if argv[0] == "decision-receipt" || registry != "" && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
+	} else if argv[0] == "decision-receipt" || argv[0] == "receipts" {
+		fs.StringVar(&selected, "source", "", "configured task source ID")
+	} else if registry != "" && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
 		fs.StringVar(&selected, "source", "", "configured task source ID")
 		if argv[0] != "status" {
 			fs.StringVar(&node, "node", "", "filter controller tasks or action items by execution node")
@@ -406,7 +428,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		}
 		return callSourceControl(ctx, opts, op, args)
 	}
-	if op == ports.OpDecisionReceipt && (flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":")) {
+	if (op == ports.OpDecisionReceipt || op == ports.OpReceipts) && explicitSource {
 		return querySources(ctx, opts, registry, selected, op, args, false)
 	}
 	if registry != "" && !flags["config"] && (op == ports.OpList || op == ports.OpStatus || op == ports.OpActionItems || op == ports.OpInbox) {

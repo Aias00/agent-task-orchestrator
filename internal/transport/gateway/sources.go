@@ -81,7 +81,7 @@ func (g *Gateway) sourceQuery(ctx context.Context, c ports.Caller, op ports.Oper
 			continue
 		}
 		binding, _ := contract.Digest([]any{policy, remote.Origin, remote.Token})
-		reader := &sources.ClusterReader{ID: ports.ClusterID(remote.ID), Origin: remote.Origin, Token: remote.Token, Client: remote.Client, Principal: p.Name, Board: boardRequest(ctx), MCP: q.MCP}
+		reader := &sources.ClusterReader{ID: ports.ClusterID(remote.ID), Origin: remote.Origin, Token: remote.Token, Client: remote.Client, Principal: p.Name, Board: boardRequest(ctx), MCP: q.MCP, DSH: c.DSHSession}
 		set = append(set, sources.Source{ID: remote.ID, Authority: ports.ClusterAuthority, Reader: reader}.BindPolicy(binding))
 	}
 	if len(set) == 0 {

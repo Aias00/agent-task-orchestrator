@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -14,6 +15,20 @@ import (
 )
 
 type cliSourcesKey struct{}
+type submissionWarningKey struct{}
+
+// WithSubmissionWarning carries a submitter-side diagnostic only as far as
+// the local response. The controller never receives a CLI session ID.
+func WithSubmissionWarning(ctx context.Context, origin ports.SubmissionOrigin) context.Context {
+	if origin.Kind != "codex" {
+		return ctx
+	}
+	reason := ports.ErrorCode("ORIGIN_SESSION_UNVERIFIED")
+	if origin.SessionID != nil {
+		reason = "ORIGIN_ON_SUBMITTING_HOST"
+	}
+	return context.WithValue(ctx, submissionWarningKey{}, reason)
+}
 
 type cliSources struct {
 	registry *auth.TaskSources
@@ -110,6 +125,27 @@ func (g *Gateway) sourceControl(ctx context.Context, caller ports.Caller, op por
 		p.Name = ""
 	}
 	client := sources.ClusterReader{ID: ports.ClusterID(peer.ID), Origin: peer.Origin, Token: peer.Token, Client: peer.Client,
-		Principal: p.Name, MCP: caller.Origin == ports.OriginMCP, Board: boardRequest(ctx)}
-	return client.Control(ctx, op, selection.Args), true
+		Principal: p.Name, MCP: caller.Origin == ports.OriginMCP, Board: boardRequest(ctx), DSH: caller.DSHSession}
+	result := client.Control(ctx, op, selection.Args)
+	if result.OK && (op == ports.OpSubmit || op == ports.OpValidate) {
+		reason, _ := ctx.Value(submissionWarningKey{}).(ports.ErrorCode)
+		var doc map[string]json.RawMessage
+		if json.Unmarshal(result.Data, &doc) == nil && doc != nil {
+			var delivery ports.InterventionDelivery
+			_ = json.Unmarshal(doc["intervention_destination"], &delivery)
+			if delivery.State == "" || delivery.Reason == "NO_ORIGIN_DESTINATION" && reason != "" {
+				if reason == "" {
+					reason = "NO_ORIGIN_DESTINATION"
+				}
+				doc["intervention_destination"], _ = json.Marshal(ports.InterventionDelivery{Destination: "workbench", State: ports.NoticeUnsupported, Reason: reason})
+				doc["intervention_next_step"], _ = json.Marshal(interventionNextStep)
+				result.Data, _ = json.Marshal(doc)
+			} else if reason != "" && delivery.State == ports.NoticeAvailable {
+				doc["intervention_submitter_warning"], _ = json.Marshal(reason)
+				doc["intervention_next_step"], _ = json.Marshal(interventionNextStep)
+				result.Data, _ = json.Marshal(doc)
+			}
+		}
+	}
+	return result, true
 }

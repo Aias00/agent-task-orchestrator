@@ -361,3 +361,68 @@ submission and keeps the original destination and request key for retries.
 Read the original task, trace or decision receipt there, or replay the same
 request at that owner. A controller or node outage never selects another
 authority or node.
+
+## Blocker notifications and receipts
+
+Validation and submission include `intervention_destination`. When the
+origin or an existing subscription is unavailable, `intervention_next_step`
+points to My inbox in the workbench and `ato inbox --aggregate` for questions,
+manual acceptance and reconciliation. For a blocker with no open action, use
+`ato status "team:$TASK_ID"` with the task's original source qualifier. A preflight
+reports the origin for the proposed submission. On receipt replay, the owner
+can also see an existing authorized route for the admitted task. A route
+marked `available` is eligible under the current policy. The notification
+outbox records the later delivery result. An available subscription can coexist
+with `intervention_origin_warning` or `intervention_submitter_warning` when
+the originating session could not be verified.
+
+A local Codex CLI binds its origin after matching the thread in the
+submitting process's `CODEX_HOME` index and rollout. A missing index, missing
+rollout or mismatched thread reports `ORIGIN_SESSION_UNVERIFIED`.
+A verified CLI thread on the submitting host reports
+`ORIGIN_ON_SUBMITTING_HOST` for a remote submission that lacks an eligible
+controller destination. The remote execution node's Codex environment is
+unrelated to the submitting session. To enable push delivery there, use the
+owning controller's existing notification subscription interface with an
+authorized destination. Submission retries retain the first admission's
+origin.
+
+For a routed MCP parent submission, the controller uses its authenticated
+principal's DSH registration after checking it matches the submitting
+gateway's registration for the same principal. The registered client can
+pull current parent exceptions through routed `ato_status`. Registration
+changes are checked on every read. Unverified or changed registrations
+leave the task accessible through the ordinary authorized task inbox.
+
+The owning service retains subscriptions, mute settings and delivery
+receipts. A rolled-up parent blocker and its visible triggering member share
+an `incident_id` derived from the visible execution selected by the checkpoint.
+An actionable review-budget question for that run shares the same reservation.
+If a member settles before the scheduler records its blocker, the question is
+visible in the inbox immediately. Subscription delivery waits for the checkpoint
+so the first attempt respects the original session and the shared reservation.
+The question route retains the authorized occurrence link. Answering it closes
+that occurrence. A new blocked run owns a separate reservation.
+
+The policy check uses the admitted node's repository binding, including on
+replay and the last check before sending. Native Codex delivery gets priority
+while its current outbox row is eligible, in progress, confirmed or uncertain.
+If target verification fails before a send, an existing authorized subscription
+can deliver after the target recovers. The outbox allows one attempted push per
+incident, channel and destination. A send
+with an unconfirmed result retains its reservation. The current route,
+stop fence and bound occurrence must still pass verification before the
+Observer or an authorized channel consumer sends. Waiting dependencies
+retain their own execution states.
+
+Use a qualified task ID when reading or acknowledging parent receipts.
+
+```sh
+ato receipts "team:$PARENT_ID" --consumer "$CONSUMER"
+ato receipt-ack "team:$PARENT_ID" --consumer "$CONSUMER" --cursor "$CURSOR" --receipt-id "$RECEIPT"
+```
+
+The MCP equivalents are `ato_receipts` and `ato_receipt_ack`. Acknowledgement
+advances the named consumer's cursor in the parent ledger. Sending,
+reading and acknowledging have separate receipts from answering or
+approving. Resume uses its own authorized command after a decision.

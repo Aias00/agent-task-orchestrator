@@ -281,7 +281,10 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		repo, _ := args["repo"].(string)
 		spec, _ := json.Marshal(args["spec"])
 		receipt, err := g.Backend.coreQueries().Validate(ctx, caller, sourceFromArgs(ports.RepoAlias(repo), spec, args))
-		return receipt.Preview, err
+		if err != nil {
+			return nil, err
+		}
+		return g.PresentValidation(ctx, caller, receipt), nil
 	case ports.OpSubmit:
 		if g.Backend.coreCommands() == nil {
 			return nil, missing("TaskCommands")
@@ -300,10 +303,10 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		receipt, err := g.Backend.coreCommands().Submit(ctx, caller, req)
 		ports.BindIngress(ctx, receipt.Task, receipt.RunID, receipt.Command)
-		if caller != auth.LocalCaller() && repo == "" {
-			receipt.Task.Repository = ports.Repository{}
+		if err != nil {
+			return nil, err
 		}
-		return g.PresentSubmission(ctx, receipt), err
+		return g.presentSubmission(ctx, caller, receipt, caller != auth.LocalCaller() && repo == ""), nil
 	case ports.OpList:
 		req := ports.ListRequest{}
 		if ctx.Value(sourceViewKey{}) == true {

@@ -162,12 +162,13 @@ type DrainRequest struct {
 }
 
 type SubmissionReceipt struct {
-	Task     TaskBinding
-	RunID    *RunID
-	Command  *CommandID
-	Children []TaskBinding
-	Final    *TaskBinding
-	Detail   JSONDocument // Versioned transport-specific data such as foreground completion.
+	Task                   TaskBinding
+	RunID                  *RunID
+	Command                *CommandID
+	Children               []TaskBinding
+	Final                  *TaskBinding
+	Detail                 JSONDocument // Versioned transport-specific data such as foreground completion.
+	InterventionRepository *Repository  `json:"-"`
 }
 
 type ControlReceipt struct {
@@ -571,9 +572,10 @@ type ServiceHealth interface {
 }
 
 type ValidationReceipt struct {
-	Spec    *FrozenSpec
-	Parent  *ParentDefinition
-	Preview JSONDocument // Existing authorized preview per surface and topology.
+	Spec                   *FrozenSpec
+	Parent                 *ParentDefinition
+	Preview                JSONDocument // Existing authorized preview per surface and topology.
+	ParentOriginRepository *Repository  `json:"-"` // Private policy lookup for a redacted parent preview.
 }
 
 const OpDecisionReceipt Operation = "decision_receipt"
