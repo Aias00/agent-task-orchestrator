@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -27,6 +27,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/sources"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
@@ -184,7 +185,7 @@ func (s *Service) wrapMCP(next http.Handler, build func(*gateway.Gateway, auth.C
 			http.Error(w, "MCP service unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		handler.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r.WithContext(auth.WithLiveConfig(r.Context(), s.currentConfig)))
 	})
 }
 
@@ -227,6 +228,7 @@ func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result)
 }
 
 func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath string, metricsHandler http.Handler) {
+	r = r.WithContext(auth.WithLiveConfig(r.Context(), s.currentConfig))
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/health":
 		s.health(w, r)
@@ -239,15 +241,26 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath stri
 		return
 	}
 	matched, ok := matchRoute(r.Method, r.URL.Path, s.routes)
+	if r.Method == http.MethodGet && r.URL.Path == executionBoardRoute.Path && s.requestConfig(r.Context()).ExecutionBoardEnabled {
+		p, _ := auth.PrincipalFromContext(r.Context())
+		if p.TaskSources != nil || p.Authority == ports.ClusterAuthority && r.Header.Get("ATO-Task-Principal") != "" {
+			matched, ok = matchedRoute{route: executionBoardRoute}, true
+		}
+	}
 	if !ok {
 		res := envelope.Fail(ports.ErrNotFound, "", nil)
 		s.writeAndRecord(w, res, 0, "other", 0)
 		return
 	}
-	s.serveOperation(w, r, matched, false)
+	asBoard := r.Header.Get("ATO-Board-Read") == "v1"
+	if asBoard && (!s.requestConfig(r.Context()).ExecutionBoardEnabled || r.Header.Get("ATO-Task-Principal") == "" || !boardTaskOperation(matched.route.Operation, false) || !catalog.SourceRead(matched.route.Operation)) {
+		write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+		return
+	}
+	s.serveOperation(w, r, matched, asBoard, false)
 }
 
-func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched matchedRoute, board bool) {
+func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched matchedRoute, board, workbench bool) {
 	start := time.Now()
 	rt := matched.route
 	principal, ok := auth.PrincipalFromContext(r.Context())
@@ -256,7 +269,86 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		s.writeAndRecord(w, res, 0, string(rt.Operation), time.Since(start))
 		return
 	}
+	forwarded := r.Header.Get(sources.ControlSourceHeader)
+	boardControl := r.Header.Get(sources.BoardControlHeader)
+	if forwarded != "" || boardControl != "" {
+		route, supported := catalog.SourceControlRoute(rt.Operation)
+		if !supported || route.Method != rt.Method || principal.Authority != ports.ClusterAuthority ||
+			!contract.ValidAlias(forwarded) || len(r.Header.Values(sources.ControlSourceHeader)) != 1 {
+			write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			return
+		}
+		if boardControl != "" {
+			cfg := s.requestConfig(r.Context())
+			if boardControl != "v1" || len(r.Header.Values(sources.BoardControlHeader)) != 1 ||
+				r.Header.Get("ATO-Task-Principal") == "" || !cfg.ExecutionBoardEnabled ||
+				rt.Operation != ports.OpNodes && (!cfg.ExecutionBoardActions ||
+					rt.Operation != ports.OpSubmit && !boardTaskOperation(rt.Operation, true)) {
+				write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+				return
+			}
+			board = true
+		}
+		if !principal.HasScope(rt.Operation) {
+			write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			return
+		}
+		if s.Gateway.Backend.Health == nil {
+			write(w, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+			return
+		}
+		health, err := s.Gateway.Backend.Health.Health(r.Context(), auth.NetworkCaller(principal, ports.OriginREST, principal.Authority))
+		if err != nil {
+			write(w, envelope.FromError(err))
+			return
+		}
+		if health.Authority != ports.ClusterAuthority || health.Cluster == nil || string(*health.Cluster) != forwarded || health.Status != "ready" {
+			write(w, envelope.Fail(ports.ErrBindingChanged, "", nil))
+			return
+		}
+		if !auth.PolicyCurrent(r.Context()) {
+			write(w, envelope.Fail(ports.ErrStaleRequest, "", nil))
+			return
+		}
+		w.Header().Set(sources.ControlSourceHeader, forwarded)
+	}
+	if expected := r.Header.Get("ATO-Task-Principal"); expected != "" {
+		if principal.Authority != ports.ClusterAuthority || len(r.Header.Values("ATO-Task-Principal")) != 1 || expected != string(principal.Name) ||
+			forwarded == "" && (!catalog.SourceRead(rt.Operation) || rt.Method != http.MethodGet) {
+			write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			return
+		}
+		if raw := r.Header.Get(auth.BoardAccessHeader); raw != "" {
+			ceiling, valid := auth.ParseBoardAccess(raw)
+			if !board || !valid || len(r.Header.Values(auth.BoardAccessHeader)) != 1 {
+				write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+				return
+			}
+			r = r.WithContext(auth.WithBoardAccess(r.Context(), ceiling))
+			w.Header().Set(auth.BoardAccessHeader, raw)
+		}
+		w.Header().Set("ATO-Task-Principal", expected)
+		if rt.Operation == ports.OpExecutionBoard {
+			generation := s.requestConfig(r.Context()).Generation()
+			raw, _ := json.Marshal([]any{principal.Name, principal.Token, principal.Scopes, principal.Repos, generation})
+			w.Header().Set("ATO-Board-View", string(contract.SHA256(raw)))
+		}
+	}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
+	// Only the authenticated controller read may request the narrower MCP
+	// status projection. The transport itself remains REST for ingress.
+	if rt.Operation == ports.OpStatus && r.Header.Get("ATO-Task-Principal") != "" && r.Header.Get("ATO-Status-Format") == "mcp-v1" {
+		caller.Origin = ports.OriginMCP
+		w.Header().Set("ATO-Status-Format", "mcp-v1")
+	}
+	if r.Header.Get("ATO-Task-Principal") != "" && (caller.Origin == ports.OriginMCP ||
+		forwarded != "" && (rt.Operation == ports.OpSubmit || rt.Operation == ports.OpValidate)) {
+		reg := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
+		headers := r.Header.Values(sources.DSHRegistrationHeader)
+		if len(headers) == 1 && reg.DSHSession.Valid() && headers[0] == sources.DSHRegistration(reg.DSHSession) {
+			caller = reg
+		}
+	}
 	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	var args map[string]any
 	var err error
@@ -264,6 +356,19 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		err = &ports.APIError{Code: ports.ErrForbidden}
 	} else {
 		args, err = s.parseRequest(r, rt, matched.vars)
+	}
+	// Remote placement from the collaboration URL also requires both
+	// controllers' workbench permissions. Native collaboration keeps its scope.
+	if _, explicitNode := args["node"]; err == nil && workbench && rt.Operation == ports.OpSubmit &&
+		(explicitNode || principal.Authority == ports.ClusterAuthority) {
+		cfg := s.requestConfig(r.Context())
+		if !cfg.ExecutionBoardEnabled || !cfg.ExecutionBoardActions || !principal.HasScope(rt.Operation) {
+			err = &ports.APIError{Code: ports.ErrForbidden}
+		}
+		board = true
+	}
+	if err == nil && forwarded != "" {
+		err = sources.CheckControlBinding(rt.Operation, args)
 	}
 	if err == nil && board && rt.Operation == ports.OpSubmit {
 		if repo, _ := args["repo"].(string); repo == "" {
@@ -294,15 +399,23 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	}
 	ctx, cancel := context.WithTimeout(traceCtx, timeout)
 	defer cancel()
+	if forwarded != "" {
+		ctx = auth.WithSourceControl(ctx)
+	}
 	if board && rt.Operation == ports.OpActionItems {
 		args["questions_only"] = true
+	}
+	if rt.Operation == ports.OpExecutionBoard && r.Header.Get("ATO-Task-Principal") != "" ||
+		rt.Operation == ports.OpActionItems && r.Header.Get("ATO-Action-View") == "v1" ||
+		rt.Operation == ports.OpList && r.Header.Get("ATO-List-View") == "v1" {
+		ctx = gateway.WithSourceView(ctx)
 	}
 	var sequence ports.Revision
 	if rt.Operation == ports.OpExecutionBoard {
 		sequence = s.nextBoardSequence()
 	}
 	switch rt.Operation {
-	case ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+	case ports.OpSubmit, ports.OpValidate, ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
 		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
 	}
 	call := s.Gateway.Call
@@ -310,7 +423,11 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		call = s.Gateway.CallBoard
 	}
 	res := call(ctx, caller, rt.Operation, args)
-	if res.OK && board && !catalog.RequiresRequestKey(rt.Operation) &&
+	sourceRead := catalog.SourceRead(rt.Operation) && (principal.TaskSources != nil || r.Header.Get("ATO-Task-Principal") != "")
+	if sourceRead {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	if res.OK && (board && !catalog.RequiresRequestKey(rt.Operation) || sourceRead) &&
 		s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
 		res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 	}
@@ -360,6 +477,9 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			value := vals[0]
 			args[key] = value
 			switch {
+			case rt.Operation == ports.OpStatus && r.Header.Get("ATO-Status-Format") == "mcp-v1" && r.Header.Get("ATO-Task-Principal") != "" &&
+				(key == "command_limit" || key == "command_cursor"):
+				args[key] = json.Number(value)
 			case (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit"):
 				args[key] = json.Number(value)
 			case value == "true" || value == "false":
@@ -370,7 +490,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 		}
 		return args, nil
 	}
-	if len(r.URL.Query()) > 0 {
+	if r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) > 1 {
 		return nil, &ports.APIError{Code: ports.ErrUsage}
 	}
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
@@ -436,6 +556,27 @@ func (s *Service) health(w http.ResponseWriter, r *http.Request) {
 		s.recordTelemetry("health", envelope.HTTPStatus(res), time.Since(start), errCode)
 		return
 	}
+	if expected := r.Header.Get(sources.ControlSourceHeader); expected != "" {
+		name := r.Header.Get("ATO-Task-Principal")
+		if principal.Authority != ports.ClusterAuthority || !contract.ValidAlias(expected) ||
+			len(r.Header.Values(sources.ControlSourceHeader)) != 1 ||
+			name != "" && (name != string(principal.Name) || len(r.Header.Values("ATO-Task-Principal")) != 1) {
+			write(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			return
+		}
+		if view.Authority != ports.ClusterAuthority || view.Cluster == nil || string(*view.Cluster) != expected || view.Status != "ready" {
+			write(w, envelope.Fail(ports.ErrBindingChanged, "", nil))
+			return
+		}
+		if !auth.PolicyCurrent(r.Context()) {
+			write(w, envelope.Fail(ports.ErrStaleRequest, "", nil))
+			return
+		}
+		w.Header().Set(sources.ControlSourceHeader, expected)
+		if name != "" {
+			w.Header().Set("ATO-Task-Principal", name)
+		}
+	}
 	res := envelope.OK(view)
 	write(w, res)
 	s.recordTelemetry("health", envelope.HTTPStatus(res), time.Since(start), "")
@@ -469,7 +610,7 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request, basePath strin
 		s.recordTelemetry("openapi", envelope.HTTPStatus(res), time.Since(start), ports.ErrAuthRequired)
 		return
 	}
-	doc, err := openAPIDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority)
+	doc, err := surfaceDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority, principal.TaskSources != nil, principal.TaskSources != nil && s.requestConfig(r.Context()).ExecutionBoardEnabled)
 	if err != nil {
 		res := envelope.FromError(err)
 		write(w, res)
@@ -501,6 +642,10 @@ func (s *Service) writeAndRecord(w http.ResponseWriter, res envelope.Result, sta
 }
 
 func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool) (map[string]any, error) {
+	return surfaceDocument(ops, cluster, false, false)
+}
+
+func surfaceDocument(ops map[ports.Operation]catalog.OperationMeta, cluster, unified, board bool) (map[string]any, error) {
 	operations, err := contract.Operations(cluster, false)
 	if err != nil {
 		return nil, err
@@ -508,9 +653,17 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 	schemas := make(map[ports.Operation]json.RawMessage)
 	for _, operation := range operations {
 		schemas[operation.Operation] = operation.Schema
+		if unified {
+			schemas[operation.Operation] = catalog.SourceSchema(operation.Operation, operation.Schema)
+		}
 	}
 	paths := map[string]any{}
-	for _, rt := range catalog.RoutesFor(ops) {
+	routes := catalog.RoutesFor(ops)
+	if board {
+		routes = append(routes, executionBoardRoute)
+		schemas[ports.OpExecutionBoard] = catalog.SourceSchema(ports.OpExecutionBoard, nil)
+	}
+	for _, rt := range routes {
 		if catalog.IsWorkerVersionOperation(rt.Operation) && !cluster {
 			continue
 		}

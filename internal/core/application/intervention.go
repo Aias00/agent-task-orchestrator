@@ -2,12 +2,49 @@ package application
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 type taskNotificationRoutes interface {
 	TaskNotificationRoutes(context.Context, ports.PrincipalID, ports.TaskID, string, int) ([]ports.NotificationRoute, error)
+}
+
+// SubmissionDestination reports an existing route for the admitted task. It
+// leaves subscription creation and delivery attempts to their usual entry points.
+func (s BoardNotifications) SubmissionDestination(ctx context.Context, c ports.Caller, task ports.TaskID) (ports.InterventionDelivery, bool) {
+	ledger, ok := s.Store.(taskNotificationRoutes)
+	if !ok {
+		return ports.InterventionDelivery{}, false
+	}
+	for after := ""; ; {
+		routes, err := ledger.TaskNotificationRoutes(ctx, c.Principal, task, after, notificationPageSize)
+		if err != nil || len(routes) == 0 {
+			return ports.InterventionDelivery{}, false
+		}
+		for _, route := range routes {
+			if route.Root != task || !slices.Contains(route.Events, ports.BoardNoticeBlocked) {
+				continue
+			}
+			card, _, err := s.current(ctx, c, route)
+			if err != nil || route.Channel == ports.ChannelCodex && (s.CodexReady == nil || !s.CodexReady(ctx, route.Target)) {
+				continue
+			}
+			reason, err := s.deliveryDelay(ctx, c, route, card, ports.BoardNotice{Kind: ports.BoardNoticeBlocked})
+			if err != nil || reason != "" {
+				continue
+			}
+			active, err := s.Store.NotificationRoutesActive(ctx, c.Principal, route.Channel, []string{route.ID})
+			if err == nil && active && (s.PolicyCurrent == nil || s.PolicyCurrent(ctx)) {
+				return ports.InterventionDelivery{Destination: string(route.Channel), State: ports.NoticeAvailable, RouteID: route.ID}, true
+			}
+		}
+		if len(routes) < notificationPageSize {
+			return ports.InterventionDelivery{}, false
+		}
+		after = routes[len(routes)-1].ID
+	}
 }
 
 // Intervention reads receipts only for the caller's current routes and the
@@ -27,6 +64,21 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 	}
 	result := *out
 	result.Deliveries = append([]ports.InterventionDelivery{}, out.Deliveries...)
+	if card.Kind == ports.ParentTask && s.ParentOrigin != nil && card.Intervention == nil && s.Board != nil {
+		group, err := s.Board.Group(ctx, c, card.RootTaskID)
+		if err == nil && group.Root.TaskID == card.TaskID && group.Root.RawStatus == card.RawStatus && !group.Root.StopFence {
+			_, binding := boardBlockerIncident(group, group.Root)
+			if binding != nil {
+				d, err := s.ParentOrigin(ctx, card.RootTaskID, *binding, "", c.Principal)
+				if err != nil {
+					return nil, err
+				}
+				if d.Destination != "" {
+					result.Deliveries = []ports.InterventionDelivery{d}
+				}
+			}
+		}
+	}
 	ledger, ok := s.Store.(taskNotificationRoutes)
 	if !ok || s.AuthorizeTarget == nil {
 		setInterventionNextStep(&result)
@@ -41,6 +93,14 @@ func (s BoardNotifications) Intervention(ctx context.Context, c ports.Caller, ca
 			if route.Root != card.RootTaskID || !s.AuthorizeTarget(ctx, c, route) ||
 				s.CanReadRoute != nil && !s.CanReadRoute(ctx, c, route) {
 				continue
+			}
+			if card.Kind == ports.ParentTask || card.TaskID != card.RootTaskID {
+				current, _, err := s.current(ctx, c, route)
+				if err != nil || current.RawStatus != card.RawStatus || !ports.Equal(current.RunID, card.RunID) ||
+					!ports.Equal(current.Generation, card.Generation) {
+					continue
+				}
+				card.BlockerIncident, card.BlockerBinding = current.BlockerIncident, current.BlockerBinding
 			}
 			events, _, err := boardNoticeEvents(route, card, nil)
 			if err != nil {
@@ -95,10 +155,12 @@ func (s BoardNotifications) interventionDelivery(ctx context.Context, c ports.Ca
 			return out, err
 		}
 		switch {
-		case delay == "ORIGIN_PREFERRED" || delay == "WATCHDOG_SAMPLE_STALE":
+		case delay == "ORIGIN_PREFERRED" || delay == "WATCHDOG_SAMPLE_STALE" || delay == "SAME_DESTINATION_INCIDENT":
 			out.State, out.Reason, out.At = ports.NoticeCancelled, delay, nil
 		case delay != "":
 			out.State, out.Reason, out.At = ports.NoticeMuted, delay, nil
+		case route.Channel == ports.ChannelCodex && card.BlockerBinding != nil && s.CodexReady != nil && !s.CodexReady(ctx, route.Target):
+			out.State, out.Reason = ports.NoticeUnsupported, "INVALID_NOTICE_TARGET"
 		case receipt.DeliveryIssue != "":
 			out.State, out.Reason = ports.NoticeUnsupported, receipt.DeliveryIssue
 		case receipt.State == ports.BoardNoticePending && route.Channel == ports.ChannelWorkbenchInbox:
@@ -129,6 +191,10 @@ func setInterventionNextStep(n *ports.InterventionNotice) {
 		case ports.NoticeUnqueued:
 			if d.Reason == "AWAITING_OBSERVER" {
 				n.NextStep = "Check the execution host Observer. The originating session is selected for this event."
+			}
+		case ports.NoticeCancelled:
+			if d.Reason == "SAME_DESTINATION_INCIDENT" {
+				n.NextStep = "Inspect the current blocker in the workbench. Delivery for this incident already entered the outbox for this destination."
 			}
 		}
 	}

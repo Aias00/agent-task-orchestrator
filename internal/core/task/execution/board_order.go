@@ -3,6 +3,7 @@ package execution
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"time"
 
@@ -35,6 +36,19 @@ func CompareBoardTasks(sort ports.ExecutionBoardSort, a, b ports.ExecutionPhaseF
 	default:
 		return cmp.Compare(a.TaskID, b.TaskID)
 	}
+}
+
+// BoardViewDigest covers the authorized roots before pagination, including
+// contributors that are empty or have no remaining continuation. The native
+// cursor scope incorporates the authority's effective grants and selectors.
+func BoardViewDigest[T any](scope []byte, order []byte, rows []T, facts func(T) ports.ExecutionPhaseFacts) ports.SHA256 {
+	digest := sha256.New()
+	enc := json.NewEncoder(digest)
+	_ = enc.Encode([]any{"board-view-v1", scope, order})
+	for _, row := range rows {
+		_ = enc.Encode(facts(row).TaskID)
+	}
+	return ports.SHA256(hex.EncodeToString(digest.Sum(nil)))
 }
 
 // BoardOrderDigest binds temporal continuations to the visible sort keys.

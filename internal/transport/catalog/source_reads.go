@@ -1,0 +1,70 @@
+package catalog
+
+import (
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+)
+
+// SourceSchema adds selectors only for enrolled callers. Native schemas
+// continue to validate the arguments after the source has been resolved.
+func SourceSchema(op ports.Operation, raw json.RawMessage) json.RawMessage {
+	if !SourceRead(op) && !SourceControl(op) && op != ports.OpNodes {
+		return raw
+	}
+	type object = map[string]any
+	var schema object
+	if op == ports.OpExecutionBoard {
+		props := object{}
+		for _, key := range []string{"node", "project_id", "display_phase", "responsible", "search", "sort", "cursor", "root_task_id", "member_cursor"} {
+			props[key] = object{"type": "string"}
+		}
+		for _, key := range []string{"assigned_to_me", "standalone_only"} {
+			props[key] = object{"type": "boolean"}
+		}
+		for _, key := range []string{"limit", "member_limit"} {
+			props[key] = object{"type": "integer", "minimum": 1}
+		}
+		schema = object{"type": "object", "properties": props, "additionalProperties": false}
+	} else if json.Unmarshal(raw, &schema) != nil {
+		return raw
+	}
+	props, ok := schema["properties"].(object)
+	if !ok {
+		return raw
+	}
+	description := "Select one configured task authority or all. Omit for native reads."
+	if SourceControl(op) {
+		description = "Select one configured authority. Task controls also accept a qualified task ID."
+	}
+	props["source"] = object{"type": "string", "description": description}
+	if op == ports.OpSubmit || op == ports.OpValidate {
+		props["node"] = object{"type": "string", "description": "Select a remote node. Use source:node when multiple controllers are configured."}
+		// Native requests retain their original spec variants. The remote
+		// authority validates the spec after the selected node is applied.
+		if native, ok := schema["oneOf"].([]any); ok {
+			for i, entry := range native {
+				native[i] = object{"allOf": []any{entry, object{"not": object{"required": []string{"node"}}}}}
+			}
+			props["spec"] = object{"type": "object"}
+			schema["oneOf"] = append(native, object{"required": []string{"node", "repo"}})
+		}
+	}
+	if op == ports.OpStatus {
+		props["command_cursor"] = object{"type": "integer", "minimum": 0, "maximum": int64(1<<63 - 1)}
+		props["command_limit"] = object{"type": "integer", "minimum": 1, "maximum": 100}
+	}
+	if op == ports.OpList || op == ports.OpActionItems {
+		props["node"] = object{"type": "string"}
+	}
+	if op == ports.OpList {
+		props["cursor"] = object{"type": "string", "minLength": 1}
+	}
+	for _, key := range []string{"task_id", "child_task_id", "parent_task_id", "root_task_id"} {
+		if props[key] != nil {
+			props[key] = object{"type": "string", "description": "Native task ID or source:task-id."}
+		}
+	}
+	out, _ := json.Marshal(schema)
+	return out
+}

@@ -18,10 +18,10 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
 // ExecutionBoard adapts the local task, parent and optional project databases.
@@ -508,7 +508,9 @@ func (b ExecutionBoard) boardPage(ctx context.Context, c ports.Caller, q ports.E
 		_, _ = mac.Write(order)
 		return hex.EncodeToString(mac.Sum(nil))
 	}
-	rootOrder := execution.BoardOrderDigest(q.Sort, groups, func(g boardGroup) ports.ExecutionPhaseFacts { return g.Root })
+	rootFacts := func(g boardGroup) ports.ExecutionPhaseFacts { return g.Root }
+	rootOrder := execution.BoardOrderDigest(q.Sort, groups, rootFacts)
+	out.ViewDigest = execution.BoardViewDigest(scope, rootOrder, groups, rootFacts)
 	start := 0
 	if cursor != "" {
 		index := slices.IndexFunc(groups, func(g boardGroup) bool {

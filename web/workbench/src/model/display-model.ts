@@ -30,7 +30,7 @@ export function displayPage(groups: Lane[], display: BrowserDisplay, inbox: bool
    const lanes = ordered.map((lane) => {
       let cards = lane.cards;
       if (!inbox && lane.kind === 'parent' && lane.root_matched !== false) {
-         parentSummaries.set(lane.root.task_id, lane.summary);
+         parentSummaries.set(lane.root.task_ref ?? lane.root.task_id, lane.summary);
          cards = [lane.root, ...cards];
       }
       cards = cards.filter((card) => {
@@ -48,7 +48,7 @@ export function displayPage(groups: Lane[], display: BrowserDisplay, inbox: bool
    if (group_by === 'parent') {
       sections = lanes.flatMap(({ lane, cards }) => {
          if (!cards.length) return [];
-         return [{ key: lane.kind === 'parent' ? lane.root_task_id : null, lane, cards }];
+         return [{ key: lane.kind === 'parent' ? lane.root_task_ref ?? lane.root_task_id : null, lane, cards }];
       });
    }
    if (group_by === 'project' || group_by === 'responsible') {

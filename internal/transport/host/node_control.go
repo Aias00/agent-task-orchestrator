@@ -120,7 +120,9 @@ func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding,
 		return nil, err
 	}
 	if saved == nil || saved.State != ports.EffectApplied {
-		if kind.StandaloneMaintenance() && saved == nil {
+		// Control admission precedes every recovery write. The task lock
+		// excludes an in-flight admission while the node journal is reconciled.
+		if (kind.StandaloneMaintenance() || kind == ports.CommandRecover) && saved == nil {
 			return &ports.ControlReceipt{Task: b, State: ports.EffectNotIssued}, nil
 		}
 		switch kind {

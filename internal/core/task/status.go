@@ -24,6 +24,7 @@ type StatusFacts struct {
 	NoProgressStreak        int
 	OpenQuestions           int
 	QuestionsKnown          bool
+	ReviewBudgetOpen        bool
 	Recoverable             bool
 	BlockedBy               []string
 	Dependencies            []ports.DependencyExplanation
@@ -102,7 +103,9 @@ func Explain(f StatusFacts) StatusExplanation {
 		}) {
 			phase, code = "dependency_wait", "DEPENDENCIES_PENDING"
 		}
-	case !terminal && (oneOf(status, "unknown", "dispatch_unknown", "reconciling", "stopping", "stop_requested") ||
+	case !terminal && (status == "waiting_input" && oneOf(f.Source, "cluster_snapshot", "parent_checkpoint", "node_read") &&
+		(!f.QuestionsKnown || f.OpenQuestions == 0 && !idle) ||
+		oneOf(status, "unknown", "dispatch_unknown", "reconciling", "stopping", "stop_requested") ||
 		state == "unknown" && (f.RunID != nil || f.HasExecution && !oneOf(status, "passed", "completed", "stopped", "awaiting_acceptance"))):
 		fallback := "EXECUTION_UNKNOWN"
 		if stopped {
@@ -119,6 +122,9 @@ func Explain(f StatusFacts) StatusExplanation {
 		} else if idle {
 			actions = []string{"resume"}
 		}
+	case f.ReviewBudgetOpen && f.OpenQuestions > 0 && oneOf(status, "blocked", "waiting_input"):
+		phase, responsible, review, actions = "waiting_human", "human", "awaiting_review_budget", []string{"inspect_inbox", "answer"}
+		code = "REVIEW_CHANGES_REQUESTED"
 	case f.OpenQuestions > 0 || oneOf(status, "waiting_input", "awaiting_acceptance"):
 		phase, responsible = "waiting_human", "human"
 		if status == "awaiting_acceptance" {
@@ -154,6 +160,11 @@ func Explain(f StatusFacts) StatusExplanation {
 		}
 	case f.StageID == "verify" || oneOf(raw, "CHECKS_FAILED", "CHECKS_REQUIRED", "GUARDRAIL_VIOLATION"):
 		phase, responsible, code = "host_checks", valueOr(f.VerificationResponsible, "execution_host"), valueOr(raw, "HOST_CHECKS_RUNNING")
+	case status == "blocked" && !active && (raw == "REVIEW_CHANGES_REQUESTED" || oneOf(f.StageID, "review", "review_rework")):
+		phase, responsible = "blocked", "operator"
+		if idle {
+			actions = append(actions, "resume")
+		}
 	case oneOf(f.StageID, "review", "review_rework") || oneOf(raw, "REVIEW_REQUIRED", "REVIEW_CHANGES_REQUESTED", "REVIEW_BLOCKED"):
 		phase, responsible, code = "review", "reviewer", valueOr(raw, "REVIEW_RUNNING")
 	case active && f.StageID != "":
@@ -171,6 +182,9 @@ func Explain(f StatusFacts) StatusExplanation {
 
 	if !terminal && f.Recoverable && state == "unknown" {
 		phase, responsible, actions = "unknown", "human", []string{"inspect_evidence", "recover"}
+	}
+	if phase == "review" && f.Current && active && f.StageID == "review" {
+		review = "reviewing"
 	}
 	if code == "AUTH_BLOCKED" {
 		code = "AUTH_EVIDENCE_UNKNOWN"

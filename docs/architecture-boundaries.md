@@ -39,6 +39,12 @@ Backend fields and its Core, board, and notification helpers. Validation,
 authorization, ingress receipts, and envelope encoding stay in transport.
 Presentation assembles public DTOs from authorized Core and control-plane views.
 
+The task source registry lives in transport. Joined reads use authorized
+projections. A routed control resolves one task authority before dispatch,
+then uses its existing command interface or authenticated controller route.
+The source registry owns no task state or command ledger. Controller admission
+continues to own placement, membership, occurrence and idempotency checks.
+
 | Gateway capability | Minimum injected interface | Main callers |
 | --- | --- | --- |
 | Project and issue mutations | `ports.ProjectCommands` | Workbench dispatch |
@@ -66,6 +72,16 @@ apply delivery policy hooks. Gateway code has no concrete application fallback.
 | Board grouping and insight projections | Optional execution-board service |
 | Notification routes, delivery attempts, and intervention policy | Optional notification service |
 | JSON envelopes, HTTP/MCP/CLI decoding, and ingress metadata | Transport adapters |
+
+## Cluster storage
+
+The controller and node proxy use the cluster authority interfaces for
+placement, command admission, input prefixes, and execution fences. The
+composition root selects an explicit database independently of node placement.
+The SQLite controller keeps controller receipts and checkpoints in a dedicated
+host-local file. Nodes keep their own execution state and journals. The
+PostgreSQL controller continues to own the shared multi-controller authority.
+[SQLite controller setup](sqlite-controller.md)
 
 ## Migration status
 

@@ -10,9 +10,151 @@ const mount = '/workbench/board/';
 const task = 'task-fixture';
 const run = 'run-fixture';
 
-const preparedScenarios = ['prepared rejection', 'prepared answer', 'run switch', 'permission revoked', 'other entry recorded'];
+const preparedScenarios = ['session replay', 'prepared rejection', 'prepared answer', 'prepared outage', 'run switch', 'permission revoked', 'other entry recorded'];
+const refreshScenarios = ['refresh inputs', 'refresh waiting', 'refresh reviewing', 'refresh run change', 'refresh revoked'];
 const inputScenarios = ['unresolved input', 'input after completion', 'changed input', 'input conflict', 'input rejection'];
-for (const scenario of ['original', 'refresh inputs', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios,
+const answerDowngradeScenarios = ['automatic answer downgrade', 'manual answer downgrade'];
+
+test('member input retry survives an unavailable board and is retired on permission loss', {
+   skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium',
+}, async (t) => {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/')
+      .replace('</head>', '<meta name="ato-board-session" content="same-login"><meta name="ato-board-actions" content="true"></head>');
+   const source = 'desk';
+   const root = { task_id: 'task-parent', root_task_id: 'task-parent', task_source: source, kind: 'parent', title: 'Fixture parent',
+      raw_status: 'running', display_phase: 'running', generation: 1, allowed_actions: ['inspect'] };
+   const states = [
+      ['blocked', 'awaiting_review_budget', 'blocked', 'Blocked / failed'],
+      ['waiting_input', 'awaiting_review_budget', 'needs_input', 'Needs an answer'],
+      ['running', 'reviewing', 'verifying', 'Verifying / reviewing'],
+   ];
+   for (const [status, review, phase, phaseLabel] of states) for (const expanded of [false, true]) {
+      await t.test(status + (expanded ? ' / parent' : ' / direct'), async (t) => {
+         const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+         t.after(() => browser.close());
+         const context = await browser.newContext({ locale: 'en-GB' });
+         const page = await context.newPage();
+         page.setDefaultTimeout(6000);
+         const keys = [], stored = new Map();
+         let available = true, permitted = true, snapshot = 1, runID = run;
+         const waitingForBudget = review === 'awaiting_review_budget';
+         await context.route(origin + '/**', async (route) => {
+            const req = route.request();
+            const url = new URL(req.url());
+            const path = url.pathname;
+            if (path.startsWith(mount + 'assets/')) {
+               return route.fulfill({ path: fileURLToPath(new URL(path.slice(mount.length), release)) });
+            }
+            if (!path.includes('/api/')) return route.fulfill({ contentType: 'text/html', body: html });
+            const session = req.headers()['ato-board-session'] ?? url.searchParams.get('board_session');
+            const headers = { 'ATO-Board-Session': 'same-login' };
+            const ok = (data) => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
+            const fail = (status, code) => route.fulfill({ headers, status, json: { ok: false, error: { code } } });
+            if (session !== 'same-login') return fail(401, 'AUTH_REQUIRED');
+            if (path.endsWith('/board/capabilities')) {
+               return ok({ can_act: permitted, can_control: permitted, can_answer: false, can_submit: false, task_sources: [source] });
+            }
+            const member = { ...root, task_id: task, kind: 'child', title: permitted ? 'Fixture member' : 'Read-only member',
+               run_id: runID, generation: 3, review, raw_status: status, display_phase: phase,
+               allowed_actions: permitted ? ['inspect', 'input_add'] : ['inspect'] };
+            if (path.endsWith('/execution-board')) {
+               if (!available) return fail(503, 'TEMPORARY_UNAVAILABLE');
+               return ok({ sources: [source], groups: [{ root, members: [member], summary: { child_count: 1, passed: 0 } }],
+                  filters: {}, assigned_count: 0, snapshot_sequence: snapshot });
+            }
+            const { task_id } = url.searchParams.get('child_task_id') === task ? member : root;
+            const binding = { task_id, task_source: source };
+            if (path.endsWith('/inputs') && req.method() === 'POST') {
+               assert.ok(path.endsWith('/tasks/' + root.task_id + '/inputs'));
+               assert.deepEqual(req.postDataJSON(), { child_task_id: task, text: 'same input' });
+               const key = req.headers()['idempotency-key'];
+               assert.ok(key);
+               keys.push(key);
+               if (!permitted) return fail(403, 'FORBIDDEN');
+               if (stored.has(key)) return ok(stored.get(key));
+               stored.set(key, { TaskID: task, ID: 'input-' + stored.size, Revision: stored.size + 1 });
+               return fail(409, 'REQUEST_UNRESOLVED');
+            }
+            if (path.endsWith('/inputs')) return ok({ ...binding, inputs: [], stored_revision: task_id === task ? stored.size : 0 });
+            if (path.endsWith('/activity/stream')) return fail(503, 'TEMPORARY_UNAVAILABLE');
+            if (path.endsWith('/activity')) return ok({ ...binding, events: [], has_more: false, summary: { status, review_trend: [] } });
+            if (path.endsWith('/trace')) return ok({ ...binding, run_id: runID, trace_version: 1, generation: member.generation, events: [] });
+            if (path.endsWith('/tasks/' + root.task_id)) {
+               if (task_id === root.task_id) return ok({ ...binding, role: 'parent', status: 'running', generation: root.generation });
+               return ok({ ...binding, role: 'child', parent_task_id: root.task_id, run_id: runID, generation: member.generation,
+                  child_key: member.title, status, pending_current: true, pending_restricted: waitingForBudget,
+                  ...(waitingForBudget ? { reason: 'REVIEW_CHANGES_REQUESTED' } : { pending: [] }),
+                  explanation: { review, evidence: { source: 'local_task', run_id: runID, at: 1700000000 } } });
+            }
+            return fail(404, 'NOT_FOUND');
+         });
+         await page.goto(origin + mount + 'tasks/' + root.task_id + (expanded ? '' : '/' + task) + '?source=' + source);
+         const button = (name) => page.getByRole('button', { name, exact: true });
+         if (expanded) await button('Frozen instructions and input revisions').click();
+         await page.getByText(phaseLabel, { exact: true }).first().waitFor();
+         const draft = page.getByRole('textbox', { name: 'Additional task input', exact: true });
+         const uncertain = page.getByText(/^The input may already be stored/);
+         const refresh = () => { snapshot++; return button('Refresh').click(); };
+         const retry = button('Retry original request');
+         async function uncertainInput() {
+            await draft.fill('same input');
+            await button('Append input').click();
+            await uncertain.waitFor();
+         }
+         async function outageRecovery() {
+            const sent = keys.length;
+            available = false;
+            await refresh();
+            await page.getByText(/Unavailable.*Current board summary/).waitFor();
+            await draft.waitFor({ state: 'detached' });
+            await retry.waitFor({ state: 'detached' });
+            await uncertain.waitFor({ state: 'detached' });
+            assert.equal(keys.length, sent);
+
+            available = true;
+            await refresh();
+            await retry.waitFor();
+            assert.equal(await draft.inputValue(), 'same input');
+         }
+         await uncertainInput();
+         await outageRecovery();
+         await retry.click();
+         await page.getByText('Stored input revision 1', { exact: true }).waitFor();
+         assert.deepEqual(keys, [keys[0], keys[0]]);
+         assert.equal(stored.size, 1);
+
+         await uncertainInput();
+         await outageRecovery();
+         permitted = false;
+         await refresh();
+         await page.getByText('Read-only member', { exact: true }).first().waitFor();
+         await draft.waitFor({ state: 'detached' });
+         await retry.waitFor({ state: 'detached' });
+         await uncertain.waitFor({ state: 'detached' });
+         permitted = true;
+         await refresh();
+         if (expanded) await page.getByText('Fixture member', { exact: true }).first().waitFor();
+         await draft.waitFor();
+         assert.equal(await draft.inputValue(), '');
+         assert.equal(await retry.count(), 0);
+         assert.equal(await uncertain.count(), 0);
+         assert.equal(keys.length, 3);
+
+         await uncertainInput();
+         runID = 'run-replacement';
+         await refresh();
+         await uncertain.waitFor({ state: 'detached' });
+         await draft.waitFor();
+         assert.equal(await draft.inputValue(), '');
+         assert.equal(await retry.count(), 0);
+         assert.equal(keys.length, 4);
+      });
+   }
+});
+
+for (const scenario of ['original', ...refreshScenarios, 'session draft', 'session tab', 'activity 404', 'activity missing', 'activity 401', 'activity 403', ...preparedScenarios, 'unresolved answer', 'unresolved resume', 'decision conflict', ...inputScenarios,
+   ...answerDowngradeScenarios,
    ...['codex', 'claude', 'cursor', 'pi', 'dsh'].map(kind => 'worker ' + kind)]) {
    test('task controls in Chromium / ' + scenario, {
       skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium',
@@ -23,7 +165,8 @@ async function checkTaskControls(scenario) {
    const { chromium } = await import(pathToFileURL(playwright).href);
    const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
    try {
-      const page = await browser.newPage({ locale: 'en-GB', viewport: { width: 1280, height: 900 } });
+      const context = await browser.newContext({ locale: 'en-GB', viewport: { width: 1280, height: 900 } });
+      const page = await context.newPage();
       page.setDefaultTimeout(6000);
       const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', mount + 'assets/');
       const writes = [];
@@ -33,24 +176,47 @@ async function checkTaskControls(scenario) {
       let inputReads = 0;
       let inputsUnavailable = false;
       let holdInputWrite;
-      const decision = { version: 1, receipt_id: 'decision', state: 'recorded', occurrence };
+      const answerDowngrade = answerDowngradeScenarios.includes(scenario);
+      let answerAllowed = true;
+      const decision = { version: 1, receipt_id: answerDowngrade ? 'private-receipt' : 'decision', state: 'recorded', occurrence };
       let enabled = true;
       let state = 'blocked';
       let question = true;
       let runID = run;
       let permissionRevoked = false;
+      let detailUnavailable = false;
       let delayedDetail;
       let releaseDetail;
+      const sessionCase = scenario.startsWith('session ');
+      const bound = sessionCase || answerDowngrade || preparedScenarios.includes(scenario) || scenario.startsWith('refresh ') ||
+         ['decision conflict', 'unresolved answer', 'unresolved resume'].includes(scenario);
+      let binding = 'page-a';
+      let staleRequests = 0;
+      let missingActivity = false;
+      let restored = false;
+      const activityDenial = Promise.withResolvers();
       let snapshot = 1;
       const currentOccurrence = () => runID === run ? occurrence : { ...occurrence, run_id: runID, occurrence_id: 'new-occurrence' };
-      await page.route(origin + '/**', async (route) => {
+      await context.route(origin + '/**', async (route) => {
          const req = route.request();
          const { pathname } = new URL(req.url());
-         const ok = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+         const headers = bound ? { 'ATO-Board-Session': binding } : {};
+         if (bound && pathname.includes('/api/')) {
+            const expected = req.headers()['ato-board-session'] ?? new URL(req.url()).searchParams.get('board_session');
+            if (expected !== binding) {
+               staleRequests++;
+               return route.fulfill({ status: 401, json: { ok: false, error: { code: 'AUTH_REQUIRED' } } });
+            }
+         }
+         const ok = (data) => route.fulfill({ headers, json: { schema_version: 1, ok: true, data } });
          const fail = (status, code) => route.fulfill({ status, json: { ok: false, error: { code } } });
          const control = { Task: { ID: task }, State: 'applied' };
+         if (answerDowngrade && pathname.endsWith('/board/capabilities')) {
+            return ok({ can_act: true, can_control: true, can_submit: true, can_answer: answerAllowed });
+         }
          if (pathname.endsWith('/decisions/occurrence')) {
             decisionReads++;
+            if (!answerAllowed) return fail(403, 'FORBIDDEN');
             if (scenario === 'decision conflict' || scenario === 'prepared rejection') return fail(404, 'NOT_FOUND');
             return ok(decision);
          }
@@ -59,7 +225,7 @@ async function checkTaskControls(scenario) {
             writes.push({ pathname, key: req.headers()['idempotency-key'], body });
             if (pathname.endsWith('/board/tasks')) return ok({ task_id: task });
             if (pathname.endsWith('/answer')) {
-               if (scenario === 'decision conflict') {
+               if (answerDowngrade || scenario === 'decision conflict') {
                   return fail(409, 'DECISION_CONFLICT');
                }
                if (scenario === 'prepared rejection' && writes.length > 2) {
@@ -71,7 +237,9 @@ async function checkTaskControls(scenario) {
                if (preparedScenarios.includes(scenario) && writes.length === 2) {
                   if (scenario === 'prepared rejection') { question = false; state = 'stopped'; }
                   if (scenario === 'prepared answer') delayedDetail = new Promise(resolve => { releaseDetail = resolve; });
+                  if (scenario === 'prepared outage') detailUnavailable = true;
                   if (scenario === 'run switch') { runID = 'run-replaced'; question = true; }
+                  if (scenario === 'session replay') binding = 'page-b';
                   if (scenario === 'permission revoked') permissionRevoked = true;
                   snapshot++;
                   return ok({ ...control, State: 'prepared' });
@@ -93,7 +261,7 @@ async function checkTaskControls(scenario) {
                if (scenario === 'input after completion') state = 'completed';
                return fail(409, 'REQUEST_UNRESOLVED');
             }
-            if (scenario === 'refresh inputs' && pathname.endsWith('/inputs')) {
+            if (scenario.startsWith('refresh ') && pathname.endsWith('/inputs')) {
                if (holdInputWrite) {
                   await holdInputWrite;
                   return fail(409, 'REQUEST_UNRESOLVED');
@@ -108,12 +276,13 @@ async function checkTaskControls(scenario) {
             const card = { task_id: task, root_task_id: task, run_id: runID, title: 'Browser fixture', kind: 'standalone',
                raw_status: state, display_phase: question ? 'needs_input' : state === 'completed' ? 'passed' : state,
                assigned_to_me: question, can_resume_after_answer: question && enabled,
-               questions: question ? [{ question_id: 'question', occurrence_id: currentOccurrence().occurrence_id }] : [],
+               questions: question && answerAllowed ? [{ question_id: 'question', occurrence_id: currentOccurrence().occurrence_id }] : [],
                allowed_actions: enabled && state !== 'completed'
                   ? question ? ['answer', 'stop', 'input_add'] : state === 'stopped' ? ['resume'] : ['resume', 'stop', 'input_add'] : ['inspect'] };
             return ok({ groups: [{ root: card, members: [], summary: {} }], filters: {}, assigned_count: Number(question && enabled), snapshot_sequence: snapshot });
          }
          if (pathname.endsWith('/repositories')) return ok({ repositories: [{ alias: 'demo' }] });
+         if (!answerAllowed && pathname.endsWith('/inbox')) return fail(403, 'FORBIDDEN');
          if (pathname.endsWith('/inbox')) return ok({ task_id: task, requests: [
             { request_id: 'question', task_id: task, question: 'Round 1 of 1. Latest review has 2 findings.', kind: 'review_budget', occurrence: currentOccurrence() },
          ] });
@@ -128,17 +297,39 @@ async function checkTaskControls(scenario) {
          }
          if (pathname.endsWith('/trace')) return ok({ task_id: task, run_id: runID, trace_version: 1, source_instance: 'fixture', events: [] });
          if (pathname.endsWith('/activity/stream')) return route.fulfill({ status: 503, body: '' });
+         if (pathname.endsWith('/activity') && scenario.startsWith('activity ')) {
+            if (restored) return ok({ task_id: task, summary: { status: state, current_action: 'Fresh activity', review_trend: [] }, events: [], has_more: false });
+            const status = await activityDenial.promise;
+            missingActivity = status === 404;
+            return fail(status, status === 401 ? 'AUTH_REQUIRED' : 'FORBIDDEN');
+         }
          if (pathname.endsWith('/activity')) return ok({ summary: { status: state, current_action: 'Review fixture', review_trend: [] }, events: [], has_more: false });
          if (pathname.includes('/api/')) {
             if (pathname.endsWith('/tasks/' + task)) {
+               if (missingActivity && scenario === 'activity 404') return fail(404, 'NOT_FOUND');
                if (permissionRevoked) return fail(403, 'FORBIDDEN');
+               if (detailUnavailable) return fail(503, 'TEMPORARY_UNAVAILABLE');
                if (delayedDetail) await delayedDetail;
+               if (scenario === 'refresh reviewing' && state === 'running') {
+                  return ok({ task_id: task, run_id: runID, status: state, role: 'standalone', input: { stored_revision: externalRevision },
+                     pending_current: true, review_state: 'reviewing', pending: [],
+                     explanation: { evidence: { source: 'local_task', run_id: runID, at: 1700000000 }, review: 'reviewing' } });
+               }
+               if (answerDowngrade || (scenario.startsWith('refresh ') && scenario !== 'refresh inputs') || scenario.startsWith('activity ') || preparedScenarios.includes(scenario) || ['decision conflict', 'unresolved answer', 'unresolved resume'].includes(scenario)) {
+                  const reason = 'REVIEW_CHANGES_REQUESTED';
+                  return ok({ task_id: task, run_id: runID, status: state, role: 'standalone', input: { stored_revision: externalRevision },
+                     reason, pending_current: true, review_state: question ? 'awaiting_review_budget' : undefined,
+                     explanation: { evidence: { source: 'local_task', run_id: runID, at: 1700000000 }, reason_code: reason },
+                     pending_restricted: answerAllowed ? undefined : true,
+                     pending: answerAllowed ? question ? [{ request_id: 'question', task_id: task, kind: 'review_budget', reason, occurrence: currentOccurrence() }] : [] : undefined });
+               }
                if (externalRevision) return ok({ task_id: task, run_id: runID, status: state, role: 'standalone', input: { stored_revision: externalRevision } });
             }
             return ok({ task_id: task, run_id: runID, status: state, role: 'standalone' });
          }
          if (pathname.startsWith(mount + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(pathname.slice(mount.length), release)) });
-         const flags = ['actions', 'submit'].map((key) => '<meta name="ato-board-' + key + '" content="' + enabled + '">').join('');
+         const sessionMeta = bound ? '<meta name="ato-board-session" content="' + binding + '">' : '';
+         const flags = sessionMeta + ['actions', 'submit'].map((key) => '<meta name="ato-board-' + key + '" content="' + enabled + '">').join('');
          return route.fulfill({ contentType: 'text/html', body: html.replace('</head>', flags + '</head>') });
       });
       const button = (name) => page.getByRole('button', { name, exact: true });
@@ -169,7 +360,90 @@ async function checkTaskControls(scenario) {
       if (scenario.startsWith('worker ')) return;
       await page.getByText('Round 1 of 1. Latest review has 2 findings.').waitFor();
       await button('Stop rework').waitFor();
-      if (scenario === 'refresh inputs') {
+      if (answerDowngrade) {
+         const draft = page.getByRole('textbox', { name: 'Answer', exact: true });
+         const receipt = page.getByText(/private-receipt/);
+         await draft.fill('+2');
+         await button('Grant rounds and resume').click();
+         await receipt.waitFor();
+         assert.equal(await draft.inputValue(), '+2');
+         const refreshPermission = async () => {
+            if (scenario === 'manual answer downgrade') return button('Refresh').click();
+            await page.evaluate(() => {
+               window.dispatchEvent(new Event('focus'));
+               document.dispatchEvent(new Event('visibilitychange'));
+            });
+         };
+         answerAllowed = false;
+         await refreshPermission();
+         await receipt.waitFor({ state: 'detached' });
+         await draft.waitFor({ state: 'detached' });
+         answerAllowed = true;
+         await refreshPermission();
+         await draft.waitFor();
+         assert.equal(await draft.inputValue(), '+1');
+         assert.equal(await receipt.count(), 0);
+         assert.equal(writes.filter(w => w.pathname.endsWith('/answer')).length, 1);
+         return;
+      }
+      if (scenario.startsWith('activity ')) {
+         const draft = page.getByRole('textbox', { name: 'Answer', exact: true });
+         await draft.fill('+2');
+         const missing = scenario === 'activity missing';
+         const revoked = scenario === 'activity 404'
+            ? page.waitForResponse(res => res.status() === 404 && new URL(res.url()).pathname.endsWith('/tasks/' + task))
+            : undefined;
+         activityDenial.resolve(missing ? 404 : Number(scenario.split(' ')[1]));
+         if (missing) {
+            await page.getByText('Activity is unavailable.', { exact: true }).waitFor();
+            await draft.waitFor();
+            assert.equal(await draft.inputValue(), '+1');
+            assert.equal(writes.length, 1);
+            return;
+         }
+         const denial = scenario === 'activity 404' ? 'This task or its evidence is inaccessible.' : 'Sign in or check your workbench permissions.';
+         await page.getByText(denial, { exact: true }).waitFor();
+         assert.equal(await draft.count(), 0);
+         assert.equal(await button('Stop rework').count(), 0);
+         assert.equal(await page.getByText('Round 1 of 1. Latest review has 2 findings.').count(), 0);
+         if (scenario === 'activity 404') {
+            await revoked;
+            missingActivity = false;
+            restored = true;
+            await button('Refresh').click();
+            await page.getByText('Fresh activity', { exact: true }).waitFor();
+            assert.equal(await draft.inputValue(), '+1');
+         }
+         assert.equal(writes.length, 1);
+         return;
+      }
+      if (sessionCase) {
+         const draft = page.getByRole('textbox', { name: 'Answer', exact: true });
+         await draft.fill('+2');
+         await page.getByRole('textbox', { name: 'Additional task input' }).fill('Session A input');
+         if (scenario === 'session tab') {
+            const other = await context.newPage();
+            binding = 'page-b';
+            await other.goto(origin + mount + 'tasks/' + task);
+            const otherAnswer = other.getByRole('textbox', { name: 'Answer', exact: true });
+            assert.equal(await otherAnswer.inputValue({ timeout: 6000 }), '+1');
+            assert.equal(await other.getByRole('textbox', { name: 'Additional task input' }).inputValue({ timeout: 6000 }), '');
+         } else if (scenario === 'session draft') {
+            binding = 'page-b';
+            await button('Refresh task status').click();
+         } else {
+            await button('Grant rounds and resume').click();
+         }
+         await page.getByText('Sign in or check your workbench permissions.', { exact: true }).waitFor();
+         assert.ok(staleRequests > 0);
+         assert.equal(await draft.count(), 0);
+         assert.equal(await page.getByRole('textbox', { name: 'Additional task input' }).count(), 0);
+         assert.equal(decisionReads, 0);
+         assert.equal(writes.length, scenario === 'session replay' ? 2 : 1);
+         return;
+      }
+      if (scenario.startsWith('refresh ')) {
+         if (scenario === 'refresh reviewing') { state = 'running'; question = false; }
          await page.getByText('No input revisions').waitFor();
          const draft = page.getByRole('textbox', { name: 'Additional task input' });
          await draft.fill('Keep this draft');
@@ -204,6 +478,23 @@ async function checkTaskControls(scenario) {
          releaseWrite();
          holdInputWrite = undefined;
          assert.equal(await draft.inputValue(), 'Keep this draft');
+         await button('Retry original request').waitFor();
+         if (scenario === 'refresh run change' || scenario === 'refresh revoked') {
+            permissionRevoked = scenario === 'refresh revoked';
+            if (!permissionRevoked) runID = 'next-run';
+            await button('Refresh task status').click();
+            if (permissionRevoked) {
+               await page.getByText('Sign in or check your workbench permissions.', { exact: true }).waitFor();
+               assert.equal(await draft.count(), 0);
+            } else {
+               await button('Append input').waitFor();
+               assert.equal(await draft.inputValue(), '');
+            }
+            assert.equal(await button('Retry original request').count(), 0);
+            assert.equal(writes.filter(w => w.pathname.endsWith('/inputs')).length, 1);
+            return;
+         }
+         await button('Refresh task status').click();
          await button('Retry original request').click();
          await page.getByText('Keep this draft', { exact: true }).waitFor();
          const inputWrites = writes.filter(w => w.pathname.endsWith('/inputs'));
@@ -213,7 +504,7 @@ async function checkTaskControls(scenario) {
          return;
       }
       await page.getByRole('textbox', { name: 'Answer', exact: true }).fill('+2');
-      const resume = ['prepared answer', 'unresolved answer', 'unresolved resume'].includes(scenario)
+      const resume = ['prepared answer', 'prepared outage', 'unresolved answer', 'unresolved resume'].includes(scenario)
          ? page.waitForResponse(res => res.url().endsWith('/resume') && res.ok(), { timeout: 7000 }).catch(() => null)
          : undefined;
       const reload = scenario === 'decision conflict'
@@ -274,6 +565,14 @@ async function checkTaskControls(scenario) {
          assert.equal(await button('Retry original request').isDisabled(), true);
          assert.equal(writes.length, 2);
          releaseDetail();
+      }
+      if (scenario === 'prepared outage') {
+         await page.getByText('The workbench could not complete the request.', { exact: true }).waitFor();
+         assert.equal(await button('Retry original request').isDisabled(), true);
+         assert.equal(decisionReads, 0);
+         assert.equal(writes.length, 2);
+         detailUnavailable = false;
+         await button('Refresh').click();
       }
       if (resume) {
          assert.ok((await resume)?.ok(), 'expected a resume after confirmed answer');

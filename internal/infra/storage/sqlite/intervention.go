@@ -90,6 +90,9 @@ func readInterventionReceipt(ctx context.Context, tx *sql.Tx, row taskRow, gener
 		out.Occurrence = alert
 	}
 	delivery := ports.InterventionDelivery{Destination: "workbench", State: ports.NoticeUnsupported, Reason: "NO_ORIGIN_DESTINATION"}
+	if row.Origin.Kind == "codex" && row.Origin.SessionID == nil {
+		delivery.Reason = "ORIGIN_SESSION_UNVERIFIED"
+	}
 	var target *string
 	if row.Origin.Kind == "codex" && row.Origin.SessionID != nil && queueUUID.MatchString(*row.Origin.SessionID) {
 		target = row.Origin.SessionID

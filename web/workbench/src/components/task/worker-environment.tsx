@@ -105,21 +105,24 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
       data: WorkbenchData; request: string; inventory?: NodeInventory; error?: MessageKey;
    }>();
    const selected = node.trim();
-   const request = JSON.stringify([refreshVersion, snapshotSequence]);
+   // Recheck visibility before showing another node's evidence. The board
+   // snapshot can stay the same while the operator's node grants change.
+   const request = JSON.stringify([selected, refreshVersion, snapshotSequence]);
    const needsInventory = cluster && Boolean(selected);
+   const source = selected.includes(':') ? selected.split(':', 1)[0] : undefined;
    useEffect(() => {
       if (!needsInventory) return;
       const controller = new AbortController();
-      void data.readWorkerNodes(controller.signal).then((inventory) => {
+      void data.readWorkerNodes(controller.signal, source).then((inventory) => {
          if (!controller.signal.aborted) setResponse({ data, request, inventory });
       }, (error) => {
          if (!controller.signal.aborted) setResponse({ data, request,
             error: isAccessDenied(error) ? 'workerEvidenceDenied' : 'workerEnvironmentMissing' });
       });
       return () => controller.abort();
-   }, [data, needsInventory, request]);
+   }, [data, needsInventory, request, source]);
    const current = response?.data === data && response.request === request ? response : undefined;
-   const record = current?.inventory?.nodes?.find(({ node_id }) => node_id === selected);
+   const record = current?.inventory?.nodes?.find(({ node_id, node_ref }) => (node_ref ?? node_id) === selected);
    const diagnostics = record?.worker_diagnostics;
    const stale = record?.current === false;
    const heartbeat = evidenceTime(record?.heartbeat_at);

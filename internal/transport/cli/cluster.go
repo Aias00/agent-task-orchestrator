@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -27,17 +27,27 @@ import (
 )
 
 func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Service, cluster.Scheduler, error) {
-	if _, err := cfg.Store.Health(ctx, ports.Caller{}); err != nil {
-		return cluster.Service{}, cluster.Scheduler{}, err
-	}
-	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
-		return cluster.Service{}, cluster.Scheduler{}, err
+	if cfg.Local != nil {
+		if err := cfg.Local.Open(ctx); err != nil {
+			return cluster.Service{}, cluster.Scheduler{}, err
+		}
+	} else {
+		if _, err := cfg.Store.Health(ctx, ports.Caller{}); err != nil {
+			return cluster.Service{}, cluster.Scheduler{}, err
+		}
+		if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
+			return cluster.Service{}, cluster.Scheduler{}, err
+		}
 	}
 	owner, err := contract.NewID("controller")
 	if err != nil {
 		return cluster.Service{}, cluster.Scheduler{}, err
 	}
-	service, scheduler, err := cluster.NewController(cfg.Store, cfg.Store, cfg.Store, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
+	var parents cluster.ParentSchedulerAuthority
+	if cfg.Store != nil {
+		parents = cfg.Store
+	}
+	service, scheduler, err := cluster.NewController(cfg.Authority, parents, cfg.Authority, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
 	if err != nil {
 		return service, scheduler, err
 	}
@@ -168,7 +178,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	defer cfg.Store.Pool.Close()
+	defer cfg.close()
+	if cfg.Local != nil && (action == "project-migrate" || action == "migrate" || action == "configure" || *parentNotices) {
+		return emit(opts, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+	}
 	if action == "project-migrate" {
 		if !*confirm {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -184,7 +197,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	switch action {
 	case "init":
-		report, err := cfg.Store.Initialize(ctx)
+		report, err := cfg.Authority.Initialize(ctx)
 		return emitValue(opts, report, err)
 	case "migrate":
 		report, err := cfg.Store.Migrate(ctx, *confirm)
@@ -197,13 +210,20 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	if cfg.Local != nil && (action == "serve" || action == "scheduler") {
+		lease, err := cfg.Local.LockRole(ctx, action)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer lease.Release()
+	}
 	var store *auth.ConfigStore
 	if action == "serve" {
 		store = auth.NewConfigStore(cfg.Auth)
 		service.CurrentProtectedValues = func() []string { return store.Current().ProtectedTokens() }
 	}
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
-	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.Store)
+	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.ingress())
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -211,7 +231,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if projects != nil {
 		bindProjectBackend(gw, projects)
 	}
-	if store != nil {
+	if store != nil && projects != nil {
 		wireProjectConfigReload(projects, store)
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
@@ -292,6 +312,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		args["request_id"] = key
 	}
 	service.Origin = host.SubmissionOrigin
+	gw.Backend.PreviewOrigin = host.SubmissionOrigin
 	gw.Backend.Commands = service
 	gw.Backend.Queries = service
 	if overview {
@@ -357,7 +378,7 @@ func runClusterHTTP(ctx context.Context, opts Options, cfg controllerConfig, gw 
 		Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
 		MCPPath: "/mcp", Cluster: true, BasePath: basePath, Role: "cluster", ExecutionBoardAssets: assets,
 	}).NewHandler()
-	h, proxy, err := clusterServeHandler(host.WrapPostgresNodeAuthority(cfg.Store), cfg.RPC.Endpoints, store, api, basePath)
+	h, proxy, err := clusterServeHandler(cfg.nodeBackend(), cfg.RPC.Endpoints, store, api, basePath)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}

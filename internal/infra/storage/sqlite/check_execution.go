@@ -152,17 +152,22 @@ func (s *Local) ReadCheckProgress(ctx context.Context, task ports.TaskID, run po
 	}
 	out.Current = &latest
 	var id string
+	var hasPrior bool
 	err = s.read(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT json_extract(started.detail_json,'$.check_id')
+		err := tx.QueryRowContext(ctx, `SELECT json_extract(started.detail_json,'$.check_id')
 			FROM events finished JOIN events started ON started.task_id=finished.task_id AND started.run_id=finished.run_id
 				AND started.kind=? AND json_extract(started.detail_json,'$.dispatch_id')=json_extract(finished.detail_json,'$.dispatch_id')
 			WHERE finished.task_id=? AND finished.run_id=? AND finished.kind='checks_finished'
 				AND finished.id<? ORDER BY finished.id DESC LIMIT 1`, ports.CheckExecutionStartedEvent, task, run, latest.Dispatch).Scan(&id)
+		// The first live dispatch has no prior receipt. Handle that before
+		// the transaction converts sql.ErrNoRows to NOT_FOUND.
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		hasPrior = err == nil
+		return err
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, nil
-	}
-	if err != nil {
+	if err != nil || !hasPrior {
 		return out, err
 	}
 	prior, err := s.ReadCheckExecution(ctx, task, &run, id)

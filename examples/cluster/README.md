@@ -2,6 +2,8 @@
 
 These are deployment templates, **not a deployment performed by this change**. Install the Go ATO executable on each controller and execution host. PostgreSQL 14+ is the intended baseline; database HA, backups, roles, certificates, firewalls and service supervision belong to the operator. Nothing requires Tailscale.
 
+For one controller host with a local SQLite authority, see [SQLite controller storage](../../docs/sqlite-controller.md).
+
 For roles on the same host, see the [single loopback Apache listener](../../docs/colocated-http.md).
 
 Topology:

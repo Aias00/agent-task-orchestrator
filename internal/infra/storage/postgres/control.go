@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -325,58 +325,15 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		if e = tx.QueryRow(ctx, "SELECT coalesce(max(revision),0) FROM ato_cluster.task_inputs WHERE task_id=$1", t.Task.ID).Scan(&revision); e != nil {
 			return e
 		}
-		if idle && snapshot.Status == "completed" && revision > snapshot.Input.Covered {
-			fields, e := record.Decode[map[string]json.RawMessage](string(doc))
-			if e != nil {
-				return e
-			}
-			reason := ports.ErrInputPending
-			snapshot.Status = "blocked"
-			if t.Desired == "stop" && snapshot.Execution.Stop {
-				reason, snapshot.Status = ports.ErrStopped, "stopped"
-			}
-			snapshot.Reason = &reason
-			state, _ := record.JSON(snapshot.Status)
-			why, _ := record.JSON(reason)
-			fields["node_reported_status"] = json.RawMessage(`"completed"`)
-			fields["status"], fields["reason"] = record.Document(state), record.Document(why)
-			delete(fields, "explanation")
-			delete(fields, "acceptance_occurrence")
-			value, e := record.JSON(fields)
-			if e != nil {
-				return e
-			}
-			doc = record.Document(value)
-		}
-		gitPending := t.Desired == "run" && snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostFinalizationPending
-		clear := t.PublishRun != nil && idle && record.Equal(t.PublishRun, snapshot.Execution.Run) &&
-			(snapshot.Reason == nil || *snapshot.Reason != ports.ErrHostFinalizationPending)
-		handoffPending := t.Desired == "run" && snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostCheckHandoffPending
-		release := idle && command == nil && !gitPending && !handoffPending && (t.PublishRun == nil || clear) && (t.Desired != "stop" || snapshot.Execution.Stop)
-		repair := t.Placement.Reserved && release && clear && t.Desired == "run" && snapshot.Status == "blocked" &&
-			snapshot.Reason != nil && *snapshot.Reason == ports.ErrLandingRepairRequired && t.Spec.Contract.CommitOnCompletion
-		if repair && w.Command != nil {
-			// A node may settle the launch command. Keep the publishing run and
-			// reservation available for the scheduler to authorize the repair.
-			clear, release = false, false
-		}
-		status := snapshot.Status
-		if gitPending || (t.PublishRun != nil && !clear) || snapshot.Execution.State == "unknown" {
-			status = "reconciling"
-		}
-		if command != nil && t.Desired == "run" {
-			status = "queued"
-			if *command == ports.CommandUnknown {
-				status = "dispatch_unknown"
-			}
-		}
-		if t.Desired == "stop" && (!idle || !snapshot.Execution.Stop) {
-			status = "stop_requested"
+		checkpoint, e := record.ProjectClusterCheckpoint(t.ClusterTask, doc, snapshot, command, revision, w.Command != nil)
+		if e != nil {
+			return e
 		}
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=$1::jsonb,observed_at=clock_timestamp(),status=$2,
 			reserved=CASE WHEN $3 THEN false ELSE reserved END,error=$4,input_publish_run=CASE WHEN $5 THEN NULL ELSE input_publish_run END,
-			updated_at=clock_timestamp() WHERE task_id=$6`, string(doc), status, release, w.Fault, clear, t.Task.ID)
-		if e == nil && repair && w.Command == nil {
+			updated_at=clock_timestamp() WHERE task_id=$6`, string(checkpoint.Document), checkpoint.Status, checkpoint.ReleaseReservation, w.Fault, checkpoint.ClearPublication, t.Task.ID)
+		status := checkpoint.Status
+		if e == nil && checkpoint.QueueLandingRepair {
 			queued, err := s.queueLandingRepair(ctx, tx, t, *snapshot.Execution.Run)
 			if err != nil {
 				return err

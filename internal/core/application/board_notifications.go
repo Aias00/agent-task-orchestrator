@@ -43,6 +43,8 @@ type BoardNotifications struct {
 	PolicyCurrent func(context.Context) bool
 	DeliveryMute  func(context.Context, ports.Caller, ports.TaskID, ports.BoardNoticeKind) (ports.ErrorCode, error)
 	StallCurrent  func(context.Context, *time.Time) bool
+	ParentOrigin  func(context.Context, ports.TaskID, ports.ExecutionBinding, string, ports.PrincipalID) (ports.InterventionDelivery, error)
+	CodexReady    func(context.Context, string) bool
 }
 
 var _ ports.BoardNotificationService = BoardNotifications{}
@@ -336,6 +338,9 @@ func (s BoardNotifications) Begin(ctx context.Context, c ports.Caller, channel p
 		return ports.BoardNotice{}, contract.Error(ports.ErrStaleRequest, nil)
 	}
 	next := notice
+	// Old pending rows may predate incident correlation. Bind at send intent
+	// using the current view, then require the same binding at verification.
+	next.Incident = occurrenceIncident(card, notice)
 	next.Attempt, err = contract.NewID("claim")
 	if err != nil {
 		return ports.BoardNotice{}, err
@@ -533,6 +538,7 @@ func (s BoardNotifications) currentWithGroups(ctx context.Context, c ports.Calle
 	if !ok {
 		return out, nil, contract.Error(ports.ErrNotFound, nil)
 	}
+	card.BlockerIncident, card.BlockerBinding = boardBlockerIncident(group, card)
 	if operatorGroup != nil {
 		other, _, visible := notificationCard(*operatorGroup, route.Task)
 		if visible && ports.Equal(card.RunID, other.RunID) && ports.Equal(card.Generation, other.Generation) {
@@ -540,6 +546,47 @@ func (s BoardNotifications) currentWithGroups(ctx context.Context, c ports.Calle
 		}
 	}
 	return card, final, nil
+}
+
+func boardBlockerIncident(group ports.ExecutionBoardGroup, card ports.ExecutionCard) (ports.SHA256, *ports.ExecutionBinding) {
+	if card.DisplayPhase != ports.PhaseBlocked || card.StopFence || card.RootTaskID == "" {
+		return "", nil
+	}
+	if card.Kind == ports.ParentTask {
+		// Use the authoritative checkpoint association only when the same
+		// member and execution are visible to this subscription.
+		binding := card.BlockingMember
+		if binding == nil {
+			return "", &card.ExecutionBinding
+		}
+		member, _, ok := notificationCard(group, binding.TaskID)
+		if !ok || member.DisplayPhase != ports.PhaseBlocked || member.StopFence ||
+			!ports.Equal(member.RunID, binding.RunID) || !ports.Equal(member.Generation, binding.Generation) {
+			return "", nil
+		}
+		card = member
+	}
+	if card.TaskID == "" {
+		return "", nil
+	}
+	// PhaseSince is the persisted transition boundary for repeated preparation
+	// failures that have neither a run nor a generation change.
+	if card.Kind == ports.StandaloneTask {
+		if card.RunID == nil {
+			return "", nil
+		}
+		incident, _ := contract.Digest([]any{card.TaskID, card.RunID, card.RawStatus, card.RawReason})
+		return incident, nil
+	}
+	if card.Generation == nil || card.ControlEpoch == nil {
+		return "", nil
+	}
+	parts := []any{card.RootTaskID, card.TaskID, card.RunID, card.Generation, card.ControlEpoch, card.RawStatus, card.RawReason}
+	if card.RunID == nil && card.PhaseSince != nil {
+		parts = append(parts, card.PhaseSince.UTC().Format(time.RFC3339Nano))
+	}
+	incident, _ := contract.Digest(parts)
+	return incident, &card.ExecutionBinding
 }
 
 func notificationCard(group ports.ExecutionBoardGroup, id ports.TaskID) (ports.ExecutionCard, *ports.ExecutionCard, bool) {
@@ -587,11 +634,16 @@ func (s BoardNotifications) materialize(ctx context.Context, c ports.Caller, rou
 
 func (s BoardNotifications) currentBoardNotice(ctx context.Context, c ports.Caller, route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard, notice ports.BoardNotice) (bool, error) {
 	events, sendable, err := boardNoticeEvents(route, card, final)
-	if err != nil || !sendable || !slices.ContainsFunc(events, func(event ports.BoardNotice) bool { return event.ID == notice.ID }) {
+	if err != nil || !sendable {
 		return false, err
 	}
-	delay, err := s.deliveryDelay(ctx, c, route, card, notice)
-	return delay == "", err
+	for _, event := range events {
+		if event.ID == notice.ID && (notice.State == ports.BoardNoticePending || event.Incident == notice.Incident) {
+			delay, err := s.deliveryDelay(ctx, c, route, card, event)
+			return delay == "", err
+		}
+	}
+	return false, nil
 }
 
 func (s BoardNotifications) deliveryDelay(ctx context.Context, c ports.Caller, route ports.NotificationRoute, card ports.ExecutionCard, event ports.BoardNotice) (ports.ErrorCode, error) {
@@ -603,14 +655,40 @@ func (s BoardNotifications) deliveryDelay(ctx context.Context, c ports.Caller, r
 		return "", nil
 	}
 	intervention := event.Kind == ports.BoardNoticeBlocked || event.Kind == ports.BoardNoticeFailed || event.Kind == ports.BoardNoticeStalled
-	if s.DeliveryMute != nil && (intervention || route.Channel == ports.ChannelCodex) {
+	budget := reviewBudgetEvent(card, event)
+	if s.DeliveryMute != nil && (intervention || route.Channel == ports.ChannelCodex || budget) {
 		if reason, err := s.DeliveryMute(ctx, c, card.TaskID, event.Kind); reason != "" || err != nil {
 			return reason, err
 		}
 	}
-	switch event.Kind {
-	case ports.BoardNoticeBlocked, ports.BoardNoticeFailed, ports.BoardNoticeStalled:
-		if n := card.Intervention; n != nil && n.Event == event.Kind {
+	if card.BlockerBinding != nil && card.BlockerBinding.TaskID != card.TaskID && s.DeliveryMute != nil && intervention {
+		if reason, err := s.DeliveryMute(ctx, c, card.BlockerBinding.TaskID, event.Kind); reason != "" || err != nil {
+			return reason, err
+		}
+	}
+	if s.ParentOrigin != nil && route.Channel == ports.ChannelCodex && card.BlockerBinding != nil &&
+		(event.Kind == ports.BoardNoticeBlocked || budget) {
+		d, err := s.ParentOrigin(ctx, route.Root, *card.BlockerBinding, route.Target, c.Principal)
+		if err != nil {
+			return "", err
+		}
+		switch d.State {
+		case ports.NoticePending, ports.NoticeClaimed, ports.NoticeSent, ports.NoticeUnknown:
+			return "ORIGIN_PREFERRED", nil
+		case ports.NoticeMuted:
+			return "ORIGIN_MUTED", nil
+		}
+	}
+	if ledger, ok := s.Store.(interface {
+		BoardIncidentClaimed(context.Context, ports.NotificationRoute, ports.BoardNotice) (bool, error)
+	}); ok && event.Incident != "" {
+		claimed, err := ledger.BoardIncidentClaimed(ctx, route, event)
+		if claimed || err != nil {
+			return "SAME_DESTINATION_INCIDENT", err
+		}
+	}
+	if intervention || route.Channel == ports.ChannelCodex && budget {
+		if n := card.Intervention; n != nil && (n.Event == event.Kind || budget && n.Event == ports.BoardNoticeBlocked) {
 			for _, d := range n.Deliveries {
 				if d.Destination != "origin_codex" {
 					continue
@@ -630,10 +708,33 @@ func (s BoardNotifications) deliveryDelay(ctx context.Context, c ports.Caller, r
 	return "", nil
 }
 
+func occurrenceIncident(card ports.ExecutionCard, event ports.BoardNotice) ports.SHA256 {
+	if event.Kind == ports.BoardNoticeBlocked || event.Kind == ports.BoardNoticeFailed || reviewBudgetEvent(card, event) {
+		return card.BlockerIncident
+	}
+	return ""
+}
+
+func reviewBudgetEvent(card ports.ExecutionCard, event ports.BoardNotice) bool {
+	if event.Kind != ports.BoardNoticeQuestion || card.DisplayPhase != ports.PhaseBlocked || card.RunID == nil {
+		return false
+	}
+	for _, q := range card.Questions {
+		if q.ReviewBudget && q.OccurrenceID != "" && q.OccurrenceID == event.OccurrenceID {
+			return true
+		}
+	}
+	return false
+}
+
 func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, final *ports.ExecutionCard) ([]ports.BoardNotice, bool, error) {
 	events := []ports.BoardNotice{}
 	add := func(kind ports.BoardNoticeKind, occurrence string) {
 		if !slices.Contains(route.Events, kind) {
+			return
+		}
+		if card.StopFence && (kind == ports.BoardNoticeBlocked || kind == ports.BoardNoticeFailed ||
+			kind == ports.BoardNoticeQuestion || kind == ports.BoardNoticeAcceptance || kind == ports.BoardNoticeStalled) {
 			return
 		}
 		event := ports.BoardNotice{RouteID: route.ID, Kind: kind, ExecutionBinding: card.ExecutionBinding, OccurrenceID: occurrence}
@@ -667,9 +768,16 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 				event.Reason = card.Reason
 			}
 		}
+		event.Incident = occurrenceIncident(card, event)
 		events = append(events, event)
 	}
 	for _, question := range card.Questions {
+		// Settlement can expose the question before the scheduler records
+		// the member blocker. Its incident key and origin binding are needed
+		// even for a question-only route on the first poll.
+		if question.ReviewBudget && (card.Kind == ports.ChildTask || card.Kind == ports.FinalTask) && card.BlockerIncident == "" {
+			continue
+		}
 		if question.OccurrenceID != "" {
 			add(ports.BoardNoticeQuestion, question.OccurrenceID)
 		}
@@ -712,7 +820,6 @@ func boardNoticeEvents(route ports.NotificationRoute, card ports.ExecutionCard, 
 			return nil, false, err
 		}
 		event.ID = string(digest)
-
 	}
 	return events, card.DisplayPhase != ports.PhaseNotifying, nil
 }

@@ -75,7 +75,10 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		defer cc.Store.Pool.Close()
+		defer cc.close()
+		if cc.Local != nil {
+			return emit(opts, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+		}
 		if control.ID != "" && string(cc.Store.Cluster) != control.ID {
 			return emit(opts, envelope.Fail(ports.ErrBindingChanged, "", nil))
 		}

@@ -96,7 +96,7 @@ func reloadCluster(ctx context.Context, path string, initial controllerConfig) (
 	if err != nil {
 		return auth.Config{}, err
 	}
-	if next.DSN != initial.DSN || next.Lease != initial.Lease ||
+	if next.SQLitePath != initial.SQLitePath || initial.SQLitePath != "" && !bytes.Equal(initial.Policy, next.Policy) || next.DSN != initial.DSN || next.Lease != initial.Lease ||
 		!reflect.DeepEqual(initial.Nodes, next.Nodes) || !maps.Equal(initial.RPC.Endpoints, next.RPC.Endpoints) ||
 		!maps.Equal(initial.NodeCAs, next.NodeCAs) || !reflect.DeepEqual(initial.Grants, next.Grants) ||
 		initial.Auth.StdioPrincipal != next.Auth.StdioPrincipal || !reflect.DeepEqual(initial.Auth.InsightPricing, next.Auth.InsightPricing) {

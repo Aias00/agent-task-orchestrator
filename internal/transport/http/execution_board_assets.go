@@ -133,6 +133,7 @@ var boardPage = template.Must(template.New("execution-board").Parse(`<!doctype h
 <title>ATO 执行工作台</title>
 {{if .Entry}}
 <meta name="ato-board-base" content="{{.Mount}}"><meta name="ato-api-base" content="{{.API}}">
+<meta name="ato-board-session" content="{{.Session}}">
 <meta name="ato-board-actions" content="{{.Actions}}">
 <meta name="ato-board-control" content="{{.Control}}"><meta name="ato-board-answer" content="{{.Answer}}">
 <meta name="ato-board-read-views" content="{{.ReadViews}}"><meta name="ato-board-save-views" content="{{.SaveViews}}">

@@ -2,21 +2,21 @@
 
 Execution nodes can use HTTPS for shared authority while keeping their journal,
 workflow mirror, and repository operations local. The controller-side proxy
-uses PostgreSQL for leases, placement, commands, inputs, and heartbeats. The
+uses the configured cluster authority for leases, placement, commands, inputs, and heartbeats. The
 controller continues to dispatch work over the existing `/node/v2/rpc` route.
 
 ## Controller setup
 
 `ato cluster serve` automatically mounts `cluster.NewNodeProxyHandler` at
 `cluster.NodeAuthorityPath` (`/controller/v1/node-authority`) using the
-controller's PostgreSQL store (`host.WrapPostgresNodeAuthority`), per-node
+controller's configured authority, per-node
 tokens from `nodes`, and reloadable `allowed_hosts`/`max_body_bytes` policy.
 When `--base-path` is configured (for example `--base-path /cluster`), both
 `/controller/v1/node-authority` and `<base-path>/controller/v1/node-authority`
 are routed to the node authority handler before user-principal auth. On
 shutdown (`SIGTERM`/`SIGINT`), `ato cluster serve` immediately calls
 `proxy.Shutdown` to cancel and roll back open fence transactions before closing
-the HTTP listener and PostgreSQL pool. Use TLS for remote nodes.
+the HTTP listener and authority connection. Use TLS for remote nodes.
 
 A custom controller host that composes its own mux can also wire the handler
 directly:

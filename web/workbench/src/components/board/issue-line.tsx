@@ -18,7 +18,9 @@ export function IssueLine({ card, onPeek, display }: IssueProps & { display: Car
             <PhaseBadge phase={card.display_phase} detail={hostCheckProgress(card, t, formatList)?.phase} />
          </span>
          <span className="ml-0.5 mr-1 min-w-0">
-            <span className="block truncate text-xs font-medium sm:text-sm sm:font-semibold">{title}</span>
+            <span className="block truncate text-xs font-medium sm:text-sm sm:font-semibold">
+               {card.task_source && <span className="mr-1.5 text-xs font-normal text-muted-foreground">{card.task_source} ·</span>}{title}
+            </span>
             <ExtraCardProperties card={card} display={display} />
          </span>
          {waiting && <span title={waiting} className="min-w-0 max-w-1/3 shrink-0 truncate text-xs text-muted-foreground">{waiting}</span>}
