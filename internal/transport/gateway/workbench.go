@@ -460,7 +460,33 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 		if mentioned {
 			add("mention", "", "", "")
 		}
-		if role == ports.ProjectGuest || issue.Assignee != "" && issue.Assignee != c.Principal {
+		if role == ports.ProjectGuest {
+			continue
+		}
+		var repairRoot, repairMember ports.TaskID
+		if q.Kind == "" || q.Kind == "repair" {
+			flow, err := a.ReadIssueWorkflow(ctx, c, issue.ID)
+			if err == nil && flow != nil && flow.Repair.Pending() {
+				target := flow.Repair.Request.Target
+				links, err := a.IssueTaskLinks(ctx, c, issue.ID)
+				if err == nil {
+					for _, link := range links {
+						if link.Primary && link.Root == target.TaskID &&
+							(link.Owner == c.Principal || flow.Assignee == c.Principal ||
+								role == ports.ProjectAdmin && flow.Repair.AwaitingReceipt()) {
+							repairRoot, repairMember = target.TaskID, target.TaskID
+							if target.ChildTaskID != nil {
+								repairMember = *target.ChildTaskID
+							}
+							add("repair", repairRoot, repairMember, "")
+							out.Items[len(out.Items)-1].Repair = flow.Repair
+							break
+						}
+					}
+				}
+			}
+		}
+		if issue.Assignee != "" && issue.Assignee != c.Principal {
 			continue
 		}
 		if issue.Assignee == "" {
@@ -494,7 +520,9 @@ func (g *Gateway) personalInbox(ctx context.Context, c ports.Caller, q workbench
 				}
 				switch row.Status {
 				case "failed", "needs_repair", "rejected":
-					add("repair", link.Root, row.ID, "")
+					if repairRoot != link.Root || repairMember != row.ID {
+						add("repair", link.Root, row.ID, "")
+					}
 				}
 			}
 		}

@@ -35,7 +35,8 @@ type admission struct {
 	fingerprint string
 	message     message
 	request     []byte
-	repo        string
+	repo, node  string
+	project     ports.ProjectID
 	notify      bool
 }
 
@@ -51,7 +52,7 @@ func (r route) freeze(m message) (admission, error) {
 	if err != nil {
 		return admission{}, err
 	}
-	a := admission{key: string(identity), message: m, repo: r.repo}
+	a := admission{key: string(identity), message: m, repo: r.repo, node: r.node, project: r.project}
 	if m.kind != "" {
 		fingerprint, err := contract.Digest([]any{m.chat, m.sender, m.kind, m.parent, m.root, m.target, m.material, m.direct})
 		a.fingerprint, a.request = string(fingerprint), []byte(m.material)

@@ -207,6 +207,9 @@ func (a ProjectResources) ReadAttachment(ctx context.Context, c ports.Caller, re
 				source != nil && data.Source != *source {
 				return out, contract.Error(ports.ErrBindingChanged, nil)
 			}
+			if err := a.CheckPlacement(ctx, c, ports.OpRepositories, ref.Repository, id); err != nil {
+				return out, err
+			}
 			return data, nil
 		}
 		failure = err

@@ -294,3 +294,61 @@ func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
 	}))
 	must(DowngradeProjects(ctx, path, "local", false))
 }
+
+func TestCollaborationDeliveryPreviewIntentUpgrade(t *testing.T) {
+	ctx, folder := t.Context(), t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
+	path := filepath.Join(folder, "tasks.db")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(MigrateProjects(ctx, path, "local"))
+	store, err := OpenProjects(ctx, path, "local", false)
+	must(err)
+	app := &application.Projects{Repository: store}
+	owner := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
+	_, err = app.DefaultLocalProject(ctx, owner, []ports.RepoAlias{"demo"})
+	must(err)
+	const key = ports.RequestKey("old-preview")
+	const digest = ports.SHA256("frozen-intent")
+	doc := ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"","pending":{"Placement":null,"Repository":{},"Snapshot":"fixture"}}`)
+	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		return tx.SaveRequest(owner.Principal, key, digest, doc)
+	}))
+	must(store.Close())
+	must(maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
+		if _, err := tx.ExecContext(ctx, "DROP TABLE collab_resource_pending"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE collab_meta SET version=4"); err != nil {
+			return err
+		}
+		return setVersion(ctx, tx, 4)
+	}))
+	if _, err := OpenProjects(ctx, path, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Fatalf("v4 must migrate explicitly: %v", err)
+	}
+	must(MigrateProjects(ctx, path, "local"))
+	store, err = OpenProjects(ctx, path, "local", false)
+	must(err)
+	defer store.Close()
+	must(DrainProjects(ctx, path, "local"))
+	if err := DowngradeProjects(ctx, path, "local", false); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("historical preview was not fenced: %v", err)
+	}
+	must(store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		got, err := tx.Request(owner.Principal, key, digest)
+		if err != nil {
+			return err
+		}
+		if string(got) != string(doc) {
+			t.Fatalf("migration modified the original intent: %s", got)
+		}
+		return tx.SettleRequest(owner.Principal, key, digest, ports.JSONDocument(`{"resource_id":"","task_id":"","node":"","state":"stopped"}`))
+	}))
+	must(DowngradeProjects(ctx, path, "local", false))
+}

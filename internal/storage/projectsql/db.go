@@ -102,15 +102,16 @@ func (s Store) run(ctx context.Context, write, dispatch bool, fn func(*transacti
 		if write && (mode == ports.ProjectsDisabled || mode == ports.ProjectsDraining && !dispatch) {
 			return record.Error(ports.ErrRuntimeDraining)
 		}
-		return fn(&transaction{ctx, executor})
+		return fn(&transaction{ctx: ctx, db: executor, mode: mode})
 	})
 }
 
 var _ ports.ProjectRepository = Store{}
 
 type transaction struct {
-	ctx context.Context
-	db  Executor
+	ctx  context.Context
+	db   Executor
+	mode ports.ProjectMode
 }
 
 func (t *transaction) exec(q string, a ...any) error {
@@ -127,6 +128,8 @@ func (t *transaction) one(code ports.ErrorCode, q string, a ...any) error {
 }
 
 func (t *transaction) row(q string, a ...any) Row { return t.db.QueryRow(t.ctx, q, a...) }
+
+func (t *transaction) Mode() ports.ProjectMode { return t.mode }
 
 func (t *transaction) Now() (time.Time, error) { return t.db.Now(t.ctx) }
 
@@ -201,12 +204,25 @@ func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, create
 		if err = createExtensions(); err != nil {
 			return err
 		}
-	case 3, ports.ProjectSchemaVersion:
+	case 3, 4, ports.ProjectSchemaVersion:
 	default:
 		return record.Error(ports.ErrUnsupportedVersion)
 	}
-	if version < ports.ProjectSchemaVersion {
+	if version < 4 {
 		if err := repairWorkflowIndex(ctx, db); err != nil {
+			return err
+		}
+	}
+	if version < 5 {
+		if err := initResourceRequests(ctx, db); err != nil {
+			return err
+		}
+		// v4 saved pending environment receipts in the generic request ledger.
+		// The v4 encoder used this fixed prefix for an unsettled preview.
+		if _, err := db.Exec(ctx, `INSERT INTO collab_resource_pending(principal,request_key)
+			SELECT principal,request_key FROM collab_requests
+			WHERE receipt LIKE '{"resource_id":"","task_id":"","node":"","state":"","pending":{%}'
+			ON CONFLICT(principal,request_key) DO NOTHING`); err != nil {
 			return err
 		}
 		if _, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
@@ -216,7 +232,19 @@ func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, create
 	return ChangeMode(ctx, db, control, ports.ProjectsActive, false)
 }
 
+func initResourceRequests(ctx context.Context, db Executor) error {
+	_, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS collab_resource_pending (
+		principal TEXT NOT NULL, request_key TEXT NOT NULL,
+		PRIMARY KEY (principal, request_key),
+		FOREIGN KEY (principal, request_key) REFERENCES collab_requests(principal, request_key)
+	)`)
+	return err
+}
+
 func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
+	if err := initResourceRequests(ctx, db); err != nil {
+		return err
+	}
 	_, err := db.Exec(ctx, "INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,$1,$2,$3,$4)",
 		ports.ProjectSchemaVersion, ports.ProjectsActive, control.Authority, control.ID)
 	return err
@@ -270,7 +298,9 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 			return record.Error(ports.ErrBusy)
 		}
 		if !retain {
-			if err := db.QueryRow(ctx, "SELECT count(*) FROM collab_issue_workflow WHERE repair_pending=1").Scan(&busy); err != nil {
+			if err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM collab_issue_workflow WHERE repair_pending=1) +
+				(SELECT count(*) FROM collab_resource_pending)`).Scan(&busy); err != nil {
 				return err
 			}
 			if busy > 0 {

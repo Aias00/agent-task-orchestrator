@@ -82,13 +82,24 @@ func setTeamStage(tx ports.ProjectReadTx, i *ports.Issue, flow *ports.IssueWorkf
 	return nil
 }
 
-func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID) (out *ports.IssueWorkflow, err error) {
+func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID) (*ports.IssueWorkflow, error) {
+	return a.projectIssueWorkflow(ctx, c, id, nil)
+}
+
+// Project a retained action result on every response, including replays, using
+// the current issue and native task grants. The stored decision is untouched.
+func (a *Projects) projectIssueWorkflow(ctx context.Context, c ports.Caller, id ports.IssueID, retained *ports.IssueWorkflow) (out *ports.IssueWorkflow, err error) {
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
 		visible, err := a.AuthorizeIssueIn(tx, c, id, ports.IssueWrite)
 		if err != nil {
 			return err
 		}
-		out, err = tx.Workflow(id)
+		if retained == nil {
+			out, err = tx.Workflow(id)
+		} else {
+			copy := *retained
+			out = &copy
+		}
 		if err != nil || out == nil {
 			return err
 		}
@@ -100,6 +111,18 @@ func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id por
 			if !allowed {
 				out.Repair = nil
 			}
+		}
+		if out.Evidence != nil {
+			allowed, err := a.teamEvidenceVisible(ctx, tx, c, id, out.Evidence.Target)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				out.Evidence = nil
+			}
+		}
+		if retained != nil {
+			return nil
 		}
 		active, err := activeTeamMember(tx, visible.Issue.Project, out.Assignee, true)
 		if err != nil {
@@ -120,8 +143,11 @@ func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id por
 		}
 		return nil
 	})
-	if err != nil || out == nil || out.Evidence == nil {
-		return out, err
+	if err != nil {
+		return nil, err
+	}
+	if out == nil || out.Evidence == nil {
+		return out, nil
 	}
 	if a.TeamTasks == nil {
 		out.Blocked = "task_evidence_unavailable"
@@ -130,7 +156,7 @@ func (a *Projects) ReadIssueWorkflow(ctx context.Context, c ports.Caller, id por
 	facts, err := a.TeamTasks.TeamFacts(ctx, c, out.Evidence.Target)
 	if err != nil {
 		if !accessDenied(err) {
-			return out, err
+			return nil, err
 		}
 		out.Evidence = nil
 		return out, nil
@@ -173,8 +199,21 @@ func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.
 		return out, api(ports.ErrUsage)
 	}
 	if q.Action == "apply_repair" {
-		return a.applyIssueRepair(ctx, c, q)
+		out, err = a.applyIssueRepair(ctx, c, q)
+	} else {
+		out, err = a.recordIssueTeamAction(ctx, c, q)
 	}
+	if err != nil {
+		return ports.IssueWorkflow{}, err
+	}
+	visible, err := a.projectIssueWorkflow(ctx, c, q.Issue, &out)
+	if err != nil {
+		return ports.IssueWorkflow{}, err
+	}
+	return *visible, nil
+}
+
+func (a *Projects) recordIssueTeamAction(ctx context.Context, c ports.Caller, q ports.IssueTeamAction) (out ports.IssueWorkflow, err error) {
 	write := a.Repository.Write
 	if q.Action == "reconcile_repair" {
 		write = a.Repository.DispatchWrite

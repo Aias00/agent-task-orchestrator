@@ -141,7 +141,17 @@ func (t *transaction) SaveRequest(actor ports.PrincipalID, key ports.RequestKey,
 		actor, key, digest, string(doc))
 }
 
+func (t *transaction) SaveResourceRequest(actor ports.PrincipalID, key ports.RequestKey, digest ports.SHA256, doc ports.JSONDocument) error {
+	if err := t.SaveRequest(actor, key, digest, doc); err != nil {
+		return err
+	}
+	return t.exec("INSERT INTO collab_resource_pending(principal,request_key) VALUES($1,$2)", actor, key)
+}
+
 func (t *transaction) SettleRequest(actor ports.PrincipalID, key ports.RequestKey, digest ports.SHA256, result ports.JSONDocument) error {
-	return t.one(ports.ErrStaleRequest, "UPDATE collab_requests SET receipt=$1 WHERE principal=$2 AND request_key=$3 AND digest=$4",
-		string(result), actor, key, digest)
+	if err := t.one(ports.ErrStaleRequest, "UPDATE collab_requests SET receipt=$1 WHERE principal=$2 AND request_key=$3 AND digest=$4",
+		string(result), actor, key, digest); err != nil {
+		return err
+	}
+	return t.exec("DELETE FROM collab_resource_pending WHERE principal=$1 AND request_key=$2", actor, key)
 }

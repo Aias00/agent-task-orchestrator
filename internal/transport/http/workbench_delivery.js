@@ -87,7 +87,7 @@ function dispatchForm(issue, source, repo = "") {
     field("Agent 分工 JSON（可填写角色或固定版本）", "agents", "", "textarea", false),
     source ? field("新增要求", "material", "", "textarea") : field("续办来源 JSON（历史产物）", "continuation", "", "textarea", false),
     field("明确共享证据", "share", false, "checkbox"),
-  ], source ? "提交续办" : "排队派发", async (f, requestID) => {
+  ], source ? "提交续办" : "排队派发", async (f, requestID, fresh) => {
     const body = {
       revision: issue.revision, repo: f.get("repo"), node: f.get("node") || undefined,
       purpose: f.get("purpose"), spec: JSON.parse(f.get("spec")), share: f.has("share"),
@@ -97,10 +97,15 @@ function dispatchForm(issue, source, repo = "") {
     if (f.get("agents")) body.agents = JSON.parse(f.get("agents"));
     if (source) body.continuation = {...source, material: f.get("material")};
     else if (f.get("continuation")) body.continuation = JSON.parse(f.get("continuation"));
-    const result = await request(issuePath(issue.id) + "/dispatches", {method: "POST", requestID, body});
-    await openIssue(issue.id);
-    statusLine.textContent = ["派发回执 " + result.id, result.state, result.failure].filter(Boolean).join(" · ");
-  });
+    const path = issuePath(issue.id) + "/dispatches";
+    const result = await request(path, {method: "POST", requestID, body, fresh, recovery: path});
+    await showDispatchReceipt(issue, result);
+  }, source ? "另建独立续办" : "另建独立派发");
+}
+
+async function showDispatchReceipt(issue, result) {
+  await openIssue(issue.id);
+  statusLine.textContent = ["派发回执 " + result.id, result.state, result.failure].filter(Boolean).join(" · ");
 }
 
 function dispatchReceiptPanel(issue, id) {
@@ -220,6 +225,8 @@ function triggerPanel(project) {
   return onOpen(details, page);
 }
 
+const unfinishedVCS = receipt => ["pending", "in_flight", "unknown"].includes(receipt.state);
+
 function gitPanel(issue, links) {
   const path = issuePath(issue.id) + "/vcs";
   const details = group("Git 交付与 CI");
@@ -248,6 +255,12 @@ function gitPanel(issue, links) {
   };
   details.append(output);
   const roots = links.filter(link => link.primary).map(link => [link.root_task_id, link.purpose + " · " + link.root_task_id]);
+  const recovery = issuePath(issue.id) + "/vcs";
+  const pending = el("div");
+  const refreshPending = () => pending.replaceChildren(...[recoveryPanel(recovery, "继续原创建请求", async () => {
+    await load();
+    refreshPending();
+  }, unfinishedVCS)].filter(Boolean));
   const edit = bind => form([
     select("根任务", "root_task_id", roots),
     field("子任务 ID", "child_task_id", "", "text", false),
@@ -258,10 +271,15 @@ function gitPanel(issue, links) {
     Object.assign(subject, {issue_id: issue.id, project_id: issue.project_id});
     if (!subject.child_task_id) delete subject.child_task_id;
     await request(bind ? "/vcs/bindings" : "/vcs/pull-requests", {method: "POST", requestID,
-      body: bind ? {subject, number: Number(number)} : {subject, title}});
+      body: bind ? {subject, number: Number(number)} : {subject, title},
+      recovery: bind ? undefined : recovery, keep: bind ? undefined : unfinishedVCS});
+    refreshPending();
     await load();
   });
-  if (writable && roots.length) details.append(group("绑定已有 PR / MR", edit(true)), group("创建 PR / MR", edit(false)));
+  if (writable && roots.length) {
+    refreshPending();
+    details.append(group("绑定已有 PR / MR", edit(true)), group("创建 PR / MR", edit(false), pending));
+  }
   return onOpen(details, load);
 }
 

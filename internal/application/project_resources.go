@@ -55,25 +55,38 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 	if a.ResourceNode == nil {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
-	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+	authorize := func(tx ports.ProjectReadTx, expected *ports.Repository) error {
 		if err := a.projectRole(tx, caller, q.Project, ports.IssueAdmin); err != nil {
 			return err
 		}
-		project, err := tx.Project(q.Project)
-		if err != nil {
+		if err := checkProjectRepo(tx, q.Project, q.Repository); err != nil {
 			return err
 		}
-		if !slices.Contains(project.Repositories, q.Repository) {
-			return api(ports.ErrForbidden)
+		return a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceCapture, q.Repository, q.Nodes, expected)
+	}
+	var prior *ports.ProjectResource
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := authorize(tx, nil); err != nil {
+			return err
 		}
-		if err := a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceCapture, q.Repository, q.Nodes, nil); err != nil {
+		prior, _, err = readProjectRequest[ports.ProjectResource](tx, caller, key, "resource.capture", q)
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	if prior != nil {
+		return *prior, nil
+	}
+	repo, declaration, snapshot, err := a.captureResource(ctx, caller, q)
+	if err != nil {
+		return out, err
+	}
+	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		if err := authorize(tx, &repo); err != nil {
 			return err
 		}
 		out, err = projectRequest(tx, caller, key, "resource.capture", q, func() (ports.ProjectResource, error) {
-			repo, declaration, snapshot, err := a.captureResource(ctx, caller, q)
-			if err != nil {
-				return out, err
-			}
 			id, err := contract.NewID("resource")
 			if err != nil {
 				return out, err
@@ -318,18 +331,16 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	if !teardown && action != ports.ResourcePrepare && action != ports.ResourceStart {
 		return out, api(ports.ErrUsage)
 	}
-	write := a.Repository.Write
-	if teardown {
-		write = a.Repository.DispatchWrite
-	}
 	target.Placement = nil
 	body := []any{target, action}
 	const operation = "resource.environment"
 	var intent *resourceEffect
 	var digest ports.SHA256
-	err = write(ctx, func(tx ports.ProjectWriteTx) error {
-		var placement *ports.NodeBinding
-		resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &placement)
+	var resource ports.StoredProjectResource
+	nodeTarget := target
+	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		var err error
+		resource, err = a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &nodeTarget.Placement)
 		if err != nil {
 			return err
 		}
@@ -340,39 +351,47 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		digest = hash
 		if prior != nil {
 			out, intent = prior.ResourceEnvironment, prior.Pending
+			if intent == nil {
+				return nil
+			}
+			if !record.Equal(intent.Placement, nodeTarget.Placement) || intent.Repository != resource.Repo ||
+				intent.Snapshot != resource.Summary.Digest {
+				return api(ports.ErrBindingChanged)
+			}
+		}
+		if prior != nil {
 			return nil
 		}
-		intent = &resourceEffect{Placement: placement, Repository: resource.Repo, Snapshot: resource.Summary.Digest}
+		if !teardown && tx.Mode() != ports.ProjectsActive {
+			return api(ports.ErrRuntimeDraining)
+		}
+		intent = &resourceEffect{Placement: nodeTarget.Placement, Repository: resource.Repo, Snapshot: resource.Summary.Digest}
 		doc, err := json.Marshal(resourceEffectReceipt{Pending: intent})
 		if err != nil {
 			return err
 		}
-		return tx.SaveRequest(caller.Principal, key, digest, doc)
+		return tx.SaveResourceRequest(caller.Principal, key, digest, doc)
 	})
 	if err != nil || intent == nil {
 		return out, err
 	}
-
-	var resource ports.StoredProjectResource
 	var entries []ports.SnapshotEntry
-	nodeTarget := target
-	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		var err error
-		resource, err = a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &nodeTarget.Placement)
-		if err != nil {
-			return err
-		}
-		if !record.Equal(intent.Placement, nodeTarget.Placement) || intent.Repository != resource.Repo ||
-			intent.Snapshot != resource.Summary.Digest {
-			return api(ports.ErrBindingChanged)
-		}
-		if !teardown {
+	if !teardown {
+		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			var placement *ports.NodeBinding
+			current, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, false, &placement)
+			if err != nil {
+				return err
+			}
+			if !record.Equal(placement, intent.Placement) || current.Repo != intent.Repository || current.Summary.Digest != intent.Snapshot {
+				return api(ports.ErrBindingChanged)
+			}
 			entries, err = tx.ResourceEntries(target.Resource)
+			return err
+		})
+		if err != nil {
+			return out, err
 		}
-		return err
-	})
-	if err != nil {
-		return out, err
 	}
 	effect, err := projectDigest([]any{caller.Principal, key})
 	if err != nil {

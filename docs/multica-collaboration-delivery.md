@@ -17,7 +17,7 @@
 3. 在同一事项的任务区域查看输入覆盖、当前产物和历史验收。DAG 成员的历史页从控制端读取旧 run、代次、产物、提交和验收绑定。统计页按 run 查看执行所用 provider 和 model。只有权限范围内的任务和回执出现在界面。历史数据没有见证的字段显示未知。
 4. 提交新要求时，在已通过的产物旁展开「基于该产物续办」，或从 DAG 任务的历史页选择已通过的版本。续办创建新派发，使用精确的提交作为 `base_ref`，把新增要求写入本次 worker 合同，并记录发起人、前后任务和输入证据。原任务 STOP 时须经其原生控制流程，执行未知时等待对账。新节点的仓库必须已经拥有该对象。独立任务续办选用当前已通过合同验收且有提交的产物，DAG 支持继续使用控制端保留的已通过历史代次。产物是否标记为旧代次，取决于原 DAG 证据。新派发沿用原生 validate/submit 和幂等回执。
 
-同一写操作重投时，使用相同请求键和原正文。浏览器在同一标签页保留未确认请求的键，按登录主体、项目路径、方法与正文匹配。刷新后在原项目填写相同标题和目标，选择「创建或重试」取回原事项。选择「另建独立事项」可使用相同正文提交另一件事。用 REST 调用时设置 `Idempotency-Key`，用 CLI 或 MCP 时在 JSON 参数中填写 `request_id`。命令沿用当前主体及项目授权。
+同一写操作重投时，使用相同请求键和原正文。浏览器在同一标签页保留未确认请求的键，按登录主体、项目路径、方法与正文匹配。刷新后在原项目填写相同标题和目标，选择「创建或重试」取回原事项。选择「另建独立事项」可使用相同正文提交另一件事。派发或续办响应丢失时，刷新后在该事项的「未确认提交」继续原请求。该入口保留原正文、事项修订和请求键。需要新派发时，使用当前事项表单的「另建独立派发」或「另建独立续办」。Git 创建在「创建 PR / MR」下提供相同的恢复入口，原请求返回终态后移除待处理项。用 REST 调用时设置 `Idempotency-Key`，用 CLI 或 MCP 时在 JSON 参数中填写 `request_id`。命令沿用当前主体及项目授权。
 
 ```sh
 ato project call --config local.json issue-dispatch @dispatch.json
@@ -34,7 +34,7 @@ REST 使用 `POST /api/v1/issues/{issue_id}/dispatches` 与 `GET /api/v1/issues/
 | --- | --- |
 | 单任务人工验收 | 工作台事项的任务卡片和个人任务页携带页面展示的 `product_id` 与 `run_id`。DAG 继续检查代次和输入摘要。共享任务权威校验当前工作树，SQLite 在写入时核对活动 run 与产物。团队节点也在落盘前核对。过时的页面会拒绝，已有验收的历史记录保留旧版本。 `TestCollaborationDeliveryStandaloneAcceptanceFromBrowser`、`TestCollaborationDeliveryWorkbench`。 |
 | 原合同退修与新增前置任务 | 事项工作流读取绑定，提出退修并由主任务 owner 批准。独立任务需具有可核对的失败产物、已结算的运行及可恢复状态。受理后通过原生补充材料和恢复操作重跑同一合同，显示输入修订与运行或命令回执，事项回到 `return_to` 的当前有效经办人。需改变依赖时走 DAG 提案、批准与图修订。STOP、未决问题和执行未知继续受原生门槛约束。 `TestCollaborationDeliveryStandaloneRepairResumesOriginalContract`、`TestCollaborationDeliveryWorkbench`。 |
-| 派发结果与刷新重放 | 项目页和共享建单、派发 API。收到明确拒绝且权威查询确认无受理记录时写入终态。传输中断时按原键对账。浏览器在同一标签页使用相同正文可取回原请求。 `TestCollaborationDeliveryDispatchRejectsOnlyConfirmedAbsence`、`TestCollaborationDeliveryBrowserReplaysUnconfirmedCreateAfterRefresh`。 |
+| 派发结果与刷新重放 | 项目页和共享建单、派发 API。收到明确拒绝且权威查询确认无受理记录时写入终态。传输中断时按原键对账。浏览器在同一标签页使用相同正文可取回原请求。 `TestCollaborationDeliveryDispatchRejectsOnlyConfirmedAbsence`、`TestCollaborationDeliveryBrowserReplaysUnconfirmedCreateAndDispatchAfterRefresh`。 |
 | 事项订阅 | 时间线的「订阅事项」「取消订阅」，对应 `GET/POST /api/v1/issues/{issue_id}/subscription` 和 `GET …/subscription/events?cursor=…`。订阅使用协作库持久化。断线可持上次游标续读。浏览器打开事项时轮询，高层事件交付前按当前可见性过滤。 `TestCollaborationDeliveryIssueSubscriptionCursorAndRevocation`。 |
 | 渠道受理与既有任务 | 飞书路由设置 `project_id` 后，`/ato run` 通过受权服务主体建事项并排队派发，原投递键绑定两步回执，受理后回填根任务。既有路由继续直接提交任务。Telegram 的既有任务授权按对应聊天的 `task_ids` 检查，未显式授权的任务仍需已有会话绑定。 `TestCollaborationDeliveryFeishuProjectSubmissionReplay`、`TestCollaborationDeliveryFeishuExistingParentAndRevocation`、`TestCollaborationDeliveryTelegramExistingTaskRoute`。 |
 | 自动化委托和提醒 | 工作台发布规则可填写 `run_as`。规则记录发布者与执行主体，保存和运行均核对当前仓库及动作授权。提醒只与同规则版本、同事项及当前接收人的已投递提醒合并，每份输入保留回执。 `TestCollaborationDeliveryTriggerDelegationWakeHandoffAndNativeGates`。 |
@@ -57,9 +57,21 @@ REST 使用 `POST /api/v1/issues/{issue_id}/dispatches` 与 `GET /api/v1/issues/
 | 旧启动键重放 | 节点保留每个启动键与代次的原始回执。工作台回归在节点启动成功后丢失协作回执，再启动并清理另一代，重放旧键仍保持清理结果。 `TestCollaborationDeliveryStartReplayAcrossLaunches`、`TestCollaborationDeliveryWorkbench`。 [实现](../internal/projectenv/node.go) |
 | 预览调用与并发写 | 资源入口在短事务内冻结作用对象，复核授权后在事务外调用节点，再按原键结算。合成节点阻塞期间，另一个项目仍可撤销成员和建立新事项。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment`。 [实现](../internal/application/project_resources.go) |
 
+## 最终集成复核
+
+| 复核项 | 用户入口与行为证据 |
+| --- | --- |
+| 飞书项目受理和查询 | 项目路由在本地队列保存项目、聊天、仓库、节点及派发引用。部署工作者重启后用原请求键补齐回执。已有派发引用时只轮询权威回执，超过提交重试窗口仍能关联稍后结算的根任务。查询及发送回执时复核路由和权威派发访问。个人链接按登录者权限打开。 `TestCollaborationDeliveryFeishuProjectSubmissionReplay` 覆盖重复投递、丢响应、重启、延迟结算、撤权后拦截状态及项目更换。 |
+| 团队交接和退修待办 | 事项工作流首次返回及原键重试均按调用者当前可见性投影。退修待办携带有权查看的提案并打开事项工作流。 `TestCollaborationDeliveryStandaloneRepairResumesOriginalContract` 验证历史决定在授权恢复后仍可读、撤权后敏感字段隐藏、改正文冲突和待办定位。 |
+| 预览操作与排空 | 在准入事务登记未结算请求，释放协作写锁再调用节点。排空后允许原键恢复及清理，普通关闭被未结算回执拦截。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment` 覆盖节点阻塞、另一项目并发写、排空拦截及恢复。 `TestCollaborationDeliveryPreviewIntentUpgrade` 和 `TestCollaborationDeliveryPostgresPreviewIntentUpgrade` 校验 v4 意图保留及关闭门槛。 |
+| 工作台派发和 PR 恢复 | 同一标签页刷新后继续原派发，已确认派发后可提交独立派发。外部 Git 回执未结算时保留原创建请求。 `TestCollaborationDeliveryBrowserReplaysUnconfirmedCreateAndDispatchAfterRefresh` 运行实际工作台脚本，通过浏览器会话和 REST 核对事项与派发 ID，并用合成 Git 回执检查创建请求的键和正文。 `TestCollaborationDeliveryVCSReplayAndReconciliation` 单独覆盖供应商侧仅创建一次。 |
+| 受管事项编辑 | 在事项页编辑标题、目标、优先级、期限及标签。阶段和指派在团队工作流中办理。 `TestCollaborationDeliveryStandaloneAcceptanceFromBrowser` 校验普通字段写入和绕过工作流的阶段、指派更新被拒绝。 |
+| Git 附件和快照并发 | 读取原节点对象或快照期间，其他项目可建立事项。提交前复核协作授权，并在事务内核对请求键。 `TestCollaborationDeliveryClusterPreviewAndGitAttachment` 覆盖这两类远端读取、来源授权和异常重试。 |
+| 预览历史与 CI 分页 | `TestCollaborationDeliveryStartReplayAcrossLaunches` 使用超出旧读取上限的节点历史，通过重开节点验证旧键回执及当前进程状态。 `TestCollaborationDeliveryGitHubCIPaginatesCheckRuns` 验证两页 Checks 与经典状态合并，并保留次页不可用时的未知状态。GitHub Checks 每页最多 100 条，读取最多 10 页。 |
+
 ## 部署与迁移
 
-- 本机运行 `ato project migrate --confirm --config local.json`，团队运行 `ato cluster project-migrate --config team.json --confirm`。本机可通过 `ATO_PROJECT_CONTROL_ID` 选定已有侧库的控制端标识。订阅存于既有工作台记录表，退修回执、规则主体和节点清理回执使用原文档的可选字段。协作库显式迁移至 v4，按照图修订和独立任务恢复的实际回执修正旧的退修待办标志，同时保留记录正文。旧任务库及 Python 状态版本沿用原格式。旧自动化规则缺少发布者时，只能沿用其已有执行主体及当前管理员授权。需要代执行的旧规则须按当前委托配置重发。
+- 本机运行 `ato project migrate --confirm --config local.json`，团队运行 `ato cluster project-migrate --config team.json --confirm`。本机可通过 `ATO_PROJECT_CONTROL_ID` 选定已有侧库的控制端标识。订阅存于既有工作台记录表，退修回执、规则主体和节点清理回执使用原文档的可选字段。协作库显式迁移至 v5，包含 v4 的退修待办修正和 v5 的未结算预览请求索引。升级保留原请求、回执和历史正文。旧任务库及 Python 状态版本沿用原格式。旧自动化规则缺少发布者时，只能沿用其已有执行主体及当前管理员授权。需要代执行的旧规则须按当前委托配置重发。
 - 启动相应 Go server 和父任务调度器，配置允许的 Host、Origin、仓库别名、个人凭据和项目成员。手机通过允许的 HTTPS Origin 访问。渠道密钥、Git 读写令牌和服务凭据在部署侧配置。自动化需要 `--automation-config` 载入远端和来源，外部 webhook 使用独立的 `ato automation serve-webhooks` 入口。代执行在该配置的 `trigger_delegations` 中列出 `publisher`、`executor`、`repository`、`action`。执行者使用有对应任务 scope、仓库授权及项目成员资格的服务主体。配置或委托变更后重启各使用进程。
 - 预览声明写在实际执行节点的 `$ATO_HOME/v2/project-previews.json`，配置固定参数、输出目录和有效期。团队使用配置中的认证节点 RPC，节点需升级到支持资源操作的 Go 版本。可传送的快照还受节点的 `max_body_bytes` 和 RPC 帧上限约束。声明更新后重新捕获资源版本。受限宿主应通过环境状态检查原生沙箱支持。可按需要配置 `insight_pricing` 并保留价目版本。 [单机与团队配置](workbench-self-hosting.md) · [部署示例](../examples/workbench)
 
@@ -80,17 +92,17 @@ python3.12 scripts/run_tests.py
 
 `TestCollaborationDeliveryWorkbench` 使用本地 Git、SQLite、合成执行器、内存 HTTP 请求与 Git 供应商响应。两条事项分别通过 REST 和 CLI 派发，通过 REST 和 MCP 读回。用例串联飞书状态渲染、浏览器处理、材料覆盖、团队退修、历史产物续办、签名事件、Git 对账和资源环境。预览用例在测试进程内使用合成沙箱适配器，经实际预览进程、进程组和应用接口验证文件输出及清理。部署时由独立 supervisor 使用宿主原生沙箱。
 
-macOS worker 使用 Go 1.27.4、只读模块缓存和任务临时构建缓存运行冻结具名验收，通过 29 个测试及子测试。Linux 原生预览和 PostgreSQL 退修索引迁移两项显式跳过。Go 全量使用 `ATO_INTEGRATION_GIT=1`，通过 418 项，跳过 16 项，其中 15 项需要 PostgreSQL，1 项需要 Linux 原生预览环境。团队预览与 Git 附件、旧启动键和旧清理键三项具名回归额外通过 `go test -race`。浏览器刷新用例使用 Node.js 执行实际工作台脚本。Linux arm64 预览测试二进制交叉编译成功。
+本轮在 macOS worker 使用 Go 1.27.4、只读模块缓存和任务临时构建缓存执行验收。冻结具名回归通过 31 项，跳过 3 项，包括两项 PostgreSQL 迁移和 Linux 原生预览。使用 `ATO_INTEGRATION_GIT=1` 的 Go 全量通过 420 项，跳过 17 项，其中 16 项需要 PostgreSQL，1 项需要 Linux 原生预览环境。浏览器刷新回归使用 Node.js 执行实际工作台脚本。
 
-主控对包含本轮迁移的工作树补跑了 PostgreSQL 数据库包全量。使用 Go 1.27.4 交叉编译 `internal/storage/postgres`，在本机已有的 `postgres:17.6` 镜像内以非特权 `postgres` 用户运行，容器使用 `--network none`、只读根文件系统和临时文件系统。包内全部数据库测试通过，无跳过，退出码 0，包括 `TestProjectCorePostgresMigrationAndHistory` 和 `TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade`。直接复跑需有 `initdb`、`pg_ctl` 和允许绑定 Unix socket 的宿主。
+主控对上代包含 v4 迁移的工作树补跑了 PostgreSQL 数据库包全量。使用 Go 1.27.4 交叉编译 `internal/storage/postgres`，在本机已有的 `postgres:17.6` 镜像内以非特权 `postgres` 用户运行，容器使用 `--network none`、只读根文件系统和临时文件系统。包内全部数据库测试通过，无跳过，退出码 0，包括 `TestProjectCorePostgresMigrationAndHistory` 和 `TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade`。直接复跑需有 `initdb`、`pg_ctl` 和允许绑定 Unix socket 的宿主。本轮新增 v5 PostgreSQL 回归由独立宿主复跑，worker 缺少 PostgreSQL 测试二进制且无法访问本机容器套接字。
 
-`python3.12 scripts/run_tests.py` 在 worker 执行 412 项，报告 7 个错误。`test_unix_listener` 中有 6 项受 Unix socket 绑定权限限制。另一个错误出自 `test_background_stop_kills_worker_reviewer_and_check_groups` 的 `check` 子用例，读取到空 PID 夹具，单独复跑该测试通过。主控已安排本代独立宿主复跑，上代宿主回执通过。
+`python3.12 scripts/run_tests.py` 在本轮 worker 执行 412 项，406 项通过。其余 6 项均在 `test_unix_listener`，受 Unix socket 绑定权限限制。上代独立宿主回执通过，本轮以主控的独立宿主结果为准。
 
 Linux 原生预览待在部署宿主运行。当前 Colima Linux VM 缺少 bubblewrap 和 ATO AppArmor 配置。在满足相应前置条件的宿主沿用上述临时 `ATO_HOME` 和 `CODEX_HOME` 复跑。 [Linux 部署](ubuntu.md)
 
 ```sh
 go test -v -count=1 ./internal/projectenv -run '^TestCollaborationDeliveryLinuxNativePreview$'
-go test -v -count=1 ./internal/storage/postgres -run '^TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade$'
+go test -v -count=1 ./internal/storage/postgres -run '^TestCollaborationDeliveryPostgres(StandaloneRepairIndex|PreviewIntent)Upgrade$'
 ```
 
 ## 真实外部联调

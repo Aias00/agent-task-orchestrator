@@ -138,7 +138,7 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 			func(i *ports.Issue, e *ports.IssueEvent) (ports.Issue, error) {
 				patchField(patch.Title, &i.Title, "title", e)
 				patchField(patch.Objective, &i.Objective, "objective", e)
-				if patch.Stage != nil {
+				if patch.Stage != nil && *patch.Stage != i.Stage {
 					flow, err := tx.Workflow(i.ID)
 					if err != nil {
 						return ports.Issue{}, err
@@ -146,8 +146,8 @@ func (a *Projects) UpdateIssue(ctx context.Context, caller ports.Caller, q ports
 					if flow != nil {
 						return ports.Issue{}, api(ports.ErrForbidden)
 					}
+					patchField(patch.Stage, &i.Stage, "stage", e)
 				}
-				patchField(patch.Stage, &i.Stage, "stage", e)
 				patchField(patch.Priority, &i.Priority, "priority", e)
 				patchField(patch.Due, &i.Due, "due", e)
 				patchField(patch.Labels, &i.Labels, "labels", e)

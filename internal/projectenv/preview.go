@@ -59,10 +59,10 @@ func loadRecord(dir string) (out environmentRecord, err error) {
 	defer f.Close()
 	var stat unix.Stat_t
 	if unix.Fstat(fd, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Nlink != 1 ||
-		stat.Mode&0077 != 0 || int(stat.Uid) != os.Geteuid() || stat.Size > 8<<20 {
+		stat.Mode&0077 != 0 || int(stat.Uid) != os.Geteuid() {
 		return out, problem(ports.ErrStateCorrupt)
 	}
-	if err := json.NewDecoder(io.LimitReader(f, 8<<20)).Decode(&out); err != nil {
+	if err := json.NewDecoder(f).Decode(&out); err != nil {
 		return out, problem(ports.ErrStateCorrupt)
 	}
 	return out, nil

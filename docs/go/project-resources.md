@@ -1,6 +1,6 @@
 # 项目资源与任务预览
 
-Go 本机和团队入口使用项目协作库 v4。初始化常规任务库后，用当前配置的仓库别名运行一次显式迁移。已有协作库须沿用原来的控制端标识，可通过 `ATO_PROJECT_CONTROL_ID` 指定。任务库和 Python 入口继续使用原状态版本。
+Go 本机和团队入口使用项目协作库 v5。初始化常规任务库后，用当前配置的仓库别名运行一次显式迁移。已有协作库须沿用原来的控制端标识，可通过 `ATO_PROJECT_CONTROL_ID` 指定。任务库和 Python 入口继续使用原状态版本。
 
 ```sh
 export ATO_REPO_ALIAS=demo ATO_REPO_ROOT=/abs/path/to/repo
@@ -49,4 +49,4 @@ ato project resources content --args '{"project_id":"PROJECT_ID","resource_id":"
 
 工作台、CLI 和 MCP 共用应用命令。节点列表使用 `GET /api/v1/projects/{project_id}/resource-nodes?repo=<alias>`，团队 CLI 使用 `ato cluster project-resource-nodes --config team.json --args …`，MCP 使用 `ato_project_resource_nodes`。HTTP 写入使用 `Idempotency-Key`。资源列表和捕获分别使用 `GET`、`POST /api/v1/projects/{project_id}/resources`。撤销使用 `POST /api/v1/projects/{project_id}/resources/{resource_id}/revoke`。环境状态和动作分别使用 `GET`、`POST /api/v1/projects/{project_id}/resources/{resource_id}/environments/{task_id}`，动作正文携带 `node` 和 `action`。内容在同一路径下增加 `/content`，查询参数携带 `node` 和可选的 `path`。
 
-预览写操作先保存请求键和冻结 placement，再检查当前授权并调用节点。协作写锁在节点调用之前释放。调用超时后用相同键和正文重试。节点按键保留原有启停与清理回执。要查看当前代次，用状态查询。节点收到资源撤销清理后，拒绝此后送达的启用请求，包括已从控制端发出但延迟送达的请求。
+预览写操作先保存请求键和冻结 placement，再检查当前授权并调用节点。协作写锁在节点调用之前释放。调用超时后用相同键和正文重试。排空期间可以继续原请求及清理。非保留式关闭须等预览请求结算。显式保留未结算请求的关闭保留其绑定和回执，重新启用后用原键恢复。节点按键保留原有启停与清理回执。要查看当前代次，用状态查询。节点收到资源撤销清理后，拒绝此后送达的启用请求，包括已从控制端发出但延迟送达的请求。

@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 4
+const ProjectSchemaVersion = 5
 
 type ProjectMode string
 
@@ -92,6 +92,7 @@ type PositionedIssueEvent struct {
 }
 
 type ProjectWriteTx interface {
+	Mode() ProjectMode
 	InsertTeamResource(TeamResource) error
 	PutWorkflow(IssueID, IssueWorkflow) error
 	ProjectReadTx
@@ -108,6 +109,7 @@ type ProjectWriteTx interface {
 	AppendEvent(IssueEvent) error
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	SaveResourceRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	SettleRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	InsertResource(StoredProjectResource, []SnapshotEntry) error
 	RevokeResource(ProjectResourceID) error

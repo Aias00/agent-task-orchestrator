@@ -77,14 +77,15 @@ type SavedIssueView struct {
 }
 
 type IssueInboxItem struct {
-	ID       string     `json:"id"`
-	Issue    IssueID    `json:"issue_id"`
-	Title    string     `json:"title"`
-	Kind     string     `json:"kind"`
-	Root     TaskID     `json:"root_task_id,omitempty"`
-	Target   TaskID     `json:"task_id,omitempty"`
-	Question RequestID  `json:"question_id,omitempty"`
-	Until    *time.Time `json:"snoozed_until,omitempty"`
+	ID       string       `json:"id"`
+	Issue    IssueID      `json:"issue_id"`
+	Title    string       `json:"title"`
+	Kind     string       `json:"kind"`
+	Root     TaskID       `json:"root_task_id,omitempty"`
+	Target   TaskID       `json:"task_id,omitempty"`
+	Question RequestID    `json:"question_id,omitempty"`
+	Until    *time.Time   `json:"snoozed_until,omitempty"`
+	Repair   *IssueRepair `json:"repair,omitempty"`
 }
 
 type WorkbenchRecord struct {

@@ -21,6 +21,8 @@ type outcome struct {
 	state, code, taskID string
 	ambiguous           bool
 	confirmed           bool
+	issue               ports.IssueID
+	dispatch            ports.DispatchID
 }
 
 type submitter struct {
@@ -96,7 +98,8 @@ func (cfg settings) submitOnRoute(ctx context.Context, s submitter, j job) outco
 		Project ports.ProjectID `json:"project_id"`
 	}
 	if !ok || current.repo != j.repo || !current.senders[j.source.sender] ||
-		!decodeObject(j.request, &frozen) || current.node != frozen.Node || current.project != frozen.Project {
+		!decodeObject(j.request, &frozen) || current.node != frozen.Node || current.project != frozen.Project ||
+		j.node != frozen.Node || j.project != frozen.Project {
 		return outcome{state: rejected, code: "route_changed"}
 	}
 	if frozen.Project != "" {
@@ -130,7 +133,7 @@ func (s submitter) projectCall(ctx context.Context, method, path, key string, bo
 		return retryOutcome("invalid_receipt", ""), false
 	}
 	if !result.OK {
-		if result.Error != nil && result.Error.Code == ports.ErrStaleRequest {
+		if status := envelope.HTTPStatus(result); resp.StatusCode == status && result.Error != nil && (result.Error.Code == ports.ErrStaleRequest || result.Error.Code == ports.ErrNotFound) {
 			return outcome{state: rejected, code: string(result.Error.Code)}, false
 		}
 		return receipt(resp.StatusCode, data), false
@@ -141,61 +144,86 @@ func (s submitter) projectCall(ctx context.Context, method, path, key string, bo
 	return outcome{}, true
 }
 
-func (s submitter) submitProject(ctx context.Context, j job, project ports.ProjectID) outcome {
-	var frozen struct {
-		Spec      json.RawMessage `json:"spec"`
-		Objective string          `json:"objective"`
-		Node      string          `json:"node"`
+func (s submitter) submitProject(ctx context.Context, j job, project ports.ProjectID) (result outcome) {
+	defer func() { result.issue, result.dispatch = j.issue, j.dispatch }()
+	if j.dispatch == "" {
+		var frozen struct {
+			Spec      json.RawMessage `json:"spec"`
+			Objective string          `json:"objective"`
+			Node      string          `json:"node"`
+		}
+		if !decodeObject(j.request, &frozen) || frozen.Objective == "" || len(frozen.Spec) == 0 {
+			return outcome{state: rejected, code: "invalid_project_request"}
+		}
+		// Replaying creation supplies the original revision even when the
+		// dispatch committed before losing its response.
+		var issue ports.Issue
+		result, ok := s.projectCall(ctx, http.MethodPost, "/issues", j.key+"-issue", map[string]any{
+			"project_id": project, "title": "渠道提交 · " + j.repo, "objective": frozen.Objective,
+		}, &issue)
+		if !ok {
+			return result
+		}
+		if !contract.ValidID(string(issue.ID), "issue") || issue.Project != project || issue.Revision < 1 ||
+			j.issue != "" && j.issue != issue.ID {
+			return retryOutcome("invalid_issue_receipt", "")
+		}
+		j.issue = issue.ID
+		args := map[string]any{
+			"revision": issue.Revision, "repo": j.repo, "spec": frozen.Spec, "purpose": "渠道提交",
+		}
+		if frozen.Node != "" {
+			args["node"] = frozen.Node
+		}
+		var dispatch ports.DispatchReceipt
+		path := "/issues/" + string(issue.ID) + "/dispatches"
+		result, ok = s.projectCall(ctx, http.MethodPost, path, j.key+"-dispatch", args, &dispatch)
+		if !ok {
+			return result
+		}
+		if !contract.ValidID(string(dispatch.ID), "dispatch") || dispatch.Issue != j.issue {
+			return retryOutcome("invalid_dispatch_receipt", "")
+		}
+		j.dispatch = dispatch.ID
 	}
-	if !decodeObject(j.request, &frozen) || frozen.Objective == "" || len(frozen.Spec) == 0 {
-		return outcome{state: rejected, code: "invalid_project_request"}
-	}
-	var issue ports.Issue
-	result, ok := s.projectCall(ctx, http.MethodPost, "/issues", j.key+"-issue", map[string]any{
-		"project_id": project, "title": "渠道提交 · " + j.repo, "objective": frozen.Objective,
-	}, &issue)
-	if !ok {
+	dispatch, result := s.projectDispatch(ctx, j.issue, j.dispatch)
+	if result.state != "" {
 		return result
-	}
-	if !contract.ValidID(string(issue.ID), "issue") || issue.Project != project || issue.Revision < 1 {
-		return retryOutcome("invalid_issue_receipt", "")
-	}
-	args := map[string]any{
-		"revision": issue.Revision, "repo": j.repo, "spec": frozen.Spec, "purpose": "渠道提交",
-	}
-	if frozen.Node != "" {
-		args["node"] = frozen.Node
-	}
-	var dispatch ports.DispatchReceipt
-	path := "/issues/" + string(issue.ID) + "/dispatches"
-	result, ok = s.projectCall(ctx, http.MethodPost, path, j.key+"-dispatch", args, &dispatch)
-	if !ok {
-		return result
-	}
-	if !contract.ValidID(string(dispatch.ID), "dispatch") || dispatch.Issue != issue.ID {
-		return retryOutcome("invalid_dispatch_receipt", "")
-	}
-	id := dispatch.ID
-	result, ok = s.projectCall(ctx, http.MethodGet, path+"/"+string(id), "", nil, &dispatch)
-	if !ok {
-		return result
-	}
-	if dispatch.ID != id || dispatch.Issue != issue.ID {
-		return retryOutcome("invalid_dispatch_receipt", "")
 	}
 	switch dispatch.State {
 	case ports.DispatchAccepted:
+		if j.taskID != "" && j.taskID != string(dispatch.Root) {
+			return outcome{state: rejected, code: "project_task_changed", confirmed: true}
+		}
 		if contract.ValidID(string(dispatch.Root), "task") {
 			return outcome{state: submitted, code: "ato_accepted", taskID: string(dispatch.Root)}
 		}
+		return outcome{state: rejected, code: "task_unavailable", confirmed: true}
 	case ports.DispatchDenied:
 		return outcome{state: rejected, code: string(dispatch.Failure), confirmed: true}
 	case ports.DispatchLinkBlocked:
 		if contract.ValidID(string(dispatch.Root), "task") {
 			return outcome{state: dispatchFailed, code: string(dispatch.Failure), taskID: string(dispatch.Root)}
 		}
+		return outcome{state: rejected, code: string(dispatch.Failure), confirmed: true}
 	}
 	return retryOutcome("project_dispatch_pending", "")
+}
+
+func (s submitter) projectDispatch(ctx context.Context, issue ports.IssueID, id ports.DispatchID) (ports.DispatchReceipt, outcome) {
+	var dispatch ports.DispatchReceipt
+	if !contract.ValidID(string(issue), "issue") || !contract.ValidID(string(id), "dispatch") {
+		return dispatch, outcome{state: rejected, code: "missing_project_binding"}
+	}
+	path := "/issues/" + string(issue) + "/dispatches/" + string(id)
+	result, ok := s.projectCall(ctx, http.MethodGet, path, "", nil, &dispatch)
+	if !ok {
+		return ports.DispatchReceipt{}, result
+	}
+	if dispatch.ID != id || dispatch.Issue != issue {
+		return ports.DispatchReceipt{}, retryOutcome("invalid_dispatch_receipt", "")
+	}
+	return dispatch, outcome{}
 }
 
 func receipt(status int, raw []byte) outcome {
@@ -288,7 +316,7 @@ func (w worker) step(ctx context.Context) (bool, error) {
 	if err != nil || j.key == "" {
 		return false, err
 	}
-	if j.attempts >= maxAttempts {
+	if j.attempts >= maxAttempts && j.dispatch == "" && (j.project == "" || j.taskID == "") {
 		result := outcome{state: uncertain, code: "attempt_interrupted", ambiguous: true}
 		return true, w.store.settle(ctx, j, result, now, now)
 	}
@@ -305,10 +333,10 @@ func (w worker) step(ctx context.Context) (bool, error) {
 	next := now
 	switch result.state {
 	case retry:
-		if j.attempts >= maxAttempts {
+		if j.attempts >= maxAttempts && j.dispatch == "" && result.dispatch == "" && (j.project == "" || j.taskID == "") {
 			result.state = uncertain
 		} else {
-			next = now.Add(time.Duration(1<<j.attempts) * time.Second)
+			next = now.Add(time.Duration(1<<min(j.attempts, maxAttempts)) * time.Second)
 		}
 	case rejected:
 		if j.ambiguous && !result.confirmed {

@@ -3,6 +3,7 @@ package projectenv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,6 +264,20 @@ func TestCollaborationDeliveryStartReplayAcrossLaunches(t *testing.T) {
 	awaitSupervisor(t, done)
 
 	reopened := Node{ID: n.ID, Root: n.Root, Declarations: n.Declarations}
+	c, err := reopened.checkout(target, resource)
+	fixtureRequire(t, err)
+	journal, err := loadRecord(c.dir)
+	fixtureRequire(t, err)
+	for n := range 50_000 {
+		key := ports.RequestKey(fmt.Sprintf("prior-%064x", n))
+		journal.Launches[key] = environmentReceipt{Action: ports.ResourceStart, Launch: key, Result: &first}
+	}
+	fixtureRequire(t, saveRecord(c.dir, journal))
+	st, err := os.Stat(filepath.Join(c.dir, "environment.json"))
+	fixtureRequire(t, err)
+	if st.Size() <= 8<<20 {
+		t.Fatalf("fixture did not exceed the old journal limit: %d", st.Size())
+	}
 	replay, err := reopened.Environment(ctx, target, resource, nil, ports.ResourceStart, "lost-first-start")
 	fixtureRequire(t, err)
 	if replay.State != first.State || replay.ExpiresAt == nil || !replay.ExpiresAt.Equal(*first.ExpiresAt) {
@@ -273,12 +288,10 @@ func TestCollaborationDeliveryStartReplayAcrossLaunches(t *testing.T) {
 	if status.State != "stopped" {
 		t.Fatalf("old request launched a new supervisor: %+v", status)
 	}
-	c, err := reopened.checkout(target, resource)
-	fixtureRequire(t, err)
-	journal, err := loadRecord(c.dir)
+	journal, err = loadRecord(c.dir)
 	fixtureRequire(t, err)
 	if journal.Launch != "second-start" || journal.Group != nil || journal.Supervisor != nil {
-		t.Fatalf("old request altered the latest launch: %+v", journal)
+		t.Fatalf("old request altered the latest launch: %s, group=%v supervisor=%v", journal.Launch, journal.Group, journal.Supervisor)
 	}
 	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "lost-first-start")
 	fixtureCode(t, err, ports.ErrRequestConflict)

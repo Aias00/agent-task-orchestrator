@@ -17,12 +17,25 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
 type repairWorktree struct{ ports.Worktrees }
 
 func (repairWorktree) Verify(_ context.Context, w ports.Worktree) (ports.Worktree, error) {
 	return w, nil
+}
+
+type workflowTaskVisibility struct {
+	application.ProjectTaskAuthority
+	denied bool
+}
+
+func (a *workflowTaskVisibility) AuthorizeTask(ctx context.Context, c ports.Caller, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
+	if a.denied && op == ports.OpStatus {
+		return ports.TaskBinding{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	return a.ProjectTaskAuthority.AuthorizeTask(ctx, c, target, op)
 }
 
 func deliveryStandalone(t *testing.T, f workbenchFixture, state ports.TaskState) (ports.Issue, ports.TaskRecord) {
@@ -174,6 +187,23 @@ func TestCollaborationDeliveryStandaloneAcceptanceFromBrowser(t *testing.T) {
 	requireReply(t, f.call(t, "POST", workflow, "adopt-gate", map[string]any{"action": "adopt", "expected_revision": workflowRev,
 		"template": ports.TeamRef{Name: "gate", Revision: 1}}), "")
 	workflowRev++
+	patch := map[string]any{"revision": workflowRev, "patch": map[string]any{
+		"title": "Edited workflow issue", "objective": "Preserve the current assignment", "stage": "development",
+		"priority": "high", "due": "2026-12-21", "labels": []string{"fixture"},
+	}}
+	edited := f.call(t, "PATCH", path, "managed-edit", patch)
+	requireReply(t, edited, "")
+	editedIssue := decode[ports.Issue](t, edited.Data)
+	if editedIssue.Title != "Edited workflow issue" || editedIssue.Stage != ports.IssueDevelop || editedIssue.Priority != "high" {
+		t.Fatalf("ordinary edit changed workflow state: %+v", editedIssue)
+	}
+	workflowRev++
+	requireReply(t, f.call(t, "PATCH", path, "managed-stage-change", map[string]any{
+		"revision": workflowRev, "patch": map[string]any{"stage": "archived"},
+	}), ports.ErrForbidden)
+	requireReply(t, f.call(t, "POST", path+"/assignments", "managed-assignment-change", map[string]any{
+		"revision": workflowRev, "reason": "Bypass workflow",
+	}), ports.ErrForbidden)
 	target := ports.TeamTaskTarget{TaskID: taskOne}
 	advance := func(key string, product ports.ProductID, want ports.ErrorCode) {
 		t.Helper()
@@ -329,8 +359,44 @@ func deliveryRepair(t *testing.T, mode string) {
 	requireReply(t, replyFrom(t, f.handler, proposal("stale-repair")), ports.ErrProductChanged)
 	r.Run = pointer(runOne)
 	requireReply(t, replyFrom(t, f.handler, proposal("proposal")), "")
+	inbox := f.call(t, "GET", "/api/v1/me/inbox?kind=repair", "", nil)
+	requireReply(t, inbox, "")
+	items := decode[ports.ProjectPage[ports.IssueInboxItem]](t, inbox.Data).Items
+	if len(items) != 1 || items[0].Repair == nil || items[0].Repair.Request.Reason != "Correct the report appendix" {
+		t.Fatalf("pending repair was not visible as a proposal: %+v", items)
+	}
+	approveRevision := issue.Revision + 3
+	if mode == "success" {
+		gate := &workflowTaskVisibility{ProjectTaskAuthority: f.projects.Tasks, denied: true}
+		f.projects.Tasks = gate
+		handoff := func(key, reason string) envelope.Result {
+			return replyFrom(t, f.handler, act(key, approveRevision, "handoff", map[string]any{
+				"to": f.other.Name, "reason": reason,
+			}))
+		}
+		first := handoff("handoff-with-repair", "Transfer the review")
+		requireReply(t, first, "")
+		if flow := decode[ports.IssueWorkflow](t, first.Data); flow.Repair != nil || flow.Assignee != f.other.Name {
+			t.Fatalf("handoff disclosed an unauthorized repair: %+v", flow)
+		}
+		gate.denied = false
+		replay := handoff("handoff-with-repair", "Transfer the review")
+		requireReply(t, replay, "")
+		if flow := decode[ports.IssueWorkflow](t, replay.Data); flow.Repair == nil || flow.Repair.Key != "proposal" {
+			t.Fatalf("same-key retry lost the historical proposal: %+v", flow)
+		}
+		gate.denied = true
+		redacted := handoff("handoff-with-repair", "Transfer the review")
+		requireReply(t, redacted, "")
+		if flow := decode[ports.IssueWorkflow](t, redacted.Data); flow.Repair != nil {
+			t.Fatalf("same-key retry disclosed a revoked proposal: %+v", flow)
+		}
+		requireReply(t, handoff("handoff-with-repair", "Different decision"), ports.ErrRequestConflict)
+		gate.denied = false
+		approveRevision++
+	}
 	approve := func() *http.Request {
-		return act("approve", issue.Revision+3, "apply_repair", map[string]any{"reason": "Return to development"})
+		return act("approve", approveRevision, "apply_repair", map[string]any{"reason": "Return to development"})
 	}
 	got := replyFrom(t, f.handler, approve())
 	var results [][]byte

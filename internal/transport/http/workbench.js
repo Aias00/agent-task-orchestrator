@@ -51,23 +51,45 @@ const projectPath = id => "/projects/" + enc(id);
 const taskPath = (issue, root) => issuePath(issue) + "/tasks/" + enc(root);
 const csv = s => s.split(",").map(v => v.trim()).filter(Boolean);
 
-async function pendingRequest(method, path, serialized, candidate, fresh) {
+function recoveryKey(scope) {
+  return "ato-workbench-recovery:" + JSON.stringify([navigation.dataset.principal, scope]) + ":";
+}
+
+function recoveryPanel(scope, label, refresh, keep) {
+  const prefix = recoveryKey(scope);
+  const retry = [];
+  for (let n = 0; n < sessionStorage.length; n++) {
+    const savedKey = sessionStorage.key(n);
+    if (!savedKey?.startsWith(prefix)) continue;
+    const {path, method, body, id} = JSON.parse(sessionStorage.getItem(savedKey));
+    retry.push(el("p", body.purpose || body.title || id, button(label, async () => {
+      const result = await request(path, {method, body, requestID: id, recovery: scope, replay: true, keep});
+      await refresh(result);
+    })));
+  }
+  return retry.length ? group("未确认提交", ...retry) : null;
+}
+
+async function pendingRequest(method, path, serialized, candidate, fresh, recovery, replay) {
   const scope = JSON.stringify([navigation.dataset.principal, method, path, serialized]);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
   const digest = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
   const storageKey = "ato-workbench-pending:" + digest;
-  const id = (!fresh && sessionStorage.getItem(storageKey)) || candidate;
-  sessionStorage.setItem(storageKey, id);
+  const id = (!fresh && !replay && sessionStorage.getItem(storageKey)) || candidate;
+  const savedKey = recovery && recoveryKey(recovery) + id;
+  if (!replay) sessionStorage.setItem(storageKey, id);
+  if (savedKey) sessionStorage.setItem(savedKey, JSON.stringify({path, method, body: JSON.parse(serialized), id}));
   return {id, clear() {
+    if (savedKey) sessionStorage.removeItem(savedKey);
     if (sessionStorage.getItem(storageKey) === id) sessionStorage.removeItem(storageKey);
   }};
 }
 
-async function request(path, { method = "GET", body, requestID, fresh = false } = {}) {
+async function request(path, { method = "GET", body, requestID, fresh = false, recovery, replay = false, keep } = {}) {
   const headers = { Accept: "application/json" };
   const serialized = body && JSON.stringify(body);
   if (serialized) headers["Content-Type"] = "application/json";
-  const pending = requestID && await pendingRequest(method, path, serialized, requestID, fresh);
+  const pending = requestID && await pendingRequest(method, path, serialized, requestID, fresh, recovery, replay);
   if (pending) headers["Idempotency-Key"] = pending.id;
   const res = await fetch(apiRoot + path, {
     method, headers, body: serialized, credentials: "same-origin",
@@ -88,7 +110,7 @@ async function request(path, { method = "GET", body, requestID, fresh = false } 
     throw new Error(code + " · " + result.error.message +
       (revision ? " 当前修订 " + revision + "。" : "") + (fields ? " 已变更 " + fields + "。" : ""));
   }
-  pending?.clear();
+  if (!keep?.(result.data)) pending?.clear();
   return result.data;
 }
 
@@ -184,9 +206,10 @@ async function inbox(panel, kind = "", showSnoozed = false) {
   const page = async (cursor = "") => {
     const found = await request("/me/inbox" + query({ kind, cursor, include_snoozed: showSnoozed }));
     for (const item of found.items) {
-      const open = () => openIssue(item.issue_id);
+      const open = () => openIssue(item.issue_id, Boolean(item.repair));
       const card = el("article", "", el("h3", item.title), el("p", inboxKinds[item.kind]));
-      card.append(button("打开事项", open));
+      if (item.repair) card.append(el("p", item.repair.request.reason));
+      card.append(button(item.repair ? "查看退修提案" : "打开事项", open));
       if (item.task_id) {
         const url = "/tasks/" + enc(item.task_id);
         const question = enc(item.question_id || "");
@@ -368,7 +391,7 @@ function graph(view) {
   return result;
 }
 
-async function issueDetail(panel, id) {
+async function issueDetail(panel, id, showRepair = false) {
   const path = issuePath(id);
   const issue = await request(path);
   panel.append(el("h2", issue.title), styled("p", "body", issue.objective),
@@ -376,7 +399,11 @@ async function issueDetail(panel, id) {
   const members = await optional(projectPath(issue.project_id) + "/members", []);
   panel.append(insightsPanel(path));
   const edit = writable && members.length;
-  if (edit) issueForms(panel, issue, members);
+  const workflow = edit ? await optional(path + "/workflow", null).catch(error => {
+    statusLine.textContent = error.message;
+    return {};
+  }) : null;
+  if (edit) issueForms(panel, issue, members, Boolean(workflow));
   const tasks = el("section", "", el("h3", "任务、依赖与证据"));
   const events = el("section", "", el("h3", "时间线"));
   const history = el("div");
@@ -391,7 +418,11 @@ async function issueDetail(panel, id) {
   events.append(sources, history);
   panel.append(tasks, events);
   const links = await request(path + "/task-links");
-  if (members.length) panel.insertBefore(issueWorkflowPanel(issue), tasks);
+  if (members.length) {
+    const team = issueWorkflowPanel(issue);
+    panel.insertBefore(team, tasks);
+    if (showRepair) team.open = true;
+  }
   if (links.length) panel.insertBefore(gitPanel(issue, links), events);
   if (!links.length) tasks.append(el("p", "尚无可见的任务。"));
   for (const item of links) {
@@ -557,7 +588,7 @@ function executionTimeline(path, root, row, addEvent) {
   return group("执行时间线 · " + (row.name || row.task_id), feedback, update);
 }
 
-function issueForms(parent, issue, members) {
+function issueForms(parent, issue, members, managed) {
   const path = issuePath(issue.id);
   const update = (suffix, action, method = "POST") => async (f, requestID) => {
     await request(path + suffix, { method, requestID, body: { revision: issue.revision, ...action(f) } });
@@ -567,10 +598,10 @@ function issueForms(parent, issue, members) {
   parent.append(
     group("编辑事项", form([
       field("标题", "title", issue.title), field("目标", "objective", issue.objective, "textarea"),
-      select("阶段", "stage", Object.entries(stages), issue.stage), field("优先级", "priority", issue.priority, "text", false),
+      managed ? null : select("阶段", "stage", Object.entries(stages), issue.stage), field("优先级", "priority", issue.priority, "text", false),
       field("期限", "due", issue.due, "date", false), field("标签，以逗号分隔", "labels", issue.labels?.join(","), "text", false),
     ], "保存", update("", f => ({ patch: { ...Object.fromEntries(f), labels: csv(f.get("labels")) } }), "PATCH"))),
-    group("指派", form([select("经办人", "principal", [["", "未指派"], ...active.filter(m => m.role !== "guest").map(m => [m.principal, m.principal])], issue.assignee),
+    managed ? null : group("指派", form([select("经办人", "principal", [["", "未指派"], ...active.filter(m => m.role !== "guest").map(m => [m.principal, m.principal])], issue.assignee),
       field("原因", "reason")], "指派", update("/assignments", f => Object.fromEntries(f)))),
     group("评论与附件", form([field("评论", "text", "", "textarea"), field("提及的主体 ID，以逗号分隔", "mentions", "", "text", false),
       field("附件名称", "name", "", "text", false), field("附件文本", "attachment", "", "textarea", false),
@@ -592,7 +623,8 @@ function issueForms(parent, issue, members) {
       field("明确共享证据", "share", false, "checkbox")], "关联", update("/task-links", f => ({
         task_id: f.get("task_id"), purpose: f.get("purpose"), primary: f.has("primary"), share: f.has("share"),
       })))),
-    group("派发任务", dispatchForm(issue)),
+    group("派发任务", dispatchForm(issue), recoveryPanel(issuePath(issue.id) + "/dispatches", "继续原派发",
+      result => showDispatchReceipt(issue, result))),
   );
 }
 
@@ -766,10 +798,10 @@ function draftEdit(draft, projects) {
   return editor;
 }
 
-function openIssue(id) {
-  const url = "/workbench?issue=" + enc(id);
+function openIssue(id, showRepair = false) {
+  const url = "/workbench?issue=" + enc(id) + (showRepair ? "&repair=1" : "");
   if (location.pathname + location.search !== url) history.pushState(null, "", url);
-  return show(issueDetail, id);
+  return show(issueDetail, id, showRepair);
 }
 function openProject(project) {
   const url = "/workbench?project=" + enc(project.id);
@@ -780,7 +812,7 @@ function openProject(project) {
 async function locationScreen() {
   const parameters = new URLSearchParams(location.search);
   const issue = parameters.get("issue");
-  if (issue) return show(issueDetail, issue);
+  if (issue) return show(issueDetail, issue, parameters.get("repair") === "1");
   const project = parameters.get("project");
   if (project) {
     const available = await request("/projects");

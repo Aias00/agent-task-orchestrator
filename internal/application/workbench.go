@@ -83,6 +83,56 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 			return out, api(ports.ErrUsage)
 		}
 	}
+	resolved := make([]ports.GitAttachmentData, len(comment.Attachments))
+	if slices.ContainsFunc(comment.Attachments, func(file ports.Attachment) bool { return file.Git != nil }) {
+		var prior *ports.IssueEvent
+		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+			visible, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
+			if err != nil {
+				return err
+			}
+			for _, file := range comment.Attachments {
+				if file.Git != nil {
+					if err := checkProjectRepo(tx, visible.Issue.Project, file.Git.Repository); err != nil {
+						return err
+					}
+				}
+			}
+			prior, _, err = readProjectRequest[ports.IssueEvent](tx, c, q.Key, "issue.commented", []any{q.Issue, q.Expected, comment})
+			if err != nil || prior != nil || q.Expected == visible.Issue.Revision {
+				return err
+			}
+			if q.Expected < 1 {
+				return api(ports.ErrUsage)
+			}
+			fields, err := tx.ChangedFields(q.Issue, q.Expected)
+			if err != nil {
+				return err
+			}
+			return &ports.IssueConflict{Current: visible.Issue, Fields: fields, Cause: contract.Error(ports.ErrStaleRequest, nil)}
+		})
+		if err != nil {
+			return out, err
+		}
+		if prior != nil {
+			return *prior, nil
+		}
+		if a.ResolveAttachment == nil {
+			return out, api(ports.ErrUnsupportedCapability)
+		}
+		for n, file := range comment.Attachments {
+			if file.Git == nil {
+				continue
+			}
+			resolved[n], err = a.ResolveAttachment(ctx, c, *file.Git, nil)
+			if err != nil {
+				return out, err
+			}
+			if !validText(resolved[n].Text, 65536, false) {
+				return out, api(ports.ErrInvalidEvidence)
+			}
+		}
+	}
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, c, q, ports.IssueWrite, "issue.commented", comment, func(i *ports.Issue, e *ports.IssueEvent) (ports.IssueEvent, error) {
 			seen := make(map[ports.PrincipalID]bool, len(comment.Mentions))
@@ -113,20 +163,10 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 			for n, file := range comment.Attachments {
 				var source *ports.GitAttachmentSource
 				if file.Git != nil {
-					if a.ResolveAttachment == nil {
-						return out, api(ports.ErrUnsupportedCapability)
-					}
 					if err := checkProjectRepo(tx, i.Project, file.Git.Repository); err != nil {
 						return out, err
 					}
-					data, err := a.ResolveAttachment(ctx, c, *file.Git, nil)
-					if err != nil {
-						return out, err
-					}
-					if !validText(data.Text, 65536, false) {
-						return out, api(ports.ErrInvalidEvidence)
-					}
-					file.Text, source = data.Text, &data.Source
+					file.Text, source = resolved[n].Text, &resolved[n].Source
 				}
 				file.ID, err = contract.NewID("attachment")
 				if err != nil {

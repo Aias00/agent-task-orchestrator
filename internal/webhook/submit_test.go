@@ -229,7 +229,9 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 	submitter := newSubmitter(cfg.endpoint, fixtureBearer)
 	keys := make(map[string]string)
 	bodies := make(map[string]string)
-	writes := 0
+	writes, reads, surfaceReads := 0, 0, 0
+	revoked := false
+	cfg.taskWebURL = "https://fixture.invalid"
 	submitter.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch r.Method + " " + r.URL.Path {
@@ -260,7 +262,20 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
 			}
 		case "GET /api/v1/issues/" + issue + "/dispatches/" + dispatch:
-			writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+			reads++
+			if revoked {
+				w.WriteHeader(http.StatusForbidden)
+				writeJSON(w, envelope.Fail(ports.ErrForbidden, "", nil))
+			} else if reads <= maxAttempts+1 {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchPending}))
+			} else {
+				writeJSON(w, envelope.OK(ports.DispatchReceipt{ID: dispatch, Issue: issue, State: ports.DispatchAccepted, Root: fixtureTaskID}))
+			}
+		case "GET " + submitPath + "/" + fixtureTaskID + "/surface":
+			surfaceReads++
+			writeJSON(w, envelope.OK(map[string]any{"version": 1, "task": map[string]any{
+				"task_id": fixtureTaskID, "repo": "demo", "status": "running",
+			}}))
 		default:
 			t.Fatalf("unexpected project request: %s %s", r.Method, r.URL.Path)
 		}
@@ -275,13 +290,54 @@ func TestCollaborationDeliveryFeishuProjectSubmissionReplay(t *testing.T) {
 		t.Fatal("project intake was not queued")
 	}
 	now = now.Add(time.Minute)
-	if !stepFixture(t, taskWorker.step) || stepFixture(t, taskWorker.step) || writes != 2 {
-		t.Fatalf("replay made duplicate native admission: %d writes", writes)
+	if !stepFixture(t, taskWorker.step) {
+		t.Fatal("durable dispatch lookup did not begin")
 	}
 	state := statusFixture(t, dir)
-	if len(state) != 1 || state[0].TaskID != fixtureTaskID {
-		t.Fatalf("project receipt did not retain native task: %+v", state)
+	if len(state) != 1 || state[0].Project != route.project || state[0].Issue != issue || state[0].Dispatch != dispatch ||
+		state[0].TaskID != "" || state[0].State != retry {
+		t.Fatalf("project dispatch binding was not saved before root existed: %+v", state)
 	}
+	if err := db.close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openFixtureStore(t, dir, cfg.endpoint)
+	ingress = newIngress(db, cfg)
+	taskWorker.store = db
+	for range maxAttempts + 1 {
+		now = now.Add(2 * time.Minute)
+		if !stepFixture(t, taskWorker.step) {
+			t.Fatal("registered dispatch stopped polling before a terminal receipt")
+		}
+	}
+	if stepFixture(t, taskWorker.step) || writes != 2 {
+		t.Fatalf("replay made duplicate native admission: %d writes", writes)
+	}
+	state = statusFixture(t, dir)
+	if len(state) != 1 || state[0].TaskID != fixtureTaskID || state[0].State != submitted {
+		t.Fatalf("late project receipt did not retain native task: %+v", state)
+	}
+	replies := map[string]string{}
+	conversation := &conversationWorker{store: db, cfg: cfg, ato: submitter, now: func() time.Time { return now },
+		send: func(_ context.Context, r replyIntent) (string, string) {
+			replies[r.id] = r.text
+			return r.id + "_reply", "sent"
+		}}
+	stepFixture(t, conversation.step)
+	sendConversation(t, ingress, "om_project_status", "oc_example", "om_project_request", "om_project_request", "状态")
+	stepFixture(t, conversation.step)
+	stepFixture(t, conversation.step)
+	if surfaceReads != 1 || !strings.Contains(replies["om_project_status"], "https://fixture.invalid/tasks/"+fixtureTaskID) {
+		t.Fatalf("authorized channel status did not link the task: %+v", replies)
+	}
+	sendConversation(t, ingress, "om_status_revoked", "oc_example", "om_project_request", "om_project_request", "状态")
+	stepFixture(t, conversation.step)
+	revoked = true
+	stepFixture(t, conversation.step)
+	if surfaceReads != 1 || replies["om_status_revoked"] != "" {
+		t.Fatalf("revoked status exposed task details: %+v", replies)
+	}
+	revoked = false
 	sendConversation(t, ingress, "om_project_revoked", "oc_example", "", "", "/ato run second fixture")
 	route.project = "project-22222222222222222222222222222222"
 	cfg.routes["oc_example"] = route

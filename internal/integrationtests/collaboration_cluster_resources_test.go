@@ -243,10 +243,44 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	requireReply(t, call("GET", attachmentPath, "", nil), ports.ErrNotFound)
 	requireReply(t, call("GET", contentPath, "", nil), ports.ErrNotFound)
 	allowed["demo"] = true
+	delete(replicaAllowed, "demo")
 	must(t, identities.EnrollConfigured(f.ctx, "other-member", true))
 	_, err = app.SetProjectMember(f.ctx, caller, "invite-other", ports.ProjectMembership{
 		Project: other.ID, Principal: "other-member", Active: true, Role: ports.ProjectGuest})
 	must(t, err)
+	checkRead := func(name string, read func(context.Context) error) {
+		t.Helper()
+		rpcEntered, releaseRPC = make(chan struct{}), make(chan struct{})
+		result := make(chan error, 1)
+		go func() { result <- read(f.ctx) }()
+		select {
+		case <-rpcEntered:
+		case early := <-result:
+			t.Fatalf("%s returned before entering the node: %v", name, early)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not reach the node", name)
+		}
+		ctx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
+		_, err := app.CreateIssue(ctx, caller, ports.CreateIssue{Key: ports.RequestKey(name), Project: other.ID,
+			Title: name, Objective: "Write while another project is blocked"})
+		cancel()
+		close(releaseRPC)
+		readErr := <-result
+		rpcEntered = nil
+		must(t, err)
+		requireCode(t, readErr, ports.ErrNodeUnavailable)
+	}
+	checkRead("capture-outside-write-lock", func(ctx context.Context) error {
+		_, err := app.CaptureResource(ctx, caller, "blocked-capture", ports.CaptureProjectResource{
+			Project: project.ID, Repository: "demo", Nodes: []ports.NodeID{binding.Node},
+		})
+		return err
+	})
+	checkRead("attachment-outside-write-lock", func(ctx context.Context) error {
+		_, err := app.Comment(ctx, caller, ports.IssueMutation{Issue: issue.ID, Expected: 3, Key: "blocked-comment"},
+			ports.IssueComment{Text: "Reference the same commit", Attachments: attachment})
+		return err
+	})
 	rpcEntered, releaseRPC = make(chan struct{}), make(chan struct{})
 	waiting := make(chan error, 1)
 	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node, Task: ports.TaskTarget{TaskID: b.ID}}
@@ -266,12 +300,20 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 		Project: other.ID, Principal: "other-member", Role: ports.ProjectGuest})
 	_, issueErr := app.CreateIssue(writeCtx, caller, ports.CreateIssue{Key: "create-during-rpc", Project: other.ID, Title: "Responsive project", Objective: "Continue during node outage"})
 	cancelWrite()
+	drained := sqlite.DrainProjects(f.ctx, f.path, controller)
+	downgrade := sqlite.DowngradeProjects(f.ctx, f.path, controller, false)
 	close(releaseRPC)
-	requireCode(t, <-waiting, ports.ErrNodeUnavailable)
+	pendingErr := <-waiting
 	rpcEntered = nil
+	must(t, drained)
+	requireCode(t, downgrade, ports.ErrBusy)
+	requireCode(t, pendingErr, ports.ErrNodeUnavailable)
 	must(t, revokeErr)
 	must(t, issueErr)
 	requireReply(t, action("unresponsive-node", "prepare", string(binding.Node)), "")
+	requireReply(t, action("new-prepare-in-drain", "prepare", string(binding.Node)), ports.ErrRuntimeDraining)
+	must(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false))
+	must(t, sqlite.MigrateProjects(f.ctx, f.path, controller))
 	revoke := func() envelope.Result {
 		return call("POST", projectPath+"/resources/"+string(resource.ID)+"/revoke", "revoke", nil)
 	}
