@@ -59,6 +59,9 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 				OpenWorldHint:   &meta.Mutation,
 			},
 		}
+		if op == ports.OpActionItems {
+			tool.InputSchema = actionItemsSchema(principal.Authority)
+		}
 		operation := op
 		mcpsdk.AddTool(srv, tool, func(ctx context.Context, req *mcpsdk.CallToolRequest, args map[string]any) (*mcpsdk.CallToolResult, map[string]any, error) {
 			ctx = auth.WithPrincipal(ctx, principal)

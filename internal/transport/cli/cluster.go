@@ -40,6 +40,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
 	expected := fs.String("expected-policy-sha256", "", "")
+	aggregate := false
+	if action == "inbox" {
+		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
@@ -65,6 +69,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	if op == ports.OpCleanup {
 		args["confirm"] = *confirm
+	}
+	if aggregate {
+		op = ports.OpActionItems
 	}
 	cfg, err := loadController(ctx, *config)
 	if err != nil {

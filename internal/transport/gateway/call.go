@@ -175,6 +175,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.queryReceipts(ctx, caller, args)
 	case ports.OpInbox:
 		return g.queryInbox(ctx, caller, args)
+	case ports.OpActionItems:
+		return g.queryActionItems(ctx, caller, args)
 	case ports.OpNodes:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")

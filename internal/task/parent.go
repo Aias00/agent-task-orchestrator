@@ -24,7 +24,7 @@ func ParentTarget(parent ports.ParentSnapshot, operation ports.Operation, addres
 	}
 	if selected == nil {
 		switch operation {
-		case ports.OpStatus, ports.OpResume, ports.OpInbox, ports.OpStop, ports.OpInputAdd, ports.OpInputList, ports.OpReceipts, ports.OpReceiptAck, ports.OpRecheck:
+		case ports.OpStatus, ports.OpResume, ports.OpInbox, ports.OpActionItems, ports.OpStop, ports.OpInputAdd, ports.OpInputList, ports.OpReceipts, ports.OpReceiptAck, ports.OpRecheck:
 			return nil, nil
 		case ports.OpEvidence:
 			if oneOf(section, "", "manifest", "runtime", "usage", "incidents") {
