@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ATO 任务</title>
+<style>
+:root{color-scheme:light dark;--line:light-dark(#d9e1e6,#3c4850);--panel:light-dark(#f2f6f8,#19242b);--link:light-dark(#145775,#8dd1ef)}
+body{font:1rem/1.55 system-ui,sans-serif;margin:0}main{max-width:56rem;margin:auto;padding:clamp(1rem,4vw,2.5rem)}
+header,article,section{margin-bottom:1rem}article,section{padding:1rem 1.2rem;border:1px solid var(--line);border-radius:.6rem}
+header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem}
+h1,h2,h3,p{margin:.25rem 0 .7rem}h1{font-size:1.6rem}h2{font-size:1.2rem}h3{font-size:1rem}
+a{color:var(--link)}code{overflow-wrap:anywhere}dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.25rem 1rem;margin:.6rem 0}dd{margin:0;overflow-wrap:anywhere}
+input,textarea,button{font:inherit}input,textarea{display:block;box-sizing:border-box;width:100%;margin:.3rem 0 .8rem;padding:.55rem}
+button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;background:var(--panel);color:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(22rem,100%),1fr));gap:.8rem}.grid article{margin:0}
+.question{white-space:pre-wrap;overflow-wrap:anywhere}.receipts{padding-inline-start:1.3rem}.receipts li{margin-bottom:.5rem}
+</style>
+</head>
+<body><main>
+<header><h1>ATO 任务</h1>{{if .Principal}}<form method="post" action="{{taskPath .ID}}">{{.Principal}} <button name="action" value="logout">退出</button></form>{{end}}</header>
+{{if .Message}}<p role="status">{{.Message}}{{if .Receipt}} <code>{{.Receipt}}</code>{{end}}</p>{{end}}
+{{if not .Principal}}
+<section>
+<h2>个人登录</h2>
+<form method="post" action="{{taskPath .ID}}">
+{{if .Question}}<input type="hidden" name="question_id" value="{{.Question}}">{{end}}
+<label>ATO 个人凭据 <input type="password" name="credential" required maxlength="4096" autocomplete="current-password"></label>
+<button name="action" value="login">登录</button>
+</form>
+</section>
+{{else if .View}}
+{{$page := .}}
+<article>{{template "task" .View.Task}}
+{{range .View.Task.Questions}}
+<h3 id="{{.ID}}">待回答的问题</h3>
+<p class="question">{{.Text}}</p>
+{{if action $page.View.Task "answer"}}
+<form method="post" action="{{taskPath $page.ID}}">
+<input type="hidden" name="request_id" value="{{$page.Key}}-{{.ID}}">
+<input type="hidden" name="question_id" value="{{.ID}}">
+<label>回答 <textarea name="answer" required rows="3" maxlength="8192"></textarea></label>
+<button name="action" value="answer">提交回答</button>
+</form>
+{{end}}
+{{end}}
+{{if action .View.Task "accept"}}
+<form method="post" action="{{taskPath .ID}}">
+<input type="hidden" name="request_id" value="{{.Key}}-accept">
+{{with .View.Task.Acceptance}}
+<input type="hidden" name="product_id" value="{{.Product}}">
+<input type="hidden" name="run_id" value="{{.Run}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+<input type="hidden" name="input_sha256" value="{{.Input}}">
+{{end}}
+<label>验收说明 <textarea name="evidence" rows="3" maxlength="8192" required></textarea></label>
+<button name="action" value="accept">确认验收当前产物</button>
+</form>
+{{end}}
+{{if action .View.Task "resume"}}
+<form method="post" action="{{taskPath .ID}}">
+<input type="hidden" name="request_id" value="{{.Key}}-resume">
+<input type="hidden" name="binding" value="{{binding .View.Task}}">
+<button name="action" value="resume">恢复任务</button>
+</form>
+{{end}}
+</article>
+{{if .View.Members}}
+<h2>子任务与最终验收</h2>
+<div class="grid">{{range .View.Members}}<article>{{template "task" .}}</article>{{end}}</div>
+{{end}}
+{{if .CanAdd}}
+<section><h2>补充执行材料</h2>
+<form method="post" action="{{taskPath .ID}}">
+<input type="hidden" name="request_id" value="{{.Key}}-input">
+<label>执行材料 <textarea name="text" required rows="3" maxlength="8192"></textarea></label>
+<button name="action" value="input_add">保存材料</button>
+</form></section>
+{{end}}
+{{with .View.Details}}
+<section><h2>输入修订与回执</h2>
+{{if .Inputs}}<ol class="receipts">{{range .Inputs}}
+<li value="{{.Revision}}">已存储 · {{.Actor}} · {{time .At}} · <code>{{.ID}}</code></li>
+{{end}}</ol>{{else}}<p>暂无输入修订。</p>{{end}}
+{{if .HistoryIssue}}<p>运行回执暂不可读取 · {{.HistoryIssue}}</p>{{end}}
+{{if .Receipts}}<ul class="receipts">{{range .Receipts}}
+<li>修订 {{.Revision}} · {{.Stage}} · {{if .CurrentRun}}当前运行{{else}}历史运行{{end}} <code>{{.Run}}</code>{{if .Generation}} · 代次 {{.Generation}}{{end}}{{if .Attempt}} · 尝试 {{.Attempt}}{{end}} · {{time .At}}{{if .Product}} · <code>{{.Product}}</code>{{end}}</li>
+{{end}}</ul>{{end}}
+{{if .NextCursor}}<a href="?cursor={{.NextCursor}}">后续回执</a>{{end}}
+</section>
+{{end}}
+{{else}}
+<p><a href="{{taskPath .ID}}">返回任务详情</a></p>
+{{end}}
+</main></body>
+</html>
+{{define "task"}}
+<h2><a href="{{taskPath .ID}}">{{if .Name}}{{.Name}}{{else}}{{.Kind}}{{end}}</a></h2>
+<p><code>{{.ID}}</code></p>
+{{if .Parent}}<p><a href="{{taskPath .Parent}}">返回父任务</a></p>{{end}}
+<dl>
+<dt>状态</dt><dd>{{.Status}} · {{.Reason}}</dd>
+{{if .Owner}}<dt>任务所有者</dt><dd>{{.Owner}}</dd>{{end}}
+{{if .Responsible}}<dt>当前处理方</dt><dd>{{.Responsible}}</dd>{{end}}
+<dt>下一步</dt><dd>{{if .NextStep}}{{.NextStep}}{{else}}—{{end}}</dd>
+{{if .DependsOn}}<dt>等待依赖</dt><dd>{{range .DependsOn}}<div><a href="{{taskPath .Task}}">{{.Task}}</a> · {{.Reason}}</div>{{end}}</dd>{{end}}
+<dt>执行代次</dt><dd>{{if .Generation}}{{.Generation}}{{else}}未知{{end}}</dd>
+{{if .Run}}<dt>当前运行</dt><dd><code>{{.Run}}</code></dd>{{end}}
+<dt>最近证据</dt><dd>{{time .EvidenceAt}} · {{.Source}}</dd>
+{{if .InboxIssue}}<dt>问题读取</dt><dd>{{.InboxIssue}}</dd>{{end}}
+{{if .Questions}}<dt>待回答</dt><dd>{{len .Questions}} 个问题</dd>{{end}}
+{{with .Inputs}}<dt>输入修订</dt><dd>已存储 {{.Stored}}{{if .Selected}} · 已选取 {{.Selected}}{{end}}{{if .Prepared}} · 已准备 {{.Prepared}}{{end}}{{if .Acknowledged}} · 执行端已确认修订 {{.Acknowledged}}{{end}} · 已覆盖 {{with .Covered}}{{.Revision}}{{else}}未知{{end}}{{if .Pending}} · 待覆盖{{end}}</dd>{{end}}
+{{with .Product}}<dt>产物</dt><dd><code>{{.ID}}</code>{{if .Commit}}<br><code>{{.Commit}}</code>{{end}}</dd>{{end}}
+</dl>
+{{end}}

@@ -76,3 +76,27 @@ func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence,
 	}
 	return err
 }
+
+// WithLocalAnswerFence holds the parent writer while the question store
+// verifies and records the decision for the selected member run.
+func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence, member ports.TaskID, answer func(context.Context) error) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, f.ParentID)
+		if err != nil {
+			return err
+		}
+		if p.Mirror || p.Backend != "local" {
+			return record.Error(ports.ErrForbidden)
+		}
+		ch, err := p.Child(f.ChildName)
+		if err != nil {
+			return err
+		}
+		if p.Epoch != f.ControlEpoch || p.Status == "completed" || p.Status == "notifying" ||
+			ch.Task.ID != member || ch.Generation != f.Generation || f.RunID == nil || !record.Equal(ch.RunID, f.RunID) ||
+			ch.State == "invalidating" || ch.State == "invalidated" || ch.State == "resetting" {
+			return record.Error(ports.ErrStaleRequest)
+		}
+		return answer(ctx)
+	})
+}

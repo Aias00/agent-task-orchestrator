@@ -16,6 +16,7 @@ import (
 type Principal struct {
 	Name      ports.PrincipalID
 	Token     string
+	Personal  bool // Explicitly enrolled for browser sign-in.
 	Scopes    map[ports.Scope]bool
 	Repos     map[ports.RepoAlias]bool
 	Authority ports.Authority
@@ -39,6 +40,7 @@ type Config struct {
 	MaxBodyBytes    int64
 	Principals      map[ports.PrincipalID]Principal
 	Repositories    map[ports.RepoAlias]ports.Repository
+	InsightPricing  ports.InsightPricing
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.

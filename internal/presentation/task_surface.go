@@ -1,0 +1,382 @@
+package presentation
+
+import (
+	"encoding/json"
+	"regexp"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+const TaskWebPrefix = "/tasks/"
+
+func TaskWebPath(id ports.TaskID) string {
+	return TaskWebPrefix + string(id)
+}
+
+func TaskQuestionWebPath(id ports.TaskID, question ports.RequestID) string {
+	path := TaskWebPath(id)
+	if !contract.ValidID(string(question), "request") {
+		return path
+	}
+	return path + "?question=" + string(question) + "#" + string(question)
+}
+
+type TaskSurface struct {
+	Version int              `json:"version"`
+	Task    TaskSurfaceRow   `json:"task"`
+	Members []TaskSurfaceRow `json:"members,omitempty"`
+	Details *TaskDetails     `json:"details,omitempty"`
+	Edges   []TaskEdge       `json:"edges,omitempty"`
+}
+
+type TaskEdge struct {
+	From ports.TaskID `json:"from"`
+	To   ports.TaskID `json:"to"`
+}
+
+type SurfaceAcceptance struct {
+	Product    ports.ProductID  `json:"product_id"`
+	Run        ports.RunID      `json:"run_id"`
+	Generation ports.Generation `json:"generation"`
+	Input      ports.SHA256     `json:"input_sha256"`
+}
+
+type TaskSurfaceRow struct {
+	Acceptance  *SurfaceAcceptance  `json:"acceptance,omitempty"`
+	ID          ports.TaskID        `json:"task_id"`
+	Parent      *ports.TaskID       `json:"parent_task_id"`
+	Kind        ports.TaskKind      `json:"kind"`
+	Name        string              `json:"name,omitempty"`
+	Repo        ports.RepoAlias     `json:"repo,omitempty"`
+	Owner       ports.PrincipalID   `json:"owner,omitempty"`
+	Status      string              `json:"status"`
+	Phase       string              `json:"phase"`
+	Reason      string              `json:"reason"`
+	Responsible string              `json:"responsible,omitempty"`
+	Run         *ports.RunID        `json:"run_id"`
+	Generation  *ports.Generation   `json:"generation"`
+	Epoch       *ports.Epoch        `json:"control_epoch"`
+	EvidenceAt  *time.Time          `json:"evidence_at"`
+	Source      string              `json:"evidence_source"`
+	NextStep    string              `json:"next_step,omitempty"`
+	Stopped     bool                `json:"stop_requested"`
+	Actions     []TaskSurfaceAction `json:"next_actions"`
+	Questions   []TaskQuestion      `json:"questions,omitempty"`
+	Inputs      *TaskInputSummary   `json:"inputs,omitempty"`
+	Product     *TaskSurfaceProduct `json:"product,omitempty"`
+	InboxIssue  ports.ErrorCode     `json:"inbox_unavailable,omitempty"`
+	DependsOn   []TaskDependency    `json:"blocked_by,omitempty"`
+}
+
+type TaskSurfaceAction struct {
+	Name string       `json:"operation"`
+	Task ports.TaskID `json:"task_id"`
+}
+
+type TaskSurfaceProduct struct {
+	ID     ports.ProductID `json:"product_id"`
+	Commit ports.GitOID    `json:"commit,omitempty"`
+}
+
+type TaskDependency struct {
+	Task   ports.TaskID `json:"task_id"`
+	State  string       `json:"state"`
+	Reason string       `json:"reason"`
+}
+
+type TaskQuestion struct {
+	ID   ports.RequestID `json:"question_id"`
+	Text string          `json:"text,omitempty"`
+	At   time.Time       `json:"opened_at"`
+}
+
+type TaskInputSummary struct {
+	Stored       ports.Revision       `json:"stored_revision"`
+	Selected     *ports.Revision      `json:"selected_revision,omitempty"`
+	Prepared     *ports.Revision      `json:"prepared_revision,omitempty"`
+	Acknowledged *ports.Revision      `json:"native_ack_revision,omitempty"`
+	Covered      *ports.InputCoverage `json:"coverage"`
+	Pending      bool                 `json:"pending"`
+}
+
+type TaskDetails struct {
+	Inputs       []StoredInput      `json:"stored_inputs"`
+	Receipts     []TaskInputReceipt `json:"input_receipts"`
+	NextCursor   *ports.EventID     `json:"next_cursor,omitempty"`
+	HistoryIssue ports.ErrorCode    `json:"history_unavailable,omitempty"`
+}
+
+type StoredInput struct {
+	ID       string            `json:"input_id"`
+	Revision ports.Revision    `json:"revision"`
+	Actor    ports.PrincipalID `json:"actor"`
+	At       time.Time         `json:"stored_at"`
+	Digest   ports.SHA256      `json:"sha256"`
+}
+
+type TaskInputReceipt struct {
+	Stage      string            `json:"stage"`
+	Event      ports.EventID     `json:"event_id"`
+	Run        ports.RunID       `json:"run_id"`
+	Generation *ports.Generation `json:"generation"`
+	At         time.Time         `json:"at"`
+	Revision   ports.Revision    `json:"revision"`
+	Input      string            `json:"input_id,omitempty"`
+	Product    ports.ProductID   `json:"product_id,omitempty"`
+	Attempt    *ports.Attempt    `json:"attempt,omitempty"`
+	Dispatch   *ports.EventID    `json:"dispatch_event_id,omitempty"`
+	Recipient  string            `json:"recipient,omitempty"`
+	CurrentRun bool              `json:"current_run"`
+}
+
+func MemberSurfaceView(p ports.ParentSnapshot, member ports.ChildSnapshot) ports.StatusView {
+	b := member.Task
+	b.ParentID, b.Generation, b.ControlEpoch = &p.Task.ID, &member.Generation, &p.Epoch
+	node := record.Get[record.Object](record.Object{"node": member.Document}, "node")
+	view := ports.StatusView{
+		Task: ports.TaskSummary{Task: b, State: ports.TaskState(member.State), Updated: p.Updated,
+			Blocker: record.Get[*ports.ErrorCode](node, "error")},
+		Execution: ports.ExecutionView{Source: "parent_checkpoint", Inputs: member.Input,
+			Explanation: ports.Explanation{Dependencies: parent.DependencyEvidence(p, member)}},
+		SurfaceMember: &member, SurfaceStopped: p.Stop,
+	}
+	if historical := member.Observation; historical != nil && historical.Run != nil &&
+		member.RunID != nil && historical.Run.Binding.RunID == *member.RunID &&
+		historical.Task.Task.ID == b.ID && record.Equal(historical.Task.Task.Generation, b.Generation) {
+		view.Run, view.Document = historical.Run, historical.Document
+		view.Checks, view.Criteria, view.Review = historical.Checks, historical.Criteria, historical.Review
+		view.Execution = historical.Execution
+		view.Execution.Explanation.Dependencies = parent.DependencyEvidence(p, member)
+		if historical.Task.Updated.After(view.Task.Updated) {
+			view.Task.Updated = historical.Task.Updated
+		}
+		if view.Task.Blocker == nil {
+			view.Task.Blocker = historical.Task.Blocker
+		}
+		view.Execution.Inputs.Stored = max(member.Input.Stored, historical.Execution.Inputs.Stored)
+	}
+	// For DAG members, only the checkpoint can bind a product to the current
+	// generation. Node receipts remain visible as run history.
+	view.Execution.InputCoverage = nil
+	if p := member.Artifact; p != nil && member.Input.Covered != nil &&
+		member.RunID != nil && p.RunID == *member.RunID && p.Generation == member.Generation &&
+		p.TaskID == b.ID && member.State != "invalidated" && member.State != "invalidating" && member.State != "resetting" {
+		view.Execution.InputCoverage = &ports.InputCoverage{
+			Product: p.ProductID, Run: p.RunID, Generation: &member.Generation, Revision: *member.Input.Covered,
+		}
+	}
+	if p.Stop {
+		if view.Run != nil {
+			run := *view.Run
+			run.Stop = true
+			view.Run = &run
+		}
+	}
+	return view
+}
+
+var surfaceLabel = regexp.MustCompile(`^[A-Za-z0-9_@.:-]{1,128}$`)
+
+func TaskSurfaceProjection(view ports.StatusView, inbox *ports.Page[ports.Question], includeText bool) TaskSurface {
+	out := TaskSurface{Version: 1, Task: surfaceRow(view, inbox, includeText)}
+	if p := view.Parent; p != nil {
+		for _, member := range p.Children {
+			out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, member), inbox, false))
+		}
+		out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, p.Final), inbox, false))
+		members := make(map[string]ports.TaskID, len(p.Children))
+		for _, child := range p.Children {
+			members[child.Task.ChildName] = child.Task.ID
+			out.Edges = append(out.Edges, TaskEdge{From: child.Task.ID, To: p.Final.Task.ID})
+		}
+		for _, child := range p.Definition.Children {
+			for _, dependency := range child.DependsOn {
+				if source, target := members[dependency], members[child.Name]; source != "" && target != "" {
+					out.Edges = append(out.Edges, TaskEdge{From: source, To: target})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includeText bool) TaskSurfaceRow {
+	b := view.Task.Task
+	out := TaskSurfaceRow{ID: b.ID, Parent: b.ParentID, Kind: b.Kind, Name: b.ChildName, Owner: b.Owner,
+		Repo: b.Repository.Alias, Generation: b.Generation, Epoch: b.ControlEpoch, Actions: []TaskSurfaceAction{}}
+	if view.Parent != nil {
+		out.Epoch = &view.Parent.Epoch
+	}
+	f := factsFromView(view)
+	if f.RunID == nil {
+		f.RunID = view.SurfaceRun
+	}
+	f.Task.State = ports.TaskState(legacyStatus(view, boolField(view.Document, "legacy_advisory_completion")))
+	if !surfaceLabel.MatchString(string(f.Task.State)) {
+		f.Task.State = "unknown"
+	}
+	if f.Task.Blocker != nil && !surfaceLabel.MatchString(string(*f.Task.Blocker)) {
+		f.Task.Blocker = nil
+	}
+	if m := view.SurfaceMember; m != nil {
+		f.RunID, f.Stop = m.RunID, view.SurfaceStopped || f.Stop
+		if view.Run == nil && m.RunID == nil {
+			f.AuthorityIdle, f.ReportedState = true, "idle"
+		}
+		if p := m.Artifact; p != nil && m.RunID != nil && p.RunID == *m.RunID && p.Generation == m.Generation &&
+			p.TaskID == b.ID && m.State != "invalidated" && m.State != "invalidating" && m.State != "resetting" {
+			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit}
+			if m.Manifest != nil && contract.ValidSHA(m.Manifest.Digest) {
+				out.Acceptance = &SurfaceAcceptance{Product: p.ProductID, Run: p.RunID, Generation: m.Generation, Input: m.Manifest.Digest}
+			}
+		}
+	}
+	if inbox != nil && b.Kind != ports.ParentTask {
+		f.QuestionsKnown, f.OpenQuestions = !inbox.HasMore, 0
+		for _, issue := range inbox.Unavailable {
+			if issue.Task == b.ID {
+				out.InboxIssue = issue.Code
+				f.QuestionsKnown = false
+				if issue.Code == ports.ErrNodeUnavailable && (f.Task.State == "waiting_input" || f.Task.State == "running") {
+					f.Task.Blocker = &issue.Code
+				}
+			}
+		}
+		for _, q := range inbox.Items {
+			if q.TaskID != b.ID || q.State != "open" || !record.Equal(q.RunID, f.RunID) {
+				continue
+			}
+			row := TaskQuestion{ID: q.ID, At: q.OpenedAt}
+			if includeText {
+				row.Text = q.Text
+			}
+			out.Questions = append(out.Questions, row)
+		}
+		f.OpenQuestions = len(out.Questions)
+	}
+	// A settled, current DAG member with a checked inbox can resume after
+	// its last question. A checkpoint alone supplies no idle witness.
+	if view.Run != nil && view.Run.State == ports.RunSettled && f.ReportedState == "idle" && out.InboxIssue == "" {
+		f.AuthorityIdle = true
+	}
+	e := task.Explain(f)
+	out.Run, out.Status, out.Phase, out.Responsible, out.Reason = e.RunID, string(f.Task.State), e.Phase, e.Responsible, e.Reason
+	out.EvidenceAt, out.Source, out.Stopped = e.At, coalesce(e.Source, "task_record"), e.Stop
+	if len(e.ActionNames) != 0 {
+		out.NextStep = e.ActionNames[0]
+		if len(out.Questions) != 0 && e.Responsible == "human" {
+			out.NextStep = "answer"
+		}
+	} else {
+		switch e.Phase {
+		case "dependency_wait":
+			out.NextStep = "wait_for_dependencies"
+		case "queued", "orchestrating", "integration":
+			out.NextStep = "wait_for_scheduler"
+		case "worker_running", "review", "host_checks", "finalization":
+			out.NextStep = "wait_for_evidence"
+		}
+	}
+	for i, action := range e.NextActions {
+		out.Actions = append(out.Actions, TaskSurfaceAction{Name: e.ActionNames[i], Task: action.Target.TaskID})
+	}
+	// A recorded question can be answered even if the host's idleness is
+	// unknown. The resume action still requires an independent idle witness.
+	if len(out.Questions) > 0 && f.Task.State == "waiting_input" && out.InboxIssue == "" &&
+		out.Phase == "unknown" && out.Reason == "EXECUTION_UNKNOWN" {
+		out.Responsible, out.NextStep = "human", "answer"
+		out.Actions = append(out.Actions, TaskSurfaceAction{Name: "answer", Task: b.ID})
+	}
+	if out.Phase == "dependency_wait" {
+		for _, d := range f.Dependencies {
+			if d.Reason != "" && contract.ValidID(string(d.TaskID), "task") {
+				out.DependsOn = append(out.DependsOn, TaskDependency{Task: d.TaskID, State: d.State, Reason: d.Reason})
+			}
+		}
+	}
+	if c := view.Execution.InputCoverage; f.Inputs.Stored > 0 || c != nil {
+		out.Inputs = &TaskInputSummary{Stored: f.Inputs.Stored, Selected: f.Inputs.Selected, Prepared: f.Inputs.Prepared,
+			Acknowledged: f.Inputs.NativeAck, Covered: c, Pending: f.Inputs.Stored > 0 && (c == nil || f.Inputs.Stored > c.Revision)}
+		if c != nil && out.Product == nil {
+			out.Product = &TaskSurfaceProduct{ID: c.Product}
+		}
+	}
+	return out
+}
+
+type inputReceiptFields struct {
+	Version    int               `json:"version,omitempty"`
+	Revision   *ports.Revision   `json:"revision,omitempty"`
+	Attempt    *ports.Attempt    `json:"attempt,omitempty"`
+	Input      string            `json:"input_id,omitempty"`
+	Product    ports.ProductID   `json:"product_id,omitempty"`
+	Generation *ports.Generation `json:"generation,omitempty"`
+	Dispatch   *ports.EventID    `json:"dispatch_id,omitempty"`
+	Recipient  string            `json:"recipient,omitempty"`
+}
+
+// InputReceiptDetail only exposes the fields needed to bind an input receipt
+// to its event. Private handoff, provider metadata and material stay redacted.
+func InputReceiptDetail(event ports.Event) ports.JSONDocument {
+	var d inputReceiptFields
+	if json.Unmarshal(event.Detail, &d) != nil {
+		return nil
+	}
+	if d.Input != "" && !contract.ValidID(d.Input, "input") {
+		d.Input = ""
+	}
+	if !surfaceLabel.MatchString(d.Recipient) {
+		d.Recipient = ""
+	}
+	raw, _ := json.Marshal(d)
+	return raw
+}
+
+func InputReceipts(row TaskSurfaceRow, events []ports.Event, stored ports.Revision) []TaskInputReceipt {
+	out := make([]TaskInputReceipt, 0)
+	for _, event := range events {
+		if event.Ref.TaskID != row.ID || event.Ref.RunID == nil || event.Ref.ID <= 0 {
+			continue
+		}
+		var d inputReceiptFields
+		if json.Unmarshal(event.Detail, &d) != nil || d.Revision == nil ||
+			*d.Revision < 1 || *d.Revision > stored {
+			continue
+		}
+		kind := ""
+		switch event.Kind {
+		case "task_input_snapshot":
+			kind = "selected"
+		case "task_input_offer":
+			kind = "prepared"
+		case "native_input_offered":
+			kind = "offered"
+		case "native_input_ack":
+			kind = "acknowledged"
+		case "worker_input_provided":
+			if d.Version == 1 && d.Dispatch != nil && *d.Dispatch > 0 {
+				kind = "provided"
+			}
+		case "task_input_covered":
+			if d.Version == 1 && contract.ValidProduct(d.Product) {
+				kind = "covered"
+			}
+		}
+		if kind == "" {
+			continue
+		}
+		current := record.Equal(event.Ref.RunID, row.Run)
+		if current && d.Generation == nil {
+			d.Generation = row.Generation
+		}
+		out = append(out, TaskInputReceipt{Stage: kind, Event: event.Ref.ID, Run: *event.Ref.RunID,
+			Generation: d.Generation, At: event.OccurredAt, Revision: *d.Revision, Input: d.Input,
+			Product: d.Product, Attempt: d.Attempt, Dispatch: d.Dispatch, Recipient: d.Recipient, CurrentRun: current})
+	}
+	return out
+}

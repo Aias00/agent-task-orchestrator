@@ -1,0 +1,158 @@
+package http
+
+import (
+	"context"
+	_ "embed"
+	"html/template"
+	"net/http"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+)
+
+const workbenchPath = "/workbench"
+
+//go:embed workbench.html
+var workbenchHTML string
+
+//go:embed workbench.js
+var workbenchJS string
+
+var workbenchPage = template.Must(template.New("workbench").Parse(workbenchHTML))
+
+func (b *taskBrowser) activeSession(ctx context.Context, p auth.Principal) bool {
+	a := b.service.Gateway.Backend.Projects
+	if a == nil {
+		return true
+	}
+	identity := ports.VerifiedIdentity{Issuer: "ato-config", Subject: string(p.Name)}
+	c, err := a.ResolvePrincipal(ctx, identity, ports.OriginREST)
+	return err == nil && c.Principal == p.Name && c.Authority == p.Authority
+}
+
+func (b *taskBrowser) authenticate(ctx context.Context, credential string) (auth.Principal, error) {
+	p, err := b.service.Config.AuthenticateBearer("Bearer " + credential)
+	if err == nil && (!p.Personal || !b.activeSession(ctx, p)) {
+		err = &ports.APIError{Code: ports.ErrAuthRequired}
+	}
+	return p, err
+}
+
+func (b *taskBrowser) serveWorkbench(w http.ResponseWriter, r *http.Request) {
+	cfg := &b.service.Config
+	host := strings.ToLower(r.Host)
+	secure := cfg.AllowedOrigins["https://"+host]
+	plain := loopbackHost(host) && cfg.AllowedOrigins["http://"+host]
+	if !cfg.AllowedHosts[host] || !secure && !plain || r.URL.RawPath != "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	if r.Method != http.MethodGet {
+		origin := r.Header.Values("Origin")
+		if len(origin) != 1 || !(secure && origin[0] == "https://"+host || plain && origin[0] == "http://"+host) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		secure = strings.HasPrefix(origin[0], "https://")
+	}
+	p, session := b.principal(r)
+	if api, ok := strings.CutPrefix(r.URL.Path, workbenchPath+"/api/v1/"); ok {
+		if p.Name == "" {
+			http.Error(w, "Sign in required", http.StatusUnauthorized)
+			return
+		}
+		r = r.Clone(auth.WithPrincipal(r.Context(), p))
+		r.URL.Path = "/api/v1/" + api
+		matched, ok := matchRoute(r.Method, r.URL.Path, b.service.routes)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if _, ok := catalog.WorkbenchFields[matched.route.Operation]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		b.service.serveOperation(w, r, matched)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == workbenchPath+"/ui.js" {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write([]byte(workbenchJS))
+		return
+	}
+	if r.URL.Path != workbenchPath {
+		http.NotFound(w, r)
+		return
+	}
+	message := ""
+	issueID := r.URL.Query().Get("issue")
+	if !contract.ValidID(issueID, "issue") {
+		issueID = ""
+	}
+	status := http.StatusOK
+	switch r.Method {
+	case http.MethodPost:
+		if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, min(cfg.MaxBodyBytes, 32<<10))
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		switch r.PostForm.Get("action") {
+		case "login":
+			if id := r.PostForm.Get("issue_id"); contract.ValidID(id, "issue") {
+				issueID = id
+			}
+			loggedIn, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
+			if err != nil || !loggedIn.HasScope(catalog.ProjectList) {
+				message, status = "个人凭据无效。", http.StatusUnauthorized
+				break
+			}
+			b.remove(session)
+			if !b.login(w, loggedIn, secure) {
+				http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		case "logout":
+			b.remove(session)
+			http.SetCookie(w, &http.Cookie{Name: browserCookie, Path: "/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+		default:
+			http.Error(w, "Bad request", http.StatusBadRequest)
+			return
+		}
+		if status == http.StatusOK {
+			target := workbenchPath
+			if issueID != "" {
+				target += "?issue=" + issueID
+			}
+			http.Redirect(w, r, target, http.StatusSeeOther)
+			return
+		}
+	case http.MethodGet:
+		if p.Name == "" {
+			status = http.StatusUnauthorized
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = workbenchPage.Execute(w, struct {
+		Principal ports.PrincipalID
+		Message   string
+		Issue     string
+		Write     bool
+	}{p.Name, message, issueID, p.HasScope(catalog.IssueCreate)})
+}
