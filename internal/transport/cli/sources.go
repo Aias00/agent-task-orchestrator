@@ -70,6 +70,11 @@ func loadSources(path string) (sourceConfig, error) {
 	if decoder.Decode(&cfg) != nil || cfg.Local != "" && !contract.ValidAlias(cfg.Local) || cfg.Local == "" && len(cfg.Clusters) == 0 {
 		return cfg, bad
 	}
+	return cfg, validateSources(cfg)
+}
+
+func validateSources(cfg sourceConfig) error {
+	bad := contract.Error(ports.ErrInvalidServerConfig, nil)
 	ids := map[string]bool{cfg.Local: true}
 	hosts := map[string]bool{}
 	for _, c := range cfg.Clusters {
@@ -78,11 +83,11 @@ func loadSources(path string) (sourceConfig, error) {
 			c.Origin != "https://"+u.Host || hosts[u.Host] || (c.TokenEnv == "") == (c.TokenFile == "") ||
 			c.TokenEnv != "" && !serverSecretName.MatchString(c.TokenEnv) || c.TokenFile != "" && !filepath.IsAbs(c.TokenFile) ||
 			c.CAFile != "" && !filepath.IsAbs(c.CAFile) {
-			return cfg, bad
+			return bad
 		}
 		ids[c.ID], hosts[u.Host] = true, true
 	}
-	return cfg, nil
+	return nil
 }
 
 func unavailable(reason ports.ErrorCode) sources.Reader {
@@ -92,21 +97,28 @@ func unavailable(reason ports.ErrorCode) sources.Reader {
 }
 
 func clusterSource(c clusterSourceConfig) (sources.Reader, func()) {
-	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	client, err := clusterClient(c)
+	if err != nil {
+		return unavailable(ports.ErrInvalidServerConfig), func() {}
+	}
+	reader := &sources.ClusterReader{ID: ports.ClusterID(c.ID), Origin: c.Origin, Client: client, Token: configuredPrincipalSecret(c.TokenEnv, c.TokenFile)}
+	return reader, client.CloseIdleConnections
+}
+
+func clusterClient(c clusterSourceConfig) (*http.Client, error) {
+	transport := &http.Transport{IdleConnTimeout: 90 * time.Second, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	if c.CAFile != "" {
 		cert, err := platform.ReadRegularFile(c.CAFile, 1<<20)
 		pool := x509.NewCertPool()
 		if err != nil || !pool.AppendCertsFromPEM(cert) {
-			return unavailable(ports.ErrInvalidServerConfig), func() {}
+			return nil, contract.Error(ports.ErrInvalidServerConfig, nil)
 		}
 		transport.TLSClientConfig.RootCAs = pool
 	}
 
-	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return errors.New("redirect denied")
-	}}
-	reader := &sources.ClusterReader{ID: ports.ClusterID(c.ID), Origin: c.Origin, Client: client, Token: configuredPrincipalSecret(c.TokenEnv, c.TokenFile)}
-	return reader, transport.CloseIdleConnections
+	}}, nil
 }
 
 func querySources(ctx context.Context, opts Options, path, selected string, op ports.Operation, args map[string]any, overview bool) int {

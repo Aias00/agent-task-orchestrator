@@ -76,6 +76,9 @@ func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports
 		if contract.ValidID(string(id), "request") {
 			item := base
 			item.Type, item.ID = ports.ActionQuestion, string(id)
+			if obs.ReviewBudgetID == id {
+				item.QuestionKind = ports.ReviewBudgetQuestion
+			}
 			if o, ok := obs.QuestionOccurrences[id]; ok {
 				item.Occurrence = actionOccurrence(&o, item, ports.CommandAnswer)
 				if item.Occurrence == nil {

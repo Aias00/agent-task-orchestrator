@@ -17,6 +17,7 @@ export function fourQuestions(detail: TaskDetail, t: Translate): Answer[] {
    const { card, checkpoint, statusEvidence, registeredReceipt, timeline, selectedRun } = detail;
    const historical = Boolean(selectedRun && selectedRun !== card.run_id);
    const boardEvidence = { source: 'execution_board', at: card.last_observed_at };
+   const guidance = detail.guidanceEvidence ?? boardEvidence;
    const active = !historical && !endedStates.includes(card.raw_status ?? '');
    const upstream = checkpoint?.edges?.depends_on;
    const downstream = checkpoint?.edges?.depended_by;
@@ -43,13 +44,13 @@ export function fourQuestions(detail: TaskDetail, t: Translate): Answer[] {
       question: 'questionWaitingOn',
       values: [{ text: active && nextStep ? nextStep : historical ? t('unknown') :
          card.raw_status && endedStates.includes(card.raw_status) ? t('none') : t('unknown') }],
-      ...(!historical && (card.next_step ? boardEvidence : statusEvidence)),
+      ...(!historical && (card.next_step ? guidance : statusEvidence)),
    };
    if (waitingRegistration) {
       waiting = { ...waiting, values: [{ text: t('waitingParentRegistration') }],
          ...(checkpoint?.member.registration_gap === registrationGap ? checkpoint.evidence :
             card.display_phase === 'awaiting_parent_receipt' ? boardEvidence : terminalEvidence) };
-   } else if (active && plannedWait.length && !upstreamWait.some((edge) => edge.gap === registrationGap)) {
+   } else if (active && !detail.guidanceEvidence && plannedWait.length && !upstreamWait.some((edge) => edge.gap === registrationGap)) {
       waiting = { ...waiting, values: plannedWait, ...boardEvidence };
    } else if (active && upstreamWait.length) {
       waiting = { ...waiting, ...checkpoint?.evidence, values: upstreamWait.map((edge) => ({
@@ -64,10 +65,10 @@ export function fourQuestions(detail: TaskDetail, t: Translate): Answer[] {
    const deliveryEvidence = product
       ? checkpoint?.member.product_id ? checkpoint.evidence
          : registeredReceipt ? { source: 'parent_checkpoint', at: registeredReceipt.at } : boardEvidence
-      : !historical && nextStep ? boardEvidence : undefined;
+      : !historical && nextStep ? guidance : undefined;
    return [
       { question: 'questionHandling', values: [{ text: responsible || t('unknown') }],
-         ...(!historical && (card.last_observed_at ? boardEvidence : statusEvidence)) },
+         ...(!historical && (card.last_observed_at ? guidance : statusEvidence)) },
       waiting,
       { question: 'questionWaitingOnThis',
          values: downstreamWait.length ? downstreamWait.map((edge) => ({ text: edge.child_key || edge.task_id || t('unknown'), taskId: edge.task_id })) :

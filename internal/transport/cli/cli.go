@@ -691,7 +691,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	}
 	defer closeHost()
 	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)()
-	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
+	if err := mcpbridge.RunStdio(auth.WithConfig(ctx, cfg), opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0

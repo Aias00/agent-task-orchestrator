@@ -73,7 +73,10 @@ func (s Service) ActionItems(ctx context.Context, c ports.Caller, req ports.Acti
 		return out, err
 	}
 	s.finishActionItems(ctx, &view)
-	if req.QuestionsOnly {
+	if access, board := auth.BoardAccessFrom(ctx); board && !access.Answer {
+		// Personal inbox pages contain only questions the user can answer.
+		view.items = nil
+	} else if req.QuestionsOnly {
 		view.items, err = task.AnswerableActionItems(view.items, func(id ports.TaskID) (bool, error) {
 			_, err := s.authorize(ctx, c, ports.OpAnswer, &ports.TaskTarget{TaskID: id}, req.Repo, req.Node)
 			if missing(err) || errorCode(err) == ports.ErrForbidden {
@@ -165,6 +168,7 @@ type standaloneActionCheckpoint struct {
 		RunID *ports.RunID `json:"run_id"`
 	} `json:"execution"`
 	Pending []struct {
+		Kind       string                    `json:"kind"`
 		ID         ports.RequestID           `json:"request_id"`
 		Occurrence *ports.DecisionOccurrence `json:"occurrence"`
 	} `json:"pending"`
@@ -218,6 +222,9 @@ func (s Service) standaloneActionItems(ctx context.Context, view *actionItemView
 	}
 	if row.Desired != "stop" && cp.Status != "completed" {
 		for _, q := range cp.Pending {
+			if q.Kind == ports.ReviewBudgetQuestion {
+				obs.ReviewBudgetID = q.ID
+			}
 			task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, row.Placement.LocalTaskID, row.Task.ID)
 		}
 	}

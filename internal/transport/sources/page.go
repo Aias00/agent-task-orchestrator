@@ -38,15 +38,23 @@ type position struct {
 	Scope ports.SHA256      `json:"scope"`
 }
 
-func (set Set) page(ctx context.Context, op ports.Operation, args document) envelope.Result {
+func (set Set) page(ctx context.Context, op ports.Operation, args document, mcp bool) envelope.Result {
 	cursor, _ := args["cursor"].(string)
 	if _, given := args["cursor"]; given && (cursor == "" || op == ports.OpActionItems && !contract.ValidSHA(ports.SHA256(cursor))) {
 		return failure(ports.ErrUsage)
 	}
 	delete(args, "cursor")
 	check := validate.LocalCLIArguments
+	if len(set) > 0 && set[0].binding() != "" {
+		check = validate.Arguments
+	}
 	if args["node"] != nil {
 		check = validate.ClusterArguments
+	}
+	if mcp {
+		check = func(operation ports.Operation, a document) (document, error) {
+			return validate.MCPArguments(operation, a, args["node"] != nil)
+		}
 	}
 	checked, err := check(op, args)
 	if err != nil {
@@ -61,7 +69,17 @@ func (set Set) page(ctx context.Context, op ports.Operation, args document) enve
 	for _, src := range set {
 		ids[src.ID] = src.Authority
 	}
-	scope, err := contract.Digest([]any{op, checked, ids})
+	bindings := map[string]ports.SHA256{}
+	for _, src := range set {
+		if src.binding() != "" {
+			bindings[src.ID] = src.binding()
+		}
+	}
+	selectors := []any{op, checked, ids}
+	if len(bindings) > 0 {
+		selectors = append(selectors, bindings)
+	}
+	scope, err := contract.Digest(selectors)
 	if err != nil {
 		return envelope.FromError(err)
 	}
@@ -161,6 +179,12 @@ func (set Set) page(ctx context.Context, op ports.Operation, args document) enve
 			cmp.Compare(a["task_source"].(string), b["task_source"].(string)))
 	})
 	out := document{"partial": len(problems) > 0 || len(gaps) > 0, "source_errors": problems, "next_cursor": nil}
+	if len(bindings) != 0 {
+		out["sources"] = slices.Sorted(maps.Keys(bindings))
+		if len(set) == 1 {
+			out["task_source"] = set[0].ID
+		}
+	}
 	if op == ports.OpList {
 		// Include successful empty and unconsumed pages. A grant change
 		// can reveal tasks on either side of a source's current position.

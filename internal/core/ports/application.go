@@ -223,6 +223,10 @@ type StatusRequest struct {
 	Surface      bool `json:"-"` // Includes the frozen parent and member bindings for task surfaces.
 	Commands     InputPage
 	Overview     bool `json:"-"` // Parent checkpoint projection on the controller.
+	// Workbench restriction applied before projecting remote command history.
+	HideAnswers bool `json:"-"`
+	// A personal workbench may have narrower recovery permissions than its peer.
+	HideRecovery bool `json:"-"`
 	// Bound by the local REST gateway to its authenticated principal.
 	ResultBinding string `json:"-"`
 	// Set by the authorized host, never by public status request parsing.
@@ -495,19 +499,19 @@ type SubmissionOrigin struct {
 const ReviewBudgetQuestion = "review_budget"
 
 type Question struct {
-	ID           RequestID
-	TaskID       TaskID
-	Command      *CommandID `json:",omitempty"`
-	RunID        *RunID
-	Kind         string
-	Text         string
-	Reason       string
-	State        string
-	Continuation *string
-	PurposeRef   *string
-	Answer       *string
-	OpenedAt     time.Time
-	ResolvedAt   *time.Time
+	ID            RequestID
+	TaskID        TaskID
+	Command       *CommandID `json:",omitempty"`
+	RunID         *RunID
+	Kind          string
+	Text          string
+	Reason        string
+	State         string
+	Continuation  *string
+	PurposeRef    *string
+	Answer        *string
+	OpenedAt      time.Time
+	ResolvedAt    *time.Time
 	Occurrence    *DecisionOccurrence  `json:",omitempty"`
 	Decision      *DecisionReceipt     `json:",omitempty"`
 	Clarification *ClarificationPrompt `json:"clarification,omitempty"`

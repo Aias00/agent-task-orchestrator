@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -19,6 +19,13 @@ import (
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = g.FinishResponse(ctx, attempt, op, result) }()
+	if res, used := g.sourceQuery(ctx, caller, op, args); used {
+		return res
+	}
+	return g.callNative(ctx, caller, op, args)
+}
+
+func (g *Gateway) callNative(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	switch op {
 	case ports.OpFeishuAccess:
 		return g.feishuAccess(ctx, caller, args)
@@ -196,7 +203,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if err != nil {
 			return nil, err
 		}
-		return board.Page(ctx, caller, q)
+		page, err := board.Page(ctx, caller, q)
+		if ctx.Value(sourceViewKey{}) != true {
+			page.ViewDigest = ""
+		}
+		return page, err
 	case ports.OpRuntimeStatus:
 		return g.Backend.coreQueries().RuntimeStatus(ctx, caller)
 	case ports.OpRuntimeDrain:
@@ -630,6 +641,10 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	if req.Overview && req.Target.ChildTaskID != nil {
 		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a root task ID.")
 	}
+	if access, board := auth.BoardAccessFrom(ctx); board && !req.Overview {
+		req.HideAnswers = !access.Answer || g.surfaceAuthority(ctx, caller, ports.OpAnswer, req.Target) != nil
+		req.HideRecovery = !access.Recover
+	}
 	view, err := g.Backend.coreQueries().Status(ctx, caller, req)
 	if err != nil {
 		return nil, err
@@ -643,7 +658,14 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		return g.statusOverview(ctx, caller, view, req.Target.TaskID)
 	}
 	view.Intervention = g.projectIntervention(ctx, caller, view)
-	result := project(g.Backend.Projector, view, (*presentation.Projector).Status)
+	render := (*presentation.Projector).Status
+	if req.HideAnswers {
+		if g.Backend.Projector == nil {
+			return nil, missing("Projector")
+		}
+		render = (*presentation.Projector).StatusWithoutAnswers
+	}
+	result := project(g.Backend.Projector, view, render)
 	if doc, ok := result.(map[string]any); ok && caller.Origin == ports.OriginMCP {
 		doc["live_activity"] = presentation.ActivityPage(view, time.Now()).Summary
 	}

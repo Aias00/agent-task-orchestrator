@@ -3,15 +3,40 @@ package sources
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
 const listView = "1111111111111111111111111111111111111111111111111111111111111111"
 const parentID = "task-11111111111111111111111111111111"
 const memberID = "task-22222222222222222222222222222222"
+
+func TestMemberReadRejectsUnrelatedEvidence(t *testing.T) {
+	target := document{"task_id": parentID, "child_task_id": memberID}
+	for _, row := range []document{
+		{"task_id": parentID},
+		{"task_id": memberID, "parent_task_id": memberID},
+	} {
+		if err := bindTarget(row, "team", ports.OpStatus, target); err == nil {
+			t.Fatalf("accepted unrelated member status: %+v", row)
+		}
+	}
+	for _, row := range []document{
+		{"task_id": parentID},
+		{"task_id": memberID, "request_id": "a", "occurrence": document{"task_id": parentID, "question_id": "a"}},
+		{"task_id": memberID, "request_id": "a", "occurrence": document{"task_id": memberID, "question_id": "b"}},
+	} {
+		inbox := document{"task_id": parentID, "requests": []any{row}}
+		if err := bindTarget(inbox, "team", ports.OpInbox, target); err == nil {
+			t.Fatalf("accepted unrelated member decision: %+v", row)
+		}
+	}
+}
 
 func TestSourceSelectionBeforeOpen(t *testing.T) {
 	for _, tt := range []struct {
@@ -177,5 +202,35 @@ func TestMemberSelectorCannotDisambiguateBareParent(t *testing.T) {
 	}
 	if result := set.Query(t.Context(), q); result.OK || code(result) != ports.ErrTaskIDCollision {
 		t.Fatalf("implicitly picked a parent using its child: %+v", result)
+	}
+}
+
+func TestPersonalBoardRequiresAccessAcknowledgment(t *testing.T) {
+	ctx := auth.WithBoardAccess(context.Background(), auth.BoardAccess{Answer: true})
+	ctx = auth.WithBoardAccess(ctx, auth.BoardAccess{Control: true})
+	// A second context may narrow the first grant, never replace it.
+	ceiling := auth.BoardAccess{}.Wire()
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(auth.BoardAccessHeader) != ceiling {
+			t.Error("missing read-only access ceiling")
+		}
+		w.Header().Set("ATO-Task-Principal", "fixture")
+		switch r.URL.Path {
+		case "/wider":
+			w.Header().Set(auth.BoardAccessHeader, auth.BoardAccess{Answer: true}.Wire())
+		case "/duplicate":
+			w.Header().Add(auth.BoardAccessHeader, ceiling)
+			w.Header().Add(auth.BoardAccessHeader, ceiling)
+		}
+		_ = json.NewEncoder(w).Encode(envelope.OK(map[string]string{"pending": "private"}))
+	}))
+	defer peer.Close()
+	c := ClusterReader{Principal: "fixture", Origin: peer.URL, Client: peer.Client(), Board: true}
+	for _, path := range []string{"/legacy", "/wider", "/duplicate"} {
+		for _, op := range []ports.Operation{ports.OpStatus, ports.OpActionItems, ports.OpExecutionBoard} {
+			if r := c.get(ctx, path, op); r.OK || code(r) != ports.ErrUnsupportedCapability {
+				t.Errorf("%s %s accepted unconfirmed access: %+v", path, op, r)
+			}
+		}
 	}
 }

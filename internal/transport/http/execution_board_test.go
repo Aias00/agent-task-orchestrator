@@ -335,6 +335,56 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 	}
 	cfg.ExecutionBoardActions = true
 	store.Swap(cfg)
+	t.Run("session binding", func(t *testing.T) {
+		const header = "ATO-Board-Session"
+		caps := boardAPI + "board/capabilities"
+		binding := get(caps, alice, nil).Header().Get(header)
+		if binding == "" || strings.Contains(binding, "alice") || strings.Contains(binding, alice.Value) ||
+			!strings.Contains(page.Body.String(), `name="ato-board-session" content="`+binding+`"`) {
+			t.Fatal("missing opaque page session binding")
+		}
+		headers := map[string]string{header: binding}
+		another := boardLogin(t, handler, boardMount, cfg.Principals["alice"].Token)
+		if get(caps, another, headers).Code != 401 || get(caps, another, nil).Header().Get(header) == binding {
+			t.Fatal("a new login reused an old page binding")
+		}
+		if get(taskPath, alice, headers).Code != 200 {
+			t.Fatal("matching session rejected")
+		}
+		for _, path := range []string{caps, taskPath, decision, boardAPI + "execution-board"} {
+			if got := get(path, reader, headers); got.Code != 401 {
+				t.Errorf("changed session read %s: %d", path, got.Code)
+			}
+		}
+		if got := get(taskPath+"/activity/stream?board_session="+binding, reader, nil); got.Code != 401 {
+			t.Errorf("changed session stream: %d", got.Code)
+		}
+		headers["Origin"], headers["Content-Type"], headers["Idempotency-Key"] = boardOrigin, "application/json", "old-session-answer"
+		if got := boardRequest(handler, http.MethodPost, answer, answerBody, reader, headers); got.Code != 401 || get(decision, alice, nil).Code != 404 {
+			t.Fatal("a different session could replay the old answer")
+		}
+		// Matching capabilities and the same visible occurrence do not
+		// make the previous operator's prepared transaction transferable.
+		original := cfg.Principals["reader"]
+		peer := original
+		peer.Scopes = actor.Scopes
+		cfg.Principals[peer.Name] = peer
+		store.Swap(cfg)
+		defer func() {
+			cfg.Principals[peer.Name] = original
+			store.Swap(cfg)
+		}()
+		next := boardLogin(t, handler, boardMount, peer.Token)
+		if get(caps, next, nil).Body.String() != get(caps, alice, nil).Body.String() ||
+			!strings.Contains(get(taskPath+"/inbox", next, nil).Body.String(), question.Occurrence.ID) {
+			t.Fatal("the second operator must see the same question and capabilities")
+		}
+		if get(decision, next, headers).Code != 401 ||
+			boardRequest(handler, http.MethodPost, answer, answerBody, next, headers).Code != 401 ||
+			get(decision, alice, nil).Code != 404 {
+			t.Fatal("matching capabilities allowed an old transaction to cross logins")
+		}
+	})
 	for cookie, expected := range map[*http.Cookie]bool{alice: true, reader: false} {
 		response := get(boardAPI+"board/capabilities", cookie, nil)
 		var caps ports.Envelope[struct {

@@ -13,6 +13,20 @@ type Route struct {
 	Operation ports.Operation
 }
 
+// ExecutionBoardRoute is available when the execution board is enabled.
+var ExecutionBoardRoute = Route{"GET", "/api/v1/execution-board", ports.OpExecutionBoard}
+
+// SourceRead is the common allowlist for read-only source routing and discovery.
+func SourceRead(op ports.Operation) bool {
+	switch op {
+	case ports.OpList, ports.OpStatus, ports.OpTrace, ports.OpActivity, ports.OpTaskSurface,
+		ports.OpDiff, ports.OpReviews, ports.OpEvidence, ports.OpInputList, ports.OpInbox,
+		ports.OpActionItems, ports.OpExecutionBoard:
+		return true
+	}
+	return false
+}
+
 // LocalRoutes are served for a single-node deployment.
 var LocalRoutes = []Route{
 	{"GET", "/api/v1/github/board", ports.OpGithubBoard},

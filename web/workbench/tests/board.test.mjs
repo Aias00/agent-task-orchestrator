@@ -6,6 +6,7 @@ import { listLabel, timeLabel, translator } from '../src/i18n/locale.ts';
 import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/model/board-model.ts';
 import { activeFilterCount, readRoute, routeHref } from '../src/model/board-routes.ts';
 import { readContextManifest, readTask, readTimeline, readUsage } from '../src/data/task-data.ts';
+import { fourQuestions } from '../src/model/four-questions-model.ts';
 
 const zh = translator('zh-CN');
 const zhTime = (value) => timeLabel(value, 'zh-CN', zh);
@@ -62,6 +63,28 @@ test('filter count excludes assignment scope, sort and empty selections', () => 
    assert.equal(activeFilterCount(inbox.filters), 0);
    assert.equal(activeFilterCount({ ...inbox.filters, project_id: undefined, search: '  ' }), 0);
    assert.equal(activeFilterCount({ ...inbox.filters, search: 'task:demo', node: 'node-a' }), 2);
+});
+
+test('joined board reads bind the selector, parent reference and refreshed policy', async () => {
+   const requests = [];
+   const apiData = createHTTPData(api, async (url) => {
+      requests.push(Object.fromEntries(new URL(url, origin).searchParams));
+      return envelope({
+         ...wirePage, sources: ['desk', 'team'], view_digest: 'policy-one', partial: true,
+         source_errors: [{ task_source: 'team', code: 'AUTH_REQUIRED' }],
+         groups: [{ ...group, root: { ...group.root, task_source: 'desk', task_ref: 'desk:' + root } }],
+      });
+   });
+   const { page } = await apiData.readBoard({}, { source: 'desk', root, memberCursor: 'after' }, undefined, signal);
+   assert.deepEqual(requests, [{ source: 'desk', root_task_id: root, member_cursor: 'after' }]);
+   assert.equal(page.groups[0].root_task_ref, 'desk:' + root);
+   const member = { ...target, task_source: 'team' };
+   const detail = new URL(apiData.taskReadHref(member, '/trace'), origin);
+   assert.deepEqual(Object.fromEntries(detail.searchParams), { source: 'team', child_task_id: child });
+   assert.equal(new URL(apiData.activityStream(member), origin).searchParams.get('source'), 'team');
+   assert.equal(page.source_errors[0].task_source, 'team');
+   assert.equal(page.partial, true);
+   assert.ok(preferBoardPage(page, { ...page, view_digest: 'policy-two', snapshot_sequence: 1 }));
 });
 
 test('temporal routes carry both sort and direction through mounts, details and continuation requests', async () => {
@@ -210,7 +233,7 @@ function mockRead(overrides = {}) {
       ] },
       ...overrides,
    };
-   const data = createHTTPData(api, async (href, request) => {
+   const dataFetch = async (href, request) => {
       const url = new URL(href, origin);
       const segment = url.pathname.split('/').at(-1);
       const key = segment === 'execution-board' ? 'board' : segment === root ? url.searchParams.has('overview') ? 'overview' : 'status'
@@ -219,8 +242,8 @@ function mockRead(overrides = {}) {
       if (!['board', 'status', 'overview'].includes(key)) assert.equal(url.searchParams.get('child_task_id'), child);
       assert.ok(replies[key], 'unexpected request ' + url.href);
       return replies[key] instanceof Response ? replies[key] : envelope(replies[key]);
-   });
-   return { data, calls };
+   };
+   return { data: createHTTPData(api, dataFetch), calls, dataFetch };
 }
 
 test('targeted member reads keep planned inputs, authorized pins, usage and check diagnostics tied to identity', async () => {
@@ -333,6 +356,64 @@ test('notification query links under a mount open the precise task, member and o
    assert.equal(readRoute(url, base).target.root_task_id, child);
 });
 
+test('a changed login retires pending reads and answer retries even with matching capabilities', async () => {
+   const late = Promise.withResolvers();
+   const calls = [];
+   let ended = 0;
+   const client = createHTTPData(api, async (path, init) => {
+      calls.push(init);
+      assert.equal(init.headers.get('ATO-Board-Session'), 'login-a');
+      if (path.endsWith('/execution-board')) return late.promise;
+      return envelope({ can_control: true, can_answer: true }, { 'ATO-Board-Session': 'login-b' });
+   }, 'login-a', () => { ended++; });
+   const refresh = client.readBoard({}, {}, '"old"', signal);
+   await assert.rejects(client.readCapabilities(signal), { status: 401 });
+   assert.equal(calls[0].signal.aborted, true);
+   late.resolve(new Response(null, { status: 304, headers: { 'ATO-Board-Session': 'login-a' } }));
+   await assert.rejects(refresh, { name: 'AbortError' });
+   const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
+   await assert.rejects(client.readDecision(target, ref, signal), { status: 401 });
+   await assert.rejects(client.answer(target, ref, 'draft', 'original-key', signal), { status: 401 });
+   assert.equal(calls.length, 2);
+   assert.equal(ended, 1);
+});
+
+test('an answer downgrade aborts in-flight receipts and discards an older capability response', async () => {
+   const pending = Promise.withResolvers();
+   const lateCaps = Promise.withResolvers();
+   const headers = { 'ATO-Board-Session': 'same-login' };
+   let checks = 0;
+   let receiptSignal;
+   const authorized = { can_answer: true };
+   const capChanges = [];
+   const client = createHTTPData(api, async (path, init) => {
+      if (path.includes('/decisions/')) {
+         receiptSignal = init.signal;
+         return pending.promise;
+      }
+      assert.ok(path.endsWith('/board/capabilities'));
+      checks++;
+      if (checks === 2) return lateCaps.promise;
+      return envelope(checks === 3 ? { can_answer: false } : authorized, headers);
+   }, 'same-login');
+   const stop = client.watchCapabilities(caps => capChanges.push(caps.can_answer));
+   await client.readCapabilities(signal);
+   const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
+   const receipt = client.readDecision(target, ref, signal);
+   const previous = client.readCapabilities(signal);
+   await client.readCapabilities(signal);
+   assert.ok(receiptSignal.aborted);
+   pending.resolve(envelope({ receipt_id: 'private-receipt' }, headers));
+   await assert.rejects(receipt, { name: 'AbortError' });
+   lateCaps.resolve(envelope(authorized, headers));
+   await previous;
+   assert.deepEqual(capChanges, [true, false]);
+   await assert.rejects(client.answer(target, ref, 'old draft', 'old-key', signal), { status: 403 });
+   await client.readCapabilities(signal);
+   assert.deepEqual(capChanges, [true, false, true]);
+   stop();
+});
+
 test('answer and resume use scoped idempotent writes and the exact question receipt', async () => {
    const calls = [];
    const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
@@ -400,4 +481,185 @@ test('intervention notices bind to the displayed run and generation', () => {
    assert.equal(currentIntervention(blocked, notice, oldRun), undefined);
    assert.equal(currentIntervention(blocked, { ...notice, generation: 1 }), undefined);
    assert.equal(currentIntervention(blocked, { ...notice, task_id: source }), undefined);
+});
+
+test('read-only capabilities prevent the optional inbox read while task denial still propagates', async () => {
+   const fixture = mockRead({ inbox: new Response(null, { status: 403 }) });
+   const client = createHTTPData(api, async (href, options) => {
+      if (href.endsWith('board/capabilities')) return envelope({ can_answer: false });
+      return fixture.dataFetch(href, options);
+   });
+   await client.readCapabilities(signal);
+   const detail = await readTask(client, target, signal);
+   assert.equal(detail.card.task_id, child);
+   assert.equal(detail.questions, undefined);
+   assert.equal(fixture.calls.some(({ key }) => key === 'inbox'), false);
+   for (const status of [401, 403]) {
+      const revoked = mockRead({ status: new Response(null, { status }) });
+      await assert.rejects(readTask(revoked.data, target, signal), err => err.status === status);
+   }
+});
+
+test('current node status replaces review decisions within one run in standalone and member details and previews', async () => {
+   for (const member of [false, true]) for (const preview of [false, true]) {
+      const task_id = member ? child : root;
+      const ref = { root_task_id: root, task_id, task_source: 'team', run_id: run, generation: member ? 2 : null };
+      const pending = { task_id, task_source: 'team', kind: 'review_budget', reason: 'REVIEW_CHANGES_REQUESTED',
+         request_id: question.question_id, occurrence: { ...question, kind: 'answer', task_id, run_id: run, generation: ref.generation } };
+      const open = { ...ref, review: 'awaiting_review_budget', responsible: 'human', display_phase: 'blocked',
+         reason: pending.reason, next_step: 'Grant extra stale rounds', questions: [question], assigned_to_me: true,
+         allowed_actions: ['inspect', 'answer'], can_resume_after_answer: true };
+      let projection = { ...ref, review: 'pending', responsible: 'operator', next_step: 'Inspect the current blocker' };
+      const evidence = { run_id: run, source: 'node_read', at: 123 };
+      const live = { ...ref, status: 'blocked', role: member ? 'child' : 'standalone', execution: { run_id: run },
+         ...(member && { parent_task_id: root }), pending_current: true, pending: [pending], review_state: open.review,
+         explanation: { evidence, responsible: 'human', reason_code: pending.reason, review: open.review },
+         next_step: 'Read the current findings' };
+      let status = live;
+      let inboxReads = 0;
+      const data = createHTTPData(api, async (href) => {
+         const url = new URL(href, origin);
+         assert.equal(url.searchParams.get('source'), 'team');
+         const path = url.pathname.split('/').at(-1);
+         const base = { task_id, task_source: 'team' };
+         if (path === 'execution-board') {
+            const row = { ...current, ...projection, kind: member ? 'child' : 'standalone' };
+            const parent = { ...group.root, task_source: 'team' };
+            return envelope({ ...wirePage, sources: ['team'], groups: [
+               { ...group, task_source: 'team', root: member ? parent : row, members: member ? [row] : [], final_acceptance: null },
+            ] });
+         }
+         if (path === 'inbox') {
+            inboxReads++;
+            return new Response(null, { status: 403 });
+         }
+         if (path === root) return envelope(url.searchParams.has('overview') ? { ...base, task_id: root } : status);
+         if (path === 'trace') return envelope({ ...base, trace_version: 1, run_id: run, events: [] });
+         return envelope({ ...base, run_id: run, runs: [{ run_id: run }] });
+      });
+      const read = () => readTask(data, ref, signal, preview);
+      const verifyOpen = (detail) => {
+         assert.equal(detail.card.review, open.review);
+         assert.equal(detail.card.reason, pending.reason);
+         assert.equal(detail.card.responsible, 'human');
+         assert.equal(detail.card.next_step, live.next_step);
+         const [handling, waiting] = fourQuestions(detail, zh);
+         assert.equal(handling.source, 'node_read');
+         assert.equal(waiting.at, 123);
+         assert.equal(waiting.values[0].text, live.next_step);
+      };
+      verifyOpen(await read());
+      projection = open;
+      const closed = { ...live, pending: [], review_state: undefined, next_step: 'Inspect the current blocker',
+         explanation: { evidence, phase: 'blocked', responsible: 'operator', reason_code: pending.reason } };
+      const restricted = { ...live, pending: undefined, pending_restricted: true, next_step: undefined };
+      status = restricted;
+      const readOnly = await read();
+      assert.equal(readOnly.card.review, open.review);
+      assert.equal(readOnly.card.responsible, 'human');
+      assert.equal(readOnly.card.reason, pending.reason);
+      assert.equal(readOnly.card.next_step, 'Wait for an authorized person to review the request.');
+      assert.equal(readOnly.card.questions, undefined);
+      assert.equal(readOnly.card.allowed_actions?.includes('answer'), false);
+      assert.equal(readOnly.card.can_resume_after_answer, false);
+      status = { ...closed, pending: undefined, pending_restricted: true };
+      assert.equal((await read()).card.responsible, 'operator');
+      for (status of [closed, { ...live, pending_current: false },
+         { ...restricted, pending_current: false },
+         { ...restricted, explanation: { ...live.explanation, evidence: { ...evidence, run_id: oldRun } } },
+         { ...restricted, explanation: { ...live.explanation, evidence: { ...evidence, source: 'cluster_snapshot' } } }, { ...live, pending: [] },
+         { ...live, pending: [{ ...pending, occurrence: { ...pending.occurrence, run_id: oldRun } }] },
+         { ...live, pending: [{ ...pending, occurrence: { ...pending.occurrence, generation: 8 } }] },
+         { ...live, pending: [{ ...pending, task_source: 'desk' }] }]) {
+         const detail = await read();
+         assert.equal(detail.card.review, undefined);
+         assert.equal(detail.card.questions, undefined);
+         assert.equal(detail.card.allowed_actions?.includes('answer'), false);
+         assert.equal(detail.card.can_resume_after_answer, false);
+         assert.equal(detail.questions, undefined);
+         assert.doesNotMatch(JSON.stringify(fourQuestions(detail, zh)), /Grant extra stale rounds|Read the current findings/);
+         if (status === closed) {
+            assert.equal(detail.card.responsible, 'operator');
+            assert.equal(detail.card.next_step, closed.next_step);
+            assert.equal(detail.card.reason, pending.reason);
+         }
+      }
+      status = live;
+      verifyOpen(await read());
+      assert.equal(inboxReads, 0, 'a remote question flag must not request a locally forbidden workbench inbox');
+      // Node status may have no top-level next_step. The evidence clock is Unix seconds.
+      status = { ...closed, next_step: undefined, explanation: { ...closed.explanation, next_action: 'inspect_evidence' } };
+      const answered = await read();
+      assert.equal(answered.card.next_step, 'Inspect the current blocker');
+      assert.equal(answered.card.last_observed_at, '1970-01-01T00:02:03.000Z');
+      const answeredWait = fourQuestions(answered, zh)[1];
+      assert.equal(answeredWait.values[0].text, '查看当前阻塞原因');
+      assert.equal(answeredWait.source, evidence.source);
+      assert.equal(answeredWait.at, evidence.at);
+      status = { ...closed, next_step: undefined, status: 'running', explanation: { phase: 'review', review: 'reviewing', responsible: 'reviewer', evidence } };
+      const running = await read();
+      assert.equal(running.card.review, 'reviewing');
+      assert.equal(running.card.next_step, 'Wait for the reviewer to finish the current round.');
+      assert.equal(running.card.last_observed_at, answered.card.last_observed_at);
+      assert.equal(running.card.responsible, 'reviewer');
+      assert.equal(running.card.questions, undefined);
+      const reviewingWait = fourQuestions(running, zh)[1];
+      assert.equal(reviewingWait.values[0].text, '等待审阅方完成本轮审阅。');
+      assert.equal(reviewingWait.source, evidence.source);
+      assert.equal(reviewingWait.at, evidence.at);
+   }
+});
+
+test('identical parent and child IDs keep their authority through links and every detail read', async () => {
+   const desk = { ...target, task_source: 'desk' };
+   const team = { ...target, task_source: 'team' };
+   assert.equal(sameTask(desk, team), false);
+   assert.equal(sameTask(team, target), false);
+   for (const task_source of ['team', 'desk', undefined]) {
+      const { dataFetch, calls } = mockRead();
+      const joined = createHTTPData(api, async (href, init) => {
+         const url = new URL(href, origin);
+         assert.equal(url.searchParams.get('source'), task_source ?? null);
+         const raw = await dataFetch(href, init);
+         if (!task_source) return raw;
+         const { data: doc } = await raw.json();
+         if (doc.groups) doc.groups = [{ ...group, root: { ...group.root, task_source, title: task_source } }];
+         return envelope({ ...doc, task_source });
+      });
+      for (const task_id of [root, child]) {
+         const route = { view: 'board', filters: {}, target: { ...target, task_id, task_source } };
+         const href = new URL(routeHref(base, route), origin);
+         const parsed = readRoute(href, base);
+         assert.ok(sameTask(route.target, parsed.target));
+         const detail = await readTask(joined, parsed.target, signal);
+         assert.equal(detail.card.task_source, task_source);
+         if (task_id === root) assert.equal(detail.card.title, task_source ?? group.root.title);
+         else assert.ok(calls.some(call => call.key === 'overview'));
+      }
+   }
+   const mismatch = createHTTPData(api, async () => envelope({ ...wirePage, groups: [group] }));
+   await assert.rejects(readTask(mismatch, team, signal));
+   await assert.rejects(mismatch.readTaskData(team, '', {}, signal));
+});
+
+test('source and node board selectors survive a qualified detail without overriding the detail reader', async () => {
+   const url = new URL(base + '?source=all&node=east', origin);
+   const route = readRoute(url, base);
+   assert.equal(route.filters.board_source, 'all');
+   const linked = { ...route, target: { ...target, task_source: 'team' } };
+   const href = new URL(routeHref(base, linked), origin);
+   assert.equal(href.searchParams.get('source'), 'team');
+   assert.equal(href.searchParams.get('board_source'), 'all');
+   assert.deepEqual(readRoute(href, base), linked);
+   const calls = [];
+   const data = createHTTPData(api, async path => {
+      calls.push(Object.fromEntries(new URL(path, origin).searchParams));
+      return envelope({ ...wirePage, groups: [] });
+   });
+   await data.readBoard(route.filters, {}, undefined, signal);
+   await data.readBoard(route.filters, { root, source: 'team', memberCursor: 'opaque' }, undefined, signal);
+   assert.deepEqual(calls, [
+      { source: 'all', node: 'east' },
+      { source: 'team', node: 'east', root_task_id: root, member_cursor: 'opaque' },
+   ]);
 });

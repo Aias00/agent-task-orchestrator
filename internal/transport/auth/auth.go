@@ -45,8 +45,23 @@ func RouterAllowedOperation(op ports.Operation) bool {
 	}
 }
 
+// TaskSources belongs to one authenticated standalone principal. Each
+// controller independently checks its token and the same principal name.
+type TaskSources struct {
+	Local    string
+	Clusters []TaskCluster
+}
+
+type TaskCluster struct {
+	ID     string
+	Origin string
+	Token  string       `json:"-"`
+	Client *http.Client `json:"-"`
+}
+
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
+	TaskSources           *TaskSources `json:"-"`
 	Name                  ports.PrincipalID
 	Token                 string
 	Scopes                map[ports.Scope]bool
@@ -220,4 +235,18 @@ func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(withPrincipal(r.Context(), principal))
 	b.Handler.ServeHTTP(w, r)
+}
+
+type liveConfigKey struct{}
+
+// WithLiveConfig makes policy changes observable during a multi-authority read.
+func WithLiveConfig(ctx context.Context, current func() Config) context.Context {
+	return context.WithValue(ctx, liveConfigKey{}, current)
+}
+
+// PolicyCurrent checks the pinned policy against the active listener, if any.
+func PolicyCurrent(ctx context.Context) bool {
+	current, ok := ctx.Value(liveConfigKey{}).(func() Config)
+	pinned, pinnedOK := ConfigFromContext(ctx)
+	return !ok || pinnedOK && pinned.Generation() == current().Generation()
 }

@@ -75,7 +75,7 @@ export function IssueGrid({ card, onPeek, summary, selected, display }: IssuePro
 
    return (
       <button type="button" aria-haspopup="dialog" aria-label={t('previewCard', { title })}
-         data-board-card={selected != null ? card.task_id : undefined} data-selected={selected || undefined}
+         data-board-card={selected != null ? card.task_ref ?? card.task_id : undefined} data-selected={selected || undefined}
          aria-description={selected ? t('cardSelected') : undefined}
          onClick={(event) => onPeek(card, event.currentTarget)}
          className="block w-full overflow-hidden rounded-md border border-border/50 bg-background p-3 text-left shadow-xs transition-colors hover:border-border hover:bg-sidebar-accent/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-500 data-[selected=true]:ring-2 data-[selected=true]:ring-indigo-500 data-[selected=true]:ring-inset dark:data-[selected=true]:ring-indigo-400">
@@ -83,7 +83,9 @@ export function IssueGrid({ card, onPeek, summary, selected, display }: IssuePro
             {properties.includes('id') && <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{card.task_id}</span>}
             <PhaseBadge phase={card.display_phase} detail={host?.phase} />
          </span>
-         <span className="mb-3 line-clamp-2 break-words text-sm font-semibold">{title}</span>
+         <span className="mb-3 line-clamp-2 break-words text-sm font-semibold">
+            {card.task_source && <span className="mr-1.5 text-xs font-normal text-muted-foreground">{card.task_source} ·</span>}{title}
+         </span>
          {(project || summary || waiting || waitMinutes >= 0 || host?.failedCriteria || card.display_phase === 'blocked' && card.reason) && (
             <span className="mb-3 flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                {project && <ProjectBadge project={project} />}

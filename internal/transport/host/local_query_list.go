@@ -8,10 +8,18 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
+
+// SourceContext keeps standalone reads out of worker journals and replicas.
+func (q *LocalQueries) SourceContext(ctx context.Context) (context.Context, error) {
+	if q.App != nil && q.App.NodeStore {
+		return ctx, contract.Error(ports.ErrForbidden, nil)
+	}
+	return WithoutExecutionReplicas(ctx), nil
+}
 
 func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListRequest) (ports.TaskList, error) {
 	var out ports.TaskList
@@ -47,14 +55,19 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		}
 		key = &repo.Key
 	}
-	if req.ViewBinding != "" && c == auth.LocalCaller() {
-		// The trusted CLI sees the whole ledger, restricted by the resolved
-		// repository key when a path or alias was supplied.
+	if req.ViewBinding != "" {
+		// Network calls also bind effective grants, including for empty pages.
+		// Preserve the trusted CLI's existing ledger binding.
 		ledger, err := q.Store.LedgerIdentity()
 		if err != nil {
 			return out, err
 		}
-		view, err := contract.Digest([]any{req.ViewBinding, c.Principal, q.Layout.TasksDB, ledger, key})
+		p, _ := auth.PrincipalFromContext(ctx)
+		binding := []any{req.ViewBinding, c.Principal, q.Layout.TasksDB, ledger, key}
+		if c != auth.LocalCaller() {
+			binding = append(binding, p.Repos, p.TaskWorkspaces, p.WorkspaceOwners)
+		}
+		view, err := contract.Digest(binding)
 		if err != nil {
 			return out, err
 		}

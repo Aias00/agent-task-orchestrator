@@ -26,6 +26,7 @@ const (
 )
 
 type ActionItem struct {
+	QuestionKind   string              `json:"question_kind,omitempty"`
 	Type           ActionItemType      `json:"item_type"`
 	ID             string              `json:"item_id"`
 	TaskID         TaskID              `json:"task_id"`
@@ -67,6 +68,7 @@ type ActionItemsReader interface {
 
 // ActionObservation is the compact bound data carried by an existing checkpoint.
 type ActionObservation struct {
+	ReviewBudgetID      RequestID                        `json:"review_budget_id,omitempty"`
 	RunID               *RunID                           `json:"run_id"`
 	Generation          *Generation                      `json:"generation,omitempty"`
 	Questions           []RequestID                      `json:"questions,omitempty"`

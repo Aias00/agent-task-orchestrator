@@ -10,12 +10,13 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
 // Reader is bound to one authority and principal at composition time.
-// Query only dispatches list, status, inbox and action_items.
+// Only public read operations can be selected.
 type Reader interface {
 	Read(context.Context, ports.Operation, map[string]any) envelope.Result
 }
@@ -31,6 +32,33 @@ type Source struct {
 	ID        string
 	Authority ports.Authority
 	Reader    Reader
+}
+
+type boundReader struct {
+	Reader
+	binding ports.SHA256
+}
+
+// BindPolicy scopes aggregate cursors to a transport's grant and endpoint.
+func (src Source) BindPolicy(policy ports.SHA256) Source {
+	src.Reader = boundReader{Reader: src.Reader, binding: policy}
+	return src
+}
+
+func (src Source) binding() ports.SHA256 {
+	r, _ := src.Reader.(boundReader)
+	return r.binding
+}
+
+func (src Source) boardView() ports.SHA256 {
+	reader := src.Reader
+	if r, ok := reader.(boundReader); ok {
+		reader = r.Reader
+	}
+	if v, ok := reader.(interface{ BoardView() ports.SHA256 }); ok {
+		return v.BoardView()
+	}
+	return ""
 }
 
 type Set []Source
@@ -75,7 +103,7 @@ func code(r envelope.Result) ports.ErrorCode {
 
 func bindRef(row document, id string) {
 	row["task_source"] = id
-	for _, field := range []string{"task", "parent_task", "child_task"} {
+	for _, field := range []string{"task", "parent_task", "child_task", "root_task", "upstream_task", "from_task", "to_task"} {
 		if task, ok := row[field+"_id"].(string); ok {
 			row[field+"_ref"] = TaskRef{Source: id, Task: ports.TaskID(task)}.String()
 		}
@@ -86,10 +114,10 @@ func bindRef(row document, id string) {
 // decision occurrences intact so the owning service can verify them.
 func bind(row document, id string) {
 	bindRef(row, id)
-	for _, key := range []string{"dependencies", "depends_on", "depended_by", "waiting_for"} {
+	for _, key := range []string{"dependencies", "waiting_on", "depends_on", "depended_by", "waiting_for"} {
 		links, _ := row[key].([]any)
 		for _, value := range links {
-			if link, ok := value.(document); ok && link["task_id"] != nil {
+			if link, ok := value.(document); ok && (link["task_id"] != nil || link["upstream_task_id"] != nil) {
 				bindRef(link, id)
 			}
 		}
@@ -97,17 +125,80 @@ func bind(row document, id string) {
 }
 
 func bindTarget(doc document, source string, op ports.Operation, args document) error {
+	// Some authorized subresources (for example activity) omit the target
+	// on the wire. Use the checked selector only when the ID is absent.
+	if op == ports.OpTaskSurface {
+		row, _ := doc["task"].(document)
+		if row == nil || row["task_id"] != args["task_id"] && row["task_id"] != args["child_task_id"] {
+			return contract.Error(ports.ErrStateCorrupt, nil)
+		}
+		bind(row, source)
+	}
+	if doc["task_id"] == nil && op != ports.OpStatus && op != ports.OpInbox {
+		doc["task_id"] = args["task_id"]
+		if child := args["child_task_id"]; child != nil {
+			doc["task_id"] = child
+		}
+	}
 	id, ok := doc["task_id"].(string)
 	if args["task_id"] != nil && (!ok || id != args["task_id"] && id != args["child_task_id"]) {
 		return contract.Error(ports.ErrStateCorrupt, nil)
 	}
+	child := args["child_task_id"]
+	if op == ports.OpStatus && child != nil && (id != child || doc["parent_task_id"] != args["task_id"]) {
+		return contract.Error(ports.ErrBindingChanged, nil)
+	}
 	bind(doc, source)
-	for _, field := range []string{"requests", "unavailable", "children"} {
+	if op == ports.OpStatus {
+		// A status question always belongs to the selected public task.
+		// A peer must translate replica IDs before returning its document.
+		if raw := doc["pending"]; raw != nil {
+			rows, ok := raw.([]any)
+			if !ok {
+				return contract.Error(ports.ErrStateCorrupt, nil)
+			}
+			for _, value := range rows {
+				row, ok := value.(document)
+				if !ok || row["task_id"] != nil && row["task_id"] != id {
+					return contract.Error(ports.ErrBindingChanged, nil)
+				}
+				if o, ok := row["occurrence"].(document); ok && o["task_id"] != id {
+					return contract.Error(ports.ErrBindingChanged, nil)
+				}
+				row["task_id"] = id
+				bindRef(row, source)
+			}
+		}
+		bindRows(doc["unavailable"], source)
+		if final, ok := doc["final_acceptance"].(document); ok {
+			bind(final, source)
+		}
+	}
+	if op == ports.OpTaskSurface {
+		if page, ok := doc["inbox"].(document); ok {
+			bindRows(page["requests"], source)
+		}
+	}
+	if parent := args["task_id"]; args["child_task_id"] != nil && id != parent {
+		doc["parent_task_ref"] = source + ":" + parent.(string)
+	}
+	if op == ports.OpStatus && (args["overview"] == true || args["overview"] == "true") {
+		bindGroup(doc, source)
+	}
+	for _, field := range []string{"requests", "unavailable", "children", "members", "missing_sources"} {
 		rows, _ := doc[field].([]any)
 		for _, value := range rows {
 			row, ok := value.(document)
 			if !ok || row["task_id"] == nil {
 				continue
+			}
+			if op == ports.OpInbox && field == "requests" {
+				if child != nil && row["task_id"] != child {
+					return contract.Error(ports.ErrBindingChanged, nil)
+				}
+				if o, ok := row["occurrence"].(document); ok && (o["task_id"] != row["task_id"] || o["question_id"] != row["request_id"]) {
+					return contract.Error(ports.ErrBindingChanged, nil)
+				}
 			}
 			bind(row, source)
 			// A targeted inbox page names the parent at the top and
@@ -117,7 +208,7 @@ func bindTarget(doc document, source string, op ports.Operation, args document) 
 			}
 		}
 	}
-	for _, field := range []string{"parent", "final_acceptance"} {
+	for _, field := range []string{"parent", "final_acceptance", "final_repair"} {
 		if task, ok := doc[field].(document); ok && task["task_id"] != nil {
 			bind(task, source)
 		}
@@ -147,23 +238,23 @@ func (set Set) otherOwners(ctx context.Context, root any, matches []string) ([]s
 // Selection resolves all qualified references before opening any source.
 // A local path or history view must never be sent to a controller.
 type Selection struct {
-	id        string
-	authority ports.Authority
-	args      document
-	op        ports.Operation
+	MCP         bool
+	HideAnswers bool
+	id          string
+	authority   ports.Authority
+	args        document
+	op          ports.Operation
 }
 
 func Select(op ports.Operation, args document, selected string) (Selection, error) {
 	bad := contract.Error(ports.ErrUsage, nil)
-	switch op {
-	case ports.OpList, ports.OpStatus, ports.OpInbox, ports.OpActionItems:
-	default:
+	if !catalog.SourceRead(op) {
 		return Selection{}, bad
 	}
 	params := make(document, len(args))
 	maps.Copy(params, args)
 	args = params
-	for _, key := range []string{"task_id", "parent_task_id", "child_task_id"} {
+	for _, key := range []string{"task_id", "parent_task_id", "child_task_id", "root_task_id"} {
 		raw, _ := args[key].(string)
 		if !strings.Contains(raw, ":") {
 			continue
@@ -206,15 +297,33 @@ func (set Set) Query(ctx context.Context, q Selection) envelope.Result {
 	if len(readers) == 0 || op == "" {
 		return failure(ports.ErrUsage)
 	}
+	if op == ports.OpExecutionBoard {
+		return readers.board(ctx, args, q.HideAnswers)
+	}
 	if op == ports.OpList || op == ports.OpActionItems {
-		return readers.page(ctx, op, args)
+		return readers.page(ctx, op, args, q.MCP)
+	}
+	if len(readers) > 1 && op != ports.OpStatus && op != ports.OpInbox {
+		// Trace and activity cursors belong to exactly one service.
+		return failure(ports.ErrUsage)
 	}
 	check := validate.Arguments
+	if len(readers) == 1 && readers[0].Authority == ports.ClusterAuthority {
+		check = validate.ClusterArguments
+	}
 	if op == ports.OpInbox && args["task_id"] == nil {
+		if readers[0].binding() != "" {
+			return failure(ports.ErrUsage)
+		}
 		if len(readers) != 1 || readers[0].Authority != ports.LocalAuthority {
 			return failure(ports.ErrUsage)
 		}
 		check = validate.LocalCLIArguments
+	}
+	if q.MCP {
+		check = func(op ports.Operation, a document) (document, error) {
+			return validate.MCPArguments(op, a, len(readers) == 1 && readers[0].Authority == ports.ClusterAuthority)
+		}
 	}
 	if _, err := check(op, args); err != nil {
 		return envelope.FromError(err)

@@ -8,9 +8,9 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
@@ -126,7 +126,9 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 			}
 			for _, ch := range append(slices.Clone(p.Children), p.Final) {
 				obs := task.ParentActionObservation(ch)
-				obs.Questions, obs.RecoveryEvent, obs.ObservedAt = nil, nil, &p.Updated
+				// The member store owns the question set, type and occurrence together.
+				obs.Questions, obs.QuestionOccurrences, obs.ReviewBudgetID = nil, nil, ""
+				obs.RecoveryEvent, obs.ObservedAt = nil, &p.Updated
 				unknown := task.UnknownActionState(ch.State, nil)
 				fact, found := members[ch.Task.ID]
 				matched := found && repoMatches(fact.Task.Repository, ch.Task.Repository) &&
@@ -134,7 +136,7 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 					record.Equal(fact.RunID, ch.RunID) && record.Equal(fact.Task.Generation, &ch.Generation) && ch.RunID != nil
 				if matched {
 					if !p.Stop && ch.State != "stopped" && ch.State != "invalidated" && ch.State != "invalidating" {
-						obs.Questions, obs.QuestionOccurrences = fact.Questions, fact.QuestionOccurrences
+						obs.Questions, obs.QuestionOccurrences, obs.ReviewBudgetID = fact.Questions, fact.QuestionOccurrences, fact.ReviewBudgetID
 					}
 					obs.RecoveryEvent = fact.RecoveryEvent
 					unknown = unknown || fact.Unknown
@@ -152,7 +154,10 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 			}
 		}
 	}
-	if req.QuestionsOnly {
+	if access, board := auth.BoardAccessFrom(ctx); board && !access.Answer {
+		// Personal inbox pages contain only questions the user can answer.
+		rows = nil
+	} else if req.QuestionsOnly {
 		rows, err = task.AnswerableActionItems(rows, func(id ports.TaskID) (bool, error) {
 			err := q.authorize(ctx, c, ports.OpAnswer, &ports.TaskTarget{TaskID: id}, req.Repo)
 			if record.Is(err, ports.ErrForbidden) || record.Is(err, ports.ErrNotFound) {
@@ -169,7 +174,7 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 		return out, err
 	}
 	key := auth.ActionItemsCursorKey(ctx, c, q.Layout.TasksDB) + "\x00" + string(grants)
-	if req.IncludeViewDigest && local {
+	if req.IncludeViewDigest {
 		ledger, err := q.Store.LedgerIdentity()
 		if err != nil {
 			return out, err

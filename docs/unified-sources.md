@@ -124,12 +124,175 @@ requiring a continuation
 returns `UNSUPPORTED_CAPABILITY` if any participating controller lacks
 this binding. The join has no ledger, dispatch, or mutation capability.
 
-The surface stage can compose readers scoped to the incoming principal and
-reuse the task reference and paging rules with the authorized execution board
-and HTTP/MCP projections. The CLI's local identity and operator credentials
-are private to this composition root. Controls must submit explicitly to the
-owning service with its request keys and fences. Notices must retain the
-decision occurrence and original authority. Storage and DAG stages own
-controller persistence and placement. The board consumes authorized views,
-qualified references and availability metadata. Existing local commands and
-`ato cluster ... --config FILE` remain the control entry points.
+## REST, MCP and execution workbench reads
+
+A standalone server can enroll an individual reader by adding `task_sources`
+inside that reader's existing `principals` entry. The object has the same
+format as the example above. Name the local authority and reserve `all` for
+the aggregate selector. Give each remote its own read credential for the
+**same principal name** on the controller. The controller owns the grants
+for that identity, including repository and node visibility. The gateway
+checks the incoming principal and tool profile first. Each local read uses the
+incoming caller. The server loads credentials only from its own configuration.
+Use the existing private credential files or separate server token variables.
+After a policy or token change, reload the server configuration.
+
+Controllers must support the identity check. The gateway checks authenticated
+health against the configured cluster and sends `ATO-Task-Principal` on task
+GETs. A controller compares that value with the authenticated principal and
+echoes it on success. A mismatched token fails closed. Browser reads also
+carry `ATO-Board-Read: v1` for the controller's workbench projection.
+Enable the execution board on both services to join board pages.
+
+Use `source=all` to combine authorized sources. Use one ID to select an
+authority. A qualified task reference selects its owner. Unqualified reads
+without a selector retain the native routes, IDs and cursors. REST and MCP
+discovery describe the extra fields for enrolled callers. For example:
+
+```text
+GET /api/v1/tasks?source=all&limit=20
+GET /api/v1/tasks?source=team&node=east
+GET /api/v1/tasks/team:{task_id}
+GET /api/v1/tasks/desk:{parent_id}?child_task_id={member_id}
+GET /api/v1/tasks/team:{task_id}/trace
+GET /api/v1/tasks/desk:{task_id}/activity
+GET /api/v1/tasks/desk:{task_id}/inbox
+GET /api/v1/action-items?source=all
+GET /api/v1/execution-board?source=all
+GET /api/v1/execution-board?source=team&node=east
+GET /api/v1/execution-board?root_task_id=desk:{parent_id}
+```
+
+Replace placeholders with native IDs. A targeted inbox returns the owning
+authority's original question evidence and occurrence. Use action items
+for the aggregate inbox. Keep trace, activity, project and member cursors
+at one selected source. Use a root's qualified reference for the next member
+page. Project IDs are authority-local. The workbench session API accepts the
+same selectors on its enabled task reads under `/workbench/api/v1/`.
+Its board capabilities report only the caller's configured IDs in
+`task_sources`. Board groups, roots, members, final acceptance, public
+dependencies and observation gaps carry source-bound references.
+Keep the native IDs, run, generation and decision evidence together.
+For example, read the member named by `task_ref` under its `root_task_ref`
+using the root in the URL and the member in `child_task_id`.
+
+The board's source menu and node filter scope reads together. For example,
+`/workbench/board/?source=team&node=east` selects one controller and node.
+A task link uses `/workbench/board/tasks/{root}/{member}?source=team`.
+A detail opened from a filtered board can carry `board_source` for the
+return link. Each detail, parent checkpoint and member page uses the task's
+own source. Unqualified links retain native resolution. Equal IDs at different
+authorities select independent cards and histories.
+
+For MCP use the same argument names on existing tools including `ato_list`,
+`ato_status`, `ato_trace`, and `ato_action_items`. The execution board
+tool is `ato_execution_board` when enabled. A source selector on these GETs
+and tools grants read routing only. Use the original control service for
+actions. No task state or controller credentials are stored in the join.
+
+The status tool accepts `command_cursor` and `command_limit` for a selected
+controller. The gateway applies the original MCP restrictions before
+forwarding. A controller confirms that it served the requested MCP status
+format, including its authorized `live_activity` summary.
+
+Joined boards use the native order with the source ID breaking ties.
+Counts and insights include each visible authority's authorized facts.
+`node_sources` relates node aliases to their authorities. Observation gaps
+keep the original timestamps and codes. A missing authority results in
+`partial` and `source_errors` when other data is available. Partial counts
+reflect only available observations. Restart pagination after a source
+error, a policy change, or `STALE_REQUEST`. A scoped failure returns the
+owner's error, including 401 or 403. Each poll and conditional GET performs
+fresh authorized reads. ETags bind the principal, policy, selectors, sources
+and rendered observations. A failed source has no cached fallback.
+Discard earlier cards on access loss, expired continuations or query changes.
+On recovery read the first page again.
+
+Board continuations bind every owner's authorized root set and effective
+policy, including owners still at the beginning or already at the end.
+Temporal views also bind the chosen timestamp. Treat the joined cursor as an
+opaque string and URL-encode it on GET. Its size grows with the registry and
+is bounded at 512 KiB. Native cursors retain their 1024-byte bound. A root
+lookup across several authorities requires positive evidence of each board
+route's capability and principal before interpreting a missing root.
+Controllers serving joined board reads must support the authority view digest.
+
+The controller refreshes open decisions from current node status bound to
+the placed task, run and member generation. An empty current set replaces
+the prior observation. After contact loss, `pending_current: false` marks an
+unconfirmed question set. A confirmed set has `pending_current: true` and
+`pending: []` records a confirmed empty set. Decision references retain the original occurrence
+ID and use the public task ID at the controller boundary.
+
+A current open `review_budget` decision is reported as
+`awaiting_review_budget` with human responsibility. The blocker,
+review evidence, question reference and next step identify the outstanding
+decision. An operator can inspect the inbox for the original findings and
+question. Active review follows the current execution stage. Answering,
+resuming or stopping still requires the original authorization and occurrence.
+
+The workbench checks status again for a detail or preview. A decision can
+open or close without changing the run or generation. Status supplies the
+current owner, reason, guidance and observation time. A settled review stage
+can remain in run history after the operator answers. Losing contact clears
+the decision instructions until a bound current read confirms them again.
+Workbench answer references require both the personal inbox grant and the
+owner's grant. A reader can still inspect the blocker without an inbox read.
+
+The main board, member continuations, details and activity share revocation
+signals. A 401 from the activity fallback retires the session's cached pages,
+validators and outstanding reads. A 403 retires the affected source and any
+aggregate containing it. An activity 404 can also mean that repository
+access was revoked. The page clears the same data, then checks the task
+with its original source. Only a fresh authorized read can restore details.
+A delayed response, including a conditional 304, cannot restore the retired page.
+The default collection and the registered local source share the same authority.
+When a detail is open, the collection pauses its background polling. The
+visible detail rechecks its own authority every 15 seconds and when the tab
+becomes visible again. A denied read cancels this timer. After repository
+access returns, a manual refresh reconnects the activity stream. If status
+succeeds on a server without activity support, the page shows the newly
+authorized detail with an activity-unavailable notice.
+
+Each authenticated workbench page receives an opaque login identifier.
+The workbench sends it in `ATO-Board-Session` on API requests, including
+capability checks and writes. EventSource uses the `board_session` query
+parameter because it cannot set headers. The service checks the session
+cookie and rejects a mismatched identifier before executing the request.
+The identifier grants no access by itself. Older clients can omit it.
+Opening a new login invalidates the old page on its next session check.
+Reload the page to start a fresh view with the new login.
+
+During a review refresh the workbench hides the previous guidance and
+disables submission. It retains drafts and request keys for both answers
+and additional task inputs, together with pending receipt lookups, across
+a transient read failure within the same login, source, task, run and generation.
+After a successful refresh it can verify the original receipt even when the
+question has closed. In direct and expanded member views, an additional input
+stays bound to its parent and member while the board is unavailable. The editor
+reappears with the original request key after a fresh authorized read confirms
+the binding. A binding change, access denial, or confirmed loss of input
+permission clears the draft and retry, even if the login can still read the
+task. Focus checks and automatic and manual detail refreshes apply the same
+answer grant. Losing that grant cancels receipt reads and clears the answer
+transaction, including when the login still has read access.
+
+For personal workbench reads of status, action items and the execution
+board, the gateway sends the controller an `ATO-Board-Access` header.
+The header uses `v2-read` or a `v2-` prefix followed by the granted
+permissions in order (`answer`, `control`, `recover`), separated by hyphens.
+For example, `v2-answer-recover` carries the two human permissions.
+Standalone and member status request and publish node recovery evidence
+only when both authorities permit recovery. The controller checks
+its own grants and echoes the requested limit. A missing or mismatched
+acknowledgment returns `UNSUPPORTED_CAPABILITY` for that source. Upgrade
+controllers before enabling these joined workbench reads. Ordinary REST
+and MCP clients need no additional headers.
+
+The effective grant applies before filtering, counting or paging assignments.
+A reader without answer access sees `pending_restricted: true` alongside
+`pending_current: true` for a confirmed set. The response omits `pending`
+and retains the verified review state and responsibility. An omitted set
+does not imply that all questions have been answered. This restriction also
+covers children and final acceptance inside parent status. Remote command
+history retains command state while omitting restricted decision receipts.

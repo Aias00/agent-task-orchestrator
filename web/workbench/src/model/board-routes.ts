@@ -15,7 +15,7 @@ export interface Route {
 const filterKeys = ['project_id', 'display_phase', 'responsible', 'node', 'search'] as const;
 
 export function activeFilterCount(filters: Filters) {
-   return filterKeys.filter(key => filters[key]?.trim()).length;
+   return filterKeys.filter(key => filters[key]?.trim()).length + (filters.board_source ? 1 : 0);
 }
 
 function directory(path: string) {
@@ -45,16 +45,21 @@ export function readRoute(url: URL, base: string): Route {
       const value = url.searchParams.get(key);
       if (value) filters[key] = value;
    }
+   const detail = section === 'tasks' || url.searchParams.has('task_id');
+   const boardSource = url.searchParams.get(detail ? 'board_source' : 'source');
+   if (boardSource) filters.board_source = boardSource;
    const sort = url.searchParams.get('sort');
    if (isBoardSort(sort)) filters.sort = sort;
    const current = section === 'tasks' ? url.searchParams.get('from') : section;
    const occurrence = url.searchParams.get('occurrence_id');
+   const source = url.searchParams.get('source');
+   const authority = source ? { task_source: source } : {};
    const task = url.searchParams.get('task_id');
    if ((url.pathname === base || url.pathname === base.slice(0, -1)) && task) {
       return {
          view: occurrence ? 'inbox' : 'board', filters: occurrence ? { ...filters, assigned_to_me: true } : filters,
          target: {
-            root_task_id: url.searchParams.get('root_task_id') || task, task_id: task,
+            ...authority, root_task_id: url.searchParams.get('root_task_id') || task, task_id: task,
             ...(occurrence ? { occurrence_id: occurrence } : {}),
          },
       };
@@ -66,7 +71,7 @@ export function readRoute(url: URL, base: string): Route {
          const root_task_id = decodeURIComponent(root);
          const run = url.searchParams.get('run');
          const target = {
-            root_task_id, task_id: child ? decodeURIComponent(child) : root_task_id, run_id: run || undefined,
+            ...authority, root_task_id, task_id: child ? decodeURIComponent(child) : root_task_id, run_id: run || undefined,
             ...(occurrence ? { occurrence_id: occurrence } : {}),
          };
          return { view, filters, target };
@@ -90,11 +95,13 @@ export function filterParams(filters: Filters) {
 
 export function routeHref(base: string, { view, filters, target }: Route) {
    const params = filterParams(filters);
+   if (filters.board_source) params.set(target ? 'board_source' : 'source', filters.board_source);
    if (filters.sort) params.set('sort', filters.sort);
    let path = base + (view === 'board' ? '' : view);
    if (target) {
       path = base + 'tasks/' + encodeURIComponent(target.root_task_id);
       if (target.task_id !== target.root_task_id) path += '/' + encodeURIComponent(target.task_id);
+      if (target.task_source) params.set('source', target.task_source);
       if (target.run_id) params.set('run', target.run_id);
       if (target.occurrence_id) params.set('occurrence_id', target.occurrence_id);
       if (view !== 'board') params.set('from', view);
