@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -47,6 +48,20 @@ func RepairParents() (ids []string, restricted bool) {
 func RepairAllowed(parent ports.TaskID) bool {
 	ids, restricted := RepairParents()
 	return !restricted || slices.Contains(ids, string(parent))
+}
+
+// RepairAuthorization binds the consent and sandbox restrictions of both frozen contracts.
+func RepairAuthorization(parent, child ports.WorkerContract) ports.SHA256 {
+	if strings.TrimSpace(parent.Authorization) == "" || parent.Authorization != child.Authorization ||
+		parent.Sandbox.Mode != ports.SandboxWorkspaceWrite || child.Sandbox.Mode != ports.SandboxWorkspaceWrite ||
+		len(parent.Sandbox.WritableRoots) != 0 || len(child.Sandbox.WritableRoots) != 0 {
+		return ""
+	}
+	raw, err := contract.Encode([]string{parent.Authorization, parent.Scope, child.Scope})
+	if err != nil {
+		return ""
+	}
+	return contract.SHA256(raw)
 }
 
 func (r ConflictRepair) CanReopen(parent ports.TaskID) bool {

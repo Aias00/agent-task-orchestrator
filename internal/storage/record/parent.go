@@ -52,6 +52,7 @@ type Parent struct {
 	Cluster       ports.ClusterID
 	Nodes         map[string]Object
 	Notifications map[ports.NoticeID]ParentNotification
+	BoardPhases   map[ports.TaskID]BoardPhase
 }
 
 func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest ports.SHA256, state string, stop bool, epoch ports.Epoch, at float64) (Parent, error) {
@@ -72,8 +73,18 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 		if err := json.Unmarshal(raw, &p.Notifications); err != nil || p.Notifications == nil {
 			return p, Error(ports.ErrStateCorrupt)
 		}
+	}
+	if raw, ok := outbox[BoardPhaseField]; ok {
+		if err := json.Unmarshal(raw, &p.BoardPhases); err != nil || p.BoardPhases == nil {
+			return p, Error(ports.ErrStateCorrupt)
+		}
+	}
+	if p.Notifications != nil || p.BoardPhases != nil {
 		delete(outbox, ParentNoticeField)
-		if err := p.State.Set("receipt_outbox", outbox); err != nil {
+		delete(outbox, BoardPhaseField)
+		if len(outbox) == 0 {
+			delete(p.State, "receipt_outbox")
+		} else if err := p.State.Set("receipt_outbox", outbox); err != nil {
 			return p, err
 		}
 		public, err := JSON(p.State)
