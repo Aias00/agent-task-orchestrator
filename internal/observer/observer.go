@@ -44,21 +44,23 @@ type DiffReader interface {
 }
 
 type Dependencies struct {
-	Role     Role // Only the execution host may construct a writer. Mirrors consume projections.
-	Lifetime context.Context
-	Locks    ports.HostLocks
-	LockPath string
-	Process  ports.ProcessIdentity
-	Rows     TaskReader
-	Parents  ParentReader // Local parent read model, required for LocalAuthority.
-	Outbox   ports.Outbox
-	History  HistoryReader
-	Watchdog ports.WatchdogTx
-	Inspect  ProcessReader
-	Diff     DiffReader
-	Activity func(ports.TaskID, ports.RunID) *time.Time
-	Policy   func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error)
-	Sender   ports.NoticeSender // Explicit opt-in. A nil sender leaves authorized rows pending.
+	Role         Role // Only the execution host may construct a writer. Mirrors consume projections.
+	Lifetime     context.Context
+	Locks        ports.HostLocks
+	LockPath     string
+	Process      ports.ProcessIdentity
+	Rows         TaskReader
+	Parents      ParentReader // Local parent read model, required for LocalAuthority.
+	Outbox       ports.Outbox
+	ParentOutbox ports.Outbox
+	ParentPolicy func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
+	History      HistoryReader
+	Watchdog     ports.WatchdogTx
+	Inspect      ProcessReader
+	Diff         DiffReader
+	Activity     func(ports.TaskID, ports.RunID) *time.Time
+	Policy       func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error)
+	Sender       ports.NoticeSender // Explicit opt-in. A nil sender leaves authorized rows pending.
 	// Fault receives only fixed codes. It must return promptly.
 	Fault func(ports.ErrorCode)
 }
@@ -92,6 +94,7 @@ var (
 func New(d Dependencies, s Schedule) (*Observer, error) {
 	if (d.Role != LocalAuthority && d.Role != NodeAuthority) ||
 		(d.Role == LocalAuthority && d.Parents == nil) ||
+		(d.ParentOutbox != nil && (d.Role != LocalAuthority || d.ParentPolicy == nil)) ||
 		d.Lifetime == nil || d.Locks == nil || !filepath.IsAbs(d.LockPath) ||
 		d.Process.PID <= 0 || d.Process.Birth == "" || d.Rows == nil ||
 		d.Outbox == nil || d.History == nil || d.Watchdog == nil ||

@@ -222,7 +222,7 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	if _, e = n.ReserveCommand(ctx, j); e != nil {
 		t.Fatal(e)
 	}
-	run := ports.RunID("run-fixture")
+	run := ports.RunID("run-123456789012345678901234567890ab")
 	if e = n.RecordPrepared(ctx, j, run); e != nil {
 		t.Fatal(e)
 	}
@@ -368,5 +368,41 @@ func TestLegacyDrainPersistsWithoutChangingSchema(t *testing.T) {
 	}
 	if schema, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || schema != ports.LocalSchemaVersion {
 		t.Fatalf("schema=%d err=%v", schema, err)
+	}
+}
+
+func TestGlobalInboxFiltersMirroredParentMembers(t *testing.T) {
+	parents, ctx, member, fence := fixtureParentLaunch(t)
+	store, err := OpenLocal(ctx, parents.taskDB, fixtureCodec{}, "fixture", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	member.Repository = ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}
+	if _, err = store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
+		Summary: ports.TaskSummary{Task: member},
+		Spec:    ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-child"},
+		Origin:  ports.SubmissionOrigin{Kind: "child_task"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []ports.TaskID{fixtureTask, member.ID} {
+		if _, err = store.OpenQuestion(ctx, ports.Question{TaskID: id, Kind: "question", Text: "Fixture question", Reason: "fixture"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := store.GlobalInboxQuestions(ctx, parents)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("local members: %v %v", rows, err)
+	}
+	if err = parents.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workflows SET state_json=json_set(state_json,'$.cluster_mirror',json('true')) WHERE id=?`, fence.ParentID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = store.GlobalInboxQuestions(ctx, parents)
+	if err != nil || len(rows) != 1 || rows[0].TaskID != fixtureTask {
+		t.Fatalf("mirrored member remained visible: %v %v", rows, err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
@@ -35,6 +36,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	key := fs.String("tls-key", "", "")
 	uds := fs.String("uds", "", "")
 	stdio := fs.Bool("stdio", false, "")
+	parentNotices := fs.Bool("parent-notifications", false, "deliver parent exceptions from this controller host")
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
 	expected := fs.String("expected-policy-sha256", "", "")
@@ -56,6 +58,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
+		*parentNotices && action != "scheduler" ||
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -105,6 +108,29 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return 0
 	case "scheduler":
+		if *parentNotices {
+			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
+				_, _ = fmt.Fprintln(opts.Err, code)
+			})
+			if err != nil {
+				return emit(opts, envelope.FromError(err))
+			}
+			release, err := cfg.Store.AcquireParentObserver(ctx)
+			if err != nil {
+				return emit(opts, envelope.FromError(err))
+			}
+			defer release()
+			observe, stop := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				run(observe)
+			}()
+			defer func() {
+				stop()
+				<-done
+			}()
+		}
 		err = scheduler.Run(ctx, time.Second, func(err error) { _, _ = fmt.Fprintln(opts.Err, envelope.FromError(err).Error.Code) })
 		if ctx.Err() != nil {
 			return 0
@@ -131,6 +157,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if !principal.HasScope(op) {
 		return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
 	}
+	service.Origin = host.SubmissionOrigin
+	gw.Backend.Commands = service
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	return emit(opts, gw.Call(auth.WithPrincipal(ctx, principal), caller, op, args))
 }

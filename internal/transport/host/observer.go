@@ -15,7 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 const observerPoll = 2 * time.Second
@@ -151,47 +151,23 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 	}
 	layout := s.Layout
 	var parents observer.ParentReader
+	var parentOutbox ports.Outbox
 	role := observer.NodeAuthority
 	if !s.App.NodeStore {
-		opened, err := sqlite.OpenParents(ctx, layout.TasksDB, contract.Codec{}, true)
-		if err != nil {
-			return err
+		if s.Parents == nil {
+			return contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
-		defer opened.Close()
-		parents, role = opened, observer.LocalAuthority
+		parents, role = s.Parents, observer.LocalAuthority
+		parentOutbox = record.ParentOutbox{Store: s.Parents}
 	}
 	inspector := platform.Inspector{}
 	process, err := inspector.Identify(ctx, os.Getpid())
 	if err != nil {
 		return err
 	}
-	cfg, err := readSettings(layout)
+	sender, err := queueSender(layout)
 	if err != nil {
 		return err
-	}
-	var sender ports.NoticeSender
-	if cfg.QueueBin != "" {
-		binary, err := exec.LookPath(cfg.QueueBin)
-		if err != nil {
-			return err
-		}
-		binary, err = filepath.Abs(binary)
-		if err != nil {
-			return err
-		}
-		env := []string{}
-		for _, key := range []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"} {
-			if value, ok := os.LookupEnv(key); ok {
-				env = append(env, key+"="+value)
-			}
-		}
-		sender, err = observer.NewQueueSender(observer.QueueConfig{
-			Exec: platform.Executor{Inspector: inspector}, Binary: binary, Directory: layout.StateRoot,
-			CodexHome: privateHome("CODEX_HOME", ".codex"), Environment: env, VerifySession: verifyCodexSession,
-		})
-		if err != nil {
-			return err
-		}
 	}
 	// Keep the external launch/stop boundary serialized through the state
 	// publication, including removal before another Observer can publish.
@@ -203,7 +179,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 	o, err := observer.New(observer.Dependencies{
 		Role: role, Lifetime: ctx, Locks: platform.Locks{},
 		LockPath: filepath.Join(layout.StateRoot, "observer.lock"), Process: process, Rows: s.Local,
-		Parents: parents, Outbox: s.Local, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
+		Parents: parents, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.parentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
 		Activity: func(task ports.TaskID, run ports.RunID) *time.Time {
 			return runtime.ActivityAt(layout.RuntimeRoot, task, run)
 		},
@@ -259,4 +235,53 @@ func observerEnvironment() []string {
 		}
 	}
 	return env
+}
+
+func queueSender(layout Layout) (ports.NoticeSender, error) {
+	cfg, err := readSettings(layout)
+	if err != nil || cfg.QueueBin == "" {
+		return nil, err
+	}
+	binary, err := exec.LookPath(cfg.QueueBin)
+	if err != nil {
+		return nil, err
+	}
+	binary, err = filepath.Abs(binary)
+	if err != nil {
+		return nil, err
+	}
+	env := []string{}
+	for _, key := range []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"} {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return observer.NewQueueSender(observer.QueueConfig{
+		Exec: platform.Executor{Inspector: platform.Inspector{}}, Binary: binary, Directory: layout.StateRoot,
+		CodexHome: privateHome("CODEX_HOME", ".codex"), Environment: env, VerifySession: verifyCodexSession,
+	})
+}
+
+func (l Layout) parentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {
+	cfg, err := readSettings(l)
+	policy := ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications}
+	if cfg.muted(repo.Root) {
+		policy.Muted = append(policy.Muted, repo.Key)
+	}
+	return policy, err
+}
+
+// ClusterParentObserver attaches delivery to the designated controller host.
+// The authority commits and fences attempts even if the controller exits.
+func (l Layout) ClusterParentObserver(store record.ParentNoticeStore, fault func(ports.ErrorCode)) (func(context.Context), error) {
+	sender, err := queueSender(l)
+	if err != nil {
+		return nil, err
+	}
+	if sender == nil {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	return func(ctx context.Context) {
+		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, sender, l.parentNotificationPolicy, fault)
+	}, nil
 }

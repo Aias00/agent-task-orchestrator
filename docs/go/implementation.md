@@ -5,15 +5,15 @@
 | 路径 | 本轮接线 |
 | --- | --- |
 | 本机 | `cmd/ato` 先分流独立维护和版本入口。普通任务通过 `host.Bootstrap` 装配 SQLite task/request、独立执行器、Git、provider、父引擎与共享 gateway。CLI、HTTP、MCP 复用 catalog 和 presentation。 |
-| 父/子/final | `application.ParentCommands`、`parent.LocalBackend` 和 SQLite 接通父控制与运行。新任务和代次替换在同一任务事务中保存完整 manifest。同代复用要求已有匹配见证。final 检查使用原冻结 base。 |
-| 集群 | CLI 控制器装配 PostgreSQL、typed RPC、standalone scheduler 和 parent scheduler。节点 bootstrap 接通 PG fencing、SQLite journal 与本机 executor。路由 v2 显式核对节点实例。节点 grant 只同步授权前缀，原生调用由当前 executor 执行。可选 v1 路由重用 PG 成员权威、Node journal、bundle 与人工命令路径。Go controller 要求 v2。 |
+| 父/子/final | `application.ParentCommands`、`parent.LocalBackend` 和 SQLite 接通父控制与运行。新任务和代次替换在同一任务事务中保存完整 manifest。同代复用核对已有见证。可证明的历史行根据冻结父权威与现存证据重新准入，收据和新 run 在同一事务提交。final 检查使用原冻结 base。 |
+| 集群 | CLI 控制器装配 PostgreSQL、typed RPC、standalone scheduler 和 parent scheduler。节点 bootstrap 接通 PG fencing、SQLite journal 与本机 executor。路由 v2 显式核对节点实例。节点 grant 只同步授权前缀，原生调用由当前 executor 执行。标准入口只提供 Node v2。controller 与全部执行节点同批升级。原 Node journal、bundle 与人工回执继续通过数据读写路径处理。 |
 | Evidence | 本机 status、trace 与 execution evidence 读取当前 run 的材料与 handoff。集群 Status 用 PG 快照确认 run，通过有实例绑定的 node RPC 读取证据，父成员还核对代次。公开 manifest/spec 从冻结权威构造，省略原始 bundle 和宿主绑定。只投影允许公开的 handoff 字段，保留已知的较新父输入 revision。历史事件继续保留，空页使用授权目标的任务标识。Inbox 投影在切页前计算可证明的总数。本地和集群父 runtime 汇总按成员聚合，缺失的 child 样本保留未知。 |
-| Observer | 按角色装配跨进程 `observer.json` 和 PID/birth 核验、原子任务/run/revision 读取、Watchdog 写入 CAS、投递 Begin 当前告警扫描、历史通知状态与 ACP 身份读取。通知目标检查连接本机 Codex thread 索引和 rollout header。已导入公开 Watchdog 指标及历史兼容夹具。Watchdog 失败去重区分不可投递、可投递与 unknown，当前有本机 run 的父成员阻塞、人工问题及当前手工验收由父 origin 投递。入队及发送前核对 parent/child/generation/run/revision/STOP，unknown 保留。父级预启动异常缺本机 run 时没有 child ledger 路由。 |
+| Observer | 按角色装配跨进程 `observer.json` 和 PID/birth 核验、原子任务/run/revision 读取、Watchdog 写入 CAS、投递 Begin 当前告警扫描、历史通知状态与 ACP 身份读取。通知目标检查连接本机 Codex thread 索引和 rollout header。已导入公开 Watchdog 指标及历史兼容夹具。Watchdog 失败去重区分不可投递、可投递与 unknown，当前有本机 run 的父成员阻塞、人工问题及当前手工验收由父 origin 投递。入队及发送前核对 parent/child/generation/run/revision/STOP，unknown 保留。父级预启动异常缺本机 run 时由父权威持久化投递意图，交所属 Observer 或指定集群控制器。 |
 | 迁移与发行 | `system initialize/migrate/rollback`、`system drain-legacy`、`system notification-schema` 与集群 init/migrate、PG schema 5 同版本回退预检源码。独立 `ato-go` 二进制继续使用自己的绝对路径启动子角色。发行脚本从固定 Git 树取源码，以 `host.Version` 注入版本，随包包含 Linux AppArmor assets。 |
 
-[操作矩阵](operation-matrix.json) 对原有 125 行逐行登记 Go 源文件、静态实现状态和 `not_run`。适用的审查决定和未完范围见 [集成报告](reports/integration.md)。[场景索引](../../testdata/compat/integration/scenarios.json) 把 C01–C18 映射到实际 Go 测试函数，并列出每项仍缺的端到端覆盖。测试、编译、构建、发行及行为验收均未执行。
+[操作矩阵](operation-matrix.json) 对 126 项逐一登记 Go 源文件、静态实现状态和 `not_run`。最终审查处置和交付边界见 [静态交付](delivery.md)。[场景索引](../../testdata/compat/integration/scenarios.json) 把 C01–C18 映射到实际 Go 测试函数，并列出每项仍缺的端到端覆盖。测试、编译、构建、发行及行为验收均未执行。
 
-UP-01、UP-03、UP-07A、UP-08A 的 Go 路径分别在 presentation/task、runtime/storage、verification/check sources、cluster/capabilities。UP-02 的基本分页及 UP-04 的入口防线沿原合同迁入，完整兼容需要范围内的静态补齐与未来行为验证。UP-07A 只展示适用性和证据来源，独立宿主检查继续执行。
+UP-01、UP-03、UP-07A、UP-08A 的 Go 路径分别在 presentation/task、runtime/storage、verification/check sources、cluster/capabilities。UP-02 的基本分页及 UP-04 的入口防线沿原合同迁入，历史数据与行为等价待授权验证。UP-07A 只展示适用性和证据来源，独立宿主检查继续执行。
 
 ## 后续升级
 

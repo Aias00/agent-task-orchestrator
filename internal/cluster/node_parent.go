@@ -141,6 +141,13 @@ func (n *Node) withChild(ctx context.Context, f ports.ParentFence, integration, 
 		if err != nil {
 			return err
 		}
+		if journal, ok := n.Journal.(interface {
+			CheckParentJournalFence(context.Context, ports.TaskID, ports.ParentFence) error
+		}); ok {
+			if err := journal.CheckParentJournalFence(c, ex.Child.Task.ID, f); err != nil {
+				return err
+			}
+		}
 		if mirror {
 			if err = n.Parent.Mirror.SaveClusterMirror(c, p, n.Binding, ex.Frozen.Repo, p.Definition.Digest); err != nil {
 				return err
@@ -211,7 +218,7 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 	var ex ports.ChildExecution
 	var entry ports.JournalEntry
 	var owned bool
-	err = n.withChild(ctx, f, false, false, true, func(c context.Context, _ ports.ParentSnapshot, current ports.ChildExecution) error {
+	err = n.withChild(ctx, f, false, false, false, func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
 		ex = current
 		ch := ex.Child
 		expected := "launching"
@@ -250,6 +257,19 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 				report.Run.Binding.RunID != *ch.RunID || report.Run.State != ports.RunSettled)) {
 			return contract.Error(ports.ErrExecutionUnknown, &ch.Task.ID)
 		}
+		pending, err := n.memberDispatchUncertain(c, ch, report.Run == nil)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return contract.Error(ports.ErrExecutionUnknown, &ch.Task.ID)
+		}
+		if err := n.validateChildReadmission(c, snapshot, ex); err != nil {
+			return err
+		}
+		if err := n.Parent.Mirror.SaveClusterMirror(c, snapshot, n.Binding, ex.Frozen.Repo, snapshot.Definition.Digest); err != nil {
+			return err
+		}
 		entry, err = n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: nf, LocalTaskID: ch.Task.ID, PreviousRunID: ch.RunID})
 		owned = err == nil
 		return err
@@ -274,7 +294,10 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 	}
 	run := ports.RunID(id)
 	var prep ports.RunPreparation
-	err = n.withChild(ctx, f, false, false, false, func(c context.Context, _ ports.ParentSnapshot, current ports.ChildExecution) error {
+	err = n.withChild(ctx, f, false, false, false, func(c context.Context, snapshot ports.ParentSnapshot, current ports.ChildExecution) error {
+		if e := n.validateChildReadmission(c, snapshot, current); e != nil {
+			return e
+		}
 		if e := n.Parent.Backend.SyncInputs(c, current); e != nil {
 			return e
 		}
@@ -307,6 +330,35 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 		return "", err
 	}
 	return run, nil
+}
+
+func (n *Node) validateChildReadmission(ctx context.Context, snapshot ports.ParentSnapshot, ex ports.ChildExecution) error {
+	legacy, err := n.Parent.Backend.CheckChildReadmission(ctx, ex)
+	if err != nil || !legacy {
+		return err
+	}
+	for _, dep := range ex.Manifest.Dependencies {
+		if _, _, err := expectedBundle(snapshot, ex, dep.ChildName); err != nil {
+			return err
+		}
+	}
+	if ex.Child.Task.Kind == ports.FinalTask {
+		bundle, source, err := expectedBundle(snapshot, ex, IntegrationSource)
+		if err != nil {
+			return err
+		}
+		if n.Parent.Bundles == nil {
+			return invalidBundle()
+		}
+		state, err := n.Parent.Bundles.CheckBundle(ctx, ex.Frozen.Repo, *bundle, source == n.Binding.Node)
+		if err != nil {
+			return err
+		}
+		if !state.Published {
+			return invalidBundle()
+		}
+	}
+	return nil
 }
 
 func (n *Node) SubmitChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) (ports.RunID, error) {
@@ -354,7 +406,14 @@ func (n *Node) QueryChild(ctx context.Context, b ports.NodeBinding, f ports.Pare
 	if err != nil {
 		return empty, err
 	}
-	if j != nil && j.RunID != nil {
+	unknown := j != nil && j.RunID != nil
+	if j == nil {
+		unknown, err = n.memberDispatchUncertain(ctx, ex.Child, r.Run == nil)
+		if err != nil {
+			return empty, err
+		}
+	}
+	if unknown {
 		r.State = "unknown"
 		r.Document, err = contract.Encode(map[string]any{"state": r.State, "error": ports.ErrExecutionUnknown})
 		return r, err
@@ -378,6 +437,22 @@ func (n *Node) QueryChild(ctx context.Context, b ports.NodeBinding, f ports.Pare
 	_ = report.Set("dispatch_not_issued", true)
 	r.Document, err = contract.Encode(report)
 	return r, err
+}
+
+func (n *Node) memberDispatchUncertain(ctx context.Context, ch ports.ChildSnapshot, missingRun bool) (bool, error) {
+	if journal, ok := n.Journal.(interface {
+		UnresolvedMemberReservation(context.Context, ports.TaskID) (bool, error)
+	}); ok {
+		pending, err := journal.UnresolvedMemberReservation(ctx, ch.Task.ID)
+		if err != nil || pending {
+			return pending, err
+		}
+	}
+	if missingRun && ch.Generation == 0 {
+		prior, err := n.Journal.LastRun(ctx, ch.Task.ID)
+		return prior != nil, err
+	}
+	return false, nil
 }
 
 func (n *Node) StopChild(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) error {

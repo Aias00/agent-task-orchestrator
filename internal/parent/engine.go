@@ -255,7 +255,11 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		(ch.Artifact != nil && !sameArtifact(*ch.Artifact, a)) {
 		return false, e.invalidate(ctx, c, name)
 	}
-	_ = n.Set("artifact", dependencyDocument(a))
+	// Re-observation of an existing artifact preserves the original document
+	// because older dependency pins contain an exact copy of that document.
+	if ch.Artifact == nil {
+		_ = n.Set("artifact", dependencyDocument(a))
+	}
 	manual := manualCriteria(ex.Frozen)
 	_ = n.Set("manual_criteria", manual)
 	if len(manual) > 0 && !accepts(ch, a, ex.Manifest) {

@@ -131,11 +131,13 @@ func (r RemoteBackend) SyncChildInputs(ctx context.Context, ex ports.ChildExecut
 	if err != nil {
 		return err
 	}
-	// Transfer the verified final integration before checkpointing launch.
-	if ex.Child.Task.Kind == ports.FinalTask && p.Definition.Integration != nil && *p.Definition.Integration != node.Node {
-		if err = r.transfer(ctx, p, ex, IntegrationSource, node); err != nil {
-			return err
+	// The launch RPC persists the authoritative prefix under the node's
+	// launch fence. The live-input RPC requires a current, running member.
+	if ex.Child.State == "reserved" || ex.Child.State == "preparing" {
+		if ex.Child.Task.Kind == ports.FinalTask && p.Definition.Integration != nil && *p.Definition.Integration != node.Node {
+			return r.transfer(ctx, p, ex, IntegrationSource, node)
 		}
+		return nil
 	}
 	c, cancel, err := r.callContext(ctx, ex)
 	if err != nil {

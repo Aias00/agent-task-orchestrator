@@ -171,7 +171,13 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if cursor != 0 {
 		args["cursor"] = cursor
 	}
-	if limit != 0 {
+	if op == ports.OpInbox {
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "limit" {
+				args["limit"] = limit
+			}
+		})
+	} else if limit != 0 {
 		args["limit"] = limit
 	}
 	if foreground {

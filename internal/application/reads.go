@@ -61,7 +61,13 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 		return page, api(ports.ErrUsage)
 	}
 	open := "open"
-	rows, err := a.Rows.Questions(call, id, &open)
+	var rows []ports.Question
+	var err error
+	if id == nil && a.GlobalInboxQuestions != nil {
+		rows, err = a.GlobalInboxQuestions(call)
+	} else {
+		rows, err = a.Rows.Questions(call, id, &open)
+	}
 	if err != nil {
 		return page, err
 	}

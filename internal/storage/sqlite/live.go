@@ -356,15 +356,7 @@ func (s *Local) SaveUsage(ctx context.Context, b ports.RunBinding, samples []por
 					if e != nil {
 						return e
 					}
-					regresses := false
-					for _, key := range []string{"input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "native_cost"} {
-						last, current := record.Get[*float64](old, key), record.Get[*float64](fields, key)
-						if current != nil && last != nil && *current < *last {
-							regresses = true
-							break
-						}
-					}
-					if regresses {
+					if usageRegresses(old, fields) {
 						continue
 					}
 				}
@@ -378,4 +370,15 @@ func (s *Local) SaveUsage(ctx context.Context, b ports.RunBinding, samples []por
 		}
 		return nil
 	})
+}
+
+func usageRegresses(old, current record.Object) bool {
+	for _, key := range []string{"input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"} {
+		before, after := record.Get[*int64](old, key), record.Get[*int64](current, key)
+		if before != nil && after != nil && *after < *before {
+			return true
+		}
+	}
+	before, after := record.Get[*float64](old, "native_cost"), record.Get[*float64](current, "native_cost")
+	return before != nil && after != nil && *after < *before
 }

@@ -1,7 +1,12 @@
 package parent
 
 import (
+	"encoding/json"
+	"maps"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -43,13 +48,45 @@ func matchesDependencyPin(m *ports.IntegrationManifest, up ports.ChildSnapshot) 
 		if dep.ChildName != up.Task.ChildName {
 			continue
 		}
-		if dep.TaskID != a.TaskID || dep.RunID != a.RunID || dep.Generation != a.Generation ||
+		if dep.TaskID != a.TaskID || dep.RunID != a.RunID ||
 			dep.ProductID != a.ProductID || dep.Commit != a.Commit || dep.Tree != a.Tree {
+			return false
+		}
+		// Hand-built manifests in callers can carry the typed binding alone.
+		if len(m.Document) == 0 && dep.Generation != a.Generation {
 			return false
 		}
 		count++
 	}
-	return count == 1
+	if count != 1 || len(m.Document) == 0 {
+		return count == 1
+	}
+	fields := record.Get[record.Object](record.Object{"manifest": m.Document}, "manifest")
+	for _, pin := range record.Get[[]record.Object](fields, "dependencies") {
+		if record.Get[string](pin, "node") == up.Task.ChildName {
+			return dependencyGenerationMatches(pin, up)
+		}
+	}
+	return false
+}
+
+func dependencyGenerationMatches(pin record.Object, source ports.ChildSnapshot) bool {
+	if raw, ok := pin["generation"]; ok {
+		var generation *ports.Generation
+		return json.Unmarshal(raw, &generation) == nil && generation != nil && *generation == source.Generation
+	}
+	// Python froze a copy of the entire artifact without a top-level
+	// generation. The checkpoint still binds the artifact to its current run.
+	fields := record.Get[record.Object](record.Object{"child": source.Document}, "child")
+	artifact := record.Get[record.Object](fields, "artifact")
+	if artifact == nil {
+		return false
+	}
+	frozen := maps.Clone(pin)
+	delete(frozen, "node")
+	got, err := contract.Digest(frozen)
+	want, expectedErr := contract.Digest(artifact)
+	return err == nil && expectedErr == nil && got == want
 }
 
 // ApplyAcceptanceEvidence projects the authoritative DAG acceptance for its

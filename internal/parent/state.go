@@ -84,7 +84,8 @@ func (c *checkpoint) execution(name string) (ports.ChildExecution, error) {
 	if c.lease != nil {
 		fence.Fence, fence.Owner = c.lease.Epoch, c.lease.Owner
 	}
-	ex := ports.ChildExecution{Parent: c.snapshot.Task.ID, Child: ch, Frozen: c.definitions[name].Spec, Control: fence}
+	snapshot := c.snapshot
+	ex := ports.ChildExecution{Parent: snapshot.Task.ID, Authority: &snapshot, Child: ch, Frozen: c.definitions[name].Spec, Control: fence}
 	var err error
 	if ch.Manifest != nil {
 		ex.Manifest, err = ReadManifest(ch.Manifest.Document)

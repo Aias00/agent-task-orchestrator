@@ -1,0 +1,351 @@
+package record
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+const ParentNoticeField = "go_parent_exception_outbox"
+
+var (
+	noticeUUID       = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	parentNoticeCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
+)
+
+type ParentNotification struct {
+	Notice     ports.Notification
+	Owner      ports.PrincipalID
+	Member     string
+	MemberID   ports.TaskID
+	Generation ports.Generation
+	Epoch      ports.Epoch
+	Token      string
+	Expires    time.Time
+	Attempt    string
+	Started    time.Time
+}
+
+func parentNotificationKind(state string) ports.NoticeKind {
+	switch state {
+	case "blocked", "integration_conflict":
+		return ports.NoticeParentBlocked
+	case "waiting_input", "awaiting_acceptance":
+		return ports.NoticeParentInput
+	default:
+		return ""
+	}
+}
+
+func (p Parent) noticeTarget() *string {
+	origin := Get[[]*string](p.State, "origin")
+	if p.Stop || p.Mirror || p.Task.Owner == "" || (p.Backend != "local" && p.Backend != "cluster") ||
+		p.Status == "completed" || p.Status == "stopped" || len(origin) != 2 || origin[0] == nil ||
+		*origin[0] != "codex" || origin[1] == nil || !noticeUUID.MatchString(*origin[1]) {
+		return nil
+	}
+	return origin[1]
+}
+
+func (p Parent) noticeCurrent(n ParentNotification) bool {
+	target := p.noticeTarget()
+	if target == nil || !Equal(target, n.Notice.Target) || !Equal(target, n.Notice.Origin.SessionID) ||
+		n.Notice.Origin.Kind != "codex" || n.Notice.TaskID != p.Task.ID || n.Owner != p.Task.Owner ||
+		n.Epoch != p.Epoch || n.Notice.Repository != p.noticeRepository(n.Member) {
+		return false
+	}
+	if n.Member == "" {
+		// An aggregate notice is used only for a parent-level exception.
+		return n.MemberID == "" && n.Generation == 0 && p.aggregateNoticeKind() == n.Notice.Kind
+	}
+	child, err := p.Child(n.Member)
+	return err == nil && child.Task.ID == n.MemberID && child.Generation == n.Generation &&
+		child.RunID == nil && parentNotificationKind(child.State) == n.Notice.Kind
+}
+
+func (p Parent) aggregateNoticeKind() ports.NoticeKind {
+	for _, c := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
+		if parentNotificationKind(c.State) != "" {
+			return ""
+		}
+	}
+	return parentNotificationKind(string(p.Status))
+}
+
+func (p Parent) noticeRepository(member string) ports.Repository {
+	repo := p.Task.Repository
+	if p.Backend != "cluster" {
+		return repo
+	}
+	node := p.Definition.Integration
+	if member == Final {
+		node = p.Definition.FinalExecution
+	}
+	for _, child := range p.Definition.Children {
+		if child.Name == member {
+			node = child.Execution
+			break
+		}
+	}
+	if node != nil {
+		if bound, ok := p.Definition.NodeRepositories[*node]; ok {
+			return bound
+		}
+	}
+	return repo
+}
+
+// CaptureParentNotifications is called only by a parent authority in the same
+// transaction as the checkpoint change. There is no execution-ledger insert.
+func (p *Parent) CaptureParentNotifications(now time.Time) {
+	target := p.noticeTarget()
+	if target == nil {
+		return
+	}
+	add := func(kind ports.NoticeKind, name string, member ports.TaskID, generation ports.Generation, reason string) {
+		key := fmt.Sprintf("%s:%s:%s:%d:%d", kind, p.Task.ID, member, generation, p.Epoch)
+		id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
+		if _, exists := p.Notifications[id]; exists {
+			return
+		}
+		if !parentNoticeCode.MatchString(reason) {
+			reason = "HUMAN_REQUIRED"
+			if kind == ports.NoticeParentBlocked {
+				reason = "BLOCKED"
+			}
+		}
+		subject := fmt.Sprintf("ATO 父任务 %s", p.Task.ID)
+		if name != "" {
+			subject += fmt.Sprintf(" 的阶段 %s（子任务 %s）", name, member)
+		}
+		body := fmt.Sprintf("%s 需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", subject, reason)
+		if p.Notifications == nil {
+			p.Notifications = make(map[ports.NoticeID]ParentNotification)
+		}
+		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, Epoch: p.Epoch,
+			Notice: ports.Notification{ID: id, TaskID: p.Task.ID, Kind: kind, DedupeKey: key, Body: body, Target: target,
+				Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: target}, Repository: p.noticeRepository(name), State: ports.NoticePending, UpdatedAt: now}}
+	}
+	for _, c := range append(append([]ports.ChildSnapshot{}, p.Children...), p.Final) {
+		if kind := parentNotificationKind(c.State); kind != "" && c.RunID == nil {
+			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, Get[string](p.Nodes[c.Task.ChildName], "error"))
+		}
+	}
+	if kind := p.aggregateNoticeKind(); kind != "" {
+		add(kind, "", "", 0, Get[string](p.State, "reason"))
+	}
+}
+
+func (p Parent) EncodeState() (string, error) {
+	if len(p.Notifications) == 0 {
+		return JSON(p.State)
+	}
+	state := make(Object, len(p.State))
+	for key, value := range p.State {
+		state[key] = value
+	}
+	outbox := Get[Object](state, "receipt_outbox")
+	if outbox == nil {
+		return "", Error(ports.ErrStateCorrupt)
+	}
+	if err := outbox.Set(ParentNoticeField, p.Notifications); err != nil {
+		return "", err
+	}
+	if err := state.Set("receipt_outbox", outbox); err != nil {
+		return "", err
+	}
+	return JSON(state)
+}
+
+func (n ParentNotification) binding() ports.SHA256 {
+	raw, _ := json.Marshal([]any{n.Notice.ID, n.Notice.TaskID, n.Notice.Kind, n.Notice.DedupeKey, n.Notice.Target,
+		n.Notice.Body, n.Owner, n.Member, n.MemberID, n.Generation, n.Epoch, n.Notice.Repository})
+	return Digest(raw)
+}
+
+type ParentNoticeStore interface {
+	PendingParentNotices(context.Context) ([]ports.Notification, error)
+	WithParentNotice(context.Context, ports.TaskID, ports.NoticeID, bool, func(*Parent, bool, time.Time) (bool, error)) error
+}
+
+type ParentOutbox struct{ Store ParentNoticeStore }
+
+func (o ParentOutbox) Pending(ctx context.Context) ([]ports.Notification, error) {
+	return o.Store.PendingParentNotices(ctx)
+}
+
+func (o ParentOutbox) Claim(ctx context.Context, n ports.Notification) (out *ports.NoticeClaim, err error) {
+	err = o.Store.WithParentNotice(ctx, n.TaskID, n.ID, false, func(p *Parent, _ bool, now time.Time) (bool, error) {
+		row, ok := p.Notifications[n.ID]
+		if !ok || (row.Notice.State != ports.NoticePending && !(row.Notice.State == ports.NoticeClaimed && !now.Before(row.Expires))) {
+			return false, nil
+		}
+		if !p.noticeCurrent(row) {
+			row.setState(ports.NoticeCancelled, now)
+			p.Notifications[n.ID] = row
+			return true, nil
+		}
+		token, err := ID("claim")
+		if err != nil {
+			return false, err
+		}
+		row.setState(ports.NoticeClaimed, now)
+		row.Token, row.Expires = token, now.Add(5*time.Minute)
+		p.Notifications[n.ID] = row
+		out = &ports.NoticeClaim{Notice: row.Notice, Token: token, Binding: row.binding(), ExpiresAt: row.Expires}
+		return true, nil
+	})
+	return
+}
+
+func (n *ParentNotification) setState(state ports.NoticeState, now time.Time) {
+	n.Notice.State, n.Notice.UpdatedAt = state, now
+	n.Token, n.Expires = "", time.Time{}
+}
+
+func (n ParentNotification) claimed(c ports.NoticeClaim, now time.Time) bool {
+	return n.Notice.State == ports.NoticeClaimed && n.Token != "" && n.Token == c.Token &&
+		n.binding() == c.Binding && n.Expires.Equal(c.ExpiresAt) && now.Before(n.Expires)
+}
+
+func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.ParentNoticeWitness) (out *ports.NoticeAttempt, err error) {
+	n := c.Notice
+	err = o.Store.WithParentNotice(ctx, n.TaskID, n.ID, true, func(p *Parent, allowed bool, now time.Time) (bool, error) {
+		row, ok := p.Notifications[n.ID]
+		if !ok || !row.claimed(c, now) {
+			return false, nil
+		}
+		if !allowed || !p.noticeCurrent(row) {
+			row.setState(ports.NoticeCancelled, now)
+			p.Notifications[n.ID] = row
+			return true, nil
+		}
+		attempt, err := ID("delivery")
+		if err != nil {
+			return false, err
+		}
+		row.setState(ports.NoticeUnknown, now)
+		row.Attempt, row.Started = attempt, now
+		p.Notifications[n.ID] = row
+		out = &ports.NoticeAttempt{Notice: row.Notice, AttemptID: attempt, Binding: row.binding(), StartedAt: now}
+		return true, nil
+	})
+	return
+}
+
+func (o ParentOutbox) Finish(ctx context.Context, a ports.NoticeAttempt, r ports.QueueReceipt) (out bool, err error) {
+	n := a.Notice
+	if n.Target == nil || r.AttemptID != a.AttemptID || r.Binding != a.Binding ||
+		r.Target != *n.Target || !noticeUUID.MatchString(r.MessageID) || strings.EqualFold(r.MessageID, r.Target) {
+		return false, Error(ports.ErrInvalidEvidence)
+	}
+	err = o.Store.WithParentNotice(ctx, n.TaskID, n.ID, false, func(p *Parent, _ bool, now time.Time) (bool, error) {
+		row, ok := p.Notifications[n.ID]
+		if !ok || row.Attempt == "" || row.Attempt != a.AttemptID ||
+			row.binding() != a.Binding || !row.Started.Equal(a.StartedAt) {
+			return false, nil
+		}
+		message := strings.ToLower(r.MessageID)
+		if row.Notice.State == ports.NoticeSent {
+			out = row.Notice.ReceiptID != nil && *row.Notice.ReceiptID == message
+			return false, nil
+		}
+		if row.Notice.State != ports.NoticeUnknown {
+			return false, nil
+		}
+		row.setState(ports.NoticeSent, now)
+		row.Notice.ReceiptID = &message
+		row.Notice.Reason = nil
+		p.Notifications[n.ID] = row
+		out = true
+		return true, nil
+	})
+	return
+}
+
+func (o ParentOutbox) DisposeBeforeSend(ctx context.Context, c ports.NoticeClaim, state ports.NoticeState, code *ports.ErrorCode) (out bool, err error) {
+	switch state {
+	case ports.NoticePending, ports.NoticeCancelled, ports.NoticeMuted, ports.NoticeUnsupported:
+	default:
+		return false, Error(ports.ErrUsage)
+	}
+	n := c.Notice
+	err = o.Store.WithParentNotice(ctx, n.TaskID, n.ID, false, func(p *Parent, _ bool, now time.Time) (bool, error) {
+		row, ok := p.Notifications[n.ID]
+		if !ok || !row.claimed(c, now) {
+			return false, nil
+		}
+		row.setState(state, now)
+		row.Notice.Reason = code
+		p.Notifications[n.ID] = row
+		out = true
+		return true, nil
+	})
+	return
+}
+
+func (o ParentOutbox) Enqueue(context.Context, ports.Notification) error {
+	return Error(ports.ErrForbidden)
+}
+
+type ParentNoticeHistory interface {
+	ParentNoticeHistory(context.Context, ports.TaskID) ([]map[string]any, error)
+}
+
+func (p Parent) PublicParentNotices() []map[string]any {
+	rows := make([]ParentNotification, 0, len(p.Notifications))
+	for _, n := range p.Notifications {
+		rows = append(rows, n)
+	}
+	slices.SortFunc(rows, func(a, b ParentNotification) int {
+		if order := a.Notice.UpdatedAt.Compare(b.Notice.UpdatedAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Notice.ID, b.Notice.ID)
+	})
+	out := make([]map[string]any, 0, len(rows))
+	for _, n := range rows {
+		var reason any
+		if n.Notice.State == ports.NoticeUnknown {
+			reason = "DELIVERY_UNCONFIRMED"
+		} else if n.Notice.Reason != nil {
+			switch *n.Notice.Reason {
+			case "REPOSITORY_MUTED", "NOTIFICATIONS_DISABLED", "INVALID_NOTICE_TARGET":
+				reason = *n.Notice.Reason
+			}
+		}
+		row := map[string]any{"id": n.Notice.ID, "kind": n.Notice.Kind, "state": n.Notice.State, "control_epoch": n.Epoch,
+			"updated_at": Unix(n.Notice.UpdatedAt), "error": reason}
+		if n.Member != "" {
+			row["child_key"], row["child_task_id"], row["generation"] = n.Member, n.MemberID, n.Generation
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func SameParentOrigin(a, b Parent) bool {
+	left, right := Get[[]*string](a.State, "origin"), Get[[]*string](b.State, "origin")
+	return slices.EqualFunc(left, right, func(x, y *string) bool { return Equal(x, y) })
+}
+
+// ParentNoticeRetained prevents the local member outbox from duplicating an
+// earlier effect for the same authority incident after a run becomes visible.
+func (p Parent) ParentNoticeRetained(child ports.ChildSnapshot, kind ports.NoticeKind) bool {
+	for _, n := range p.Notifications {
+		if n.Epoch == p.Epoch && n.MemberID == child.Task.ID && n.Generation == child.Generation && n.Notice.Kind == kind {
+			switch n.Notice.State {
+			case ports.NoticePending, ports.NoticeClaimed, ports.NoticeUnknown, ports.NoticeSent, ports.NoticeMuted:
+				return true
+			}
+		}
+	}
+	return false
+}

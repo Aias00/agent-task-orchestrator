@@ -238,6 +238,32 @@ type ProviderDoctor interface {
 	Diagnose(context.Context, DoctorRequest) (DoctorReport, error)
 }
 
+// DSHCapabilityFacts contains public local installation facts for Node v1.
+// Nil versions and compatibility represent missing observations.
+type DSHCapabilityFacts struct {
+	Installed          bool
+	Version            *string
+	HeadlessVersion    *string
+	BaseVersion        *string
+	NodeVersion        *string
+	ProtocolCompatible *bool
+	DefaultModel       *string
+	Models             map[string]DSHModelCapability
+	Modes              map[SandboxMode]DSHModeCapability
+}
+
+type DSHModelCapability struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+type DSHModeCapability struct {
+	Backend          string
+	SandboxAvailable bool
+	Available        bool
+	Reason           *string
+}
+
 type ACPIntent struct {
 	RequestID RequestID
 	Binding   ReviewerRequestBinding

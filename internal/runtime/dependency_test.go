@@ -42,6 +42,8 @@ func TestDependencyEvidenceSelectsCurrentAdmission(t *testing.T) {
 		return ports.Event{Ref: ports.EventRef{TaskID: b.ID, ID: id}, Kind: kind, Detail: doc}
 	}
 	current := makeAdmission(base)
+	readmitted := current
+	readmitted.Producer = "parent_readmission"
 	old := current
 	zero := ports.Generation(0)
 	old.Generation = &zero
@@ -53,6 +55,7 @@ func TestDependencyEvidenceSelectsCurrentAdmission(t *testing.T) {
 		events []ports.Event
 		reason string
 	}{
+		{"historical member has a new admission", []ports.Event{event(1, "dependency_manifest", readmitted)}, ""},
 		{"newer stale generation is skipped", []ports.Event{event(1, "dependency_manifest", current), summary, event(3, "dependency_manifest", old)}, ""},
 		{"generation summary and legacy only", []ports.Event{legacy, summary}, "dependency_manifest_missing_or_legacy"},
 		{"generation zero cannot stand in for one", []ports.Event{event(1, "dependency_manifest", old)}, "dependency_manifest_missing_or_legacy"},

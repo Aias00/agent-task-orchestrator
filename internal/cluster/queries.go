@@ -177,10 +177,20 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child))
 	}
 	runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
-	out.Document, err = contract.Encode(map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
+	fields := map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
 		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
 		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
-		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
+	if history, ok := s.Authority.(record.ParentNoticeHistory); ok {
+		notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
+		if err != nil {
+			return out, err
+		}
+		if len(notices) != 0 {
+			fields["parent_exception_delivery"] = notices
+		}
+	}
+	out.Document, err = contract.Encode(fields)
 	return out, err
 }
 
@@ -246,14 +256,16 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 		}
 	}
 	observedDocument := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
-	if raw := observedDocument["runtime_evidence"]; len(raw) != 0 {
-		fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
-		if fields == nil {
-			fields = make(record.Object)
-		}
-		fields["runtime_evidence"] = publicDocument(raw)
-		out.Document, _ = contract.Encode(fields)
+	fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
+	if fields == nil {
+		fields = make(record.Object)
 	}
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout"} {
+		if raw := observedDocument[key]; len(raw) != 0 {
+			fields[key] = publicDocument(raw)
+		}
+	}
+	out.Document, _ = contract.Encode(fields)
 	out.Checks, out.Review = observed.Checks, observed.Review
 	if len(observed.Criteria) > 0 {
 		out.Criteria = observed.Criteria
@@ -575,12 +587,31 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}
-	data, err := s.read(ctx, c, q.Target, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	data, err := s.readBound(ctx, b, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if section == string(ports.EvidenceExecution) && ch != nil {
+		if data.Evidence.Section != ports.EvidenceExecution {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		var observed *ports.RunID
+		if raw := strings.TrimSpace(string(data.Evidence.Document)); raw != "" && raw != "null" {
+			fields, err := record.Decode[record.Object](raw)
+			if err != nil {
+				return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+			observed = record.Get[*ports.RunID](fields, "run_id")
+			if observed == nil {
+				return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+		}
+		if !record.Equal(ch.RunID, observed) || !record.Equal(data.Evidence.Target.Generation, ch.Task.Generation) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	data.Evidence.Target = publicTask(data.Evidence.Target)
 	data.Evidence.Document = publicDocument(data.Evidence.Document)

@@ -117,11 +117,13 @@ type DiffFile struct {
 }
 
 type DiffView struct {
-	Base      GitOID
-	Files     []DiffFile
-	Patch     []byte
-	Truncated bool
-	Summary   JSONDocument
+	Base                GitOID
+	Files               []DiffFile
+	Patch               []byte
+	Truncated           bool
+	Summary             JSONDocument
+	LegacyBranch        string `json:"-"`
+	LegacyWorktreeState string `json:"-"`
 }
 
 type Product struct {

@@ -42,13 +42,14 @@ func StableTaskID(parent ports.TaskID, name string) ports.TaskID {
 
 type Parent struct {
 	ports.ParentSnapshot
-	State      Object
-	SpecDoc    json.RawMessage
-	SpecDigest ports.SHA256
-	Backend    string
-	Mirror     bool
-	Cluster    ports.ClusterID
-	Nodes      map[string]Object
+	State         Object
+	SpecDoc       json.RawMessage
+	SpecDigest    ports.SHA256
+	Backend       string
+	Mirror        bool
+	Cluster       ports.ClusterID
+	Nodes         map[string]Object
+	Notifications map[ports.NoticeID]ParentNotification
 }
 
 func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest ports.SHA256, state string, stop bool, epoch ports.Epoch, at float64) (Parent, error) {
@@ -61,6 +62,23 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 	}
 	if Get[int](p.State, "format_version") != 1 {
 		return p, Error(ports.ErrUnsupportedVersion)
+	}
+	// The frozen Python parent projection already treats receipt_outbox
+	// as private. Keep the new delivery state within that boundary.
+	outbox := Get[Object](p.State, "receipt_outbox")
+	if raw, ok := outbox[ParentNoticeField]; ok {
+		if err := json.Unmarshal(raw, &p.Notifications); err != nil || p.Notifications == nil {
+			return p, Error(ports.ErrStateCorrupt)
+		}
+		delete(outbox, ParentNoticeField)
+		if err := p.State.Set("receipt_outbox", outbox); err != nil {
+			return p, err
+		}
+		public, err := JSON(p.State)
+		if err != nil {
+			return p, err
+		}
+		state = public
 	}
 	p.Backend = Get[string](p.State, "backend")
 	p.Mirror = Get[bool](p.State, "cluster_mirror")

@@ -89,7 +89,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
-		ResolveRepository: codec.ResolveRepository, NodeStore: nodeJournalExists(layout.NodeJournalDB),
+		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeJournalExists(layout.NodeJournalDB),
 	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
@@ -106,6 +106,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 				return nil, errors.Join(err, services.Close())
 			}
 			services.Parents = parents
+			app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
+				return store.GlobalInboxQuestions(ctx, parents)
+			}
 			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents}
 			app.Authorization, queries.Auth, auth = trust, trust, trust
 			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive}, git, store)

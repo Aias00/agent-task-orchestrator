@@ -3,10 +3,12 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -156,12 +158,19 @@ func localCommand(ctx context.Context, tx *sql.Tx, f ports.NodeFence, c ports.Co
 	if task != c.TaskID || digest != c.Digest {
 		return nil, record.Error(ports.ErrRequestConflict)
 	}
+	if j.RunID != nil && !contract.ValidID(string(*j.RunID), "run") ||
+		j.PreviousRunID != nil && !contract.ValidID(string(*j.PreviousRunID), "run") {
+		return nil, record.Error(ports.ErrStateCorrupt)
+	}
 	switch state {
 	case "reserved", "launching":
+		if result != nil || (state == "launching") != (j.RunID != nil) {
+			return nil, record.Error(ports.ErrStateCorrupt)
+		}
 		j.State = ports.EffectUnknown
 	case "recorded":
 		j.State = ports.EffectApplied
-		if result == nil {
+		if result == nil || !json.Valid([]byte(*result)) {
 			return nil, record.Error(ports.ErrStateCorrupt)
 		}
 		j.Receipt = record.Document(*result)
@@ -178,12 +187,35 @@ func (n *Node) ReadCommand(ctx context.Context, f ports.NodeFence, c ports.Comma
 
 func (n *Node) LastRun(ctx context.Context, id ports.TaskID) (run *ports.RunID, err error) {
 	err = n.read(ctx, func(tx *sql.Tx) error {
-		e := tx.QueryRowContext(ctx, "SELECT run_id FROM commands WHERE task_id=? AND run_id IS NOT NULL ORDER BY rowid DESC LIMIT 1", id).Scan(&run)
+		e := tx.QueryRowContext(ctx, `SELECT run FROM (
+			SELECT rowid AS seq,coalesce(run_id,CASE WHEN state='recorded' AND json_valid(result) THEN
+				CASE WHEN json_extract(result,'$.ok')=1 AND json_extract(result,'$.data.reconciled')=1 AND
+				json_type(result,'$.data.local_task_id')='text' THEN json_extract(result,'$.data.run_id') END END) AS run
+			FROM commands WHERE task_id=?) WHERE run IS NOT NULL ORDER BY seq DESC LIMIT 1`, id).Scan(&run)
+		if e == nil && (run == nil || !contract.ValidID(string(*run), "run")) {
+			return record.Error(ports.ErrStateCorrupt)
+		}
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil
 		}
 		return e
 	})
+	return
+}
+
+// UnresolvedMemberReservation checks all retained reservations for the
+// physical member. A different command ID cannot replace an unknown effect.
+func (n *Node) UnresolvedMemberReservation(ctx context.Context, id ports.TaskID) (pending bool, err error) {
+	err = n.read(ctx, func(tx *sql.Tx) error {
+		pending, err = unresolvedNodeReservation(ctx, tx, id)
+		return err
+	})
+	return
+}
+
+func unresolvedNodeReservation(ctx context.Context, tx *sql.Tx, id ports.TaskID) (pending bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands
+		WHERE task_id=? AND state IN ('reserved','launching'))`, id).Scan(&pending)
 	return
 }
 
@@ -195,6 +227,15 @@ func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out po
 		}
 		if prior != nil {
 			return record.Error(ports.ErrRequestUnresolved)
+		}
+		if j.Command.Kind == ports.CommandSubmit || j.Command.Kind == ports.CommandResume {
+			pending, err := unresolvedNodeReservation(ctx, tx, j.Command.TaskID)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return record.Error(ports.ErrExecutionUnknown)
+			}
 		}
 		if e = fenceNode(ctx, tx, j.Fence, independentCommand(j.Command.Kind), true); e != nil {
 			return e
@@ -211,7 +252,7 @@ func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out po
 }
 
 func (n *Node) RecordPrepared(ctx context.Context, j ports.JournalEntry, id ports.RunID) error {
-	if id == "" {
+	if !contract.ValidID(string(id), "run") {
 		return record.Error(ports.ErrInvalidID)
 	}
 	return n.write(ctx, func(tx *sql.Tx) error {
@@ -262,5 +303,33 @@ func (n *Node) FinishCommand(ctx context.Context, j ports.JournalEntry) error {
 			return nil
 		}
 		return affectedRow(tx, ctx, ports.ErrRequestConflict, "UPDATE commands SET state='recorded',result=? WHERE id=? AND state IN ('reserved','launching')", string(receipt), j.Command.ID)
+	})
+}
+
+// CheckParentJournalFence is read-only. Python stored the raw parent control
+// epoch as fences.version, including zero. A Go command uses epoch+1 as
+// its version. A retained Go command row proves that encoding for this member.
+func (n *Node) CheckParentJournalFence(ctx context.Context, task ports.TaskID, parent ports.ParentFence) error {
+	return n.read(ctx, func(tx *sql.Tx) error {
+		var version int64
+		var epoch ports.Epoch
+		var typed bool
+		err := tx.QueryRowContext(ctx, `SELECT f.version,f.epoch,
+			EXISTS(SELECT 1 FROM commands WHERE task_id=f.task_id)
+			FROM fences f WHERE f.task_id=?`, task).Scan(&version, &epoch, &typed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		current := int64(parent.ControlEpoch)
+		if typed {
+			current++
+		}
+		if parent.Fence < epoch || current < version {
+			return record.Error(ports.ErrLeaseLost)
+		}
+		return nil
 	})
 }

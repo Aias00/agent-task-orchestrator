@@ -138,3 +138,38 @@ func (s *Store) LegacyParentCommand(ctx context.Context, node ports.NodeBinding,
 		return requireParentGrant(ctx, tx, cmd.Principal, node.Node, p.Task.Repository.Alias, scope)
 	})
 }
+
+// VerifyLegacyNodeBinding enforces the current PG token and repository pin
+// before serving v1, whose envelope does not carry a node instance.
+func (s *Store) VerifyLegacyNodeBinding(ctx context.Context, b ports.NodeBinding, repos map[ports.RepoAlias]ports.Repository, capacity int) error {
+	if b.Cluster != s.Cluster || b.Node == "" || b.Instance == "" || s.NodeTokenSHA == "" {
+		return record.Error(ports.ErrNodeIdentityMismatch)
+	}
+	bindings := make(map[ports.RepoAlias]nodeRepository, len(repos))
+	for alias, repo := range repos {
+		bindings[alias] = nodeRepository{Root: repo.Root, Key: repo.Key}
+	}
+	raw, err := record.JSON(bindings)
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		var pinned, authorized bool
+		err := tx.QueryRow(ctx, `SELECT coalesce(n.instance_id=$2 AND n.capacity=$3 AND n.binding=$4::jsonb AND
+			n.repositories <@ (SELECT jsonb_agg(a) FROM jsonb_object_keys($4::jsonb) AS aliases(a)) AND
+			(SELECT count(*) FROM jsonb_object_keys($4::jsonb))=jsonb_array_length(n.repositories),false),
+			coalesce(m.policy->'nodes'->$1::text->>'token_sha256'=$5,false)
+			FROM ato_cluster.nodes n CROSS JOIN ato_cluster.meta m WHERE n.node_id=$1 AND m.singleton`,
+			b.Node, b.Instance, capacity, raw, s.NodeTokenSHA).Scan(&pinned, &authorized)
+		if err != nil {
+			return err
+		}
+		if !authorized {
+			return record.Error(ports.ErrForbidden)
+		}
+		if !pinned {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		return nil
+	})
+}

@@ -2,7 +2,9 @@ package node
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -73,36 +75,97 @@ func (h *Handler) legacyApply(ctx context.Context, args map[string]any, apply bo
 			return nil, err
 		}
 	}
-	return map[string]any{"command_id": command.ID, "state": command.State, "result": command.Result}, nil
+	return map[string]any{"command_id": command.ID, "state": command.State, "result": legacyCommandResult(command, lease.TaskID)}, nil
+}
+
+func legacyCommandResult(command ports.CommandRecord, task ports.TaskID) ports.JSONDocument {
+	var wire ports.Envelope[ports.JSONDocument]
+	if json.Unmarshal(command.Result, &wire) != nil || wire.Data == nil || !wire.OK {
+		return command.Result
+	}
+	switch command.Kind {
+	case ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover:
+	default:
+		return command.Result
+	}
+	var receipt ports.ControlReceipt
+	if json.Unmarshal(*wire.Data, &receipt) != nil || receipt.State != ports.EffectApplied || receipt.Task.ID == "" || len(receipt.Detail) == 0 {
+		return command.Result
+	}
+	var detail map[string]json.RawMessage
+	if json.Unmarshal(receipt.Detail, &detail) != nil || detail == nil {
+		return command.Result
+	}
+	if command.Kind == ports.CommandAnswer {
+		detail["task_id"], _ = json.Marshal(task)
+		detail["local_task_id"], _ = json.Marshal(receipt.Task.ID)
+		var args struct {
+			Answer string `json:"answer"`
+		}
+		if json.Unmarshal(command.Payload, &args) == nil && args.Answer != "" {
+			detail["answer"], _ = json.Marshal(args.Answer)
+		}
+	} else if command.Kind == ports.CommandRecover {
+		detail["task_id"], _ = json.Marshal(task)
+		delete(detail, "recovery_token")
+	}
+	result, err := json.Marshal(envelope.OK(detail))
+	if err != nil {
+		return command.Result
+	}
+	return result
 }
 
 func legacyStatus(view ports.StatusView, task ports.TaskID) map[string]any {
 	doc := presentation.New().Status(view)
 	doc["task_id"] = task
-	// The old scheduler reads execution from the existing node snapshot.
-	if len(view.Document) > 0 {
-		var wire struct {
-			Execution *struct {
-				State         string       `json:"state"`
-				RunID         *ports.RunID `json:"run_id"`
-				Verified      bool         `json:"verified"`
-				StopRequested bool         `json:"stop_requested"`
-			} `json:"execution"`
-		}
-		if json.Unmarshal(view.Document, &wire) == nil && wire.Execution != nil {
-			state := wire.Execution.State
-			if state == "running" {
-				state = "active"
-			}
-			doc["execution"] = map[string]any{
-				"state": state, "run_id": wire.Execution.RunID, "verified": wire.Execution.Verified,
-				"stop_requested": wire.Execution.StopRequested, "execution_policy": ports.ObserverOnly,
-				"execution_deadline": nil,
-			}
-			doc["local_task_id"] = view.Task.Task.ID
-			doc["execution_deadline"] = nil
-		}
+	doc["repo"] = view.Task.Task.Repository.Alias
+	doc["local_task_id"] = view.Task.Task.ID
+	doc["node_observed_at"] = float64(time.Now().UnixNano()) / 1e9
+	doc["node_next_step"] = doc["next_step"]
+	if doc["pending"] == nil {
+		doc["pending"] = []any{}
 	}
+	hints := map[ports.TaskState]string{
+		"waiting_input": "Read cluster inbox; only an authorized human may answer. Resume separately after answers are recorded.",
+		"stopped":       "Inspect the shared STOP receipt and resume this cluster task explicitly if authorized.",
+		"blocked":       "Read cluster status/check history/reviews/diff; resolve the blocker before requesting cluster resume.",
+		"completed":     "Read cluster evidence and export the artifact; human acceptance is separate from execution completion.",
+	}
+	if hint := hints[view.Task.State]; hint != "" {
+		doc["next_step"] = hint
+	} else {
+		doc["next_step"] = "Poll this cluster task; never use local IDs at a controller entrypoint."
+	}
+	if view.Task.Blocker != nil && *view.Task.Blocker == ports.ErrHostFinalizationPending {
+		doc["next_step"] = "The execution node will finish the verified Git product under a live scheduler lease."
+	}
+	var wire struct {
+		Execution *struct {
+			State         string       `json:"state"`
+			RunID         *ports.RunID `json:"run_id"`
+			Verified      bool         `json:"verified"`
+			StopRequested bool         `json:"stop_requested"`
+		} `json:"execution"`
+	}
+	execution, _ := doc["execution"].(map[string]any)
+	if execution == nil {
+		execution = make(map[string]any)
+	}
+	if json.Unmarshal(view.Document, &wire) == nil && wire.Execution != nil {
+		execution["state"], execution["verified"] = wire.Execution.State, wire.Execution.Verified
+		execution["run_id"], execution["stop_requested"] = wire.Execution.RunID, wire.Execution.StopRequested
+	}
+	if execution["state"] == "running" {
+		execution["state"] = "active"
+	}
+	execution["execution_policy"], execution["execution_deadline"] = ports.ObserverOnly, nil
+	execution["pid"], execution["runtime"] = nil, nil
+	if view.Run != nil {
+		execution["legacy_timeout_seconds"], execution["timeout_seconds"] = view.Run.LegacyTimeoutSeconds, view.Run.LegacyTimeoutSeconds
+	}
+	doc["execution"] = execution
+	doc["execution_policy"], doc["execution_deadline"] = ports.ObserverOnly, nil
 	return doc
 }
 
@@ -166,14 +229,29 @@ func (h *Handler) legacyEvidence(ctx context.Context, args map[string]any) (any,
 		}
 		req.Reviews = &r
 	case ports.OpInbox:
+		if page.Limit == nil {
+			size := 20
+			page.Limit = &size
+		}
 		req.Inbox = &ports.InboxRequest{Target: &target, Page: page}
 	case ports.OpEvidence:
 		r := ports.EvidenceRequest{Target: target, Cursor: page.Cursor, Limit: page.Limit, Stat: stat, CheckHistory: history}
-		if section, ok := normalized["section"].(string); ok {
+		section, _ := normalized["section"].(string)
+		switch ports.EvidenceSection(section) {
+		case ports.EvidenceTrace:
+			req.Operation = ports.OpTrace
+			req.Trace = &ports.TraceRequest{Target: target, Limit: page.Limit}
+			if page.Cursor != nil {
+				cursor := ports.EventID(*page.Cursor)
+				req.Trace.Cursor = &cursor
+			}
+		case ports.EvidenceRuntime, ports.EvidenceUsage, ports.EvidenceIncidents:
 			v := ports.EvidenceSection(section)
 			r.Section = &v
+			req.Evidence = &r
+		default:
+			return nil, contract.Error(ports.ErrTaskControlUnsupported, nil)
 		}
-		req.Evidence = &r
 	case ports.OpArtifact:
 	case ports.OpArtifactRead:
 		id, _ := normalized["artifact_id"].(string)
@@ -191,26 +269,29 @@ func (h *Handler) legacyEvidence(ctx context.Context, args map[string]any) (any,
 	case out.Status != nil:
 		return legacyStatus(*out.Status, target.TaskID), nil
 	case out.Diff != nil:
-		doc := p.Diff(*out.Diff, target.TaskID)
-		if !stat {
-			doc["patch"] = string(out.Diff.Patch)
-		}
-		return doc, nil
+		return presentation.LegacyNodeDiff(*out.Diff, target.TaskID, stat), nil
 	case out.Trace != nil:
 		return p.TraceForTask(*out.Trace, target.TaskID), nil
-	case out.Reviews != nil:
-		doc := p.Reviews(*out.Reviews)
+	case out.Reviews != nil && req.Reviews != nil:
+		return presentation.LegacyNodeReviews(*out.Reviews, *req.Reviews, target.TaskID), nil
+	case out.Inbox != nil:
+		requests := make([]map[string]any, 0, len(out.Inbox.Items))
+		for _, q := range out.Inbox.Items {
+			item := presentation.InboxRow(q)
+			item["task_id"] = target.TaskID
+			requests = append(requests, item)
+		}
+		return map[string]any{"requests": requests, "count": out.Inbox.InboxTotal, "next_cursor": out.Inbox.NextCursor}, nil
+	case out.Evidence != nil:
+		doc := p.Evidence(*out.Evidence)
 		doc["task_id"] = target.TaskID
 		return doc, nil
-	case out.Inbox != nil:
-		return p.InboxPage(*out.Inbox), nil
-	case out.Evidence != nil:
-		return p.Evidence(*out.Evidence), nil
 	case out.Artifact != nil:
-		return out.Artifact.Document, nil
+		return map[string]any{"artifact_id": out.Artifact.ID, "manifest_sha256": out.Artifact.ID,
+			"manifest": out.Artifact.Document, "chunk_bytes": 192 << 10}, nil
 	case out.Chunk != nil:
 		return map[string]any{"artifact_id": out.Chunk.Manifest.ID, "offset": out.Chunk.Offset,
-			"data_base64": out.Chunk.Data, "next_offset": out.Chunk.NextOffset, "chunk_sha256": out.Chunk.ChunkSHA,
+			"data_base64": base64.StdEncoding.EncodeToString(out.Chunk.Data), "next_offset": out.Chunk.NextOffset, "chunk_sha256": out.Chunk.ChunkSHA,
 			"manifest": out.Chunk.Manifest.Document, "manifest_sha256": out.Chunk.Manifest.ID}, nil
 	}
 	return nil, contract.Error(ports.ErrNodeProtocolError, nil)
@@ -285,17 +366,24 @@ func (h *Handler) legacyValidateParent(ctx context.Context, binding ports.NodeBi
 	if err != nil {
 		return nil, err
 	}
+	selected := out.Definition.Integration != nil && *out.Definition.Integration == binding.Node ||
+		out.Definition.FinalExecution != nil && *out.Definition.FinalExecution == binding.Node
+	for _, child := range out.Definition.Children {
+		selected = selected || child.Execution != nil && *child.Execution == binding.Node
+	}
+	if !selected {
+		return nil, contract.Error(ports.ErrNotFound, nil)
+	}
 	if out.Definition.Spec.Base != ports.GitOID(base) || out.Runtime.Declaration.Policy != ports.ObserverOnly {
 		return nil, contract.Error(ports.ErrRuntimeHandoverIncompatible, nil)
 	}
+	capabilities, err := h.legacyCapabilities(ctx, out.Capabilities, &out.Runtime)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"document": out.Definition.Document,
-		"binding":  map[string]any{"root": out.Repository.Root, "key": out.Repository.Key},
-		"capabilities": map[string]any{
-			"protocol": ProtocolVersion,
-			"runtime":  map[string]any{"execution_policy": out.Runtime.Declaration.Policy},
-			"parent_tasks": map[string]any{"schema_version": 1, "bundle_format": "ato-parent-task-bundle-v1",
-				"max_bundle_bytes": 32 << 20, "chunk_bytes": 192 << 10, "explicit_placement": true, "final_verifier": true},
-		},
+		"document":     out.Definition.Document,
+		"binding":      map[string]any{"root": out.Repository.Root, "key": out.Repository.Key},
+		"capabilities": capabilities,
 	}, nil
 }

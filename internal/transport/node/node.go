@@ -47,9 +47,11 @@ type Handler struct {
 	MaxBodyBytes    int64
 	Node            ports.NodeRPC
 	Binding         ports.NodeBinding
+	VerifyBinding   func(context.Context, ports.NodeBinding) error
 	LookupCommand   commandLookup
 	LegacyParent    func(context.Context, ports.NodeBinding, ports.TaskID, string, *ports.ParentFence, string, map[string]any) (any, error)
 	ReconcileLegacy func(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error)
+	LegacyDSH       func(context.Context) (ports.DSHCapabilityFacts, error)
 }
 
 // ServeHTTP validates wire shape then delegates to NodeRPC.
@@ -111,6 +113,11 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 	if h.Node == nil {
 		return h.reply(envelope.Fail(ports.ErrInternal, "NodeRPC is not wired.", nil))
 	}
+	if h.VerifyBinding != nil {
+		if err := h.VerifyBinding(ctx, h.Binding); err != nil {
+			return h.reply(envelope.FromError(err))
+		}
+	}
 	binding := ports.NodeBinding{Cluster: req.ClusterID, Node: req.NodeID}
 	var data any
 	var err error
@@ -122,7 +129,9 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 		var obs ports.NodeObservation
 		obs, err = h.Node.Health(ctx, binding)
 		if err == nil {
-			data = map[string]any{"ready": obs.Ready, "capabilities": obs.Capabilities}
+			var capabilities map[string]any
+			capabilities, err = h.legacyCapabilities(ctx, obs.Capabilities, obs.Runtime)
+			data = map[string]any{"ready": obs.Ready, "capabilities": capabilities}
 		}
 	case "validate":
 		repo, repoOK := req.Arguments["repo"].(string)

@@ -20,14 +20,15 @@ type NodeDependencies struct {
 		parent.ChildStore
 		NodeTaskStore
 	}
-	Launcher     ports.RunLauncher
-	Host         ExecutionHost
-	Git          *gitops.Repository
-	GitAuthority ports.ClusterGitFence
-	Bundles      ports.BundleStorage
-	Codec        ports.ContractCodec
-	Repositories map[ports.RepoAlias]ports.Repository
-	Observe      func(context.Context, ports.NodeBinding) (ports.NodeObservation, error)
+	Launcher           ports.RunLauncher
+	Host               ExecutionHost
+	Git                *gitops.Repository
+	GitAuthority       ports.ClusterGitFence
+	LegacyArtifactsDir string
+	Bundles            ports.BundleStorage
+	Codec              ports.ContractCodec
+	Repositories       map[ports.RepoAlias]ports.Repository
+	Observe            func(context.Context, ports.NodeBinding) (ports.NodeObservation, error)
 }
 
 // BindNode assembles the execution host over already opened authorities. The
@@ -45,7 +46,7 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 	if binding.Cluster != cluster || binding.Node != id || binding.Instance == "" {
 		return nil, contract.Error(ports.ErrNodeIdentityMismatch, nil)
 	}
-	runtime := LocalNodeRuntime{Store: d.Tasks, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
+	runtime := LocalNodeRuntime{Store: d.Tasks, Journal: d.Journal, LegacyArtifactsDir: d.LegacyArtifactsDir, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
 	local := parent.LocalBackend{Store: d.Tasks, Git: d.Git, Launcher: d.Launcher, Runtime: d.Host, Live: d.Host.SyncMemberLive}
 	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories,
 		Observation: func(c context.Context) (ports.NodeObservation, error) {

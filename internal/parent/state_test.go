@@ -11,6 +11,45 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
+func TestHistoricalDependencyPinMatchesFrozenArtifactAtCurrentGeneration(t *testing.T) {
+	up := ports.TaskID("task-" + strings.Repeat("a", 32))
+	run := ports.RunID("run-" + strings.Repeat("b", 32))
+	a := ports.DependencyProduct{ChildName: "up", TaskID: up, RunID: run, Generation: 2,
+		ProductID: ports.ProductID("product-" + strings.Repeat("c", 64)),
+		Commit:    ports.GitOID(strings.Repeat("d", 40)), Tree: ports.GitOID(strings.Repeat("e", 40))}
+	artifact := map[string]any{"task_id": up, "run_id": run, "product_id": a.ProductID,
+		"commit": a.Commit, "tree": a.Tree, "input_revision": 7}
+	doc, err := contract.Encode(map[string]any{"artifact": artifact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := ports.ChildSnapshot{Task: ports.TaskBinding{ID: up, ChildName: "up"}, RunID: &run,
+		Generation: a.Generation, Artifact: &a, Document: doc}
+	artifact["node"] = "up"
+	check := func(want bool) {
+		t.Helper()
+		raw, err := contract.Encode(map[string]any{"dependencies": []any{artifact}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := ReadManifest(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := matchesDependencyPin(&manifest, source); got != want {
+			t.Fatalf("matchesDependencyPin = %v for %s", got, raw)
+		}
+	}
+	check(true)
+	artifact["input_revision"] = 8
+	check(false)
+	artifact["input_revision"] = 7
+	artifact["generation"] = 1
+	check(false)
+	artifact["generation"] = 2
+	check(true)
+}
+
 func TestRebuildRetainsActiveDescendantBinding(t *testing.T) {
 	up, down := ports.TaskID("task-"+strings.Repeat("a", 32)), ports.TaskID("task-"+strings.Repeat("b", 32))
 	run := ports.RunID("run-" + strings.Repeat("a", 32))

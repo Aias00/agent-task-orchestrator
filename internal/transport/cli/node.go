@@ -17,7 +17,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
-	nodev1 "github.com/Aias00/agent-task-orchestrator/internal/transport/node"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -86,7 +85,6 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 	uds := fs.String("uds", "", "")
 	cert := fs.String("tls-cert", "", "")
 	key := fs.String("tls-key", "", "")
-	legacy := fs.Bool("node-v1", false, "")
 	if fs.Parse(argv[1:]) != nil || *config == "" || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -131,13 +129,11 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 			}
 		}
 	}()
+	return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, executionNodeMux(s.NodeRPC))
+}
+
+func executionNodeMux(rpc http.Handler) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle(cluster.NodeRPCPath, s.NodeRPC)
-	if *legacy {
-		b := s.Node.Binding
-		v1 := &nodev1.Handler{Identity: nodev1.Identity{ClusterID: b.Cluster, NodeID: b.Node}, Node: s.Node, Binding: b, LookupCommand: cfg.Authority.BoundNodeCommand,
-			ReconcileLegacy: s.Node.ReconcileLegacy, LegacyParent: s.Node.LegacyParent, MaxBodyBytes: cfg.Boundary.MaxBodyBytes}
-		mux.Handle("/node/v1/rpc", &auth.Boundary{Config: cfg.Boundary, Handler: v1})
-	}
-	return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, mux)
+	mux.Handle(cluster.NodeRPCPath, rpc)
+	return mux
 }

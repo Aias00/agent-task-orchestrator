@@ -21,11 +21,19 @@ const parentActive = `(w.state->>'status' NOT IN ('completed','stopped','blocked
 	OR (w.stop_requested AND w.state->>'status'<>'stopped') OR EXISTS(SELECT 1 FROM ato_cluster.workflow_commands c
 	WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))`
 
-// The v2 controller cannot drive a parent explicitly frozen with the Python
-// protocol. Keep these rows visible in history without taking their lease.
+// The frozen capability view is historical. After the same-window cutover,
+// a retained parent can take a new lease once its old execution sites have
+// advertised v2 on their pinned instances. Individual RPCs still fence the
+// current placement, owner and member before any effect.
 const parentTypedScheduler = `NOT EXISTS (SELECT 1 FROM jsonb_each(
 	CASE WHEN jsonb_typeof(w.spec->'capabilities')='object' THEN w.spec->'capabilities' ELSE '{}'::jsonb END
-	) AS c WHERE c.value->>'protocol'='1')`
+	) AS c LEFT JOIN ato_cluster.nodes n ON n.node_id=c.key
+	WHERE c.value->>'protocol'='1' AND (
+		n.instance_id IS NULL OR n.instance_id='' OR
+		n.capabilities->>'protocol' IS DISTINCT FROM ($4::integer)::text OR
+		n.heartbeat IS NULL OR n.heartbeat<=clock_timestamp()-interval '90 seconds' OR
+		(nullif(c.value->>'instance_id','') IS NOT NULL AND n.instance_id<>c.value->>'instance_id')
+	))`
 
 type clusterParent struct {
 	record.Parent
@@ -227,7 +235,7 @@ func (s *Store) ClaimParent(ctx context.Context, owner ports.OwnerID, cursor *po
 			AND ($1::text IS NULL OR w.id>$1) AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentActive+" AND "+parentTypedScheduler+`
 			ORDER BY w.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE ato_cluster.workflows w SET
 			lease_owner=$2,fence=w.fence+1,lease_until=clock_timestamp()+$3::double precision*interval '1 second'
-			FROM candidate c WHERE c.id=w.id RETURNING w.id,w.fence,w.lease_until`, cursor, owner, duration.Seconds()).Scan(&l.TaskID, &l.Epoch, &l.Until)
+			FROM candidate c WHERE c.id=w.id RETURNING w.id,w.fence,w.lease_until`, cursor, owner, duration.Seconds(), nodeProtocol).Scan(&l.TaskID, &l.Epoch, &l.Until)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return nil
 		}
@@ -395,7 +403,8 @@ func (s *Store) saveParent(ctx context.Context, tx pgx.Tx, p clusterParent) erro
 	if e := p.Capture(s.Codec); e != nil {
 		return e
 	}
-	doc, e := record.JSON(p.State)
+	p.CaptureParentNotifications(time.Now().UTC())
+	doc, e := p.EncodeState()
 	if e != nil {
 		return e
 	}
@@ -445,6 +454,7 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e = s.saveParentSlots(ctx, tx, p, state); e != nil {
 			return e
 		}
+		state.Notifications = p.Notifications
 		p.Parent = state
 		if e = s.saveParent(ctx, tx, p); e != nil {
 			return e

@@ -46,10 +46,6 @@
       "title": "Transport operation and identity boundaries",
       "test_sources": [
         {
-          "file": "internal/integrationtests/cluster_test.go",
-          "symbol": "TestC02LegacyNodeWireStandalone"
-        },
-        {
           "file": "internal/integrationtests/local_test.go",
           "symbol": "TestC02TransportTaskBinding"
         },
@@ -60,10 +56,6 @@
         {
           "file": "internal/cluster/distributed_test.go",
           "symbol": "TestNodeWireRejectsVersionRoleAndIncarnation"
-        },
-        {
-          "file": "internal/storage/postgres/authority_test.go",
-          "symbol": "TestLegacyParentMemberUsesPinnedScopeLeaseAndSlot"
         }
       ],
       "execution": "not_run",
@@ -77,9 +69,19 @@
           "symbol": "TestNodeWireRejectsVersionRoleAndIncarnation"
         }
       ],
-      "path": "CLI/REST → Gateway → LocalTrust → SQLite; v1 Node → cluster.Node → codec; REST → parent selector",
-      "fault_and_assertions": "Hidden repository, wrong node, foreign child selection, same frozen digest for REST and v1 validate",
-      "coverage_boundary": "The opt-in v1 fixture covers member query and wrong member/node; the PG fixture covers pinned incarnation and lease/slot. Live mixed controller/node compatibility remains unexecuted."
+      "path": "CLI/REST → Gateway → LocalTrust → SQLite; Node v2 → cluster.Node → identity/codec; REST → parent selector",
+      "fault_and_assertions": "Hidden repository, wrong protocol or node instance, foreign child selection and active typed route",
+      "coverage_boundary": "Fixture-level authority checks. Legacy wire sources are retained for historical reference under historical_wire_test_sources.",
+      "historical_wire_test_sources": [
+        {
+          "file": "internal/integrationtests/cluster_test.go",
+          "symbol": "TestC02LegacyNodeWireStandalone"
+        },
+        {
+          "file": "internal/storage/postgres/authority_test.go",
+          "symbol": "TestLegacyParentMemberUsesPinnedScopeLeaseAndSlot"
+        }
+      ]
     },
     {
       "id": "C03",
@@ -571,6 +573,18 @@
         {
           "file": "internal/presentation/runtime_evidence_test.go",
           "symbol": "TestParentRuntimeEvidenceKeepsUnknownUsageAndGroupsFinalIncidents"
+        },
+        {
+          "file": "internal/integrationtests/historical_workflow_test.go",
+          "symbol": "TestHistoricalLocalWorkflowReadmissionUsesAuthoritativeCheckpoint"
+        },
+        {
+          "file": "internal/parent/state_test.go",
+          "symbol": "TestHistoricalDependencyPinMatchesFrozenArtifactAtCurrentGeneration"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestRemotePrelaunchInputSyncLeavesPrefixToFencedLaunch"
         }
       ],
       "path": "parent.Engine → SQLite workflow checkpoint → REST parent selector",
@@ -600,10 +614,6 @@
         {
           "file": "internal/storage/postgres/distributed_fences_test.go",
           "symbol": "TestTaskCommandInputsSerializesAppendAndStop"
-        },
-        {
-          "file": "internal/cluster/node_legacy_parent_test.go",
-          "symbol": "TestLegacyWorkflowReplaysRetainedRunAfterLostFence"
         }
       ],
       "execution": "not_run",
@@ -623,7 +633,13 @@
       ],
       "path": "cluster.Scheduler → RPCClient → in-process transport; optional private PostgreSQL → scheduler",
       "fault_and_assertions": "Competing controller, stale epoch, ambiguous apply, reconcile-only, actual capacity remains reserved in PG fixture",
-      "coverage_boundary": "Default uses an in-process lease authority. ATO_INTEGRATION_POSTGRES=1 adds a disposable socket-only PostgreSQL. No external cluster or DSN."
+      "coverage_boundary": "Default uses an in-process lease authority. ATO_INTEGRATION_POSTGRES=1 adds a disposable socket-only PostgreSQL. No external cluster or DSN.",
+      "historical_wire_test_sources": [
+        {
+          "file": "internal/cluster/node_legacy_parent_test.go",
+          "symbol": "TestLegacyWorkflowReplaysRetainedRunAfterLostFence"
+        }
+      ]
     },
     {
       "id": "C16",
@@ -659,11 +675,27 @@
         {
           "file": "internal/provider/provider_test.go",
           "symbol": "TestTransportCredentialAliasesExcluded"
+        },
+        {
+          "file": "internal/transport/cli/node_test.go",
+          "symbol": "TestExecutionNodeMuxMountsOnlyV2"
+        },
+        {
+          "file": "internal/transport/cli/node_test.go",
+          "symbol": "TestNodeServeRejectsLegacyFlagBeforeBootstrap"
+        },
+        {
+          "file": "internal/cluster/distributed_test.go",
+          "symbol": "TestSchedulerRejectsIncompatibleNodeBeforeRPC"
+        },
+        {
+          "file": "internal/storage/postgres/handover_test.go",
+          "symbol": "TestHistoricalParentClaimWaitsForCurrentV2Heartbeat"
         }
       ],
       "path": "REST/MCP auth boundary → shared Gateway; node RPC handler → node identity/observation",
       "fault_and_assertions": "Host, Origin, Bearer, wrong principal with a claimed session ID, wrong protocol/incarnation and positive health",
-      "coverage_boundary": "Stateless MCP. Full listener bootstrap topology and v1/v2 mixed-role workflow still depend on main integration."
+      "coverage_boundary": "Stateless MCP and in-process Node v2 handlers. Full listener topology and same-window v2 rollout remain unexecuted. Retained Node v1 wire fixtures are historical and excluded from release acceptance."
     },
     {
       "id": "C17",

@@ -55,11 +55,12 @@ type DSHConfig struct {
 }
 
 var (
-	dshKey         = regexp.MustCompile(`^(?:DEEPSEEK_API_KEY|ATO_DSH_PROVIDER_[A-Z0-9_]*KEY)$`)
-	dshModelName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]*(?:\[[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+(?:,[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+)*\])?$`)
-	dshNodeVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
-	dshSafeEnv     = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
-	dshDisabled    = strings.Fields(`
+	dshKey             = regexp.MustCompile(`^(?:DEEPSEEK_API_KEY|ATO_DSH_PROVIDER_[A-Z0-9_]*KEY)$`)
+	dshModelName       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]*(?:\[[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+(?:,[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+)*\])?$`)
+	dshNodeVersion     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	dshReportedVersion = regexp.MustCompile(`^[0-9A-Za-z.-]{1,80}$`)
+	dshSafeEnv         = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	dshDisabled        = strings.Fields(`
 tool-plugin-manager plugin-manager hmr config-editor settings
 credentials authorization deepseek-account llm-deepseek-account llm-pi-ai
 session-title-llm otel session-telemetry-otel pwsh-sandbox shell-env
@@ -177,7 +178,7 @@ func overlay(cfg DSHConfig, mode ports.SandboxMode, selection DSHModel) []map[st
 	)
 }
 
-func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.WorkerRequest) (ports.SHA256, error) {
+func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.WorkerRequest, diagnostic *ports.DSHCapabilityFacts) (ports.SHA256, error) {
 	if a.Exec == nil {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
@@ -208,22 +209,42 @@ func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.Wo
 	if !dshNodeVersion.MatchString(node) {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
+	packages := field[[]object](facts, "packages")
+	var headlessVersion, baseVersion string
+	if len(packages) == 2 {
+		headlessVersion, baseVersion = field[string](packages[0], "version"), field[string](packages[1], "version")
+	}
+	if diagnostic != nil {
+		diagnostic.NodeVersion = &node
+		diagnostic.HeadlessVersion = a.dshPublicVersion(headlessVersion)
+		diagnostic.BaseVersion = a.dshPublicVersion(baseVersion)
+		cli, err := probe(cfg.Executable, "--version")
+		if err != nil {
+			return "", err
+		}
+		diagnostic.Version = a.dshPublicVersion(strings.TrimSpace(string(cli)))
+	}
 	version := strings.Split(node, ".")
 	major, errMajor := strconv.Atoi(version[0])
 	minor, errMinor := strconv.Atoi(version[1])
 	if errMajor != nil || errMinor != nil || major < 24 || major == 24 && minor < 9 {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	packages := field[[]object](facts, "packages")
-	if len(packages) != 2 || field[string](packages[0], "version") != dshVersion || field[string](packages[1], "version") != dshVersion {
+	if len(packages) != 2 || headlessVersion != dshVersion || baseVersion != dshVersion {
 		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	cli, err := probe(cfg.Executable, "--version")
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(string(cli)) != dshVersion {
-		return "", contract.Error(ports.ErrUnsupportedCapability, nil)
+	if diagnostic != nil {
+		if diagnostic.Version == nil || *diagnostic.Version != dshVersion {
+			return "", contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+	} else {
+		cli, err := probe(cfg.Executable, "--version")
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(string(cli)) != dshVersion {
+			return "", contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
 	}
 	headless, base := field[string](packages[0], "file"), field[string](packages[1], "file")
 	lib := filepath.Join(filepath.Dir(headless), "lib")
@@ -347,7 +368,7 @@ func (a Adapter) runDSH(ctx context.Context, req ports.WorkerRequest) (ports.Wor
 	if !exists || key == "" {
 		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "DSH model or provider credential reference is unavailable.", nil), nil
 	}
-	fingerprint, err := a.dshFingerprint(ctx, cfg, req)
+	fingerprint, err := a.dshFingerprint(ctx, cfg, req, nil)
 	if err != nil {
 		var api *ports.APIError
 		if errors.As(err, &api) && (api.Code == ports.ErrStopped || api.Code == ports.ErrCleanupBlocked) {
@@ -544,7 +565,7 @@ func (a Adapter) probeDSH(ctx context.Context, mode ports.SandboxMode) ports.Cap
 	if err != nil || a.dshCredential(cfg) == "" {
 		return unavailable(ports.ErrUnsupportedCapability, "DSH installation or credential reference is unavailable.")
 	}
-	fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{})
+	fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{}, nil)
 	if err != nil {
 		return unavailable(ports.ErrUnsupportedCapability, "DSH local protocol preflight failed.")
 	}

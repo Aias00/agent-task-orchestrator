@@ -320,3 +320,43 @@ func TestC04InputRequestLostResponse(t *testing.T) {
 		t.Fatalf("run history changed: %+v", runs)
 	}
 }
+
+func TestLocalCLIInboxWithoutTaskKeepsNetworkTaskScope(t *testing.T) {
+	f := newLocal(t)
+	for _, id := range []ports.TaskID{taskOne, taskTwo} {
+		f.seed(t, id, "", f.repo)
+		_, err := f.store.OpenQuestion(f.ctx, ports.Question{
+			TaskID: id, Kind: "question", Text: "Synthetic question", Reason: "fixture",
+		}, nil)
+		must(t, err)
+	}
+	var stdout, stderr bytes.Buffer
+	opts := cli.Options{Gateway: f.gw, Out: &stdout, Err: &stderr}
+	if code := cli.Run(f.ctx, opts, []string{"inbox", "--limit", "1"}); code != 0 {
+		t.Fatalf("inbox exit %d: %s %s", code, stdout.String(), stderr.String())
+	}
+	reply := decode[envelope.Result](t, stdout.Bytes())
+	requireReply(t, reply, "")
+	var page struct {
+		Requests   []json.RawMessage `json:"requests"`
+		Count      int               `json:"count"`
+		NextCursor *int              `json:"next_cursor"`
+		TaskID     *ports.TaskID     `json:"task_id"`
+	}
+	must(t, json.Unmarshal(reply.Data, &page))
+	if page.Count != 2 || len(page.Requests) != 1 || page.NextCursor == nil || *page.NextCursor != 1 || page.TaskID != nil {
+		t.Fatalf("unscoped inbox page: %s", reply.Data)
+	}
+	principal := f.cfg.Principals["fixture"]
+	caller := auth.NetworkCaller(principal, ports.OriginREST, ports.LocalAuthority)
+	requireReply(t, f.gw.Call(f.ctx, caller, ports.OpInbox, nil), ports.ErrUsage)
+	requireReply(t, f.gw.Call(f.ctx, auth.LocalCaller(), ports.OpInbox, map[string]any{
+		"child_task_id": string(taskOne),
+	}), ports.ErrUsage)
+	requireReply(t, f.gw.Call(f.ctx, auth.LocalCaller(), ports.OpInbox, map[string]any{
+		"task_id": string(taskOne), "child_task_id": "invalid",
+	}), ports.ErrInvalidID)
+	requireReply(t, f.gw.Call(f.ctx, auth.LocalCaller(), ports.OpInbox, map[string]any{
+		"limit": int64(101),
+	}), ports.ErrUsage)
+}

@@ -11,7 +11,7 @@ import (
 
 // WithLocalLaunchFence serializes the short spawn boundary with parent STOP
 // and all other parent writes through the existing BEGIN IMMEDIATE writer.
-func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence, member ports.TaskID, start func(context.Context) error) error {
+func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence, member ports.TaskID, start func(context.Context, ports.ParentSnapshot) error) error {
 	if start == nil || f.ChildName == "" || f.ManifestSHA == nil || *f.ManifestSHA == "" {
 		return record.Error(ports.ErrUsage)
 	}
@@ -68,7 +68,7 @@ func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence,
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		startErr = start(ctx)
+		startErr = start(ctx, p.ParentSnapshot)
 		return startErr
 	})
 	if startErr != nil {

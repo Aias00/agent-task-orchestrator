@@ -148,3 +148,35 @@ func usageSummary(ctx context.Context, tx *sql.Tx, task ports.TaskID) (map[strin
 	}
 	return out, nil
 }
+
+// AuthenticationEvidence returns the latest run-bound terminal witness in the
+// historical public shape. Provider messages and credentials stay private.
+func (s *Local) AuthenticationEvidence(ctx context.Context, id ports.TaskID, run ports.RunID) (out map[string]any, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var kind, raw string
+		var event ports.EventID
+		var at float64
+		err := tx.QueryRowContext(ctx, `SELECT id,kind,detail_json,created_at FROM events
+			WHERE task_id=? AND run_id=? AND kind IN ('review_failed','worker_finished')
+			ORDER BY id DESC LIMIT 1`, id, run).Scan(&event, &kind, &raw, &at)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		detail, err := record.Decode[record.Object](raw)
+		if err != nil {
+			return err
+		}
+		if record.Get[string](detail, "code") != "AUTH_BLOCKED" {
+			return nil
+		}
+		switch witness := record.Get[string](detail, "auth_witness"); witness {
+		case "stderr", "stdout_diagnostic", "terminal_error":
+			out = map[string]any{"source": kind, "event_id": event, "at": at, "witness": witness}
+		}
+		return nil
+	})
+	return
+}

@@ -50,7 +50,8 @@ func dependencyEvidence(ctx context.Context, rows ports.TaskRows, task ports.Tas
 			return
 		}
 		var d dependencyAdmission
-		if json.Unmarshal(e.Detail, &d) != nil || d.Version != 1 || d.Producer != "parent_admission" ||
+		if json.Unmarshal(e.Detail, &d) != nil || d.Version != 1 ||
+			(d.Producer != "parent_admission" && d.Producer != "parent_readmission") ||
 			d.Generation == nil || *d.Generation != *b.Generation {
 			return
 		}

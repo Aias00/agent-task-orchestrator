@@ -50,6 +50,39 @@ func (s *Local) Questions(ctx context.Context, id *ports.TaskID, state *string) 
 	return
 }
 
+// GlobalInboxQuestions filters mirrored and legacy workflow members before the
+// trusted local CLI counts and slices the open question rows.
+func (s *Local) GlobalInboxQuestions(ctx context.Context, parents *Parents) ([]ports.Question, error) {
+	open := "open"
+	rows, err := s.Questions(ctx, nil, &open)
+	if err != nil || len(rows) == 0 {
+		return rows, err
+	}
+	hidden := make(map[ports.TaskID]bool)
+	err = parents.read(ctx, func(tx *sql.Tx) error {
+		ids, err := readRows(ctx, tx, func(row scanner) (ports.TaskID, error) {
+			var id ports.TaskID
+			err := row.Scan(&id)
+			return id, err
+		}, `SELECT m.task_id FROM workflow_tasks m JOIN workflows w ON w.id=m.workflow_id
+			WHERE w.id NOT LIKE 'task-%' OR coalesce(json_extract(w.state_json,'$.cluster_mirror'),0)<>0`)
+		for _, id := range ids {
+			hidden[id] = true
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	visible := rows[:0]
+	for _, q := range rows {
+		if !hidden[q.TaskID] {
+			visible = append(visible, q)
+		}
+	}
+	return visible, nil
+}
+
 func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *ports.Notification) (out ports.Question, err error) {
 	if q.TaskID == "" || strings.TrimSpace(q.Text) == "" || q.Kind == "" {
 		return out, record.Error(ports.ErrUsage)

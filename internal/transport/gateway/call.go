@@ -17,7 +17,11 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
-	normalized, err := validate.Arguments(op, args)
+	validateArgs := validate.Arguments
+	if caller == auth.LocalCaller() {
+		validateArgs = validate.LocalCLIArguments
+	}
+	normalized, err := validateArgs(op, args)
 	if err != nil {
 		return envelope.FromError(err)
 	}
@@ -462,10 +466,13 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 	if g.Backend.Queries == nil {
 		return nil, missing("TaskQueries")
 	}
-	req := ports.InboxRequest{Target: &ports.TaskTarget{TaskID: ports.TaskID(args["task_id"].(string))}}
-	if child, ok := args["child_task_id"].(string); ok {
-		c := ports.TaskID(child)
-		req.Target.ChildTaskID = &c
+	var req ports.InboxRequest
+	if id, ok := args["task_id"].(string); ok {
+		req.Target = &ports.TaskTarget{TaskID: ports.TaskID(id)}
+		if child, ok := args["child_task_id"].(string); ok {
+			c := ports.TaskID(child)
+			req.Target.ChildTaskID = &c
+		}
 	}
 	if v, ok := args["cursor"].(int64); ok {
 		req.Page.Cursor = &v

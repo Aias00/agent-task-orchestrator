@@ -33,7 +33,7 @@ func (s *Local) SampleParentException(ctx context.Context, id ports.TaskID) erro
 			return nil
 		}
 		target := parentNoticeTarget(p)
-		if target == nil {
+		if target == nil || p.ParentNoticeRetained(child, kind) {
 			return nil
 		}
 		return s.write(ctx, func(tx *sql.Tx) error {

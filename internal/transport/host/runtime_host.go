@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
@@ -13,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 )
 
@@ -112,6 +115,9 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		row.Summary.Task.Repository.Alias = b.Repository.Alias
 		v, err := h.Queries.status(ctx, *req.Status, row, run)
 		v.Task.Task = b
+		if err == nil && req.LegacyWorkflow && run != nil {
+			v.LegacyWorkflow, err = h.observeLegacyMemberRun(ctx, b.ID, *run)
+		}
 		out.Status = &v
 		return out, err
 	case ports.OpDiff:
@@ -121,7 +127,11 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		if row.Worktree == nil {
 			return out, contract.Error(ports.ErrNotFound, &b.ID)
 		}
-		v, err := h.Queries.Git.Diff(ctx, *row.Worktree, !req.Diff.Stat)
+		v, err := h.Queries.readDiff(ctx, b, row, !req.Diff.Stat)
+		if req.LegacyWorkflow {
+			v.LegacyBranch = strings.TrimPrefix(row.Worktree.Ref, "refs/heads/")
+			v.LegacyWorktreeState = row.WorktreeState
+		}
 		out.Diff = &v
 		return out, err
 	case ports.OpTrace:
@@ -154,18 +164,7 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		out.Evidence = &v
 		return out, err
 	case ports.OpArtifact:
-		if row.Worktree == nil || row.Product == nil {
-			return out, contract.Error(ports.ErrNotFound, &b.ID)
-		}
-		wt := runtime.Worktree(*row.Worktree)
-		wt.Task = b
-		node := ports.NodeID("")
-		if h.Node != nil {
-			node = h.Node.Node
-		}
-		v, err := h.Queries.Git.ExportArtifactWithEvidence(ctx, wt, *row.Product, gitops.ArtifactEvidence{
-			Node: node, RecordedProduct: row.Product.ID, Acceptance: json.RawMessage("null"),
-		})
+		v, err := h.ExportNodeArtifact(ctx, b, b.ID)
 		out.Artifact = &v
 		return out, err
 	case ports.OpArtifactRead:
@@ -177,6 +176,121 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		return out, err
 	}
 	return out, contract.Error(ports.ErrUsage, &b.ID)
+}
+
+// The v1 query distinguishes a pre-run launch marker from a witnessed
+// live process. These facts are read-only and do not grant run ownership.
+func (h *RuntimeHost) observeLegacyMemberRun(ctx context.Context, id ports.TaskID, run ports.RunRecord) (*ports.WorkflowRunObservation, error) {
+	out := &ports.WorkflowRunObservation{}
+	var err error
+	out.Input, err = h.Queries.Store.LegacyMemberInput(ctx, id, run.Binding.RunID)
+	if err != nil {
+		return nil, err
+	}
+	out.RuntimeEvidence, err = h.Queries.Store.RuntimeEvidence(ctx, id, ports.EvidenceRuntime, 0, 10)
+	if err != nil {
+		return nil, err
+	}
+	if run.State == ports.RunLaunching {
+		if run.Preparation != nil {
+			out.LaunchPending = run.Launch == nil
+		} else if contract.ValidID(string(id), "task") && contract.ValidID(string(run.Binding.RunID), "run") {
+			marker := filepath.Join(h.Queries.Layout.RuntimeRoot, string(id), string(run.Binding.RunID), "workflow-started")
+			_, err := os.Lstat(marker)
+			out.LaunchPending = os.IsNotExist(err)
+		}
+	}
+	inspector := platform.Inspector{}
+	if run.State == ports.RunSettled && run.Child != nil {
+		child, err := inspector.Inspect(ctx, *run.Child)
+		out.ChildCleanupPending = err != nil || child.Disposition != ports.ProcessAbsent && child.Disposition != ports.ProcessOther
+	}
+	if run.State != ports.RunSettled && run.Executor != nil && run.Executor.Birth != "" {
+		process, err := inspector.Inspect(ctx, *run.Executor)
+		out.ExecutorLive = err == nil && process.Identity == *run.Executor && process.Disposition == ports.ProcessLive
+		if out.ExecutorLive {
+			current, owner, err := h.Queries.Store.RuntimeRun(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if current == nil || current.Binding.RunID != run.Binding.RunID ||
+				!record.Equal(current.Executor, run.Executor) {
+				return nil, contract.Error(ports.ErrBindingChanged, &id)
+			}
+			out.Owner = owner
+		}
+	}
+	return out, nil
+}
+
+func (h *RuntimeHost) ExportNodeArtifact(ctx context.Context, b ports.TaskBinding, logical ports.TaskID) (ports.ArtifactManifest, error) {
+	if !contract.ValidID(string(logical), "task") || h.Node == nil || b.Node == nil || *h.Node != *b.Node {
+		return ports.ArtifactManifest{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
+	lock, err := runtime.WorktreeLockPath(h.App.StateRoot, b.ID)
+	if err != nil {
+		return ports.ArtifactManifest{}, err
+	}
+	lease, err := h.App.Locks.Acquire(ctx, lock, true)
+	if err != nil {
+		return ports.ArtifactManifest{}, err
+	}
+	defer lease.Release()
+	row, run, err := h.bound(ctx, b)
+	if err != nil {
+		return ports.ArtifactManifest{}, err
+	}
+	if row.Worktree == nil {
+		return ports.ArtifactManifest{}, contract.Error(ports.ErrNotFound, &b.ID)
+	}
+	idle, err := h.Queries.Store.RuntimeIdle(ctx, b.ID, runID(run))
+	if err != nil || !idle {
+		if err == nil {
+			err = contract.Error(ports.ErrBusy, &b.ID)
+		}
+		return ports.ArtifactManifest{}, err
+	}
+	wt := runtime.Worktree(*row.Worktree)
+	wt.Task = b
+	product, err := h.Queries.Git.Snapshot(ctx, wt)
+	if err != nil {
+		return ports.ArtifactManifest{}, err
+	}
+	product.Run.Task = b
+	if run != nil {
+		product.Run.RunID = run.Binding.RunID
+	}
+	evidence := gitops.ArtifactEvidence{LogicalTask: logical, Acceptance: json.RawMessage(`{"disposition":"not_recorded","criteria":[]}`)}
+	if h.Node != nil {
+		evidence.Node = h.Node.Node
+	}
+	if row.Product != nil {
+		evidence.RecordedProduct = row.Product.ID
+		if row.Product.ID == product.ID && !row.LegacyAdvisoryCompletion && row.Acceptance != nil &&
+			sameRunID(row.Acceptance.RunID, runID(run)) {
+			var saved struct {
+				Disposition string          `json:"disposition"`
+				Criteria    []string        `json:"criteria"`
+				Product     ports.ProductID `json:"product_id"`
+				Base        ports.GitOID    `json:"base_commit"`
+				Run         *ports.RunID    `json:"run_id"`
+				Attachment  *ports.SHA256   `json:"attachment_sha256"`
+				RecordedAt  *float64        `json:"recorded_at"`
+				Receipt     ports.SHA256    `json:"receipt_id"`
+			}
+			if json.Unmarshal(row.Acceptance.Detail, &saved) != nil || saved.Disposition != "accepted" ||
+				saved.Product != product.ID || saved.Base != wt.Base || !sameRunID(saved.Run, runID(run)) ||
+				saved.Receipt != "" && !contract.ValidSHA(saved.Receipt) ||
+				saved.Attachment != nil && !contract.ValidSHA(*saved.Attachment) {
+				return ports.ArtifactManifest{}, contract.Error(ports.ErrInvalidEvidence, &b.ID)
+			}
+			evidence.Acceptance, err = contract.Encode(saved)
+			if err != nil {
+				return ports.ArtifactManifest{}, err
+			}
+		}
+	}
+	return h.Queries.Git.ExportArtifactWithEvidence(ctx, wt, product, evidence)
 }
 
 func (h *RuntimeHost) SyncLive(ctx context.Context, b ports.TaskBinding, l ports.TaskLease, version int64, rows []ports.InputRecord) error {

@@ -16,6 +16,7 @@ const artifactChunk = 192 * 1024
 
 type ArtifactEvidence struct {
 	Node            ports.NodeID
+	LogicalTask     ports.TaskID
 	RecordedProduct ports.ProductID
 	Acceptance      ports.JSONDocument
 }
@@ -160,9 +161,13 @@ func (r *Repository) ExportArtifactWithEvidence(ctx context.Context, wt ports.Wo
 	if p.Run.RunID != "" {
 		run = p.Run.RunID
 	}
+	logical := e.LogicalTask
+	if logical == "" {
+		logical = wt.Task.ID
+	}
 	digest := sha(patch)
 	raw, err := canonical(map[string]any{
-		"format": "ato-git-patch-v1", "task_id": wt.Task.ID, "node_id": e.Node, "repo": wt.Task.Repository.Alias,
+		"format": "ato-git-patch-v1", "task_id": logical, "node_id": e.Node, "repo": wt.Task.Repository.Alias,
 		"local_task_id": taskID(wt.Task), "base_commit": wt.Base, "source_commit": *verified.Head, "target_tree": target,
 		"spec_sha256": spec.Digest, "product_id": p.ID, "recorded_product_id": recorded, "recorded_product_matches": recordedMatches,
 		"fingerprint": strings.TrimPrefix(string(p.ID), "product-"), "run_id": run, "patch_sha256": digest, "patch_bytes": len(patch),
@@ -174,8 +179,8 @@ func (r *Repository) ExportArtifactWithEvidence(ctx context.Context, wt ports.Wo
 	if len(raw) > 65536 {
 		return manifest, failure(ports.ErrInvalidEvidence, "artifact manifest exceeds its read limit")
 	}
-	manifest = ports.ArtifactManifest{ID: ports.SHA256(sha(raw)), Task: wt.Task.ID, Product: p.ID, Base: wt.Base, Bytes: int64(len(patch)), PatchSHA: ports.SHA256(digest), Document: raw}
-	dir, err := r.artifactDirectory(wt.Task.ID, true)
+	manifest = ports.ArtifactManifest{ID: ports.SHA256(sha(raw)), Task: logical, Product: p.ID, Base: wt.Base, Bytes: int64(len(patch)), PatchSHA: ports.SHA256(digest), Document: raw}
+	dir, err := r.artifactDirectory(logical, true)
 	if err != nil {
 		return manifest, err
 	}

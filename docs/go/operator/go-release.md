@@ -6,7 +6,7 @@
 
 按 [发行与安装](../../../packaging/go/README.md) 提供的可信清单 SHA256 和不可覆盖的版本目录安装。下文的 `$GO_ATO` 是该版本的绝对可执行路径，`$PY_ATO` 是原 owner 的绝对 CLI 路径。保留原二进制、服务配置和实际使用的状态路径。先在独立绝对路径的 `ATO_HOME` 与 `CODEX_HOME` 使用 Go，确认这些环境变量与服务管理器传入的值一致，再评估现有部署。
 
-基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
+基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。源码默认值是 `2.4.0-go-dev`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。Python `2.4.0` 同时保留自己的版本和运行 owner。此交付只复核了符号与脚本路径。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
 
 ## 维护入口与数据门槛
 
@@ -26,21 +26,15 @@
 
 ## 停写与接管顺序
 
-1. 固定切换范围及旧、新版本、数据库位置、配置、节点身份和回退对象。暂停上游提交、定时触发及新分配，保留旧 owner 处理已开始的工作。兼容库上用所属版本的 `system drain --mode drain` 阻止新的执行 admission，记录 `system runtime-status` 等证据。集群还需暂停 controller scheduler 和节点新分配。
+1. 固定切换范围及旧、新版本、数据库位置、配置、节点身份和回退对象。暂停上游提交、定时触发及新分配，保留旧 owner 处理已开始的工作。兼容库上用所属版本的 `system drain --mode drain` 阻止新的执行 admission，记录 `system runtime-status` 等证据。集群先冻结新分配。可用所属版本的持久 cluster drain 阻止新准入，保留旧 owner 完成或对账在途工作，最终按步骤 3 停止旧 scheduler。
 2. 盘点 executor、worker、reviewer、check、父子/final、租约和容量、原生会话、未决 input/dispatch、Git ref/发布以及 Observer 通知意图与回执。活跃执行留给旧 owner 完成，或经授权走旧 owner 的 `stop` 并确认持久结果、进程身份与组清理。Observer 心跳过期和 lease 到期不能证明已清理。人工等待必须保留 question、answer/accept、输入 revision 及 receipt 关联。unknown 必须保留原任务、run、命令、绑定与回执，只有掌握原执行处置证据时才经确认走 `recover <task-id> --run-id <run> --recovery-token <token> --evidence-sha256 <digest>` 等对应版本的人工对账入口。新版本若缺少对应恢复或审批能力，该状态留给旧 owner 处置，或暂停切换。禁止换 ID、重投或释放仍未确认的容量。
 3. 确认已 drain 和对账后，用原部署方式停入口、scheduler、node 服务与剩余 executor，禁用自动重启。最后停止旧 Observer，避免旧 writer 离场期间丢失已有处置链。Go 有 `system observer-stop` 和 `system observer-status`，Python v2.4.0 用 `system observer-stop` 及 `system runtime-status`。按同一 HOME 和库路径核实旧 PID/birth、进程组与锁，确认发送 owner 已退出。部分 Go 服务可启动 Observer，例如 `node serve`，因此这些服务也要等到获得发送权才启动。
 4. 在停写窗口取得 SQLite 一致性备份，覆盖任务、父库、传输请求日志和节点 journal。使用一致性备份接口或经核实停写后处理 WAL，不能只复制活动库的主文件。按需保存 PG 一致性备份、配置和任务态/回执清单，并保留 worktree、产物及受控运行证据的引用与权限。执行必要的显式维护步骤，逐库记录版本、结果、失败点与回退条件。若部分成功，保持停写，继续使用同一份当前数据完成处置。
-5. 在隔离快照先核对历史摘要、任务、回执、未知与人工等待、角色及协议矩阵。正式切换先保持 drain，核对配置与 authority 后，启动经授权的新角色。只有旧 Observer 已退出且通知账本已对清，才启用新发送 owner。Go 可用 `system observer-start`，也须考虑角色自动启用行为。确认归属和恢复能力后以 `system drain --mode open` 恢复本地执行 admission，再恢复外部提交/调度。节点逐台 drain 与验证，集群控制层统一维护。基线 node CLI 有可选 `node serve --config … --node-v1` 适配与默认 v2 RPC，协议存在本身不能证明 Python/Go 的双向兼容。
+5. 在隔离快照先核对任务、回执、不确定执行、人工等待和历史 workflow 产物。正式切换期间保持集群 intake 和 scheduler 关闭。在同一维护窗口把 controller 与所有 execution node 一起升级到 Go v2。各库按上面的独立维护步骤处置，保留原节点 journal 与实例。只在旧 Observer 确认退出、投递账本对清后启用指定的新发送 owner。
+6. 在集群仍停派发时启动新版节点和控制入口。逐一核对 PostgreSQL 节点清单中的固定实例、仓库绑定、切换后的新鲜心跳和显式 `protocol=2`，并核对运行角色与健康。节点如处于本地 drain，在保持集群派发暂停的前提下开放本地 admission，再核对 ready 见证。节点缺席、协议不符、心跳陈旧或实例不符时保持停派发并对账。typed v2 拒绝协议值不符的请求，旧 Node URL 由服务入口拒绝。
+7. 全部节点 v2 心跳与执行 owner 确认后，按原控制器配置解除集群 drain，然后恢复 scheduler 和外部提交。独立的本机父任务调度继续使用 `ato-go system parent-scheduler`，入口服务、父调度和 Observer 使用同一实际 ATO_HOME 和各自的进程锁。
 
-本机父任务调度由独立的 `ato-go system parent-scheduler` 驱动。入口服务、父任务调度器及 Observer 以同一实际 ATO_HOME 装配，各自保持原进程锁。
-
-| 控制器 → 节点 | 当前源码条件 |
-| --- | --- |
-| Go → Go | `/node/v2/rpc`，需要显式 v2、当前节点实例及冻结 placement。 |
-| Python → Go | 显式 `node serve --node-v1` 装配 v1 standalone 与父任务 `workflow_*` 路由。PG 上要求原 owner、有效 lease 或经核实的只读目标、冻结 placement 与当前节点绑定。混部差分和旧节点 journal 接管仍待验证。 |
-| Go → Python | typed 派发要求 v2，Python v1 节点拒绝参与。 |
-
-同一活跃 PG authority 由一种 controller 实现调度。跨语言切换留在停写及清空活跃 run 后的维护窗口。
+升级范围遵循 2026-11-30 的同批直升决定。混部、旧 Node RPC、v1 字段等价和跨协议差分已撤出。Node journal schema 1 与 PostgreSQL/SQLite 中保留的任务历史仍需要独立数据验收。同一活跃 PG authority 继续由一种 controller 实现调度。
 
 ## 回退
 

@@ -196,9 +196,12 @@
       "go_source": [
         "internal/transport/host/local_queries.go",
         "internal/cluster/queries.go",
-        "internal/presentation/status.go"
+        "internal/presentation/status.go",
+        "internal/storage/sqlite/status_history.go",
+        "internal/presentation/status_history.go",
+        "internal/storage/record/parent_notification.go"
       ],
-      "remaining": "Run-bound observations, review and delivery summaries, worktree state and parent aggregation are wired. Some historical recovery/authentication and review detail projections remain partial."
+      "remaining": "Historical run ledger, timeout provenance, selected input digest, redacted dispatch/native uncertainty and parent exception delivery are wired. Independent node observations have no simultaneous snapshot guarantee. Historical and multi-node behavior is unexecuted."
     },
     {
       "operation": "diff",
@@ -508,11 +511,15 @@
       "authority": "local, cluster",
       "implementation": "implemented",
       "validation": "not_run",
-      "binding": "task-scoped remote, trusted CLI global or scoped",
+      "binding": "Default 100. Approved task/member on network requests. Trusted local CLI can omit task ID. Open local questions exclude mirrored and legacy workflow members before counting and paging.",
       "go_source": [
         "internal/transport/host/local_queries.go",
         "internal/cluster/queries.go",
-        "internal/presentation/surfaces.go"
+        "internal/presentation/surfaces.go",
+        "internal/transport/gateway/call.go",
+        "internal/transport/validate/validate.go",
+        "internal/application/reads.go",
+        "internal/storage/sqlite/control.go"
       ]
     },
     {
@@ -630,7 +637,7 @@
         "internal/cluster/queries.go",
         "internal/presentation/member_evidence.go"
       ],
-      "remaining": "Runtime aggregation and member manifest/spec public envelopes share one typed parent checkpoint. Historical patch, review and runtime edge cases are unexecuted."
+      "remaining": "Member execution evidence must match the already-authorized parent checkpoint run and generation. Historical patch, review and runtime projections still require parity checks."
     },
     {
       "operation": "nodes",
@@ -879,8 +886,11 @@
       "validation": "not_run",
       "go_source": [
         "internal/transport/cli/cluster.go",
-        "internal/transport/cli/cluster_config.go"
-      ]
+        "internal/transport/cli/cluster_config.go",
+        "internal/transport/host/observer.go",
+        "internal/storage/postgres/parent_outbox.go"
+      ],
+      "binding": "Per-task lease, frozen graph placement and reservation. Optional controller-owned parent exception Observer via --parent-notifications."
     },
     {
       "operation": "cli.node.serve",
@@ -943,8 +953,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.project.cleanup",
@@ -965,8 +985,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.agent.doctor",
@@ -1030,8 +1060,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.agent.ask",
@@ -1052,8 +1092,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.system.status",
@@ -1135,7 +1185,8 @@
       "validation": "not_run",
       "go_source": [
         "internal/transport/host/observer.go",
-        "internal/transport/cli/cli.go"
+        "internal/transport/cli/cli.go",
+        "internal/storage/sqlite/parent_outbox.go"
       ]
     },
     {
@@ -1320,7 +1371,7 @@
     {
       "operation": "node.health",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "health"
       },
       "source": [
@@ -1333,21 +1384,22 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "read active pinned instance, schema, heartbeat and capabilities",
       "go_source": [
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/transport/cli/node.go",
+        "internal/storage/postgres/heartbeat.go",
+        "internal/storage/postgres/capability.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "The v2 heartbeat carries sanitized runtime and capability facts for the pinned instance. Unsupported heartbeat versions are rejected for scheduling. Behavioral verification pending."
     },
     {
       "operation": "node.validate",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "validate"
       },
       "source": [
@@ -1360,21 +1412,19 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "read pinned repository; freeze without launch",
       "go_source": [
         "internal/cluster/node_task.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Freezes the spec and the current repository binding through the v2 operation without launching. Behavioral verification pending."
     },
     {
       "operation": "node.apply",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "apply"
       },
       "source": [
@@ -1387,21 +1437,21 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "task epoch/owner, PG command digest/version, actor grant and journal before effect",
       "go_source": [
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/storage/sqlite/node.go",
+        "internal/cluster/local_runtime.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Current lease, version and durable node journal gate every dispatch. Historical reservations with no bound effect remain unresolved. Behavioral verification pending."
     },
     {
       "operation": "node.reconcile",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "reconcile"
       },
       "source": [
@@ -1414,21 +1464,21 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "fenced observation, input grant/revoke and pending CAS; no blind replay",
       "go_source": [
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/storage/sqlite/node.go",
+        "internal/cluster/local_runtime.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Reconciles the original command from local evidence. A missing local row does not erase a retained journal run or unresolved reservation. Behavioral verification pending."
     },
     {
       "operation": "node.evidence",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "evidence"
       },
       "source": [
@@ -1441,21 +1491,23 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "pinned placement; protected read and bounded artifact export",
       "go_source": [
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/cluster/local_runtime.go",
+        "internal/transport/host/runtime_host.go",
+        "internal/storage/sqlite/review_pages.go",
+        "internal/presentation/surfaces.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Authorized typed status, diff, trace, reviews, inbox and artifact reads retain the logical/physical task binding. Historical artifact cache reads verify content and repository scope. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_validate",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_validate"
       },
       "source": [
@@ -1468,22 +1520,19 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "freeze repo under node binding without launch",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/transport/node/legacy.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Validates repository and node placement through the v2 RPC. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_query",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_query"
       },
       "source": [
@@ -1496,22 +1545,20 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "frozen member placement; report absent before manifest",
       "go_source": [
         "internal/cluster/node_parent.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/storage/sqlite/node.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Reads the precise parent member. A retained unresolved reservation or historical run prevents using absent local evidence to reissue dispatch. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_evidence",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_evidence"
       },
       "source": [
@@ -1524,22 +1571,19 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "frozen member placement and evidence role",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_evidence.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Evidence is bound to the authorized checkpoint, member, generation and run. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_submit",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_submit"
       },
       "source": [
@@ -1558,16 +1602,17 @@
       "go_source": [
         "internal/cluster/node_parent.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/parent/readmission.go",
+        "internal/storage/sqlite/child_manifest.go",
+        "internal/runtime/dependency.go",
+        "internal/storage/postgres/parent.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Historical readmission verifies the frozen authority manifest and the local task, checkout and dependency evidence before committing a new receipt with the new run. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_resume",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_resume"
       },
       "source": [
@@ -1586,16 +1631,17 @@
       "go_source": [
         "internal/cluster/node_parent.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/parent/readmission.go",
+        "internal/storage/sqlite/child_manifest.go",
+        "internal/runtime/dependency.go",
+        "internal/storage/postgres/parent.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Historical readmission binds the settled predecessor to the recorded resume intent. Unknown effects and conflicting evidence keep the original fence. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_stop",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_stop"
       },
       "source": [
@@ -1613,17 +1659,14 @@
       "binding": "fenced parent propagation and local STOP",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Verifies the frozen placement, current epoch and original run before STOP. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_sync_input",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_sync_input"
       },
       "source": [
@@ -1636,22 +1679,20 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "partial",
+      "implementation": "implemented",
       "validation": "not_run",
       "binding": "fenced current run/generation and authoritative prefix",
       "go_source": [
         "internal/cluster/node_parent.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/cluster/remote.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The fenced launch transaction synchronizes the prelaunch prefix. Live synchronization uses the running member and its current run. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_answer",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_answer"
       },
       "source": [
@@ -1669,17 +1710,14 @@
       "binding": "fenced PG executing command, human grant and current question",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The actor's authorized durable command and current member binding control the effect. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_recover",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_recover"
       },
       "source": [
@@ -1697,17 +1735,38 @@
       "binding": "fenced PG executing command and human reconciliation binding",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The actor's authorized durable command and matching recovery evidence control settlement. Behavioral verification pending."
+    },
+    {
+      "operation": "node.workflow_control_reconcile",
+      "surface": {
+        "node_rpc": "POST /node/v2/rpc",
+        "wire_operation": "workflow_control_reconcile"
+      },
+      "source": [
+        "ato/cluster/workflow_node.py::call"
+      ],
+      "go_target": "internal/cluster.Node.ReconcileMemberControl",
+      "owner": "distributed",
+      "permission": "node Bearer + Host/Origin, current durable command and member fence",
+      "effect": "read or reconcile an original receipt",
+      "authority": "node, cluster",
+      "implementation": "implemented",
+      "validation": "not_run",
+      "binding": "original command, matching run, generation, epoch and actor grant",
+      "go_source": [
+        "internal/cluster/rpc.go",
+        "internal/cluster/node_parent.go",
+        "internal/cluster/parent_scheduler.go"
+      ],
+      "remaining": "An unresolved effect is reconciled by command identity. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_integrate",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_integrate"
       },
       "source": [
@@ -1725,17 +1784,14 @@
       "binding": "fenced integration placement, slot, exact authorized bundles",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Uses frozen dependency commits, trees and product bindings at the integration site. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_resolve",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_resolve"
       },
       "source": [
@@ -1753,17 +1809,14 @@
       "binding": "fenced PG controller command and exact conflict binding",
       "go_source": [
         "internal/cluster/node_parent.go",
-        "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Validates the durable resolution command and current integration fence. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_artifact",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_artifact"
       },
       "source": [
@@ -1782,16 +1835,15 @@
       "go_source": [
         "internal/cluster/node_parent.go",
         "internal/cluster/rpc.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_parent.go"
+        "internal/parent/local.go",
+        "internal/parent/readmission.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Re-observation preserves a bound historical artifact and retained bundle when their run, tree, object and ref agree. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_bundle_read",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_bundle_read"
       },
       "source": [
@@ -1810,16 +1862,15 @@
       "go_source": [
         "internal/cluster/node_bundle.go",
         "internal/cluster/bundle_git.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/bundle.go",
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The typed route verifies the frozen manifest, content digest and scoped Git ref. Historical archive location and retained partial progress remain readable. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_bundle_receive",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_bundle_receive"
       },
       "source": [
@@ -1838,16 +1889,15 @@
       "go_source": [
         "internal/cluster/node_bundle.go",
         "internal/cluster/bundle_git.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/bundle.go",
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The typed route verifies the frozen manifest, content digest and scoped Git ref. Historical archive location and retained partial progress remain readable. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_bundle_publish",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_bundle_publish"
       },
       "source": [
@@ -1866,16 +1916,15 @@
       "go_source": [
         "internal/cluster/node_bundle.go",
         "internal/cluster/bundle_git.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/bundle.go",
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The typed route verifies the frozen manifest, content digest and scoped Git ref. Historical archive location and retained partial progress remain readable. Behavioral verification pending."
     },
     {
       "operation": "node.workflow_bundle_status",
       "surface": {
-        "node_rpc": "POST /node/v1/rpc",
+        "node_rpc": "POST /node/v2/rpc",
         "wire_operation": "workflow_bundle_status"
       },
       "source": [
@@ -1894,11 +1943,10 @@
       "go_source": [
         "internal/cluster/node_bundle.go",
         "internal/cluster/bundle_git.go",
-        "internal/transport/node/node.go",
-        "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/bundle.go",
+        "internal/cluster/rpc.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "The typed route verifies the frozen manifest, content digest and scoped Git ref. Historical archive location and retained partial progress remain readable. Behavioral verification pending."
     },
     {
       "operation": "request.lookup_begin_finish",
@@ -2563,10 +2611,12 @@
       "authority": "cluster, node",
       "implementation": "implemented",
       "validation": "not_run",
-      "binding": "node instance, task lock, stable command intent/receipt",
+      "binding": "Existing v1 instance, read-only v1 or Go receipt/reservation recognition, task flock, previous/current run and monotonic authority fence.",
       "go_source": [
         "internal/storage/sqlite/node.go",
-        "internal/cluster/node_task.go"
+        "internal/cluster/node_task.go",
+        "internal/cluster/local_runtime.go",
+        "internal/cluster/node_parent.go"
       ]
     },
     {
@@ -2653,7 +2703,7 @@
         "internal/storage/sqlite/observer.go",
         "internal/presentation/watchdog.go"
       ],
-      "remaining": "Legacy metrics are read with explicit unknowns. Real interval, restart and historical writer parity are unexecuted."
+      "remaining": "Atomic target snapshot, revision/run/generation write CAS, predecessor-sample CAS, active-alert Begin gate, legacy notification state and ACP process identities are wired. Interval, restart and historical writer parity are unexecuted."
     },
     {
       "operation": "outbox.completion",
@@ -2765,17 +2815,20 @@
       ],
       "go_target": "internal/ports.Outbox",
       "owner": "observer",
-      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "permission": "Local Observer or designated cluster controller; parent owner, immutable origin, generation, control epoch, current grants and receipt binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
-      "authority": "local, node",
+      "authority": "local parent and task ledgers, PostgreSQL parent authority",
       "implementation": "implemented",
       "validation": "not_run",
       "go_source": [
         "internal/storage/sqlite/outbox.go",
         "internal/observer/delivery.go",
-        "internal/storage/sqlite/parent_notice.go"
+        "internal/storage/sqlite/parent_notice.go",
+        "internal/storage/record/parent_notification.go",
+        "internal/storage/sqlite/parent_outbox.go",
+        "internal/storage/postgres/parent_outbox.go"
       ],
-      "remaining": "Local materialized child blocks, questions and current manual acceptance use verified parent origin and send-time generation/run/revision gates. Parent-only blocks without a materialized run have no child-ledger delivery record."
+      "remaining": "The parent checkpoint commits a runless exception intent and Observer drains it separately from the execution-host ledger. Valid queue receipt settles the exact attempt. Unknown attempts are retained. Authority, restart and queue behavior unexecuted."
     },
     {
       "operation": "worker.codex.batch",
@@ -3000,6 +3053,13 @@
   ],
   "implementation_status_meaning": {
     "implemented": "Production Go source path located. This status records static wiring only.",
-    "partial": "A production path exists with the stated implementation or compatibility gap."
+    "partial": "A production path exists with the stated implementation or compatibility gap.",
+    "rejected": "An authority-specific effect is explicitly unsupported. See authority_outcomes for the exposed rejection."
+  },
+  "node_wire": {
+    "active_protocol": 2,
+    "upgrade": "Controller and all execution nodes cut over together after drain and in-flight reconciliation. Require a fresh explicit v2 heartbeat for each pinned instance before reopening scheduling.",
+    "retired_protocol": "Node v1 mixed deployment, wire DTO equivalence, legacy RPC availability and v1/v2 differential checks were withdrawn on 2026-11-30. Legacy RPC paths are unmounted and wrong typed protocol versions are rejected.",
+    "historical_state": "Retained database rows, journal fences, task history, products and provable workflow readmission remain in scope. Historical workflows retain their original frozen capabilities. Their controller lease requires current v2 heartbeats for the recorded protocol-1 sites."
   }
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -330,7 +331,8 @@ func (s *Parents) saveParent(ctx context.Context, tx *sql.Tx, p record.Parent) e
 	if e := p.Capture(s.codec); e != nil {
 		return e
 	}
-	doc, e := record.JSON(p.State)
+	p.CaptureParentNotifications(time.Now().UTC())
+	doc, e := p.EncodeState()
 	if e != nil {
 		return e
 	}
@@ -365,7 +367,8 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 		if e != nil {
 			return e
 		}
-		if state.Mirror != oldMirror || state.Backend != oldBackend || len(p.Nodes) != len(state.Nodes) {
+		if state.Mirror != oldMirror || state.Backend != oldBackend || len(p.Nodes) != len(state.Nodes) ||
+			!record.SameParentOrigin(p, state) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		for name, n := range p.Nodes {
@@ -373,6 +376,7 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 				return record.Error(ports.ErrBindingChanged)
 			}
 		}
+		state.Notifications = p.Notifications
 		if e = s.saveParent(ctx, tx, state); e != nil {
 			return e
 		}

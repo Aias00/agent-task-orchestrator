@@ -210,6 +210,8 @@ type ReviewPage struct {
 	Items      []JSONDocument // Section-specific groups/findings/response DTOs from verification.
 	NextCursor *int64
 	HasMore    bool
+	Total      *int64       `json:"-"` // Task-scoped total for the selected historical section.
+	Metadata   JSONDocument `json:"-"` // Legacy receipt fields from the same read transaction.
 }
 
 type EvidenceSection string
@@ -272,7 +274,17 @@ type StatusView struct {
 	Review          *ReviewReceipt
 	Parent          *ParentSnapshot
 	NodeObservation *NodeObservation
-	Document        JSONDocument // Compatible fields supplied by the projections.
+	Document        JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
+}
+
+type WorkflowRunObservation struct {
+	LaunchPending       bool
+	ExecutorLive        bool
+	ChildCleanupPending bool
+	Owner               *RuntimeInstance
+	Input               map[string]any
+	RuntimeEvidence     JSONDocument
 }
 
 type ExecutionView struct {

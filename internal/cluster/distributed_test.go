@@ -22,6 +22,7 @@ type schedulerTestAuthority struct {
 	command    ports.CommandRecord
 	settlement *ports.ClusterSettlement
 	released   bool
+	protocol   *ports.APIError
 }
 
 func (a *schedulerTestAuthority) ClaimTask(context.Context, ports.OwnerID, time.Duration) (*ports.TaskLease, error) {
@@ -29,6 +30,12 @@ func (a *schedulerTestAuthority) ClaimTask(context.Context, ports.OwnerID, time.
 }
 func (a *schedulerTestAuthority) FenceTask(context.Context, ports.TaskLease, *ports.NodeBinding) (ports.ClusterTask, error) {
 	return a.task, nil
+}
+func (a *schedulerTestAuthority) CheckNodeProtocol(context.Context, ports.NodeBinding) error {
+	if a.protocol != nil {
+		return a.protocol
+	}
+	return nil
 }
 func (a *schedulerTestAuthority) PendingCommand(context.Context, ports.TaskID) (*ports.CommandRecord, error) {
 	return &a.command, nil
@@ -46,6 +53,7 @@ type nodeTestRPC struct {
 	ports.NodeRPC
 	reconciles int
 	applies    int
+	inputSyncs int
 }
 
 func (n *nodeTestRPC) Apply(context.Context, ports.NodeBinding, ports.LeaseCommand) (ports.CommandRecord, error) {
@@ -55,6 +63,58 @@ func (n *nodeTestRPC) Apply(context.Context, ports.NodeBinding, ports.LeaseComma
 func (n *nodeTestRPC) Reconcile(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error) {
 	n.reconciles++
 	return ports.StatusView{}, &ports.APIError{Code: ports.ErrNodeUnavailable}
+}
+func (n *nodeTestRPC) SyncChildInput(context.Context, ports.NodeBinding, ports.ParentFence) error {
+	n.inputSyncs++
+	return nil
+}
+
+type remoteInputAuthority struct {
+	ports.ParentAuthority
+	snapshot ports.ParentSnapshot
+	node     ports.NodeObservation
+}
+
+func (a remoteInputAuthority) Parent(context.Context, ports.TaskID) (ports.ParentSnapshot, error) {
+	return a.snapshot, nil
+}
+
+func (a remoteInputAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
+	return []ports.NodeObservation{a.node}, nil
+}
+
+func TestRemotePrelaunchInputSyncLeavesPrefixToFencedLaunch(t *testing.T) {
+	nodeID := ports.NodeID("node")
+	p := ports.ParentSnapshot{
+		Task: ports.TaskBinding{ID: "parent"},
+		Definition: ports.ParentDefinition{Children: []ports.ChildDefinition{
+			{Name: "build", Execution: &nodeID},
+		}},
+	}
+	ch := ports.ChildSnapshot{Task: ports.TaskBinding{ID: "child", ChildName: "build"}, State: "preparing"}
+	p.Children = []ports.ChildSnapshot{ch}
+	a := remoteInputAuthority{snapshot: p, node: ports.NodeObservation{
+		Binding: ports.NodeBinding{Cluster: "cluster", Node: nodeID, Instance: "node-instance"},
+	}}
+	n := &nodeTestRPC{}
+	r := RemoteBackend{Authority: a, Inventory: a, Nodes: n, Timeout: time.Second}
+	ex := ports.ChildExecution{Parent: p.Task.ID, Child: ch}
+	if err := r.SyncChildInputs(t.Context(), ex); err != nil || n.inputSyncs != 0 {
+		t.Fatalf("prelaunch synchronization used the live RPC: err=%v calls=%d", err, n.inputSyncs)
+	}
+	version := ports.ErrUnsupportedVersion
+	a.node.Error = &version
+	r.Inventory = a
+	if err := r.SyncChildInputs(t.Context(), ex); errorCode(err) != version || n.inputSyncs != 0 {
+		t.Fatalf("incompatible node bypassed prelaunch validation: err=%v calls=%d", err, n.inputSyncs)
+	}
+	run := ports.RunID("run")
+	ch.RunID, ch.State = &run, "running"
+	a.node.Error, a.snapshot.Children = nil, []ports.ChildSnapshot{ch}
+	r.Authority, r.Inventory, ex.Child = a, a, ch
+	if err := r.SyncChildInputs(t.Context(), ex); err != nil || n.inputSyncs != 1 {
+		t.Fatalf("live synchronization lost its RPC: err=%v calls=%d", err, n.inputSyncs)
+	}
 }
 
 func TestOfflineUnknownOnlyReconciles(t *testing.T) {
@@ -68,6 +128,23 @@ func TestOfflineUnknownOnlyReconciles(t *testing.T) {
 	if err != nil || !did || n.applies != 0 || n.reconciles != 1 || !a.released || a.settlement == nil ||
 		a.settlement.Command != nil || a.settlement.Snapshot != nil || a.settlement.Fault == nil || *a.settlement.Fault != ports.ErrNodeUnavailable {
 		t.Fatalf("offline unknown dispatch changed effects: did=%v err=%v calls=%+v settlement=%+v", did, err, n, a.settlement)
+	}
+}
+
+func TestSchedulerRejectsIncompatibleNodeBeforeRPC(t *testing.T) {
+	id := ports.TaskID("task-" + strings.Repeat("a", 32))
+	a := &schedulerTestAuthority{
+		lease:    ports.TaskLease{TaskID: id, Owner: "owner-a", Epoch: 3},
+		task:     ports.ClusterTask{Task: ports.TaskBinding{ID: id}, Placement: ports.Placement{Reserved: true}},
+		command:  ports.CommandRecord{TaskID: id, Kind: ports.CommandSubmit, State: ports.CommandPending},
+		protocol: &ports.APIError{Code: ports.ErrUnsupportedVersion},
+	}
+	n := &nodeTestRPC{}
+	s := Scheduler{Authority: a, Nodes: n, Owner: "owner-a", LeaseDuration: time.Minute, RPCTimeout: time.Second}
+	did, err := s.Tick(t.Context())
+	if err != nil || !did || n.applies != 0 || n.reconciles != 0 || !a.released || a.settlement == nil ||
+		a.settlement.Command != nil || a.settlement.Fault == nil || *a.settlement.Fault != ports.ErrUnsupportedVersion {
+		t.Fatalf("incompatible node reached dispatch: did=%v err=%v calls=%+v settlement=%+v", did, err, n, a.settlement)
 	}
 }
 

@@ -122,3 +122,65 @@ func TestChildManifestGenerationReceiptRetainsHistory(t *testing.T) {
 		t.Fatalf("expected two manifests and one generation event: %v %v", rows, err)
 	}
 }
+
+func TestReadmissionReceiptIsAtomicWithNewRunAndPreservesLegacyResume(t *testing.T) {
+	for _, failReceipt := range []bool{false, true} {
+		name := "resume"
+		if failReceipt {
+			name = "receipt_fault"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, ctx, template := fixtureLocal(t)
+			child, manifest := manifestFixture(t, template)
+			legacy, err := s.CreateTask(ctx, ports.TaskCreation{Task: child})
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous := ports.RunID("run-00000000000000000000000000000071")
+			next := ports.RunID("run-00000000000000000000000000000072")
+			if err := s.write(ctx, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,kind,phase,outcome,error_code,created_at,settled_at)
+					VALUES(?,?,'initial','settled','blocked','MANUAL_REQUIRED',10,11)`, previous, legacy.Summary.Task.ID); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE tasks SET active_run_id=?,status='blocked' WHERE id=?`, previous, legacy.Summary.Task.ID); err != nil {
+					return err
+				}
+				if failReceipt {
+					_, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_readmission BEFORE INSERT ON events WHEN NEW.kind='dependency_manifest'
+						BEGIN SELECT RAISE(ABORT, 'injected receipt fault'); END`)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p := ports.RunPreparation{Task: child.Summary.Task, RunID: next, Kind: ports.RunResume,
+				ExpectedRowRevision: legacy.Revision, Frozen: legacy.Spec, Worktree: legacy.Worktree}
+			got, err := s.PrepareReadmittedChildRun(ctx, p, manifest, &previous)
+			row, active, readErr := s.WatchdogTarget(ctx, p.Task.ID)
+			if readErr != nil || active == nil {
+				t.Fatalf("active row %+v %+v %v", row, active, readErr)
+			}
+			if failReceipt {
+				if err == nil || active.Binding.RunID != previous || row.Revision != legacy.Revision {
+					t.Fatalf("failed write left new evidence: %+v %+v %v", row, active, err)
+				}
+				if _, err := s.Run(ctx, next); !record.Is(err, ports.ErrNotFound) {
+					t.Fatalf("new run survived receipt rollback: %v", err)
+				}
+				return
+			}
+			if err != nil || got.Binding.RunID != next || active.Binding.RunID != next {
+				t.Fatalf("historical resume was not admitted: %+v %v", got, err)
+			}
+			if err := s.VerifyChildManifest(ctx, row, manifest); err != nil {
+				t.Fatal(err)
+			}
+			old, err := s.Run(ctx, previous)
+			if err != nil || old.State != ports.RunSettled || old.FinishedAt == nil || old.FinishedAt.Unix() != 11 {
+				t.Fatalf("historical run was changed: %+v %v", old, err)
+			}
+		})
+	}
+}

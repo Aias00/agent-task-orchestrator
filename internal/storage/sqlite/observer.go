@@ -251,7 +251,7 @@ func watchdogBinding(ctx context.Context, tx *sql.Tx, t taskRow) (ports.TaskBind
 	err := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.parent_task_id'),
 		json_extract(detail_json,'$.child_name'),json_extract(detail_json,'$.generation') FROM events
 		WHERE task_id=? AND kind='dependency_manifest' AND json_extract(detail_json,'$.version')=1
-		AND json_extract(detail_json,'$.producer')='parent_admission'
+		AND json_extract(detail_json,'$.producer') IN ('parent_admission','parent_readmission')
 		AND json_extract(detail_json,'$.spec_sha256')=? AND json_extract(detail_json,'$.worktree')=?
 		AND json_extract(detail_json,'$.repo_key')=? AND json_extract(detail_json,'$.repo_root')=?
 		ORDER BY id DESC LIMIT 1`, binding.ID, t.Spec.Digest, t.Worktree.Path, binding.Repository.Key, binding.Repository.Root).Scan(&parent, &name, &generation)

@@ -195,10 +195,10 @@ func (n *Node) LegacyParent(ctx context.Context, b ports.NodeBinding, id ports.T
 	if op == "workflow_evidence" {
 		return n.legacyMemberEvidence(ctx, ex, payload)
 	}
-	if ex.Manifest.Base == "" {
-		return map[string]any{"state": "absent"}, nil
+	if op != "workflow_query" {
+		return nil, contract.Error(ports.ErrUsage, &id)
 	}
-	report, err := n.Parent.Backend.QueryChild(ctx, ex)
+	out, err := n.legacyWorkflowQuery(ctx, ex)
 	if err != nil {
 		return nil, err
 	}
@@ -209,27 +209,25 @@ func (n *Node) LegacyParent(ctx context.Context, b ports.NodeBinding, id ports.T
 	if after.Epoch != snap.Epoch || !after.Updated.Equal(snap.Updated) {
 		return nil, contract.Error(ports.ErrStaleRequest, &id)
 	}
-	out := record.Get[record.Object](record.Object{"report": report.Document}, "report")
-	if report.Run != nil {
-		run := report.Run
-		if report.State == "unknown" && run.Reason == nil {
-			_ = out.Set("error", ports.ErrExecutionUnknown)
-		}
-		_ = out.Set("run_outcome", run.Outcome)
-		_ = out.Set("run_error", run.Reason)
-		_ = out.Set("input_revision", report.Inputs.Covered)
-		if report.Product != nil && report.Product.InputSHA256 != nil {
-			_ = out.Set("input_material_sha256", report.Product.InputSHA256)
-		}
-		_ = out.Set("execution_policy", ports.ObserverOnly)
-		_ = out.Set("execution_deadline", nil)
+	recovery := out["recovery"]
+	doc, err := contract.Encode(out)
+	if err != nil {
+		return nil, err
 	}
-	if report.Product != nil {
-		_ = out.Set("product_id", report.Product.ID)
+	doc, err = publicLegacyWorkflowDocument(doc, ex.Frozen.Repo)
+	if err != nil {
+		return nil, err
 	}
-	delete(out, "dispatch_not_issued")
-	delete(out, "open_questions")
-	return out, nil
+	projected, err := record.Decode[record.Object](string(doc))
+	if err != nil {
+		return nil, err
+	}
+	if recovery != nil {
+		if err := projected.Set("recovery", recovery); err != nil {
+			return nil, err
+		}
+	}
+	return projected, nil
 }
 
 func (n *Node) legacyIntegrate(ctx context.Context, b ports.NodeBinding, f ports.ParentFence) (out ports.IntegrationManifest, err error) {

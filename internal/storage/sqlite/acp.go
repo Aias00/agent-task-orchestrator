@@ -573,3 +573,56 @@ func (s *Local) WithACPAck(ctx context.Context, d ports.ACPDispatch, stage strin
 	}
 	return e
 }
+
+// ACPReviewStatus projects only public receipt attributes, preferring an
+// unresolved review over a newer settled one as the historical reader did.
+func (s *Local) ACPReviewStatus(ctx context.Context, task ports.TaskID, liveRun *ports.RunID) (out map[string]any, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		r, err := scanACP(tx.QueryRowContext(ctx, "SELECT "+acpFields+" FROM acpx_reviews WHERE task_id=? ORDER BY "+acpUnresolved+" DESC,rowid DESC LIMIT 1", task))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out = map[string]any{"run_id": r.run, "round": r.round, "dispatch_recorded": r.dispatch != nil,
+			"group_cleanup": r.cleanup, "execution_cleanup_verified": r.closed,
+			"transport": nil, "cancel_requested": nil, "cancel_written": nil, "cancel_acknowledged": nil}
+		if r.member != "" {
+			out["member_id"] = r.member
+		}
+		delivery := "unsent"
+		if r.dispatch != nil {
+			delivery = "unknown"
+		}
+		if r.receipt == nil {
+			if liveRun != nil && *liveRun == r.run {
+				delivery = "pending"
+				if r.dispatch != nil {
+					delivery = "approval_recorded"
+				}
+			}
+		} else {
+			receipt, err := record.Decode[record.Object](*r.receipt)
+			if err != nil {
+				return err
+			}
+			switch v := record.Get[string](receipt, "delivery"); v {
+			case "unsent", "finished", "failed", "unknown":
+				delivery = v
+			default:
+				delivery = "unknown"
+			}
+			switch v := record.Get[string](receipt, "transport"); v {
+			case "not_dispatched", "response", "rpc_error", "no_response":
+				out["transport"] = v
+			}
+			for _, key := range []string{"cancel_requested", "cancel_written", "cancel_acknowledged"} {
+				out[key] = record.Get[*bool](receipt, key)
+			}
+		}
+		out["delivery"] = delivery
+		return nil
+	})
+	return
+}

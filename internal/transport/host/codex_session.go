@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 func verifyCodexSession(ctx context.Context, home, id string) (bool, error) {
@@ -85,4 +88,29 @@ func codexHeaderMatches(path, id string) bool {
 		} `json:"payload"`
 	}
 	return lines.Scan() && json.Unmarshal(lines.Bytes(), &h) == nil && h.Type == "session_meta" && h.Payload.ID == id
+}
+
+var submissionUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func SubmissionOrigin(ctx context.Context, caller ports.Caller) (ports.SubmissionOrigin, error) {
+	origin := ports.SubmissionOrigin{Kind: string(caller.Origin)}
+	if caller.Origin != ports.OriginCLI {
+		return origin, nil
+	}
+	kind := strings.ToLower(strings.TrimSpace(os.Getenv("ATO_SUBMISSION_KIND")))
+	thread := strings.ToLower(strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")))
+	switch {
+	case kind == "cursor":
+		origin.Kind = "cursor"
+	case kind == "agy" || kind == "" && os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "":
+		origin.Kind = "agy"
+	case kind == "codex" || kind == "" && thread != "":
+		origin.Kind = "codex"
+		if submissionUUID.MatchString(thread) {
+			if ok, _ := verifyCodexSession(ctx, privateHome("CODEX_HOME", ".codex"), thread); ok {
+				origin.SessionID = &thread
+			}
+		}
+	}
+	return origin, nil
 }
