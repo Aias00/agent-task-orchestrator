@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -16,7 +17,17 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
+func TestParentStopOwnedDescendants(t *testing.T) {
+	testParentStopOwnedDescendants(t)
+}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "--ato-fixture-go-session" {
+		if _, err := syscall.Setsid(); err == nil {
+			_ = syscall.Exec(os.Args[2], os.Args[2:], os.Environ())
+		}
+		os.Exit(1)
+	}
 	// Reenter the real command in a subprocess with an isolated working directory.
 	if len(os.Args) > 1 && os.Args[1] == "--ato-cli-fixture" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
