@@ -95,7 +95,7 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 		} else {
 			result = map[string]any{"stop_requested": true, "parent_task_id": p.Task.ID}
 		}
-	case ports.CommandResume, ports.CommandAccept, ports.CommandResolve:
+	case ports.CommandResume, ports.CommandAccept, ports.CommandResolve, ports.CommandRecheck:
 		var args struct {
 			Product    ports.ProductID  `json:"product_id"`
 			Run        ports.RunID      `json:"run_id"`
@@ -103,12 +103,14 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 			Input      ports.SHA256     `json:"input_sha256"`
 			Commit     ports.GitOID     `json:"commit"`
 			Evidence   string           `json:"evidence"`
+			ChecksOnly bool             `json:"checks_only"`
 		}
 		if json.Unmarshal(cmd.Arguments, &args) != nil {
 			err = contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 			break
 		}
-		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence)}
+		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence),
+			ChecksOnly: args.ChecksOnly}
 		if cmd.Kind == ports.CommandAccept {
 			ctl.Acceptance = &ports.AcceptanceBinding{ProductID: args.Product, RunID: args.Run, Generation: args.Generation, InputSHA256: args.Input}
 		}

@@ -318,7 +318,15 @@ func (s Service) target(ctx context.Context, caller ports.Caller, op ports.Opera
 }
 
 func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.ControlReceipt, error) {
-	var out ports.ControlReceipt
+	r, err := s.admitControl(ctx, caller, op, m, args)
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
+}
+
+func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.AdmissionReceipt, error) {
+	var out ports.AdmissionReceipt
 	b, p, ch, err := s.target(ctx, caller, op, m.Target, "")
 	if err != nil {
 		return out, err
@@ -335,11 +343,23 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 		return out, err
 	}
 	kind := ports.CommandKind(op)
+	for _, value := range s.ProtectedValues {
+		if kind.StandaloneMaintenance() && value != "" && documentHas(intent.Arguments, value) {
+			return out, contract.Error(ports.ErrUsage, &b.ID)
+		}
+	}
 	var r ports.AdmissionReceipt
 	if p != nil {
 		var name *string
 		if ch != nil {
 			name = &ch.Task.ChildName
+		}
+		if kind.StandaloneMaintenance() {
+			if kind != ports.CommandRecheck || ch != nil {
+				return out, contract.Error(ports.ErrParentTaskControl, &m.Target.TaskID)
+			}
+			name = &p.Final.Task.ChildName
+			intent.TaskID = &p.Final.Task.ID
 		}
 		r, err = s.Authority.EnqueueParentControl(ctx, ports.ParentControlAdmission{Request: intent, ParentID: p.Task.ID, ChildName: name, Kind: kind, Arguments: intent.Arguments})
 	} else {
@@ -356,7 +376,7 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 	if err != nil {
 		return out, err
 	}
-	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
+	return r, nil
 }
 
 func (s Service) Stop(ctx context.Context, c ports.Caller, q ports.Mutation) (ports.ControlReceipt, error) {
@@ -418,18 +438,6 @@ func (s Service) SetDrain(ctx context.Context, c ports.Caller, q ports.DrainRequ
 		return ports.RuntimeReport{}, err
 	}
 	return s.Authority.CommitClusterDrain(ctx, intent, q.Mode)
-}
-func (s Service) Recheck(_ context.Context, _ ports.Caller, q ports.RecheckRequest) (ports.ControlReceipt, error) {
-	return ports.ControlReceipt{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
-}
-func (s Service) Cleanup(_ context.Context, _ ports.Caller, q ports.CleanupRequest) (ports.ControlReceipt, error) {
-	return ports.ControlReceipt{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
-}
-func (s Service) Ask(_ context.Context, _ ports.Caller, q ports.AskRequest) (ports.Question, error) {
-	return ports.Question{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
-}
-func (s Service) SetReviewer(_ context.Context, _ ports.Caller, q ports.ReviewerRequest) (ports.ControlReceipt, error) {
-	return ports.ControlReceipt{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
 }
 func (s Service) Health(ctx context.Context, c ports.Caller) (ports.HealthView, error) {
 	return s.Authority.Health(ctx, c)

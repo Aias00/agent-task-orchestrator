@@ -66,15 +66,18 @@ type ResolveRequest struct {
 type RecheckRequest struct {
 	TaskID     TaskID
 	ChecksOnly bool
+	Key        *RequestKey
 }
 
 type CleanupRequest struct {
 	TaskID  TaskID
 	Confirm bool
+	Key     *RequestKey
 }
 
 type AskRequest struct {
 	TaskID       TaskID
+	Key          *RequestKey
 	Kind         string
 	Question     string
 	Reason       string
@@ -84,6 +87,7 @@ type AskRequest struct {
 
 type ReviewerRequest struct {
 	TaskID   TaskID
+	Key      *RequestKey
 	MemberID *string
 	Agent    AgentSelection
 	Evidence *string
@@ -355,6 +359,7 @@ type SubmissionOrigin struct {
 type Question struct {
 	ID           RequestID
 	TaskID       TaskID
+	Command      *CommandID `json:",omitempty"`
 	RunID        *RunID
 	Kind         string
 	Text         string

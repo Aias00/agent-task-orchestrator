@@ -23,6 +23,7 @@ type ExecutionHost interface {
 	ValidatePlacement(context.Context, ports.FrozenSpec, bool) error
 	ApplyControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument) (ports.ControlReceipt, error)
 	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID) (*ports.ControlReceipt, error)
+	PrepareRecheck(context.Context, ports.TaskRecord, bool) (ports.RunPreparation, error)
 	ReadEvidence(context.Context, ports.TaskBinding, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
 	ExportNodeArtifact(context.Context, ports.TaskBinding, ports.TaskID) (ports.ArtifactManifest, error)
 	// These write local grants only. Native delivery and its
@@ -245,6 +246,8 @@ func launchReceipt(t ports.ClusterTask, run ports.RunID) (ports.JSONDocument, er
 
 func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
 	switch c.Kind {
+	case ports.CommandRecheck:
+		return r.applyRecheck(ctx, t, c, before)
 	case ports.CommandSubmit, ports.CommandResume:
 		if before == nil {
 			return nil, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
@@ -302,6 +305,22 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 			return nil, err
 		}
 		return controlEnvelope(t, out)
+	case ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
+		if _, err := r.localTask(ctx, t); err != nil {
+			if missing(err) {
+				return failureReceipt(ports.ErrNotFound)
+			}
+			return nil, err
+		}
+		out, err := r.Host.ApplyControl(ctx, localBinding(t), c.Kind, c.ID, c.Principal, c.Payload)
+		if err != nil {
+			return settledMaintenanceError(err)
+		}
+		if c.Kind == ports.CommandAsk {
+			return appliedReceipt(out.Detail)
+		}
+		out.Task = publicTask(t.Task)
+		return controlEnvelope(t, out)
 	default:
 		return failureReceipt(ports.ErrUsage)
 	}
@@ -323,6 +342,8 @@ func controlEnvelope(t ports.ClusterTask, c ports.ControlReceipt) (ports.JSONDoc
 
 func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.ClusterTask, j ports.JournalEntry) (ports.EffectState, *ports.RunID, ports.JSONDocument, error) {
 	switch j.Command.Kind {
+	case ports.CommandRecheck:
+		return r.reconcileRecheck(ctx, t, j)
 	case ports.CommandSubmit, ports.CommandResume:
 		view, err := r.InspectStandalone(ctx, t)
 		if err != nil {
@@ -371,6 +392,22 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		if err != nil || receipt == nil {
 			return ports.EffectUnknown, nil, nil, err
 		}
+		data, err := controlEnvelope(t, *receipt)
+		return receipt.State, nil, data, err
+	case ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
+		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID)
+		if err != nil || receipt == nil {
+			return ports.EffectUnknown, nil, nil, err
+		}
+		if j.Command.Kind == ports.CommandAsk && receipt.State == ports.EffectApplied {
+			data, err := appliedReceipt(receipt.Detail)
+			return receipt.State, nil, data, err
+		}
+		if receipt.State == ports.EffectNotIssued {
+			data, err := failureReceipt(ports.ErrLaunchFailed)
+			return receipt.State, nil, data, err
+		}
+		receipt.Task = publicTask(t.Task)
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
 	default:

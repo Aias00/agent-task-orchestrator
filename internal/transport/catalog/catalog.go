@@ -1,7 +1,11 @@
 // Package catalog holds the shared operation, route, and scope manifest for transports.
 package catalog
 
-import "github.com/Aias00/agent-task-orchestrator/internal/ports"
+import (
+	"maps"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
 
 // Route binds an HTTP method and path pattern to a task operation.
 type Route struct {
@@ -41,6 +45,10 @@ var ClusterRoutes = []Route{
 	{"GET", "/api/v1/nodes", ports.OpNodes},
 	{"GET", "/api/v1/tasks/{task_id}/artifact", ports.OpArtifact},
 	{"GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", ports.OpArtifactRead},
+	{"POST", "/api/v1/tasks/{task_id}/recheck", ports.OpRecheck},
+	{"POST", "/api/v1/tasks/{task_id}/cleanup", ports.OpCleanup},
+	{"POST", "/api/v1/tasks/{task_id}/ask", ports.OpAsk},
+	{"POST", "/api/v1/tasks/{task_id}/reviewer", ports.OpSetReviewer},
 }
 
 // OperationMeta describes scope and MCP visibility for one operation.
@@ -57,7 +65,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpRecheck:       {ports.OpRecheck, ports.ScopeMaintain, "Recheck a retained verification run.", true, ""},
 	ports.OpCleanup:       {ports.OpCleanup, ports.ScopeMaintain, "Remove an eligible worktree.", true, ""},
 	ports.OpAsk:           {ports.OpAsk, ports.ScopeControl, "Record a human question.", true, ""},
-	ports.OpSetReviewer:   {ports.OpSetReviewer, ports.ScopeMaintain, "Set a local reviewer configuration.", true, ""},
+	ports.OpSetReviewer:   {ports.OpSetReviewer, ports.ScopeMaintain, "Configure the task's reviewer.", true, ""},
 	ports.OpRuntimeStatus: {ports.OpRuntimeStatus, ports.ScopeMaintain, "Read witnessed service identity, compatibility and drain inventory.", false, "ato_runtime_status"},
 	ports.OpRuntimeDrain:  {ports.OpRuntimeDrain, ports.ScopeMaintain, "Persist a runtime admission drain or reopen admission.", true, "ato_runtime_drain"},
 	ports.OpRepositories:  {ports.OpRepositories, ports.ScopeRead, "List repository aliases available to this principal.", false, "ato_repositories"},
@@ -88,6 +96,10 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 
 // Mutations lists operations with durable idempotency keys on the network.
 var Mutations = map[ports.Operation]bool{
+	ports.OpRecheck:      true,
+	ports.OpCleanup:      true,
+	ports.OpAsk:          true,
+	ports.OpSetReviewer:  true,
 	ports.OpRuntimeDrain: true,
 	ports.OpSubmit:       true,
 	ports.OpResume:       true,
@@ -98,6 +110,22 @@ var Mutations = map[ports.Operation]bool{
 	ports.OpResolve:      true,
 	ports.OpInputAdd:     true,
 	ports.OpReceiptAck:   true,
+}
+
+func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationMeta {
+	ops := maps.Clone(LocalOperations)
+	for op, meta := range LocalOperations {
+		if !ports.CommandKind(op).StandaloneMaintenance() {
+			continue
+		}
+		if authority != ports.ClusterAuthority {
+			delete(ops, op)
+			continue
+		}
+		meta.MCPTool = "ato_" + string(op)
+		ops[op] = meta
+	}
+	return ops
 }
 
 // RoutesFor returns the active HTTP routes for the configured operation set.

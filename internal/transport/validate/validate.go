@@ -9,6 +9,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -135,6 +136,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 	out := map[string]any{}
 	for k, v := range args {
 		out[k] = v
+	}
+	if ports.CommandKind(op).StandaloneMaintenance() {
+		return out, maintenanceArguments(op, out)
 	}
 	switch op {
 	case ports.OpRuntimeStatus:
@@ -367,6 +371,60 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 	}
 	return out, nil
+}
+
+func maintenanceArguments(op ports.Operation, args map[string]any) error {
+	if _, err := requireTask(args, "task_id"); err != nil {
+		return err
+	}
+	if _, err := requireKey(args, "request_id"); err != nil {
+		return err
+	}
+	allowed := map[string]bool{"task_id": true, "request_id": true}
+	switch op {
+	case ports.OpRecheck:
+		allowed["checks_only"] = true
+		if v, ok := args["checks_only"]; ok && v != true && v != false {
+			return usage()
+		}
+	case ports.OpCleanup:
+		allowed["confirm"] = true
+		if args["confirm"] != true {
+			return usage()
+		}
+	case ports.OpAsk, ports.OpSetReviewer:
+		allowed["kind"] = true
+		if _, err := requireText(args, "kind"); err != nil {
+			return err
+		}
+		var fields []string
+		if op == ports.OpAsk {
+			allowed["question"] = true
+			if _, err := requireText(args, "question"); err != nil {
+				return err
+			}
+			fields = []string{"reason", "continuation", "purpose_ref"}
+		} else {
+			fields = []string{"member_id", "model", "effort", "evidence"}
+		}
+		for _, key := range fields {
+			allowed[key] = true
+			if v, ok := args[key]; ok {
+				if _, ok := v.(string); !ok {
+					return usage()
+				}
+			}
+		}
+	}
+	for key, value := range args {
+		if !allowed[key] {
+			return usage()
+		}
+		if s, ok := value.(string); ok && (len(s) > 8192 || strings.ContainsRune(s, 0)) {
+			return usage()
+		}
+	}
+	return nil
 }
 
 func knownField(op ports.Operation, field string, localCLI bool) bool {

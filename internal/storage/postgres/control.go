@@ -92,6 +92,7 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		if e != nil {
 			return e
 		}
+		var commandPayload ports.JSONDocument
 		if w.Command != nil {
 			c := w.Command
 			prior, e := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE command_id=$1 AND task_id=$2 FOR UPDATE", c.ID, t.Task.ID))
@@ -101,6 +102,7 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			if c.TaskID != t.Task.ID || c.Version != prior.Version || c.Kind != prior.Kind || c.Digest != prior.Digest {
 				return record.Error(ports.ErrBindingChanged)
 			}
+			commandPayload = prior.Payload
 			switch c.State {
 			case ports.CommandUnknown, ports.CommandAcknowledged, ports.CommandFailed:
 			default:
@@ -146,8 +148,23 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		idle := snapshot.Execution.State == "idle" && snapshot.Execution.Verified
+		if c := w.Command; c != nil && c.Kind == ports.CommandRecheck && c.State == ports.CommandFailed &&
+			c.Version == t.Version && idle && snapshot.Execution.Stop {
+			var args struct {
+				PriorDesired string `json:"_prior_desired"`
+			}
+			if json.Unmarshal(commandPayload, &args) != nil {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			if args.PriorDesired == "stop" {
+				t.Desired = args.PriorDesired
+				if _, e = tx.Exec(ctx, "UPDATE ato_cluster.tasks SET desired='stop' WHERE task_id=$1", t.Task.ID); e != nil {
+					return e
+				}
+			}
+		}
 		var command *ports.CommandState
-		e = tx.QueryRow(ctx, `SELECT state FROM ato_cluster.commands WHERE task_id=$1 AND kind IN ('submit','resume','stop')
+		e = tx.QueryRow(ctx, `SELECT state FROM ato_cluster.commands WHERE task_id=$1 AND kind IN ('submit','resume','stop','recheck')
 			AND state IN ('pending','dispatch_unknown') ORDER BY seq LIMIT 1`, t.Task.ID).Scan(&command)
 		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 			return e
@@ -482,6 +499,9 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		return record.Error(ports.ErrUsage)
 	}
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		if err := s.pinTaskNode(ctx, tx, l.Node); err != nil {
+			return err
+		}
 		t, e := s.fence(ctx, tx, l.Lease, &l.Node)
 		if e != nil {
 			return e
@@ -492,6 +512,9 @@ func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, 
 		}
 		if c.Version != l.Version || (c.State != ports.CommandPending && c.State != ports.CommandUnknown && c.State != ports.CommandAcknowledged) {
 			return record.Error(ports.ErrLeaseLost)
+		}
+		if e = verifyMaintenanceNode(c, l.Node); e != nil {
+			return e
 		}
 		switch c.Kind {
 		case ports.CommandSubmit, ports.CommandResume:

@@ -1,0 +1,472 @@
+package integrationtests
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+)
+
+type maintenanceFixture struct {
+	*localFixture
+	node     *cluster.Node
+	rpc      cluster.RPCClient
+	spec     ports.FrozenSpec
+	launches []ports.RunPreparation
+	drop     bool
+}
+
+const fixtureNodeHost = "node.invalid"
+const fixtureNodeToken = "synthetic-controller-token-0123456789"
+const fixturePrincipalToken = "synthetic-principal-token-0123456789"
+
+func newMaintenanceNode(t *testing.T) *maintenanceFixture {
+	t.Helper()
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires temporary local Git worktrees")
+	}
+	f := &maintenanceFixture{localFixture: newLocal(t)}
+	must(t, os.MkdirAll(f.repo.Root, 0700))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(f.ctx, "git", append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid",
+			"-c", "core.hooksPath=/dev/null"}, args...)...)
+		cmd.Dir = f.repo.Root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--object-format=sha1")
+	git("commit", "--allow-empty", "-m", "base")
+	raw := json.RawMessage(`{"worker_contract":{"acceptance":[]}}`)
+	f.spec = ports.FrozenSpec{Repo: f.repo, Base: ports.GitOID(git("rev-parse", "HEAD")), Document: raw, Digest: contract.SHA256(raw)}
+	repo := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"),
+		FrozenSpec: func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) { return f.spec, nil }}
+	f.queries.Git, f.app.Worktrees, f.app.Products = repo, repo, repo
+	path := filepath.Join(f.root, "node", "journal.db")
+	must(t, sqlite.InitializeNode(f.ctx, path))
+	journal, err := sqlite.OpenNode(f.ctx, path, contract.Codec{}, false)
+	must(t, err)
+	t.Cleanup(func() { must(t, journal.Close()) })
+	binding, err := journal.BindNode(f.ctx, "fixture", "edge")
+	must(t, err)
+	h := &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &binding}
+	launch := launchFunc{launch: func(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
+		f.launches = append(f.launches, p)
+		identity, err := f.process.Identify(ctx, os.Getpid())
+		if err != nil {
+			return ports.LaunchReceipt{}, err
+		}
+		claim := ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity}
+		run, err := f.store.ClaimRun(ctx, claim)
+		if err != nil {
+			return ports.LaunchReceipt{}, err
+		}
+		row, err := f.store.Task(ctx, p.Task.ID)
+		if err != nil {
+			return ports.LaunchReceipt{}, err
+		}
+		_, err = f.store.SettleRun(ctx, ports.RunOutcome{Run: run.Binding, ExpectedRevision: row.Revision, State: "blocked"})
+		return ports.LaunchReceipt{State: ports.EffectApplied}, err
+	}}
+	f.node = &cluster.Node{Binding: binding, Journal: journal, Repositories: f.queries.Repos,
+		Runtime: cluster.LocalNodeRuntime{Store: f.store, Journal: journal, Git: repo, Host: h, Launcher: launch}}
+	handler := cluster.RPCHandler{Node: f.node, ControllerToken: fixtureNodeToken, AllowedHosts: map[string]bool{fixtureNodeHost: true}}
+	f.rpc = cluster.RPCClient{Cluster: binding.Cluster, Endpoints: map[ports.NodeID]cluster.NodeEndpoint{
+		binding.Node: {URL: "https://" + fixtureNodeHost, Token: fixtureNodeToken},
+	}, HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		wire := decode[struct{ Operation string }](t, body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if f.drop && wire.Operation == "apply" {
+			f.drop = false
+			return nil, errors.New("synthetic lost response after node settlement")
+		}
+		return w.Result(), nil
+	})}}
+	return f
+}
+
+func (f *maintenanceFixture) task() ports.ClusterTask {
+	b := f.node.Binding
+	return ports.ClusterTask{Task: ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo, Node: &b},
+		Spec: f.spec, RawSpec: f.spec.Document, Version: 1, Desired: "run",
+		Placement: ports.Placement{Node: b, Repo: f.repo.Alias, LocalTaskID: taskOne, Reserved: true}}
+}
+
+type maintenanceNodeAuthority struct {
+	cluster.NodeAuthority
+	task    ports.ClusterTask
+	command ports.CommandRecord
+	fences  int
+	before  func()
+}
+
+func (a *maintenanceNodeAuthority) WithTaskCommandFence(ctx context.Context, _ ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
+	a.fences++
+	if a.fences == 2 && a.before != nil {
+		a.before()
+	}
+	return fn(ctx, a.task, a.command)
+}
+
+func (a *maintenanceNodeAuthority) WithTaskCommandInputs(ctx context.Context, _ ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error) error {
+	return fn(ctx, a.task, a.command, nil)
+}
+
+func (a *maintenanceNodeAuthority) SettleCommand(_ context.Context, s ports.ClusterSettlement) error {
+	a.command = *s.Command
+	return nil
+}
+
+func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
+	f := newMaintenanceNode(t)
+	a := &maintenanceNodeAuthority{task: f.task()}
+	f.node.Authority = a
+	b := f.node.Binding
+	epoch := ports.Epoch(0)
+	apply := func(k ports.CommandKind, payload string, want ports.ErrorCode) ports.CommandRecord {
+		t.Helper()
+		epoch++
+		id, err := contract.NewID("command")
+		must(t, err)
+		args := json.RawMessage(payload)
+		sha, err := contract.ClusterCommandDigest(taskOne, string(k), a.task.Version, args)
+		must(t, err)
+		a.command = ports.CommandRecord{ID: ports.CommandID(id), TaskID: taskOne, Principal: "fixture", Kind: k, Version: a.task.Version,
+			Payload: args, Digest: sha, State: ports.CommandUnknown}
+		req := ports.LeaseCommand{Lease: ports.TaskLease{TaskID: taskOne, Owner: "fixture", Epoch: epoch}, Command: a.command.ID, Node: b, Version: a.command.Version}
+		if k == ports.CommandRecheck {
+			wrong := req
+			wrong.Node.Instance = "retired-incarnation"
+			_, err := f.rpc.Apply(f.ctx, b, wrong)
+			requireCode(t, err, ports.ErrNodeIdentityMismatch)
+		}
+		out, err := f.rpc.Apply(f.ctx, b, req)
+		must(t, err)
+		requireReply(t, decode[envelope.Result](t, out.Result), want)
+		again, err := f.rpc.Apply(f.ctx, b, req)
+		must(t, err)
+		if out.State != again.State || !bytes.Equal(out.Result, again.Result) {
+			t.Fatalf("%s retained receipt changed: %s vs %s", k, out.Result, again.Result)
+		}
+		return out
+	}
+	apply(ports.CommandSubmit, "{}", "")
+	apply(ports.CommandSetReviewer, `{"kind":"codex","model":"synthetic-review-model","effort":"low"}`, "")
+	row, err := f.store.Task(f.ctx, taskOne)
+	must(t, err)
+	if row.Reviewer == nil || row.Reviewer.Agent.Model == nil || *row.Reviewer.Agent.Model != "synthetic-review-model" {
+		t.Fatalf("reviewer was not configured: %+v", row.Reviewer)
+	}
+	apply(ports.CommandSetReviewer, `{"kind":"invalid"}`, ports.ErrInvalidSpec)
+	ask := apply(ports.CommandAsk, `{"kind":"confirm","question":"Proceed?","reason":"fixture"}`, "")
+	qid, err := contract.CommandQuestionID(ask.ID)
+	must(t, err)
+	questions, err := f.store.Questions(f.ctx, pointer(taskOne), nil)
+	must(t, err)
+	if len(questions) != 1 || questions[0].ID != qid || questions[0].RunID == nil || *questions[0].RunID != f.launches[0].RunID {
+		t.Fatalf("ask did not retain exactly one run-bound question: %+v", questions)
+	}
+	apply(ports.CommandRecheck, `{"checks_only":true}`, ports.ErrNotResumable)
+	apply(ports.CommandAnswer, `{"question_id":"`+string(qid)+`","answer":"Proceed"}`, "")
+	a.task.Version++
+	apply(ports.CommandRecheck, `{"checks_only":true}`, "")
+	if len(f.launches) != 2 || f.launches[1].Kind != ports.RunRecheck || !f.launches[1].ChecksOnly || !f.launches[1].VerificationOnly {
+		t.Fatalf("recheck did not launch exactly one verification-only run: %+v", f.launches)
+	}
+	epoch++
+	a.fences = 0
+	a.before = func() {
+		a.task.Version++
+		a.task.Desired = "stop"
+	}
+	id, err := contract.NewID("command")
+	must(t, err)
+	payload := json.RawMessage(`{"kind":"confirm","question":"Stale generation"}`)
+	digest, err := contract.ClusterCommandDigest(taskOne, string(ports.CommandAsk), a.task.Version, payload)
+	must(t, err)
+	a.command = ports.CommandRecord{ID: ports.CommandID(id), TaskID: taskOne, Principal: "fixture", Kind: ports.CommandAsk, Version: a.task.Version,
+		Payload: payload, Digest: digest, State: ports.CommandUnknown}
+	stale := ports.LeaseCommand{Lease: ports.TaskLease{TaskID: taskOne, Owner: "fixture", Epoch: epoch}, Command: a.command.ID, Node: b, Version: a.command.Version}
+	_, err = f.rpc.Apply(f.ctx, b, stale)
+	requireCode(t, err, ports.ErrStaleRequest)
+	stale.Lease.Epoch++
+	reconciled, err := f.rpc.Apply(f.ctx, b, stale)
+	must(t, err)
+	requireReply(t, decode[envelope.Result](t, reconciled.Result), ports.ErrLaunchFailed)
+	questions, err = f.store.Questions(f.ctx, pointer(taskOne), nil)
+	must(t, err)
+	if len(questions) != 1 {
+		t.Fatalf("stale maintenance published a question: %+v", questions)
+	}
+	epoch = stale.Lease.Epoch
+	apply(ports.CommandStop, "{}", "")
+	dirty := filepath.Join(row.Worktree.Path, "untracked.txt")
+	must(t, os.WriteFile(dirty, []byte("preserve me"), 0600))
+	apply(ports.CommandCleanup, `{"confirm":false}`, ports.ErrUsage)
+	apply(ports.CommandCleanup, `{"confirm":true}`, ports.ErrCleanupBlocked)
+	if _, err := os.Stat(dirty); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.Remove(dirty))
+	apply(ports.CommandCleanup, `{"confirm":true}`, "")
+	row, err = f.store.Task(f.ctx, taskOne)
+	must(t, err)
+	if _, err := os.Stat(row.Worktree.Path); row.WorktreeState != "removed" || !os.IsNotExist(err) {
+		t.Fatalf("cleanup did not remove the exact checkout: %s, %v", row.WorktreeState, err)
+	}
+}
+
+func maintenanceMCP(t *testing.T, h http.Handler, ctx context.Context, token, method string, params map[string]any) json.RawMessage {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	must(t, err)
+	req := request(ctx, http.MethodPost, "/mcp", string(body), "")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	var msg struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	must(t, json.Unmarshal(w.Body.Bytes(), &msg))
+	if w.Code != http.StatusOK || len(msg.Result) == 0 || len(msg.Error) != 0 {
+		t.Fatalf("MCP %s HTTP %d: %s", method, w.Code, w.Body)
+	}
+	return msg.Result
+}
+
+func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
+	pool, ctx := privatePostgres(t)
+	f := newMaintenanceNode(t)
+	b := f.node.Binding
+	config := filepath.Join(f.root, "controller.json")
+	must(t, os.WriteFile(config, []byte(`{
+		"cluster_id":"fixture","dsn_env":"ATO_CLUSTER_FIXTURE_DSN","stdio_principal":"fixture","allowed_hosts":["fixture.invalid"],
+		"nodes":{"edge":{"url":"https://node.invalid","token_env":"ATO_CLUSTER_FIXTURE_NODE_TOKEN","repositories":["demo"],"capacity":2}},
+		"principals":{"fixture":{"token_env":"ATO_SERVER_TOKEN_FIXTURE","scopes":["read","control","maintain"],"grants":{"edge":["demo"]}}}
+	}`), 0600))
+	t.Setenv("ATO_CLUSTER_FIXTURE_DSN", pool.Config().ConnString())
+	t.Setenv("ATO_CLUSTER_FIXTURE_NODE_TOKEN", fixtureNodeToken)
+	t.Setenv("ATO_SERVER_TOKEN_FIXTURE", fixturePrincipalToken)
+	runCLI := func(action string, args ...string) envelope.Result {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		argv := append([]string{"cluster", action, "--config", config}, args...)
+		code := cli.Run(ctx, cli.Options{Out: &stdout, Err: &stderr}, argv)
+		got := decode[envelope.Result](t, stdout.Bytes())
+		if code == 0 != got.OK {
+			t.Fatalf("%s exited %d: %s %s", action, code, stdout.String(), stderr.String())
+		}
+		return got
+	}
+	requireReply(t, runCLI("init"), "")
+	var policy ports.JSONDocument
+	var policySHA ports.SHA256
+	must(t, pool.QueryRow(ctx, "SELECT policy,policy_sha256 FROM ato_cluster.meta").Scan(&policy, &policySHA))
+	tokenSHA := contract.SHA256([]byte(fixtureNodeToken))
+	a := &postgres.Store{Pool: pool, Cluster: b.Cluster, Policy: policy, PolicySHA: policySHA, Codec: contract.Codec{},
+		Nodes: map[ports.NodeID]postgres.NodeConfig{b.Node: {Capacity: 2, Repositories: []ports.RepoAlias{f.repo.Alias}, TokenSHA: tokenSHA}}}
+	now := time.Now().UTC()
+	must(t, a.BindNodeHeartbeat(ctx, ports.NodeObservation{Binding: b, Capacity: 2, Repositories: []ports.RepoAlias{f.repo.Alias},
+		ObservedAt: &now, Ready: true, Current: true, Runtime: &ports.RuntimeInstance{Binding: &b,
+			Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}},
+		[]ports.Repository{f.repo}, tokenSHA))
+	f.node.Authority = a
+	grants := map[ports.PrincipalID]cluster.PrincipalGrant{}
+	principals := map[ports.PrincipalID]auth.Principal{}
+	for _, actor := range []auth.Principal{
+		{Name: "fixture", Token: fixturePrincipalToken, Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true, ports.ScopeMaintain: true}},
+		{Name: "human", Token: "synthetic-human-token-0123456789", Scopes: map[ports.Scope]bool{ports.ScopeHuman: true}},
+		{Name: "reader", Token: "synthetic-reader-token-0123456789", Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
+		{Name: "elsewhere", Token: "synthetic-elsewhere-token-0123456789", Scopes: map[ports.Scope]bool{ports.ScopeMaintain: true}},
+	} {
+		repos := map[ports.RepoAlias]bool{"demo": actor.Name != "elsewhere"}
+		actor.Authority, actor.Repos = ports.ClusterAuthority, repos
+		grants[actor.Name] = cluster.PrincipalGrant{Scopes: actor.Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{b.Node: repos}}
+		principals[actor.Name] = actor
+	}
+	service, scheduler, err := cluster.NewController(a, a, a, f.rpc, grants, "test-scheduler", time.Minute, 5*time.Second)
+	must(t, err)
+	tick := func() {
+		t.Helper()
+		did, err := scheduler.Tick(ctx)
+		must(t, err)
+		if !did {
+			t.Fatal("scheduler did not claim the pending command")
+		}
+	}
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Authorizer: service.Auth}}
+	handler := (&rest.Service{Gateway: gw, Config: auth.Config{Principals: principals,
+		AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20},
+		Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+	post := func(actor ports.PrincipalID, route, body, key string) envelope.Result {
+		t.Helper()
+		req := request(ctx, http.MethodPost, "/api/v1/tasks/"+string(taskOne)+"/"+route, body, key)
+		req.Header.Set("Authorization", "Bearer "+principals[actor].Token)
+		return replyFrom(t, handler, req)
+	}
+	task := f.task()
+	_, err = a.AdmitCommand(ctx, ports.ClusterAdmission{Kind: ports.CommandSubmit, Task: task.Task, Frozen: &task,
+		Request: ports.RequestIntent{Operation: ports.OpSubmit, Key: "seed", Digest: contract.SHA256([]byte("seed")),
+			Caller: auth.NetworkCaller(principals["fixture"], ports.OriginCLI, ports.ClusterAuthority)}})
+	must(t, err)
+	tick()
+
+	list := maintenanceMCP(t, handler, ctx, principals["reader"].Token, "tools/list", nil)
+	if bytes.Contains(list, []byte(`"ato_ask"`)) || bytes.Contains(list, []byte(`"ato_recheck"`)) ||
+		bytes.Contains(list, []byte(`"ato_cleanup"`)) || bytes.Contains(list, []byte(`"ato_set_reviewer"`)) {
+		t.Fatalf("read-only MCP advertised mutations: %s", list)
+	}
+	requireReply(t, post("reader", "cleanup", `{"confirm":true}`, "forbidden"), ports.ErrForbidden)
+	requireReply(t, post("elsewhere", "recheck", `{}`, "hidden"), ports.ErrNotFound)
+	requireReply(t, post("fixture", "cleanup", `{}`, "unconfirmed"), ports.ErrUsage)
+	requireReply(t, post("fixture", "reviewer", `{"kind":"codex","sandbox":"workspace-write"}`, "sandbox"), ports.ErrUsage)
+	requireReply(t, post("fixture", "recheck", `{}`, ""), ports.ErrUsage)
+	requireReply(t, post("fixture", "recheck", `{"generation":1}`, "caller-generation"), ports.ErrUsage)
+
+	command := runCLI("set-reviewer", "--task-id", string(taskOne), "--request-id", "reviewer", "--kind", "codex", "--model", "synthetic-review-model")
+	requireReply(t, command, "")
+	f.drop = true
+	tick()
+	fixtureArgs := map[string]any{"request_id": "ask", "task_id": taskOne, "kind": "confirm", "question": "Proceed?"}
+	content := maintenanceMCP(t, handler, ctx, principals["fixture"].Token, "tools/call",
+		map[string]any{"name": "ato_ask", "arguments": fixtureArgs})
+	called := decode[struct {
+		StructuredContent envelope.Result `json:"structuredContent"`
+	}](t, content)
+	requireReply(t, called.StructuredContent, "")
+	row, err := f.store.Task(ctx, taskOne)
+	must(t, err)
+	if row.Reviewer == nil {
+		t.Fatal("lost reply discarded the committed reviewer change")
+	}
+	askBody := `{"kind":"confirm","question":"Proceed?"}`
+	ask := post("fixture", "ask", askBody, "ask")
+	requireReply(t, ask, "")
+	requireReply(t, post("fixture", "ask", `{"kind":"confirm","question":"Different"}`, "ask"), ports.ErrRequestConflict)
+	if !bytes.Equal(called.StructuredContent.Data, ask.Data) {
+		t.Fatalf("MCP and REST returned different command identities: %s vs %s", called.StructuredContent.Data, ask.Data)
+	}
+	tick()
+	ask = post("fixture", "ask", askBody, "ask")
+	requireReply(t, ask, "")
+	answer := decode[struct {
+		ID    ports.RequestID `json:"request_id"`
+		State string          `json:"state"`
+	}](t, ask.Data)
+	if answer.State != "open" || !contract.ValidID(string(answer.ID), "request") {
+		t.Fatalf("ask did not report the observed question: %s", ask.Data)
+	}
+	requireReply(t, post("fixture", "recheck", `{"checks_only":true}`, "open-question"), "")
+	tick()
+	requireReply(t, post("fixture", "recheck", `{"checks_only":true}`, "open-question"), ports.ErrNotResumable)
+	requireReply(t, post("human", "questions/"+string(answer.ID)+"/answer", `{"answer":"Proceed"}`, "answer"), "")
+	tick()
+	requireReply(t, post("fixture", "recheck", `{"checks_only":true}`, "checks-only"), "")
+	tick()
+	recheck := post("fixture", "recheck", `{"checks_only":true}`, "checks-only")
+	requireReply(t, recheck, "")
+	if receipt := decode[ports.ControlReceipt](t, recheck.Data); receipt.RunID == nil || !f.launches[len(f.launches)-1].ChecksOnly || len(f.launches) != 2 {
+		t.Fatalf("wrong recheck receipt or launch: %+v, %v", receipt, f.launches)
+	}
+	requireReply(t, runCLI("stop", "--task-id", string(taskOne), "--request-id", "stop"), "")
+	tick()
+	requireReply(t, runCLI("cleanup", "--task-id", string(taskOne), "--request-id", "cleanup", "--confirm"), "")
+	tick()
+	requireReply(t, post("fixture", "cleanup", `{"confirm":true}`, "cleanup"), "")
+	row, err = f.store.Task(ctx, taskOne)
+	must(t, err)
+	if row.WorktreeState != "removed" {
+		t.Fatalf("cleanup did not reach the pinned worktree: %s", row.WorktreeState)
+	}
+}
+
+type askTransportRecorder struct {
+	ports.TaskCommands
+	caller ports.Caller
+	ask    ports.AskRequest
+	calls  int
+}
+
+func (r *askTransportRecorder) Ask(_ context.Context, c ports.Caller, q ports.AskRequest) (ports.Question, error) {
+	r.caller, r.ask = c, q
+	r.calls++
+	return ports.Question{TaskID: q.TaskID, State: "pending"}, nil
+}
+
+func TestClusterMaintenanceTransportScope(t *testing.T) {
+	isolated(t)
+	recorder := &askTransportRecorder{}
+	cfg := auth.Config{Principals: map[ports.PrincipalID]auth.Principal{
+		"controller": {Name: "controller", Token: fixturePrincipalToken, Authority: ports.ClusterAuthority, Scopes: map[ports.Scope]bool{ports.ScopeControl: true}},
+		"reader":     {Name: "reader", Token: "reader-token", Authority: ports.ClusterAuthority, Scopes: map[ports.Scope]bool{ports.ScopeRead: true}},
+		"local":      {Name: "local", Token: "fixture-token", Authority: ports.LocalAuthority, Scopes: map[ports.Scope]bool{ports.ScopeControl: true}},
+	}, AllowedHosts: map[string]bool{"fixture.invalid": true}, MaxBodyBytes: 1 << 20}
+	handler := (&rest.Service{Gateway: &gateway.Gateway{Backend: gateway.Backend{Commands: recorder}}, Config: cfg,
+		Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+	args := map[string]any{"request_id": "stable-key", "task_id": taskOne, "kind": "confirm", "question": "Proceed?"}
+	result := maintenanceMCP(t, handler, t.Context(), fixturePrincipalToken, "tools/call", map[string]any{"name": "ato_ask", "arguments": args})
+	called := decode[struct {
+		StructuredContent envelope.Result `json:"structuredContent"`
+	}](t, result)
+	requireReply(t, called.StructuredContent, "")
+	if recorder.calls != 1 || recorder.caller.Origin != ports.OriginMCP || recorder.ask.Key == nil || *recorder.ask.Key != "stable-key" ||
+		recorder.ask.TaskID != taskOne || recorder.ask.Question != "Proceed?" {
+		t.Fatalf("wrong typed MCP request: %+v %+v", recorder.caller, recorder.ask)
+	}
+	for _, actor := range []ports.PrincipalID{"reader", "local"} {
+		result := maintenanceMCP(t, handler, t.Context(), cfg.Principals[actor].Token, "tools/list", nil)
+		if bytes.Contains(result, []byte(`"ato_ask"`)) {
+			t.Fatalf("%s advertised the writable cluster tool: %s", actor, result)
+		}
+	}
+	path := "/api/v1/tasks/" + string(taskOne) + "/ask"
+	post := func(token, key string) envelope.Result {
+		req := request(t.Context(), http.MethodPost, path, `{"kind":"confirm","question":"Proceed?"}`, key)
+		req.Header.Set("Authorization", "Bearer "+token)
+		return replyFrom(t, handler, req)
+	}
+	requireReply(t, post("reader-token", "stable-key"), ports.ErrForbidden)
+	requireReply(t, post("fixture-token", "stable-key"), ports.ErrNotFound)
+	requireReply(t, post(fixturePrincipalToken, ""), ports.ErrUsage)
+	requireReply(t, post(fixturePrincipalToken, "stable-key"), "")
+	if recorder.calls != 2 || recorder.caller.Origin != ports.OriginREST {
+		t.Fatalf("unexpected REST dispatch: calls=%d origin=%s", recorder.calls, recorder.caller.Origin)
+	}
+}
