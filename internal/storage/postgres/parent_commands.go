@@ -1,0 +1,267 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/jackc/pgx/v5"
+)
+
+const parentCommandFields = `id,workflow_id,seq,operation,principal,arguments,state,result`
+
+func scanParentCommand(row pgx.Row) (out ports.ParentCommand, err error) {
+	err = row.Scan(&out.ID, &out.ParentID, &out.Sequence, &out.Kind, &out.Principal, &out.Arguments, &out.State, &out.Result)
+	if err != nil {
+		return
+	}
+	m, err := record.Decode[record.Object](string(out.Arguments))
+	if err != nil {
+		return out, err
+	}
+	out.Target = ports.ParentFence{ParentID: out.ParentID, ChildName: record.Get[string](m, "node_id"),
+		ControlEpoch: record.Get[ports.Epoch](m, "_control_epoch"), Generation: record.Get[ports.Generation](m, "_generation"),
+		RunID: record.Get[*ports.RunID](m, "_run_id"), ManifestSHA: record.Get[*ports.SHA256](m, "_input_sha256")}
+	return
+}
+
+func (s *Store) parentAdmission(ctx context.Context, tx pgx.Tx, data json.RawMessage) (out ports.AdmissionReceipt, err error) {
+	out.Data = data
+	var dto struct {
+		Parent  ports.TaskID    `json:"parent_task_id"`
+		Command ports.CommandID `json:"command_id"`
+	}
+	if json.Unmarshal(data, &dto) != nil || dto.Parent == "" || dto.Command == "" {
+		return out, record.Error(ports.ErrStateCorrupt)
+	}
+	p, e := s.parent(ctx, tx, dto.Parent, false)
+	if e != nil {
+		return out, e
+	}
+	c, e := scanParentCommand(tx.QueryRow(ctx, "SELECT "+parentCommandFields+" FROM ato_cluster.workflow_commands WHERE workflow_id=$1 AND id=$2", dto.Parent, dto.Command))
+	if e != nil {
+		return out, e
+	}
+	out.Task = p.Task
+	if c.Target.ChildName != "" {
+		child, e := p.Child(c.Target.ChildName)
+		if e != nil {
+			return out, e
+		}
+		out.Task = child.Task
+	}
+	out.Command = ports.CommandRecord{ID: c.ID, TaskID: out.Task.ID, Sequence: c.Sequence, Kind: c.Kind, Principal: c.Principal,
+		Version: int64(c.Target.ControlEpoch), Payload: c.Arguments, State: c.State, Result: c.Result}
+	return out, nil
+}
+
+func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlAdmission) (out ports.AdmissionReceipt, err error) {
+	if ports.Operation(a.Kind) != a.Request.Operation || a.ParentID == "" {
+		return out, record.Error(ports.ErrBindingChanged)
+	}
+	switch a.Kind {
+	case ports.CommandResume, ports.CommandStop, ports.CommandAnswer, ports.CommandAccept, ports.CommandRecover, ports.CommandResolve:
+	default:
+		return out, record.Error(ports.ErrUsage)
+	}
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		if e := s.requestLock(ctx, tx, a.Request); e != nil {
+			return e
+		}
+		doc, e := s.request(ctx, tx, a.Request)
+		if e != nil {
+			return e
+		}
+		if doc != nil {
+			out, e = s.parentAdmission(ctx, tx, doc)
+			out.Replay = true
+			return e
+		}
+		if a.Kind == ports.CommandResume {
+			if e = requireAdmission(ctx, tx); e != nil {
+				return e
+			}
+		}
+		p, e := s.parent(ctx, tx, a.ParentID, true)
+		if e != nil {
+			return e
+		}
+		args := record.Object{}
+		if len(a.Arguments) > 0 && (json.Unmarshal(a.Arguments, &args) != nil || args == nil) {
+			return record.Error(ports.ErrInvalidJSON)
+		}
+		for _, reserved := range []string{"_control_epoch", "_generation", "_run_id", "_input_sha256", "node_id"} {
+			delete(args, reserved)
+		}
+		target := p.Task.ID
+		if a.ChildName != nil {
+			c, e := p.Child(*a.ChildName)
+			if e != nil {
+				return e
+			}
+			target = c.Task.ID
+			if e = args.Set("node_id", *a.ChildName); e != nil {
+				return e
+			}
+			if e = args.Set("_generation", c.Generation); e != nil {
+				return e
+			}
+			switch a.Kind {
+			case ports.CommandAnswer, ports.CommandResume, ports.CommandResolve, ports.CommandRecover:
+				if e = args.Set("_run_id", c.RunID); e != nil {
+					return e
+				}
+				manifest := p.Nodes[*a.ChildName]["manifest"]
+				if len(manifest) == 0 {
+					manifest = json.RawMessage("null")
+				}
+				m, e := s.Codec.CanonicalJSON(manifest)
+				if e != nil {
+					return e
+				}
+				if e = args.Set("_input_sha256", record.Digest(m)); e != nil {
+					return e
+				}
+			}
+		} else if a.Kind != ports.CommandStop && a.Kind != ports.CommandResume {
+			return record.Error(ports.ErrUsage)
+		}
+		if a.Kind == ports.CommandStop {
+			if a.ChildName != nil {
+				return record.Error(ports.ErrUsage)
+			}
+			if e = changed(ctx, tx, ports.ErrStaleRequest, `UPDATE ato_cluster.workflows SET stop_requested=true,control_epoch=control_epoch+1
+				WHERE id=$1 AND control_epoch=$2`, p.Task.ID, p.Epoch); e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, `UPDATE ato_cluster.workflow_commands SET state='superseded' WHERE workflow_id=$1 AND operation='resume'
+				AND state IN ('pending','executing','unknown')`, p.Task.ID); e != nil {
+				return e
+			}
+			p.Epoch++
+		}
+		if e = args.Set("_control_epoch", p.Epoch); e != nil {
+			return e
+		}
+		d, e := record.JSON(args)
+		if e != nil {
+			return e
+		}
+		id, e := record.ID("command")
+		if e != nil {
+			return e
+		}
+		if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.workflow_commands(id,workflow_id,operation,principal,arguments) VALUES($1,$2,$3,$4,$5::jsonb)",
+			id, p.Task.ID, a.Kind, a.Request.Caller.Principal, d); e != nil {
+			return e
+		}
+		receipt, e := record.JSON(map[string]any{"task_id": target, "parent_task_id": p.Task.ID, "command_id": id, "dispatch": "pending", "operation": a.Kind})
+		if e != nil {
+			return e
+		}
+		if e = s.saveRequest(ctx, tx, a.Request, receipt); e != nil {
+			return e
+		}
+		out, e = s.parentAdmission(ctx, tx, record.Document(receipt))
+		return e
+	})
+	if err != nil {
+		return ports.AdmissionReceipt{}, err
+	}
+	return
+}
+
+func (s *Store) ParentCommandHistory(ctx context.Context, id ports.TaskID, p ports.InputPage) (out ports.Page[ports.ParentCommand], err error) {
+	cursor, limit, e := pageArgs(p)
+	if e != nil {
+		return out, e
+	}
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		rows, e := tx.Query(ctx, "SELECT "+parentCommandFields+" FROM ato_cluster.workflow_commands WHERE workflow_id=$1 AND seq>$2 ORDER BY seq LIMIT $3", id, cursor, limit+1)
+		if e != nil {
+			return e
+		}
+		out.Items, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.ParentCommand, error) { return scanParentCommand(row) })
+		if e != nil {
+			return e
+		}
+		if len(out.Items) > limit {
+			out.Items = out.Items[:limit]
+			out.HasMore = true
+			out.NextCursor = &out.Items[limit-1].Sequence
+		}
+		return nil
+	})
+	return
+}
+
+func (s *Store) BeginParentCommand(ctx context.Context, f ports.ParentFence) (out *ports.ParentCommand, err error) {
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		p, e := s.parentFence(ctx, tx, f, true)
+		if e != nil {
+			return e
+		}
+		cmd, e := scanParentCommand(tx.QueryRow(ctx, "SELECT "+parentCommandFields+` FROM ato_cluster.workflow_commands
+			WHERE workflow_id=$1 AND state IN ('pending','executing','unknown')
+			ORDER BY (operation='recover') DESC,(operation='stop') DESC,seq LIMIT 1 FOR UPDATE`, p.Task.ID))
+		if errors.Is(e, pgx.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		if e = changed(ctx, tx, ports.ErrLeaseLost, `UPDATE ato_cluster.workflow_commands SET state='executing' WHERE id=$1 AND workflow_id=$2 AND state=$3`,
+			cmd.ID, p.Task.ID, cmd.State); e != nil {
+			return e
+		}
+		cmd.Target.Owner, cmd.Target.Fence = f.Owner, f.Fence
+		out = &cmd
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return
+}
+
+func (s *Store) SettleParentCommand(ctx context.Context, f ports.ParentFence, c ports.ParentCommand) error {
+	if c.ParentID != f.ParentID || !json.Valid(c.Result) {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	switch c.State {
+	case ports.CommandAcknowledged, ports.CommandFailed, ports.ParentCommandUnknown:
+	default:
+		return record.Error(ports.ErrUsage)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		p, e := s.parentFence(ctx, tx, f, true)
+		if e != nil {
+			return e
+		}
+		prior, e := scanParentCommand(tx.QueryRow(ctx, "SELECT "+parentCommandFields+" FROM ato_cluster.workflow_commands WHERE workflow_id=$1 AND id=$2 FOR UPDATE", p.Task.ID, c.ID))
+		if e != nil {
+			return e
+		}
+		if prior.Kind != c.Kind || prior.Sequence != c.Sequence || prior.Principal != c.Principal || prior.Target.ControlEpoch != c.Target.ControlEpoch ||
+			prior.Target.Generation != c.Target.Generation || prior.Target.ChildName != c.Target.ChildName ||
+			!record.Equal(prior.Target.RunID, c.Target.RunID) || !record.Equal(prior.Target.ManifestSHA, c.Target.ManifestSHA) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		if prior.State != ports.CommandExecuting {
+			if prior.State != c.State {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			var same bool
+			if e = tx.QueryRow(ctx, "SELECT $1::jsonb IS NOT DISTINCT FROM $2::jsonb", string(c.Result), record.Value(prior.Result)).Scan(&same); e != nil {
+				return e
+			}
+			if !same {
+				return record.Error(ports.ErrRequestConflict)
+			}
+			return nil
+		}
+		return changed(ctx, tx, ports.ErrLeaseLost, "UPDATE ato_cluster.workflow_commands SET state=$1,result=$2::jsonb WHERE id=$3 AND state='executing'", c.State, string(c.Result), c.ID)
+	})
+}
