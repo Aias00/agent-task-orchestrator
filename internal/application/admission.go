@@ -211,6 +211,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		return out, api(ports.ErrUsage)
 	}
 	args := map[string]any{}
+	if req.Automatic {
+		args["automatic"] = true
+	}
 	if req.LegacyTimeoutSeconds != nil {
 		if trustedLocal(c) {
 			args["timeout_seconds"] = strconv.FormatInt(*req.LegacyTimeoutSeconds, 10)
@@ -227,6 +230,32 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
+		if req.Automatic {
+			if t.Stop {
+				return api(ports.ErrStopped)
+			}
+			if t.Summary.State != "blocked" {
+				return api(ports.ErrNotResumable)
+			}
+			witness, ok := a.Rows.(interface {
+				RuntimeIdle(context.Context, ports.TaskID, *ports.RunID) (bool, error)
+			})
+			if !ok {
+				return api(ports.ErrUnsupportedCapability)
+			}
+			id := t.Summary.Task.ID
+			run, err := a.Rows.ActiveRunID(ctx, id)
+			if err != nil {
+				return err
+			}
+			idle, err := witness.RuntimeIdle(ctx, id, run)
+			if err != nil {
+				return err
+			}
+			if !idle {
+				return api(ports.ErrExecutionUnknown)
+			}
+		}
 		if t.Worktree == nil || t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input" {
 			return api(ports.ErrNotResumable)
 		}

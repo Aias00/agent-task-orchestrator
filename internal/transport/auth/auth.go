@@ -23,7 +23,7 @@ type Principal struct {
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
-	meta, ok := catalog.LocalOperations[op]
+	meta, ok := catalog.Metadata(op)
 	if !ok {
 		return false
 	}

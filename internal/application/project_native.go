@@ -15,6 +15,8 @@ type NativeProjectTasks struct {
 	Backend    NativeProjectSubmission
 	Reload     func(context.Context, ports.Caller) (context.Context, error)
 	SharedRead ProjectEvidenceGrant
+	Queries    ports.TaskQueries
+	Commands   ports.TaskCommands
 }
 
 type NativeProjectSubmission interface {
@@ -95,6 +97,33 @@ func (a NativeProjectTasks) Lookup(ctx context.Context, c ports.Caller, request 
 		return nil, api(ports.ErrUnsupportedCapability)
 	}
 	return a.Backend.LookupProjectSubmission(ctx, c, request)
+}
+
+func (a NativeProjectTasks) TriggerStatus(ctx context.Context, caller ports.Caller, target ports.TaskTarget) (ports.StatusView, error) {
+	if a.Queries == nil {
+		return ports.StatusView{}, api(ports.ErrUnsupportedCapability)
+	}
+	ctx, err := a.taskContext(ctx, caller)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if authority, ok := a.Backend.(interface {
+		TriggerStatus(context.Context, ports.Caller, ports.TaskTarget) (ports.StatusView, error)
+	}); ok {
+		return authority.TriggerStatus(ctx, caller, target)
+	}
+	return a.Queries.Status(ctx, caller, ports.StatusRequest{Target: target})
+}
+
+func (a NativeProjectTasks) TriggerResume(ctx context.Context, caller ports.Caller, request ports.ResumeRequest) (ports.ControlReceipt, error) {
+	if a.Commands == nil || !request.Automatic || request.Key == nil {
+		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
+	ctx, err := a.taskContext(ctx, caller)
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	return a.Commands.Resume(ctx, caller, request)
 }
 
 func requireSubmissionRepository(actual ports.Repository, expected *ports.Repository) error {
@@ -200,4 +229,75 @@ func (a *Local) LookupProjectSubmission(ctx context.Context, c ports.Caller, q p
 	}
 	binding.Owner = c.Principal
 	return &binding, nil
+}
+
+// TriggerResumeReceipt reads the task authority after an ambiguous resume.
+// The operation never creates a request or starts an executor.
+func (a NativeProjectTasks) TriggerResumeReceipt(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	authority, ok := a.Backend.(interface {
+		LookupProjectResume(context.Context, ports.Caller, ports.ResumeRequest) (*ports.ControlReceipt, error)
+	})
+	if !ok {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	return authority.LookupProjectResume(ctx, c, q)
+}
+
+func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	id := q.Target.TaskID
+	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground || q.LegacyTimeoutSeconds != nil ||
+		c.Authority != ports.LocalAuthority || !contract.ValidID(string(id), "task") {
+		return nil, api(ports.ErrUsage)
+	}
+	if a.Journal == nil || a.Rows == nil {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	var intent *ports.RequestIntent
+	var binding ports.TaskBinding
+	if parent, ok := a.Parent.(*ParentCommands); ok {
+		snapshot, err := parent.Service.Authority.Parent(ctx, id)
+		if err != nil && !isCode(err, ports.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			binding = snapshot.Task
+			args := map[string]any{"task_id": id, "child_task_id": nil, "acceptance": nil, "resolution": ports.GitOID(""), "note": []byte(nil), "automatic": true}
+			intent, err = intentFor(c, ports.OpResume, q.Key, args, &binding.Repository, &binding)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if intent == nil {
+		row, err := a.Rows.Task(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		binding = row.Summary.Task
+		intent, err = mutationIntent(c, ports.OpResume, q.Mutation, row, map[string]any{"automatic": true})
+		if err != nil {
+			return nil, err
+		}
+	}
+	old, err := a.Journal.FindRequest(ctx, *intent)
+	if err != nil || old == nil {
+		return nil, err
+	}
+	if old.State == ports.EffectApplied {
+		r, err := readRetained(*old, decodeControl(binding))
+		return &r, err
+	}
+	if binding.Kind != ports.StandaloneTask || a.Launcher == nil {
+		return nil, nil
+	}
+	run, err := a.preparedRequest(ctx, binding, *old)
+	if err != nil {
+		return nil, err
+	}
+	observed, err := a.reconcileLaunch(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	r := receiptFor(binding, &run.Binding.RunID, observed.State, launchDetail(observed))
+	return &r, nil
 }

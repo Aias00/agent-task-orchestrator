@@ -50,21 +50,25 @@ func (a *Projects) CreateIssue(ctx context.Context, caller ports.Caller, q ports
 			return err
 		}
 		out, err = projectRequest(tx, caller, q.Key, "issue.create", q, func() (ports.Issue, error) {
-			id, err := contract.NewID("issue")
-			if err != nil {
-				return ports.Issue{}, err
-			}
-			i := ports.Issue{ID: ports.IssueID(id), Project: q.Project, Title: q.Title, Objective: q.Objective,
-				Stage: ports.IssueTriage, CreatedBy: caller.Principal, Revision: 1, Labels: []string{}}
-			if err := tx.InsertIssue(i); err != nil {
-				return ports.Issue{}, err
-			}
-			return i, tx.AppendEvent(ports.IssueEvent{Issue: i.ID, Revision: i.Revision,
-				Actor: caller.Principal, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
+			return insertProjectIssue(tx, caller.Principal, q)
 		})
 		return err
 	})
 	return out, err
+}
+
+func insertProjectIssue(tx ports.ProjectWriteTx, actor ports.PrincipalID, q ports.CreateIssue) (ports.Issue, error) {
+	id, err := contract.NewID("issue")
+	if err != nil {
+		return ports.Issue{}, err
+	}
+	i := ports.Issue{ID: ports.IssueID(id), Project: q.Project, Title: q.Title, Objective: q.Objective,
+		Stage: ports.IssueTriage, CreatedBy: actor, Revision: 1, Labels: []string{}}
+	if err := tx.InsertIssue(i); err != nil {
+		return ports.Issue{}, err
+	}
+	return i, tx.AppendEvent(ports.IssueEvent{Issue: i.ID, Revision: i.Revision,
+		Actor: actor, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
 }
 
 func changeIssue[T any](a *Projects, tx ports.ProjectWriteTx, caller ports.Caller, q ports.IssueMutation, access ports.ProjectAccess,
@@ -313,5 +317,22 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		out.NextCursor = projectCursor(after, scope)
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	visible := out.Items[:0]
+	for _, e := range out.Items {
+		if e.Kind == "issue.vcs_observed" {
+			_, _, err := a.readVCS(ctx, caller, ports.RequestKey(e.Reason))
+			if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
+				continue
+			}
+			if err != nil {
+				return ports.ProjectPage[ports.IssueEvent]{}, err
+			}
+		}
+		visible = append(visible, e)
+	}
+	out.Items = visible
+	return out, nil
 }

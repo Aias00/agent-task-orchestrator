@@ -2,6 +2,7 @@
 package gateway
 
 import (
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 )
@@ -15,6 +16,7 @@ type Backend struct {
 	Journal    ports.RequestJournal
 	Codec      ports.ContractCodec
 	Projector  *presentation.Projector
+	Projects   *application.Projects
 }
 
 // Gateway serves every CLI/REST/MCP/node entry through one authorization and envelope path.

@@ -16,6 +16,9 @@ import (
 //go:embed schema.sql
 var Schema string
 
+//go:embed automation.sql
+var AutomationSchema string
+
 type Row interface{ Scan(...any) error }
 
 type Rows interface {
@@ -161,6 +164,10 @@ func notFound(err error) error {
 }
 
 func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.ProjectMode, error) {
+	return modeAt(ctx, db, control, ports.ProjectSchemaVersion)
+}
+
+func modeAt(ctx context.Context, db Executor, control ports.TaskControl, expectedVersion int) (ports.ProjectMode, error) {
 	var declared ports.TaskControl
 	var mode ports.ProjectMode
 	var version int
@@ -171,7 +178,7 @@ func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.Pr
 		return "", record.Error(ports.ErrUnsupportedVersion)
 	case err != nil:
 		return "", err
-	case version != ports.ProjectSchemaVersion:
+	case version != expectedVersion:
 		return "", record.Error(ports.ErrUnsupportedVersion)
 	case control != declared:
 		return "", record.Error(ports.ErrBindingChanged)
@@ -182,6 +189,22 @@ func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.Pr
 func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
 	_, err := db.Exec(ctx, "INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,$1,$2,$3,$4)",
 		ports.ProjectSchemaVersion, ports.ProjectsActive, control.Authority, control.ID)
+	return err
+}
+
+// UpgradeAutomation extends only the collaboration schema. The caller holds
+// the schema migration lock and applies DDL in this transaction.
+func UpgradeAutomation(ctx context.Context, db Executor, control ports.TaskControl, ddl func() error) error {
+	if err := lockWrites(ctx, db); err != nil {
+		return err
+	}
+	if _, err := modeAt(ctx, db, control, 1); err != nil {
+		return err
+	}
+	if err := ddl(); err != nil {
+		return err
+	}
+	_, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion)
 	return err
 }
 
@@ -214,6 +237,17 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 			(state='in_flight' AND lease_until > $1) OR
 			($2 = 0 AND state IN ('pending','in_flight','unknown','link_blocked'))`, now.UnixMilli(), flag(retain)).Scan(&busy); err != nil {
 			return err
+		}
+		if busy == 0 {
+			err := db.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM collab_trigger_deliveries WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown'))) +
+				(SELECT count(*) FROM collab_vcs_intents WHERE
+				 (state='in_flight' AND lease_until>$1) OR ($2=0 AND state IN ('pending','in_flight','unknown')))`,
+				now.UnixMilli(), flag(retain)).Scan(&busy)
+			if err != nil {
+				return err
+			}
 		}
 		if busy > 0 {
 			return record.Error(ports.ErrBusy)

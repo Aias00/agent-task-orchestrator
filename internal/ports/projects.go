@@ -141,6 +141,7 @@ type IssueEvent struct {
 	From     PrincipalID `json:"from,omitempty"`
 	To       PrincipalID `json:"to,omitempty"`
 	Reason   string      `json:"reason,omitempty"`
+	VCS      *VCSFact    `json:"vcs,omitempty"`
 }
 
 type ProjectAccess string

@@ -70,10 +70,19 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema); err != nil {
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema+projectsql.AutomationSchema); err != nil {
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
+		}
+		var version int
+		if err := tx.QueryRow(ctx, "SELECT version FROM collab_meta WHERE singleton=1").Scan(&version); err != nil {
+			return err
+		}
+		if version == 1 {
+			return projectsql.UpgradeAutomation(ctx, projectTx{Tx: tx}, s.projectControl(), func() error {
+				return execDDL(ctx, tx, projectsql.AutomationSchema)
+			})
 		}
 		return projectsql.ChangeMode(ctx, projectTx{Tx: tx}, s.projectControl(), ports.ProjectsActive, false)
 	})

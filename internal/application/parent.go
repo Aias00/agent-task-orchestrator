@@ -90,7 +90,11 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if ch != nil {
 		run = ch.RunID
 	}
-	intent, err := intentFor(c, op, req.Key, map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}, &binding.Repository, &binding)
+	args := map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}
+	if ctl.Automatic {
+		args["automatic"] = true
+	}
+	intent, err := intentFor(c, op, req.Key, args, &binding.Repository, &binding)
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
@@ -108,7 +112,7 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	if req.Foreground {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume})
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, Automatic: req.Automatic})
 }
 
 func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequest) (ports.ControlReceipt, error) {

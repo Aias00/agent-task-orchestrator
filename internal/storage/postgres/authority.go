@@ -377,6 +377,20 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 	}
 	switch a.Kind {
 	case ports.CommandResume:
+		var options struct {
+			Automatic bool `json:"automatic"`
+		}
+		if json.Unmarshal(payload, &options) != nil {
+			return empty, nil, record.Error(ports.ErrInvalidJSON)
+		}
+		if options.Automatic {
+			if t.Desired == "stop" {
+				return empty, nil, record.Error(ports.ErrStopped)
+			}
+			if t.Status != "blocked" {
+				return empty, nil, record.Error(ports.ErrNotResumable)
+			}
+		}
 		p, e := pending(ctx, tx, t.Task.ID)
 		if e != nil {
 			return empty, nil, e

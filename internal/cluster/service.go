@@ -374,6 +374,9 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{}
+	if q.Automatic {
+		args["automatic"] = true
+	}
 	if q.LegacyTimeoutSeconds != nil {
 		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
 	}

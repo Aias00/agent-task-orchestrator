@@ -14,6 +14,9 @@ import (
 
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
+	if _, automation := catalog.AutomationOperations[op]; automation {
+		return g.callAutomation(ctx, caller, op, args)
+	}
 	meta, ok := catalog.LocalOperations[op]
 	if !ok {
 		return envelope.Fail(ports.ErrNotFound, "", nil)

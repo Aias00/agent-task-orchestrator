@@ -9,13 +9,17 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/vcs"
 )
 
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
-	Repository ports.ProjectRepository
-	Tasks      ProjectTaskAuthority
+	Repository           ports.ProjectRepository
+	Tasks                ProjectTaskAuthority
+	Remotes              map[string]*vcs.Client
+	TriggerSourceCurrent func(ports.ProjectID, string, string) ports.SHA256
+	TriggerGrantCurrent  func(ports.Caller, ports.RepoAlias) bool
 }
 
 var (

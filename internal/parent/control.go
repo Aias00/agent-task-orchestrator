@@ -130,6 +130,7 @@ type Control struct {
 	Fence      ports.ParentFence
 	Command    ports.CommandID // Durable cluster command; blank for local controls.
 	Kind       ports.CommandKind
+	Automatic  bool
 	Actor      ports.PrincipalID
 	Acceptance *ports.AcceptanceBinding
 	Note       []byte
@@ -187,6 +188,20 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 	}
 	switch ctl.Kind {
 	case ports.CommandResume:
+		if ctl.Automatic {
+			if c.snapshot.Stop {
+				return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+			}
+			if c.snapshot.Status != "blocked" {
+				return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+			}
+			for _, step := range c.order {
+				switch c.child(step).State {
+				case "unknown", "waiting_input", "awaiting_acceptance", "stopped":
+					return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+				}
+			}
+		}
 		if err := e.resume(ctx, c, name); err != nil {
 			return err
 		}

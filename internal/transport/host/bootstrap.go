@@ -204,6 +204,9 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	return nil
 }
 
+// ProtectCredentials removes integration secrets from the execution environment.
+func (s *Services) ProtectCredentials(names []string) { s.stripLauncherCredentials(names) }
+
 func (s *Services) stripLauncherCredentials(configured []string) {
 	launcher := s.App.Launcher.(*runtime.Launcher)
 	names := map[string]bool{}
