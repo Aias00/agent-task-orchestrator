@@ -1,0 +1,381 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+var _ ports.LocalControlTx = (*Local)(nil)
+var _ ports.LocalMaintenance = (*Local)(nil)
+
+const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref,answer,state,created_at,answered_at`
+
+func scanQuestion(row scanner) (q ports.Question, err error) {
+	var at float64
+	var answered *float64
+	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered)
+	q.OpenedAt = record.Time(at)
+	if answered != nil {
+		r := record.Time(*answered)
+		q.ResolvedAt = &r
+	}
+	return
+}
+
+func question(ctx context.Context, tx *sql.Tx, id ports.RequestID) (ports.Question, error) {
+	return scanQuestion(tx.QueryRowContext(ctx, "SELECT "+questionFields+" FROM questions WHERE id=?", id))
+}
+
+func (s *Local) Question(ctx context.Context, id ports.RequestID) (q ports.Question, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error { q, err = question(ctx, tx, id); return err })
+	return
+}
+
+func (s *Local) Questions(ctx context.Context, id *ports.TaskID, state *string) (qs []ports.Question, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		qs, err = readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+" FROM questions WHERE (? IS NULL OR task_id=?) AND (? IS NULL OR state=?) ORDER BY created_at,rowid", id, id, state, state)
+		return err
+	})
+	return
+}
+
+func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *ports.Notification) (out ports.Question, err error) {
+	if q.TaskID == "" || strings.TrimSpace(q.Text) == "" || q.Kind == "" {
+		return out, record.Error(ports.ErrUsage)
+	}
+	if q.ID == "" {
+		id, e := record.ID("request")
+		if e != nil {
+			return out, e
+		}
+		q.ID = ports.RequestID(id)
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		t, e := s.task(ctx, tx, q.TaskID)
+		if e != nil {
+			return e
+		}
+		prior, e := question(ctx, tx, q.ID)
+		if e == nil {
+			if prior.TaskID != q.TaskID || prior.Kind != q.Kind || prior.Text != q.Text || prior.Reason != q.Reason ||
+				!record.Equal(prior.Continuation, q.Continuation) || !record.Equal(prior.PurposeRef, q.PurposeRef) {
+				return record.Error(ports.ErrRequestConflict)
+			}
+			out = prior
+			return nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		if t.Stop || t.Summary.State == "completed" || t.Summary.State == "stopped" || (q.RunID != nil && !record.Equal(t.active, q.RunID)) {
+			return record.Error(ports.ErrStopped)
+		}
+		now := record.Now()
+		if _, e = tx.ExecContext(ctx, `INSERT INTO questions(id,task_id,kind,question,reason,continuation,purpose_ref,state,created_at)
+			VALUES(?,?,?,?,?,?,?,'open',?)`, q.ID, q.TaskID, q.Kind, q.Text, q.Reason, q.Continuation, q.PurposeRef, now); e != nil {
+			return e
+		}
+		if _, e = s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind}); e != nil {
+			return e
+		}
+		if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
+			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via ato answer.", now, q.TaskID, t.Revision); e != nil {
+			return e
+		}
+		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
+			n := ports.Notification{TaskID: q.TaskID, Kind: ports.NoticeQuestion, DedupeKey: "question:" + string(q.ID), Target: t.Origin.SessionID, State: ports.NoticePending}
+			excerpt := []rune(q.Text)
+			if len(excerpt) > 200 {
+				excerpt = excerpt[:200]
+			}
+			n.Body = "ATO 任务 " + string(q.TaskID) + " 需要你的确认 (" + string(q.ID) + "): " + string(excerpt) + "。请用 ato inbox 查看并用 ato answer 回复。"
+			if notice != nil {
+				if notice.TaskID != n.TaskID || notice.Kind != n.Kind || notice.DedupeKey != n.DedupeKey || !record.Equal(notice.Target, n.Target) {
+					return record.Error(ports.ErrBindingChanged)
+				}
+				n = *notice
+			}
+			if e = insertNotice(ctx, tx, n); e != nil {
+				return e
+			}
+		} else if notice != nil {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		out, e = question(ctx, tx, q.ID)
+		return e
+	})
+	if err != nil {
+		return ports.Question{}, err
+	}
+	return
+}
+
+func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.AnswerRequest) (out ports.Question, err error) {
+	if strings.TrimSpace(req.Answer) == "" || len(req.Answer) > 8192 || strings.ContainsRune(req.Answer, 0) {
+		return out, record.Error(ports.ErrUsage)
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		q, e := question(ctx, tx, req.QuestionID)
+		if e != nil {
+			return e
+		}
+		if q.TaskID != id {
+			return record.Error(ports.ErrNotFound)
+		}
+		if q.State == "answered" {
+			if q.Answer == nil || *q.Answer != req.Answer {
+				return record.Error(ports.ErrDecisionConflict)
+			}
+			out = q
+			return nil
+		}
+		if q.State != "open" {
+			return record.Error(ports.ErrStaleRequest)
+		}
+		if e = affectedRow(tx, ctx, ports.ErrStaleRequest, `UPDATE questions SET answer=?,state='answered',answered_at=? WHERE id=? AND task_id=? AND state='open'`, req.Answer, record.Now(), q.ID, id); e != nil {
+			return e
+		}
+		out, e = question(ctx, tx, q.ID)
+		return e
+	})
+	return
+}
+
+func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord, req ports.AcceptRequest) (out ports.ControlReceipt, err error) {
+	if req.Binding != nil || len(req.Note) > 64*1024 || s.codec == nil {
+		return out, record.Error(ports.ErrUsage)
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		id := expected.Summary.Task.ID
+		t, e := s.task(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if t.Product == nil || expected.Product == nil || t.Product.ID != expected.Product.ID || t.active == nil {
+			return record.Error(ports.ErrProductChanged)
+		}
+		if t.Stop || t.Summary.State != "completed" || t.LegacyAdvisoryCompletion {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		var note *ports.SHA256
+		if len(req.Note) > 0 {
+			d := record.Digest(req.Note)
+			note = &d
+		}
+		if t.Acceptance != nil {
+			prior, e := record.Decode[struct {
+				Product ports.ProductID `json:"product_id"`
+				Note    *ports.SHA256   `json:"attachment_sha256"`
+				Run     ports.RunID     `json:"run_id"`
+			}](string(t.Acceptance.Detail))
+			if e != nil {
+				return e
+			}
+			if prior.Product == t.Product.ID && prior.Run == *t.active {
+				if !record.Equal(prior.Note, note) {
+					return record.Error(ports.ErrDecisionConflict)
+				}
+				out = *t.Acceptance
+				return nil
+			}
+		}
+		if t.Revision != expected.Revision {
+			return record.Error(ports.ErrBusy)
+		}
+		var spec struct {
+			Contract struct {
+				Acceptance []struct {
+					ID   string
+					Kind string
+				} `json:"acceptance"`
+			} `json:"worker_contract"`
+		}
+		if e = json.Unmarshal(t.Spec.Document, &spec); e != nil {
+			return record.Error(ports.ErrStateCorrupt)
+		}
+		criteria := []string{}
+		for _, c := range spec.Contract.Acceptance {
+			if c.Kind == "manual" {
+				criteria = append(criteria, c.ID)
+			}
+		}
+		detail := map[string]any{"disposition": "accepted", "criteria": criteria, "product_id": t.Product.ID, "base_commit": t.Spec.Base, "run_id": t.active,
+			"attachment_sha256": note, "recorded_at": record.Now()}
+		doc, e := record.JSON(detail)
+		if e != nil {
+			return e
+		}
+		canonical, e := s.codec.CanonicalJSON(record.Document(doc))
+		if e != nil {
+			return e
+		}
+		detail["receipt_id"] = record.Digest(canonical)
+		doc, e = record.JSON(detail)
+		if e != nil {
+			return e
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET acceptance_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, doc, record.Now(), id, t.Revision); e != nil {
+			return e
+		}
+		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", map[string]any{"product_id": t.Product.ID, "base_commit": t.Spec.Base, "receipt_id": detail["receipt_id"]}); e != nil {
+			return e
+		}
+		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied, Detail: record.Document(doc)}
+		return nil
+	})
+	return
+}
+
+func (s *Local) worktreeLock(ctx context.Context, id ports.TaskID) (ports.FileLease, error) {
+	if !taskIDPattern.MatchString(string(id)) {
+		return nil, record.Error(ports.ErrInvalidID)
+	}
+	return lock(ctx, filepath.Join(filepath.Dir(s.path), "worktree-locks", string(id)), true, false)
+}
+
+func (s *Local) SetReviewer(ctx context.Context, expected ports.TaskRecord, cfg ports.ReviewerConfig) error {
+	if !json.Valid(cfg.Document) {
+		return record.Error(ports.ErrInvalidJSON)
+	}
+	id := expected.Summary.Task.ID
+	l, e := s.worktreeLock(ctx, id)
+	if e != nil {
+		return e
+	}
+	defer l.Release()
+	return s.write(ctx, func(tx *sql.Tx) error {
+		t, e := s.task(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if t.Revision != expected.Revision {
+			return record.Error(ports.ErrBusy)
+		}
+		if e = s.idle(ctx, tx, t); e != nil {
+			return e
+		}
+		if s.codec == nil {
+			return record.Error(ports.ErrInvalidJSON)
+		}
+		canonical, e := s.codec.CanonicalJSON(cfg.Document)
+		if e != nil {
+			return e
+		}
+		invalidate := t.Summary.State == "completed" && (t.Reviewer == nil || t.Reviewer.Digest != record.Digest(canonical))
+		return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET reviewer_json=?,revision=revision+1,updated_at=?,
+			status=CASE WHEN ? THEN 'blocked' ELSE status END,reason=CASE WHEN ? THEN 'REVIEW_REQUIRED' ELSE reason END,
+			next_step=CASE WHEN ? THEN 'Run ato project recheck for the changed reviewer configuration.' ELSE next_step END WHERE id=? AND revision=?`,
+			string(cfg.Document), record.Now(), invalidate, invalidate, invalidate, id, t.Revision)
+	})
+}
+
+func (s *Local) RecordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
+	l, e := s.worktreeLock(ctx, expected.Summary.Task.ID)
+	if e != nil {
+		return e
+	}
+	defer l.Release()
+	return s.recordRemoval(ctx, expected, head)
+}
+
+// RemoveAndRecord keeps this worktree's owner lock across filesystem cleanup
+// and the row CAS. A stopped task may have no retained commit.
+func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, remove func(context.Context) (ports.GitOID, error)) error {
+	if remove == nil {
+		return record.Error(ports.ErrUsage)
+	}
+	l, e := s.worktreeLock(ctx, expected.Summary.Task.ID)
+	if e != nil {
+		return e
+	}
+	defer l.Release()
+	if e = s.read(ctx, func(tx *sql.Tx) error {
+		t, e := s.task(ctx, tx, expected.Summary.Task.ID)
+		if e != nil {
+			return e
+		}
+		return s.removable(ctx, tx, t, expected)
+	}); e != nil {
+		return e
+	}
+	head, e := remove(ctx)
+	if e != nil {
+		return e
+	}
+	return s.recordRemoval(ctx, expected, head)
+}
+
+func (s *Local) removable(ctx context.Context, tx *sql.Tx, t taskRow, expected ports.TaskRecord) error {
+	if !taskBindingMatches(t.Summary.Task, expected.Summary.Task) || t.Revision != expected.Revision {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	if t.LegacyAdvisoryCompletion || (t.Summary.State != "completed" && t.Summary.State != "stopped") ||
+		(t.HostGit != nil && t.HostGit.State != ports.EffectApplied) {
+		return record.Error(ports.ErrCleanupBlocked)
+	}
+	return s.idle(ctx, tx, t)
+}
+
+func (s *Local) recordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
+	id := expected.Summary.Task.ID
+	return s.write(ctx, func(tx *sql.Tx) error {
+		t, e := s.task(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if e = s.removable(ctx, tx, t, expected); e != nil {
+			return e
+		}
+		var product any
+		if t.Product != nil {
+			doc, e := record.Decode[record.Object](string(t.Product.Document))
+			if e != nil {
+				return e
+			}
+			if t.Summary.State == "completed" && head != "" {
+				if e = doc.Set("retained_commit", head); e != nil {
+					return e
+				}
+			}
+			product, e = record.JSON(doc)
+			if e != nil {
+				return e
+			}
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET worktree_state='removed',stage_json=NULL,product_json=?,revision=revision+1,
+			updated_at=? WHERE id=? AND revision=? AND worktree_state='present'`, product, record.Now(), id, t.Revision); e != nil {
+			return e
+		}
+		_, e = s.event(ctx, tx, id, t.active, "worktree_removed", map[string]any{"head": head})
+		return e
+	})
+}
+
+func (s *Local) CommitDrain(ctx context.Context, actor ports.PrincipalID, mode ports.DrainMode) (out ports.RuntimeReport, err error) {
+	if mode != ports.Drain && mode != ports.Open {
+		return out, record.Error(ports.ErrUsage)
+	}
+	l, e := lock(ctx, s.path+".maintenance.lock", true, true)
+	if e != nil {
+		return out, e
+	}
+	defer l.Release()
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, maintenanceDDL); e != nil {
+			return e
+		}
+		out.Draining = mode == "drain"
+		_, e := tx.ExecContext(ctx, `INSERT INTO runtime_maintenance(id,draining,changed_at,actor) VALUES(1,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET draining=excluded.draining,changed_at=excluded.changed_at,actor=excluded.actor
+			WHERE runtime_maintenance.draining<>excluded.draining`, out.Draining, record.Now(), actor)
+		return e
+	})
+	return
+}
