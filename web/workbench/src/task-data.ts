@@ -1,5 +1,6 @@
 import { BoardRequestError, type WorkbenchData } from './board-data.ts';
-import { canAppearInInbox, sameTask, type Card, type Dependency, type ProductBinding, type Target } from './board-model.ts';
+import { canAppearInInbox, sameTask, type Card, type Dependency, type Lane, type ProductBinding, type Target } from './board-model.ts';
+import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
 interface RunRef {
    run_id: string;
@@ -43,6 +44,8 @@ interface StatusData {
    execution?: RunRef;
    run_history?: RunRef[];
    execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
+   input?: InputProgress;
+   verification_ledger?: VerificationLedger;
 }
 
 interface DependencyPin extends ProductBinding {
@@ -126,6 +129,7 @@ interface UsagePage {
    task_id: string;
    runs?: RunUsage[] | null;
    next_cursor?: number | null;
+   price_estimates?: Record<string, PriceEstimate>;
 }
 
 interface InboxData {
@@ -148,6 +152,7 @@ export interface TaskDetail {
    selectedRun?: string;
    runs: RunRef[];
    usage?: RunUsage;
+   priceEstimate?: PriceEstimate;
    nextUsageCursor?: number | null;
    dependencies: Handoff[];
    inputDigest?: string;
@@ -156,6 +161,9 @@ export interface TaskDetail {
    registeredReceipt?: RegisteredReceipt;
    timeline?: Timeline;
    questions?: CurrentQuestion[];
+   inputProgress?: InputProgress;
+   verification?: VerificationDisposition;
+   parentLane?: Lane;
    unavailable: string[];
 }
 
@@ -184,6 +192,12 @@ export function readUsage(data: WorkbenchData, target: Target, signal: AbortSign
    return data.readTaskData<UsagePage>(target, '/evidence', {
       section: 'run_usage', limit: '20', ...(cursor != null ? { cursor: String(cursor) } : {}),
    }, signal);
+}
+
+async function readSelectedUsage(data: WorkbenchData, target: Target, run: string, signal: AbortSignal) {
+   const page = await data.readTaskData<UsagePage>(target, '/evidence', { section: 'run_usage', run_id: run }, signal);
+   if (page.runs?.some((row) => row.run_id !== run)) throw new Error('接口返回了其他运行的用量。');
+   return page;
 }
 
 export function handoffs(planned: Dependency[], waiting: Dependency[], pins: DependencyPin[]): Handoff[] {
@@ -239,9 +253,9 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const lane = result && 'page' in result && result.page.groups.find((entry) => entry.root_task_id === target.root_task_id);
    const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
    if (projected?.kind === 'parent') {
-      return { card: projected, runs: [], dependencies: [], unavailable };
+      return { card: projected, runs: [], dependencies: [], unavailable, ...(!preview && lane && { parentLane: lane }) };
    }
-   const status = await data.readTaskData<StatusData>(target, '', {}, signal);
+   const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
    if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
       throw new Error('任务不属于此根任务。');
    }
@@ -287,20 +301,25 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       matchesCurrent(card, receipt.run_id, receipt.generation) ? receipt : undefined;
    const checks = check?.check_id && matchesCurrent(card, check.run_id, check.generation) &&
       (!card.product_id || card.product_id === check.product_id) ? check : undefined;
+   const selectedUsage = usage && selectedRun && !usage.runs?.some((row) => row.run_id === selectedRun)
+      ? await optional(readSelectedUsage(data, target, selectedRun, signal), '所选运行用量', unavailable) : usage;
    const runs = new Map<string, RunRef>();
-   for (const row of [status.active_run, ...(status.run_history ?? []), ...(usage?.runs ?? [])]) {
+   for (const row of [status.active_run, ...(status.run_history ?? []), ...(usage?.runs ?? []), ...(selectedUsage?.runs ?? [])]) {
       if (row?.run_id) runs.set(row.run_id, { ...runs.get(row.run_id), ...row });
    }
    if (run && !runs.has(run)) runs.set(run, { run_id: run });
    if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
 
    return {
-      card, selectedRun, runs: [...runs.values()], usage: usage?.runs?.find((row) => row.run_id === selectedRun),
+      card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
+      priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
       nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, unavailable,
       dependencies: handoffs(card.dependencies ?? [], [...card.waiting_for ?? [], ...card.reconciliation?.affected_dependencies ?? []],
          pins?.manifest?.dependencies ?? []),
       inputDigest: pins?.input_sha256,
       executionHandoff: selectedCurrent && status.execution_evidence?.run_id === selectedRun
          ? status.execution_evidence?.handoff : undefined,
+      inputProgress: status.input,
+      verification: verificationForRun(status.verification_ledger, selectedRun),
    };
 }

@@ -66,6 +66,9 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 	}
 	program, err := executable(req.Argv[0], req.Directory, req.Env)
 	if err != nil {
+		if req.Role == ports.ProcessCheck && !strings.ContainsRune(req.Argv[0], '/') && errors.Is(err, exec.ErrNotFound) {
+			err = errors.Join(&ports.APIError{Code: ports.ErrCheckToolMissing, Message: "check command unavailable on host PATH"}, err)
+		}
 		return nil, false, err
 	}
 
@@ -101,6 +104,10 @@ func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.
 	cmd.ExtraFiles = []*os.File{pipes[3][0]}
 	if err = cmd.Start(); err != nil {
 		closePipes(pipes)
+		var pathErr *os.PathError
+		if req.Role == ports.ProcessCheck && errors.As(err, &pathErr) && pathErr.Op == "chdir" && pathErr.Path == req.Directory {
+			err = errors.Join(&ports.APIError{Code: ports.ErrCheckDirectory, Message: "check directory unavailable at launch"}, err)
+		}
 		return nil, false, err
 	}
 	for _, f := range []*os.File{pipes[0][0], pipes[1][1], pipes[2][1], pipes[3][0]} {
@@ -412,6 +419,8 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 		var api *ports.APIError
 		if errors.As(err, &api) && api.Code == ports.ErrStopped {
 			result.Code = ports.ErrStopped
+		} else if !spawned && api != nil && ports.IsCheckEnvironmentCode(api.Code) {
+			result.Code, result.Cleanup = api.Code, ports.ProcessAbsent
 		}
 		return result, err
 	}

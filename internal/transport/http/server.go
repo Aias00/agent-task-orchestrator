@@ -352,9 +352,11 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		call = s.Gateway.CallBoard
 	}
 	res := call(ctx, caller, rt.Operation, args)
-	if res.OK && board && (rt.Operation == ports.OpInbox || rt.Operation == ports.OpDecisionReceipt) &&
-		s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
-		res = envelope.Fail(ports.ErrStaleRequest, "", nil)
+	if res.OK && board && s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
+		switch rt.Operation {
+		case ports.OpInbox, ports.OpDecisionReceipt, ports.OpStatus, ports.OpEvidence, ports.OpInputList, catalog.ViewList, ports.OpValidate:
+			res = envelope.Fail(ports.ErrStaleRequest, "", nil)
+		}
 	}
 	res = ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, res)
 	if rt.Operation == ports.OpExecutionBoard && res.OK {

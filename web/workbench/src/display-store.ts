@@ -1,19 +1,19 @@
 import { create } from 'zustand';
+import { defaultDisplay, type DisplayPreferences } from './insights-data';
 
-interface Display {
-   layout: 'list' | 'board';
+interface Display extends DisplayPreferences {
+   setPreferences: (value: Partial<DisplayPreferences>) => void;
    setLayout: (layout: Display['layout']) => void;
-   hidePassed: boolean;
    setHidePassed: (hidePassed: boolean) => void;
    collapsed: ReadonlySet<string>;
    toggleLane: (id: string) => void;
 }
 
 export const useDisplay = create<Display>((set) => ({
-   layout: 'board',
+   ...defaultDisplay,
+   setPreferences: (value) => set(value),
    setLayout: (layout) => set({ layout }),
-   hidePassed: true,
-   setHidePassed: (hidePassed) => set({ hidePassed }),
+   setHidePassed: (hide_passed) => set({ hide_passed }),
    collapsed: new Set(),
    toggleLane: (id) => set(({ collapsed }) => {
       const next = new Set(collapsed);

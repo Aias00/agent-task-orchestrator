@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -86,6 +87,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 			continue
 		}
 		f := execution.StandaloneExecutionPhaseFacts(row.TaskRecord, row.active)
+		f.WorkerStarts = row.starts
 		f.DependenciesReady = true
 		row.apply(b.Tasks.instance, now, &f)
 		if err := add(projects[id], boardCandidate{row.Summary.Task, f, row.runs, &row.updated}, nil, nil); err != nil {
@@ -109,6 +111,9 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 			row, known := rows[ch.Task.ID]
 			if known && row.belongsToMember(ch.Task) {
 				count = row.runs
+				f.WorkerStarts = row.starts
+			} else if ch.RunID == nil && ch.Generation == 0 {
+				f.WorkerStarts = new(int)
 			}
 			if known && row.matchesMember(ch) {
 				updated = &row.updated
@@ -237,6 +242,16 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		title := []rune(f.Title)
 		f.Title = string(title[:min(len(title), 160)])
 		f.AllowedActions = []string{"inspect"}
+		switch f.RawStatus {
+		case "queued", "pending", "waiting_input", "blocked", "running":
+			allowed, err := b.boardAllowed(ctx, c, binding, ports.OpInputAdd)
+			if err != nil {
+				return ports.ExecutionCard{}, err
+			}
+			if allowed {
+				f.AllowedActions = append(f.AllowedActions, "input_add")
+			}
+		}
 		if f.RawStatus == "blocked" || f.RawStatus == "stopped" || f.RawStatus == "waiting_input" {
 			canResume, err := b.boardAllowed(ctx, c, binding, ports.OpResume)
 			if err != nil {
@@ -297,13 +312,18 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 	if err != nil {
 		return group, false, err
 	}
-	if matchBoardCard(q, rootView) {
+	group.RootMatched = execution.MatchesExecutionBoardCard(q, rootView)
+	if group.RootMatched {
 		group.Summary.MatchedCount++
 	}
 	var all []ports.ExecutionPhaseFacts
 	var definitions map[string]ports.ChildDefinition
+	visibleDeliverables := make(map[string][]string, len(members))
 	if p != nil {
 		definitions = boardDefinitions(p.Definition)
+		for name := range members {
+			visibleDeliverables[name] = definitions[name].Deliverables
+		}
 	}
 	for _, row := range candidates {
 		f, ok := members[row.facts.ChildKey]
@@ -311,6 +331,8 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 			continue
 		}
 		d := definitions[f.ChildKey]
+		f.Deliverables = d.Deliverables
+		f.PlannedHandoffs = contract.ChildPlannedHandoffs(d, visibleDeliverables)
 		boardSequence(out, row.updated)
 		boardDependencies(&f, d, authority, members)
 		boardApplyParentPhase(p, &f)
@@ -322,7 +344,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 			return group, false, err
 		}
 		all = append(all, f)
-		matched := matchBoardCard(q, view)
+		matched := execution.MatchesExecutionBoardCard(q, view)
 		if matched {
 			group.Summary.MatchedCount++
 		}
@@ -340,6 +362,9 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 	}
 	if p != nil {
 		group.Summary.Passed, group.Summary.ChildCount = execution.ExecutionChildProgress(p.Definition, all)
+		group.Summary.WorkerStarts = execution.ExecutionWorkerStarts(all)
+	} else {
+		group.Summary.WorkerStarts = rootView.WorkerStarts
 	}
 	out.MissingSources = append(out.MissingSources, group.MissingSources...)
 	return group, group.Summary.MatchedCount > 0 && (q.RootTaskID == nil || *q.RootTaskID == root.binding.ID) &&
@@ -369,16 +394,6 @@ func boardDependencies(f *ports.ExecutionPhaseFacts, d ports.ChildDefinition, au
 func boardTitle(objective string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(objective), "\n")
 	return strings.TrimSpace(line)
-}
-
-func matchBoardCard(q ports.ExecutionBoardQuery, card ports.ExecutionCard) bool {
-	if !execution.MatchesExecutionBoardCard(q, card) {
-		return false
-	}
-	return q.Search == "" || slices.ContainsFunc([]string{string(card.TaskID), string(card.RootTaskID), card.Title, card.ChildKey,
-		string(card.ProductID), string(card.RawReason), string(card.Reason)}, func(s string) bool {
-		return strings.Contains(strings.ToLower(s), q.Search)
-	}) || card.RunID != nil && strings.Contains(strings.ToLower(string(*card.RunID)), q.Search)
 }
 
 func boardSequence(out *ports.ExecutionBoardSnapshot, at *time.Time) {

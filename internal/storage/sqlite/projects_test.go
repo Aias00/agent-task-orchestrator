@@ -112,6 +112,22 @@ func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 	if err != nil || v.Revision != 1 {
 		t.Fatalf("new storage unavailable: %+v %v", v, err)
 	}
+	legacy, err := a.Views(ctx, op, v.Project, "", 10)
+	if err != nil || len(legacy.Items) != 1 || legacy.Items[0].Execution != nil {
+		t.Fatalf("legacy view decode: %+v %v", legacy, err)
+	}
+	v.Execution = &ports.SavedExecutionView{
+		View: "board", Search: "run:fixture", GroupBy: "none", Sort: "recent", Properties: []string{}, HidePassed: false,
+	}
+	v, err = a.SaveView(ctx, op, "view-with-execution", v)
+	if err != nil || v.Revision != 2 {
+		t.Fatalf("save execution view: %+v %v", v, err)
+	}
+	views, err := a.Views(ctx, op, v.Project, "", 10)
+	if err != nil || len(views.Items) != 1 || views.Items[0].Execution == nil ||
+		views.Items[0].Execution.Search != "run:fixture" || views.Items[0].Execution.Properties == nil || views.Items[0].Execution.HidePassed {
+		t.Fatalf("read execution view: %+v %v", views, err)
+	}
 }
 
 func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {

@@ -588,7 +588,17 @@ func (a *Local) PrepareRecheck(ctx context.Context, t ports.TaskRecord, checksOn
 		return out, api(ports.ErrNotResumable)
 	}
 	if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
-		return out, api(ports.ErrNotResumable)
+		recovery, ok := a.Rows.(ports.VerificationRecoveryReader)
+		if !ok {
+			return out, api(ports.ErrNotResumable)
+		}
+		candidate, err := recovery.VerificationRecoveryCandidate(ctx, t.Summary.Task)
+		if err != nil {
+			return out, err
+		}
+		if candidate == nil || (checksOnly && t.Reviewer != nil) {
+			return out, api(ports.ErrNotResumable)
+		}
 	}
 	if t.Worktree == nil {
 		return out, api(ports.ErrNotResumable)

@@ -4,13 +4,15 @@ import type { BoardPage, Filters } from '@/board-model';
 import HeaderNav from './header-nav';
 import HeaderOptions from './header-options';
 
-export default function Header({ title, filters, options, onFilter, onRefresh, showLayout, children }: {
+export default function Header({ title, filters, options, onFilter, onRefresh, showLayout, displayContent, utility, children }: {
    title: string;
    filters: Filters;
    options?: BoardPage['filters'];
    onFilter: (filters: Filters) => void;
    onRefresh: () => void;
    showLayout: boolean;
+   displayContent?: React.ReactNode;
+   utility?: React.ReactNode;
    children?: React.ReactNode;
 }) {
    return (
@@ -21,7 +23,8 @@ export default function Header({ title, filters, options, onFilter, onRefresh, s
                <RefreshCw aria-hidden="true" className="size-3.5" />刷新
             </Button>
          </div>
-         {children ?? <HeaderOptions filters={filters} options={options} onFilter={onFilter} showLayout={showLayout} />}
+         {children ?? <HeaderOptions filters={filters} options={options} onFilter={onFilter} showLayout={showLayout}
+            displayContent={displayContent} utility={utility} />}
       </header>
    );
 }

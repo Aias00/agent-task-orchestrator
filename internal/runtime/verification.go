@@ -19,12 +19,27 @@ func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.Gua
 	}
 	call, cancel = short(ctx)
 	defer cancel()
-	if r.prep.Kind == ports.RunRecheck && r.task.HostGit != nil {
-		return p, nil, r.observeRecheck(call, p)
+	if r.prep.Kind == ports.RunRecheck {
+		if ledger := r.verificationLedger(); ledger != nil {
+			bound, err := ledger.BindVerificationRecheck(call, r.binding, p.ID)
+			if err != nil {
+				return p, nil, err
+			}
+			if bound {
+				r.recheckCandidate = &p.ID
+			}
+		}
+		if r.task.HostGit != nil {
+			return p, nil, r.observeRecheck(call, p)
+		}
+		if r.task.Spec.Contract.CommitOnCompletion && r.recheckCandidate == nil {
+			return p, nil, invalid(ports.ErrNotResumable)
+		}
 	}
 	violations, err := r.productObservation(call, p)
 	if len(violations) > 0 {
-		if eventErr := r.event(ctx, "guardrail_violation", map[string]any{"attempt": r.binding.Attempt, "violations": violations}); eventErr != nil {
+		if eventErr := r.event(ctx, "guardrail_violation", map[string]any{"attempt": r.binding.Attempt, "violations": violations,
+			"product_id": p.ID, "input_revision": r.inputs.Revision, "input_sha256": r.inputs.Digest}); eventErr != nil {
 			return p, nil, eventErr
 		}
 	}
@@ -70,7 +85,7 @@ func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, 
 	}
 	r.verificationDispatch = nil
 	if set.Failure != nil {
-		return p, set, invalid(*set.Failure)
+		return p, set, nil
 	}
 	ids := make([]string, 0, len(set.Receipts))
 	for _, row := range set.Receipts {
@@ -161,6 +176,10 @@ func (r *execution) verificationOnly() bool {
 	return r.prep.VerificationOnly || r.prep.Kind == ports.RunRecheck
 }
 
+func (r *execution) unpublishedVerificationRecovery() bool {
+	return r.recheckCandidate != nil && r.task.HostGit == nil
+}
+
 func (r *execution) requireVerificationCoverage(ctx context.Context, p ports.Product) error {
 	if r.prep.Kind != ports.RunRecheck || r.inputs.Revision == 0 {
 		return nil
@@ -246,6 +265,9 @@ func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error
 // fence. For published products it also checks the original ref and candidate.
 func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 	saved := r.task.HostGit
+	if r.recheckCandidate != nil && *r.recheckCandidate != p.ID {
+		return invalid(ports.ErrProductChanged)
+	}
 	if saved != nil && (r.task.Product == nil || r.task.Product.ID != p.ID || r.task.Product.Base != p.Base) {
 		return invalid(ports.ErrProductChanged)
 	}

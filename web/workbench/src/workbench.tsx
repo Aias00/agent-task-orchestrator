@@ -7,12 +7,16 @@ import { Board } from './components/common/issues/board';
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
 import { TaskActions } from './components/common/issues/details/task-actions';
+import { Preflight } from './components/common/issues/details/preflight';
 import Header from './components/layout/headers/issues/header';
 import MainLayout from './components/layout/main-layout';
+import { SavedViews } from './components/layout/headers/issues/saved-views';
 import { AppSidebar } from './components/layout/sidebar/app-sidebar';
 import { Button } from './components/ui/button';
 import { useBoard } from './use-board';
 import { useTask } from './use-task';
+import { useDisplay } from './display-store';
+import type { openSavedView } from './insights-data';
 
 const titles: Record<View, string> = {
    board: '执行任务', projects: '项目', standalone: '独立任务', inbox: '待我处理',
@@ -22,17 +26,20 @@ function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
 }
 
-export function Workbench({ base, data, actions }: { base: string; data?: WorkbenchData; actions: boolean }) {
+export function Workbench({ base, data, actions, readViews, saveViews, validate }: {
+   base: string; data?: WorkbenchData; actions: boolean; readViews: boolean; saveViews: boolean; validate: boolean;
+}) {
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
    const [selection, setSelection] = useState<Target>();
    const [member, setMember] = useState<{ root: string; trail: string[] }>();
    const [refreshVersion, setRefreshVersion] = useState(0);
+   const [viewVersion, setViewVersion] = useState(0);
    const [denied, setDenied] = useState('');
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
    const { view, filters, target } = route;
-   const { page, loading, error, accessDenied } = useBoard(data, filters, { cursor: cursors.at(-1) }, refreshVersion);
+   const { page, loading, error, accessDenied } = useBoard(data, filters, { cursor: cursors.at(-1) }, refreshVersion, viewVersion);
    const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
    const continued = useBoard(memberActive ? data : undefined, filters,
       { root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion);
@@ -133,11 +140,21 @@ export function Workbench({ base, data, actions }: { base: string; data?: Workbe
 
    const detail = !denied && !accessDenied ? task.detail : undefined;
    const projects = page?.filters?.projects ?? [];
+   const displayContent = data && readViews && (filters.project_id
+      ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters}
+         canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
+            useDisplay.getState().setPreferences(display);
+            navigate(route);
+            setViewVersion((version) => version + 1);
+         }} />
+      : <p className="border-t pt-2 text-xs text-muted-foreground">选择项目后可打开个人保存视图。</p>);
 
    return (
       <div className="contents" onClick={clickLink}>
          <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
-            header={<Header title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh} showLayout={view !== 'projects' && view !== 'inbox'}>
+            header={<Header title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
+               showLayout={view !== 'projects' && view !== 'inbox'} displayContent={(view === 'board' || view === 'inbox') && displayContent}
+               utility={validate && data && view !== 'inbox' && <Preflight data={data} />}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
                      <a href={routeHref(base, { view, filters })}><ArrowLeft className="size-3.5" />返回{titles[view]}</a>
@@ -162,7 +179,7 @@ export function Workbench({ base, data, actions }: { base: string; data?: Workbe
                         data={data} refresh={refresh} onDenied={onDenied} />
                   </div>}
                   {detail && data ? <IssueDetails key={JSON.stringify([target, refreshVersion])} detail={detail} data={data}
-                     target={target} linkFor={linkFor} onDenied={onDenied} />
+                     target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh} />
                      : (task.loading || loading) ? <Status>正在读取任务详情…</Status>
                      : data && !task.error && !error && !denied && <Status>当前可见数据中没有该任务。</Status>}
                </>

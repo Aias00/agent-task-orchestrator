@@ -20,6 +20,7 @@ type BoardObservation struct {
 	QuestionsPartial bool                  `json:"questions_partial,omitempty"`
 	Product          *BoardVerifiedProduct `json:"product,omitempty"`
 	ExecutionCount   int                   `json:"execution_count"`
+	WorkerStarts     *int                  `json:"worker_starts,omitempty"`
 }
 
 // BoardVerifiedProduct summarizes only effective proof for the sampled run.

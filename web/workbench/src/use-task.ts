@@ -10,7 +10,7 @@ interface State {
 }
 
 export function useTask(data: WorkbenchData | undefined, target: Target | undefined, refreshVersion: number, preview: boolean, sequence?: number) {
-   const key = target && JSON.stringify([target.root_task_id, target.task_id, target.run_id, target.occurrence_id, refreshVersion, sequence]);
+   const key = target && JSON.stringify([target.root_task_id, target.task_id, target.run_id, target.occurrence_id, refreshVersion]);
    const [state, setState] = useState<State>({});
    useEffect(() => {
       if (!data || !target) return;
@@ -23,7 +23,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
          });
       });
       return () => abort.abort();
-   }, [data, key, preview]);
+   }, [data, key, preview, sequence]);
 
    return state.key === key ? { ...state, loading: false } : { loading: Boolean(data && target) };
 }

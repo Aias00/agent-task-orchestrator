@@ -26,9 +26,10 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		Kind: f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
 		Reason: reason, NextStep: next, Review: executionReview(f),
-		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt,
+		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
 		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
+		Deliverables: f.Deliverables, PlannedHandoffs: f.PlannedHandoffs,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},
 	}
@@ -82,6 +83,9 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 	case executionMemberPassed(f) || !member && state == "completed" && (f.Kind == ports.ParentTask || reason == ""):
 		return ports.PhasePassed, ports.ResponsibleNone, reason, ""
 	case state == "blocked" || state == "failed" || state == "completed" && !member && reason != "" || member && state == "integration_conflict":
+		if reason == ports.ErrVerificationEnvironment {
+			return ports.PhaseBlocked, ports.ResponsibleExecutionHost, reason, "Restore the host prerequisites and recheck the candidate"
+		}
 		if state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.Reason != "" {
 			reason = f.ConflictRepair.Reason
 		}

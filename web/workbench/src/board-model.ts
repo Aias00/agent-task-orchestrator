@@ -1,3 +1,5 @@
+import type { PlannedHandoff } from './insights-data.ts';
+
 export const phases = [
    ['waiting_dependency', '等待前置', 'text-slate-500'],
    ['queued', '排队中', 'text-sky-500'],
@@ -68,6 +70,7 @@ export interface Card extends Target {
    last_observed_at?: string | null;
    checks_passed_at?: string | null;
    active_worker?: boolean | null;
+   worker_starts?: number | null;
    activity?: string;
    next_step?: string;
    reason?: string;
@@ -76,6 +79,8 @@ export interface Card extends Target {
    questions?: { question_id: string; occurrence_id?: string }[];
    dependencies?: Dependency[];
    waiting_for?: Dependency[];
+   deliverables?: string[];
+   planned_handoffs?: PlannedHandoff[];
    reconciliation?: { reason?: string; affected_dependencies?: Dependency[]; product?: ProductBinding };
    missing_sources?: Gap[] | null;
 }
@@ -89,6 +94,7 @@ export interface LaneSummary {
    active_workers: number | null;
    observed_members: number;
    execution_count: number;
+   worker_starts?: number | null;
    waiting_on?: { task_id?: string; display_phase: DisplayPhase; responsible: string; reason?: string };
 }
 
@@ -97,6 +103,7 @@ export interface Lane {
    title: string;
    kind: 'parent' | 'standalone';
    root: Card;
+   root_matched?: boolean;
    cards: Card[];
    summary: LaneSummary;
    next_member_cursor?: string | null;

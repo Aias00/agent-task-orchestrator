@@ -290,6 +290,7 @@ func TestNodeProxyAuthorityRoundTrip(t *testing.T) {
 	if err := c.BindNodeHeartbeat(ctx, o, []ports.Repository{{Alias: "repo"}}, contract.SHA256([]byte(proxyTokenA))); err != nil || a.bound.Load() != 1 {
 		t.Fatalf("bind: %v", err)
 	}
+	o.Board = []ports.BoardObservation{{WorkerStarts: new(2)}}
 	if err := c.RecordNodeHeartbeat(ctx, o); err != nil || a.heartbeats.Load() != 1 {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -404,6 +405,39 @@ func TestNodeProxyAuthorityRoundTrip(t *testing.T) {
 type proxyTestRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f proxyTestRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNodeProxyHeartbeatPreservesLegacyControllerCompatibility(t *testing.T) {
+	calls := 0
+	client := &NodeProxyClient{
+		binding: proxyNodeA, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
+		http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+			calls++
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			if got := bytes.Contains(raw, []byte(`"worker_starts":2`)); got != (calls == 1) ||
+				!bytes.Contains(raw, []byte(`"execution_count":1`)) {
+				t.Fatalf("heartbeat %d has unexpected fields: %s", calls, raw)
+			}
+			reply := nodeAuthorityResponse{Protocol: nodeAuthorityVersion, OK: new(true), Data: json.RawMessage(`{}`)}
+			status := http.StatusOK
+			if calls == 1 {
+				reply.OK, reply.Data, reply.Error = new(false), json.RawMessage(`null`), contract.Error(ports.ErrInvalidJSON, nil)
+				status = contract.HTTPStatus(reply.Error)
+			}
+			body, err := json.Marshal(reply)
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(bytes.NewReader(body))}, err
+		})},
+	}
+	observation := ports.NodeObservation{Binding: proxyNodeA, Board: []ports.BoardObservation{
+		{ExecutionCount: 1, WorkerStarts: new(2)},
+	}}
+	if err := client.RecordNodeHeartbeat(t.Context(), observation); err != nil || calls != 2 || *observation.Board[0].WorkerStarts != 2 {
+		t.Fatalf("heartbeat retry calls = %d, err = %v", calls, err)
+	}
+}
 
 func TestNodeProxyAcceptsAdditiveResponseFields(t *testing.T) {
 	a := newProxyTestAuthority()

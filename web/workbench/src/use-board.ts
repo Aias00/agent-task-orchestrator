@@ -11,8 +11,8 @@ interface BoardState {
    accessDenied?: boolean;
 }
 
-export function useBoard(data: WorkbenchData | undefined, filters: Filters, query: BoardQuery, refreshVersion: number) {
-   const key = JSON.stringify([filterParams(filters).toString(), query.cursor, query.root, query.memberCursor]);
+export function useBoard(data: WorkbenchData | undefined, filters: Filters, query: BoardQuery, refreshVersion: number, viewVersion = 0) {
+   const key = JSON.stringify([filterParams(filters).toString(), query.cursor, query.root, query.memberCursor, viewVersion]);
    const [current, setCurrent] = useState<BoardState>({ key, loading: Boolean(data) });
    // Preserve the validator when the operator refreshes the same authorized query.
    const [cache] = useState<{ key?: string; page?: BoardPage; etag?: string }>(() => ({}));

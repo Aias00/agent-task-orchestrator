@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"math"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -45,6 +46,7 @@ func (s *Local) RuntimeEvidence(ctx context.Context, task ports.TaskID, section 
 					'input_tokens',json_extract(d,'$.input_tokens'),'output_tokens',json_extract(d,'$.output_tokens'),
 					'cache_read_tokens',json_extract(d,'$.cache_read_tokens'),
 					'cache_write_tokens',json_extract(d,'$.cache_write_tokens'),
+					'reasoning_tokens',json_extract(d,'$.reasoning_tokens'),'total_tokens',json_extract(d,'$.total_tokens'),
 					'native_cost',json_extract(d,'$.native_cost'),'currency',json_extract(d,'$.currency'),
 					'estimated_cost',json_extract(d,'$.estimated_cost'),'estimated_currency',json_extract(d,'$.estimated_currency'))
 				FROM effective WHERE id>? ORDER BY id LIMIT ?`, task, cursor, limit+1)
@@ -81,12 +83,15 @@ func (s *Local) RuntimeEvidence(ctx context.Context, task ports.TaskID, section 
 		} else {
 			doc["incidents"] = rows
 		}
-		if section == ports.EvidenceRuntime {
+		if section == ports.EvidenceRuntime || section == ports.EvidenceUsage {
 			usage, err := usageSummary(ctx, tx, task)
 			if err != nil {
 				return err
 			}
-			doc["usage"], doc["incidents_truncated"] = usage, more
+			doc["usage"] = usage
+		}
+		if section == ports.EvidenceRuntime {
+			doc["incidents_truncated"] = more
 		} else {
 			doc["next_cursor"] = next
 		}
@@ -98,7 +103,7 @@ func (s *Local) RuntimeEvidence(ctx context.Context, task ports.TaskID, section 
 }
 
 func usageSummary(ctx context.Context, tx *sql.Tx, task ports.TaskID) (map[string]any, error) {
-	keys := []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "native_cost", "estimated_cost"}
+	keys := []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "total_tokens"}
 	var samples, observed, attempts int
 	var historical bool
 	if err := tx.QueryRowContext(ctx, effectiveUsage+`SELECT
@@ -111,39 +116,43 @@ func usageSummary(ctx context.Context, tx *sql.Tx, task ports.TaskID) (map[strin
 		return nil, err
 	}
 	out := map[string]any{"samples": samples, "observed_attempts": observed, "recorded_attempts": attempts,
-		"historical_unknown": historical, "sampling": "worker_invocations", "currency": nil, "estimated_currency": nil}
+		"historical_unknown": historical, "sampling": "worker_invocations",
+		"native_cost": nil, "currency": nil, "estimated_cost": nil, "estimated_currency": nil}
 	for _, key := range keys {
 		out[key] = nil
 	}
 	if samples > 0 && observed == attempts && !historical {
 		for _, key := range keys {
 			var integer sql.NullInt64
-			var decimal sql.NullFloat64
 			path := "$." + key
-			var err error
-			if key == "native_cost" || key == "estimated_cost" {
-				err = tx.QueryRowContext(ctx, effectiveUsage+
-					"SELECT CASE WHEN count(json_extract(d,?))=count(*) THEN sum(json_extract(d,?)) END FROM effective", task, path, path).Scan(&decimal)
-			} else {
-				err = tx.QueryRowContext(ctx, effectiveUsage+
-					"SELECT CASE WHEN count(CASE WHEN typeof(json_extract(d,?))='integer' AND json_extract(d,?)>=0 THEN 1 END)=count(*) THEN sum(json_extract(d,?)) END FROM effective",
-					task, path, path, path).Scan(&integer)
-			}
+			err := tx.QueryRowContext(ctx, effectiveUsage+
+				"SELECT CASE WHEN count(CASE WHEN typeof(json_extract(d,?))='integer' AND json_extract(d,?)>=0 THEN 1 END)=count(*) THEN sum(json_extract(d,?)) END FROM effective",
+				task, path, path, path).Scan(&integer)
 			if err != nil {
 				return nil, err
 			}
 			if integer.Valid {
 				out[key] = integer.Int64
 			}
-			if decimal.Valid {
-				out[key] = decimal.Float64
+		}
+		for _, field := range []struct{ amount, currency string }{
+			{"native_cost", "currency"}, {"estimated_cost", "estimated_currency"},
+		} {
+			var amount sql.NullFloat64
+			var currency sql.NullString
+			path, unit := "$."+field.amount, "$."+field.currency
+			err := tx.QueryRowContext(ctx, effectiveUsage+`
+				SELECT CASE WHEN count(CASE WHEN typeof(json_extract(d,?)) IN ('integer','real')
+					AND json_extract(d,?)>=0 AND json_extract(d,?)<1e308 THEN 1 END)=count(*)
+					THEN sum(json_extract(d,?)) END,
+				CASE WHEN count(json_extract(d,?))=count(*) AND count(DISTINCT json_extract(d,?))=1
+					THEN min(json_extract(d,?)) END FROM effective`, task, path, path, path, path, unit, unit, unit).Scan(&amount, &currency)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if out["native_cost"] != nil {
-			out["currency"] = "USD"
-		}
-		if out["estimated_cost"] != nil {
-			out["estimated_currency"] = "USD"
+			if amount.Valid && !math.IsInf(amount.Float64, 0) && currency.Valid && validUsageCurrency(currency.String) {
+				out[field.amount], out[field.currency] = amount.Float64, currency.String
+			}
 		}
 	}
 	return out, nil

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { WorkbenchData } from '@/board-data';
+import { responsibleLabel, type WorkbenchData } from '@/board-data';
 import type { Target } from '@/board-model';
 import { readTimeline, readUsage, type TaskDetail, type Timeline, type TraceEvent } from '@/task-data';
 import { Button } from '@/components/ui/button';
+import { money } from '@/insights-data';
+import { EffectiveUsage } from './usage-details';
 
 export function timeLabel(value?: number | string | null) {
    if (value == null) return '未知';
@@ -67,6 +69,7 @@ export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
    const [timeline, setTimeline] = useState(detail.timeline);
    const [events, setEvents] = useState(detail.timeline?.events ?? []);
    const [usage, setUsage] = useState(detail.usage);
+   const [priceEstimate, setPriceEstimate] = useState(detail.priceEstimate);
    const [runs, setRuns] = useState(detail.runs);
    const [usageCursor, setUsageCursor] = useState(detail.nextUsageCursor);
    const [pending, setPending] = useState<AbortController>();
@@ -84,7 +87,11 @@ export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
             if (controller.signal.aborted) return;
             const rows = page.runs ?? [];
             setRuns([...new Map([...runs, ...rows].map((row) => [row.run_id, row])).values()]);
-            setUsage(rows.find((row) => row.run_id === run) ?? usage);
+            const selected = rows.find((row) => row.run_id === run);
+            if (selected) {
+               setUsage(selected);
+               setPriceEstimate(page.price_estimates?.[run]);
+            }
             setUsageCursor(page.next_cursor);
          } else {
             const cursor = timeline?.resync_required ? undefined : timeline?.next_cursor || timeline?.checkpoint_cursor || undefined;
@@ -146,15 +153,39 @@ export function RunEvidence({ detail, data, target, linkFor, onDenied }: {
             <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs sm:grid-cols-3">
                {fields.map(([label, value]) => <div key={label} className="flex gap-2"><dt>{label}</dt><dd>{value ?? '未知'}</dd></div>)}
             </dl>
-            <p className="text-xs">原生费用 {usage?.native_cost != null && usage.currency ? usage.native_cost + ' ' + usage.currency : '未知'}</p>
+            <p className="text-xs">原生费用 {money(usage?.native_cost, usage?.currency)}</p>
+            <p className="text-xs">按价目估算 {money(priceEstimate?.amount, priceEstimate?.currency)}
+               {priceEstimate && ' · 价目版本 ' + priceEstimate.price_version}</p>
+            <EffectiveUsage data={data} target={target} onDenied={onDenied} />
          </section>
          <section className="space-y-2">
             <h3 className="font-medium">错误与受限日志</h3>
             <p className="text-xs">{errors.length ? errors.join(' · ') : '暂无错误码'}</p>
+            {detail.verification && <div className="space-y-1 break-words">
+               <h4 className="text-xs font-medium">验证失败归因</h4>
+               <p className="text-xs">{responsibleLabel(detail.verification.responsible)} · {detail.verification.reason} · {detail.verification.action}</p>
+               <p className="text-xs">产物 {detail.verification.product_id} · 尝试 {detail.verification.attempt} · 输入修订 {detail.verification.input_revision} · 事件 #{detail.verification.event_id}</p>
+               <ul className="divide-y rounded border text-xs">
+                  {detail.verification.issues?.map((issue) => <li key={issue.criterion_id + ':' + issue.normalized_fingerprint} className="space-y-1 p-2">
+                     <p>{issue.criterion_id} · {verificationLabel(issue.attribution)} · {responsibleLabel(issue.responsible)} · {issue.code}</p>
+                     <p>依据 {issue.basis} · 自动返工 {issue.auto_reworks} · 环境复检 {issue.environment_rechecks}</p>
+                     {issue.receipt_id && <p>回执 {issue.receipt_id}</p>}
+                  </li>)}
+               </ul>
+            </div>}
             {logLines.length > 0 && <pre className="whitespace-pre-wrap break-all rounded border p-2 text-xs">{logLines.join('\n').slice(0, 2048)}</pre>}
             <p className="text-xs text-muted-foreground">进程输出不可用</p>
          </section>
          {message && <p role="status" className="text-xs">{message}</p>}
       </div>
    );
+}
+
+function verificationLabel(attribution: string) {
+   switch (attribution) {
+      case 'implementation': return '实现问题';
+      case 'host_environment': return '宿主环境问题';
+      case 'unknown': return '归因未知';
+      default: return attribution;
+   }
 }

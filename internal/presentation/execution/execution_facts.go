@@ -48,6 +48,14 @@ func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapsho
 	f := executionFacts(member.Task, member.RunID, ports.TaskState(member.State))
 	f.Generation = &member.Generation
 	f.RawReason = executionReason(member.Document, "error")
+	if observed := member.Observation; observed != nil && f.RawStatus == "blocked" && observed.Run != nil &&
+		member.RunID != nil && observed.Run.Binding.RunID == *member.RunID &&
+		observed.Run.Binding.Task.ID == member.Task.ID && record.Equal(observed.Run.Binding.Task.Generation, f.Generation) {
+		if ledger := observed.Execution.Verification; ledger != nil && ledger.Policy == ports.VerificationFingerprintV1 &&
+			ledger.Latest != nil && ledger.Latest.Run == *member.RunID {
+			f.Responsible = ports.ExecutionResponsible(ledger.Latest.Responsible)
+		}
+	}
 	f.ParentCheckpoint = &ports.ExecutionParentCheckpoint{}
 	f.StopRequested = p.Stop
 	fields := executionObject(member.Document)

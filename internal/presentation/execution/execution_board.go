@@ -1,6 +1,9 @@
 package execution
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -15,7 +18,7 @@ func ProjectExecutionBoard(snapshot ports.ExecutionBoardSnapshot) ports.Executio
 	for _, source := range snapshot.Groups {
 		root := source.Root.TaskID
 		group := ports.ExecutionBoardGroup{
-			ProjectID: source.ProjectID, Root: ProjectExecutionPhase(root, source.Root), Summary: source.Summary,
+			ProjectID: source.ProjectID, Root: ProjectExecutionPhase(root, source.Root), RootMatched: source.RootMatched, Summary: source.Summary,
 			Members: make([]ports.ExecutionCard, 0, len(source.Members)), NextMemberCursor: source.NextMemberCursor,
 			MissingSources: append([]ports.ActionItemGap{}, source.MissingSources...),
 		}
@@ -55,14 +58,55 @@ func ExecutionChildProgress(definition ports.ParentDefinition, visible []ports.E
 	return passed, total
 }
 
-// MatchesExecutionBoardCard shares the phase and personal-answer selectors
-// with readers applying authorized board filters. Search is applied by the
-// reader against the permitted task metadata.
+// MatchesExecutionBoardCard searches only the caller-visible card by the same
+// fields on both authorities, before pagination.
 func MatchesExecutionBoardCard(query ports.ExecutionBoardQuery, card ports.ExecutionCard) bool {
 	return (query.DisplayPhase == "" || query.DisplayPhase == card.DisplayPhase) &&
 		(query.Responsible == "" || query.Responsible == card.Responsible) &&
 		(query.Node == nil || card.Node != nil && *query.Node == *card.Node) &&
-		(!query.AssignedToMe || card.AssignedToMe)
+		(!query.AssignedToMe || card.AssignedToMe) && matchesBoardSearch(query.Search, card)
+}
+
+// ExecutionWorkerStarts totals only a complete count of the visible members.
+func ExecutionWorkerStarts(members []ports.ExecutionPhaseFacts) *int {
+	total := 0
+	for _, member := range members {
+		if member.WorkerStarts == nil {
+			return nil
+		}
+		total += *member.WorkerStarts
+	}
+	return &total
+}
+
+func matchesBoardSearch(search string, card ports.ExecutionCard) bool {
+	if search == "" {
+		return true
+	}
+	var run string
+	if card.RunID != nil {
+		run = string(*card.RunID)
+	}
+	values := []string{string(card.TaskID), card.Title, card.ChildKey, run, string(card.ProductID), string(card.RawReason), string(card.Reason)}
+	kind, term, qualified := strings.Cut(search, ":")
+	if qualified {
+		switch kind {
+		case "task":
+			values = values[:3]
+		case "run":
+			values = values[3:4]
+		case "product":
+			values = values[4:5]
+		case "error":
+			values = values[5:]
+		default:
+			term = search
+		}
+		search = strings.TrimSpace(term)
+	}
+	return search != "" && slices.ContainsFunc(values, func(value string) bool {
+		return strings.Contains(strings.ToLower(value), search)
+	})
 }
 
 // ExecutionTechnicalContract extracts required host criteria and whether an

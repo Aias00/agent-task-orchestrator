@@ -74,6 +74,7 @@ type execution struct {
 	verificationDispatch *ports.EventRef
 	verificationUnissued bool
 	goTestKey            ed25519.PrivateKey
+	recheckCandidate     *ports.ProductID
 	shutdown             context.Context
 }
 
@@ -474,10 +475,6 @@ func (r *execution) drive(ctx context.Context) error {
 	}
 	r.dependency = receipt
 
-	if r.prep.Kind == ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion &&
-		(r.task.HostGit == nil || r.task.HostGit.State != ports.EffectApplied) {
-		return invalid(ports.ErrNotResumable)
-	}
 	track := &r.retry
 	track.MaxAttempts = max(1, r.task.Spec.Contract.MaxAttempts)
 	track.MaxExecutionFailures = track.MaxAttempts
@@ -557,25 +554,12 @@ func (r *execution) drive(ctx context.Context) error {
 		}
 		p, violations, err := r.checkProduct(ctx)
 		if err != nil {
-			if len(violations) == 0 || verificationOnly {
+			if len(violations) == 0 {
 				return err
 			}
-			track.VerificationFailures++
-			track.Category = "verification_repair"
-			details, encodeErr := document(violations)
-			if encodeErr != nil {
-				return encodeErr
-			}
-			feedback = "Guardrail violations detected: " + string(details)
-			track.failure("guardrail", r.failureKey(ctx, string(details)), violations)
-			if paused, err := r.repeatedPause(ctx, &feedback); paused {
-				return err
-			}
-			if track.VerificationFailures >= track.MaxAttempts {
-				return r.block(ctx, ports.ErrGuardrailViolation, "Inspect the protected changes in the task diff.")
-			}
-			if err := r.progress(ctx, "verify"); err != nil {
-				return err
+			retry, repairErr := r.guardrailFailure(ctx, p, violations, &feedback)
+			if !retry {
+				return repairErr
 			}
 			continue
 		}
@@ -584,28 +568,13 @@ func (r *execution) drive(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if r.prep.Kind != ports.RunRecheck || checks.Passed {
+		if checks.Failure == nil && (r.prep.Kind != ports.RunRecheck || checks.Passed) {
 			r.product = &p
 		}
 		if !checks.Passed {
-			track.VerificationFailures++
-			track.Category = "verification_repair"
-			feedback = checkFeedback(checks)
-			if verificationOnly || track.VerificationFailures >= track.MaxAttempts {
-				return r.block(ctx, "CHECKS_FAILED", feedback)
-			}
-			failed := []string{}
-			for _, c := range checks.Receipts {
-				if c.State != "passed" {
-					failed = append(failed, c.Criterion)
-				}
-			}
-			track.failure("checks", string(p.ID)+":"+strings.Join(strings.Fields(feedback), " "), failed)
-			if paused, err := r.repeatedPause(ctx, &feedback); paused {
-				return err
-			}
-			if err := r.progress(ctx, "verify"); err != nil {
-				return err
+			retry, failureErr := r.checkFailure(ctx, p, checks, &feedback)
+			if !retry {
+				return failureErr
 			}
 			continue
 		}
@@ -662,7 +631,7 @@ func (r *execution) drive(ctx context.Context) error {
 		if err = r.requireVerificationCoverage(ctx, p); err != nil {
 			return err
 		}
-		if r.prep.Kind != ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {
+		if r.task.Spec.Contract.CommitOnCompletion && (r.prep.Kind != ports.RunRecheck || r.unpublishedVerificationRecovery()) {
 			reason := ports.ErrHostFinalizationPending
 			r.stage = "host_finalization"
 			if err = r.settle(ctx, "blocked", &reason, "Resume to reconcile host Git finalization.", nil); err != nil {

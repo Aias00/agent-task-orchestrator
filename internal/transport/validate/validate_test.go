@@ -51,6 +51,21 @@ func TestEvidenceTracePaginationWithTimeline(t *testing.T) {
 	}
 }
 
+func TestEvidenceRunUsageAcceptsExactRunWithoutHistoryCursor(t *testing.T) {
+	args := map[string]any{
+		"task_id": "task-0123456789abcdef0123456789abcdef", "section": "run_usage",
+		"run_id": "run-0123456789abcdef0123456789abcdef",
+	}
+	got, err := Arguments(ports.OpEvidence, args)
+	if err != nil || got["run_id"] != args["run_id"] {
+		t.Fatalf("selected run usage = %v, err = %v", got, err)
+	}
+	args["cursor"] = json.Number("1")
+	if _, err := Arguments(ports.OpEvidence, args); err == nil {
+		t.Fatal("single-run usage accepted a history cursor")
+	}
+}
+
 func TestRuntimeDrainArguments(t *testing.T) {
 	for _, tc := range []struct {
 		name string

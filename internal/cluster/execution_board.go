@@ -180,11 +180,7 @@ func (f *boardFilter) match(root ports.TaskID, facts ports.ExecutionPhaseFacts) 
 		}
 	}
 	f.gaps = append(f.gaps, card.MissingSources...)
-	search := f.query.Search
-	return card, presentation.MatchesExecutionBoardCard(f.query, card) &&
-		(search == "" || strings.Contains(strings.ToLower(strings.Join([]string{
-			string(card.TaskID), string(card.ProductID), string(card.RawReason), string(card.Reason), card.Title, card.ChildKey,
-		}, "\n")), search) || card.RunID != nil && strings.Contains(strings.ToLower(string(*card.RunID)), search))
+	return card, presentation.MatchesExecutionBoardCard(f.query, card)
 }
 
 func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group ports.ExecutionBoardGroupSnapshot, after ports.TaskID) []ports.ExecutionBoardGroupSnapshot {
@@ -194,6 +190,7 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 	}
 	before := len(f.gaps)
 	_, rootMatch := f.match(root, group.Root)
+	group.RootMatched = rootMatch
 	members := group.Members[:0]
 	for _, facts := range group.Members {
 		card, matches := f.match(root, facts)
@@ -206,18 +203,21 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 		}
 	}
 	group.Summary.MatchedCount = len(members)
-	if group.Root.Kind == ports.StandaloneTask && rootMatch {
-		group.Summary.MatchedCount = 1
+	if rootMatch {
+		group.Summary.MatchedCount++
 	}
 	finalMatch := false
 	if group.FinalAcceptance != nil {
 		card, matched := f.match(root, *group.FinalAcceptance)
 		finalMatch = matched
+		if matched {
+			group.Summary.MatchedCount++
+		}
 		if group.Summary.WaitingOn == nil && boardWaiting(card.DisplayPhase) {
 			group.Summary.WaitingOn = &ports.ExecutionGroupWait{TaskID: card.TaskID, Phase: card.DisplayPhase,
 				Responsible: card.Responsible, Reason: card.Reason}
 		}
-		if f.query.AssignedToMe && !matched {
+		if !matched {
 			group.FinalAcceptance = nil
 		}
 	}

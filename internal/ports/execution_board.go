@@ -108,6 +108,15 @@ type ExecutionDependency struct {
 	Reason         ErrorCode                `json:"reason,omitempty"`
 }
 
+type PlannedHandoff struct {
+	Provider      string  `json:"provider_child_key"`
+	Consumer      string  `json:"consumer_child_key"`
+	Deliverable   *string `json:"deliverable"`
+	Status        string  `json:"status"`
+	AvailableWhen *string `json:"available_when"`
+	Hint          string  `json:"hint,omitempty"`
+}
+
 type ExecutionReconciliation struct {
 	Reason   ErrorCode                `json:"reason,omitempty"`
 	Affected []ExecutionDependency    `json:"affected_dependencies,omitempty"`
@@ -139,11 +148,14 @@ type ExecutionPhaseFacts struct {
 	DependenciesPending bool // Also true for a known outstanding edge whose identity is hidden.
 	Dependencies        []ExecutionDependency
 	WaitingFor          []ExecutionDependency
+	Deliverables        []string
+	PlannedHandoffs     []PlannedHandoff
 	Responsible         ExecutionResponsible // Authority attribution for blocked, reconciling, and queued.
 
 	Activity       string // Includes quiet independently of the execution phase.
 	ActiveWorker   *bool
 	ActiveWorkerAt *time.Time
+	WorkerStarts   *int
 	PhaseSince     *time.Time // Persisted transition time for the projected phase.
 	LastObservedAt *time.Time
 	ChecksPassedAt *time.Time // Only for the current binding.
@@ -172,19 +184,22 @@ type ExecutionCard struct {
 	NextStep     string               `json:"next_step,omitempty"`
 	Review       string               `json:"review"`
 
-	Activity       string                   `json:"activity,omitempty"`
-	ActiveWorker   *bool                    `json:"active_worker"`
-	ActiveWorkerAt *time.Time               `json:"active_worker_at"`
-	PhaseSince     *time.Time               `json:"phase_since"`
-	LastObservedAt *time.Time               `json:"last_observed_at"`
-	ChecksPassedAt *time.Time               `json:"checks_passed_at"`
-	Dependencies   []ExecutionDependency    `json:"dependencies,omitempty"`
-	WaitingFor     []ExecutionDependency    `json:"waiting_for,omitempty"`
-	Reconciliation *ExecutionReconciliation `json:"reconciliation,omitempty"`
-	MissingSources []ActionItemGap          `json:"missing_sources"`
-	AssignedToMe   bool                     `json:"assigned_to_me"`
-	Questions      []ExecutionQuestionRef   `json:"questions,omitempty"`
-	AllowedActions []string                 `json:"allowed_actions"`
+	Activity        string                   `json:"activity,omitempty"`
+	ActiveWorker    *bool                    `json:"active_worker"`
+	ActiveWorkerAt  *time.Time               `json:"active_worker_at"`
+	WorkerStarts    *int                     `json:"worker_starts"`
+	PhaseSince      *time.Time               `json:"phase_since"`
+	LastObservedAt  *time.Time               `json:"last_observed_at"`
+	ChecksPassedAt  *time.Time               `json:"checks_passed_at"`
+	Dependencies    []ExecutionDependency    `json:"dependencies,omitempty"`
+	WaitingFor      []ExecutionDependency    `json:"waiting_for,omitempty"`
+	Deliverables    []string                 `json:"deliverables,omitempty"`
+	PlannedHandoffs []PlannedHandoff         `json:"planned_handoffs,omitempty"`
+	Reconciliation  *ExecutionReconciliation `json:"reconciliation,omitempty"`
+	MissingSources  []ActionItemGap          `json:"missing_sources"`
+	AssignedToMe    bool                     `json:"assigned_to_me"`
+	Questions       []ExecutionQuestionRef   `json:"questions,omitempty"`
+	AllowedActions  []string                 `json:"allowed_actions"`
 }
 
 // ExecutionBoardQuery supports either a page of roots or a member continuation
@@ -214,6 +229,7 @@ type ExecutionGroupSummary struct {
 	ActiveWorkers   *int                `json:"active_workers"`
 	ObservedMembers int                 `json:"observed_members"`
 	ExecutionCount  int                 `json:"execution_count"`
+	WorkerStarts    *int                `json:"worker_starts"`
 	MatchedCount    int                 `json:"matched_count"`
 	TotalCount      int                 `json:"total_count"`
 	WaitingOn       *ExecutionGroupWait `json:"waiting_on,omitempty"`
@@ -229,6 +245,7 @@ type ExecutionGroupWait struct {
 type ExecutionBoardGroupSnapshot struct {
 	ProjectID        *ProjectID
 	Root             ExecutionPhaseFacts
+	RootMatched      bool
 	Summary          ExecutionGroupSummary
 	Members          []ExecutionPhaseFacts
 	FinalAcceptance  *ExecutionPhaseFacts
@@ -239,6 +256,7 @@ type ExecutionBoardGroupSnapshot struct {
 type ExecutionBoardGroup struct {
 	ProjectID        *ProjectID            `json:"project_id"`
 	Root             ExecutionCard         `json:"root"`
+	RootMatched      bool                  `json:"root_matched"`
 	Summary          ExecutionGroupSummary `json:"summary"`
 	Members          []ExecutionCard       `json:"members"`
 	FinalAcceptance  *ExecutionCard        `json:"final_acceptance"`

@@ -134,6 +134,8 @@ var boardPage = template.Must(template.New("execution-board").Parse(`<!doctype h
 {{if .Entry}}
 <meta name="ato-board-base" content="{{.Mount}}"><meta name="ato-api-base" content="{{.API}}">
 <meta name="ato-board-actions" content="{{.Actions}}">
+<meta name="ato-board-read-views" content="{{.ReadViews}}"><meta name="ato-board-save-views" content="{{.SaveViews}}">
+<meta name="ato-board-validate" content="{{.Validate}}">
 {{range .Preload}}<link rel="modulepreload" href="{{$.Mount}}{{.}}">{{end}}
 {{range .CSS}}<link rel="stylesheet" href="{{$.Mount}}{{.}}">{{end}}
 <script type="module" src="{{.Mount}}{{.Entry}}"></script>
