@@ -47,6 +47,19 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		}
 		key = &repo.Key
 	}
+	if req.ViewBinding != "" && c == auth.LocalCaller() {
+		// The trusted CLI sees the whole ledger, restricted by the resolved
+		// repository key when a path or alias was supplied.
+		ledger, err := q.Store.LedgerIdentity()
+		if err != nil {
+			return out, err
+		}
+		view, err := contract.Digest([]any{req.ViewBinding, c.Principal, q.Layout.TasksDB, ledger, key})
+		if err != nil {
+			return out, err
+		}
+		out.ViewDigest = view
+	}
 	out.Tasks = []ports.TaskSummary{}
 	appendTask := func(row ports.TaskSummary, standalone *ports.TaskRecord) error {
 		id := row.Task.ID

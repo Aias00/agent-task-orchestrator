@@ -297,6 +297,10 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if board && rt.Operation == ports.OpActionItems {
 		args["questions_only"] = true
 	}
+	if rt.Operation == ports.OpActionItems && r.Header.Get("ATO-Action-View") == "v1" ||
+		rt.Operation == ports.OpList && r.Header.Get("ATO-List-View") == "v1" {
+		ctx = gateway.WithSourceView(ctx)
+	}
 	var sequence ports.Revision
 	if rt.Operation == ports.OpExecutionBoard {
 		sequence = s.nextBoardSequence()

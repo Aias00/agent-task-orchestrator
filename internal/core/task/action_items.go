@@ -261,6 +261,13 @@ func PageActionItems(c ports.Caller, key string, req ports.ActionItemsRequest, r
 		_ = enc.Encode(gap)
 	}
 	scope := digest.Sum(nil)
+	if req.IncludeViewDigest {
+		// Bind even empty and single-page contributions to this caller and
+		// grant set. Never export the key used to mint native continuations.
+		view := hmac.New(sha256.New, scope)
+		_, _ = view.Write([]byte("ato-action-items-view-v1"))
+		out.ViewDigest = ports.SHA256(hex.EncodeToString(view.Sum(nil)))
+	}
 	cursorAt := func(i int) string {
 		d := hmac.New(sha256.New, scope)
 		row := rows[i]

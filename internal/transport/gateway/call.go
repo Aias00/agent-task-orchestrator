@@ -289,6 +289,10 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.PresentSubmission(ctx, receipt), err
 	case ports.OpList:
 		req := ports.ListRequest{}
+		if ctx.Value(sourceViewKey{}) == true {
+			key := auth.ActionItemsCursorKey(ctx, caller, "ato-local-list")
+			req.ViewBinding = contract.SHA256([]byte("ato-list-view-v1\x00" + key))
+		}
 		if v, ok := args["node"].(string); ok {
 			node := ports.NodeID(v)
 			req.Node = &node

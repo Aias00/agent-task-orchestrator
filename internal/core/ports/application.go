@@ -197,6 +197,8 @@ type TaskCommands interface {
 }
 
 type ListRequest struct {
+	// Internal credential binding for unified list pagination.
+	ViewBinding   SHA256 `json:"-"`
 	HistoryView   TaskHistoryView
 	Repo          *RepoAlias
 	LocalRepoPath *string // CLI only
@@ -207,6 +209,8 @@ type ListRequest struct {
 }
 
 type TaskList struct {
+	Authority  Authority `json:"-"`
+	ViewDigest SHA256    `json:"-"`
 	Tasks      []TaskSummary
 	NextCursor *TaskID
 	HasMore    bool
