@@ -20,9 +20,10 @@ const timelineEventRows = ` FROM events WHERE task_id=? AND kind<>'native_input_
 const timelineCursorLifetime = 24 * time.Hour
 
 type timelineLifecycle struct {
-	Dispatch *ports.EventID
-	Started  *ports.EventID
-	Terminal *ports.TimelineTerminal
+	Dispatch    *ports.EventID
+	Started     *ports.EventID
+	Terminal    *ports.TimelineTerminal
+	Environment bool `json:",omitempty"`
 }
 
 func timelineScope(caller ports.Caller, task ports.TaskBinding, local ports.TaskID, run *ports.RunID) ports.SHA256 {
@@ -54,7 +55,7 @@ func (p *timelineLifecycle) public(page ports.TimelinePage) *ports.TimelineLifec
 
 func resyncTimeline(page ports.TimelinePage, reason string) ports.TimelinePage {
 	page.Events = []ports.TimelineEvent{}
-	page.Event, page.Lifecycle = nil, nil
+	page.Event, page.Lifecycle, page.Environment = nil, nil, nil
 	page.HighWatermark, page.HasMore = 0, false
 	page.NextCursor, page.CheckpointCursor = nil, nil
 	page.Gap = &ports.TimelineGap{Reason: reason}
@@ -178,7 +179,9 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 			}
 			if cursor.Run != nil {
 				var e error
-				cursor.Lifecycle, e = readTimelineLifecycle(ctx, tx, local, *cursor.Run, cursor.High)
+				scope := task
+				scope.ID = local
+				cursor.Lifecycle, e = readTimelineLifecycle(ctx, tx, scope, *cursor.Run, cursor.High)
 				if e != nil {
 					return e
 				}
@@ -189,6 +192,10 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 
 		page.HighWatermark, page.ObservedAt = cursor.High, cursor.ObservedAt
 		page.Lifecycle = cursor.Lifecycle.public(page)
+		if cursor.Lifecycle != nil && cursor.Lifecycle.Environment {
+			page.Environment = &ports.RunEnvironmentRef{TaskID: page.TaskID, RunID: *cursor.Run,
+				Section: ports.EvidenceExecution, SourceInstance: page.SourceInstance}
+		}
 		var e error
 		page.Events, e = timelineEvents(ctx, tx, page, local, " AND id>? AND id<=? ORDER BY id LIMIT ?",
 			[]any{cursor.After, cursor.High, count + 1})
@@ -270,8 +277,9 @@ func timelineLabel(value, fallback string) string {
 	return value
 }
 
-func readTimelineLifecycle(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID, high ports.EventID) (*timelineLifecycle, error) {
+func readTimelineLifecycle(ctx context.Context, tx *sql.Tx, binding ports.TaskBinding, run ports.RunID, high ports.EventID) (*timelineLifecycle, error) {
 	lifecycle := &timelineLifecycle{}
+	task := binding.ID
 	var phase string
 	var outcome *ports.TaskState
 	var settledAt *float64
@@ -294,9 +302,13 @@ func readTimelineLifecycle(ctx context.Context, tx *sql.Tx, task ports.TaskID, r
 	}
 	err = tx.QueryRowContext(ctx, `SELECT
 		max(CASE WHEN kind IN ('worker_dispatch_open','verification_dispatch_open') THEN id END),
-		max(CASE WHEN kind IN ('runtime_run_owner','worker_started') THEN id END)
+		max(CASE WHEN kind IN ('runtime_run_owner','worker_started') THEN id END),
+		COALESCE(max(CASE WHEN kind=? AND json_valid(detail_json) THEN
+			json_extract(detail_json,'$.version')=1 AND json_extract(detail_json,'$.scope_sha256')=?
+			AND json_type(detail_json,'$.declared')='object' END),0)
 		FROM events WHERE task_id=? AND run_id=? AND id<=?
-		AND kind IN ('worker_dispatch_open','verification_dispatch_open','runtime_run_owner','worker_started')`, task, run, high).
-		Scan(&lifecycle.Dispatch, &lifecycle.Started)
+		AND kind IN ('worker_dispatch_open','verification_dispatch_open','runtime_run_owner','worker_started',?)`,
+		ports.RunEnvironmentSamplingEvent, contract.RunEnvironmentScope(binding, run), task, run, high, ports.RunEnvironmentSamplingEvent).
+		Scan(&lifecycle.Dispatch, &lifecycle.Started, &lifecycle.Environment)
 	return lifecycle, err
 }

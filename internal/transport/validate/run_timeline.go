@@ -15,6 +15,19 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 	_, page := args["page_cursor"]
 	_, cursor := args["cursor"]
 	_, limit := args["limit"]
+	if op == ports.OpEvidence && args["section"] == "execution" && (run || source) {
+		if !run || version || event || page || cursor || limit {
+			return usage()
+		}
+		if _, err := requireRun(args, "run_id"); err != nil {
+			return err
+		}
+		if source {
+			_, err := requireSHA(args, "source_instance")
+			return err
+		}
+		return nil
+	}
 	if !version && !run && !event && !page && !source && op == ports.OpEvidence && args["section"] != "trace" {
 		optionalIntRange(args, "cursor", 0, math.MaxInt64)
 		optionalIntRange(args, "limit", 1, contract.TracePageLimit)

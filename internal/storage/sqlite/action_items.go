@@ -34,22 +34,23 @@ func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err
 			}
 			id := t.Summary.Task.ID
 			obs := ports.ActionObservation{RunID: t.active, ObservedAt: &t.Summary.Updated, SourceSeq: &t.Revision}
-			if t.Summary.State != "completed" {
-				obs.Questions, err = readRows(ctx, tx, func(row scanner) (ports.RequestID, error) {
-					var id ports.RequestID
-					err := row.Scan(&id)
-					return id, err
-				}, `SELECT id FROM questions WHERE task_id=? AND state='open' AND
-					(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id AND e.kind='question_opened'
-					AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1) IS ?
-					ORDER BY id`, id, t.active)
+			if !t.Stop && t.Summary.State != "completed" {
+				questions, err := readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+
+					" FROM questions WHERE task_id=? AND state='open' ORDER BY id", id)
 				if err != nil {
 					return err
+				}
+				for _, q := range questions {
+					if !record.Equal(q.RunID, t.active) {
+						continue
+					}
+					task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, id, id)
 				}
 			}
 			manual := task.ManualActionPending(t.TaskRecord) && t.active != nil && t.Product.Run.RunID == *t.active
 			if manual {
 				obs.ProductID, obs.InputSHA = t.Product.ID, t.Product.InputSHA256
+				obs.Acceptance = task.ProductDecision(t.TaskRecord, t.active)
 			}
 			unknown := task.UnknownActionState(string(t.Summary.State), t.Summary.Blocker)
 			if unknown && t.active != nil {

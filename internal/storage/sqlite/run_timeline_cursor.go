@@ -69,6 +69,15 @@ func (s *Local) timelineSource(binding *ports.NodeBinding, key []byte) (ports.In
 	return ports.InstanceID(contract.SHA256(digest)), true
 }
 
+func (s *Local) MatchesTimelineSource(node *ports.NodeBinding, expected ports.InstanceID) bool {
+	key, err := s.timelineKey(false)
+	if err != nil {
+		return false
+	}
+	source, ok := s.timelineSource(node, key)
+	return ok && source == expected
+}
+
 func readTimelineKey(path string) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {

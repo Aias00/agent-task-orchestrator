@@ -653,6 +653,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	if req.Timeline != nil {
 		return q.timelineEvidence(ctx, c, binding, binding.ID, req)
 	}
+	if req.RunEnvironment != nil && parent != nil && child == nil {
+		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
+	}
 	if parent != nil && child == nil {
 		if section == ports.EvidenceUsage || section == ports.EvidenceIncidents {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
@@ -712,6 +715,13 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	row, run, err := q.Store.WatchdogTarget(ctx, binding.ID)
 	if err != nil {
 		return ports.EvidenceView{}, err
+	}
+	if req.RunEnvironment != nil {
+		expected := runID(run)
+		if child != nil {
+			expected = child.RunID
+		}
+		return q.runEnvironment(ctx, req, binding, row, run, expected)
 	}
 	view, err := q.evidence(ctx, req, row, run)
 	if child != nil && (!record.Equal(runID(run), child.RunID) ||

@@ -71,6 +71,7 @@ type TimelinePage struct {
 	Events           []TimelineEvent    `json:"events"`
 	Event            *TimelineEvent     `json:"event,omitempty"`
 	Lifecycle        *TimelineLifecycle `json:"lifecycle,omitempty"`
+	Environment      *RunEnvironmentRef `json:"execution_environment_ref,omitempty"`
 	HasMore          bool               `json:"has_more"`
 	NextCursor       *string            `json:"next_cursor"`
 	CheckpointCursor *string            `json:"checkpoint_cursor"`

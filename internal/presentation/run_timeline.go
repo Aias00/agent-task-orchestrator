@@ -15,6 +15,9 @@ func timelineFields(p ports.TimelinePage) map[string]any {
 	if p.Lifecycle != nil {
 		out["lifecycle"] = p.Lifecycle
 	}
+	if p.Environment != nil {
+		out["execution_environment_ref"] = p.Environment
+	}
 	if p.Generation != nil {
 		out["generation"] = p.Generation
 	}

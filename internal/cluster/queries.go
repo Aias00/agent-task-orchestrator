@@ -490,11 +490,12 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return ports.NodeEvidence{}, err
 	}
 	defer cancel()
-	if r.TimelineOptions() != nil {
+	timeline := r.TimelineOptions() != nil
+	if timeline || r.Evidence != nil && r.Evidence.RunEnvironment != nil {
 		if row.Task.Repository != b.Repository || b.Node != nil && row.Placement.Node != *b.Node {
 			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &b.ID)
 		}
-		if row.Placement.Node.Instance == "" {
+		if timeline && row.Placement.Node.Instance == "" {
 			target := row.Task
 			target.Node = &row.Placement.Node
 			r.TimelineTask = &target
@@ -506,7 +507,7 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return timelineUnavailable(ctx, s.Authority.NodeInventory, b, row.Placement.Node, r), nil
 	}
 	if err == nil {
-		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, snapshotRunID(row))
+		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, environmentRun(r, snapshotRunID(row)))
 	}
 	return data, err
 }
@@ -617,6 +618,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		return ports.EvidenceView{}, contract.Error(ports.ErrUsage, nil)
 	}
 	if p != nil && ch == nil {
+		if q.RunEnvironment != nil {
+			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &b.ID)
+		}
 		switch section {
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
@@ -653,6 +657,15 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 			return ports.EvidenceView{}, err
 		}
 		data.Evidence.Target = publicTask(b)
+		return *data.Evidence, nil
+	}
+	if q.RunEnvironment != nil {
+		if data.Evidence.Section != ports.EvidenceExecution || data.Evidence.Environment == nil ||
+			data.Evidence.Environment.Evidence.RunID != q.RunEnvironment.RunID {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		data.Evidence.Target = publicTask(b)
+		data.Evidence.Document, _ = contract.Encode(map[string]any{"run_id": q.RunEnvironment.RunID})
 		return *data.Evidence, nil
 	}
 	if section == string(ports.EvidenceExecution) && ch != nil {

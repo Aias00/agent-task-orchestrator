@@ -172,6 +172,10 @@ func (h *RuntimeHost) ReadEvidence(ctx context.Context, b ports.TaskBinding, req
 		if req.Evidence == nil {
 			break
 		}
+		if req.Evidence.RunEnvironment != nil {
+			v, err := h.Queries.runEnvironment(ctx, *req.Evidence, b, row, run, runID(run))
+			return ports.NodeEvidence{Evidence: &v}, err
+		}
 		row.Summary.Task = b
 		v, err := h.Queries.evidence(ctx, *req.Evidence, row, run)
 		out.Evidence = &v

@@ -255,6 +255,8 @@ type EvidenceRequest struct {
 	ReviewSection *ReviewSection
 
 	Timeline *TimelineQuery `json:",omitempty"`
+	// RunEnvironment selects execution environment evidence for an exact run.
+	RunEnvironment *RunEnvironmentSelector `json:",omitempty"`
 }
 
 type EvidenceView struct {

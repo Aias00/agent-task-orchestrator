@@ -442,6 +442,10 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if v, ok := args["section"].(string); ok {
 		s := ports.EvidenceSection(v)
 		req.Section = &s
+		if s == ports.EvidenceExecution && req.Timeline != nil && req.Timeline.RunID != nil {
+			req.RunEnvironment = &ports.RunEnvironmentSelector{RunID: *req.Timeline.RunID, SourceInstance: req.Timeline.SourceInstance}
+			req.Timeline = nil
+		}
 	}
 	if v, ok := args["cursor"].(int64); ok {
 		req.Cursor = &v

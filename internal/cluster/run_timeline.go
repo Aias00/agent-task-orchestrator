@@ -91,6 +91,10 @@ func verifyRunTimeline(page *ports.TimelinePage, binding ports.TaskBinding) erro
 		!record.Equal(page.Generation, binding.Generation) || binding.Node != nil && page.Source != binding.Node.Node {
 		return contract.Error(ports.ErrBindingChanged, &binding.ID)
 	}
+	if ref := page.Environment; ref != nil && (page.Gap != nil || page.RunID == nil || ref.RunID != *page.RunID ||
+		ref.TaskID != page.TaskID || ref.Section != ports.EvidenceExecution || ref.SourceInstance != page.SourceInstance) {
+		return contract.Error(ports.ErrNodeProtocolError, &binding.ID)
+	}
 	return nil
 }
 

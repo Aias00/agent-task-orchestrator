@@ -340,6 +340,8 @@ func acceptanceOccurrence(t *testing.T, reply envelope.Result) ports.DecisionOcc
 
 func testLocalProductDecision(t *testing.T) {
 	f := newMaintenanceNode(t)
+	f.spec.Document = json.RawMessage(`{"worker_contract":{"acceptance":[{"id":"inspect","kind":"manual","description":"Inspect the product"}]}}`)
+	f.spec.Digest = contract.SHA256(f.spec.Document)
 	b := localDecisionProductTask(t, f)
 	codex, dsh, reader := localDecisionClients(t, f.localFixture)
 	path := taskPath(b.ID)
@@ -359,6 +361,10 @@ func testLocalProductDecision(t *testing.T) {
 	}
 	requireReply(t, codex.rest(f.ctx, http.MethodPost, path+"/accept", "stale", map[string]any{"occurrence_id": o.ID}), ports.ErrProductChanged)
 	requireReply(t, codex.rest(f.ctx, http.MethodGet, path+"/decisions/"+now.ID, "", nil), ports.ErrNotFound)
+	if page := actionItemsPage(t, codex.mcp(f.ctx, "ato_action_items", nil)); page.Count != 1 ||
+		page.Items[0].Occurrence == nil || page.Items[0].Occurrence.ID != now.ID {
+		t.Fatalf("pending product did not carry its authority's occurrence: %+v", page)
+	}
 	first := decisionFromMutation(t, dsh.mcp(f.ctx, "ato_accept", map[string]any{"task_id": b.ID, "occurrence_id": now.ID,
 		"evidence": "private acceptance attachment", "request_id": "accepted"}))
 	if first.Actor != "dsh" || first.Origin != ports.OriginMCP {
@@ -369,6 +375,9 @@ func testLocalProductDecision(t *testing.T) {
 	assertSameDecision(t, first, replay)
 	requireReply(t, codex.rest(f.ctx, http.MethodPost, path+"/accept", "different-note", map[string]any{"occurrence_id": now.ID, "evidence": "different"}), ports.ErrDecisionConflict)
 	assertSameDecision(t, first, lookupDecision(t, dsh, f.ctx, b.ID, now.ID))
+	if page := actionItemsPage(t, codex.mcp(f.ctx, "ato_action_items", nil)); page.Count != 0 {
+		t.Fatalf("accepted product remained pending: %+v", page)
+	}
 	var output bytes.Buffer
 	code := cli.Run(f.ctx, cli.Options{Out: &output, Err: &output, Gateway: f.gw}, []string{"decision-receipt", "--task-id", string(b.ID), "--occurrence-id", now.ID})
 	if code != 0 {

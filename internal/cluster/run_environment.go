@@ -26,6 +26,13 @@ func filterRunEnvironment(data *ports.NodeEvidence, node ports.NodeBinding, loca
 	}
 }
 
+func environmentRun(request ports.NodeEvidenceRequest, fallback *ports.RunID) *ports.RunID {
+	if request.Operation == ports.OpEvidence && request.Evidence != nil && request.Evidence.RunEnvironment != nil {
+		return &request.Evidence.RunEnvironment.RunID
+	}
+	return fallback
+}
+
 func snapshotRunID(task ports.ClusterTask) *ports.RunID {
 	if task.Snapshot == nil {
 		return nil

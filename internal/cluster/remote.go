@@ -177,7 +177,7 @@ func (r RemoteBackend) Evidence(ctx context.Context, ex ports.ChildExecution, re
 	defer cancel()
 	data, err := r.Nodes.ChildEvidence(c, node, ex.Control, request)
 	if err == nil {
-		filterRunEnvironment(&data, node, ex.Child.Task.ID, &ex.Child.Generation, ex.Child.RunID)
+		filterRunEnvironment(&data, node, ex.Child.Task.ID, &ex.Child.Generation, environmentRun(request, ex.Child.RunID))
 	}
 	if offlineTimeline(err, request) {
 		return timelineUnavailable(ctx, r.Inventory.NodeInventory, ex.Child.Task, node, request), nil

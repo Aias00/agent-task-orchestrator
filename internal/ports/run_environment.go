@@ -47,8 +47,21 @@ type RunProcessEvent struct {
 	Start       EventID                   `json:"start_event_id,omitempty"`
 	Launch      *WorkerLaunchEnvironment  `json:"launch,omitempty"`
 	Witness     *WorkerEnvironmentWitness `json:"witness,omitempty"`
+	Declared    *RunEnvironmentPolicy     `json:"declared,omitempty"`
 	Disposition ProcessDisposition        `json:"disposition,omitempty"`
 	Source      string                    `json:"source,omitempty"`
+}
+
+type RunEnvironmentSelector struct {
+	RunID          RunID
+	SourceInstance *InstanceID
+}
+
+type RunEnvironmentRef struct {
+	TaskID         TaskID          `json:"task_id"`
+	Section        EvidenceSection `json:"section"`
+	RunID          RunID           `json:"run_id"`
+	SourceInstance InstanceID      `json:"source_instance"`
 }
 
 // RunEnvironment is an internal read DTO. Scope binds the expected
