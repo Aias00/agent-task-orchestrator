@@ -307,7 +307,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 				f.AllowedActions = append(f.AllowedActions, "resume")
 			}
 		}
-		if len(f.Questions) != 0 {
+		if len(f.Questions) != 0 || f.RawStatus == "blocked" || f.RawStatus == "failed" {
 			canAnswer, err := b.boardAllowed(ctx, c, binding, ports.OpAnswer)
 			if err != nil {
 				return ports.ExecutionCard{}, err
@@ -329,6 +329,9 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 			if ref.OccurrenceID != "" {
 				out.AssignedCount++
 			}
+		}
+		if view.NeedsIntervention {
+			out.AssignedCount++
 		}
 		for _, at := range []*time.Time{f.UpdatedAt, f.PhaseSince, f.LastObservedAt, f.ChecksPassedAt} {
 			boardSequence(out, at)

@@ -48,9 +48,9 @@ test('time, counts and stored errors use the selected UI language', () => {
    assert.equal(timeLabel(timestamp, 'en', en), date.toLocaleString('en'));
    assert.equal(timeLabel(date.toISOString(), 'zh-CN', zh), date.toLocaleString('zh-CN'));
    assert.equal(timeLabel('invalid-date', 'zh-CN', zh), '未知');
-   assert.equal(en('inboxOneQuestion', { count: 1 }), '1 current question');
-   assert.equal(en('inboxQuestionCount', { count: 0 }), '0 current questions');
-   assert.equal(zh('inboxQuestionCount', { count: 0 }), '0 个当前问题');
+   assert.equal(en('inboxOneQuestion', { count: 1 }), '1 action item');
+   assert.equal(en('inboxQuestionCount', { count: 0 }), '0 action items');
+   assert.equal(zh('inboxQuestionCount', { count: 0 }), '0 项待办');
 
    const error = new BoardRequestError(409, 'BINDING_CHANGED', 'Opaque server message');
    const message = errorNotice(error, 'boardLoadFailed');

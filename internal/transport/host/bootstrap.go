@@ -88,6 +88,7 @@ func BootstrapReadOnly(ctx context.Context) (*Services, error) {
 	s.Gateway = &gateway.Gateway{Backend: gateway.Backend{
 		Authorizer: trust, Queries: queries, Codec: codec, Projector: presentation.New(),
 	}}
+	s.configureExecutionBoard(trust)
 	return s, nil
 }
 
@@ -252,7 +253,15 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	}
 	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
 	if !s.App.NodeStore {
-		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust)}
+		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust), DeliveryMute: s.Layout.boardDeliveryMute(trust)}
+		s.Gateway.Backend.Notifications.StallCurrent = func(ctx context.Context, at *time.Time) bool {
+			report, _ := s.Layout.ObserverStatus(ctx)
+			return currentObserverSample(report, at)
+		}
+		s.Gateway.Backend.SubmissionOrigin = func(ctx context.Context, id ports.TaskID) (ports.SubmissionOrigin, error) {
+			row, err := s.Local.Task(ctx, id)
+			return row.Origin, err
+		}
 	}
 }
 

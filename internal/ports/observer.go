@@ -34,6 +34,7 @@ const (
 	NoticeMuted       NoticeState = "muted"
 	NoticeCancelled   NoticeState = "cancelled"
 	NoticeUnsupported NoticeState = "unsupported"
+	NoticeUnqueued    NoticeState = "not_queued"
 	NoticeAvailable   NoticeState = "available" // Durable, read-only controller inbox.
 )
 
@@ -114,9 +115,33 @@ type NoticeSender interface {
 
 type NotificationPolicy struct {
 	ProgressInterval time.Duration
+	StallInterval    time.Duration
 	Enabled          bool
 	Muted            []RepoKey
 	Sender           CapabilityDiagnostic
+}
+
+const WatchdogStalled = "EXECUTION_STALLED"
+
+// InterventionNotice binds delivery evidence to one current task occurrence.
+// Destination is a display label. Native session IDs and receipt IDs stay private.
+type InterventionNotice struct {
+	ExecutionBinding
+	Event      BoardNoticeKind        `json:"event"`
+	Occurrence string                 `json:"occurrence,omitempty"`
+	Reason     ErrorCode              `json:"reason,omitempty"`
+	Deliveries []InterventionDelivery `json:"deliveries"`
+	ObservedAt *time.Time             `json:"observed_at,omitempty"`
+	ExpiresAt  *time.Time             `json:"expires_at,omitempty"`
+	NextStep   string                 `json:"next_step,omitempty"`
+}
+
+type InterventionDelivery struct {
+	Destination string      `json:"destination"`
+	State       NoticeState `json:"state"`
+	At          *time.Time  `json:"updated_at,omitempty"`
+	Reason      ErrorCode   `json:"reason,omitempty"`
+	RouteID     string      `json:"route_id,omitempty"`
 }
 
 type WatchdogSample struct {

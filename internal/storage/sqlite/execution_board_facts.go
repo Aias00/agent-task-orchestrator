@@ -17,18 +17,19 @@ import (
 
 type boardLocalRow struct {
 	taskRow
-	run       *ports.ExecutionRunObservation
-	settled   bool
-	runs      int
-	starts    *int
-	manifest  boardManifest
-	sample    boardSample
-	phase     record.BoardPhase
-	questions []ports.Question
-	check     boardCheck
-	review    boardReview
-	updated   time.Time
-	hostCheck *ports.HostCheckGuidance
+	run          *ports.ExecutionRunObservation
+	settled      bool
+	runs         int
+	starts       *int
+	manifest     boardManifest
+	sample       boardSample
+	phase        record.BoardPhase
+	questions    []ports.Question
+	check        boardCheck
+	review       boardReview
+	updated      time.Time
+	hostCheck    *ports.HostCheckGuidance
+	intervention *ports.InterventionNotice
 }
 
 type boardManifest struct {
@@ -56,6 +57,8 @@ type boardSampleDetails struct {
 	Child         ports.ProcessDisposition `json:"child_disposition"`
 	SampleError   *string                  `json:"sample_error"`
 	SampleMissing bool                     `json:"sample_unavailable"`
+	StallReady    bool                     `json:"stall_ready"`
+	Interval      float64                  `json:"interval_seconds"`
 }
 
 func (s boardSample) bound(instance ports.InstanceID, run *ports.RunID, generation *ports.Generation, revision ports.Revision) (d boardSampleDetails, ok bool) {
@@ -254,6 +257,24 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 		if err := metadata.Close(); err != nil {
 			return err
 		}
+		now := time.Now()
+		for id, row := range out {
+			var generation *ports.Generation
+			if row.manifest.Parent != "" {
+				generation = &row.manifest.Generation
+			}
+			if row.Summary.State == "running" {
+				sample, bound := row.sample.bound(s.instance, row.active, generation, row.Revision)
+				if !bound || !sample.StallReady {
+					continue
+				}
+			}
+			row.intervention, err = readIntervention(ctx, tx, row.taskRow, generation, now)
+			if err != nil {
+				return err
+			}
+			out[id] = row
+		}
 		for _, id := range panels {
 			row := out[id]
 			if err := s.verifyBoardPanel(ctx, tx, &row); err != nil {
@@ -346,6 +367,9 @@ func boardBoundProduct(t taskRow, run *ports.RunID) *ports.Product {
 func (r boardLocalRow) apply(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
 	f.Title = boardTitle(r.Spec.Contract.Objective)
 	f.HostCheck = r.hostCheck
+	if n := r.intervention; n != nil && record.Equal(n.RunID, f.RunID) && record.Equal(n.Generation, f.Generation) {
+		f.Intervention = n
+	}
 	if r.run != nil {
 		run := *r.run
 		run.Generation = f.Generation

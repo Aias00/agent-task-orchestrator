@@ -26,6 +26,8 @@ type settings struct {
 	WorktreeStorage   gitops.WorktreeStorage  `json:"worktree_storage"`
 	Guest             *platform.GuestSettings `json:"macos_test_guest"`
 	ProgressMinutes   json.RawMessage         `json:"progress_notification_interval_minutes"`
+	StallMinutes      json.RawMessage         `json:"stall_notification_minutes"`
+	SampleSeconds     int                     `json:"observer_sample_seconds"`
 	Notifications     *bool                   `json:"notifications_enabled"`
 	MutedRepos        []json.RawMessage       `json:"muted_repos"`
 	QueueBin          string                  `json:"codex_queue_bin"`

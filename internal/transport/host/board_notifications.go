@@ -12,6 +12,26 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
 
+func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, ports.Caller, ports.TaskID) (ports.ErrorCode, error) {
+	return func(ctx context.Context, c ports.Caller, id ports.TaskID) (ports.ErrorCode, error) {
+		cfg, err := readSettings(l)
+		if err != nil {
+			return "", err
+		}
+		if !cfg.noticePolicy().Enabled {
+			return "NOTIFICATIONS_DISABLED", nil
+		}
+		if len(cfg.MutedRepos) == 0 {
+			return "", nil
+		}
+		scope, err := a.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: id}})
+		if err == nil && scope.Task != nil && cfg.muted(scope.Task.Repository.Root) {
+			return "REPOSITORY_MUTED", nil
+		}
+		return "", err
+	}
+}
+
 // BoardCodexPoll is wired only on the host designated to deliver to its local
 // Codex queue. No network messaging adapter is constructed by this process.
 func (l Layout) BoardCodexPoll(g *gateway.Gateway, config func() auth.Config, fault func(ports.ErrorCode)) func(context.Context) {
@@ -31,17 +51,7 @@ func (l Layout) BoardCodexPoll(g *gateway.Gateway, config func() auth.Config, fa
 				continue
 			}
 			w := s
-			w.AuthorizeTarget = func(ctx context.Context, caller ports.Caller, route ports.NotificationRoute) bool {
-				if !auth.AuthorizeNotificationTarget(ctx, caller, route) || g.Backend.Authorizer == nil {
-					return false
-				}
-				scope, err := g.Backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
-					Caller: caller, Operation: ports.OpStatus, Task: &ports.TaskTarget{TaskID: route.Task},
-				})
-				current, settingsErr := readSettings(l)
-				return err == nil && scope.Task != nil && settingsErr == nil &&
-					current.noticePolicy().Enabled && !current.muted(scope.Task.Repository.Root)
-			}
+			w.DeliveryMute = l.boardDeliveryMute(g.Backend.Authorizer)
 			call := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
 			reauth := func(ctx context.Context) context.Context {
 				current := config()

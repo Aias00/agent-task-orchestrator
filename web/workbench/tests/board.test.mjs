@@ -3,7 +3,7 @@ import test from 'node:test';
 import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/board-data.ts';
 import { insightsBreakdown } from '../src/board-insights.ts';
 import { listLabel, timeLabel, translator } from '../src/locale.ts';
-import { boardColumn, boardColumns, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
+import { boardColumn, boardColumns, canAppearInInbox, currentIntervention, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
 import { readRoute, routeHref } from '../src/board-routes.ts';
 import { readTask, readTimeline, readUsage } from '../src/task-data.ts';
 
@@ -358,4 +358,15 @@ test('host check cards show durable ownership and outcomes for the selected curr
    assert.equal(progress('blocked', { ...receipt, phase: 'product_repair' }).failedCriteria, 'behavior');
    assert.equal(progress('running', { ...pending, origin_run_id: oldRun }), undefined);
    assert.equal(progress('needs_input', { ...receipt, phase: '' }), undefined);
+});
+
+test('intervention notices bind to the displayed run and generation', () => {
+   const blocked = card(child, 'blocked', { run_id: run, generation: 2, assigned_to_me: true, needs_intervention: true });
+   const notice = { task_id: child, run_id: run, generation: 2, event: 'blocked', deliveries: [{ destination: 'feishu', state: 'unknown' }] };
+   assert.equal(canAppearInInbox(blocked), true);
+   assert.equal(canAppearInInbox({ ...blocked, needs_intervention: false }), false);
+   assert.equal(currentIntervention(blocked, notice, run), notice);
+   assert.equal(currentIntervention(blocked, notice, oldRun), undefined);
+   assert.equal(currentIntervention(blocked, { ...notice, generation: 1 }), undefined);
+   assert.equal(currentIntervention(blocked, { ...notice, task_id: source }), undefined);
 });

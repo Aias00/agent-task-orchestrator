@@ -168,6 +168,7 @@ type ExecutionPhaseFacts struct {
 	Questions           []ExecutionQuestion
 	Run                 *ExecutionRunObservation
 	HostCheck           *HostCheckGuidance
+	Intervention        *InterventionNotice
 	DependenciesReady   bool // Confirmed for the frozen set, including a known empty set.
 	DependenciesPending bool // Also true for a known outstanding edge whose identity is hidden.
 	Dependencies        []ExecutionDependency
@@ -197,19 +198,21 @@ type ExecutionCard struct {
 	RootTaskID TaskID `json:"root_task_id"`
 	ExecutionBinding
 	TaskLifecycleTimes
-	ProductID    ProductID            `json:"product_id"`
-	Kind         TaskKind             `json:"kind"`
-	Title        string               `json:"title,omitempty"`
-	ChildKey     string               `json:"child_key,omitempty"`
-	Node         *NodeID              `json:"node,omitempty"`
-	RawStatus    TaskState            `json:"raw_status"`
-	RawReason    ErrorCode            `json:"raw_reason"`
-	Reason       ErrorCode            `json:"reason,omitempty"`
-	DisplayPhase DisplayPhase         `json:"display_phase"`
-	Responsible  ExecutionResponsible `json:"responsible"`
-	NextStep     string               `json:"next_step,omitempty"`
-	Review       string               `json:"review"`
-	HostCheck    *HostCheckGuidance   `json:"host_check_handoff,omitempty"`
+	ProductID         ProductID            `json:"product_id"`
+	Kind              TaskKind             `json:"kind"`
+	Title             string               `json:"title,omitempty"`
+	ChildKey          string               `json:"child_key,omitempty"`
+	Node              *NodeID              `json:"node,omitempty"`
+	RawStatus         TaskState            `json:"raw_status"`
+	RawReason         ErrorCode            `json:"raw_reason"`
+	Reason            ErrorCode            `json:"reason,omitempty"`
+	DisplayPhase      DisplayPhase         `json:"display_phase"`
+	Responsible       ExecutionResponsible `json:"responsible"`
+	NextStep          string               `json:"next_step,omitempty"`
+	Review            string               `json:"review"`
+	HostCheck         *HostCheckGuidance   `json:"host_check_handoff,omitempty"`
+	Intervention      *InterventionNotice  `json:"intervention_notice,omitempty"`
+	NeedsIntervention bool                 `json:"needs_intervention,omitempty"`
 
 	Activity        string                   `json:"activity,omitempty"`
 	ActiveWorker    *bool                    `json:"active_worker"`
@@ -318,7 +321,7 @@ type ExecutionBoardSnapshot struct {
 	Sequence       Revision
 	Groups         []ExecutionBoardGroupSnapshot
 	NextCursor     *string
-	AssignedCount  int // Confirmed visible answerable questions across the authorized view.
+	AssignedCount  int // Visible answerable questions and blocked tasks the caller can triage.
 	Filters        ExecutionBoardFilters
 	MissingSources []ActionItemGap
 	Insights       *ExecutionBoardInsights

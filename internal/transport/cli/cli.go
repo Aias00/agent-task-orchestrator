@@ -121,6 +121,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var generation int64
 	var foreground, checkHistory, details, overview, force bool
 	var aggregate, inboxCursorSet, receiptSet bool
+	var statusConfig string
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -186,6 +187,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.BoolVar(&details, "details", false, "show questions and input receipts")
 	if argv[0] == "status" {
 		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
+		fs.StringVar(&statusConfig, "config", "", "read status as this local config's stdio principal")
 	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
@@ -334,6 +336,21 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		args["request_id"] = key
 	}
 	caller := auth.LocalCaller()
+	if statusConfig != "" {
+		cfg, err := LoadServerConfig(ctx, statusConfig)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		p := cfg.Principals[cfg.StdioPrincipal]
+		if opts.Host == nil || p.Name == "" || !p.HasScope(ports.OpStatus) {
+			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
+		}
+		if err := opts.Host.ConfigureLocal(cfg); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		ctx = auth.WithPrincipal(auth.WithConfig(ctx, cfg), p)
+		caller = auth.NetworkCaller(p, ports.OriginREST, ports.LocalAuthority)
+	}
 	res := opts.Gateway.Call(ctx, caller, op, args)
 	return emitTaskStatus(opts, res, overview)
 }

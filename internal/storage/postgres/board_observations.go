@@ -52,6 +52,15 @@ func boardSamplesOnReceiptClock(samples []ports.BoardObservation, observed, rece
 		s := &out[i]
 		s.ActiveWorkerAt = onReceiptClock(s.ActiveWorkerAt)
 		s.DiffUnavailableAt = onReceiptClock(s.DiffUnavailableAt)
+		if stall := s.Stall; stall != nil {
+			s.Stall = nil
+			if s.RunActive && s.Activity == "quiet" && contract.ValidID(stall.AlertID, "alert") &&
+				!stall.ObservedAt.IsZero() && !stall.ObservedAt.After(observed) && !stall.ExpiresAt.Before(observed) &&
+				stall.ExpiresAt.Sub(stall.ObservedAt) <= 2*time.Hour {
+				s.Stall = &ports.StallObservation{AlertID: stall.AlertID,
+					ObservedAt: *onReceiptClock(&stall.ObservedAt), ExpiresAt: *onReceiptClock(&stall.ExpiresAt)}
+			}
+		}
 		if s.StageSince != nil && s.StageSince.After(observed) {
 			s.StageSince = nil
 		}

@@ -162,6 +162,12 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Quota = nil
 		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)
+		reason := record.Get[ports.ErrorCode](document, "reason")
+		if out.Task.Blocker != nil {
+			reason = *out.Task.Blocker
+		}
+		out.Intervention = boundIntervention(record.Get[*ports.InterventionNotice](document, "intervention_notice"),
+			ports.ExecutionBinding{TaskID: b.ID, RunID: run}, t.Placement.LocalTaskID, t.Status, reason)
 		out.HostCheckHandoff = boundHostCheckGuidance(record.Get[*ports.HostCheckGuidance](document, "host_check_guidance"), run)
 		if q.Surface {
 			out.SurfaceRun = run
@@ -405,6 +411,14 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 		Stage: parentactivity.PublicStage(observed.Run.Stage, run),
 	}
 	out.Execution.Source = "node_read"
+	var reason ports.ErrorCode
+	if observed.Task.Blocker != nil {
+		reason = *observed.Task.Blocker
+	}
+	observedDocument := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
+	out.Intervention = boundIntervention(record.Get[*ports.InterventionNotice](observedDocument, "intervention_notice"),
+		ports.ExecutionBinding{TaskID: out.Task.Task.ID, RunID: &run, Generation: generation},
+		local, out.Task.State, reason)
 	out.Execution.At = observed.Execution.At
 	inputs := observed.Execution.Inputs
 	if out.Execution.Inputs.Stored > inputs.Stored {
@@ -454,12 +468,11 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 			out.Execution.Handoff.Dispatch = &ports.EventRef{ID: proof.Dispatch.ID}
 		}
 	}
-	observedDocument := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
 	fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
 	if fields == nil {
 		fields = make(record.Object)
 	}
-	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product",
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "watchdog",
 		"reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion", "worker_blocker"} {
 		if key == "worker_blocker" {
 			delete(fields, key)

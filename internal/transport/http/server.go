@@ -348,7 +348,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		sequence = s.nextBoardSequence()
 	}
 	switch rt.Operation {
-	case ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+	case ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
 		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
 	}
 	call := s.Gateway.Call

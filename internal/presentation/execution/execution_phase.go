@@ -48,15 +48,23 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		questions = nil
 	}
 	answerable := len(questions) != 0
+	intervention := f.Intervention
+	if intervention != nil && ((intervention.Event == ports.BoardNoticeStalled && (f.StopRequested || f.RawStatus != "running")) ||
+		(intervention.Event != ports.BoardNoticeStalled && phase != ports.PhaseBlocked)) {
+		intervention = nil
+	}
+	needsIntervention := phase == ports.PhaseBlocked &&
+		(slices.Contains(f.AllowedActions, "resume") || slices.Contains(f.AllowedActions, "answer"))
 	card := ports.ExecutionCard{
 		RootTaskID: root, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
 		TaskLifecycleTimes: f.TaskLifecycleTimes,
 		Kind:               f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
 		Reason: reason, NextStep: next, Review: executionReview(f), HostCheck: hostCheck,
+		Intervention: intervention, NeedsIntervention: needsIntervention,
 		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
-		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
+		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable || needsIntervention,
 		Deliverables: f.Deliverables, PlannedHandoffs: f.PlannedHandoffs,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},

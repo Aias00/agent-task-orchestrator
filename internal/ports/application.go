@@ -334,6 +334,7 @@ type StatusView struct {
 	NodeAcceptanceSuggestions map[string]AcceptanceSource `json:",omitempty"`
 	Quota                     *QuotaStatus                `json:",omitempty"`
 	HostCheckHandoff          *HostCheckGuidance          `json:",omitempty"`
+	Intervention              *InterventionNotice         `json:"-"`
 
 	Task            TaskSummary
 	Run             *RunRecord

@@ -99,6 +99,29 @@ func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSn
 	return ports.ExecutionBoardGroupSnapshot{Root: f, Summary: ports.ExecutionGroupSummary{TotalCount: 1, ExecutionCount: count, WorkerStarts: f.WorkerStarts}}
 }
 
+func boundIntervention(n *ports.InterventionNotice, b ports.ExecutionBinding, local ports.TaskID, state ports.TaskState, reason ports.ErrorCode) *ports.InterventionNotice {
+	if n == nil || n.TaskID != local || !record.Equal(n.RunID, b.RunID) || !record.Equal(n.Generation, b.Generation) {
+		return nil
+	}
+	switch n.Event {
+	case ports.BoardNoticeStalled:
+		now := time.Now()
+		if state != "running" || n.ObservedAt == nil || n.ExpiresAt == nil || now.Before(*n.ObservedAt) || now.After(*n.ExpiresAt) ||
+			n.ExpiresAt.Sub(*n.ObservedAt) > 2*time.Hour || !contract.ValidID(n.Occurrence, "alert") || n.Reason != ports.WatchdogStalled {
+			return nil
+		}
+	case ports.BoardNoticeBlocked, ports.BoardNoticeFailed:
+		if string(state) != string(n.Event) || n.Reason != reason {
+			return nil
+		}
+	default:
+		return nil
+	}
+	copy := *n
+	copy.ExecutionBinding = b
+	return &copy
+}
+
 func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnapshot {
 	root := presentation.ParentExecutionPhaseFacts(p)
 	root.Title, root.AllowedActions = v.title(p.Definition.Spec, ""), v.actions(p.Task.Owner == v.principal)
@@ -194,7 +217,7 @@ func (v boardView) actions(controlOwner bool) []string {
 	if v.grant.Scopes[ports.ScopeHuman] {
 		out = append(out, "answer")
 	}
-	if controlOwner {
+	if controlOwner && v.grant.Scopes[ports.ScopeControl] {
 		out = append(out, "resume", "stop", "input_add")
 	}
 	return out
@@ -316,6 +339,13 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 		// Event times are validated on ingest in the node's clock. The
 		// admitted source clock can lead the receipt clock by one TTL.
 		eventCutoff := sample.ObservedAt.Add(task.ActionObservationTTL)
+		if stall := sample.Stall; stall != nil && sample.RunActive && sample.Activity == "quiet" && f.RawStatus == "running" &&
+			contract.ValidID(stall.AlertID, "alert") && !v.authority.Now.Before(stall.ObservedAt) && !v.authority.Now.After(stall.ExpiresAt) {
+			f.Intervention = &ports.InterventionNotice{ExecutionBinding: f.ExecutionBinding,
+				Event: ports.BoardNoticeStalled, Occurrence: stall.AlertID, Reason: ports.WatchdogStalled,
+				ObservedAt: &stall.ObservedAt, ExpiresAt: &stall.ExpiresAt,
+				Deliveries: []ports.InterventionDelivery{{Destination: "workbench", State: ports.NoticeUnsupported, Reason: "NO_ORIGIN_DESTINATION"}}}
+		}
 		if sample.HostCheck.BindsRun(f.RunID) {
 			current := sample.HostCheck.At(v.authority.Now)
 			f.HostCheck = &current
