@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 func TestHostCheckReceiptAndResume(t *testing.T) {
@@ -36,6 +36,9 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string, operatorSurfac
 		w["acceptance"] = []map[string]any{
 			{"id": "behavior", "kind": "command", "description": "business check", "checks": [][]string{{"/bin/sh", "-c", "test \"$(cat signal)\" = good"}}},
 			{"id": "baseline", "kind": "command", "description": "baseline check", "checks": [][]string{{"/bin/sh", "-c", "test -f README.md"}}},
+		}
+		if scenario == "manual" {
+			w["acceptance"] = append(w["acceptance"].([]map[string]any), map[string]any{"id": "manual", "kind": "manual", "description": "PRIVATE_FIXTURE"})
 		}
 	})
 	repo := r.engine.Products.(ports.HostCheckCandidateObserver)
@@ -270,6 +273,20 @@ func testHostCheckReceiptAndResume(t *testing.T, scenario string, operatorSurfac
 	if len(inputs) != 1 || row.Summary.State != wantState || len(localCommands) != wantCommands {
 		t.Fatalf("wrong result after reconciliation: state=%+v inputs=%d host commands=%v", row.Summary, len(inputs), localCommands)
 	}
+	if scenario == "manual" {
+		rows, err := restarted.NoticeHistory(r.ctx, taskOne)
+		must(t, err)
+		found := false
+		for _, n := range rows {
+			if n.Kind == ports.NoticeCompletion && strings.Contains(n.Body, string(*last.RunID)) {
+				found = true
+				requireActionableBody(t, n.Body, "宿主检查通过", "待人工验收")
+			}
+		}
+		if !found {
+			t.Fatal("host continuation did not carry a completion receipt")
+		}
+	}
 	if scenario == "failed" && localCommands[0] != commands[0].Argv[2] {
 		t.Fatalf("wrong failure scope: %v", localCommands)
 	}
@@ -380,4 +397,9 @@ func (l hostFixtureLauncher) ReconcileLaunch(ctx context.Context, prep ports.Run
 		return ports.LaunchReceipt{State: ports.EffectUnknown}, nil
 	}
 	return l.observer.ReconcileLaunch(ctx, prep)
+}
+
+func TestActionableNoticeEvidenceHostContinuation(t *testing.T) {
+	requireGitIntegration(t)
+	testHostCheckReceiptAndResume(t, "manual", false)
 }

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
 )
 
@@ -69,7 +71,9 @@ func runResumeWorktree(ctx context.Context, opts Options, argv []string) int {
 	}
 	caller := auth.LocalCaller()
 	ctx, attempt := ingress.Start(ctx, opts.Gateway.Backend.Ingress, caller, ingress.CLI, ports.OpResume)
-	finish := func(res envelope.Result) int { return emit(opts, ingress.Finish(ctx, opts.Gateway.Backend.Ingress, attempt, res)) }
+	finish := func(res envelope.Result) int {
+		return emit(opts, ingress.Finish(ctx, opts.Gateway.Backend.Ingress, attempt, res))
+	}
 	if ingress.Unavailable(ctx) {
 		return finish(envelope.Fail(ports.ErrBusy, "", nil))
 	}
@@ -288,5 +292,44 @@ func runSystemStatus(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	value, err := opts.Host.SystemStatus(ctx, auth.LocalCaller())
+	return emitValue(opts, value, err)
+}
+
+func runNotificationStats(ctx context.Context, opts Options, argv []string) int {
+	fs := flag.NewFlagSet("notification-stats", flag.ContinueOnError)
+	fs.SetOutput(opts.Err)
+	sinceText := fs.String("since", "", "inclusive RFC3339 timestamp (default 7 days before --until)")
+	untilText := fs.String("until", "", "exclusive RFC3339 timestamp (default now)")
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	now := time.Now().UTC()
+	until := now
+	var err error
+	if *untilText != "" {
+		until, err = time.Parse(time.RFC3339, *untilText)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "Invalid --until timestamp.", nil))
+		}
+	}
+	since := until.AddDate(0, 0, -7)
+	if *sinceText != "" {
+		since, err = time.Parse(time.RFC3339, *sinceText)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "Invalid --since timestamp.", nil))
+		}
+	}
+	if !since.Before(until) || until.After(now) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Expected --since before --until, through the present.", nil))
+	}
+	s := opts.Host
+	if s == nil {
+		s, err = host.BootstrapReadOnly(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer s.Close()
+	}
+	value, err := s.NotificationStats(ctx, auth.LocalCaller(), since, until, now)
 	return emitValue(opts, value, err)
 }

@@ -153,7 +153,7 @@ func (r *execution) handoffChecks(ctx context.Context, p ports.Product) (bool, e
 	}
 	var notify *ports.Notification
 	if hostProbe.State != ports.ObservationWitnessed {
-		notify = terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeFailure, ports.ErrHostCheckCapabilityMissing)
+		notify = terminalNotice(r.task, r.binding.RunID, r.binding.Attempt, ports.NoticeFailure, ports.NoticeEvidence{Reason: ports.ErrHostCheckCapabilityMissing})
 	}
 	h, err = tx.OpenHostCheckHandoff(ctx, worker, ports.HostCheckHandoffOpen{
 		Run: r.binding, ExpectedRevision: row.Revision, Plan: plan, Notify: notify,

@@ -7,8 +7,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, recheck func(context.Context) error) (ports.RunRecord, error) {
@@ -181,6 +181,11 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State}); e != nil {
 		return r, e
 	}
+	if o.State == "completed" && standaloneFollowThrough(t) {
+		if e = s.resolveNoticeFollowThrough(ctx, tx, o.Run.Task.ID); e != nil {
+			return r, e
+		}
+	}
 	if o.FinalSummary != "" && t.Origin.Kind == contract.FeishuTaskOrigin && o.Product != nil &&
 		o.Product.Run.RunID == o.Run.RunID && (o.State == "completed" || (o.Reason != nil && *o.Reason == ports.ErrHostFinalizationPending)) {
 		if len(o.FinalSummary) > 4096 {
@@ -225,7 +230,12 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 				}
 			}
 		}
-		if e = insertNotice(ctx, tx, notice); e != nil {
+		if notice.Kind == ports.NoticeCompletion && o.State == "completed" {
+			e = s.enqueueCompletionOutcome(ctx, tx, o.Run.Task.ID, &notice)
+		} else {
+			e = insertNotice(ctx, tx, notice)
+		}
+		if e != nil {
 			return r, e
 		}
 	}

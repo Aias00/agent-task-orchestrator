@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,11 @@ func ProgressMilestone(key string) SHA256 {
 	return milestone
 }
 
+func ProgressWindow(key string) string {
+	window, _ := splitProgressKey(key)
+	return window
+}
+
 func splitProgressKey(key string) (string, SHA256) {
 	parts := strings.SplitN(key, ":", 5)
 	if len(parts) != 5 || parts[0] != "progress" || len(parts[4]) != 64 {
@@ -59,40 +65,71 @@ func splitProgressKey(key string) (string, SHA256) {
 // NextProgressKey shares the window across modes and reports a normal
 // checkpoint only when it differs from the last one that may have reached
 // the destination. A muted or expired checkpoint does not become a baseline.
-func NextProgressKey(window string, milestone SHA256, history iter.Seq[Notification]) string {
+func NextProgressKey(window string, milestone SHA256, history iter.Seq[Notification], target *string, legacy ...SHA256) string {
+	key, _ := PlanProgressNotice(window, milestone, history, target, legacy...)
+	return key
+}
+
+// PlanProgressNotice also identifies the effective legacy receipt that was
+// matched, so a caller can retain the observed facts with that receipt.
+func PlanProgressNotice(window string, milestone SHA256, history iter.Seq[Notification], target *string, legacy ...SHA256) (key string, legacyReceipt NoticeID) {
 	if window == "" {
-		return ""
+		return "", ""
 	}
 	parts := strings.SplitN(window, ":", 4)
 	if len(parts) != 4 {
-		return ""
+		return "", ""
 	}
 	prefix := "progress:" + parts[1] + ":"
 	var last SHA256
-	var lastNotice Notification
+	var lastAt time.Time
+	var lastID NoticeID
+	var windowTaken bool
 	for n := range history {
 		if n.Kind != NoticeProgress || !strings.HasPrefix(n.DedupeKey, prefix) {
 			continue
 		}
 		base, checkpoint := splitProgressKey(n.DedupeKey)
 		if base == window {
-			return ""
+			windowTaken = true
+		}
+		if n.Target == nil || target == nil || !strings.EqualFold(*n.Target, *target) {
+			continue
 		}
 		if milestone == "" || checkpoint == "" || (n.State != NoticeSent && n.State != NoticeUnknown) {
 			continue
 		}
-		if last == "" || n.UpdatedAt.After(lastNotice.UpdatedAt) ||
-			n.UpdatedAt.Equal(lastNotice.UpdatedAt) && n.DedupeKey > lastNotice.DedupeKey {
-			last, lastNotice = checkpoint, n
+		at := n.CreatedAt
+		if at.IsZero() { // Old parent rows retained the capture window alone.
+			fields := strings.Split(base, ":")
+			if len(fields) != 4 {
+				continue
+			}
+			end, err := strconv.ParseInt(fields[3], 10, 64)
+			if err != nil {
+				continue
+			}
+			at = time.UnixMilli(end)
+		}
+		if last == "" || at.After(lastAt) || at.Equal(lastAt) && (checkpoint > last || checkpoint == last && n.ID > lastID) {
+			last, lastAt, lastID = checkpoint, at, n.ID
 		}
 	}
+	// Compare only the newest effective attempt. Old normal summaries
+	// carried a digest of the rendered milestone instead of the facts.
+	if milestone != "" && milestone == last {
+		return "", ""
+	}
+	if last != "" && slices.Contains(legacy, last) {
+		return "", lastID
+	}
+	if windowTaken {
+		return "", ""
+	}
 	if milestone == "" {
-		return window
+		return window, ""
 	}
-	if milestone == last {
-		return ""
-	}
-	return window + ":" + string(milestone)
+	return window + ":" + string(milestone), ""
 }
 
 const OpFeishuAccess Operation = "feishu_access"

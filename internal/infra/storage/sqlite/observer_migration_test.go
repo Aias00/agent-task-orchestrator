@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -260,5 +261,41 @@ func TestDelayedTerminalNoticeRevalidatesRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestActionableNoticeSignalConcurrentProgressWindow(t *testing.T) {
+	s, ctx, _ := fixtureLocal(t)
+	peer := observerReopen(t, s, ctx)
+	now := time.Now()
+	window := ports.ProgressKey("run-fixture", now.Add(-time.Minute), now, time.Minute)
+	gate := make(chan struct{})
+	results := make(chan error, 2)
+	for i, ledger := range []*Local{s, peer} {
+		go func() {
+			<-gate
+			key := window
+			if i == 1 {
+				key += ":" + string(record.Digest([]byte("confirmed checkpoint")))
+			}
+			results <- ledger.Enqueue(ctx, ports.Notification{TaskID: fixtureTask, Kind: ports.NoticeProgress,
+				DedupeKey: key, Target: new(fixtureSession), Body: "synthetic progress"})
+		}()
+	}
+	close(gate)
+	for range 2 {
+		must(t, <-results)
+	}
+	out, err := peer.Pending(ctx)
+	must(t, err)
+	if len(out) != 1 || ports.ProgressWindow(out[0].DedupeKey) != window {
+		t.Fatalf("concurrent observers created competing progress notices: %+v", out)
+	}
+	claim := observerClaim(t, peer, ctx, out[0])
+	if attempt, err := peer.Begin(ctx, claim, nil); err != nil || attempt != nil {
+		t.Fatalf("inactive run crossed the delivery fence: %+v %v", attempt, err)
+	}
+	if got := observerHistory(t, peer, ctx, out[0].ID); got.State != ports.NoticeCancelled {
+		t.Fatalf("inactive notice lost its disposition: %+v", got)
 	}
 }

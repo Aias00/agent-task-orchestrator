@@ -30,13 +30,91 @@ property. For example, this configuration permits one milestone summary per
 | `normal` | Also reports running-task milestones and existing Watchdog notices. A standalone summary reports the observed stage, attempt and latest recorded check result. A parent summary reports aggregate child counts and final acceptance status. |
 | `verbose` | Also sends periodic progress when the checkpoint stays the same. Standalone summaries include elapsed time and observed activity. Parent summaries can include fresh, bounded activity and check counts. |
 
+## Reading a blocker notice
+
+Read the affected step, impact and suggested owner first. Task references follow
+the explanation. Two `WORKER_BLOCKED` reports for the same parent stage can call for different
+actions. For example, a permission gap calls for the controller to check the
+frozen scope and the available options. A missing verification receipt calls
+for independent verification in an authorized environment.
+
+The notice uses the category and any structured facts bound to the current run
+and issue. Version 1 worker reports supply a category and free-form details.
+They lack a structured reference that identifies the object of the gap. The
+notice marks that object as unknown and directs the controller to the current
+receipt. Only host receipts bound to the product establish that checks passed.
+A commit or push retry can use the verifying run of that product. Oversized
+review feedback can still block the handoff to the repair worker.
+
+A pending review budget request asks an authorized person to decide whether
+to add rounds and how many. Resuming requires a separate action. Manual
+acceptance also requires the appropriate grant. Before delivery, the authority
+rechecks pending questions and acceptance against the current decision record.
+After the send intent, a matching late receipt can still confirm that attempt.
+A suggestion grants no authority to take over or retry.
+
+Workbench routes may include a bounded `summary`, also used for Codex and
+Feishu delivery. The sender uses the verified intent, so an older listing can
+omit the summary. Fixed templates omit question text, paths, logs and worker
+instructions. Missing or mismatched evidence leaves the relevant facts unknown.
+Handle member requests through their parent.
+
+## Controller follow-through
+
+Use `ato status TASK_ID` to read `notice_follow_through`. For a parent member,
+use the parent ID. `ato inbox --aggregate` also shows current controller work,
+including tasks whose origin cannot receive a push. The parent controller shows
+the same fields through its existing cluster status and inbox commands.
+
+A delivery receipt confirms the delivery attempt. Handling starts when the task
+owner records a claim for the current `occurrence_id`. Use the same occurrence
+to record the start of diagnosis. This receipt changes the handling record only.
+
+```sh
+ato receipt-ack TASK_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+ato receipt-ack TASK_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+```
+
+For a cluster parent, use `ato cluster receipt-ack --config FILE --task-id TASK_ID`
+with the same follow-through arguments.
+
+An unclaimed issue is `pending_confirmation`. Check `responsible` before
+claiming. A stale cluster observation can leave responsibility unconfirmed while
+the original delivery remains visible. An open question or pending manual
+acceptance is `waiting_user`. A recorded answer can return responsibility to the
+controller for explicit resume. A live host-check lease, authorized quota wait,
+or active conflict repair shows who is handling recovery. When a newer run
+replaces the old binding, a late acknowledgment returns `STALE_REQUEST`. The
+delivery receipt for an earlier message can still settle. A verified resolution
+keeps its original run and product binding through later standalone rechecks.
+
+A parent resume can exhaust its launch attempts before a new run is created.
+Status shows `LAUNCH_FAILED` as a separate occurrence linked to the source run,
+with the launch attempts consumed. Receipts for the earlier block remain tied
+to that earlier occurrence.
+
+The Observer uses `stall_notification_minutes` to space a reminder for an unclaimed
+issue and an escalation after a claim has gone quiet. The existing origin and
+delivery policy govern both. The Observer rechecks the interval before starting
+delivery. A late delivery of the initial notice can defer a queued reminder.
+Duplicate claims keep the original timestamp. The task failure mute also
+consumes unsent failure reminders. Active execution stall reminders follow the
+stall policy. The execution host uses its existing backoff and attempt limit for
+witnessed pre-execution transient failures. Once the retry is running, the
+Watchdog can still detect a stall. The parent scheduler can retry a read that
+revalidates a pinned product. Status shows the recorded retry and remaining
+limit. Exhaustion returns the issue to the controller. STOP, unresolved effects,
+manual approval and additional review rounds keep their existing controls.
+
 ## Compatibility and precedence
 
-An absent setting keeps the legacy periodic behavior, reported as `verbose`
-from `legacy_default`. An unrecognized mode or invalid value keeps the same
-behavior and reports `invalid_settings`. Installations without a mode have no
-reliable marker that distinguishes a new instance from a legacy instance.
-Selecting any of the three values explicitly reports `settings` as the source.
+An absent setting uses milestone summaries and reports `normal` from
+`legacy_default`. The default also suppresses inactivity and routine retry
+reminders while work is running. Status and Workbench retain those observations.
+Set `"notification_mode": "verbose"` to keep periodic diagnostic pushes, or
+explicitly select `normal` to keep milestone summaries and Watchdog reminders.
+An unrecognized mode or invalid value retains the `verbose` fallback from
+`invalid_settings`. Explicit modes report `settings` as their source.
 
 The progress interval remains 10 minutes when omitted, and an explicit positive
 interval still applies to `normal` and `verbose`. Zero disables those summaries.
@@ -53,8 +131,15 @@ parent authority or designated cluster controller applies its configuration to
 the parent. The first eligible summary follows a full interval measured from run
 start or parent creation. For `normal`, the first confirmed checkpoint is eligible,
 and subsequent summaries require a change from the last delivered or uncertain
-normal checkpoint. Changes within a window may be coalesced. Cluster parent
-summaries require current permission to read the frozen placements.
+normal checkpoint. Changes within a window may be coalesced. Elapsed time, process samples, test
+counts and review response format retries alone do not create milestones. A
+parent reports host checks passed and review pending when the check receipt
+and review stage are bound to the same member run and turn. A different
+verified product can trigger a new summary even when counts stay the same.
+The default waits for the current verification receipt. Before sending, the
+Observer checks the active stage and task revision against its sample. The
+execution ledger rechecks the claimed checkpoint when it records send intent.
+Cluster parent summaries require current permission to read the frozen placements.
 
 Only the current progress window is eligible after a restart. A mode change is
 read during sampling and again before the Observer records send intent. A
@@ -62,13 +147,20 @@ pending optional push can be recorded as `muted` with reason
 `NOTIFICATION_MODE_SUPPRESSED`. Each window already recorded for a run or parent
 at the same interval stays consumed across mode changes. Existing `sent` and
 uncertain `unknown` attempts stay in delivery history. After send intent, later
-settings changes apply to future delivery decisions.
+settings changes apply to future delivery decisions. An upgrade recognizes
+the previous normal summary digest for the same destination and checkpoint.
+When a legacy parent summary matches, the authority saves the current member
+checkpoint so a later run change can trigger a summary even with the same counts.
 
 Quiet or unavailable observations remain available in status, trace and Watchdog
 evidence. The policy changes delivery while preserving execution state and event
 history. When rolling back to an older authority binary, a queued `normal` summary
-may expire because its progress key includes a checkpoint marker. Existing
-terminal and decision notices use their original keys.
+may expire because its progress key includes a checkpoint marker. Historical terminal and decision receipts remain readable. Parent exception
+delivery compares the bound issue, decision requests and responsible party
+when available. A host check lease that expires without a receipt requires
+reconciliation and supersedes earlier waiting instructions. A new occurrence
+can be delivered after recovery. A send with
+an uncertain outcome remains in the outbox for receipt reconciliation.
 
 ## Standalone completion backlog
 
@@ -113,8 +205,110 @@ ato system notification-policy --task-id "$TASK_ID"
 
 Downstream tools should read these fields from the CLI JSON envelope's `data`
 object. `notification_mode` is the effective mode. `progress_notifications_enabled`
-reports whether the instance can generate periodic progress before repository,
+reports whether the instance can generate progress summaries before repository,
 task, and destination checks. For repository and task queries, use `repo_muted`
 and `task_failure_mute_reason` for the applicable mute evidence. Use status,
 trace, and the authorized outbox or route receipts to inspect execution or
 individual delivery outcomes. [Observer execution policy](observer-execution-policy.md)
+
+## Following a result through delivery
+
+A result can include the settled run, the current product, host checks and the
+review verdict. The host resolves those facts against the verifying run and
+product. A host-only publication retry can settle the checkout using an earlier
+run's verification receipts. Its manual decision binds the active publication
+run and the same product. A passed member stage leaves final acceptance to the
+parent checkpoint. The parent result uses the final stage's applicable checks,
+review and manual approval. Missing evidence appears as unverified.
+
+While a host retry is pending or blocked, status can still show applicable checks
+from the verification run. The manual decision opens only after a matching
+publication settles successfully. Each successful recheck needs its own decision,
+including a checks-only recheck of the same published product. An incomplete
+receipt for the current run asks the controller to verify the evidence.
+For example, a missing receipt ID or an uncovered manual criterion keeps the
+task out of the pending acceptance list and the brief's acceptance actions.
+Status points to the evidence, the board shows an unknown phase, and delivery
+reminders show manual acceptance as unknown. The existing receipt still
+protects the worktree and the unsent result while the controller investigates.
+
+Use `ato status TASK_ID` for the product, checks, review and manual decision.
+The `completion_outcome` section includes the latest local landing target, head
+and event when available. Use `ato trace TASK_ID` for receipt history. A local Git publication receipt
+can establish a task commit and local landing. A bound push receipt can also
+confirm the push or an observed remote result. An existing `ato project land`
+command can record a later landing or push. For targets previously registered
+with `ato project remote-delivery intent`, a reconciliation can establish that
+the target contains the product, lacks the commit, or is absent. The first
+conclusive observation and later changes can update the notice while manual
+acceptance is still open. A transport failure leaves the previous conclusive
+observation in the notice and appears separately in the reconciliation history.
+
+Only configured Git steps and explicitly recorded delivery actions appear. Remote
+ancestry establishes presence on the target branch. Hosted PR merge, push, and
+deployment each require their own evidence. The task contract has no deployment
+step. Keep deployment receipts in the system that performed the deployment.
+These notices initiate no publication action. [Local remote delivery receipts](go/remote-delivery.md)
+
+Example before the change
+
+> ATO task finished. Check status for artifacts and results.
+
+Example with a pending decision
+
+> Run settled. Host checks and review passed for the current product. One manual acceptance item remains. Delivery is pending. An authorized reviewer needs to accept the product. Use `ato status TASK_ID` for the receipt.
+
+Example after a later reconciliation
+
+> Manual acceptance recorded. The registered remote target contains the product's commit. No decision is needed. Use `ato status TASK_ID` for the product and delivery history.
+
+Polling again with the same material result retains one delivery per route. The
+native Codex origin and a subscription to that session share coverage for the
+same parent result or member decision. An unsent old prompt can become stale
+after acceptance, a new run, or a delivery update. A receipt for an already
+issued send can still settle that attempt. Legacy rows remain readable and their
+recorded delivery states are retained. A Feishu receipt from polling covers the
+original result and later delivery updates have their own send intents.
+If a landing or remote update arrives during manual acceptance, a destination
+subscribed to both events can receive the prompt and the subsequent accepted
+result once each. A late receipt still belongs to its original attempt.
+
+## Measuring notification activity
+
+```sh
+ato system notification-stats
+ato system notification-stats --since 2027-01-01T00:00:00Z --until 2027-01-02T00:00:00Z
+```
+
+The read-only command uses the current local task notification outbox. It counts
+retained rows once, by their latest disposition in the half-open UTC interval
+`[since, until)`. The default is seven days through the current time. The
+figures cover the local SQLite ledger, with no aggregation of board routes,
+external delivery journals, cluster authorities, or other hosts. `sent` requires
+a stored channel receipt. It measures channel confirmation. `read` and
+`controller_takeover` are null in this report.
+
+Categories cover decisions, exceptions, delivery, progress, and unclassified
+legacy rows. An open, run-bound request for more review rounds counts as a
+decision for local parent members and the final stage. An old completion row without its decision category
+is unclassified. `confirmed_duplicate_suppressions` counts retained explicit
+cancellations due to a coalesced failure or an already covered origin delivery.
+It is null when the window has no such evidence. Suppressions that left no
+disposition are outside the measure, including progress candidates coalesced
+before enqueue. Expirations and mutes retain their own dispositions.
+
+In the synthetic result replay, an acceptance is replayed twice and the same
+remote result is observed twice. The opened decision, the accepted result and
+the remote result each have one origin outbox row. The decision is cancelled
+before send when acceptance arrives, and the two material results are retained.
+Five follow-up inputs yield two result updates. Forwarding every input in this
+fixture would yield five messages, including one with no decisive evidence.
+The comparison measures fixture behavior. Historical savings require separate
+delivery evidence.
+
+`reconcile_uncertain_delivery_receipts` points to uncertain channel evidence.
+Open the affected task's status or its authorized route receipts before retrying.
+`consider_milestone_or_quiet_mode` appears when confirmed progress is at least
+as frequent as all other confirmed notices combined. Compare `notification-policy`
+with the intended audience and select `normal` for milestone summaries or
+`quiet` for decisions and results. The command leaves settings as they are.

@@ -95,6 +95,10 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 				if err != nil {
 					return ports.StatusView{}, err
 				}
+				view.FollowThrough, err = parent.ReadFollowThrough(ctx, q.Parent.Service.Authority, c, p)
+				if err != nil {
+					return ports.StatusView{}, err
+				}
 				if history, ok := q.Parent.Service.Authority.(record.ParentNoticeHistory); ok {
 					notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
 					if err != nil {
@@ -184,6 +188,12 @@ func (q *LocalQueries) statusTarget(ctx context.Context, c ports.Caller, req por
 	view, err := q.status(ctx, req, row, active)
 	if err == nil {
 		q.acceptanceSources(ctx, c, &view, row.Spec)
+		if c == auth.LocalCaller() {
+			view.FollowThrough, err = q.Store.ReadNoticeFollowThrough(ctx, row, runID(active))
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+		}
 		if c == auth.LocalCaller() && q.App != nil && !q.App.NodeStore && q.App.RemoteDeliveryJournal != nil {
 			view.RemoteDelivery, err = q.App.RemoteDeliveryJournal.RemoteDeliveryReceipts(ctx, req.Target.TaskID)
 			if err != nil {

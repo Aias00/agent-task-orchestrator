@@ -97,13 +97,18 @@ func (a *Local) checkAcceptance(ctx context.Context, t ports.TaskRecord, req por
 	if err := task.ValidateStandaloneDecision(t, req.Binding); err != nil {
 		return err
 	}
-	if req.OccurrenceID != "" {
+	if req.OccurrenceID != "" || req.Binding != nil {
 		active, err := a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
 		if err != nil {
 			return err
 		}
-		if occurrence := task.ProductDecision(t, active); occurrence == nil || occurrence.ID != req.OccurrenceID {
+		if req.Binding != nil && (active == nil || req.Binding.RunID != *active) {
 			return api(ports.ErrProductChanged)
+		}
+		if req.OccurrenceID != "" {
+			if occurrence := task.ProductDecision(t, active); occurrence == nil || occurrence.ID != req.OccurrenceID {
+				return api(ports.ErrProductChanged)
+			}
 		}
 	}
 	if t.Worktree == nil {
