@@ -14,6 +14,12 @@ type Route struct {
 
 // LocalRoutes are served for a single-node deployment.
 var LocalRoutes = []Route{
+	{"GET", "/api/v1/notification-routes", ports.OpBoardNotificationRead},
+	{"GET", "/api/v1/notification-routes/{route_id}/outbox", ports.OpBoardNotificationRead},
+	{"GET", "/api/v1/notification-routes/{route_id}/outbox/{delivery_id}", ports.OpBoardNotificationRead},
+	{"POST", "/api/v1/notification-routes", ports.OpBoardNotificationRoute},
+	{"POST", "/api/v1/notification-routes/{route_id}/{action}", ports.OpBoardNotificationRoute},
+	{"POST", "/api/v1/notification-routes/{route_id}/outbox/{delivery_id}/{action}", ports.OpBoardNotificationSend},
 	{"GET", "/api/v1/runtime", ports.OpRuntimeStatus},
 	{"POST", "/api/v1/runtime/drain", ports.OpRuntimeDrain},
 	{"GET", "/api/v1/repositories", ports.OpRepositories},
@@ -102,6 +108,9 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 }
 
 func init() {
+	LocalOperations[ports.OpBoardNotificationRead] = OperationMeta{ports.OpBoardNotificationRead, ports.ScopeRead, "Read authorized notification routes and deliveries.", false, ""}
+	LocalOperations[ports.OpBoardNotificationRoute] = OperationMeta{ports.OpBoardNotificationRoute, ports.ScopeRead, "Create and revoke explicitly authorized notification subscriptions.", true, ""}
+	LocalOperations[ports.OpBoardNotificationSend] = OperationMeta{ports.OpBoardNotificationSend, ports.ScopeRead, "Reserve or confirm a delivery on an enrolled Feishu route.", true, ""}
 	LocalOperations[ports.OpExecutionBoard] = OperationMeta{ports.OpExecutionBoard, ports.ScopeRead, "Read the authorized execution workbench.", false, ""}
 }
 

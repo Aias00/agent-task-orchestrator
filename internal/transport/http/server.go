@@ -343,6 +343,10 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if rt.Operation == ports.OpExecutionBoard {
 		sequence = s.nextBoardSequence()
 	}
+	switch rt.Operation {
+	case ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
+	}
 	res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, s.Gateway.Call(ctx, caller, rt.Operation, args))
 	if rt.Operation == ports.OpExecutionBoard && res.OK {
 		status := s.writeExecutionBoard(w, r, caller, args, res, sequence)
@@ -583,6 +587,22 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			body["required"], _ = json.Marshal(required)
 			body["properties"], _ = json.Marshal(props)
 			entry["requestBody"] = map[string]any{"required": len(required) > 0, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
+		case ports.OpBoardNotificationRead:
+			switch {
+			case strings.HasSuffix(rt.Path, "/{delivery_id}"):
+				entry["operationId"] = "get_board_notification"
+			case strings.HasSuffix(rt.Path, "/outbox"):
+				entry["operationId"] = "list_board_notification_outbox"
+			default:
+				entry["operationId"] = "list_board_notification_routes"
+			}
+		case ports.OpBoardNotificationRoute:
+			if strings.HasSuffix(rt.Path, "/{action}") {
+				entry["operationId"] = "revoke_board_notification_route"
+			} else {
+				entry["operationId"] = "create_board_notification_route"
+				entry["parameters"] = append(parameters, openAPIParameter("Idempotency-Key", "header"))
+			}
 		case ports.OpReviews, ports.OpReceipts:
 			var schema struct {
 				Properties map[string]json.RawMessage

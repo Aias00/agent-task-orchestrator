@@ -13,6 +13,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -195,6 +196,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		defer closeAssets()
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		defer startBoardNotificationOutbox(ctx, opts, gw, store)()
 		api := (&http.Service{
 			Gateway: gw, ConfigSource: store.Current, Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
 			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster", ExecutionBoardAssets: assets,
@@ -237,9 +239,14 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		stopProjects := startProjectDispatch(ctx, opts, projects)
 		defer stopProjects()
 		if *parentNotices {
-			run := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
-				_, _ = fmt.Fprintln(opts.Err, code)
-			}, service.ParentActivity)
+			layout := host.LayoutFromEnv()
+			fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
+			run := layout.ClusterParentObserver(cfg.Store, fault, service.ParentActivity)
+			notificationConfig := auth.NewConfigStore(cfg.Auth)
+			defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
+				return reloadCluster(ctx, *config, cfg)
+			})()
+			pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
 			release, err := cfg.Store.AcquireParentObserver(ctx)
 			if err != nil {
 				return emit(opts, envelope.FromError(err))
@@ -249,7 +256,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+				boardDone := make(chan struct{})
+				go func() {
+					defer close(boardDone)
+					observer.RunBoardCodex(observe, pollBoard)
+				}()
 				run(observe)
+				<-boardDone
 			}()
 			defer func() {
 				stop()

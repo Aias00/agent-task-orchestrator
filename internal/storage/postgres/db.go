@@ -235,7 +235,7 @@ func (s *Store) Initialize(ctx context.Context) (out ports.HealthView, err error
 			_, e := s.checkMeta(ctx, tx, s.PolicySHA, false)
 			return e
 		}
-		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL); e != nil {
+		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO ato_cluster.meta(version,cluster_id,policy_sha256,policy) VALUES($1,$2,$3,$4::jsonb)",
@@ -301,7 +301,7 @@ func (s *Store) Migrate(ctx context.Context, confirmed bool) (out ports.HealthVi
 				return e
 			}
 		}
-		if e = execDDL(ctx, tx, executionBoardDDL); e != nil {
+		if e = execDDL(ctx, tx, executionBoardDDL, record.PostgresNotificationSQL(record.BoardNotificationDDL)); e != nil {
 			return e
 		}
 		_, e = tx.Exec(ctx, "UPDATE ato_cluster.meta SET version=$1 WHERE singleton", ports.PGSchemaVersion)

@@ -115,6 +115,9 @@ func localMaintenance(ctx context.Context, path string, create bool, mode ports.
 		if _, err := tx.ExecContext(ctx, localDDL); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, record.BoardNotificationDDL); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, maintenanceDDL); err != nil {
 			return err
 		}

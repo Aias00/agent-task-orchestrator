@@ -402,7 +402,7 @@ func runSystem(ctx context.Context, opts Options, argv []string) int {
 		}
 		return emitValue(opts, nil, err)
 	case "observer-start", "observer-stop", "observer-status", "observer-serve":
-		if len(argv) != 1 || opts.Host == nil || opts.Host.Local == nil {
+		if opts.Host == nil || opts.Host.Local == nil || len(argv) != 1 && argv[0] != "observer-serve" {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
 		layout := opts.Host.Layout
@@ -417,7 +417,7 @@ func runSystem(ctx context.Context, opts Options, argv []string) int {
 			report, err := layout.ObserverStatus(ctx)
 			return emitValue(opts, report, err)
 		default:
-			return emitValue(opts, nil, opts.Host.ServeObserver(ctx))
+			return runBoardObserver(ctx, opts, argv[1:])
 		}
 	case "notification-policy":
 		return runNotificationPolicy(ctx, opts, argv[1:])
@@ -562,6 +562,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		ExecutionBoardAssets: assets,
 	}
 	handler := svc.NewHandler()
+	defer startBoardNotificationOutbox(ctx, opts, opts.Gateway, store)()
 	launcherEnv := opts.Host.LauncherEnvironment()
 	defer watchConfigReload(ctx, opts.Err, store, func(ctx context.Context) (auth.Config, error) {
 		return reloadStandalone(ctx, configPath, cfg, launcherEnv)
