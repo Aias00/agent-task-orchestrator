@@ -154,6 +154,11 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.Environment = nil
 		out.Execution.CheckProgress = nil
 		out.Execution.Verification = record.Get[*ports.VerificationLedger](document, "verification_ledger")
+		out.Execution.HostCheck = record.Get[*ports.HostCheckProgress](document, "host_check_handoff")
+		if out.Task.Blocker == nil && t.Status == "blocked" && record.Get[ports.ErrorCode](document, "reason") == ports.ErrHostCheckHandoffPending {
+			reason := ports.ErrHostCheckHandoffPending
+			out.Task.Blocker = &reason
+		}
 		out.Quota = nil
 		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)
@@ -407,6 +412,11 @@ func (s Service) mergeNodeStatus(out, observed *ports.StatusView, local ports.Ta
 	}
 	out.Execution.Inputs = inputs
 	out.Execution.Environment = observed.Execution.Environment
+	if check := observed.Execution.HostCheck; check != nil && check.Open.TaskID == local && record.Equal(check.Open.RunID, &run) {
+		copy := *check
+		copy.Open.TaskID = out.Task.Task.ID
+		out.Execution.HostCheck = &copy
+	}
 	if observed.Execution.Verification != nil {
 		out.Execution.Verification = observed.Execution.Verification
 	}

@@ -1,0 +1,578 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
+)
+
+type hostCheckFence struct {
+	Task   *ports.TaskLease
+	Member *ports.ParentFence
+}
+
+type hostCheckKey struct {
+	Source ports.NodeBinding
+	Site   ports.NodeBinding
+	Task   ports.TaskID
+	Run    ports.RunID
+	Open   ports.EventID
+	Lease  ports.EventID
+	Plan   ports.SHA256
+}
+
+type checkCandidateBytes struct {
+	Visible []byte
+	Staged  []byte
+	Pack    []byte
+	Modes   map[string]uint32
+}
+
+type checkTransfer struct {
+	Key    hostCheckKey
+	Hash   ports.SHA256
+	Repo   ports.RepoAlias
+	Open   ports.EventRef
+	Plan   ports.HostCheckPlan
+	Lease  ports.HostCheckLease
+	Commit bool
+	Links  []string
+	Bytes  checkCandidateBytes
+}
+
+type hostCheckRequest struct {
+	Operation string
+	Fence     *hostCheckFence
+	Repo      ports.RepoAlias
+	Base      ports.GitOID
+	Key       hostCheckKey
+	Site      ports.NodeBinding
+	Probe     *ports.HostCheckProbe
+	Transfer  *checkTransfer
+	Upload    *checkUpload
+	Report    *ports.HostCheckReport
+}
+
+type hostCheckResponse struct {
+	State    ports.HostCheckHandoffState
+	Base     ports.GitOID
+	Key      hostCheckKey
+	Probe    *ports.HostCheckProbe
+	Transfer *checkTransfer
+	Report   *ports.HostCheckReport
+	Input    *ports.HostCheckInputDraft
+}
+
+type hostCheckRPC interface {
+	HostCheck(context.Context, ports.NodeBinding, hostCheckRequest) (hostCheckResponse, error)
+}
+
+type hostCheckStore interface {
+	ports.TaskRows
+	ports.HostCheckHandoffTx
+	ports.HostCheckPlacementTx
+}
+
+// NodeHostChecks keeps the running process at its execution node. The
+// controller renews its permission to run by polling through the source fence.
+type NodeHostChecks struct {
+	Store     hostCheckStore
+	Git       *gitops.Repository
+	Checks    verification.Checks
+	Root      string
+	Probe     func(context.Context, string) error
+	Locks     ports.HostLocks
+	Inspector ports.ProcessInspector
+	Lifetime  context.Context
+	Continue  func(context.Context, ports.HostCheckHandoffRef, ports.HostCheckActor, ports.HostCheckActor, func(context.Context, ports.HostCheckObjectRef) ([]byte, error)) (ports.ControlReceipt, error)
+
+	mu   sync.Mutex
+	jobs map[hostCheckKey]*hostCheckJob
+}
+
+type hostCheckJob struct {
+	hash   ports.SHA256
+	pulse  time.Time
+	expiry time.Time
+	report *ports.HostCheckReport
+	err    error
+}
+
+func checkIdentity(node ports.NodeBinding) ports.HostCheckIdentity {
+	return ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}
+}
+
+func checkActor(node ports.NodeBinding) ports.HostCheckActor {
+	return ports.HostCheckActor{Identity: checkIdentity(node), Capabilities: []ports.CapabilityName{ports.CapabilityExecuteHostCheck}}
+}
+
+func checkAuthority(node ports.NodeBinding) ports.HostCheckActor {
+	return ports.HostCheckActor{
+		Identity:     ports.HostCheckIdentity{Principal: "ato-executor", Role: ports.ProcessExecutor, Node: node},
+		Capabilities: []ports.CapabilityName{ports.CapabilityImportHostCheck, ports.CapabilityResumeHostCheck},
+	}
+}
+
+func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
+	var out hostCheckResponse
+	if err := n.verifyBinding(node, false); err != nil {
+		return out, err
+	}
+	h := n.HostChecks
+	if h == nil {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	switch req.Operation {
+	case "probe":
+		repo, ok := n.Repositories[req.Repo]
+		if !ok || repo.Alias != req.Repo || !contract.ValidOID(req.Base) {
+			return out, contract.Error(ports.ErrForbidden, nil)
+		}
+		if base, err := bundleGitText(ctx, repo.Root, "rev-parse", "--verify", string(req.Base)+"^{commit}"); err != nil || base != string(req.Base) {
+			return out, contract.Error(ports.ErrBaseCommitUnavailable, nil)
+		}
+		p, err := (verification.LocalCheckSite{Identity: checkIdentity(node), Probe: h.Probe}).ProbeLoopback(ctx)
+		out.Probe = &p
+		return out, err
+	case "upload":
+		return out, h.receive(ctx, node, req.Key, req.Upload)
+	case "start":
+		return out, h.start(ctx, n.Repositories, node, req.Transfer)
+	case "start-upload":
+		transfer, err := h.uploaded(ctx, node, req.Key, req.Upload)
+		if err != nil {
+			return out, err
+		}
+		return out, h.start(ctx, n.Repositories, node, transfer)
+	case "poll":
+		return h.poll(ctx, node, req.Key)
+	case "inspect", "prepare", "receive", "continue":
+		if req.Fence != nil {
+			return n.sourceCheck(ctx, req)
+		}
+	}
+	return out, contract.Error(ports.ErrUsage, nil)
+}
+
+func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.TaskBinding, *ports.RunID, int, error) {
+	var empty ports.TaskBinding
+	if f.Task != nil && f.Member == nil {
+		t, err := n.Authority.FenceTask(ctx, *f.Task, &n.Binding)
+		if err != nil {
+			return empty, nil, 0, err
+		}
+		if err = n.checkPlacement(t); err != nil {
+			return empty, nil, 0, err
+		}
+		if t.Desired != "run" {
+			return empty, nil, 0, contract.Error(ports.ErrStopped, &t.Task.ID)
+		}
+		inputs, err := n.Authority.ClusterInputs(ctx, t.Task.ID)
+		return localBinding(t), nil, len(inputs), err
+	}
+	if f.Member != nil && f.Task == nil {
+		_, ex, err := n.childView(ctx, n.Binding, *f.Member, false, false)
+		if err != nil {
+			return empty, nil, 0, err
+		}
+		return ex.Child.Task, ex.Child.RunID, len(ex.Inputs), nil
+	}
+	return empty, nil, 0, contract.Error(ports.ErrUsage, nil)
+}
+
+func (n *Node) sourceCheck(ctx context.Context, req hostCheckRequest) (hostCheckResponse, error) {
+	var out hostCheckResponse
+	b, run, inputCount, err := n.sourceCheckBinding(ctx, *req.Fence)
+	if err != nil {
+		return out, err
+	}
+	service := n.HostChecks
+	path, err := runtime.WorktreeLockPath(service.Root, b.ID)
+	if err != nil {
+		return out, err
+	}
+	if req.Operation == "prepare" || req.Operation == "receive" {
+		lock, err := service.Locks.Acquire(ctx, path, false)
+		if err != nil {
+			return out, err
+		}
+		defer lock.Release()
+	}
+	ref := ports.HostCheckHandoffRef{Task: b.ID}
+	h, err := service.Store.ReadHostCheckHandoff(ctx, ref)
+	if err != nil || h.Plan == nil || h.Open == nil || h.Open.RunID == nil {
+		return out, err
+	}
+	out.State, out.Base = h.State, h.Plan.Candidate.Base
+	if h.State == ports.HostHandoffInactive || h.Plan.Offer.Executor.Node != n.Binding ||
+		req.Fence.Member != nil && (!record.Equal(h.Plan.Generation, b.Generation) || !record.Equal(h.Plan.ControlEpoch, b.ControlEpoch)) ||
+		run != nil && *run != *h.Open.RunID && (h.Continuation == nil || *run != h.Continuation.Run) {
+		return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
+	allowedCount := int(h.Plan.InputRevision)
+	if req.Operation == "continue" || req.Operation == "inspect" {
+		allowedCount++
+	}
+	if inputCount > allowedCount {
+		return out, contract.Error(ports.ErrInputPending, &b.ID)
+	}
+	ref.Open = h.Open.ID
+	key := hostCheckKey{Source: n.Binding, Site: h.Plan.Execute.Executor.Node, Task: b.ID,
+		Run: *h.Open.RunID, Open: ref.Open, Plan: h.PlanSHA}
+	if len(h.Leases) > 0 {
+		key.Lease = h.Leases[len(h.Leases)-1].Event.ID
+	}
+	out.Key = key
+	switch req.Operation {
+	case "inspect":
+		if h.State == ports.HostHandoffReceived || h.State == ports.HostHandoffImported {
+			if err := verification.VerifyHostCheckReceipt(ctx, h, nil); err != nil {
+				return out, err
+			}
+			out.Input = &ports.HostCheckInputDraft{Revision: h.Plan.InputRevision,
+				Request: task.HostCheckInputRequest(b.ID, h), Actor: h.Plan.Import.Executor.Principal}
+		}
+		return out, nil
+	case "prepare":
+		replay := h.State == ports.HostHandoffClaimed && req.Site == key.Site
+		if req.Key != key || !replay && (h.State != ports.HostHandoffPending || req.Probe == nil) ||
+			req.Site.Cluster != n.Binding.Cluster || req.Site.Instance == "" {
+			return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		if replay {
+			return service.prepare(ctx, b, h, key, req.Site, h.Leases[len(h.Leases)-1].Claim.Probe)
+		}
+		if err := verification.ValidateLoopbackWitness(checkIdentity(req.Site), *req.Probe); err != nil {
+			return out, err
+		}
+		return service.prepare(ctx, b, h, key, req.Site, *req.Probe)
+	case "receive":
+		if req.Key != key || req.Report == nil || key.Lease == 0 {
+			return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		_, err := service.Store.RecordHostCheckReceipt(ctx, checkActor(key.Site), ref, *req.Report)
+		return out, err
+	case "continue":
+		if req.Key != key || req.Fence.Task == nil || service.Continue == nil {
+			return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		// The original authority holds the cluster input and STOP fence.
+		// Local run preparation acquires its own exclusive worktree lock.
+		err := n.Authority.WithStandaloneInputs(ctx, *req.Fence.Task, n.Binding,
+			func(c context.Context, t ports.ClusterTask, inputs []ports.InputRecord) error {
+				if t.Desired != "run" || len(inputs) != int(h.Plan.InputRevision)+1 {
+					return contract.Error(ports.ErrInputPending, &b.ID)
+				}
+				if err := n.Runtime.SyncStandalone(c, t, inputs, ports.TaskLease{}); err != nil {
+					return err
+				}
+				a := checkAuthority(n.Binding)
+				_, err := service.Continue(c, ref, a, a, nil)
+				return err
+			})
+		return out, err
+	}
+	return out, contract.Error(ports.ErrUsage, &b.ID)
+}
+
+func (s *NodeHostChecks) prepare(ctx context.Context, b ports.TaskBinding, h ports.HostCheckHandoff, key hostCheckKey, site ports.NodeBinding, probe ports.HostCheckProbe) (hostCheckResponse, error) {
+	var out hostCheckResponse
+	row, err := s.Store.Task(ctx, b.ID)
+	if err != nil {
+		return out, err
+	}
+	if row.Worktree == nil || row.Stop || row.Spec.Digest != h.Plan.Spec {
+		return out, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
+	if err := task.ValidateHostCheckPlan(*h.Plan, row.Spec); err != nil {
+		return out, err
+	}
+	if err := task.ValidateMarkedHostChecks(*h.Plan, row.Spec); err != nil {
+		return out, err
+	}
+	wt := runtime.Worktree(*row.Worktree)
+	wt.Task.Node = &key.Source
+	if b.Kind == ports.ChildTask || b.Kind == ports.FinalTask {
+		checkout := ports.TaskID(filepath.Base(wt.Path))
+		wt.Task.LocalTaskID = &checkout
+	}
+	candidate, err := verification.ObserveHostCheckCandidate(ctx, s.Git, wt)
+	if err != nil {
+		return out, err
+	}
+	if candidate != h.Plan.Candidate {
+		return out, contract.Error(ports.ErrProductChanged, &b.ID)
+	}
+	bytes := checkCandidateBytes{}
+	if site != key.Source {
+		bytes.Visible, bytes.Staged, err = s.Git.CheckCandidatePatch(ctx, wt,
+			ports.Product{ID: ports.ProductID("product-" + string(candidate.SourceSHA)), Base: wt.Base, Branch: wt.Ref})
+		if err != nil {
+			return out, err
+		}
+		if candidate.Head != candidate.Base {
+			if _, err := bundleGitText(ctx, wt.Path, "merge-base", "--is-ancestor", string(candidate.Base), string(candidate.Head)); err != nil {
+				return out, contract.Error(ports.ErrProductChanged, &b.ID)
+			}
+			revs := []byte(string(candidate.Head) + "\n^" + string(candidate.Base) + "\n")
+			bytes.Pack, err = bundleGit(ctx, wt.Path, revs, (4<<20)-len(bytes.Visible)-len(bytes.Staged),
+				"pack-objects", "--stdout", "--revs", "--no-reuse-delta")
+			if err != nil {
+				return out, err
+			}
+		}
+		bytes.Modes, err = s.Git.CheckCandidateModes(ctx, wt)
+		if err != nil {
+			return out, err
+		}
+		current, err := verification.ObserveHostCheckCandidate(ctx, s.Git, wt)
+		if err != nil {
+			return out, err
+		}
+		if current != candidate {
+			return out, contract.Error(ports.ErrProductChanged, &b.ID)
+		}
+	}
+	ref := ports.HostCheckHandoffRef{Task: b.ID, Open: key.Open}
+	var lease ports.HostCheckLease
+	if h.State == ports.HostHandoffClaimed {
+		lease = h.Leases[len(h.Leases)-1]
+	} else {
+		if time.Since(probe.At) > checkHeartbeat || time.Until(probe.At) > checkHeartbeat {
+			return out, contract.Error(ports.ErrHostCheckCapabilityMissing, &b.ID)
+		}
+		h, err = s.Store.PlaceHostCheck(ctx, checkAuthority(key.Source), ref, key.Plan, checkIdentity(site), probe)
+		if err != nil {
+			return out, err
+		}
+		var fresh bool
+		lease, fresh, err = s.Store.ClaimHostCheckHandoff(ctx, checkActor(site), ref, ports.HostCheckClaim{
+			Key: "execute", PlanSHA: h.PlanSHA, Probe: probe, TTL: time.Hour,
+		})
+		if err != nil {
+			return out, err
+		}
+		if !fresh {
+			return out, contract.Error(ports.ErrExecutionUnknown, &b.ID)
+		}
+	}
+	key.Site, key.Plan, key.Lease = site, h.PlanSHA, lease.Event.ID
+	transfer := &checkTransfer{Key: key, Repo: b.Repository.Alias, Open: *h.Open, Plan: *h.Plan, Lease: lease,
+		Commit: row.Spec.Contract.CommitOnCompletion, Links: row.Spec.SharedEnvironmentLinks, Bytes: bytes}
+	transfer.Hash, err = transfer.digest()
+	return hostCheckResponse{State: ports.HostHandoffClaimed, Key: key, Transfer: transfer}, err
+}
+
+func (t checkTransfer) digest() (ports.SHA256, error) {
+	t.Hash = ""
+	doc, err := json.Marshal(t)
+	return contract.SHA256(doc), err
+}
+
+func (t checkTransfer) validate(node ports.NodeBinding) error {
+	hash, err := t.digest()
+	if err != nil {
+		return err
+	}
+	plan, err := record.JSON(t.Plan)
+	if err != nil {
+		return err
+	}
+	k, p, l := t.Key, t.Plan, t.Lease
+	if hash != t.Hash || k.Site != node || k.Source.Cluster != node.Cluster || k.Source.Instance == "" ||
+		k.Plan != record.Digest([]byte(plan)) || t.Open.TaskID != k.Task || !record.Equal(t.Open.RunID, &k.Run) ||
+		t.Open.ID != k.Open || !record.Equal(p.Dispatch.RunID, &k.Run) || p.Dispatch.TaskID != k.Task ||
+		p.Offer.Executor.Node != k.Source || p.Execute.Executor != checkIdentity(node) ||
+		l.Executor != checkIdentity(node) || l.Claim.PlanSHA != k.Plan || l.Event.ID != k.Lease ||
+		l.Event.TaskID != k.Task || !record.Equal(l.Event.RunID, &k.Run) ||
+		t.Open.SourceInstance != p.Dispatch.SourceInstance || l.Event.SourceInstance != t.Open.SourceInstance ||
+		k.Open <= 0 || k.Lease <= k.Open || !contract.ValidID(string(k.Task), "task") ||
+		!contract.ValidID(string(k.Run), "run") || !task.ValidHostCandidate(p.Candidate) ||
+		p.Candidate.Head == "" || p.Candidate.SourceSHA == "" || len(t.Bytes.Visible)+len(t.Bytes.Staged)+len(t.Bytes.Pack) > 4<<20 ||
+		!time.Now().Before(l.ExpiresAt) || l.ExpiresAt.Sub(l.ClaimedAt) != time.Hour {
+		return contract.Error(ports.ErrInvalidEvidence, &k.Task)
+	}
+	return verification.ValidateLoopbackWitness(l.Executor, l.Claim.Probe)
+}
+
+func (s *NodeHostChecks) start(ctx context.Context, repos map[ports.RepoAlias]ports.Repository, node ports.NodeBinding, transfer *checkTransfer) error {
+	if transfer == nil {
+		return contract.Error(ports.ErrUsage, nil)
+	}
+	if err := transfer.validate(node); err != nil {
+		return err
+	}
+	repo, ok := repos[transfer.Repo]
+	if !ok || repo.Alias != transfer.Repo {
+		return contract.Error(ports.ErrForbidden, nil)
+	}
+	probe, err := (verification.LocalCheckSite{Identity: checkIdentity(node), Probe: s.Probe}).ProbeLoopback(ctx)
+	if err != nil {
+		return err
+	}
+	if probe.State != ports.ObservationWitnessed {
+		return contract.Error(ports.ErrHostCheckCapabilityMissing, &transfer.Key.Task)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobs == nil {
+		s.jobs = make(map[hostCheckKey]*hostCheckJob)
+	}
+	now := time.Now()
+	for key, job := range s.jobs {
+		if now.After(job.expiry) && (job.report != nil || job.err != nil) {
+			delete(s.jobs, key)
+		}
+	}
+	if prior := s.jobs[transfer.Key]; prior != nil {
+		if prior.hash != transfer.Hash {
+			return contract.Error(ports.ErrRequestConflict, &transfer.Key.Task)
+		}
+		return nil
+	}
+	if err := s.reserve(transfer.Key, transfer.Hash); err != nil {
+		return err
+	}
+	job := &hostCheckJob{hash: transfer.Hash, pulse: now, expiry: transfer.Lease.ExpiresAt}
+	s.jobs[transfer.Key] = job
+	lifetime := s.Lifetime
+	if lifetime == nil {
+		lifetime = context.Background()
+	}
+	go func() {
+		call, cancel := context.WithDeadline(lifetime, job.expiry)
+		defer cancel()
+		hooks := s.jobHooks(transfer.Key, func(context.Context) (bool, error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return time.Since(job.pulse) > checkHeartbeat, nil
+		})
+		report, err := s.run(call, repo, *transfer, hooks)
+		if writeErr := s.saveCheckResult(transfer.Key, report, err); writeErr != nil {
+			err = writeErr
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err == nil {
+			job.report = &report
+		}
+		job.err = err
+	}()
+	return nil
+}
+
+const checkHeartbeat = 30 * time.Second
+
+func (s *NodeHostChecks) poll(ctx context.Context, node ports.NodeBinding, key hostCheckKey) (hostCheckResponse, error) {
+	if key.Site != node || key.Lease <= key.Open {
+		return hostCheckResponse{}, contract.Error(ports.ErrLeaseLost, &key.Task)
+	}
+	s.mu.Lock()
+	job := s.jobs[key]
+	if job == nil {
+		s.mu.Unlock()
+		return s.restoreCheckResult(ctx, key)
+	}
+	defer s.mu.Unlock()
+	if !time.Now().Before(job.expiry) || job.report == nil && job.err == nil && time.Since(job.pulse) > checkHeartbeat {
+		return hostCheckResponse{}, contract.Error(ports.ErrLeaseLost, &key.Task)
+	}
+	job.pulse = time.Now()
+	return hostCheckResponse{State: ports.HostHandoffClaimed, Key: key, Report: job.report}, job.err
+}
+
+func (s *NodeHostChecks) run(ctx context.Context, repo ports.Repository, t checkTransfer, hooks ports.ExecHooks) (receipt ports.HostCheckReport, runErr error) {
+	var out ports.HostCheckReport
+	h := ports.HostCheckHandoff{State: ports.HostHandoffClaimed, Open: &t.Open, Plan: &t.Plan, PlanSHA: t.Key.Plan, Leases: []ports.HostCheckLease{t.Lease}}
+	checks := s.Checks
+	if checks.Exec == nil {
+		return out, contract.Error(ports.ErrUnsupportedCapability, &t.Key.Task)
+	}
+	if t.Key.Site == t.Key.Source {
+		path, err := runtime.WorktreeLockPath(s.Root, t.Key.Task)
+		if err != nil {
+			return out, err
+		}
+		lock, err := s.Locks.Acquire(ctx, path, true)
+		if err != nil {
+			return out, err
+		}
+		defer lock.Release()
+		stop := hooks.Stop
+		hooks.Stop = func(ctx context.Context) (bool, error) {
+			current, err := s.Store.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: t.Key.Task, Open: t.Key.Open})
+			if err != nil || current.State != ports.HostHandoffClaimed {
+				return true, err
+			}
+			return stop(ctx)
+		}
+		return (verification.LocalCheckSite{Checks: checks, Identity: checkIdentity(t.Key.Site)}).
+			ExecuteHandoff(ctx, ports.HostCheckHandoffRef{Task: t.Key.Task, Open: t.Key.Open}, t.Lease, hooks)
+	}
+	dir, err := os.MkdirTemp(s.Root, "host-check-")
+	if err != nil {
+		return out, err
+	}
+	defer func() {
+		if errorCode(runErr) != ports.ErrCleanupBlocked {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	// The receiver has no source paths. All paths and repository objects used
+	// for checkout come from the destination's registered repository.
+	spec := ports.FrozenSpec{Base: t.Plan.Candidate.Base, Digest: t.Plan.Spec, SharedEnvironmentLinks: t.Links,
+		Contract: ports.WorkerContract{CommitOnCompletion: t.Commit}}
+	git, private, err := gitops.NewCheckCandidateRepository(ctx, dir, repo, spec)
+	if err != nil {
+		return out, err
+	}
+	if len(t.Bytes.Pack) != 0 {
+		if err := boundPack(t.Bytes.Pack, len(t.Plan.Candidate.Head)/2); err != nil {
+			return out, err
+		}
+		if _, err = bundleGit(ctx, private.Root, t.Bytes.Pack, 4096, "index-pack", "--stdin", "--strict"); err != nil {
+			return out, contract.Error(ports.ErrInvalidEvidence, &t.Key.Task)
+		}
+	}
+	// Populate the usual host-local ignored dependency links from the
+	// destination. The source's links are excluded from the artifact.
+	for _, name := range t.Links {
+		if !slices.Contains([]string{".venv", "venv", "node_modules"}, name) {
+			return out, contract.Error(ports.ErrInvalidEvidence, &t.Key.Task)
+		}
+		source := filepath.Join(repo.Root, name)
+		if _, err := os.Stat(source); err == nil {
+			if err := os.Symlink(source, filepath.Join(private.Root, name)); err != nil {
+				return out, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return out, err
+		}
+	}
+	spec.Repo = private
+	wt, err := git.Create(ctx, ports.TaskBinding{ID: t.Key.Task, Repository: private, Node: &t.Key.Site}, spec)
+	if err != nil {
+		return out, err
+	}
+	if err := git.ApplyCheckCandidate(ctx, wt, t.Plan.Candidate.Head, t.Bytes.Visible, t.Bytes.Staged); err != nil {
+		return out, err
+	}
+	if err := git.RestoreCheckCandidateModes(ctx, wt, t.Bytes.Modes); err != nil {
+		return out, err
+	}
+	checks.Products = git
+	return checks.ExecuteFrozenHostCheck(ctx, h, t.Lease, wt, hooks)
+}

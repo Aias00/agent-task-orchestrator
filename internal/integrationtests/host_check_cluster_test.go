@@ -1,0 +1,346 @@
+package integrationtests
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
+)
+
+type checkClusterAuthority struct {
+	cluster.NodeAuthority
+	fixture fixtureAuthority
+	nodes   []ports.NodeObservation
+	inputs  []ports.InputRecord
+}
+
+func (a *checkClusterAuthority) ClaimTask(ctx context.Context, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+	return a.fixture.ClaimTask(ctx, owner, d)
+}
+func (a *checkClusterAuthority) ReleaseLease(ctx context.Context, l ports.TaskLease) error {
+	return a.fixture.ReleaseLease(ctx, l)
+}
+func (a *checkClusterAuthority) FenceTask(ctx context.Context, l ports.TaskLease, b *ports.NodeBinding) (ports.ClusterTask, error) {
+	task, err := a.fixture.FenceTask(ctx, l, b)
+	if err == nil && b != nil && *b != task.Placement.Node {
+		return task, contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	task.Task.ControlEpoch = &l.Epoch // The standalone PG fence changes on each tick.
+	return task, err
+}
+func (a *checkClusterAuthority) CommandHistory(_ context.Context, id ports.TaskID, _ ports.InputPage) (ports.Page[ports.CommandRecord], error) {
+	return ports.Page[ports.CommandRecord]{Items: []ports.CommandRecord{
+		{TaskID: id, Kind: ports.CommandSubmit, Sequence: 1, Principal: "owner"},
+	}}, nil
+}
+func (a *checkClusterAuthority) ClusterInputs(context.Context, ports.TaskID) ([]ports.InputRecord, error) {
+	return a.inputs, nil
+}
+func (a *checkClusterAuthority) WithStandaloneInputs(ctx context.Context, l ports.TaskLease, b ports.NodeBinding, call func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error {
+	task, err := a.FenceTask(ctx, l, &b)
+	if err != nil {
+		return err
+	}
+	return call(ctx, task, a.inputs)
+}
+func (a *checkClusterAuthority) PendingCommand(context.Context, ports.TaskID) (*ports.CommandRecord, error) {
+	return nil, nil
+}
+func (a *checkClusterAuthority) SettleCommand(ctx context.Context, s ports.ClusterSettlement) error {
+	if s.Fault != nil {
+		return contract.Error(*s.Fault, nil)
+	}
+	if s.Snapshot != nil {
+		a.fixture.task.Snapshot = s.Snapshot
+	}
+	return a.fixture.SettleCommand(ctx, s)
+}
+func (a *checkClusterAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
+	return a.nodes, nil
+}
+func (a *checkClusterAuthority) AppendClusterInput(_ context.Context, b ports.TaskBinding, i ports.RequestIntent, req ports.InputAddRequest) (ports.InputRecord, error) {
+	in, created, err := record.AppendInput(contract.Codec{}, a.inputs, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error { return nil })
+	if created {
+		a.inputs = append(a.inputs, in)
+	}
+	return in, err
+}
+
+func testClusterHostCheckPlacement(t *testing.T, mode string) {
+	f := newLocal(t)
+	f.process.children = platform.Inspector{}
+	git := fixtureGit(t, f)
+	must(t, os.Mkdir(f.repo.Root, 0700))
+	git(f.repo.Root, "init", "--object-format=sha1")
+	git(f.repo.Root, "commit", "--allow-empty", "-m", "fixture base")
+	base := ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD"))
+	remoteDir := filepath.Join(f.root, "remote")
+	remoteRepo := ports.Repository{Alias: f.repo.Alias, Root: filepath.Join(remoteDir, "clone"), Key: ports.RepoKey(filepath.Join(remoteDir, "clone", ".git"))}
+	must(t, os.Mkdir(remoteDir, 0700))
+	git(remoteDir, "clone", "--no-local", f.repo.Root, remoteRepo.Root)
+	codec := contract.Codec{Exec: platform.Executor{}}
+	helper, err := os.Executable()
+	must(t, err)
+	argv := []string{helper, "-test.run=^TestFixtureHostSocketProcess$", "--", "socket"}
+	if mode == "startup" {
+		argv = []string{"ato-synthetic-missing-check-node-tool"}
+	}
+	raw, err := contract.Encode(map[string]any{"schema_version": 1, "repo": f.repo.Alias, "base_ref": base,
+		"worker_contract": map[string]any{"objective": "synthetic transfer", "scope": "fixture only", "authorization": "fixture",
+			"max_attempts": 1, "acceptance": []map[string]any{
+				{"id": "listen", "kind": "command", "description": "loopback", "requires_loopback": true, "checks": [][]string{argv}},
+				{"id": "offline", "kind": "command", "description": "offline", "checks": [][]string{{"/bin/sh", "-c", "test -f fixture.txt"}}},
+			}}})
+	must(t, err)
+	spec, err := codec.NormalizeTask(f.ctx, ports.SpecNormalization{Repository: f.repo, Source: ports.SpecSource{RepoAlias: f.repo.Alias, RawSpec: raw}})
+	must(t, err)
+	journalPath := filepath.Join(f.root, "source-node.db")
+	must(t, sqlite.InitializeNode(f.ctx, journalPath))
+	journal, err := sqlite.OpenNode(f.ctx, journalPath, codec, false)
+	must(t, err)
+	defer journal.Close()
+	source, err := journal.BindNode(f.ctx, "fixture", "source")
+	must(t, err)
+	remote := ports.NodeBinding{Cluster: source.Cluster, Node: "check", Instance: "fixture-check-instance"}
+	binding := ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo, Owner: "owner", Node: &source}
+	sourceGit := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"),
+		FrozenSpec: func(ctx context.Context, b ports.TaskBinding) (ports.FrozenSpec, error) {
+			row, err := f.store.Task(ctx, b.ID)
+			return row.Spec, err
+		}}
+	wt, err := sourceGit.Create(f.ctx, binding, spec)
+	must(t, err)
+	row, err := f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{
+		Summary: ports.TaskSummary{Task: binding, State: "queued"}, Worktree: &wt, Spec: spec, Origin: ports.SubmissionOrigin{Kind: "cluster"},
+	}})
+	must(t, err)
+	run, err := contract.NewID("run")
+	must(t, err)
+	prep := ports.RunPreparation{Task: binding, RunID: ports.RunID(run), Kind: ports.RunInitial, Frozen: spec,
+		ExpectedRowRevision: row.Revision, Worktree: &wt}
+	_, err = f.store.PrepareRun(f.ctx, prep)
+	must(t, err)
+
+	var localChecks, remoteChecks atomic.Int64
+	checks := verification.Checks{Tx: f.store, Tasks: f.store, Products: sourceGit, Handoffs: f.store,
+		Exec: fixtureExec(func(ctx context.Context, q ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+			localChecks.Add(1)
+			if q.Argv[0] != "/bin/sh" {
+				return ports.ProcessResult{}, errors.New("listening check ran at its source instead of the authorized destination")
+			}
+			return (platform.Executor{}).Run(ctx, q, hooks)
+		})}
+	destination := checks
+	destination.Exec = fixtureExec(func(ctx context.Context, q ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+		remoteChecks.Add(1)
+		if q.Argv[0] != argv[0] || q.Directory == wt.Path {
+			return ports.ProcessResult{}, errors.New("wrong frozen command or destination checkout")
+		}
+		return (platform.Executor{}).Run(ctx, q, hooks)
+	})
+	deny := func(context.Context, string) error { return errors.New("fixture source cannot listen") }
+	var continuation *ports.RunPreparation
+	launcher := launchFunc{launch: func(_ context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
+		continuation = &p
+		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
+	}}
+	f.app.Launcher, f.app.Products = launcher, sourceGit
+	f.queries.Git = sourceGit
+	executor := runtime.Executor{Rows: f.store, Runs: f.store, Control: f.store, Material: f.store, Verify: f.store, Proof: f.store,
+		Inspector: f.process, Worktrees: sourceGit, Products: sourceGit, Locks: platform.Locks{}, Codec: codec, Checks: checks,
+		HostCheckHandoffs: f.store, HostCheckProbeCommand: "ato system check-worker-test-env loopback",
+		StateRoot: f.root, RuntimeRoot: filepath.Join(f.root, "runtime"),
+		Workers: map[ports.ProviderKind]ports.WorkerAdapter{ports.ProviderCodex: workflowFixtureWorker(func(ctx context.Context, q ports.WorkerRequest) (ports.WorkerResult, error) {
+			if continuation == nil {
+				if err := q.Hooks.WorkerLoopbackProbe(ctx, ports.ObservationUnavailable); err != nil {
+					return ports.WorkerResult{}, err
+				}
+				// Freeze a worker commit, a distinct staged version and a dirty
+				// worktree. The destination clone initially has only the base.
+				must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("commit"), 0600))
+				git(q.Worktree, "add", "fixture.txt")
+				git(q.Worktree, "commit", "-m", "worker commit")
+				must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("staged"), 0600))
+				git(q.Worktree, "add", "fixture.txt")
+				must(t, os.WriteFile(filepath.Join(q.Worktree, "fixture.txt"), []byte("ready"), 0600))
+				if mode == "chunked" {
+					var data []byte
+					for i := range 8192 {
+						chunk := sha256.Sum256(binary.AppendUvarint(nil, uint64(i)))
+						data = append(data, chunk[:]...)
+					}
+					must(t, os.WriteFile(filepath.Join(q.Worktree, "binary"), data, 0640))
+				}
+			} else if !bytes.Contains([]byte(q.Prompt), []byte("Independent host check receipt")) {
+				t.Fatal("receipt context omitted from original worker continuation")
+			}
+			return ports.WorkerResult{Status: ports.WorkerCompleted, Reported: true}, nil
+		})},
+		HostCheckSites: func(_ context.Context, _ ports.TaskBinding, node ports.NodeBinding) ([]ports.HostCheckSite, error) {
+			return []ports.HostCheckSite{verification.LocalCheckSite{Checks: checks, Probe: deny,
+				Identity: ports.HostCheckIdentity{Principal: "ato-check", Role: ports.ProcessCheck, Node: node}}}, nil
+		}}
+	must(t, executor.Execute(f.ctx, prep))
+	if mode == "changed-candidate" {
+		must(t, os.WriteFile(filepath.Join(wt.Path, "fixture.txt"), []byte("changed after offer"), 0600))
+	}
+	a := &checkClusterAuthority{fixture: fixtureAuthority{task: ports.ClusterTask{Task: binding, Spec: spec, Desired: "run", Version: 1,
+		Placement: ports.Placement{Node: source, Repo: f.repo.Alias, LocalTaskID: binding.ID, Reserved: true}}}}
+	a.fixture.task.Task.Owner = "" // Reconstructed rows recover the owner from submit history.
+	for _, node := range []ports.NodeBinding{source, remote} {
+		a.nodes = append(a.nodes, ports.NodeObservation{Binding: node, Ready: true, Current: true, Repositories: []ports.RepoAlias{f.repo.Alias}})
+	}
+	local := &cluster.Node{Binding: source, Authority: a, Journal: journal, Codec: codec, Repositories: map[ports.RepoAlias]ports.Repository{f.repo.Alias: f.repo},
+		Runtime: cluster.LocalNodeRuntime{Store: f.store, Journal: journal, Git: sourceGit, Launcher: launcher,
+			Host: &host.RuntimeHost{App: f.app, Queries: f.queries, Node: &source}},
+		HostChecks: &cluster.NodeHostChecks{Store: f.store, Git: sourceGit, Checks: checks, Root: f.root, Locks: platform.Locks{}, Probe: deny, Continue: f.app.ContinueHostCheck}}
+	destinationNode := &cluster.Node{Binding: remote, Codec: codec, Repositories: map[ports.RepoAlias]ports.Repository{remoteRepo.Alias: remoteRepo},
+		HostChecks: &cluster.NodeHostChecks{Checks: destination, Root: remoteDir, Locks: platform.Locks{}}}
+	handlers := map[string]cluster.RPCHandler{}
+	client := cluster.RPCClient{Cluster: source.Cluster, Endpoints: map[ports.NodeID]cluster.NodeEndpoint{}}
+	for _, node := range []*cluster.Node{local, destinationNode} {
+		name := string(node.Binding.Node) + ".fixture.invalid"
+		handlers[name] = cluster.RPCHandler{Node: node, ControllerToken: "fixture-token", AllowedHosts: map[string]bool{name: true}}
+		client.Endpoints[node.Binding.Node] = cluster.NodeEndpoint{URL: "https://" + name, Token: "fixture-token"}
+	}
+	var startLost bool
+	var uploads int
+	client.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		var data map[string]any
+		must(t, json.NewDecoder(r.Body).Decode(&data))
+		args, _ := data["arguments"].(map[string]any)
+		if args["Operation"] == "upload" {
+			uploads++
+		}
+		if args["Operation"] == "start" {
+			switch mode {
+			case "lost-start":
+				if !startLost {
+					startLost = true
+					return nil, errors.New("fixture lost start before delivery")
+				}
+			case "wrong-instance":
+				data["instance_id"] = "wrong-instance"
+			case "wrong-digest":
+				args["Transfer"].(map[string]any)["Bytes"].(map[string]any)["Visible"] = base64.StdEncoding.EncodeToString([]byte("tampered"))
+			}
+		}
+		body, err := json.Marshal(data)
+		must(t, err)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		handlers[r.URL.Host].ServeHTTP(w, r)
+		if mode == "stopped-before-receipt" && args["Operation"] == "poll" && w.Code == http.StatusOK {
+			var response struct {
+				Data struct{ Report json.RawMessage }
+			}
+			must(t, json.Unmarshal(w.Body.Bytes(), &response))
+			if len(response.Data.Report) > 0 && string(response.Data.Report) != "null" {
+				a.fixture.task.Desired = "stop"
+			}
+		}
+		if w.Code >= 400 {
+			t.Logf("%s/%v: %s", r.URL.Host, args["Operation"], w.Body.String())
+		}
+		return w.Result(), nil
+	})}
+	scheduler := cluster.Scheduler{Authority: a, Nodes: client, Owner: "fixture-controller", LeaseDuration: time.Minute, RPCTimeout: 25 * time.Second,
+		HostCheckGrant: func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {
+			return owner == binding.Owner && repo == f.repo.Alias && (node == source.Node || mode != "denied" && node == remote.Node)
+		}}
+	_, err = scheduler.Tick(f.ctx)
+	switch mode {
+	case "wrong-instance":
+		requireCode(t, err, ports.ErrNodeIdentityMismatch)
+	case "wrong-digest":
+		requireCode(t, err, ports.ErrInvalidEvidence)
+	case "changed-candidate":
+		requireCode(t, err, ports.ErrProductChanged)
+	case "denied":
+		must(t, err)
+	case "lost-start":
+		requireCode(t, err, ports.ErrNodeUnavailable)
+		fallthrough
+	default:
+		if mode != "lost-start" {
+			must(t, err)
+		}
+		for until := time.Now().Add(30 * time.Second); continuation == nil && time.Now().Before(until); {
+			time.Sleep(50 * time.Millisecond)
+			_, err = scheduler.Tick(f.ctx)
+			if mode == "stopped-before-receipt" && err != nil {
+				requireCode(t, err, ports.ErrStopped)
+				break
+			}
+			must(t, err)
+		}
+	}
+	handoff, err := f.store.ReadHostCheckHandoff(f.ctx, ports.HostCheckHandoffRef{Task: binding.ID})
+	must(t, err)
+	if mode == "wrong-instance" || mode == "wrong-digest" || mode == "denied" || mode == "changed-candidate" {
+		if remoteChecks.Load() != 0 || localChecks.Load() != 0 || handoff.Receipt != nil || len(a.inputs) != 0 {
+			t.Fatalf("unauthorized check processed: %+v", handoff)
+		}
+		return
+	}
+	if mode == "stopped-before-receipt" {
+		if remoteChecks.Load() != 1 || a.fixture.task.Desired != "stop" || handoff.Receipt != nil || continuation != nil || len(a.inputs) != 0 {
+			t.Fatalf("STOP failed to fence returned check evidence: %+v", handoff)
+		}
+		return
+	}
+	if handoff.Receipt == nil || continuation == nil || handoff.Receipt.Executor.Node != remote || handoff.Continuation == nil ||
+		handoff.Continuation.Run != continuation.RunID || continuation.Task.ID != binding.ID || len(a.inputs) != 1 ||
+		a.inputs[0].ID != handoff.Input.InputID || remoteChecks.Load() != 1 || localChecks.Load() != 0 {
+		t.Fatalf("receipt failed to reach original worker: %+v", handoff)
+	}
+	if mode == "chunked" && uploads < 2 {
+		t.Fatalf("candidate transfer did not use bounded chunks: %d", uploads)
+	}
+	result := handoff.Receipt.Report.Commands[0]
+	if mode == "startup" {
+		if result.Result != ports.HostCheckFailed || result.Code != ports.ErrCheckToolMissing || len(result.Assertions) != 0 {
+			t.Fatalf("startup failure recorded as business evidence: %+v", result)
+		}
+	} else if result.Result != ports.HostCheckPassed || len(result.Assertions) != 1 || result.Assertions[0].Result != ports.HostCheckPassed {
+		t.Fatalf("missing remote business outcome: %+v", result)
+	}
+	must(t, executor.Execute(f.ctx, *continuation))
+	recorded, err := f.store.CurrentChecks(f.ctx, binding.ID, &continuation.RunID)
+	must(t, err)
+	if len(recorded) != 2 || recorded[0].Delegated == nil || recorded[0].Delegated.ID != handoff.Receipt.Event.ID ||
+		recorded[1].Delegated != nil {
+		current, err := f.store.Run(f.ctx, continuation.RunID)
+		must(t, err)
+		reason := ports.ErrorCode("")
+		if current.Reason != nil {
+			reason = *current.Reason
+		}
+		t.Fatalf("resumed checks lost independent receipt provenance: checks=%+v run_state=%s reason=%s", recorded, current.State, reason)
+	}
+	if localChecks.Load() != 1 || remoteChecks.Load() != 1 {
+		t.Fatalf("worker continuation did not apply check placement")
+	}
+}

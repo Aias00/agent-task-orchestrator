@@ -160,6 +160,9 @@ func AppendInput(codec ports.ContractCodec, rows []ports.InputRecord, id ports.T
 	if _, err := contract.ValidateInputTarget(rows, req.Withdraws, req.Supersedes); err != nil {
 		return ports.InputRecord{}, false, err
 	}
+	if req.HostCheckRevision != nil && *req.HostCheckRevision != ports.Revision(len(rows)) {
+		return ports.InputRecord{}, false, Error(ports.ErrInputPending)
+	}
 	if err := allowed(); err != nil {
 		return ports.InputRecord{}, false, err
 	}

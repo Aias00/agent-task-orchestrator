@@ -24,6 +24,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"checks":      checkSummaries(view.Checks),
 		"review":      reviewSummary(view.Review),
 	}
+	if view.Execution.HostCheck != nil {
+		doc["host_check_handoff"] = view.Execution.HostCheck
+	}
 	if view.Execution.CheckProgress != nil {
 		raw, _ := json.Marshal(view.Execution.CheckProgress)
 		doc["host_check_progress"] = json.RawMessage(raw)

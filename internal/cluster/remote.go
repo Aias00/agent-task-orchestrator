@@ -13,9 +13,10 @@ type RemoteBackend struct {
 	Inventory interface {
 		NodeInventory(context.Context) ([]ports.NodeObservation, error)
 	}
-	Nodes   ports.NodeRPC
-	Timeout time.Duration
-	Renew   func(context.Context, ports.TaskLease) error
+	Nodes          ports.NodeRPC
+	Timeout        time.Duration
+	Renew          func(context.Context, ports.TaskLease) error
+	HostCheckGrant checkGrant
 }
 
 var _ ports.ChildBackend = RemoteBackend{}
@@ -321,4 +322,36 @@ func (r RemoteBackend) transfer(ctx context.Context, p ports.ParentSnapshot, ex 
 		return invalidBundle()
 	}
 	return nil
+}
+
+func (r RemoteBackend) HostCheckInput(ctx context.Context, ex ports.ChildExecution) (*ports.HostCheckInputDraft, error) {
+	rpc, ok := r.Nodes.(hostCheckRPC)
+	if !ok || r.HostCheckGrant == nil {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+	}
+	p, source, err := r.placement(ctx, ex, false)
+	if err != nil {
+		return nil, err
+	}
+	if p.Stop {
+		return nil, contract.Error(ports.ErrStopped, &ex.Child.Task.ID)
+	}
+	c, cancel, err := r.callContext(ctx, ex)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	nodes, err := r.Inventory.NodeInventory(c)
+	if err != nil {
+		return nil, err
+	}
+	grant := func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {
+		frozen, exists := p.Definition.NodeRepositories[node]
+		return exists && frozen.Alias == repo && r.HostCheckGrant(owner, node, repo)
+	}
+	out, err := driveHostCheck(c, rpc, nodes, grant, source, p.Task.Owner, ex.Frozen.Repo.Alias, hostCheckFence{Member: &ex.Control})
+	if err == nil && out.Input != nil && (out.Key.Task != ex.Child.Task.ID || ex.Child.RunID == nil || out.Key.Run != *ex.Child.RunID) {
+		return nil, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	return out.Input, err
 }

@@ -488,6 +488,54 @@ func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Pro
 	return product, nil
 }
 
+// ObserveHostCheckCandidate binds the visible source bytes to the original base
+// and the current HEAD. The tree is included only for a clean source snapshot.
+func (r *Repository) ObserveHostCheckCandidate(ctx context.Context, wt ports.Worktree) (ports.HostCheckCandidate, error) {
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
+	wt, err := r.Verify(ctx, wt)
+	if err != nil {
+		return ports.HostCheckCandidate{}, err
+	}
+	spec, err := r.policy(ctx, wt)
+	if err != nil {
+		return ports.HostCheckCandidate{}, err
+	}
+	raw, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+	if err != nil {
+		return ports.HostCheckCandidate{}, err
+	}
+	for _, file := range raw.entries {
+		if file.mode == "160000" {
+			return ports.HostCheckCandidate{}, failure(ports.ErrUnsupportedCapability, "host check source witness does not cover submodule content")
+		}
+	}
+	head := string(*wt.Head)
+	treeBytes, err := git(ctx, wt.Path, raw.env, nil, "ls-tree", "-rz", "--full-tree", head)
+	if err != nil {
+		return ports.HostCheckCandidate{}, err
+	}
+	headEntries, err := readEntries(treeBytes, false)
+	if err != nil {
+		return ports.HostCheckCandidate{}, err
+	}
+	out := ports.HostCheckCandidate{Base: wt.Base, Head: *wt.Head, SourceSHA: ports.SHA256(strings.TrimPrefix(string(raw.id), "product-"))}
+	if maps.Equal(headEntries, raw.entries) {
+		tree, err := gitText(ctx, wt.Path, raw.env, "rev-parse", "--verify", head+"^{tree}")
+		if err != nil {
+			return ports.HostCheckCandidate{}, err
+		}
+		out.Tree = ports.GitOID(tree)
+	}
+	current, err := r.Verify(ctx, wt)
+	if err != nil {
+		return ports.HostCheckCandidate{}, err
+	}
+	if *current.Head != out.Head {
+		return ports.HostCheckCandidate{}, failure(ports.ErrProductChanged, "HEAD changed during host check source observation")
+	}
+	return out, nil
+}
+
 // MatchingHeadTree returns the HEAD tree when it matches the visible product.
 // The comparison does not retain a tree or write Git objects.
 func (r *Repository) MatchingHeadTree(ctx context.Context, wt ports.Worktree) (ports.GitOID, error) {

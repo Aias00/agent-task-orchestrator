@@ -24,13 +24,14 @@ type SourceRef struct {
 
 type InputAddRequest struct {
 	Mutation
-	Text            string
-	Materials       []MaterialRef
-	Withdraws       string
-	Supersedes      string
-	SourceRef       *SourceRef         // UP-03 versioned extension; absent in baseline requests.
-	RepairSource    *RepairInputSource `json:"-"` // Internal provenance for parent graph repairs.
-	ExpectedProduct *AcceptanceBinding `json:"-"` // Internal fence for inputs attached to a standalone repair.
+	Text              string
+	Materials         []MaterialRef
+	Withdraws         string
+	Supersedes        string
+	SourceRef         *SourceRef         // UP-03 versioned extension; absent in baseline requests.
+	RepairSource      *RepairInputSource `json:"-"` // Internal provenance for parent graph repairs.
+	HostCheckRevision *Revision          `json:"-"` // Original input prefix for an independently verified host check receipt.
+	ExpectedProduct   *AcceptanceBinding `json:"-"` // Internal fence for inputs attached to a standalone repair.
 }
 
 type InputListRequest struct {
@@ -272,16 +273,18 @@ type CheckReceipt struct {
 	RawDiagnostic JSONDocument
 	Excerpt       string
 	Superseded    bool
+	Delegated     *EventRef `json:",omitempty"`
 }
 
 type CheckSet struct {
-	Run            RunBinding
-	Binding        ProofBinding
-	Dispatch       *EventRef
-	Receipts       []CheckReceipt
-	Passed         bool
-	Failure        *ErrorCode // Batch failure independent of individual command results.
-	ExpectedInputs InputSnapshot
+	Run                RunBinding
+	Binding            ProofBinding
+	Dispatch           *EventRef
+	Receipts           []CheckReceipt
+	Passed             bool
+	Failure            *ErrorCode // Batch failure independent of individual command results.
+	ExpectedInputs     InputSnapshot
+	DelegatedCandidate *HostCheckCandidate
 }
 
 type CheckRequest struct {
@@ -292,6 +295,7 @@ type CheckRequest struct {
 	Inputs   InputSnapshot
 	Hooks    ExecHooks
 	Dispatch *EventRef // The caller owns persistence when it opened the dispatch.
+	Handoff  EventID   // Optional receipt from an applicable host-check continuation.
 }
 
 type HostChecks interface {

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	LocalSchemaVersion     = 7
+	LocalSchemaVersion     = 8
 	ParentSchemaVersion    = 3
 	PGSchemaVersion        = 7
 	NodeWireVersion        = 1
@@ -282,13 +282,14 @@ const (
 )
 
 type Criterion struct {
-	ID             string
-	Kind           CriterionKind
-	Description    string
-	CoversParent   []string   `json:"covers_parent,omitempty"`
-	ContractSource string     `json:"source,omitempty"`
-	FinalOnly      bool       `json:"final_only,omitempty"` // Explicit final-stage evidence intent for a parent criterion.
-	Checks         [][]string // Ordered argv, with cwd chosen by host.
+	ID               string
+	Kind             CriterionKind
+	Description      string
+	CoversParent     []string   `json:"covers_parent,omitempty"`
+	ContractSource   string     `json:"source,omitempty"`
+	FinalOnly        bool       `json:"final_only,omitempty"` // Explicit final-stage evidence intent for a parent criterion.
+	Checks           [][]string // Ordered argv, with cwd chosen by host.
+	RequiresLoopback bool       `json:"requires_loopback,omitempty"`
 }
 
 type AgentSelection struct {

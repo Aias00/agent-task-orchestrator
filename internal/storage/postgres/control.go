@@ -214,7 +214,8 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		gitPending := t.Desired == "run" && snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostFinalizationPending
 		clear := t.PublishRun != nil && idle && record.Equal(t.PublishRun, snapshot.Execution.Run) &&
 			(snapshot.Reason == nil || *snapshot.Reason != ports.ErrHostFinalizationPending)
-		release := idle && command == nil && !gitPending && (t.PublishRun == nil || clear) && (t.Desired != "stop" || snapshot.Execution.Stop)
+		handoffPending := t.Desired == "run" && snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostCheckHandoffPending
+		release := idle && command == nil && !gitPending && !handoffPending && (t.PublishRun == nil || clear) && (t.Desired != "stop" || snapshot.Execution.Stop)
 		status := snapshot.Status
 		if gitPending || (t.PublishRun != nil && !clear) || snapshot.Execution.State == "unknown" {
 			status = "reconciling"
@@ -320,6 +321,13 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 				if snapshot.Product.ID != expected.ProductID ||
 					snapshot.Product.Run != expected.RunID || snapshot.Execution.Run != expected.RunID {
 					return record.Error(ports.ErrProductChanged)
+				}
+			}
+			if req.HostCheckRevision != nil {
+				var current observed
+				if t.Desired != "run" || json.Unmarshal(t.snapshot, &current) != nil ||
+					current.Reason == nil || *current.Reason != ports.ErrHostCheckHandoffPending {
+					return record.Error(ports.ErrNotResumable)
 				}
 			}
 			if t.Status == "completed" {

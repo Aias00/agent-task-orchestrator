@@ -239,6 +239,8 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 	switch r.Operation {
 	case "project_capture", "project_environment", "project_environment_receipt", "project_content", "project_cleanup", "project_attachment":
 		return h.projectOperation(ctx, b, r)
+	case "host_check":
+		return invoke(ctx, b, r, n.HostCheck)
 	case "health":
 		if _, err := rpcArgs[struct{}](r.Arguments); err != nil {
 			return nil, err
@@ -483,4 +485,8 @@ func (c RPCClient) BundleStatus(ctx context.Context, b ports.NodeBinding, q port
 
 func (c RPCClient) ReadLifecycle(ctx context.Context, b ports.NodeBinding, q ports.LifecycleNodeRequest) (ports.LifecycleNodePage, error) {
 	return callRPC[ports.LifecycleNodePage](c, ctx, b, "lifecycle_read", q)
+}
+
+func (c RPCClient) HostCheck(ctx context.Context, b ports.NodeBinding, req hostCheckRequest) (hostCheckResponse, error) {
+	return callRPC[hostCheckResponse](c, ctx, b, "host_check", req)
 }

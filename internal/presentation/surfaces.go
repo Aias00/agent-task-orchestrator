@@ -146,6 +146,8 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued":
 		return nil
+	case "host_check_handoff_opened", "host_check_handoff_received":
+		return HostCheckTraceDetail(event)
 	case "worker_failure_evidence":
 		fields := publicObject(event.Detail)
 		delete(fields, "quota_binding")
@@ -438,4 +440,48 @@ func Submission(receipt ports.SubmissionReceipt) any {
 		After    ports.TaskID  `json:"after_task_id,omitempty"`
 		Sequence ports.EventID `json:"sequence,omitempty"`
 	}{SubmissionReceipt: receipt, TaskID: receipt.Task.ID, Run: receipt.RunID, Status: status, After: pending.After, Sequence: pending.Sequence}
+}
+
+// HostCheckTraceDetail keeps command and output material at the receipt
+// authority. Trace identifies the execution and publishes its outcomes.
+func HostCheckTraceDetail(event ports.Event) ports.JSONDocument {
+	switch event.Kind {
+	case "host_check_handoff_opened":
+		var plan ports.HostCheckPlan
+		if json.Unmarshal(event.Detail, &plan) != nil {
+			return nil
+		}
+		criteria := []string{}
+		for _, command := range plan.Commands {
+			if len(criteria) == 0 || criteria[len(criteria)-1] != command.Criterion {
+				criteria = append(criteria, command.Criterion)
+			}
+		}
+		result, _ := json.Marshal(map[string]any{"executor": plan.Execute.Executor, "worker_probe": plan.WorkerProbe,
+			"host_probe": plan.HostProbe, "input_revision": plan.InputRevision, "criteria": criteria, "candidate": plan.Candidate})
+		return result
+	case "host_check_handoff_received":
+		var saved struct {
+			Open    ports.EventID          `json:"open_event_id"`
+			Receipt ports.HostCheckReceipt `json:"value"`
+		}
+		if json.Unmarshal(event.Detail, &saved) != nil {
+			return nil
+		}
+		type outcome struct {
+			Result   ports.HostCheckResult `json:"result"`
+			Code     ports.ErrorCode       `json:"code,omitempty"`
+			ExitCode *int                  `json:"exit_code,omitempty"`
+		}
+		results := make([]outcome, 0, len(saved.Receipt.Report.Commands))
+		for _, command := range saved.Receipt.Report.Commands {
+			results = append(results, outcome{command.Result, command.Code, command.ExitCode})
+		}
+		result, _ := json.Marshal(map[string]any{"open_event_id": saved.Open, "receipt_sha256": saved.Receipt.Digest,
+			"executor": saved.Receipt.Executor, "started_at": saved.Receipt.Report.StartedAt,
+			"finished_at": saved.Receipt.Report.FinishedAt, "commands": results})
+		return result
+	default:
+		return nil
+	}
 }

@@ -36,6 +36,8 @@ type WorkerRequest struct {
 	ControllerArgs []string
 	Hooks          ProviderHooks
 	LiveInput      NativeInput
+
+	LoopbackProbeCommand string
 }
 
 type WorkerStatus string
@@ -103,6 +105,8 @@ type ProviderHooks struct {
 	Exec          ExecHooks
 	Event         func(context.Context, ProviderEvent) error
 	Usage         func(context.Context, UsageSample) error
+
+	WorkerLoopbackProbe func(context.Context, Observation) error
 }
 
 type ProviderEvent struct {

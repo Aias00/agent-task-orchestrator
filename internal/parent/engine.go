@@ -223,7 +223,17 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 			reason = *run.Reason
 		}
 		c.set(name, state, reason)
-		return false, c.save(ctx, e.Authority, false)
+		if err := c.save(ctx, e.Authority, false); err != nil {
+			return false, err
+		}
+		if reason == ports.ErrHostCheckHandoffPending {
+			ex, err := c.execution(name)
+			if err != nil {
+				return false, err
+			}
+			return false, e.advanceChildHostCheck(ctx, c, ex)
+		}
+		return false, nil
 	}
 	if err = verifyProduct(ex, r); err != nil {
 		if ch.Artifact != nil {
@@ -541,12 +551,13 @@ func samePlan(a, b ports.IntegrationManifest) bool {
 
 func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[string]bool) error {
 	allPassed, allVerified, active, ready, human := true, true, false, false, false
-	var unknown bool
+	var unknown, handoffPending bool
 	var failure ports.ErrorCode
 	for _, name := range c.order {
 		node := c.nodes[name]
 		state := record.Get[string](node, "state")
 		allPassed = allPassed && state == "passed"
+		handoffPending = handoffPending || state == "blocked" && record.Get[ports.ErrorCode](node, "error") == ports.ErrHostCheckHandoffPending
 		allVerified = allVerified && verified[name]
 		// An uncertain dispatch still reserves capacity and must be polled.
 		// It cannot establish that the workflow is running.
@@ -585,6 +596,8 @@ func (e *Engine) complete(ctx context.Context, c *checkpoint, verified map[strin
 		c.status("reconciling", ports.ErrExecutionUnknown)
 	} else if ready {
 		c.status("queued", nil)
+	} else if handoffPending {
+		c.status("reconciling", ports.ErrHostCheckHandoffPending)
 	} else if human {
 		c.status("waiting_input", "HUMAN_REQUIRED")
 	} else {

@@ -95,6 +95,7 @@ func projectCheckDiagnostic(c *ports.CheckReceipt) error {
 	if e != nil {
 		return e
 	}
+	c.Delegated = record.Get[*ports.EventRef](doc, "delegated_receipt")
 	index := record.Get[*int](doc, "command_index")
 	code := record.Get[ports.ErrorCode](doc, "code")
 	exit := record.Get[*int](doc, "returncode")
@@ -160,10 +161,13 @@ func (s *Local) CheckHistory(ctx context.Context, task ports.TaskID) (out []port
 }
 
 func checkDiagnostic(r ports.CheckReceipt) (string, error) {
-	if r.Diagnostic == nil && r.Invocations == nil {
+	if r.Diagnostic == nil && r.Invocations == nil && r.Delegated == nil {
 		return "null", nil
 	}
 	d := map[string]any{}
+	if r.Delegated != nil {
+		d["delegated_receipt"] = r.Delegated
+	}
 	if r.Invocations != nil {
 		d["invocations"] = r.Invocations
 	}
@@ -315,6 +319,9 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 			!record.Equal(d.Binding.Generation, run.Task.Generation) || !record.Equal(d.Binding.ControlEpoch, run.Task.ControlEpoch) ||
 			!record.Equal(d.Binding.Node, run.Task.Node)) {
 			return record.Error(ports.ErrBindingChanged)
+		}
+		if e := s.validateAutomaticHostCheckReceipts(ctx, tx, t, set); e != nil {
+			return e
 		}
 		failed, e := s.validateCheckReceipts(t, set)
 		if e != nil {
