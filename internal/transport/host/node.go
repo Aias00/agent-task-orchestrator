@@ -88,10 +88,6 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
 	}
-	report, err := Doctor(ctx, layout, false)
-	if err != nil {
-		return nil, errors.Join(err, closeAll())
-	}
 	protected := append(c.Boundary.ProtectedTokens(), c.Token)
 	checks, hasChecks := s.Executor.Checks.(verification.Checks)
 	if hasChecks {
@@ -99,6 +95,21 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		checks.TransportCredentialValues = hostCheckCredentialValues(checks, protected)
 	}
 	s.stripLauncherCredentials(c.Boundary.CredentialNames, protected...)
+	cfg, err := readSettings(layout)
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	adapter := providerAdapter(layout, cfg)
+	adapter.Config.Env = s.LauncherEnvironment()
+	adapter.Config.ManagedBin = "" // Discovery derives the managed directory from the launch environment.
+	adapter.Config.TransportCredentialNames = append(adapter.Config.TransportCredentialNames, c.Boundary.CredentialNames...)
+	adapter.Config.TransportCredentialValues = protected
+	report, err := adapter.Diagnose(ctx, ports.DoctorRequest{})
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	report.WorktreeStorage = nodeWorktreeStorageFact(layout)
+
 	s.Queries.Repos = c.Boundary.Repositories
 	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
 	for alias := range c.Boundary.Repositories {
@@ -132,6 +143,9 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 					v.State = ports.ObservationWitnessed
 				}
 				return v, nil
+			},
+			WorkerReceipts: func(ctx context.Context, node ports.NodeBinding) ([]ports.WorkerDiagnosticReceipt, error) {
+				return s.Local.WorkerDiagnosticReceipts(ctx, &node, c.Boundary.Repositories)
 			},
 			Capabilities: func(context.Context) (ports.DoctorReport, error) { return report, nil },
 		}

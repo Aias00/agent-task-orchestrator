@@ -48,6 +48,8 @@ type TimelineEvent struct {
 	CreatedAt     float64               `json:"created_at"`
 	Ref           TimelineRef           `json:"evidence_ref"`
 	WorkerBlocker *WorkerBlockerReceipt `json:"worker_blocker,omitempty"`
+
+	WorkerActivity *WorkerProtocolActivity `json:"worker_activity,omitempty"`
 }
 
 type TimelineTerminal struct {

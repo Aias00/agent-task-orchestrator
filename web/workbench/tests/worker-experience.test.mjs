@@ -1,0 +1,289 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const playwright = process.env.ATO_BOARD_PLAYWRIGHT;
+const release = new URL('../release/', import.meta.url);
+const origin = 'https://ato.invalid';
+const base = '/workbench/board/';
+const secret = '/private/synthetic/worker-secret';
+const run = 'run-' + 'a'.repeat(32);
+const oldRun = 'run-' + 'b'.repeat(32);
+const product = 'product-' + 'c'.repeat(64);
+const now = Math.floor(Date.now() / 1000);
+const observed = new Date(now * 1000).toISOString();
+const expires = new Date((now + 900) * 1000).toISOString();
+const options = { skip: !playwright && 'Set ATO_BOARD_PLAYWRIGHT to use Chromium', timeout: 30_000 };
+
+async function fixture(t, { viewport, flags, handler }) {
+   const { chromium } = await import(pathToFileURL(playwright).href);
+   const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--single-process'] : [] });
+   t.after(() => browser.close());
+   const page = await browser.newPage({ locale: 'en-GB', viewport });
+   page.setDefaultTimeout(5_000);
+   const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
+   const meta = flags.map(flag => '<meta name="ato-board-' + flag + '" content="true">').join('');
+   await page.route('**/*', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname.startsWith('/workbench/api/v1/')) {
+         const wrap = (data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
+         const fail = (status) => route.fulfill({ status, json: { schema_version: 1, ok: false, error: { message: secret } } });
+         return handler(url, request, wrap, fail, route);
+      }
+      if (url.pathname.startsWith(base + 'assets/')) return route.fulfill({ path: fileURLToPath(new URL(url.pathname.slice(base.length), release)) });
+      if (url.pathname.startsWith(base)) return route.fulfill({ contentType: 'text/html', body: html.replace('</head>', meta + '</head>') });
+      return route.abort();
+   });
+   return page;
+}
+
+function board(cards, snapshot_sequence = 1) {
+   return { groups: cards.map(root => ({ root, members: [], summary: {} })), filters: {}, assigned_count: 0, snapshot_sequence };
+}
+
+test('packaged dispatch forms show saved node evidence, using keyboard and a narrow viewport', options, async t => {
+   let denied = false;
+   const calls = [];
+   const fact = (state, source, next_step) => ({ state, source, next_step, observed_at: observed, expires_at: expires, raw: secret });
+   const worker = {
+      provider: 'cursor', protocol: 'batch', declared: true, selection: 'selected', selection_reason: 'identity_and_protocol_match',
+      selected_version: '2026.12.9-abcdef0', selected_version_source: 'layout', measured_version: '3.2.1', required_version: secret,
+      preflight: fact('passed', 'worker_preflight', 'none'), cli_login: { state: 'unknown', next_step: 'verify_cli_login' },
+      candidates: [
+         { source: 'path', state: 'rejected', reason: 'identity_mismatch', path: secret },
+         { source: 'cursor_versions', state: 'selected', reason: 'identity_and_protocol_match' },
+         { source: secret, state: 'selected', reason: secret },
+      ],
+   };
+   const node = { node_id: 'node-current', current: true, ready: true, heartbeat_at: now, worker_diagnostics: {
+      workers: [worker], repositories: [
+         { alias: 'fixture', access: fact('passed', 'local_repository', 'none') },
+         { alias: 'other-repo', access: fact('failed', 'local_repository', 'check_repository') },
+      ],
+      worktree_storage: fact('failed', 'worktree_storage', 'check_storage'),
+      run_receipts: [{ provider: 'cursor', protocol: 'batch', kind: 'cli_login', run_id: run, event_id: 19,
+         fact: fact('failed', 'worker_failure_receipt', 'verify_cli_login'), account: secret }],
+   } };
+   const stale = { ...node, node_id: 'node-stale', current: false, ready: false };
+   const legacy = { node_id: 'node-legacy', heartbeat_at: now };
+   const page = await fixture(t, {
+      viewport: { width: 390, height: 760 }, flags: ['cluster', 'submit', 'validate'],
+      handler({ pathname }, request, wrap, fail) {
+         calls.push([pathname, request.method()]);
+         if (pathname.endsWith('/nodes')) return denied ? fail(403) : wrap({ nodes: [node, stale, legacy] });
+         if (pathname.endsWith('/repositories')) return wrap({ repositories: [{ alias: 'fixture' }] });
+         if (pathname.endsWith('/execution-board')) return wrap(board([]));
+         return fail(404);
+      },
+   });
+   await page.goto(origin + base);
+   const preflight = page.getByRole('button', { name: 'Dispatch preflight' });
+   await preflight.focus();
+   await page.keyboard.press('Enter');
+   const repo = page.getByLabel('Repository alias');
+   const selected = page.getByLabel('Execution node (cluster)');
+   await repo.fill('fixture');
+   await selected.fill('node-current');
+   const summary = page.locator('summary').filter({ hasText: 'Worker environment' });
+   await summary.getByText(/Node ready at observation/).waitFor();
+   await summary.focus();
+   await page.keyboard.press('Space');
+   const env = page.locator('details').filter({ has: summary }).first();
+   await env.getByText(/Saved node heartbeat/).waitFor();
+   assert.match(await env.getByText('Repository disk access', { exact: true }).locator('..').innerText(), /Passed/);
+   assert.match(await env.getByText('Worktree disk access', { exact: true }).locator('..').innerText(), /Failed/);
+   const protocol = env.locator('summary').filter({ hasText: 'Cursor batch' });
+   await protocol.focus();
+   await page.keyboard.press('Enter');
+   await env.getByText('Measured CLI version', { exact: true }).waitFor();
+   await env.getByText('3.2.1', { exact: true }).waitFor();
+   await env.getByText(/PATH · Rejected · Provider identity mismatch/).waitFor();
+   assert.match(await protocol.locator('..').getByText('CLI authentication', { exact: true }).locator('..').innerText(), /Unknown/);
+   await env.getByText('Recent run diagnostics', { exact: true }).click();
+   await env.getByText(/Failed · Recorded Worker failure/).waitFor();
+   assert.ok(!(await env.textContent()).includes(secret));
+   await repo.fill('other-repo');
+   await env.getByText('Check repository access on the execution host.').waitFor();
+
+   await selected.fill('node-stale');
+   await env.getByText(/Node snapshot stale/).waitFor();
+   assert.match(await env.getByText('Repository disk access', { exact: true }).locator('..').innerText(), /Expired evidence/);
+   await selected.fill('node-legacy');
+   await env.getByText('Worker diagnostics unavailable for this node.').waitFor();
+   assert.equal(await env.getByText('3.2.1', { exact: true }).count(), 0);
+   denied = true;
+   await selected.fill('node-current');
+   await env.getByText('Evidence inaccessible.').waitFor();
+   assert.ok(!(await env.textContent()).includes(secret));
+
+   await page.keyboard.press('Escape');
+   await page.getByRole('button', { name: 'Create task', exact: true }).click();
+   denied = false;
+   const create = page.getByRole('dialog', { name: 'Create task' });
+   await create.getByLabel('Execution node (cluster)').fill('node-current');
+   await create.locator('summary').filter({ hasText: 'Worker environment' }).click();
+   await create.getByText(/Node ready at observation/).waitFor();
+   const bounds = await create.boundingBox();
+   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 391);
+   assert.ok(calls.some(([path]) => path.endsWith('/nodes')));
+   assert.ok(calls.every(([, method]) => method === 'GET'));
+});
+
+const task = 'task-' + '1'.repeat(32);
+const otherTask = 'task-' + '2'.repeat(32);
+const cards = [
+   { root_task_id: task, task_id: task, title: 'Input evidence task', run_id: run, kind: 'standalone',
+      display_phase: 'running', allowed_actions: ['input_add'] },
+   { root_task_id: otherTask, task_id: otherTask, title: 'Legacy worker task', run_id: oldRun, kind: 'standalone',
+      display_phase: 'running' },
+];
+const native = { attempt: 2, dispatch_id: 10, sequence: 3, transport: 'app_server', phase: 'waiting', tool: 'native_agent',
+   stream: '1'.repeat(32), call: '2'.repeat(32), native_children: ['3'.repeat(32), secret], prompt: secret, native_thread: secret };
+const waiting = { event_id: 13, at: observed, fact: native };
+
+test('packaged task Worker activity and input receipts follow the authorized task, run, refresh and cursors', options, async t => {
+   let state = 'delivery_unknown';
+   let revision = 3;
+   let disconnected = false;
+   let denied = false;
+   let sequence = 1;
+   const cursors = [];
+   const receiptCursors = [];
+   const writes = [];
+   const page = await fixture(t, {
+      viewport: { width: 390, height: 760 }, flags: ['actions'],
+      handler({ pathname, searchParams }, request, wrap, fail, route) {
+         if (pathname.endsWith('/execution-board')) return wrap(board(cards, sequence));
+         const id = cards.find(({ task_id }) => pathname.includes('/tasks/' + task_id))?.task_id;
+         const selectedRun = searchParams.get('run_id');
+         const traceEvent = (event, fact) => ({
+            id: event, kind: 'worker_protocol_activity', run_id: selectedRun, created_at: now, worker_activity: fact,
+            evidence_ref: { task_id: id, run_id: selectedRun, source_instance: 'fixture-source', event_id: event },
+         });
+         if (pathname.endsWith('/trace')) {
+            const cursor = searchParams.get('page_cursor');
+            cursors.push([id, selectedRun, cursor]);
+            const timeline = { task_id: id, run_id: selectedRun, trace_version: 1, source: 'fixture-node', source_instance: 'fixture-source' };
+            if (id !== task || selectedRun !== run) return wrap({ ...timeline, events: [] });
+            if (cursor && disconnected) return wrap({ ...timeline, source_instance: '', events: [],
+               gap: { reason: 'source_unavailable', last_observed_at: now } });
+            return wrap({ ...timeline, events: cursor ? [traceEvent(20, { ...native, phase: 'completed', tool: 'mcp' })]
+               : [traceEvent(13, native)], checkpoint_cursor: 'trace-checkpoint' });
+         }
+         if (pathname.endsWith('/activity/stream')) return route.fulfill({ contentType: 'text/event-stream', body: '' });
+         if (pathname.endsWith('/activity')) return wrap({ events: [], summary: { run_id: id === task ? run : oldRun, status: 'stopped', review_trend: [] } });
+         if (pathname.endsWith('/evidence')) return wrap({ task_id: id });
+         if (pathname.endsWith('/surface')) {
+            receiptCursors.push([id, searchParams.get('cursor')]);
+            assert.equal(searchParams.get('details'), 'true');
+            if (id === otherTask) return wrap({ task: { task_id: id } });
+            if (denied) return fail(403);
+            const receipt = (stage, event_id, input, extra = {}) => ({
+               stage, event_id, revision: input, run_id: run, attempt: 2, at: observed, ...extra,
+            });
+            const rows = searchParams.has('cursor') ? [
+               receipt('covered', 29, 2, { product_id: product, attempt: null }),
+               receipt('covered', 30, 3, { product_id: secret }),
+               receipt('native_rejected', 31, 3, { rejection: 'turn_not_steerable' }),
+            ] : [
+               receipt('offered', 22, 3, { prompt: secret }),
+               receipt('acknowledged', 23, 2, { recipient: secret }),
+               receipt('acknowledged', 24, 3, { run_id: oldRun, attempt: 1 }),
+               receipt(secret, 25, 3, { product_id: secret }),
+            ];
+            return wrap({ task: { task_id: id, run_id: run, inputs: { stored_revision: revision,
+               coverage: { revision: 2, run_id: run, product_id: product, recorded_at: observed } } },
+               details: { input_receipts: rows, ...(!searchParams.has('cursor') && { next_cursor: 25 }) } });
+         }
+         if (pathname.endsWith('/inputs')) {
+            if (request.method() === 'POST') {
+               writes.push(request.postDataJSON());
+               revision = 4;
+               return wrap({ TaskID: id, ID: 'input-fixture', Revision: revision });
+            }
+            return wrap({ task_id: id, stored_revision: id === task ? revision : 1, inputs: [] });
+         }
+         if (pathname === '/workbench/api/v1/tasks/' + id) {
+            return wrap(id === task ? { task_id: id, role: 'standalone', status: 'running', run_id: run, run_history: [{ run_id: oldRun }],
+               watchdog: { observation: { sampled_at: now, worker_activity: {
+                  run_id: run, state: 'waiting_tool', basis: 'provider_item', coverage: 'open', pending_tools: 1,
+                  waiting_for: 'provider_tool', next_step: 'inspect_trace', attempt: 2, recent: waiting, waiting,
+               } } },
+               input: { stored_revision: revision, selected_revision: 2, native_offered_revision: 3,
+                  native_ack_revision: 2, covered_revision: 2, native_delivery_state: state,
+                  delivery_mode: state ? 'native' : 'batch_next_run', pending: true },
+            } : { task_id: id, role: 'standalone', status: 'running', run_id: oldRun });
+         }
+         return fail(404);
+      },
+   });
+
+   await page.goto(origin + base + 'tasks/' + task);
+   const worker = page.locator('summary').filter({ hasText: 'Worker activity evidence' });
+   await worker.getByText(/Waiting for a provider tool · Native sub-agent/).waitFor();
+   await worker.focus();
+   await page.keyboard.press('Enter');
+   await page.getByText('Next step · Inspect the run Trace.').waitFor();
+   await page.getByText(/Associated native sub-agents 33333333/).first().waitFor();
+   const trace = page.getByRole('region', { name: 'Run evidence' });
+   await trace.getByText(/worker_protocol_activity · Trace #13/).waitFor();
+   disconnected = true;
+   await trace.getByRole('button', { name: 'Refresh Trace' }).click();
+   await trace.getByText(/Observation gap source_unavailable/).waitFor();
+   disconnected = false;
+   await trace.getByRole('button', { name: 'Refresh Trace' }).click();
+   await trace.getByText(/MCP tool · Completed/).waitFor();
+   assert.deepEqual(cursors.slice(0, 3).map((row) => row[2]), [null, 'trace-checkpoint', 'trace-checkpoint']);
+
+   await page.getByText('Revision 3 · Native delivery outcome unknown', { exact: true }).waitFor();
+   const receiptSummary = page.locator('summary').filter({ hasText: 'Input receipt history' });
+   await receiptSummary.focus();
+   await page.keyboard.press('Enter');
+   const history = page.locator('details').filter({ has: receiptSummary }).first();
+   await history.getByText('Revision 2 · Provider acknowledged', { exact: true }).waitFor();
+   await history.getByText('Revision 3 · Native delivery offered', { exact: true }).waitFor();
+   assert.equal(await history.getByText('Revision 3 · Provider acknowledged', { exact: true }).count(), 0);
+   await history.getByRole('button', { name: 'Next page' }).click();
+   await history.getByText('Revision 2 · Product coverage recorded', { exact: true }).waitFor();
+   await history.getByText('Revision 3 · Native delivery rejected · Turn did not accept live input', { exact: true }).waitFor();
+   assert.deepEqual(receiptCursors.slice(0, 2), [[task, null], [task, '25']]);
+   assert.ok(!(await page.locator('body').textContent()).includes(secret));
+
+   await page.getByRole('textbox', { name: 'Additional task input' }).fill('Synthetic update');
+   await page.getByRole('button', { name: 'Append input' }).click();
+   await page.getByText('Stored input revision 4', { exact: true }).waitFor();
+   assert.deepEqual(writes, [{ text: 'Synthetic update' }]);
+   assert.equal(await history.getByText(/Revision 4 · (Provider acknowledged|Product coverage recorded)/).count(), 0);
+
+   denied = true;
+   state = '';
+   sequence++;
+   await page.getByRole('button', { name: 'Refresh task status' }).click();
+   await history.getByText('Evidence inaccessible.').waitFor();
+   await page.getByText('Revisions 3–4 pending later run selection').waitFor();
+   assert.equal(await history.getByText(/Retained product/).count(), 0);
+
+   denied = false;
+   await trace.getByRole('link', { name: oldRun, exact: true }).click();
+   await worker.getByText(/Unknown/).waitFor();
+   assert.equal(await page.getByText('Revisions 3–4 pending later run selection').count(), 0);
+   await receiptSummary.click();
+   await history.getByText('Revision 3 · Provider acknowledged', { exact: true }).waitFor();
+   assert.equal(await history.getByText('Revision 2 · Provider acknowledged', { exact: true }).count(), 0);
+
+   await page.getByRole('link', { name: /^Back to/ }).click();
+   await page.getByRole('button', { name: /Legacy worker task/ }).click();
+   await page.getByRole('dialog').getByRole('link', { name: 'Legacy worker task' }).click();
+   await page.getByRole('heading', { name: 'Legacy worker task', exact: true }).waitFor();
+   await receiptSummary.click();
+   await history.getByText('Input receipt history unavailable.').waitFor();
+   assert.equal(await page.getByText(/Associated native sub-agents/).count(), 0);
+   assert.equal(await history.getByText(/Provider acknowledged/).count(), 0);
+   await page.getByRole('combobox', { name: 'Interface language' }).selectOption('zh-CN');
+   await page.locator('summary').filter({ hasText: '执行器活动证据 · 未知' }).click();
+   await page.getByText('协议证据不可用。').waitFor();
+   await page.getByText('输入回执记录不可用。').waitFor();
+});

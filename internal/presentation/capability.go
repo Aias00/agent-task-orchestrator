@@ -3,26 +3,18 @@ package presentation
 import (
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 // NodeObservation projects UP-08 capability declaration/diagnostic/witness for a node row.
 func (p *Projector) NodeObservation(node ports.NodeObservation) map[string]any {
-	out := map[string]any{
-		"node_id":      string(node.Binding.Node),
-		"cluster_id":   string(node.Binding.Cluster),
-		"ready":        node.Ready,
-		"current":      node.Current,
-		"state":        string(node.State),
-		"capacity":     node.Capacity,
-		"reservations": node.Reservations,
-	}
-	if node.Heartbeat != nil {
-		out["heartbeat_at"] = node.Heartbeat.Unix()
-	}
-	if node.ObservedAt != nil {
-		out["observed_at"] = node.ObservedAt.Unix()
-	}
+	out := workerNodeFields(node, time.Now())
+	out["cluster_id"] = string(node.Binding.Cluster)
+	out["state"] = string(node.State)
+	out["capacity"] = node.Capacity
+	out["reservations"] = node.Reservations
 	if node.Error != nil {
 		out["error"] = string(*node.Error)
 	}
@@ -66,7 +58,7 @@ func (p *Projector) CapabilityBundle(binding ports.NodeBinding, report ports.Doc
 			"name":     string(d.Declaration.Name),
 			"provider": string(d.Declaration.Provider),
 			"tier":     "diagnosed",
-			"detail":   d.Detail,
+			"detail":   "",
 		}
 		if d.Installed != nil {
 			row["installed"] = *d.Installed
@@ -74,11 +66,10 @@ func (p *Projector) CapabilityBundle(binding ports.NodeBinding, report ports.Doc
 		if d.Available != nil {
 			row["available"] = *d.Available
 		}
-		if d.Path != nil {
-			row["path"] = *d.Path
-		}
 		if d.Version != nil {
-			row["version"] = *d.Version
+			if version := contract.ReportedWorkerVersion(d.Version); version != "" {
+				row["version"] = version
+			}
 		}
 		if d.Reason != nil {
 			row["reason"] = string(*d.Reason)

@@ -105,3 +105,29 @@ func TestRepositoryStateHeartbeatProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerDiagnosticsHeartbeatProjection(t *testing.T) {
+	binding := ports.NodeBinding{Cluster: "fixture", Node: "worker", Instance: "startup"}
+	at := time.Now().UTC()
+	version := "/private/fixture-version-output"
+	o := ports.NodeObservation{Binding: binding, ObservedAt: &at, Capabilities: ports.DoctorReport{
+		WorkerDiagnostics: []ports.WorkerDiagnostic{{Provider: ports.ProviderCodex, Protocol: "app_server", SelectedVersion: version,
+			VersionSource: "cli_version", Candidates: []ports.WorkerCandidate{{Source: "path", State: "selected", Reason: "identity_and_protocol_match"}}}},
+	}}
+	store := Store{}
+	tx := boardTestTx{query: func(_ string, args ...any) pgx.Row {
+		wire := args[0].(string)
+		loaded := ports.NodeObservation{Binding: binding}
+		if err := applyNodeCapabilities(&loaded, json.RawMessage(wire)); err != nil {
+			t.Fatal(err)
+		}
+		workers := loaded.Capabilities.WorkerDiagnostics
+		if len(workers) != 1 || workers[0].Protocol != "app_server" || len(workers[0].Candidates) != 1 || workers[0].SelectedVersion != "" {
+			t.Fatalf("stored Worker diagnostics: %+v", workers)
+		}
+		return boardTestRow(func(dst ...any) error { *dst[0].(*time.Time) = at; return nil })
+	}}
+	if err := store.saveHeartbeat(t.Context(), tx, o); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { PlannedHandoff, ValidationPreview } from '@/insights-data';
+import { WorkerEnvironment } from './worker-environment';
 
 export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]; outputs?: string[] }) {
    const { t, formatList } = useLocale();
@@ -23,7 +24,15 @@ export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]
    </>;
 }
 
-function PreviewForm({ data, refresh }: { data: WorkbenchData; refresh: () => void }) {
+interface PreflightProps {
+   data: WorkbenchData;
+   refresh: () => void;
+   cluster: boolean;
+   refreshVersion: number;
+   snapshotSequence?: number;
+}
+
+function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence }: PreflightProps) {
    const { t, formatList, formatNotice } = useLocale();
    const [spec, setSpec] = useState('');
    const [repo, setRepo] = useState('');
@@ -76,6 +85,8 @@ function PreviewForm({ data, refresh }: { data: WorkbenchData; refresh: () => vo
       <label className="block text-xs">{t('clusterExecutionNode')}
          <Input value={node} disabled={busy} onChange={(event) => { setNode(event.target.value); setResult(undefined); }} />
       </label>
+      <WorkerEnvironment data={data} cluster={cluster} node={node} repo={repo}
+         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
             disabled={busy} onChange={(event) => { setSpec(event.target.value); setResult(undefined); }} />
@@ -100,12 +111,12 @@ function PreviewForm({ data, refresh }: { data: WorkbenchData; refresh: () => vo
    </form>;
 }
 
-export function Preflight({ data, refresh }: { data: WorkbenchData; refresh: () => void }) {
+export function Preflight(props: PreflightProps) {
    const { t } = useLocale();
    return <Popover>
       <PopoverTrigger asChild><Button size="xs" variant="outline">{t('dispatchPreflight')}</Button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[75vh] w-[min(26rem,92vw)] overflow-auto">
-         <PreviewForm data={data} refresh={refresh} />
+         <PreviewForm {...props} />
       </PopoverContent>
    </Popover>;
 }

@@ -38,6 +38,11 @@ func timelineFields(p ports.TimelinePage) map[string]any {
 }
 
 func publicTimelineEvent(event ports.TimelineEvent) ports.TimelineEvent {
+	if fact := event.WorkerActivity; fact != nil && (event.Kind != ports.WorkerProtocolActivityEvent ||
+		event.RunID == nil || event.Ref.RunID == nil || *event.RunID != *event.Ref.RunID ||
+		event.Ref.TaskID == "" || event.Ref.EventID != event.ID || !fact.Valid() || fact.Dispatch >= event.ID) {
+		event.WorkerActivity = nil
+	}
 	receipt := event.WorkerBlocker
 	if receipt == nil {
 		return event

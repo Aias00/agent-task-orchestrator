@@ -496,10 +496,12 @@ func testSocketAppServer(t *testing.T, network *bool) {
 	}}, Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)},
 		CodexHome: fixtureWorkerCodexHome(t), CodexDefaultModel: "host-native", CodexDisabledMCP: []string{"present"}, CodexLocalSockets: []string{}}}
 	out, err := a.RunWorker(context.Background(), req)
-	if err != nil || out.Status != ports.WorkerCompleted || out.Native == nil || out.Native.TurnID != "turn-native" || len(events) != 2 ||
+	native := ports.NativeTurn{ThreadID: "thread-native", TurnID: "turn-native"}
+	if err != nil || out.Status != ports.WorkerCompleted || out.Native == nil || *out.Native != native ||
 		!slices.Equal(child.writes, []string{"initialize", "initialized", "thread/start", "turn/start"}) {
 		t.Fatalf("unexpected native evidence: %+v, events %+v, writes %v, error %v", out, events, child.writes, err)
 	}
+	assertAppServerTurnEvents(t, events, req.Dispatch, native, "stream_ended", "completed")
 	if field[string](child.threadParams, "model") != "host-native" || field[object](child.threadParams, "config")["model_reasoning_effort"] != nil {
 		t.Fatalf("native model precedence was not applied: %v", child.threadParams)
 	}
@@ -510,6 +512,42 @@ func testSocketAppServer(t *testing.T, network *bool) {
 	if shortTmp != "" {
 		if _, err := os.Stat(shortTmp); !os.IsNotExist(err) {
 			t.Fatalf("native worker temporary directory was not removed: %v", err)
+		}
+	}
+}
+
+func assertAppServerTurnEvents(t *testing.T, events []ports.ProviderEvent, dispatch ports.DispatchIntent, native ports.NativeTurn, endPhase, terminalStatus string) {
+	t.Helper()
+	wantCount := 3
+	if terminalStatus != "" {
+		wantCount++
+	}
+	if len(events) != wantCount {
+		t.Fatalf("turn events = %s, want %d events", jsonData(events), wantCount)
+	}
+	start := events[1].Activity
+	if start == nil || !start.Valid() {
+		t.Fatalf("invalid stream start: %s", jsonData(events[1]))
+	}
+	activity := func(sequence int, phase string) ports.ProviderEvent {
+		return ports.ProviderEvent{Kind: ports.WorkerProtocolActivityEvent, Run: dispatch.Run, Activity: &ports.WorkerProtocolActivity{
+			Attempt: dispatch.Run.Attempt, Dispatch: dispatch.Ref.ID, Sequence: sequence,
+			Transport: ports.WorkerAppServer, Stream: start.Stream, Phase: phase,
+		}}
+	}
+	want := []ports.ProviderEvent{
+		{Kind: "native_turn_started", Run: dispatch.Run, Native: &native,
+			Detail: jsonData(map[string]string{"thread_id": native.ThreadID, "turn_id": native.TurnID})},
+		activity(1, "stream_started"),
+		activity(2, endPhase),
+	}
+	if terminalStatus != "" {
+		want = append(want, ports.ProviderEvent{Kind: "native_turn_terminal", Run: dispatch.Run, Native: &native,
+			Detail: jsonData(map[string]string{"thread_id": native.ThreadID, "turn_id": native.TurnID, "status": terminalStatus})})
+	}
+	for i, event := range events {
+		if !reflect.DeepEqual(event, want[i]) {
+			t.Fatalf("turn event %d = %s, want %s", i+1, jsonData(event), jsonData(want[i]))
 		}
 	}
 }

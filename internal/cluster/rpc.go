@@ -28,8 +28,10 @@ const maxRPCBytes = 8 << 20
 // Baseline v2 nodes ignore this request header, and baseline controllers
 // strictly decode the response. Expand the typed evidence only on opt-in.
 const repositoryStatesHeader = "Ato-Node-Repository-States"
+const workerDiagnosticsHeader = "Ato-Node-Worker-Diagnostics"
 const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
+const workerActivityHeader = "Ato-Node-Worker-Activity"
 const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
 const hostCheckV1 = "host-check-v1"
 const fencedHostCheckV1 = "host-check-fenced-v1"
@@ -107,7 +109,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil))
 		return
 	}
-	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader} {
+	for _, key := range []string{"Authorization", "Origin", "Content-Type", nodeEvidenceHeader, nodeCapabilitiesHeader, workerActivityHeader, workerDiagnosticsHeader} {
 		if len(r.Header.Values(key)) > 1 {
 			reply(envelope.Fail(ports.ErrUsage, "", nil))
 			return
@@ -193,10 +195,15 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status := h.Node.HostChecks.recoverStatus(r.Context(), *evidence.Status)
 			evidence.Status = &status
 		}
-		data = nodeEvidenceForWire(evidence, r.Header.Get(nodeEvidenceHeader) == workerDetailsV1)
+		data = nodeEvidenceForWire(evidence, r.Header.Get(nodeEvidenceHeader) == workerDetailsV1, r.Header.Get(workerActivityHeader) == "1")
 	}
-	if v, ok := data.(ports.NodeObservation); ok && r.Header.Get(repositoryStatesHeader) != "1" {
-		v.RepositoryStates = nil
+	if v, ok := data.(ports.NodeObservation); ok {
+		if r.Header.Get(repositoryStatesHeader) != "1" {
+			v.RepositoryStates = nil
+		}
+		if r.Header.Get(workerDiagnosticsHeader) != "1" {
+			v.Capabilities = v.Capabilities.WithoutWorkerDiagnostics()
+		}
 		data = v
 	}
 	if !extendedChecks {
@@ -205,7 +212,7 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(envelope.OK(data))
 }
 
-func nodeEvidenceForWire(out ports.NodeEvidence, extended bool) ports.NodeEvidence {
+func nodeEvidenceForWire(out ports.NodeEvidence, extended, workerActivity bool) ports.NodeEvidence {
 	if !extended && out.Activity != nil {
 		sample := *out.Activity
 		sample.StageRun, sample.Step, sample.Attempt = "", "", 0
@@ -213,8 +220,8 @@ func nodeEvidenceForWire(out ports.NodeEvidence, extended bool) ports.NodeEviden
 	}
 	if out.Trace != nil {
 		trace := *out.Trace
-		if !extended && trace.Timeline != nil {
-			trace.Timeline = baselineTimeline(*trace.Timeline)
+		if (!extended || !workerActivity) && trace.Timeline != nil {
+			trace.Timeline = timelineForWire(*trace.Timeline, extended, workerActivity)
 		}
 		trace.Events = slices.Clone(trace.Events)
 		for i := range trace.Events {
@@ -225,9 +232,9 @@ func nodeEvidenceForWire(out ports.NodeEvidence, extended bool) ports.NodeEviden
 		}
 		out.Trace = &trace
 	}
-	if !extended && out.Evidence != nil && out.Evidence.Timeline != nil {
+	if (!extended || !workerActivity) && out.Evidence != nil && out.Evidence.Timeline != nil {
 		evidence := *out.Evidence
-		evidence.Timeline = baselineTimeline(*evidence.Timeline)
+		evidence.Timeline = timelineForWire(*evidence.Timeline, extended, workerActivity)
 		out.Evidence = &evidence
 	}
 	return out
@@ -330,14 +337,22 @@ func baselineCheckStatus(v ports.StatusView) ports.StatusView {
 	return v
 }
 
-func baselineTimeline(page ports.TimelinePage) *ports.TimelinePage {
+func timelineForWire(page ports.TimelinePage, workerDetails, workerActivity bool) *ports.TimelinePage {
+	project := func(event *ports.TimelineEvent) {
+		if !workerDetails {
+			event.WorkerBlocker = nil
+		}
+		if !workerActivity {
+			event.WorkerActivity = nil
+		}
+	}
 	page.Events = slices.Clone(page.Events)
 	for i := range page.Events {
-		page.Events[i].WorkerBlocker = nil
+		project(&page.Events[i])
 	}
 	if page.Event != nil {
 		event := *page.Event
-		event.WorkerBlocker = nil
+		project(&event)
 		page.Event = &event
 	}
 	return &page
@@ -526,9 +541,11 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	req.Header.Set(nodeCapabilitiesHeader, hostCheckV1)
 	if name == "health" {
 		req.Header.Set(repositoryStatesHeader, "1")
+		req.Header.Set(workerDiagnosticsHeader, "1")
 	}
 	if name == "evidence" || name == "workflow_evidence" {
 		req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
+		req.Header.Set(workerActivityHeader, "1")
 	}
 	client := c.HTTP
 	if client == nil {

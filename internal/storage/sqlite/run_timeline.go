@@ -331,7 +331,7 @@ func timelineAnchor(ctx context.Context, tx *sql.Tx, task ports.TaskID, id ports
 }
 
 func timelineEvents(ctx context.Context, tx *sql.Tx, page ports.TimelinePage, local ports.TaskID, kinds []string, suffix string, bounds []any) ([]ports.TimelineEvent, error) {
-	query := "SELECT id,run_id,kind,created_at,CASE WHEN kind='worker_finished' THEN detail_json ELSE '' END" + timelineEventRows
+	query := "SELECT id,run_id,kind,created_at,CASE WHEN kind IN ('worker_finished','worker_protocol_activity') THEN detail_json ELSE '' END" + timelineEventRows
 	args := []any{local}
 	if page.RunID != nil {
 		query += " AND run_id=?"
@@ -354,6 +354,11 @@ func timelineEvents(ctx context.Context, tx *sql.Tx, page ports.TimelinePage, lo
 		e.Ref = ports.TimelineRef{SourceInstance: page.SourceInstance, TaskID: page.TaskID, RunID: e.RunID, EventID: e.ID}
 		if e.Kind == "worker_finished" && e.RunID != nil {
 			e.WorkerBlocker = record.WorkerBlocker(detail, *e.RunID, e.ID)
+		}
+		if e.Kind == ports.WorkerProtocolActivityEvent && e.RunID != nil {
+			if fact := ports.DecodeWorkerProtocolActivity(record.Document(detail)); fact != nil && fact.Dispatch < e.ID {
+				e.WorkerActivity = fact
+			}
 		}
 		return e, err
 	}, query+suffix, append(args, bounds...)...)

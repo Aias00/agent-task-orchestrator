@@ -102,13 +102,17 @@ func TestNodeV2EvidenceResponseCompatibility(t *testing.T) {
 		Ref: ports.TimelineRef{TaskID: childID, RunID: &run, EventID: 9, SourceInstance: "synthetic-source"},
 		WorkerBlocker: &ports.WorkerBlockerReceipt{Source: "worker", Run: run, Event: 9,
 			Details: ports.WorkerBlockerDetails{Version: 1, Category: "missing_interface", Missing: []string{"launchId"}}}}
+	activity := ports.TimelineEvent{ID: 8, RunID: &run, Kind: ports.WorkerProtocolActivityEvent,
+		Ref: ports.TimelineRef{TaskID: childID, RunID: &run, EventID: 8, SourceInstance: event.Ref.SourceInstance},
+		WorkerActivity: &ports.WorkerProtocolActivity{Attempt: 2, Dispatch: 6, Sequence: 1,
+			Transport: ports.WorkerAppServer, Phase: "stream_started", Stream: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
 	const private = "syntheticHistoricalProviderKey43"
 	legacyFinish := ports.Event{Ref: ports.EventRef{ID: event.ID, TaskID: childID, RunID: &run}, Kind: event.Kind,
 		Detail: json.RawMessage(`{"attempt":2,"status":"blocked","reported":true,"blocker_details":{"version":1,"category":"missing_evidence","evidence":[{"path":"internal/bootstrap.go","observation":"` + private + `"}]}}`)}
 	runtime := rpcEvidenceFixture{
 		activity: ports.MemberActivity{Binding: witness, At: time.Now().UTC(), Stage: "verify", StageRun: run, Step: "checks", Attempt: 2, ChildLive: true},
 		page: ports.TimelinePage{Version: ports.TimelineVersion, TaskID: childID, RunID: &run, Generation: &gen,
-			Source: b.Node, SourceInstance: event.Ref.SourceInstance, Events: []ports.TimelineEvent{event}, Event: &event},
+			Source: b.Node, SourceInstance: event.Ref.SourceInstance, Events: []ports.TimelineEvent{activity, event}, Event: &event},
 		trace: ports.TraceView{RunID: &run, Events: []ports.Event{legacyFinish}},
 	}
 	n := &Node{Binding: b, Repositories: map[ports.RepoAlias]ports.Repository{repo.Alias: repo},
@@ -204,14 +208,23 @@ func TestNodeV2EvidenceResponseCompatibility(t *testing.T) {
 				}
 				oldPage, page = old.Evidence.Timeline, out.Evidence.Timeline
 			}
-			if oldPage == nil || len(oldPage.Events) != 1 || oldPage.Events[0].Kind != "worker_finished" ||
-				oldPage.Events[0].ID != event.ID || oldPage.Event == nil || oldPage.Event.ID != event.ID ||
+			if oldPage == nil || len(oldPage.Events) != 2 || oldPage.Events[1].Kind != "worker_finished" ||
+				oldPage.Events[1].ID != event.ID || oldPage.Event == nil || oldPage.Event.ID != event.ID ||
 				oldPage.Event.Ref.TaskID != childID || oldPage.Event.RunID == nil || *oldPage.Event.RunID != run {
 				t.Fatalf("baseline lost its finish event: %+v", oldPage)
 			}
-			if page == nil || len(page.Events) != 1 || page.Events[0].WorkerBlocker == nil ||
+			if page == nil || len(page.Events) != 2 || page.Events[0].WorkerActivity == nil || page.Events[1].WorkerBlocker == nil ||
 				page.Event == nil || page.Event.WorkerBlocker == nil || page.Event.WorkerBlocker.Event != event.ID {
-				t.Fatalf("opt-in lost the finish receipt: %+v", page)
+				t.Fatalf("opt-in lost activity or the finish receipt: %+v", page)
+			}
+			req = httptest.NewRequest(http.MethodPost, "https://node.invalid"+NodeRPCPath, bytes.NewReader(raw))
+			req.Header.Set("Authorization", "Bearer "+h.ControllerToken)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
+			if err := decodeStrict(send(req).Body.Bytes(), &reply); err != nil || !reply.OK ||
+				bytes.Contains(reply.Data, []byte(`"worker_activity"`)) ||
+				!bytes.Contains(reply.Data, []byte(`"worker_blocker"`)) {
+				t.Fatalf("previous worker-details response changed: %s, %v", reply.Data, err)
 			}
 		})
 	}

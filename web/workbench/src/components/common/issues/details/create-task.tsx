@@ -4,15 +4,18 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { useLocale } from '@/locale-provider';
+import { WorkerEnvironment } from './worker-environment';
 
 const presets = [['quickRound', 1], ['standardRounds', 2], ['deepRounds', 5]] as const;
 
-export function CreateTask({ data, cluster, onCreated }: {
-   data: WorkbenchData; cluster: boolean; onCreated: (id: string) => void;
+export function CreateTask({ data, cluster, onCreated, refreshVersion, snapshotSequence }: {
+   data: WorkbenchData; cluster: boolean; onCreated: (id: string) => void; refreshVersion: number; snapshotSequence?: number;
 }) {
    const { t } = useLocale();
    const [open, setOpen] = useState(false);
    const [repos, setRepos] = useState<string[]>();
+   const [repo, setRepo] = useState('');
+   const [node, setNode] = useState('');
    const [mode, setMode] = useState('single');
    const [rounds, setRounds] = useState('10');
    const [error, setError] = useState('');
@@ -23,14 +26,20 @@ export function CreateTask({ data, cluster, onCreated }: {
       if (!open) return;
       const controller = new AbortController();
       setRepos(undefined);
+      setRepo('');
+      setNode('');
       setError('');
       data.repositories(controller.signal).then((page) => {
-         if (!controller.signal.aborted) setRepos(page.repositories.map((repo) => repo.alias));
+         if (!controller.signal.aborted) {
+            const aliases = page.repositories.map(({ alias }) => alias);
+            setRepos(aliases);
+            setRepo(aliases[0] ?? '');
+         }
       }, () => {
          if (!controller.signal.aborted) setError(t('requestFailed'));
       });
       return () => controller.abort();
-   }, [open, data, t]);
+   }, [open, data]);
 
    async function submit(event: FormEvent<HTMLFormElement>) {
       event.preventDefault();
@@ -74,13 +83,17 @@ export function CreateTask({ data, cluster, onCreated }: {
          <form className="px-4 pb-4" onSubmit={submit}>
             <fieldset disabled={busy} className="space-y-4 text-sm [&_label]:block">
                <label>{t('repoAlias')}
-                  <select className="block h-9 w-full rounded-md border bg-background px-2" required name="repo">
+                  <select className="block h-9 w-full rounded-md border bg-background px-2" required name="repo"
+                     value={repo} onChange={(event) => setRepo(event.target.value)}>
                      {repos?.map((repo) => <option key={repo}>{repo}</option>)}
                   </select>
                </label>
                {repos?.length === 0 && <p role="status">{t('noAllowedRepos')}</p>}
                <label>{t('baseRef')}<Input required name="base" defaultValue={cluster ? '' : 'HEAD'} placeholder={t('baseRefPlaceholder')} /></label>
-               {cluster && <label>{t('clusterExecutionNode')}<Input required name="node" /></label>}
+               {cluster && <label>{t('clusterExecutionNode')}<Input required name="node" value={node}
+                  onChange={(event) => setNode(event.target.value)} /></label>}
+               <WorkerEnvironment data={data} cluster={cluster} node={node} repo={repo}
+                  refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
                <label>{t('taskObjective')}<textarea className="block w-full rounded-md border bg-background p-2" required name="objective" placeholder={t('taskObjectivePlaceholder')} rows={3} /></label>
                <label>{t('taskAuthorization')}<Input required name="authorization" placeholder={t('taskAuthorizationPlaceholder')} /></label>
                <label>{t('deliveryCriterion')}<Input required name="acceptance" placeholder={t('deliveryCriterionPlaceholder')} />

@@ -39,6 +39,9 @@ function loadDetail(name, imports) {
       './four-questions': { FourQuestions: stub },
       './standalone-delivery': { StandaloneDeliveryEvidence: stub },
       './usage-details': { EffectiveUsage: stub },
+      './worker-environment': { WorkerEnvironment: stub },
+      './worker-activity': { WorkerActivitySummary: stub },
+      './input-receipts': { InputDeliverySummary: stub, InputReceiptHistory: stub },
       ...imports,
    };
    const exports = {};

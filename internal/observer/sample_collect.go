@@ -110,6 +110,11 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			return v, d, nil, err
 		}
 		d.NativeTurn, d.Failure = eventFacts(events, run.Binding.RunID, stage.Turn)
+		var workerProcess ports.ProcessDisposition
+		if d.Stage == "implement" || d.Step == "worker" && (d.Stage == "review_rework" || d.Stage == "verification_repair") {
+			workerProcess = d.Child
+		}
+		d.WorkerActivity = task.WorkerProtocolSummary(row, *run, ports.Attempt(stage.Turn), events, d.Owner, workerProcess, activity, now, o.s.Sample)
 		if activity != nil {
 			at := unixSeconds(*activity)
 			d.OutputAt = &at
@@ -177,6 +182,9 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	}
 	stage.Elapsed = nil // Duration alone cannot establish progress.
 	d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, d.Bridge, d.Peers, d.NativeTurn, activity, v.Product, d.Checks)
+	if d.WorkerActivity != nil && d.WorkerActivity.Recent != nil {
+		d.Progress = digest(d.Progress, d.WorkerActivity.Recent.Event)
+	}
 	d.StallComparable = active && d.Status == "running" && checksAvailable && (row.Worktree == nil || d.Diff != "") &&
 		d.Child != ports.ProcessUnknown && d.Bridge != ports.ProcessUnknown && !slices.Contains(d.Peers, ports.ProcessUnknown)
 	return v, d, findings, nil

@@ -8,6 +8,7 @@ import type { FrozenInstructions, InputPage, InputProgress } from '@/insights-da
 import { useBoard } from '@/use-board';
 import { PlannedHandoffs } from './preflight';
 import { PhaseBadge } from '../issue-grid';
+import { InputDeliverySummary, InputReceiptHistory } from './input-receipts';
 
 type Reject = (error: unknown) => void;
 
@@ -43,9 +44,10 @@ function Instructions({ data, target, onDenied }: { data: WorkbenchData; target:
    </section>;
 }
 
-function InputRevisions({ data, target, progress, selectedRevision, writable, retryCompleted, refresh, refreshVersion, snapshotSequence,
+function InputRevisions({ data, target, progress, selectedRevision, run, generation, current = true, writable, retryCompleted, refresh, refreshVersion, snapshotSequence,
    onDenied, active = true, render = (content) => content }: {
    data: WorkbenchData; target: Target; progress?: InputProgress; selectedRevision?: number;
+   run?: string | null; generation?: number | null; current?: boolean;
    writable: boolean; retryCompleted: boolean; refresh: () => void; refreshVersion: number; snapshotSequence?: number; onDenied: Reject;
    active?: boolean; render?: (content: ReactNode) => ReactNode;
 }) {
@@ -162,10 +164,12 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
    const stored = Math.max(loaded?.page.stored_revision ?? -1, progress?.stored_revision ?? -1, confirmedRevision ?? -1);
    const storedButUnread = readError && message?.key === 'storedRevision' && confirmedRevision != null &&
       (loaded?.page.stored_revision ?? -1) < confirmedRevision;
+   const selected = selectedRevision ?? progress?.selected_revision;
    const revisions = [
-      [t('inputStored'), stored < 0 ? undefined : stored], [t('inputSelected'), selectedRevision ?? progress?.selected_revision],
+      [t('inputStored'), stored < 0 ? undefined : stored], [t('inputSelected'), selected],
       [t('inputPrepared'), progress?.prepared_revision], [t('inputOffered'), progress?.native_offered_revision],
-      [t('inputAcknowledged'), progress?.native_ack_revision], [t('inputConsumed'), progress?.consumed_revision], [t('inputCovered'), progress?.covered_revision],
+      [t('inputAcknowledged'), progress?.native_ack_revision], [t('inputConsumed'), progress?.consumed_revision],
+      [t('inputProductRevision'), progress?.covered_revision],
    ] as const;
    return render(<section className="space-y-2">
       <div className="flex items-center gap-2">
@@ -173,8 +177,16 @@ function InputRevisions({ data, target, progress, selectedRevision, writable, re
          <Button size="xs" variant="ghost" onClick={refresh}>{t('refreshTask')}</Button>
       </div>
       <dl className="flex flex-wrap gap-3 text-xs">
-         {revisions.map(([label, revision]) => <div key={label}><dt className="inline text-muted-foreground">{label} </dt><dd className="inline">{revision ?? t('unknown')}</dd></div>)}
+         {(current ? revisions : revisions.slice(0, 1)).map(([label, revision]) => <div key={label}>
+            <dt className="inline text-muted-foreground">{label} </dt>
+            <dd className="inline">{typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : t('unknown')}</dd>
+         </div>)}
       </dl>
+      {stored > 0 && <p className="text-xs text-muted-foreground">{t('inputStoredMeaning')}</p>}
+      {current && <InputDeliverySummary progress={progress} stored={stored} selected={selected} />}
+      {run && stored > 0 && <InputReceiptHistory key={JSON.stringify([target.task_id, run, generation])}
+         data={data} target={target} run={run} generation={generation} current={current} active={active} revision={stored}
+         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />}
       {page && (page.inputs.length ? <ol className="divide-y rounded border">
          {page.inputs.map((row) => <li key={row.id} className="space-y-1 p-2 text-xs">
             <p>{t('inputRevisionSummary', { revision: String(row.revision), actor: row.actor, origin: row.origin, time: formatTime(row.timestamp) })}</p>
@@ -215,13 +227,15 @@ function canAddInput(card: Card, actions: boolean) {
       !['stopped', 'stopping', 'passed'].includes(card.display_phase);
 }
 
-export function Assignment({ card, data, progress, selectedRevision, actions, refresh, refreshVersion, snapshotSequence, onDenied }: {
+export function Assignment({ card, data, progress, selectedRevision, run, actions, refresh, refreshVersion, snapshotSequence, onDenied }: {
    card: Card; data: WorkbenchData; progress?: InputProgress; selectedRevision?: number; actions: boolean; refresh: () => void; refreshVersion: number; onDenied: Reject;
    snapshotSequence?: number;
+   run?: string;
 }) {
    return <div className="space-y-4">
       <Instructions data={data} target={card} onDenied={onDenied} />
       <InputRevisions data={data} target={card} progress={progress} selectedRevision={selectedRevision}
+         run={run} generation={card.generation} current={!run || run === card.run_id}
          writable={canAddInput(card, actions)} retryCompleted={actions && card.raw_status === 'completed'} refresh={refresh}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
    </div>;
@@ -283,6 +297,7 @@ export function ParentAssignments({ lane, data, linkFor, actions, refresh, onDen
             const card = members.get(id);
             if (expanded?.task_id !== id) return card && memberRow(card);
             return <InputRevisions key={id} target={expanded} active={Boolean(card)} data={data}
+               run={card?.run_id} generation={card?.generation}
                writable={Boolean(card && canAddInput(card, actions))} retryCompleted={actions && card?.raw_status === 'completed'}
                refresh={refresh} refreshVersion={refreshVersion} snapshotSequence={memberSnapshotSequence} onDenied={onDenied}
                render={(content) => card && memberRow(card, <div className="space-y-4">

@@ -153,7 +153,7 @@ func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, so
 	if !view.Ready || view.Runtime == nil || view.Runtime.Declaration.Policy != ports.ObserverOnly {
 		return out, contract.Error(ports.ErrRuntimeHandoverIncompatible, nil)
 	}
-	out.Repository, out.Capabilities, out.Runtime = repo, view.Capabilities, *view.Runtime
+	out.Repository, out.Capabilities, out.Runtime = repo, view.Capabilities.WithoutWorkerDiagnostics(), *view.Runtime
 	return out, nil
 }
 

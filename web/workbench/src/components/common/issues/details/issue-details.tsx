@@ -13,6 +13,7 @@ import { IssuePropertiesPanel } from './issue-properties-panel';
 import { Assignment, ParentAssignments } from './assignment';
 import { PlannedHandoffs } from './preflight';
 import { EffectiveUsage } from './usage-details';
+import { WorkerActivitySummary } from './worker-activity';
 
 export function CopyLink({ href }: { href: string }) {
    const { t } = useLocale();
@@ -103,7 +104,7 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
    </>;
 }
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, originalTaskHref, status, children }: {
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, status, children }: {
    detail?: TaskDetail;
    data?: WorkbenchData;
    target: Target;
@@ -113,6 +114,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
    refresh: () => void;
    sort?: TemporalSort;
    refreshVersion: number;
+   snapshotSequence?: number;
    originalTaskHref?: string;
    status?: React.ReactNode;
    children?: React.ReactNode;
@@ -144,9 +146,11 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                   </div>}
                   {card.kind !== 'parent' && (!selectedRun || selectedRun === card.run_id) &&
                      <LiveActivity key={`${target.task_id}/${card.run_id ?? ''}`} data={data} target={target} />}
+                  {card.kind !== 'parent' && selectedRun && <WorkerActivitySummary observation={detail.workerObservation} />}
                   <div className="mt-8">
                      <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
-                        actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} refreshVersion={refreshVersion} onDenied={onDenied} />
+                        run={selectedRun} actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh}
+                        refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
                   </div>
                   {card.kind !== 'parent' && <>
                      <div className="mt-8"><Handoffs detail={detail} linkFor={linkFor} /></div>

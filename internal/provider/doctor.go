@@ -25,7 +25,7 @@ var declarations = []ports.CapabilityDeclaration{
 }
 
 func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
-	return a.diagnose(ctx, req, declarations, true, nil)
+	return a.diagnose(ctx, req, declarations, !req.InspectOnly, nil)
 }
 
 func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration, probeIdentity bool, workerPolicy *ports.SandboxPolicy) (ports.DoctorReport, error) {
@@ -43,6 +43,14 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 		}
 		now := timeNow()
 		report := ports.CapabilityDiagnostic{Declaration: d, At: &now}
+		var diagnostic *ports.WorkerDiagnostic
+		if workerPolicy == nil && d.Role == ports.ProcessWorker && d.Name == "worker" {
+			out.WorkerDiagnostics = append(out.WorkerDiagnostics, workerDiagnostic(d))
+			diagnostic = &out.WorkerDiagnostics[len(out.WorkerDiagnostics)-1]
+			if d.Provider == ports.ProviderCodex && a.Config.CodexDefaultModel != "" {
+				diagnostic.Model = contract.WorkerFact(ports.WorkerNotChecked, ports.WorkerConfigSource, now, "verify_model")
+			}
+		}
 		exe := ""
 		var worker *workerSelection
 		switch d.Provider {
@@ -55,17 +63,27 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 			}
 		case ports.ProviderDSH:
 			cfg, err := a.dshSettings("", "")
+			if diagnostic != nil {
+				a.describeDSH(diagnostic, err == nil, now)
+			}
 			if err != nil {
 				report.Detail = "DSH worker is unconfigured or its explicit installation settings are invalid."
 			} else {
 				exe = cfg.Executable
-				if probeIdentity && !req.ProbeVersions {
+				if workerPolicy == nil && !req.ProbeVersions {
 					available := false
 					report.Available = &available
 					report.Detail = "DSH requires a matching package fingerprint, configured model and credential, and a verified sandbox mode. Run doctor with version probing."
 				}
 				if req.ProbeVersions {
-					fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{}, nil)
+					facts := &ports.DSHCapabilityFacts{}
+					if diagnostic == nil {
+						facts = nil
+					}
+					fingerprint, err := a.dshFingerprintWithFacts(ctx, cfg, ports.WorkerRequest{}, facts, false)
+					if diagnostic != nil {
+						a.describeDSHProbe(diagnostic, facts, err == nil, now)
+					}
 					if err == nil {
 						version := dshVersion
 						report.Version = &version
@@ -80,6 +98,9 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 								Policy: ports.SandboxPolicy{Mode: mode}})
 							if err != nil {
 								return out, err
+							}
+							if diagnostic != nil {
+								setWorkerSandbox(diagnostic, mode, sandboxFact(sandbox, now))
 							}
 							report.Detail += "; " + string(mode) + " host sandbox " + sandbox.Detail
 							available = available || sandbox.Available != nil && *sandbox.Available
@@ -97,8 +118,11 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 				key := workerProtocol{d.Provider, ports.WorkerTransport(d.Protocol)}
 				selection, checked := selections[key]
 				if !checked {
-					selection = a.selectWorker(ctx, key.kind, key.transport, probeIdentity)
+					selection = a.selectWorkerDiagnostic(ctx, key.kind, key.transport, probeIdentity, diagnostic)
 					selections[key] = selection
+				}
+				if diagnostic != nil {
+					attachSelectionFacts(diagnostic, selection, probeIdentity, now)
 				}
 				worker = &selection
 				exe, report.Detail = worker.path, worker.detail
@@ -135,6 +159,12 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 					versions[exe] = version
 				}
 				report.Version = version
+				if diagnostic != nil {
+					diagnostic.MeasuredVersion = contract.ReportedWorkerVersion(version)
+					if diagnostic.SelectedVersion == "" && diagnostic.MeasuredVersion != "" {
+						diagnostic.SelectedVersion, diagnostic.VersionSource = diagnostic.MeasuredVersion, "cli_version"
+					}
+				}
 			}
 			if d.Provider != ports.ProviderCodex && d.Provider != ports.ProviderACPX && d.Provider != ports.ProviderDSH {
 				if a.Sandbox == nil || a.Exec == nil {
@@ -155,6 +185,9 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 							Policy: policy})
 						if err != nil {
 							return out, err
+						}
+						if diagnostic != nil {
+							setWorkerSandbox(diagnostic, policy.Mode, sandboxFact(sandbox, now))
 						}
 						sandbox.Declaration.Name = ports.CapabilityName(string(sandbox.Declaration.Name) + "." + string(policy.Mode))
 						out.Diagnostics = append(out.Diagnostics, sandbox)

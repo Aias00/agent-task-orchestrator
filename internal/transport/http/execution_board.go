@@ -24,7 +24,7 @@ var executionBoardRoute = catalog.Route{Method: http.MethodGet, Path: "/api/v1/e
 
 func boardTaskOperation(op ports.Operation, actions bool) bool {
 	switch op {
-	case ports.OpRepositories, ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpActivity, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
+	case ports.OpRepositories, ports.OpNodes, ports.OpTaskSurface, ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpActivity, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
 		ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpInputList, ports.OpDecisionReceipt, catalog.TaskDeliveryFacts, catalog.ViewList, catalog.ViewSave:
 		return true
 	case ports.OpAnswer, ports.OpResume, ports.OpStop, ports.OpInputAdd, ports.OpValidate:
