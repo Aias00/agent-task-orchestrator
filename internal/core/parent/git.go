@@ -8,15 +8,128 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type GitIntegration struct {
 	Git *gitops.Repository
+	// Observe runs outside the ledger and has no integration vote.
+	Observe func(ports.TaskID, gitops.MergePreviewResult)
+}
+
+// DependencyPreviewInput reconstructs the exact order and initial head from
+// the same authorized, frozen material consumed by Integrate. Base may already
+// refer to the completed integration and must not seed a replay.
+func DependencyPreviewInput(ex ports.ChildExecution) (gitops.MergePreviewInput, error) {
+	m, fields, initial, err := integrationInput(ex)
+	if err != nil {
+		return gitops.MergePreviewInput{}, err
+	}
+	invalid := contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+	if ex.Authority == nil || ex.Authority.Task.ID != ex.Parent || ex.Authority.Stop ||
+		!contract.ValidID(string(ex.Parent), "task") || !contract.ValidSHA(ex.Authority.Definition.Digest) || ex.Authority.Definition.Spec.Base != initial ||
+		record.Get[ports.SHA256](fields, "parent_spec_sha256") != ex.Authority.Definition.Digest {
+		return gitops.MergePreviewInput{}, invalid
+	}
+	cp := checkpoint{snapshot: *ex.Authority}
+	target := cp.child(ex.Child.Task.ChildName)
+	if target.Task.ID == "" || target.Task.ID != ex.Child.Task.ID || target.Generation != ex.Child.Generation ||
+		target.Task.ChildName != ex.Child.Task.ChildName || target.Manifest == nil || target.Manifest.Digest != m.Digest {
+		return gitops.MergePreviewInput{}, invalid
+	}
+	current, err := ReadManifest(target.Manifest.Document)
+	if err != nil || current.Digest != m.Digest {
+		return gitops.MergePreviewInput{}, invalid
+	}
+	definition := task.FinalDefinition(ex.Authority.Definition)
+	if target.Task.ChildName != Final {
+		definition = ports.ChildDefinition{}
+		for _, child := range ex.Authority.Definition.Children {
+			if child.Name == target.Task.ChildName {
+				definition = child
+				break
+			}
+		}
+	}
+	repo := definition.Spec.Repo
+	if d := ex.Authority.Definition; d.Integration != nil {
+		repo = d.NodeRepositories[d.Placement(target.Task.ChildName, true)]
+	}
+	if repo.Key != ex.Frozen.Repo.Key || repo.Root != ex.Frozen.Repo.Root ||
+		len(definition.DependsOn) != len(m.Dependencies) {
+		return gitops.MergePreviewInput{}, invalid
+	}
+	in := gitops.MergePreviewInput{
+		Integration: integrationCheckoutID(ex.Parent, ex.Child.Task.ChildName, ex.Child.Generation),
+		Repository:  ex.Frozen.Repo.Key, Mode: gitops.PreviewOrdered,
+		Algorithm: gitops.PreviewAlgorithm, Base: initial,
+	}
+	if _, declared := fields["resolution"]; declared {
+		// ResolveIntegration records only after checking the bound head,
+		// previous integration head and conflicting source. Require that
+		// accepted record on the current generation, never a supplied OID.
+		saved := record.Get[record.Object](fields, "integration")
+		if m.Resolution == nil || !contract.ValidOID(*m.Resolution) ||
+			target.Manifest.Resolution == nil || *target.Manifest.Resolution != *m.Resolution ||
+			record.Get[float64](record.Get[record.Object](fields, "resolution"), "recorded_at") <= 0 ||
+			record.Get[ports.TaskID](saved, "id") != in.Integration ||
+			record.Get[ports.GitOID](saved, "base_commit") != initial ||
+			record.Get[ports.RepoKey](saved, "repo_key") != in.Repository ||
+			record.Get[string](saved, "repo_root") != ex.Frozen.Repo.Root ||
+			record.Get[string](saved, "worktree_state") != "present" || record.Get[string](saved, "branch") != ports.TaskBranch(in.Integration) {
+			return gitops.MergePreviewInput{}, invalid
+		}
+		in.Resolution = *m.Resolution
+	}
+	rows := record.Get[[]record.Object](fields, "dependencies")
+	if len(rows) == 0 || len(rows) != len(m.Dependencies) {
+		return gitops.MergePreviewInput{}, invalid
+	}
+	for i, dep := range m.Dependencies {
+		up := cp.child(dep.ChildName)
+		if definition.DependsOn[i] != dep.ChildName || up.State != "passed" || !matchesDependencyPin(&m, up) {
+			return gitops.MergePreviewInput{}, invalid
+		}
+		var gen *ports.Generation
+		if json.Unmarshal(rows[i]["generation"], &gen) != nil || gen == nil || *gen < 0 ||
+			!contract.ValidID(string(dep.TaskID), "task") || !contract.ValidProduct(dep.ProductID) {
+			return gitops.MergePreviewInput{}, invalid
+		}
+		in.Candidates = append(in.Candidates, gitops.PreviewCandidate{Source: "product", Child: dep.ChildName,
+			TaskID: dep.TaskID, Generation: *gen, ProductID: dep.ProductID, Commit: dep.Commit, Tree: dep.Tree})
+	}
+	return in, nil
+}
+
+// PreviewDependencies derives the plan and registered products from a
+// single authorized checkpoint. The per-call adapter avoids sharing a cached
+// authority across requests or mutating the live integration repository.
+func (g GitIntegration) PreviewDependencies(ctx context.Context, ex ports.ChildExecution) gitops.MergePreviewResult {
+	in, err := DependencyPreviewInput(ex)
+	if err != nil || g.Git == nil {
+		return gitops.MergePreviewResult{Status: gitops.PreviewUnavailable}
+	}
+	repo := *g.Git
+	repo.PreviewAuthority = func(_ context.Context, _ ports.Repository, _ ports.TaskID) (gitops.PreviewBindings, error) {
+		plan, err := DependencyPreviewInput(ex)
+		if err != nil {
+			return gitops.PreviewBindings{}, err
+		}
+		binding := gitops.PreviewBindings{Ordered: &plan, Products: map[ports.TaskID]ports.DependencyProduct{}}
+		for _, up := range ex.Authority.Children {
+			if up.Artifact != nil {
+				binding.Products[up.Task.ID] = *up.Artifact
+			}
+		}
+		return binding, nil
+	}
+	return repo.PreviewMerge(ctx, ex.Frozen.Repo, in)
 }
 
 func (g GitIntegration) Integrate(ctx context.Context, ex ports.ChildExecution) (ports.IntegrationManifest, error) {
@@ -27,6 +140,12 @@ func (g GitIntegration) Integrate(ctx context.Context, ex ports.ChildExecution) 
 	root := ex.Frozen.Repo.Root
 	head := initial
 	if len(m.Dependencies) > 0 {
+		if g.Observe != nil {
+			preview, cancel := context.WithTimeout(ctx, 3*time.Second)
+			report := g.PreviewDependencies(preview, ex)
+			cancel()
+			g.Observe(ex.Child.Task.ID, report)
+		}
 		wt, err := g.checkout(ctx, ex, initial)
 		if err != nil {
 			return m, err
@@ -164,4 +283,16 @@ func localGit(ctx context.Context, root string, args ...string) (string, error) 
 func exitCode(err error, n int) bool {
 	var status *exec.ExitError
 	return errors.As(err, &status) && status.ExitCode() == n
+}
+
+// PreviewProduct accepts only a current registered pin from this workflow.
+func PreviewProduct(p ports.ParentSnapshot, id ports.TaskID) (gitops.PreviewCandidate, error) {
+	for _, child := range p.Children {
+		if child.Task.ID != id || child.State != "passed" || child.Artifact == nil || !artifactMatches(child, *child.Artifact) {
+			continue
+		}
+		pin := child.Artifact
+		return gitops.PreviewCandidate{Source: "product", Child: pin.ChildName, TaskID: id, Generation: child.Generation, ProductID: pin.ProductID, Commit: pin.Commit, Tree: pin.Tree}, nil
+	}
+	return gitops.PreviewCandidate{}, contract.Error(ports.ErrInvalidEvidence, nil)
 }

@@ -69,15 +69,24 @@ func notificationTaskGrant(ctx context.Context, a ports.Authorizer, p Principal,
 	return err == nil
 }
 
-type notificationConfigKey struct{}
+// The same generation fence applies to notification and evidence projections.
+type policySourceKey struct{}
 
 // WithNotificationConfig lets delivery recheck policy after reading task evidence.
 func WithNotificationConfig(ctx context.Context, current func() Config) context.Context {
-	return context.WithValue(ctx, notificationConfigKey{}, current)
+	return WithPolicySource(ctx, current)
 }
 
-func NotificationPolicyCurrent(ctx context.Context) bool {
-	current, ok := ctx.Value(notificationConfigKey{}).(func() Config)
+// WithPolicySource makes the current server policy available at response time.
+func WithPolicySource(ctx context.Context, current func() Config) context.Context {
+	return context.WithValue(ctx, policySourceKey{}, current)
+}
+
+func NotificationPolicyCurrent(ctx context.Context) bool { return PolicyCurrent(ctx) }
+
+// PolicyCurrent rejects a response assembled across policy generations.
+func PolicyCurrent(ctx context.Context) bool {
+	current, ok := ctx.Value(policySourceKey{}).(func() Config)
 	pinned, pinnedOK := ConfigFromContext(ctx)
 	return !ok || pinnedOK && pinned.Generation() == current().Generation()
 }

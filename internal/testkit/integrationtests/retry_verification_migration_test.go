@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
@@ -34,6 +34,9 @@ func TestSchema8CompletedWithFailedChecksRequiresRecheck(t *testing.T) {
 	view, err := r.queries.Status(r.ctx, caller, ports.StatusRequest{Target: target})
 	must(t, err)
 	public := presentation.New().Status(view)
+	if got := prSnapshot(t, r, ""); got.State != "blocked" || got.Accepted {
+		t.Fatal(got)
+	}
 	if public["status"] != "blocked" || public["reason"] != "CHECKS_FAILED" ||
 		public["legacy_advisory_completion"] != true || public["acceptance_occurrence"] != nil {
 		t.Fatalf("failed check displayed as a usable completion: %v", public)
@@ -70,8 +73,14 @@ func TestSchema8CompletedWithFailedChecksRequiresRecheck(t *testing.T) {
 		view.AcceptanceOccurrence.RunID == nil || *view.AcceptanceOccurrence.RunID != r.prep.RunID {
 		t.Fatalf("passing recheck did not restore completion: %v", public)
 	}
+	if got := prSnapshot(t, r, ""); got.Accepted {
+		t.Fatal(got)
+	}
 	fresh, err := r.app.Accept(r.ctx, caller, accept)
 	must(t, err)
+	if got := prSnapshot(t, r, ""); !got.Accepted {
+		t.Fatalf("renewal: %+v", got)
+	}
 	if fresh.RunID == nil || *fresh.RunID != r.prep.RunID {
 		t.Fatalf("acceptance was not recorded on the recheck run: %+v", fresh)
 	}
@@ -96,6 +105,9 @@ func TestRetryChecksOnlyRequiresExactApproval(t *testing.T) {
 	r.prepareRecheck(t)
 	passing = true
 	r.run(t, "blocked", "REVIEW_REQUIRED")
+	if got := prSnapshot(t, r, ""); got.Accepted || got.Verdict == "approve" {
+		t.Fatal(got)
+	}
 	if reviews != 0 {
 		t.Fatal("checks-only ran the reviewer")
 	}
@@ -106,6 +118,9 @@ func TestRetryChecksOnlyRequiresExactApproval(t *testing.T) {
 	r.prepareRecheck(t)
 	passing = false
 	failed := r.run(t, "blocked", "CHECKS_FAILED")
+	if got := prSnapshot(t, r, ""); got.Accepted || got.Verdict != "" || len(got.Checks) != 1 || got.Checks[0].State != "failed" {
+		t.Fatalf("failed recheck: %+v", got)
+	}
 	if !bytes.Equal(failed.Product.Document, approved.Product.Document) {
 		t.Fatal("failed recheck replaced the approved product")
 	}

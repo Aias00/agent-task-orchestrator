@@ -98,6 +98,7 @@ export interface PlannedHandoff {
 }
 
 export interface ValidationPreview {
+   scope_comparisons?: import('./merge-preview.ts').Comparison[];
    valid: boolean;
    role?: string;
    dependency_graph?: {
