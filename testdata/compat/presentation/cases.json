@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "source_baseline": "7e9e1f825365ee79eb2c8bdf34a3b4c389ea975e",
+  "groups": [
+    {
+      "id": "A01-progress-unified",
+      "cases": [
+        {
+          "id": "status-progress-same-source",
+          "note": "CLI/REST/MCP status must expose progress.version=1 with phase/reason_code from shared Explain."
+        },
+        {
+          "id": "dependency-wait-detail",
+          "fixtures": ["dependency_wait.json"],
+          "expect": {"phase": "dependency_wait", "reason_code": "DEPENDENCIES_PENDING", "blocked_by": ["task-upstream"]}
+        }
+      ]
+    },
+    {
+      "id": "A11-verification-plan",
+      "cases": [
+        {
+          "id": "shadow-plan-reference-only",
+          "fixtures": ["criterion_snapshot_mismatch.json"],
+          "expect": {"mode": "shadow", "eligibility": "not_applicable", "planned": "execute"}
+        },
+        {
+          "id": "criterion-evidence-binding",
+          "expect": {"evidence.source": "host_check", "reason": "superseded_check"}
+        }
+      ]
+    },
+    {
+      "id": "A15-capability-witness",
+      "cases": [
+        {
+          "id": "declared-diagnosed-verified",
+          "fixtures": ["node_capabilities.json"],
+          "expect": {"declared.tier": "declared", "diagnosed.tier": "diagnosed", "witness.state": "verified_for_binding"}
+        },
+        {
+          "id": "nodes-zero-provider-calls",
+          "note": "status/nodes read paths must not invoke provider probes; diagnostics are read-model only."
+        }
+      ]
+    },
+    {
+      "id": "trace-usage-parent",
+      "cases": [
+        {
+          "id": "trace-legacy-200",
+          "note": "Nil cursor/limit preserves recent-200 semantics via task.ReadTrace."
+        },
+        {
+          "id": "parent-child-progress",
+          "note": "ParentSnapshot.status reuses Status projection for each child Observation."
+        },
+        {
+          "id": "inbox-row-legacy",
+          "expect": {"fields": ["request_id", "task_id", "kind", "question", "reason", "created_at"]}
+        }
+      ]
+    }
+  ]
+}
