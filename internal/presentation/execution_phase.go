@@ -1,0 +1,218 @@
+package presentation
+
+import (
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+// ProjectExecutionPhase is the shared, I/O-free projection for a card or a
+// parent row. Sources establish freshness and authorization before projection.
+func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports.ExecutionCard {
+	if root == "" {
+		root = f.TaskID
+	}
+	questions, questionGaps, answerable := executionQuestions(f)
+	phase, responsible, reason, next := executionPhase(f, len(questions) != 0)
+	card := ports.ExecutionCard{
+		RootTaskID: root, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
+		Kind: f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
+		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
+		Reason: reason, NextStep: next, Review: executionReview(f),
+		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt,
+		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
+		WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
+		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
+		AllowedActions: []string{},
+	}
+	if phase == ports.PhaseUnknown && len(f.MissingSources) == 0 {
+		card.MissingSources = append(card.MissingSources, ports.ActionItemGap{
+			Source: "execution_phase", TaskID: f.TaskID, ObservedAt: f.LastObservedAt, Code: "phase_unavailable",
+		})
+	}
+	for _, action := range f.AllowedActions {
+		switch action {
+		case "accept":
+			continue // Manual acceptance stays at the original entry point.
+		case "answer":
+			if !answerable {
+				continue
+			}
+		}
+		card.AllowedActions = append(card.AllowedActions, action)
+	}
+	return card
+}
+
+func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.DisplayPhase, ports.ExecutionResponsible, ports.ErrorCode, string) {
+	state, reason := f.RawStatus, f.RawReason
+	member := executionMember(f.Kind)
+	active := f.Run != nil && f.Run.Current && f.Run.Active && f.RunID != nil && *f.RunID != "" &&
+		sameExecutionRun(f.ExecutionBinding, f.Run.ExecutionBinding)
+	waiting := f.DependenciesPending || len(f.WaitingFor) != 0
+	switch {
+	case f.StopRequested && !f.StopSettled:
+		return ports.PhaseStopping, ports.ResponsibleExecutionHost, reason, "Wait for stop settlement and cleanup"
+	case terminalExecutionStop(state):
+		return ports.PhaseStopped, ports.ResponsibleNone, reason, ""
+	case member && (state == "invalidating" || state == "resetting"):
+		return ports.PhaseReconciling, ports.ResponsibleExecutionHost, reconciliationReason(f), "Wait for invalidated execution cleanup"
+	case member && state == "invalidated" || f.Kind == ports.ParentTask && state == "reconciling":
+		return ports.PhaseReconciling, executionOwner(f.Responsible, ports.ResponsibleParentScheduler, ports.ResponsibleOperator), reconciliationReason(f), "Reconcile the current product bindings"
+	case f.Kind == ports.ParentTask && state == "notifying":
+		return ports.PhaseNotifying, ports.ResponsibleParentScheduler, reason, "Delivery notification in progress"
+	case !f.StopRequested && f.Kind != ports.ParentTask && (!member || f.Generation != nil && f.InputSHA != "") &&
+		sameExecutionProduct(f.ExecutionProductBinding, f.ManualPending):
+		return ports.PhaseAwaitingAcceptance, ports.ResponsibleHuman, reason, "Review the current product in the original workbench or CLI"
+	case member && state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.State == "running":
+		return ports.PhaseRunning, ports.ResponsibleWorker, f.ConflictRepair.Reason, "Automatic conflict repair in progress"
+	case member && state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.State == "ready":
+		return ports.PhaseQueued, ports.ResponsibleParentScheduler, f.ConflictRepair.Reason, "Wait for the scheduler to apply the repair"
+	case executionMemberPassed(f) || !member && state == "completed" && (f.Kind == ports.ParentTask || reason == ""):
+		return ports.PhasePassed, ports.ResponsibleNone, reason, ""
+	case state == "blocked" || state == "failed" || state == "completed" && !member && reason != "" || member && state == "integration_conflict":
+		if state == "integration_conflict" && f.ConflictRepair != nil && f.ConflictRepair.Reason != "" {
+			reason = f.ConflictRepair.Reason
+		}
+		return ports.PhaseBlocked, blockedExecutionOwner(f.Responsible, reason), reason, "Inspect the current blocker"
+	case openQuestion:
+		return ports.PhaseNeedsInput, ports.ResponsibleHuman, reason, "Review the current question"
+	case member && f.ParentCheckpoint != nil && !sameExecutionProduct(f.ExecutionProductBinding, f.ParentCheckpoint.Passed) && executionTechnicalPassed(f):
+		return ports.PhaseAwaitingParentReceipt, ports.ResponsibleParentScheduler, reason, "Wait for the parent to record the current product"
+	case member && state == "integrating" || active && (f.Run.Stage == "verify" || f.Run.Stage == "review"):
+		return ports.PhaseVerifying, ports.ResponsibleExecutionHost, reason, "Wait for host verification"
+	case active && !f.Run.ChecksOnly && slices.Contains([]string{"implement", "review_rework", "verification_repair"}, f.Run.Stage):
+		return ports.PhaseRunning, ports.ResponsibleWorker, reason, "Monitor the current run"
+	case f.Kind == ports.ParentTask && state == "running":
+		return ports.PhaseRunning, ports.ResponsibleParentScheduler, reason, "Monitor the parent checkpoint"
+	case !waiting && (f.DependenciesReady || f.Kind == ports.ParentTask) &&
+		slices.Contains([]ports.TaskState{"queued", "pending", "reserved", "retry_pending", "preparing", "launching", "resuming"}, state):
+		return ports.PhaseQueued, executionOwner(f.Responsible, ports.ResponsibleParentScheduler, ports.ResponsibleNode), reason, "Wait for execution capacity"
+	case waiting:
+		return ports.PhaseWaitingDependency, ports.ResponsibleUpstreamMember, reason, "Wait for the frozen upstream inputs"
+	default:
+		return ports.PhaseUnknown, ports.ResponsibleOperator, reason, "Inspect the missing observations"
+	}
+}
+
+func executionMember(kind ports.TaskKind) bool {
+	return kind == ports.ChildTask || kind == ports.FinalTask
+}
+
+func terminalExecutionStop(state ports.TaskState) bool {
+	return state == "stopped" || state == "cancelled"
+}
+
+func sameExecutionRun(a, b ports.ExecutionBinding) bool {
+	return a.TaskID != "" && a.TaskID == b.TaskID && record.Equal(a.RunID, b.RunID) && record.Equal(a.Generation, b.Generation)
+}
+
+func sameExecutionProduct(a ports.ExecutionProductBinding, b *ports.ExecutionProductBinding) bool {
+	return b != nil && knownExecutionProduct(a) && a.ProductID == b.ProductID &&
+		a.InputSHA == b.InputSHA && sameExecutionRun(a.ExecutionBinding, b.ExecutionBinding)
+}
+
+func knownExecutionProduct(p ports.ExecutionProductBinding) bool {
+	return p.TaskID != "" && p.RunID != nil && *p.RunID != "" && p.ProductID != ""
+}
+
+func executionMemberPassed(f ports.ExecutionPhaseFacts) bool {
+	return executionMember(f.Kind) && f.RawStatus == "passed" && f.Generation != nil && f.ParentCheckpoint != nil &&
+		sameExecutionProduct(f.ExecutionProductBinding, f.ParentCheckpoint.Passed)
+}
+
+func executionTechnicalPassed(f ports.ExecutionPhaseFacts) bool {
+	t := f.Technical
+	if f.Generation == nil || t == nil || !knownExecutionProduct(f.ExecutionProductBinding) ||
+		t.ReviewerConfigured && !sameExecutionProduct(f.ExecutionProductBinding, t.ReviewPassed) {
+		return false
+	}
+	return len(t.CommandCriteria) == 0 || t.Checks != nil && sameExecutionProduct(f.ExecutionProductBinding, &t.Checks.Binding) &&
+		!slices.ContainsFunc(t.CommandCriteria, func(id string) bool { return !slices.Contains(t.Checks.PassedCriteria, id) })
+}
+
+func executionReview(f ports.ExecutionPhaseFacts) string {
+	switch {
+	case f.Technical == nil:
+		return "unknown"
+	case !f.Technical.ReviewerConfigured:
+		return "not_applicable"
+	case sameExecutionProduct(f.ExecutionProductBinding, f.Technical.ReviewPassed):
+		return "passed"
+	default:
+		return "pending"
+	}
+}
+
+func executionQuestions(f ports.ExecutionPhaseFacts) ([]ports.ExecutionQuestionRef, []ports.ActionItemGap, bool) {
+	if f.StopRequested || slices.Contains([]ports.TaskState{"stopped", "cancelled", "passed", "completed", "awaiting_acceptance"}, f.RawStatus) {
+		return nil, nil, false
+	}
+	var refs []ports.ExecutionQuestionRef
+	var gaps []ports.ActionItemGap
+	var answerable bool
+	for _, question := range f.Questions {
+		item := question.Item
+		if item.Type != ports.ActionQuestion {
+			continue
+		}
+		id := ports.RequestID(item.ID)
+		binding := ports.ExecutionBinding{TaskID: item.TaskID, RunID: item.RunID, Generation: item.Generation}
+		code := ""
+		switch {
+		case !sameExecutionRun(f.ExecutionBinding, binding) || !contract.ValidID(item.ID, "request"):
+			code = "question_binding_unavailable"
+		case item.Freshness != "current":
+			code = "question_stale"
+		default:
+			ref := ports.ExecutionQuestionRef{QuestionID: id}
+			o := item.Occurrence
+			if o == nil || o.Version != 1 || !task.ValidOccurrence(o.ID) || o.Kind != ports.CommandAnswer || o.QuestionID != id ||
+				!sameExecutionRun(f.ExecutionBinding, ports.ExecutionBinding{TaskID: o.TaskID, RunID: o.RunID, Generation: o.Generation}) {
+				code = "question_occurrence_unavailable"
+			} else if question.CanAnswer {
+				ref.OccurrenceID, answerable = o.ID, true
+			}
+			refs = append(refs, ref)
+		}
+		if code != "" {
+			gaps = append(gaps, ports.ActionItemGap{TaskID: f.TaskID, Source: item.Source,
+				SourceInstance: item.SourceInstance, ObservedAt: item.ObservedAt, Code: code})
+		}
+	}
+	return refs, gaps, answerable
+}
+
+func executionOwner(actual, fallback, alternative ports.ExecutionResponsible) ports.ExecutionResponsible {
+	if actual == alternative {
+		return actual
+	}
+	return fallback
+}
+
+func reconciliationReason(f ports.ExecutionPhaseFacts) ports.ErrorCode {
+	if f.Reconciliation != nil && f.Reconciliation.Reason != "" {
+		return f.Reconciliation.Reason
+	}
+	return f.RawReason
+}
+
+func blockedExecutionOwner(actual ports.ExecutionResponsible, reason ports.ErrorCode) ports.ExecutionResponsible {
+	switch actual {
+	case ports.ResponsibleController, ports.ResponsibleExecutionHost, ports.ResponsibleOperator:
+		return actual
+	}
+	switch reason {
+	case ports.ErrInputPending, ports.ErrInputDeliveryUnknown, ports.ErrLeaseLost,
+		"REPAIR_NOT_AUTHORIZED", "REPAIR_AUTHORITY_MISSING":
+		return ports.ResponsibleController
+	case ports.ErrChecksRequired, ports.ErrCleanupBlocked, ports.ErrGuardrailViolation, ports.ErrLaunchFailed,
+		"CHECKS_FAILED", "REPAIR_CLEANUP_UNVERIFIED", "REPAIR_WORKER_UNAVAILABLE", "MUTATION_VIOLATION":
+		return ports.ResponsibleExecutionHost
+	default:
+		return ports.ResponsibleOperator
+	}
+}
