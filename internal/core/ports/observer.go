@@ -135,6 +135,7 @@ type NoticeClaim struct {
 	ProgressModeSource string
 	Mode               NotificationMode
 	StallInterval      time.Duration
+	ControllerWakeup   bool
 }
 
 type ParentNoticeWitness struct {
@@ -196,6 +197,7 @@ type NotificationPolicy struct {
 	StallInterval    time.Duration
 	CompletionTTL    time.Duration
 	Enabled          bool
+	ControllerWakeup bool `json:"-"`
 	Muted            []RepoKey
 	Sender           CapabilityDiagnostic
 }

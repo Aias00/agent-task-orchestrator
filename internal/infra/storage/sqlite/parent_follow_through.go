@@ -77,6 +77,12 @@ func (s *Parents) checkLocalFollowThrough(ctx context.Context, p *record.Parent)
 				continue
 			}
 			facts := record.FollowThroughFacts{}
+			if p.WakeupMember(ctx) == c.Task.ID {
+				facts.OpenQuestion, err = memberQuestionOpen(ctx, tx, c)
+				if err != nil {
+					return err
+				}
+			}
 			var kind ports.NoticeKind
 			switch c.State {
 			case "waiting_input":

@@ -131,9 +131,10 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	if deliverable, err := o.checkDeliverable(read, box, *c, p, !parentStall && p.Mode == ports.NotificationQuiet); !deliverable {
 		return err
 	}
-	if verifier, ok := o.d.Sender.(interface {
+	verifier, canVerify := o.d.Sender.(interface {
 		VerifyTarget(context.Context, string) (bool, error)
-	}); ok {
+	})
+	if canVerify {
 		valid, err := verifier.VerifyTarget(read, *n.Target)
 		if err != nil {
 			var capability *ports.APIError
@@ -147,11 +148,11 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 	}
-	release, ready, err := slots.acquire(read, o.d.Sender, *n.Target)
+	release, reachability, err := slots.acquire(read, o.d.Sender, *n.Target)
 	if err != nil {
 		return o.release(read, box, *c, err)
 	}
-	if !ready {
+	if reachability == ports.ControllerQueueOccupied {
 		_, err := box.DisposeBeforeSend(read, *c, ports.NoticePending, new(ports.QueueOccupied))
 		return err
 	}
@@ -181,6 +182,9 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	}
 	c.ProgressModeSource = p.ModeSource
 	c.Mode, c.StallInterval = p.Mode, p.StallInterval
+	// Use the live verification and the lease held through Send. A diagnostic
+	// from an earlier observation cannot authorize a queue attempt.
+	c.ControllerWakeup = p.ControllerWakeup && canVerify && reachability == ports.ControllerCanAttempt
 	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
 		return err
