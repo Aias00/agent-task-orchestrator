@@ -137,7 +137,7 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		}
 		// Dashboard mutations only refresh local cache data. Keep their terminal
 		// errors so a retry cannot act on a later tracking configuration.
-		if githubMutation(i.Operation) || (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
+		if terminalGitHubError(i.Operation, err) || (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
 			if e := finishRequest(ctx, a, *i, retained[T]{Schema: ports.EnvelopeVersion, Error: contract.PublicError(err)}); e != nil {
 				return out, e
 			}
@@ -146,6 +146,18 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		return out, contract.Error(ports.ErrRequestUnresolved, i.TaskID)
 	}
 	return retain(ctx, a, *i, out)
+}
+
+func terminalGitHubError(op ports.Operation, err error) bool {
+	if op != ports.OpGithubPRRefresh {
+		return githubMutation(op)
+	}
+	switch contract.PublicError(err).Code {
+	case ports.ErrNotFound, ports.ErrUsage, ports.ErrForbidden:
+		return true
+	default:
+		return false
+	}
 }
 
 func retain[T any](ctx context.Context, a *Local, i ports.RequestIntent, out T) (T, error) {

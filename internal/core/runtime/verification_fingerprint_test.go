@@ -9,15 +9,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
 
 type fingerprintWorker func(ports.WorkerRequest) ports.WorkerResult
@@ -233,6 +234,7 @@ func TestVerificationFingerprintAcrossResume(t *testing.T) {
 		c.Issues[0].ReceiptID == "" || c.Reason != "fingerprint_rework_consumed" {
 		t.Fatalf("unexpected verification dispositions: %+v", ledger.History)
 	}
+	checkConsumedDiagnosis(t, f.prep.Task.ID, c, *c.Dispatch, "CHECKS_FAILED", "check_loop", "inspect_retained_evidence")
 	view := ports.StatusView{Execution: ports.ExecutionView{Verification: ledger}}
 	if presentation.New().Status(view)["verification_ledger"] != ledger {
 		t.Fatal("shared status projection omits the ledger")
@@ -412,6 +414,22 @@ func TestVerificationFingerprintGuardrailUsesRetainedEvidence(t *testing.T) {
 	if f.calls != 2 || len(ledger.History) != 2 || len(ledger.Issues) != 1 || ledger.Issues[0].AutoReworks != 1 ||
 		ledger.Latest.Guardrail == nil || ledger.Latest.Dispatch != nil || ledger.Latest.Reason != "fingerprint_rework_consumed" {
 		t.Fatalf("worker=%d ledger=%+v", f.calls, ledger)
+	}
+	checkConsumedDiagnosis(t, f.prep.Task.ID, *ledger.Latest, *ledger.Latest.Guardrail, ports.ErrGuardrailViolation, "guardrail_loop", "revisit_design_or_scope")
+}
+
+func checkConsumedDiagnosis(t *testing.T, id ports.TaskID, v ports.VerificationDisposition, failure ports.EventID, reason ports.ErrorCode, category, action string) {
+	t.Helper()
+	facts := task.StallFacts{
+		StallEvidence: task.StallEvidence{
+			Binding: task.StallBinding{Task: id, Run: v.Run, Attempt: v.Attempt, Product: v.Product, InputRevision: &v.InputRevision, Revision: new(ports.Revision(1))},
+			State:   "blocked", Reason: reason, Stage: "verify", Verification: &v,
+		},
+		Policy: v.Policy, FailureEvent: failure,
+	}
+	d := task.DiagnoseStall(facts)
+	if d.Category != category || d.RecommendedAction != action || d.Verification == nil || d.Verification.Event != v.Event {
+		t.Fatalf("diagnosis %s/%s, gaps %v", d.Category, d.RecommendedAction, d.Missing)
 	}
 }
 

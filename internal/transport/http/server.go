@@ -220,7 +220,8 @@ func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result)
 	op, opLabel, transport, trackIngress := s.classifyEndpoint(r)
 	if trackIngress {
 		caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
-		ctx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, transport, op)
+		ctx := ingress.WithEvidenceSection(r.Context(), op, r.URL.Query().Get("section"))
+		ctx, attempt := ingress.Start(ctx, s.Gateway.Backend.Ingress, caller, transport, op)
 		res = ingress.Finish(ctx, s.Gateway.Backend.Ingress, attempt, res)
 	}
 	var errCode ports.ErrorCode
@@ -262,7 +263,8 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		return
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
-	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
+	traceCtx := ingress.WithEvidenceSection(r.Context(), rt.Operation, r.URL.Query().Get("section"))
+	traceCtx, attempt := ingress.Start(traceCtx, s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	var args map[string]any
 	var err error
 	if board && catalog.RequiresRequestKey(rt.Operation) && !principal.HasScope(rt.Operation) {
@@ -293,7 +295,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		timeout = workerTimeout + 5*time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
-	if rt.Operation == ports.OpGithubSync {
+	if rt.Operation == ports.OpGithubSync || rt.Operation == ports.OpGithubPRRefresh {
 		timeout = 90 * time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
@@ -307,7 +309,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		sequence = s.nextBoardSequence()
 	}
 	switch rt.Operation {
-	case ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+	case ports.OpGithubPREvidence, ports.OpGithubPRRefresh, ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
 		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
 	}
 	call := s.Gateway.Call

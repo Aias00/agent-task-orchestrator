@@ -10,9 +10,9 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"golang.org/x/sys/unix"
 )
@@ -28,8 +28,10 @@ type configFile struct {
 }
 
 type githubConfig struct {
-	TokenEnv     string            `json:"token_env"`
-	Repositories map[string]string `json:"repositories"`
+	WebhookPort      int               `json:"webhook_port,omitempty"`
+	WebhookPrincipal ports.PrincipalID `json:"webhook_principal,omitempty"`
+	TokenEnv         string            `json:"token_env"`
+	Repositories     map[string]string `json:"repositories"`
 }
 
 type configPrincipal struct {
@@ -105,7 +107,7 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 		if token == "" || len(file.GitHub.Repositories) == 0 {
 			return auth.Config{}, bad
 		}
-		cfg.GitHub = auth.GitHubConfig{Token: token, Bindings: map[ports.RepoAlias]string{}}
+		cfg.GitHub = auth.GitHubConfig{WebhookPort: file.GitHub.WebhookPort, WebhookPrincipal: file.GitHub.WebhookPrincipal, Token: token, Bindings: map[ports.RepoAlias]string{}}
 		seen := map[string]bool{}
 		for name, fullName := range file.GitHub.Repositories {
 			alias := ports.RepoAlias(name)
@@ -197,6 +199,12 @@ func loadServerConfig(ctx context.Context, path string, defaultHosts []string) (
 	}
 	if cfg.StdioPrincipal != "" {
 		if _, ok := cfg.Principals[cfg.StdioPrincipal]; !ok {
+			return auth.Config{}, bad
+		}
+	}
+	if gh := cfg.GitHub; gh.WebhookPort != 0 || gh.WebhookPrincipal != "" {
+		principal, ok := cfg.Principals[gh.WebhookPrincipal]
+		if gh.WebhookPort < 1 || gh.WebhookPort > 65535 || !ok || principal.Token == "" || !principal.HasScope(ports.OpStatus) {
 			return auth.Config{}, bad
 		}
 	}

@@ -10,7 +10,7 @@ import {
    Lock,
    RefreshCw,
 } from 'lucide-react';
-import { isAccessDenied, type GitHubBoard, type GitHubRepo, type WorkbenchData } from '@/data/board-data';
+import { BoardRequestError, isAccessDenied, type GitHubEvidence, type GitHubBoard, type GitHubRepo, type WorkbenchData } from '@/data/board-data';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { errorNotice, type Notice } from '@/i18n/locale';
@@ -70,7 +70,8 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    // An empty filter requests all repositories. Pause reads after access is denied until Retry.
    const [filter, setFilter] = useState<string | null>('');
    const repo = filter ?? '';
-   const canWrite = actions && filter !== null;
+   const [controlDenied, setControlDenied] = useState(false);
+   const canWrite = actions && filter !== null && !controlDenied;
    const [tab, setTab] = useState<GitHubTab>('overview');
    const [dimension, setDimension] = useState<HeatDimension>('all');
    const [board, setBoard] = useState<GitHubBoard>();
@@ -99,22 +100,33 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
 
    if (optionsData !== data) {
       setOptionsData(data);
+      setControlDenied(false);
       setBoard(undefined);
       setRepoOptions([]);
       setFilter('');
    }
 
+   // All detail requests under one authorized board share a revocation
+   // signal. Keep only external summaries across row filters and tab changes.
+   const [access, setAccess] = useState(() => new AbortController());
+   const samples = useMemo(() => new Map<string, GitHubEvidence | null>(), [board]);
+   const boardRequest = useRef<AbortController | null>(null);
    const clearDeniedBoard = useCallback(() => {
+      access.abort();
+      boardRequest.current?.abort();
+      actionAbortRef.current?.abort();
+      setAccess(new AbortController());
       setBoard(undefined);
       setRepoOptions([]);
       setFilter(null);
       setStatusText('');
       setLoading(false);
-   }, []);
+   }, [access]);
 
    useEffect(() => {
       if (!data || filter === null) return;
       const controller = new AbortController();
+      boardRequest.current = controller;
       setLoading(true);
       setError(undefined);
       data.readGitHubBoard(year, date, filter, controller.signal)
@@ -134,6 +146,18 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
    }, [data, year, date, filter, refreshVersion, version, clearDeniedBoard]);
 
    const reload = useCallback(() => setVersion((value) => value + 1), []);
+
+   const denyEvidence = useCallback((cause: BoardRequestError, write: boolean) => {
+      if (access.signal.aborted) return;
+      clearDeniedBoard();
+      setError(errorNotice(cause, 'githubLoadFailed'));
+      if (cause.status === 401) return;
+      if (write && cause.status === 403) setControlDenied(true);
+      // Recheck the visible repository set after a hidden or removed PR
+      // or a control rejection. The new board starts with no task details.
+      setFilter('');
+      reload();
+   }, [access, clearDeniedBoard, reload]);
 
    const run = useCallback(async (key: string, action: (signal: AbortSignal) => Promise<void>) => {
       if (busy) return;
@@ -392,6 +416,13 @@ export function GitHubView({ data, refreshVersion, actions }: { data?: Workbench
 
                         <TabsContent value="items" className="mt-0">
                            <GitHubItemsPanel
+                              data={data}
+                              repos={repos}
+                              canWrite={canWrite}
+                              access={access.signal}
+                              onDenied={denyEvidence}
+                              samples={samples}
+                              onRefresh={reload}
                               items={items}
                               projects={projects}
                               repoColorMap={repoColorMap}

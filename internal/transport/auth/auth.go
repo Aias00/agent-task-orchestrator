@@ -80,8 +80,10 @@ func (p Principal) HasScope(op ports.Operation) bool {
 
 // GitHubConfig holds the service-wide GitHub token and repository bindings.
 type GitHubConfig struct {
-	Token    string
-	Bindings map[ports.RepoAlias]string
+	WebhookPort      int
+	WebhookPrincipal ports.PrincipalID
+	Token            string
+	Bindings         map[ports.RepoAlias]string
 }
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
@@ -181,7 +183,7 @@ func (b *Boundary) currentConfig() Config {
 
 func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cfg := b.currentConfig()
-	r = r.WithContext(WithConfig(r.Context(), cfg))
+	r = r.WithContext(WithPolicySource(WithConfig(r.Context(), cfg), b.currentConfig))
 	deny := func(p Principal, res envelope.Result) {
 		if b.Reject != nil {
 			res = b.Reject(r, p, res)

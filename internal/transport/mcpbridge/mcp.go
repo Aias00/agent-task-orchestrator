@@ -57,14 +57,22 @@ type toolWriteDeadline struct{}
 
 // RunStdio serves MCP over stdio for one configured principal.
 func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) error {
-	server, err := newServerForTransport(gw, principal, ingress.MCPStdio, cluster)
+	server, err := NewStdioServer(ctx, gw, principal, cluster)
 	if err != nil {
 		return err
 	}
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
 }
 
+// NewStdioServer pins the local configuration for the lifetime of a stdio connection.
+func NewStdioServer(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) (*mcpsdk.Server, error) {
+	cfg, _ := auth.ConfigFromContext(ctx)
+	return buildServer(gw, principal, ingress.MCPStdio, cluster, &cfg)
+}
 func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool) (*mcpsdk.Server, error) {
+	return buildServer(gw, principal, transport, cluster, nil)
+}
+func buildServer(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool, pinned *auth.Config) (*mcpsdk.Server, error) {
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
@@ -94,15 +102,16 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			denied[meta.MCPTool] = op
 			continue
 		}
+		openWorld := meta.Mutation || op == ports.OpGithubPREvidence
 		tool := &mcpsdk.Tool{
 			Name:         meta.MCPTool,
 			Description:  meta.Description,
 			OutputSchema: json.RawMessage(`{"type":"object"}`),
 			Annotations: &mcpsdk.ToolAnnotations{
-				ReadOnlyHint:    !meta.Mutation,
+				ReadOnlyHint:    !meta.Mutation && op != ports.OpGithubPREvidence,
 				DestructiveHint: &meta.Mutation,
-				IdempotentHint:  !meta.Mutation,
-				OpenWorldHint:   &meta.Mutation,
+				IdempotentHint:  !meta.Mutation && op != ports.OpGithubPREvidence,
+				OpenWorldHint:   &openWorld,
 			},
 		}
 		var input *jsonschema.Resolved
@@ -129,6 +138,9 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		operation := op
 		allowedTools[meta.MCPTool] = op
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			if pinned != nil {
+				ctx = auth.WithConfig(ctx, *pinned)
+			}
 			ctx = auth.WithPrincipal(ingress.WithTransport(ctx, transport), principal)
 			args := map[string]any{}
 			var err error
@@ -148,6 +160,7 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 				}
 				return toolResult(gw.Call(ctx, caller, operation, args)), nil
 			}
+			ctx = ingress.WithEvidenceSection(ctx, operation, args["section"])
 			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)
 			return toolResult(ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.FromError(err))), nil
 		})
@@ -189,6 +202,11 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			op, hidden := denied[req.Params.Name]
 			if !hidden {
 				return next(ctx, method, request)
+			}
+			if op == ports.OpEvidence || op == catalog.IssueTaskRead {
+				if args, e := validate.StrictObject(req.Params.Arguments); e == nil {
+					ctx = ingress.WithEvidenceSection(ctx, op, args["section"])
+				}
 			}
 			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, op)
 			res := ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.Fail(ports.ErrForbidden, "", nil))

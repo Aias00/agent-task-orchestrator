@@ -791,16 +791,38 @@ func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	rows, err := g.store.db.QueryContext(r.Context(), `SELECT a.key, a.delivery_id, a.full_name, a.repo_alias,
+	query := `SELECT a.key, a.delivery_id, a.full_name, a.repo_alias,
 		a.subject_kind, a.subject_number, a.trigger, COALESCE(j.task_id,''), a.last_state, a.last_error, a.done
-		FROM github_tasks a LEFT JOIN jobs j ON j.key=a.key ORDER BY a.created_at DESC, a.key LIMIT 200`)
+		FROM github_tasks a LEFT JOIN jobs j ON j.key=a.key`
+	var args []any
+	if r.URL.Query().Has("pr") {
+		params := r.URL.Query()
+		number, err := strconv.Atoi(params.Get("pr"))
+		if err != nil || number <= 0 || params.Get("repo") == "" || params.Get("full_name") == "" {
+			http.Error(w, "invalid pull request", http.StatusBadRequest)
+			return
+		}
+		query += ` WHERE a.repo_alias=? AND a.full_name=? COLLATE NOCASE AND a.subject_kind='pr' AND a.subject_number=? AND j.task_id<>''`
+		query += " GROUP BY j.task_id"
+		args = []any{params.Get("repo"), params.Get("full_name"), number}
+	}
+	tail := " ORDER BY a.created_at DESC, a.key LIMIT 200"
+	if len(args) > 0 {
+		tail = " ORDER BY MAX(a.created_at) DESC,j.task_id LIMIT 201"
+	}
+	rows, err := g.store.db.QueryContext(r.Context(), query+tail, args...)
 	if err != nil {
 		http.Error(w, "state unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	defer rows.Close()
 	out := []githubAssociationView{}
+	truncated := false
 	for rows.Next() {
+		if len(out) == 200 {
+			truncated = true
+			break
+		}
 		var item githubAssociationView
 		var done int
 		if err := rows.Scan(&item.Key, &item.DeliveryID, &item.FullName, &item.RepoAlias, &item.SubjectKind,
@@ -808,14 +830,23 @@ func (g *githubReceiver) manageAssociations(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "state unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		item.Done = done != 0
+		if len(args) > 0 {
+			// The filtered reader only needs a binding, not writeback diagnostics.
+			item = githubAssociationView{RepoAlias: item.RepoAlias, FullName: item.FullName, SubjectKind: item.SubjectKind, SubjectNumber: item.SubjectNumber, TaskID: item.TaskID}
+		} else {
+			item.Done = done != 0
+		}
 		out = append(out, item)
 	}
 	if rows.Err() != nil {
 		http.Error(w, "state unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, map[string]any{"associations": out})
+	reply := map[string]any{"associations": out}
+	if truncated && len(args) > 0 {
+		reply["truncated"] = true
+	}
+	writeJSON(w, reply)
 }
 
 type githubWriteError struct {

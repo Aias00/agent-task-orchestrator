@@ -364,6 +364,8 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	}
 	var keys []string
 	switch view.Section {
+	case ports.EvidenceStallDiagnosis:
+		keys = []string{"stall_diagnosis", "takeover_brief", "takeover_text", "exportable", "members"}
 	case ports.EvidenceChecks:
 		keys = []string{"check_id", "state", "run_id", "attempt", "generation", "execution_class",
 			"source_instance", "dispatch_event_id", "product_id", "input_revision", "input_sha256", "result"}

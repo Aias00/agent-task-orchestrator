@@ -1,0 +1,34 @@
+{
+  "cancellations": [
+    {
+      "job": {"id": 161840200712, "started_at":"2026-12-28T15:40:00Z", "completed_at":"2026-12-28T16:02:34Z","steps":[]},
+      "annotations": [{"message":"The job was not acquired by Runner of type hosted even after multiple attempts."}],
+      "expected":"cancelled_not_run"
+    },
+    {
+      "job": {"id": 161840200712, "started_at":"2026-12-28T15:40:00Z", "completed_at":"2026-12-28T16:02:34Z","steps":[]},
+      "annotations": [],
+      "expected":"cancelled_unknown"
+    },
+    {
+      "job": {"id": 3, "steps":[{"number":1,"status":"completed","conclusion":"success"}]},
+      "annotations": [],
+      "expected":"cancelled_executed"
+    },
+    {
+      "job": {"id":4,"steps":[{"number":1,"status":"in_progress"}]},
+      "annotations":[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts."}],
+      "expected":"cancelled_unknown"
+    }
+  ],
+  "reviews": [
+    {"name":"disagree","states":["a APPROVED H","b CHANGES_REQUESTED H","b COMMENTED H"],"expected":"mixed_disagreement","blocked":true},
+    {"name":"dismissal","states":["a APPROVED H","a CHANGES_REQUESTED H","a DISMISSED H"],"expected":"pending"},
+    {"name":"comment","states":["a APPROVED H","a COMMENTED H","a PENDING H"],"expected":"approved_current"},
+    {"name":"old","states":["a APPROVED G"],"expected":"stale_pending_rereview","stale":true},
+    {"name":"old block","states":["a CHANGES_REQUESTED G","b APPROVED H"],"expected":"stale_pending_rereview","stale":true,"blocked":true},
+    {"name":"superseded","states":["a CHANGES_REQUESTED G","a APPROVED H"],"expected":"approved_current"},
+    {"name":"disagreement and old","states":["a APPROVED G","b APPROVED H","c CHANGES_REQUESTED H"],"expected":"mixed_disagreement","stale":true,"blocked":true},
+    {"name":"incomplete","states":["a APPROVED H","b CHANGES_REQUESTED H"],"incomplete":true,"expected":"unknown_incomplete","blocked":true}
+  ]
+}

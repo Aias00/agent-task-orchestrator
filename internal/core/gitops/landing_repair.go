@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -304,48 +303,33 @@ func combinedLandingTarget(ctx context.Context, root string, env []string, local
 }
 
 func mergeLandingTrees(ctx context.Context, root string, env []string, base, left, right ports.GitOID) (ports.GitOID, []string, error) {
-	args := []string{"merge-tree", "--write-tree", "--name-only", "--messages", "-z"}
-	if base != "" {
-		args = append(args, "--merge-base="+string(base))
+	merge, err := boundedMergeTree(ctx, root, env, base, left, right, 128<<10)
+	if err != nil {
+		return "", nil, err
 	}
-	raw, code, err := gitLimit(ctx, root, env, nil, 128<<10, append(args, string(left), string(right))...)
-	if err != nil && code != 1 {
-		return "", nil, failure(ports.ErrLandingRepairBlocked, "Git could not prepare a bounded landing merge")
+	if !merge.conflict {
+		return merge.tree, nil, nil
 	}
-	parts := nul(raw)
-	if len(parts) == 0 || !contract.ValidOID(ports.GitOID(parts[0])) {
-		return "", nil, failure(ports.ErrInvalidEvidence, "invalid Git merge tree")
-	}
-	tree := ports.GitOID(parts[0])
-	if code == 0 {
-		return tree, nil, nil
-	}
-	end := slices.Index(parts, "")
-	if end < 2 {
+	if len(merge.paths) == 0 {
 		return "", nil, failure(ports.ErrLandingRepairBlocked, "Git did not identify text conflicts")
 	}
 	var textPaths []string
-	for entries := parts[end+1:]; len(entries) != 0; {
-		count, err := strconv.Atoi(entries[0])
-		if err != nil || count < 0 || count > len(entries)-3 {
-			return "", nil, failure(ports.ErrInvalidEvidence, "invalid Git merge conflict record")
-		}
-		kind := entries[count+1]
+	for _, record := range merge.messages {
+		kind, count := record.kind, len(record.paths)
 		switch {
 		case kind == "CONFLICT (contents)" && count == 1:
-			textPaths = append(textPaths, entries[1])
+			textPaths = append(textPaths, record.paths[0])
 		case strings.HasPrefix(kind, "CONFLICT"):
 			return "", nil, failure(ports.ErrLandingRepairBlocked, "landing requires semantic resolution of a non-text conflict")
 		}
-		entries = entries[count+3:]
 	}
-	conflicts := parts[1:end]
+	conflicts := merge.paths
 	for _, path := range conflicts {
 		if !utf8.ValidString(path) || !slices.Contains(textPaths, path) {
 			return "", nil, failure(ports.ErrLandingRepairBlocked, "landing includes a conflict without a text merge result")
 		}
 	}
-	return tree, conflicts, nil
+	return merge.tree, conflicts, nil
 }
 
 func commitLandingTree(ctx context.Context, root string, env []string, tree, first, second ports.GitOID, msg string) (ports.GitOID, error) {
