@@ -67,6 +67,7 @@ type execution struct {
 	retry                retryTrack
 	group                *ports.ProcessGroup
 	children             sync.Mutex
+	descendants          descendantSampler // guarded by children
 	launched             bool
 	activity             sync.Mutex
 	lastActivity         time.Time
@@ -278,7 +279,7 @@ func (r *execution) progress(ctx context.Context, stage string) error {
 
 func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 	return ports.ProviderHooks{
-		Exec: ports.ExecHooks{Stop: r.stop, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
+		Exec: ports.ExecHooks{Stop: r.stopAndSample, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
 			return r.recordChildStart(ctx, g, nil)
 		}},
 		WorkerStarted: func(g ports.ProcessGroup, launch ports.WorkerLaunchEnvironment) error {

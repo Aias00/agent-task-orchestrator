@@ -78,7 +78,7 @@ func signalExact(id ports.ProcessIdentity, group int, sig unix.Signal) error {
 	if err != nil {
 		return err
 	}
-	if current.zombie || current.pgid != group || current.identity(id.PID) != id {
+	if current.zombie || (group != 0 && current.pgid != group) || current.identity(id.PID) != id {
 		return unix.ESRCH
 	}
 	return unix.PidfdSendSignal(fd, sig, nil, 0)

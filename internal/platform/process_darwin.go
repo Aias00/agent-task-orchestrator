@@ -113,7 +113,7 @@ func signalExact(id ports.ProcessIdentity, group int, sig unix.Signal) error {
 		return syscall.Errno(status)
 	}
 	current := processInfo{pgid: int(row.bsd.pbi_pgid), zombie: row.bsd.pbi_status == 5, stamp: fmt.Sprintf("%d:%d", row.bsd.pbi_start_tvsec, row.bsd.pbi_start_tvusec)}
-	if current.zombie || current.pgid != group || current.identity(id.PID) != id {
+	if current.zombie || (group != 0 && current.pgid != group) || current.identity(id.PID) != id {
 		return unix.ESRCH
 	}
 	if status := C.ato_signal_versioned(C.int(id.PID), row.pid_version, C.int(sig)); status != 0 {

@@ -124,12 +124,55 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 			return err
 		}
 	}
+	descendantsSettled, err := e.stopDescendants(ctx, c)
+	if err != nil {
+		return err
+	}
+	unsettled = unsettled || !descendantsSettled
 	if unsettled {
 		c.status("stopping", ports.ErrStopped)
 	} else {
 		c.status("stopped", ports.ErrStopped)
 	}
 	return c.save(ctx, e.Authority, false)
+}
+
+type descendantStopBackend interface {
+	StopDescendants(context.Context, ports.ChildExecution) (*ports.DescendantCleanup, error)
+}
+
+func (e *Engine) stopDescendants(ctx context.Context, c *checkpoint) (bool, error) {
+	backend, ok := e.Backend.(descendantStopBackend)
+	if !ok {
+		return true, nil
+	}
+	settled := true
+	for _, name := range c.order {
+		member := c.child(name)
+		if member.RunID == nil {
+			continue
+		}
+		node := c.nodes[name]
+		prior := record.Get[*ports.DescendantCleanup](node, "descendant_cleanup")
+		if prior != nil && prior.Run == *member.RunID && prior.Generation == member.Generation && prior.IsSettled() {
+			continue
+		}
+		ex, err := c.execution(name)
+		if err != nil {
+			return false, err
+		}
+		result, err := backend.StopDescendants(ctx, ex)
+		if err != nil {
+			result = &ports.DescendantCleanup{Run: *member.RunID, Generation: member.Generation, Coverage: "unavailable"}
+		}
+		if result != nil {
+			if err = node.Set("descendant_cleanup", result); err != nil {
+				return false, err
+			}
+			settled = settled && result.IsSettled()
+		}
+	}
+	return settled, nil
 }
 
 type Control struct {
@@ -326,6 +369,9 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 	if name == "" && (c.snapshot.Status == "completed" || c.snapshot.Status == "notifying") {
 		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
 	}
+	if _, ok := e.Backend.(descendantStopBackend); ok && c.snapshot.Stop && c.snapshot.Status != "stopped" {
+		return contract.Error(ports.ErrCleanupBlocked, &c.snapshot.Task.ID)
+	}
 	for _, n := range c.order {
 		ch := c.child(n)
 		if c.lease == nil && (ch.State == "invalidating" || ch.State == "resetting") {
@@ -431,7 +477,7 @@ func (c *checkpoint) rebuild(name string) error {
 		ch := c.child(n)
 		node := c.nodes[n]
 		previous := record.Object{}
-		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs"} {
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "acceptance_candidate", "run_outcome", "run_error", "conflict_repairs", "descendant_cleanup"} {
 			previous[key] = node[key]
 			if key != "generation" {
 				_ = node.Set(key, nil)
