@@ -67,7 +67,7 @@ type AcceptanceBinding struct {
 
 type AcceptRequest struct {
 	Mutation
-	Binding *AcceptanceBinding // Required for child/final, forbidden for standalone.
+	Binding *AcceptanceBinding // Required for child/final. Standalone accepts a product and run binding.
 	Note    []byte             // CLI may read an authorized evidence file.
 }
 
@@ -294,6 +294,7 @@ type StatusView struct {
 	SurfaceMember   *ChildSnapshot `json:"-"`
 	SurfaceStopped  bool           `json:"-"`
 	SurfaceRun      *RunID         `json:"-"`
+	SurfaceNode     *NodeID        `json:"-"`
 	NodeObservation *NodeObservation
 	Document        JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow  *WorkflowRunObservation `json:"-"`

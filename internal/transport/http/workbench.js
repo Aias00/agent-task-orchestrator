@@ -51,12 +51,26 @@ const projectPath = id => "/projects/" + enc(id);
 const taskPath = (issue, root) => issuePath(issue) + "/tasks/" + enc(root);
 const csv = s => s.split(",").map(v => v.trim()).filter(Boolean);
 
-async function request(path, { method = "GET", body, requestID } = {}) {
+async function pendingRequest(method, path, serialized, candidate, fresh) {
+  const scope = JSON.stringify([navigation.dataset.principal, method, path, serialized]);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
+  const digest = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  const storageKey = "ato-workbench-pending:" + digest;
+  const id = (!fresh && sessionStorage.getItem(storageKey)) || candidate;
+  sessionStorage.setItem(storageKey, id);
+  return {id, clear() {
+    if (sessionStorage.getItem(storageKey) === id) sessionStorage.removeItem(storageKey);
+  }};
+}
+
+async function request(path, { method = "GET", body, requestID, fresh = false } = {}) {
   const headers = { Accept: "application/json" };
-  if (body) headers["Content-Type"] = "application/json";
-  if (requestID) headers["Idempotency-Key"] = requestID;
+  const serialized = body && JSON.stringify(body);
+  if (serialized) headers["Content-Type"] = "application/json";
+  const pending = requestID && await pendingRequest(method, path, serialized, requestID, fresh);
+  if (pending) headers["Idempotency-Key"] = pending.id;
   const res = await fetch(apiRoot + path, {
-    method, headers, body: body && JSON.stringify(body), credentials: "same-origin",
+    method, headers, body: serialized, credentials: "same-origin",
   });
   if (res.status === 401) {
     location.reload();
@@ -67,11 +81,14 @@ async function request(path, { method = "GET", body, requestID } = {}) {
   }
   const result = await res.json();
   if (!result.ok) {
+    const code = result.error.code;
+    if (res.status < 500 && !["REQUEST_UNRESOLVED", "EXECUTION_UNKNOWN", "BUSY"].includes(code)) pending?.clear();
     const fields = result.data?.changed_fields?.join("、");
     const revision = result.data?.current?.revision;
-    throw new Error(result.error.code + " · " + result.error.message +
+    throw new Error(code + " · " + result.error.message +
       (revision ? " 当前修订 " + revision + "。" : "") + (fields ? " 已变更 " + fields + "。" : ""));
   }
+  pending?.clear();
   return result.data;
 }
 
@@ -96,22 +113,22 @@ async function run(perform, control) {
   }
 }
 
-function form(fields, caption, perform) {
+function form(fields, caption, perform, freshCaption = "") {
   const node = el("form");
   const submit = styled("button", "primary", caption);
   submit.type = "submit";
   node.append(...fields.filter(Boolean), submit);
-  let previous;
-  let requestID;
+  if (freshCaption) {
+    const fresh = el("button", freshCaption);
+    fresh.type = "submit";
+    fresh.value = "fresh";
+    node.append(fresh);
+  }
   node.addEventListener("submit", event => {
     event.preventDefault();
     const values = new FormData(node);
-    const serialized = JSON.stringify([...values]);
-    if (serialized !== previous) {
-      requestID = key();
-      previous = serialized;
-    }
-    run(() => perform(values, requestID), submit);
+    const fresh = event.submitter?.value === "fresh";
+    run(() => perform(values, key(), fresh), event.submitter || submit);
   });
   return node;
 }
@@ -205,7 +222,7 @@ async function projects(panel) {
   for (const project of available) {
     const workspace = workspaces.find(w => w.id === project.workspace_id);
     grid.append(el("article", "", el("h3", project.name), styled("p", "muted", workspace?.name),
-      button("打开项目", () => show(projectDetail, project))));
+      button("打开项目", () => openProject(project))));
   }
   panel.append(grid);
   if (!writable) return;
@@ -220,7 +237,7 @@ async function projects(panel) {
       const p = await request("/projects", { method: "POST", requestID, body: {
         workspace_id: f.get("workspace"), name: f.get("name"), repositories: csv(f.get("repos")),
       }});
-      await show(projectDetail, p);
+      await openProject(p);
     })));
   }
 }
@@ -254,10 +271,10 @@ async function projectDetail(panel, project, filter = { layout: "list" }) {
       await show(projectDetail, project, savedView);
     })));
     panel.append(group("新建事项", form([field("标题", "title"), field("目标", "objective", "", "textarea")],
-      "创建", async (f, requestID) => {
-        const issue = await request("/issues", { method: "POST", requestID, body: { project_id: project.id, ...Object.fromEntries(f) } });
+      "创建或重试", async (f, requestID, fresh) => {
+        const issue = await request(path + "/issues", { method: "POST", requestID, fresh, body: Object.fromEntries(f) });
         await openIssue(issue.id);
-      })));
+      }, "另建独立事项")));
     panel.append(group("成员", el("ul", "", ...members.map(m => el("li", m.principal + " · " + m.role))),
       form([field("主体 ID", "principal"), select("角色", "role", [["member", "成员"], ["guest", "访客"], ["admin", "管理员"]]),
         field("启用", "active", true, "checkbox")], "保存成员", async (f, requestID) => {
@@ -387,12 +404,51 @@ async function issueDetail(panel, id) {
     }
     tasks.append(block);
   }
-  const page = async (cursor = "") => {
-    const timeline = await request(path + "/timeline" + query({ cursor }));
-    for (const event of timeline.items) addEvent(eventRow(issue, event), event.at);
-    if (timeline.has_more) more(events, () => page(timeline.next_cursor));
+  const subscriptionPath = path + "/subscription";
+  let subscription = await request(subscriptionPath);
+  let cursor = "";
+  let loading = false;
+  let timer;
+  const next = button("加载更多", () => page(false));
+  const follow = button("", async () => {
+    subscription = await request(subscriptionPath, {method: "POST", requestID: key(), body: {active: !subscription.active}});
+    renderSubscription();
+    schedule();
+  });
+  const renderSubscription = () => { follow.textContent = subscription.active ? "取消订阅" : "订阅事项"; };
+  const schedule = (delay = 3000) => {
+    clearTimeout(timer);
+    if (subscription.active && panel.isConnected) timer = setTimeout(() => run(() => page(true)), delay);
   };
-  await page();
+  const page = async subscribed => {
+    if (loading || !panel.isConnected) {
+      schedule();
+      return;
+    }
+    loading = true;
+    let delay;
+    try {
+      const timeline = await request((subscribed ? subscriptionPath + "/events" : path + "/timeline") + query({cursor}));
+      if (!panel.isConnected) return;
+      for (const event of timeline.items) addEvent(eventRow(issue, event), event.at);
+      cursor = timeline.next_cursor || cursor;
+      next.hidden = !timeline.has_more;
+      if (timeline.has_more) delay = 0;
+    } catch (error) {
+      if (subscribed && /^(NOT_FOUND|FORBIDDEN) · /.test(error.message)) {
+        subscription.active = false;
+        follow.disabled = true;
+      }
+      throw error;
+    } finally {
+      loading = false;
+      schedule(delay);
+    }
+  };
+  renderSubscription();
+  events.prepend(follow);
+  events.append(next);
+  await page(false);
 }
 
 const unknown = value => value ?? "未知";
@@ -446,7 +502,7 @@ function insightsPanel(path) {
         const read = async cursor => {
           const result = await request(task + query({ operation: "evidence", section: "run_usage", child_task_id: child, cursor }));
           rest.append(...result.runs.filter(r => (!filters.run_id || r.run_id === filters.run_id) &&
-            (!filters.agent || [r.provider, r.model].filter(Boolean).join("/") === filters.agent))
+            (!filters.agent || r.agent === filters.agent))
             .map(r => insightRunCard({ ...r, task_id: row.task_id })));
           if (result.next_cursor !== null) more(rest, () => read(result.next_cursor));
         };
@@ -463,7 +519,7 @@ function insightsPanel(path) {
     await load(filters);
   };
   return group("运行、用量与故障",
-    form([field("Agent（provider 或 provider/model）", "agent", "", "text", false),
+    form([field("Agent（名称/版本，或 unknown）", "agent", "", "text", false),
       field("运行 ID", "run_id", "", "text", false)], "查看用量", f => loadFresh(Object.fromEntries(f))), output);
 }
 
@@ -471,8 +527,8 @@ function insightRunCard(r) {
   const price = r.native_cost !== null && r.native_cost !== undefined
     ? formatMoney(r.currency, r.native_cost)
     : r.estimate ? formatMoney(r.estimate.currency, r.estimate.amount) + " · 估算 · " + r.estimate.price_version : "未知";
-  return el("article", "", el("h3", r.agent || [r.provider, r.model].filter(Boolean).join("/") || "未记录 Agent"),
-    link(r.task_id, "/tasks/" + enc(r.task_id)), el("p", r.run_id),
+  return el("article", "", el("h3", r.agent === "unknown" ? "未记录 Agent" : r.agent),
+    link(r.task_id, "/tasks/" + enc(r.task_id)), el("p", [r.run_id, r.provider, r.model].filter(Boolean).join(" · ")),
     el("p", [r.state, r.failure].filter(Boolean).join(" · ")),
     el("p", "输入 " + unknown(r.input_tokens) + " · 输出 " + unknown(r.output_tokens) +
       " · 缓存读 " + unknown(r.cache_read_tokens) + " · 缓存写 " + unknown(r.cache_write_tokens)),
@@ -615,7 +671,7 @@ function taskRow(issue, item, row, member, details) {
       }, row.repo)));
     }
     if (navigation.dataset.resources === "true" && row.kind !== "parent") section.append(resourcePanel({id: issue.project_id}, {
-      task: item.root_task_id, child,
+      task: item.root_task_id, child, node: row.node || "local", repo: row.repo,
     }));
     const actions = styled("div", "actions");
     for (const question of row.questions || []) {
@@ -632,7 +688,7 @@ function taskRow(issue, item, row, member, details) {
     if (controls.has("resume")) actions.append(form([], "恢复任务", execute("resume", () => ({
       expected_binding: { run_id: row.run_id, generation: row.generation, control_epoch: row.control_epoch },
     }))));
-    if (controls.has("accept") && (row.acceptance || row.kind === "standalone")) {
+    if (controls.has("accept") && row.acceptance) {
       actions.append(form([field("验收说明", "evidence", "", "textarea")], "确认验收当前产物",
         execute("accept", f => ({ ...row.acceptance, evidence: f.get("evidence") }))));
     }
@@ -715,9 +771,23 @@ function openIssue(id) {
   if (location.pathname + location.search !== url) history.pushState(null, "", url);
   return show(issueDetail, id);
 }
-function locationScreen() {
-  const issue = new URLSearchParams(location.search).get("issue");
-  return issue ? show(issueDetail, issue) : show(inbox);
+function openProject(project) {
+  const url = "/workbench?project=" + enc(project.id);
+  if (location.pathname + location.search !== url) history.pushState(null, "", url);
+  return show(projectDetail, project);
+}
+
+async function locationScreen() {
+  const parameters = new URLSearchParams(location.search);
+  const issue = parameters.get("issue");
+  if (issue) return show(issueDetail, issue);
+  const project = parameters.get("project");
+  if (project) {
+    const available = await request("/projects");
+    const selected = available.find(item => item.id === project);
+    if (selected) return show(projectDetail, selected);
+  }
+  return show(inbox);
 }
 const screens = { inbox, projects, drafts };
 navigation.addEventListener("click", event => {

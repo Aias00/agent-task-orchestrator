@@ -14,7 +14,7 @@ ato serve --config server.json --automation-config automation.json
 
 本机操作员可用 `principal-put` 和 `member-put` 按项目授予权限。前者接受 `id`、`kind`（`human` 或 `service`）和 `active`。后者接受 `request_id` 及 `member` 对象，其字段包括 `project_id`、`principal`、`role` 和 `active`。网络主体还须列在任务服务器或控制器的认证配置里。集群从该配置的 `stdio_principal` 读取 CLI 操作主体。首次建立集群项目时，先 provision 该人类主体，再用 `bootstrap --input project.json` 提供 `request_id`、`name` 和 `repositories`。
 
-撤销待执行工作可停用原执行主体或项目成员关系、暂停规则、移除 webhook 来源或收回仓库授权。配置文件的变更随服务重启生效。以 `ato automation drain` 排空受理入口，再用 `ato automation disable` 关闭协作写入。`--retain-unresolved` 显式保留尚待对账的意图。任务和协作历史始终可按原标识读取。
+撤销待执行工作可停用执行主体或项目成员关系、暂停规则、移除 webhook 来源、撤销委托或收回仓库授权。配置文件的变更随服务重启生效。以 `ato automation drain` 排空受理入口，再用 `ato automation disable` 关闭协作写入。`--retain-unresolved` 显式保留尚待对账的意图。任务和协作历史始终可按原标识读取。
 
 ## 规则和触发
 
@@ -57,7 +57,7 @@ ato serve --config server.json --automation-config automation.json
 }
 ```
 
-以本仓库的 [任务规格](cli-and-spec.md) 填写实际 `template`。集群的独立任务还要固定 `node`。默认发起主体为规则管理员。`run_as` 可显式指定另一名当前项目的服务主体。定时或手动投递必须以该主体认证。外部调度器负责计算时区、夏令时以及唯一的计划时刻，每次调用提交 RFC 3339 UTC 时刻和已发布规则版本。重试沿用原计划时刻。超出允许窗口或规则到期后的计划会留下跳过回执。
+以本仓库的 [任务规格](cli-and-spec.md) 填写实际 `template`。集群的独立任务还要固定 `node`。默认发起主体为规则管理员。`run_as` 可显式指定另一名当前项目的服务主体。服务配置的 `trigger_delegations` 必须列出对应的 `publisher`、`executor`、`repository` 和 `action`，例如 `{"publisher":"@local","executor":"scheduler","repository":"demo","action":"create"}`。规则记录两名主体，调度前重查委托和权限。定时或手动投递必须以该主体认证。外部调度器负责计算时区、夏令时以及唯一的计划时刻，每次调用提交 RFC 3339 UTC 时刻和已发布规则版本。重试沿用原计划时刻。超出允许窗口或规则到期后的计划会留下跳过回执。
 
 ```sh
 curl -X POST "$ATO_URL/api/v1/projects/$PROJECT/trigger-rules/daily/deliveries" \
@@ -65,7 +65,7 @@ curl -X POST "$ATO_URL/api/v1/projects/$PROJECT/trigger-rules/daily/deliveries" 
   -d '{"delivery":{"source":"schedule","version":1,"occurrence_at":"2026-12-31T08:00:00Z"}}'
 ```
 
-手动规则用 `source: manual`，触发时提供独立 `delivery_id` 或 HTTP `Idempotency-Key`。提醒规则用 `action: remind` 和 `issue_id`，按当前指派人写入提醒与时间线。续办规则用 `action: resume`，另需绑定事项的主任务 `root_task_id`。只有原生任务权威确认可续办时才启动，持久 STOP、待人工和执行未知会在回执说明。提醒和续办可以配置 `merge_seconds`，原投递和每条合并回执都可追到同一条受理记录。
+手动规则用 `source: manual`，触发时提供独立 `delivery_id` 或 HTTP `Idempotency-Key`。提醒规则用 `action: remind` 和 `issue_id`，按当前指派人写入提醒与时间线。续办规则用 `action: resume`，另需绑定事项的主任务 `root_task_id`。只有原生任务权威确认可续办时才启动，持久 STOP、待人工和执行未知会在回执说明。提醒可用 `merge_seconds` 合并到同一事项、同一接收人的已受理提醒。每条合并回执都可追到原提醒。续办可与同一规则版本和主任务的未决投递合并。原生任务绑定及恢复条件由执行的那条投递核验。
 
 更新规则时使用当前 `expected_version`。暂停或撤销只需在 `rule` 内提供 `id` 和 `state`（`paused` 或 `revoked`）。恢复时重新发布完整规则。API 和 MCP 服务会推进已保存的触发，单次 CLI 调用可另执行 `ato automation advance`。
 

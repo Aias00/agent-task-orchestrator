@@ -178,7 +178,7 @@ function triggerPanel(project) {
     for (const rule of data.items) {
       const item = path + "/" + enc(rule.id);
       const receipts = el("div");
-      const card = el("article", "", el("h3", rule.id), el("p", [rule.action, rule.source, rule.state, "v" + rule.version].join(" · ")));
+      const card = el("article", "", el("h3", rule.id), el("p", [rule.action, rule.source, rule.state, "v" + rule.version, rule.publisher, rule.executor].join(" · ")));
       const read = async () => {
         const rows = await request(item + "/deliveries");
         receipts.replaceChildren(...((rows || []).map(row => el("div", "", el("p", [row.id, row.state, row.reason,
@@ -199,7 +199,9 @@ function triggerPanel(project) {
         const editable = {...rule, state: "active"};
         delete editable.version;
         delete editable.template_sha256;
-        card.append(group("发布规则新版本", edit(editable, rule.version)));
+        delete editable.publisher;
+        delete editable.executor;
+        card.append(group("发布规则新版本", edit(editable, rule.version, rule.executor === rule.publisher ? "" : rule.executor)));
       }
       output.append(card);
     }
@@ -209,9 +211,9 @@ function triggerPanel(project) {
     await request(path, {method: "POST", requestID, body: {rule, expected_version, run_as: run_as || undefined}});
     await page();
   };
-  const edit = (rule, version) => form([
+  const edit = (rule, version, executor = "") => form([
     field("规则 JSON", "rule", JSON.stringify(rule, null, 2), "textarea"),
-    field("发起服务主体（留空为当前用户）", "run_as", "", "text", false),
+    field("发起服务主体（留空为当前用户）", "run_as", executor, "text", false),
   ], "发布", (f, k) => save(JSON.parse(f.get("rule")), version, f.get("run_as"), k));
   details.append(output);
   if (writable) details.append(group("新建规则", edit({state: "active", source: "manual", action: "create"}, 0)));
@@ -275,8 +277,10 @@ function resourcePanel(project, target) {
       const card = el("article", "", el("h3", resource.preview || resource.id),
         el("p", [resource.repository, resource.base_commit, resource.sha256, resource.revoked && "已撤销"].filter(Boolean).join(" · ")),
         group("快照清单", ...((resource.files || []).map(f => el("p", [f.path, f.deleted ? "删除" : f.sha256].join(" · "))))));
-      if (target && !resource.revoked) card.append(environmentPanel(item, resource, target));
-      if (!target && writable && !resource.revoked) card.append(form([], "撤销快照", async (_, requestID) => {
+      if (target && resource.repository === target.repo && resource.nodes.includes(target.node)) {
+        card.append(environmentPanel(item, resource, target));
+      }
+      if (!target && writable) card.append(form([], resource.revoked ? "重试清理" : "撤销快照", async (_, requestID) => {
         await request(item + "/revoke", {method: "POST", requestID});
         await page();
       }));
@@ -285,32 +289,45 @@ function resourcePanel(project, target) {
     if (resources.has_more) more(output, () => page(resources.next_cursor));
   };
   details.append(output);
-  if (writable && !target) details.append(group("捕获快照", form([
-    select("仓库", "repo", (project.repositories || []).map(r => [r, r])),
-    field("所选路径，每行一项", "paths", "", "textarea", false), field("预览声明名称", "preview", "", "text", false),
-  ], "捕获", async (f, requestID) => {
-    await request(path, {method: "POST", requestID, body: {
-      repo: f.get("repo"), paths: lines(f.get("paths")), nodes: ["local"], preview: f.get("preview") || undefined,
-    }});
-    await page();
-  })));
+  if (writable && !target && project.repositories?.length) {
+    const repo = select("仓库", "repo", project.repositories.map(r => [r, r]));
+    const node = select("执行节点", "node", []);
+    const editor = form([repo, node, field("所选路径，每行一项", "paths", "", "textarea", false),
+      field("预览声明名称", "preview", "", "text", false)], "捕获", async (f, requestID) => {
+      if (!f.get("node")) throw new Error("请选择可用节点。");
+      await request(path, {method: "POST", requestID, body: {
+        repo: f.get("repo"), paths: lines(f.get("paths")), nodes: [f.get("node")], preview: f.get("preview") || undefined,
+      }});
+      await page();
+    });
+    const loadNodes = async () => {
+      const selected = editor.elements.repo.value;
+      editor.elements.node.replaceChildren();
+      const ids = await request(projectPath(project.id) + "/resource-nodes" + query({repo: selected}));
+      if (editor.elements.repo.value !== selected) return;
+      for (const id of ids) editor.elements.node.add(new Option(id, id));
+    };
+    editor.elements.repo.addEventListener("change", () => run(loadNodes));
+    details.append(onOpen(group("捕获快照", editor), loadNodes));
+  }
   return onOpen(details, page);
 }
 
 function environmentPanel(path, resource, target) {
   const env = path + "/environments/" + enc(target.task);
-  const args = {node: resource.nodes[0], child_task_id: target.child || undefined};
+  const args = {node: target.node, child_task_id: target.child || undefined};
   const result = el("div");
   const showState = r => result.replaceChildren(el("p", [r.state, r.node, r.failure, r.expires_at].filter(Boolean).join(" · ")));
   const panel = el("div", "", button("读取环境状态", async () => showState(await request(env + query(args)))), result);
   if (writable) {
     for (const [action, label] of [["prepare", "准备"], ["start", "启动"], ["stop", "停止"], ["cleanup", "清理"]]) {
+      if (resource.revoked && (action === "prepare" || action === "start")) continue;
       panel.append(form([], label, async (_, requestID) => {
         showState(await request(env, {method: "POST", requestID, body: {...args, action}}));
       }));
     }
   }
-  if (resource.preview) panel.append(form([field("预览文件", "path", "index.html")], "读取预览内容", async f => {
+  if (resource.preview && !resource.revoked) panel.append(form([field("预览文件", "path", "index.html")], "读取预览内容", async f => {
     const data = await request(env + "/content" + query({...args, path: f.get("path")}));
     const bytes = Uint8Array.from(atob(data.data || ""), c => c.charCodeAt(0));
     result.replaceChildren(el("p", data.content_type), el("pre", new TextDecoder().decode(bytes)));

@@ -219,6 +219,15 @@ func (g *Gateway) dispatchWorkbench(ctx context.Context, c ports.Caller, op port
 		return a.Attachment(ctx, c, q.ID, q.Attachment)
 	case catalog.IssueRelate:
 		return a.RelateIssue(ctx, c, q.mutation(), q.Related)
+	case catalog.IssueSubscription:
+		return a.IssueSubscription(ctx, c, q.ID)
+	case catalog.IssueSubscribe:
+		if q.Active == nil {
+			break
+		}
+		return a.SetIssueSubscription(ctx, c, q.ID, q.Key, *q.Active)
+	case catalog.IssueSubscriptionEvents:
+		return a.SubscribedIssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
 	case catalog.IssueTimeline:
 		return a.IssueTimeline(ctx, c, q.ID, q.Cursor, q.Limit)
 	case catalog.IssueLinks:
@@ -279,6 +288,9 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 				return nil, contract.Error(ports.ErrUsage, nil)
 			}
 		}
+		if q.Operation == ports.OpAccept && (args["product_id"] == nil || args["run_id"] == nil) {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
 		if err := a.AuthorizeIssueAction(ctx, c, q.ID, target, q.Operation); err != nil {
 			return nil, err
 		}
@@ -308,6 +320,12 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 			effect.Task, effect.Run, effect.State, effect.Command = receipt.Task.ID, receipt.RunID, receipt.State, receipt.Command
 			if product, ok := args["product_id"].(string); ok {
 				effect.Product = ports.ProductID(product)
+				if effect.Run == nil {
+					if run, ok := args["run_id"].(string); ok {
+						bound := ports.RunID(run)
+						effect.Run = &bound
+					}
+				}
 			}
 		}
 		if !contract.ValidID(string(effect.Task), "task") || effect.State == "" || q.Child != nil && effect.Task != *q.Child {
@@ -392,13 +410,18 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 			if json.Unmarshal(result.Data, &page) != nil || page.Runs == nil {
 				return nil, contract.Error(ports.ErrInvalidEvidence, nil)
 			}
-			id := q.Root
-			if q.Child != nil {
-				id = *q.Child
+			binding, err := a.Tasks.AuthorizeTask(authorized, c, target, ports.OpEvidence)
+			if err != nil {
+				return nil, err
 			}
+			ref, err := a.IssueWorkerAgent(ctx, c, q.ID, q.Root, binding.ChildName)
+			if err != nil {
+				return nil, err
+			}
+			id := binding.ID
 			runs := make([]insightRun, 0, len(page.Runs))
 			for _, run := range page.Runs {
-				runs = append(runs, g.insightRun(run, q.ID, id))
+				runs = append(runs, g.insightRun(run, q.ID, id, ref))
 			}
 			return map[string]any{"task_id": id, "runs": runs, "next_cursor": page.Next}, nil
 		}

@@ -23,6 +23,7 @@ type SourceRef struct {
 }
 
 type InputAddRequest struct {
+	ExpectedProduct *AcceptanceBinding // Internal fence for inputs attached to a standalone repair.
 	Mutation
 	Text      string
 	Materials []MaterialRef

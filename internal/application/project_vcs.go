@@ -105,6 +105,21 @@ func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.Reques
 	if err := a.vcsAuthorize(ctx, c, s, r, true); err != nil {
 		return out, err
 	}
+	input := []any{s, number, r.Binding()}
+	var prior *ports.VCSReceipt
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := a.vcsAllowed(tx, c, s, r, true); err != nil {
+			return err
+		}
+		prior, _, err = readProjectRequest[ports.VCSReceipt](tx, c, key, "vcs.bind", input)
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	if prior != nil {
+		return *prior, nil
+	}
 	f, err := r.Inspect(ctx, s, number)
 	if err != nil {
 		return out, err
@@ -116,7 +131,7 @@ func (a *Projects) BindVCS(ctx context.Context, c ports.Caller, key ports.Reques
 		if err := a.vcsAllowed(tx, c, s, r, true); err != nil {
 			return err
 		}
-		out, err = projectRequest(tx, c, key, "vcs.bind", []any{s, number, r.Binding()}, func() (ports.VCSReceipt, error) {
+		out, err = projectRequest(tx, c, key, "vcs.bind", input, func() (ports.VCSReceipt, error) {
 			id, err := contract.NewID("request")
 			if err != nil {
 				return ports.VCSReceipt{}, err

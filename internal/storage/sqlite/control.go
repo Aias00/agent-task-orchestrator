@@ -203,7 +203,7 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 }
 
 func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord, req ports.AcceptRequest) (out ports.ControlReceipt, err error) {
-	if req.Binding != nil || len(req.Note) > 64*1024 || s.codec == nil {
+	if len(req.Note) > 64*1024 || s.codec == nil {
 		return out, record.Error(ports.ErrUsage)
 	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
@@ -213,6 +213,10 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 			return e
 		}
 		if t.Product == nil || expected.Product == nil || t.Product.ID != expected.Product.ID || t.active == nil {
+			return record.Error(ports.ErrProductChanged)
+		}
+		if req.Binding != nil && (req.Binding.ProductID != t.Product.ID || req.Binding.RunID != *t.active ||
+			req.Binding.RunID != t.Product.Run.RunID) {
 			return record.Error(ports.ErrProductChanged)
 		}
 		if t.Stop || t.Summary.State != "completed" || t.LegacyAdvisoryCompletion {

@@ -3,40 +3,43 @@ package catalog
 import "github.com/Aias00/agent-task-orchestrator/internal/ports"
 
 const (
-	WorkspaceList    ports.Operation = "workspace_list"
-	WorkspaceCreate  ports.Operation = "workspace_create"
-	ProjectList      ports.Operation = "project_list"
-	ProjectCreate    ports.Operation = "project_create"
-	ProjectMembers   ports.Operation = "project_members"
-	ProjectMember    ports.Operation = "project_member"
-	ProjectInsights  ports.Operation = "project_insights"
-	IssueFind        ports.Operation = "issue_find"
-	IssueGet         ports.Operation = "issue_get"
-	IssueCreate      ports.Operation = "issue_create"
-	IssueUpdate      ports.Operation = "issue_update"
-	IssueBatch       ports.Operation = "issue_batch"
-	IssueAssign      ports.Operation = "issue_assign"
-	IssueShare       ports.Operation = "issue_share"
-	IssueComment     ports.Operation = "issue_comment"
-	IssueAttachment  ports.Operation = "issue_attachment"
-	IssueRelate      ports.Operation = "issue_relate"
-	IssueTimeline    ports.Operation = "issue_timeline"
-	IssueInsights    ports.Operation = "issue_insights"
-	IssueLinks       ports.Operation = "issue_links"
-	IssueLink        ports.Operation = "issue_link"
-	IssueDispatch    ports.Operation = "issue_dispatch"
-	IssueDispatchGet ports.Operation = "issue_dispatch_get"
-	IssueTaskRead    ports.Operation = "issue_task_read"
-	IssueTaskAct     ports.Operation = "issue_task_act"
-	DraftList        ports.Operation = "draft_list"
-	DraftSave        ports.Operation = "draft_save"
-	DraftPublish     ports.Operation = "draft_publish"
-	TemplateList     ports.Operation = "template_list"
-	TemplateSave     ports.Operation = "template_save"
-	ViewList         ports.Operation = "issue_view_list"
-	ViewSave         ports.Operation = "issue_view_save"
-	PersonalInbox    ports.Operation = "personal_inbox"
-	InboxSnooze      ports.Operation = "inbox_snooze"
+	WorkspaceList           ports.Operation = "workspace_list"
+	WorkspaceCreate         ports.Operation = "workspace_create"
+	ProjectList             ports.Operation = "project_list"
+	ProjectCreate           ports.Operation = "project_create"
+	ProjectMembers          ports.Operation = "project_members"
+	ProjectMember           ports.Operation = "project_member"
+	ProjectInsights         ports.Operation = "project_insights"
+	IssueFind               ports.Operation = "issue_find"
+	IssueGet                ports.Operation = "issue_get"
+	IssueCreate             ports.Operation = "issue_create"
+	IssueUpdate             ports.Operation = "issue_update"
+	IssueBatch              ports.Operation = "issue_batch"
+	IssueAssign             ports.Operation = "issue_assign"
+	IssueShare              ports.Operation = "issue_share"
+	IssueComment            ports.Operation = "issue_comment"
+	IssueAttachment         ports.Operation = "issue_attachment"
+	IssueRelate             ports.Operation = "issue_relate"
+	IssueTimeline           ports.Operation = "issue_timeline"
+	IssueSubscription       ports.Operation = "issue_subscription"
+	IssueSubscribe          ports.Operation = "issue_subscribe"
+	IssueSubscriptionEvents ports.Operation = "issue_subscription_events"
+	IssueInsights           ports.Operation = "issue_insights"
+	IssueLinks              ports.Operation = "issue_links"
+	IssueLink               ports.Operation = "issue_link"
+	IssueDispatch           ports.Operation = "issue_dispatch"
+	IssueDispatchGet        ports.Operation = "issue_dispatch_get"
+	IssueTaskRead           ports.Operation = "issue_task_read"
+	IssueTaskAct            ports.Operation = "issue_task_act"
+	DraftList               ports.Operation = "draft_list"
+	DraftSave               ports.Operation = "draft_save"
+	DraftPublish            ports.Operation = "draft_publish"
+	TemplateList            ports.Operation = "template_list"
+	TemplateSave            ports.Operation = "template_save"
+	ViewList                ports.Operation = "issue_view_list"
+	ViewSave                ports.Operation = "issue_view_save"
+	PersonalInbox           ports.Operation = "personal_inbox"
+	InboxSnooze             ports.Operation = "inbox_snooze"
 )
 
 var workbench = []struct {
@@ -62,6 +65,9 @@ var workbench = []struct {
 	{Route{"POST", "/api/v1/issues/{issue_id}/comments", IssueComment}, "issue_id revision text mentions attachments", "Record a discussion comment and immutable text attachments.", true},
 	{Route{"GET", "/api/v1/issues/{issue_id}/attachments/{attachment_id}", IssueAttachment}, "issue_id attachment_id", "Read a permitted immutable attachment.", false},
 	{Route{"POST", "/api/v1/issues/{issue_id}/relationships", IssueRelate}, "issue_id revision related_issue_id", "Relate two visible issues.", true},
+	{Route{"GET", "/api/v1/issues/{issue_id}/subscription", IssueSubscription}, "issue_id", "Read the caller's issue subscription.", false},
+	{Route{"POST", "/api/v1/issues/{issue_id}/subscription", IssueSubscribe}, "issue_id active", "Enable or cancel the caller's issue subscription.", true},
+	{Route{"GET", "/api/v1/issues/{issue_id}/subscription/events", IssueSubscriptionEvents}, "issue_id cursor limit", "Read currently authorized subscribed issue events.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}/timeline", IssueTimeline}, "issue_id cursor limit", "Page through authorized issue events.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}/insights", IssueInsights}, "issue_id agent run_id", "Read authorized issue execution and usage.", false},
 	{Route{"GET", "/api/v1/issues/{issue_id}/task-links", IssueLinks}, "issue_id", "List authorized task links.", false},
@@ -87,7 +93,7 @@ func init() {
 		scope := ports.ScopeRead
 		if entry.mutation {
 			scope = ports.ScopeControl
-			if op == IssueTaskAct {
+			if op == IssueTaskAct || op == IssueSubscribe {
 				scope = ports.ScopeRead
 			}
 			if op != IssueBatch {

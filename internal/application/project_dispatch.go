@@ -292,33 +292,39 @@ func (a *Projects) DispatchProjectIntent(ctx context.Context, id ports.DispatchI
 		}
 		current := d.Request.ExpectedNodeInstances[*agent.Node]
 		if current != "" && current != agent.Instance {
-			return a.finishDispatch(ctx, d, nil, api(ports.ErrBindingChanged))
+			return a.finishDispatch(ctx, d, nil, api(ports.ErrBindingChanged), !d.Issued)
 		}
 		d.Request.ExpectedNodeInstances[*agent.Node] = agent.Instance
 	}
 	if d.Issued {
 		task, err := a.Tasks.Lookup(call, d.Caller, d.Request)
 		if err != nil || task != nil {
-			return a.finishDispatch(ctx, d, task, err)
+			return a.finishDispatch(ctx, d, task, err, false)
 		}
 	}
 	err = a.Repository.Read(call, func(tx ports.ProjectReadTx) error { return a.dispatchAllowed(tx, d) })
 	if err != nil {
-		return a.finishDispatch(ctx, d, nil, err)
+		return a.finishDispatch(ctx, d, nil, err, true)
 	}
 	repo, err := a.Tasks.Prepare(call, d.Caller, d.Request.SpecSource)
 	if err != nil {
-		return a.finishDispatch(ctx, d, nil, err)
+		return a.finishDispatch(ctx, d, nil, err, true)
 	}
 	issued, err := a.markIssued(call, d, repo)
 	if err != nil {
-		return a.finishDispatch(ctx, d, nil, err)
+		return a.finishDispatch(ctx, d, nil, err, true)
 	}
 	receipt, err := a.Tasks.Submit(call, d.Caller, issued.Request)
 	if err != nil {
-		return a.finishDispatch(ctx, issued, nil, err)
+		if definitiveDispatchDenial(err) {
+			binding, lookupErr := a.Tasks.Lookup(call, d.Caller, issued.Request)
+			if lookupErr == nil {
+				return a.finishDispatch(ctx, issued, binding, err, binding == nil)
+			}
+		}
+		return a.finishDispatch(ctx, issued, nil, err, false)
 	}
-	return a.finishDispatch(ctx, issued, &receipt.Task, nil)
+	return a.finishDispatch(ctx, issued, &receipt.Task, nil, false)
 }
 
 func dispatchErrorCode(err error) ports.ErrorCode {
@@ -335,7 +341,7 @@ func definitiveDispatchDenial(err error) bool {
 		isCode(err, ports.ErrUnsupportedVersion) || isCode(err, ports.ErrInvalidJSON) || isCode(err, ports.ErrHostGitScopeUnsupported) || isCode(err, ports.ErrStopped)
 }
 
-func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIntent, binding *ports.TaskBinding, cause error) (out ports.DispatchReceipt, err error) {
+func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIntent, binding *ports.TaskBinding, cause error, confirmedAbsent bool) (out ports.DispatchReceipt, err error) {
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	err = a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
@@ -354,6 +360,9 @@ func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIn
 			if err != nil {
 				return err
 			}
+		case confirmedAbsent && definitiveDispatchDenial(cause):
+			current.Receipt.State = ports.DispatchDenied
+			current.Receipt.Failure = dispatchErrorCode(cause)
 		case current.Issued:
 			current.Receipt.State = ports.DispatchUnknown
 			current.Receipt.Failure = dispatchErrorCode(cause)
@@ -362,9 +371,6 @@ func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIn
 				return err
 			}
 			current.LeaseUntil = now.Add(dispatchRetry)
-		case definitiveDispatchDenial(cause):
-			current.Receipt.State = ports.DispatchDenied
-			current.Receipt.Failure = dispatchErrorCode(cause)
 		default:
 			current.Receipt.State = ports.DispatchPending
 			current.Receipt.Failure = dispatchErrorCode(cause)
@@ -461,4 +467,38 @@ func (a *Projects) IssueDispatchDetail(ctx context.Context, c ports.Caller, issu
 	out.Actor, out.Purpose, out.Repository = intent.Caller.Principal, intent.Purpose, intent.Request.RepoAlias
 	out.Agents, out.Plan, out.Continuation = intent.Agents, intent.Plan, intent.Continuation
 	return out, nil
+}
+
+// IssueWorkerAgent reads the selected worker revision frozen by the original
+// native admission. Changes to the pool do not rewrite attribution.
+func (a *Projects) IssueWorkerAgent(ctx context.Context, c ports.Caller, issue ports.IssueID, root ports.TaskID, child string) (out *ports.TeamRef, err error) {
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		visible, err := a.AuthorizeIssueIn(tx, c, issue, ports.IssueRead)
+		if err != nil || visible.Role == ports.ProjectGuest {
+			return err
+		}
+		link, err := tx.PrimaryLink(a.Repository.Control(), root)
+		if err != nil || link.Issue != issue || !contract.ValidID(string(link.RequestKey), "dispatch") {
+			return err
+		}
+		intent, err := tx.Dispatch(ports.DispatchID(link.RequestKey))
+		if err != nil {
+			if isCode(err, ports.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if intent.Receipt.Root != root || intent.Receipt.Issue != issue || intent.Receipt.State != ports.DispatchAccepted {
+			return api(ports.ErrBindingChanged)
+		}
+		for _, selected := range intent.Agents {
+			if selected.Child == child && selected.Reviewer == "" && selected.Role == ports.ProcessWorker {
+				ref := selected.Agent
+				out = &ref
+				break
+			}
+		}
+		return nil
+	})
+	return out, err
 }

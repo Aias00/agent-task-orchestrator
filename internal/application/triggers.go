@@ -24,7 +24,7 @@ type TriggerAdminRequest struct {
 
 func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q TriggerAdminRequest, binding ports.SHA256) (out ports.TriggerRule, err error) {
 	r := &q.Rule
-	if !contract.ValidAlias(r.ID) || r.Version != 0 || r.TemplateSHA != "" || q.Expected < 0 ||
+	if !contract.ValidAlias(r.ID) || r.Version != 0 || r.TemplateSHA != "" || r.Publisher != "" || r.Executor != "" || q.Expected < 0 ||
 		!slices.Contains([]string{"active", "paused", "revoked"}, r.State) {
 		return out, api(ports.ErrUsage)
 	}
@@ -60,7 +60,7 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 			if q.RunAs != "" && q.RunAs != caller.Principal {
 				actor = ports.Caller{Principal: q.RunAs, Origin: ports.OriginREST, Authority: caller.Authority}
 				p, err := a.principal(tx, actor)
-				if err != nil || p.Kind != ports.ServicePrincipal {
+				if err != nil || p.Kind != ports.ServicePrincipal || !a.triggerDelegated(caller, actor, *r) {
 					return out, api(ports.ErrForbidden)
 				}
 			}
@@ -72,8 +72,12 @@ func (a *Projects) PutTriggerRule(ctx context.Context, caller ports.Caller, q Tr
 					return out, err
 				}
 			}
+			if err := a.triggerRepo(tx, caller, *r); err != nil {
+				return out, err
+			}
 			r.Version = q.Expected + 1
-			return *r, tx.InsertTriggerVersion(ports.TriggerVersion{Rule: *r, Caller: actor, SourceBinding: binding})
+			r.Publisher, r.Executor = caller.Principal, actor.Principal
+			return *r, tx.InsertTriggerVersion(ports.TriggerVersion{Rule: *r, Caller: actor, Publisher: caller, SourceBinding: binding})
 		})
 		return err
 	})
@@ -128,6 +132,11 @@ func validateTriggerRule(r *ports.TriggerRule, authority ports.Authority, bindin
 		return api(ports.ErrUsage)
 	}
 	return nil
+}
+
+func (a *Projects) triggerDelegated(publisher, actor ports.Caller, r ports.TriggerRule) bool {
+	return publisher.Principal == actor.Principal ||
+		a.TriggerDelegationCurrent != nil && a.TriggerDelegationCurrent(publisher, actor, r.Repository, r.Action)
 }
 
 func (a *Projects) triggerRepo(tx ports.ProjectReadTx, caller ports.Caller, r ports.TriggerRule) error {
@@ -292,8 +301,15 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 				out.State, out.Reason = "skipped", reason
 			}
 		}
-		if out.State == "pending" && v.Rule.MergeSeconds > 0 {
-			out.MergedInto, err = tx.MergeableTrigger(project, rule, v.Rule.Version, now.Add(-time.Duration(v.Rule.MergeSeconds)*time.Second))
+		if out.State == "pending" && v.Rule.Action == "create" {
+			if err := a.queueTriggerIssue(tx, v, &out); err != nil {
+				return err
+			}
+		}
+		if out.State == "pending" && v.Rule.Action == "resume" && v.Rule.MergeSeconds > 0 {
+			out.MergedInto, err = tx.MergeableTrigger(project, rule, v.Rule.Version,
+				ports.TriggerMergeTarget{Issue: v.Rule.Issue, Root: v.Rule.Root},
+				now.Add(-time.Duration(v.Rule.MergeSeconds)*time.Second), now)
 			if err != nil {
 				return err
 			}
@@ -301,12 +317,7 @@ func (a *Projects) admitTrigger(ctx context.Context, caller *ports.Caller, proje
 				out.State = "merged"
 			}
 		}
-		if out.State == "pending" && v.Rule.Action == "create" {
-			if err := a.queueTriggerIssue(tx, v, &out); err != nil {
-				return err
-			}
-		}
-		return tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: out, Digest: digest})
+		return tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: out, Digest: digest, MergeRoot: v.Rule.Root})
 	})
 	return out, err
 }
@@ -337,7 +348,20 @@ func (a *Projects) triggerGate(tx ports.ProjectReadTx, v ports.TriggerVersion, r
 		!now.Before(r.Delivery.Occurrence.Add(time.Duration(v.Rule.WindowSeconds)*time.Second))) {
 		return "outside_window", nil
 	}
-	err = a.triggerRepo(tx, v.Caller, v.Rule)
+	publisher := v.Publisher
+	if publisher.Principal == "" {
+		publisher = v.Caller
+	}
+	err = a.projectRole(tx, publisher, r.Project, ports.IssueAdmin)
+	if err == nil {
+		err = a.triggerRepo(tx, publisher, v.Rule)
+	}
+	if err == nil && !a.triggerDelegated(publisher, v.Caller, v.Rule) {
+		err = api(ports.ErrForbidden)
+	}
+	if err == nil {
+		err = a.triggerRepo(tx, v.Caller, v.Rule)
+	}
 	if accessDenied(err) {
 		return "authorization_revoked", nil
 	}
@@ -535,6 +559,18 @@ func (a *Projects) recordWake(tx ports.ProjectWriteTx, v ports.TriggerVersion, d
 			return err
 		}
 		if err == nil {
+			if v.Rule.MergeSeconds > 0 {
+				r := &d.Receipt
+				r.MergedInto, err = tx.MergeableTrigger(r.Project, r.Rule, r.Version, ports.TriggerMergeTarget{Issue: issue.ID, Recipient: issue.Assignee},
+					r.At.Add(-time.Duration(v.Rule.MergeSeconds)*time.Second), r.At)
+				if err != nil {
+					return err
+				}
+				if r.MergedInto != "" {
+					r.State, r.Reason = "merged", ""
+					return tx.UpdateTriggerRecord(*d)
+				}
+			}
 			d.Receipt.State, d.Receipt.Reason, d.Receipt.Recipient = "accepted", "", issue.Assignee
 			if err := tx.AppendEvent(ports.IssueEvent{Issue: issue.ID, Revision: issue.Revision, Actor: v.Caller.Principal,
 				Kind: "issue.automation_wakeup", At: now.UTC(), To: issue.Assignee, Reason: string(d.Receipt.ID)}); err != nil {

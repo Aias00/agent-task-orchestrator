@@ -63,23 +63,11 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 		if !slices.Contains(project.Repositories, q.Repository) {
 			return api(ports.ErrForbidden)
 		}
-		repo, err := a.resourceRepository(ctx, caller, q.Repository, ports.OpProjectResourceCapture)
-		if err != nil {
+		if err := a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceCapture, q.Repository, q.Nodes, nil); err != nil {
 			return err
 		}
 		out, err = projectRequest(tx, caller, key, "resource.capture", q, func() (ports.ProjectResource, error) {
-			var declaration ports.SHA256
-			for _, node := range q.Nodes {
-				digest, err := a.ResourceNode.Declaration(node, q.Repository, q.Preview)
-				if err != nil {
-					return out, err
-				}
-				if declaration != "" && digest != declaration {
-					return out, api(ports.ErrBindingChanged)
-				}
-				declaration = digest
-			}
-			snapshot, err := a.ResourceNode.Capture(ctx, repo, q.Paths)
+			repo, declaration, snapshot, err := a.captureResource(ctx, caller, q)
 			if err != nil {
 				return out, err
 			}
@@ -109,6 +97,69 @@ func (a *Projects) CaptureResource(ctx context.Context, caller ports.Caller, key
 	return
 }
 
+func (a *Projects) captureResource(ctx context.Context, caller ports.Caller, q ports.CaptureProjectResource) (repo ports.Repository, declaration ports.SHA256, snapshot ports.ResourceSnapshot, err error) {
+	if placement, ok := a.ResourceNode.(ports.PlacedProjectResources); ok {
+		return placement.CapturePlacement(ctx, caller, q)
+	}
+	local, ok := a.ResourceNode.(ports.LocalProjectResourceNode)
+	if !ok {
+		return repo, "", snapshot, api(ports.ErrUnsupportedCapability)
+	}
+	repo, err = a.resourceRepository(ctx, caller, q.Repository, ports.OpProjectResourceCapture)
+	if err != nil {
+		return
+	}
+	for _, node := range q.Nodes {
+		digest, e := local.Declaration(node, q.Repository, q.Preview)
+		if e != nil {
+			return repo, "", snapshot, e
+		}
+		if declaration != "" && digest != declaration {
+			return repo, "", snapshot, api(ports.ErrBindingChanged)
+		}
+		declaration = digest
+	}
+	snapshot, err = local.Capture(ctx, repo, q.Paths)
+	return
+}
+
+func (a *Projects) checkResourcePlacement(ctx context.Context, caller ports.Caller, op ports.Operation, alias ports.RepoAlias, nodes []ports.NodeID, expected *ports.Repository) error {
+	if placement, ok := a.ResourceNode.(ports.PlacedProjectResources); ok {
+		for _, node := range nodes {
+			if err := placement.CheckPlacement(ctx, caller, op, alias, node); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	repo, err := a.resourceRepository(ctx, caller, alias, op)
+	if err == nil && expected != nil && repo != *expected {
+		return api(ports.ErrBindingChanged)
+	}
+	return err
+}
+
+func (a *Projects) ResourceNodes(ctx context.Context, caller ports.Caller, project ports.ProjectID, alias ports.RepoAlias) (out []ports.NodeID, err error) {
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		if err := a.projectRole(tx, caller, project, ports.IssueRead); err != nil {
+			return err
+		}
+		if err := checkProjectRepo(tx, project, alias); err != nil {
+			return err
+		}
+		if placement, ok := a.ResourceNode.(ports.PlacedProjectResources); ok {
+			out, err = placement.ResourceNodes(ctx, caller, alias)
+			return err
+		}
+		if _, err := a.resourceRepository(ctx, caller, alias, ports.OpProjectResourceList); err != nil {
+			return err
+		}
+		out = []ports.NodeID{"local"}
+		return nil
+	})
+	return
+}
+
 func (a *Projects) ProjectResources(ctx context.Context, caller ports.Caller, project ports.ProjectID,
 	cursor string, size int) (out ports.ProjectPage[ports.ProjectResource], err error) {
 	limit, err := pageLimit(size)
@@ -128,8 +179,8 @@ func (a *Projects) ProjectResources(ctx context.Context, caller ports.Caller, pr
 			}
 			for _, row := range rows {
 				after = row.Summary.ID
-				repo, err := a.resourceRepository(ctx, caller, row.Summary.Repository, ports.OpProjectResourceList)
-				if accessDenied(err) || err == nil && repo != row.Repo {
+				err := a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceList, row.Summary.Repository, row.Summary.Nodes, &row.Repo)
+				if accessDenied(err) || isCode(err, ports.ErrBindingChanged) {
 					continue
 				}
 				if err != nil {
@@ -161,12 +212,8 @@ func (a *Projects) RevokeResource(ctx context.Context, caller ports.Caller, key 
 		if err != nil {
 			return err
 		}
-		allowed, err := a.resourceRepository(ctx, caller, resource.Summary.Repository, ports.OpProjectResourceRevoke)
-		if err != nil {
+		if err := a.checkResourcePlacement(ctx, caller, ports.OpProjectResourceRevoke, resource.Summary.Repository, resource.Summary.Nodes, &resource.Repo); err != nil {
 			return err
-		}
-		if allowed != resource.Repo {
-			return api(ports.ErrBindingChanged)
 		}
 		revoked = resource
 		revoked.Summary.Revoked = true
@@ -183,7 +230,7 @@ func (a *Projects) RevokeResource(ctx context.Context, caller ports.Caller, key 
 }
 
 func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectReadTx, caller ports.Caller, target ports.ResourceTarget,
-	op ports.Operation, teardown bool) (resource ports.StoredProjectResource, err error) {
+	op ports.Operation, teardown bool, placement **ports.NodeBinding) (resource ports.StoredProjectResource, err error) {
 	if a.Tasks == nil || a.ResourceNode == nil {
 		return resource, api(ports.ErrUnsupportedCapability)
 	}
@@ -214,18 +261,20 @@ func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectRe
 	if issue.Issue.Project != target.Project {
 		return resource, api(ports.ErrNotFound)
 	}
-	allowed, err := a.resourceRepository(ctx, caller, resource.Summary.Repository, op)
-	if err != nil {
+	if err := a.checkResourcePlacement(ctx, caller, op, resource.Summary.Repository, []ports.NodeID{target.Node}, &resource.Repo); err != nil {
 		return resource, err
-	}
-	if allowed != resource.Repo {
-		return resource, api(ports.ErrBindingChanged)
 	}
 	bound, err := a.Tasks.AuthorizeTask(ctx, caller, target.Task, op)
 	if err != nil {
 		return resource, err
 	}
-	if !bindingForTarget(bound, target.Task) || bound.Repository.Key != allowed.Key || bound.Repository.Root != allowed.Root {
+	if placement, ok := a.ResourceNode.(ports.PlacedProjectResources); ok {
+		bound, err = placement.TaskPlacement(ctx, target.Task, bound)
+		if err != nil {
+			return resource, err
+		}
+	}
+	if !bindingForTarget(bound, target.Task) || bound.Repository.Key != resource.Repo.Key || bound.Repository.Root != resource.Repo.Root {
 		return resource, api(ports.ErrBindingChanged)
 	}
 	if op == ports.OpProjectResourceAction && caller.Principal != link.Owner && issue.Role != ports.ProjectAdmin {
@@ -234,6 +283,7 @@ func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectRe
 	if err := a.ResourceNode.Authorize(target.Node, bound); err != nil {
 		return resource, err
 	}
+	*placement = bound.Node
 	return resource, nil
 }
 
@@ -241,7 +291,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	action ports.ResourceAction) (out ports.ResourceEnvironment, err error) {
 	if action == ports.ResourceStatus {
 		err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-			resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceStatus, false)
+			resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceStatus, false, &target.Placement)
 			if err != nil {
 				return err
 			}
@@ -258,8 +308,10 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 	if teardown {
 		write = a.Repository.DispatchWrite
 	}
+	target.Placement = nil
+	var placement *ports.NodeBinding
 	err = write(ctx, func(tx ports.ProjectWriteTx) error {
-		resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown)
+		resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &placement)
 		if err != nil {
 			return err
 		}
@@ -275,7 +327,9 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 			if err != nil {
 				return out, err
 			}
-			return a.ResourceNode.Environment(ctx, target, resource, entries, action, ports.RequestKey(effect))
+			nodeTarget := target
+			nodeTarget.Placement = placement
+			return a.ResourceNode.Environment(ctx, nodeTarget, resource, entries, action, ports.RequestKey(effect))
 		})
 		return err
 	})
@@ -284,7 +338,7 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 
 func (a *Projects) PreviewContent(ctx context.Context, caller ports.Caller, target ports.ResourceTarget, path string) (out ports.PreviewContent, err error) {
 	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceContent, false)
+		resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceContent, false, &target.Placement)
 		if err != nil {
 			return err
 		}

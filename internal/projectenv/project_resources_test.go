@@ -214,3 +214,33 @@ func TestProjectResourcesPreviewExpires(t *testing.T) {
 		t.Fatalf("expired runtime still exists: %v", err)
 	}
 }
+
+func TestCollaborationDeliveryCleanupReplayKeepsNewLaunch(t *testing.T) {
+	n, target, resource, done := previewFixture(t, 60)
+	ctx := t.Context()
+	_, err := n.Environment(ctx, target, resource, nil, ports.ResourceStart, "first-launch")
+	fixtureRequire(t, err)
+	awaitPreview(t, n, target, resource)
+	// The caller's collaboration transaction loses the successful response.
+	saved, err := n.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "lost-cleanup")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
+	_, err = n.Environment(ctx, target, resource, nil, ports.ResourceStart, "next-launch")
+	fixtureRequire(t, err)
+	awaitPreview(t, n, target, resource)
+	reopened := Node{ID: n.ID, Root: n.Root, Declarations: n.Declarations}
+	replayed, err := reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "lost-cleanup")
+	fixtureRequire(t, err)
+	if replayed != saved || replayed.State != "cleaned" {
+		t.Fatalf("replay returned %+v, want original %+v", replayed, saved)
+	}
+	c, err := reopened.checkout(target, resource)
+	fixtureRequire(t, err)
+	if _, err := os.Stat(c.tree.Path); err != nil {
+		t.Fatal("old request removed the new worktree", err)
+	}
+	awaitPreview(t, reopened, target, resource)
+	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "final-cleanup")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
+}

@@ -3,6 +3,7 @@ package catalog
 import "github.com/Aias00/agent-task-orchestrator/internal/ports"
 
 var resourceRoutes = []Route{
+	{"GET", "/api/v1/projects/{project_id}/resource-nodes", ports.OpProjectResourceNodes},
 	{"GET", "/api/v1/projects/{project_id}/resources", ports.OpProjectResourceList},
 	{"POST", "/api/v1/projects/{project_id}/resources", ports.OpProjectResourceCapture},
 	{"POST", "/api/v1/projects/{project_id}/resources/{resource_id}/revoke", ports.OpProjectResourceRevoke},
@@ -14,6 +15,7 @@ var resourceRoutes = []Route{
 func init() {
 	LocalRoutes = append(LocalRoutes, resourceRoutes...)
 	for _, m := range []OperationMeta{
+		{ports.OpProjectResourceNodes, ports.ScopeRead, "List ready nodes granted for the project repository.", false, ""},
 		{ports.OpProjectResourceList, ports.ScopeRead, "List authorized project resource versions.", false, ""},
 		{ports.OpProjectResourceCapture, ports.ScopeControl, "Capture a selected project repository snapshot.", true, ""},
 		{ports.OpProjectResourceRevoke, ports.ScopeControl, "Revoke a resource version and delete its snapshot payload.", true, ""},
@@ -31,7 +33,7 @@ func init() {
 
 func IsResourceOperation(op ports.Operation) bool {
 	switch op {
-	case ports.OpProjectResourceList, ports.OpProjectResourceCapture, ports.OpProjectResourceRevoke,
+	case ports.OpProjectResourceNodes, ports.OpProjectResourceList, ports.OpProjectResourceCapture, ports.OpProjectResourceRevoke,
 		ports.OpProjectResourceStatus, ports.OpProjectResourceAction, ports.OpProjectResourceContent:
 		return true
 	}

@@ -145,6 +145,21 @@ func ReviewEvidenceReason(receipt *ports.ReviewReceipt, f CriterionFacts, config
 	}
 }
 
+func ValidateStandaloneDecision(row ports.TaskRecord, binding *ports.AcceptanceBinding) error {
+	if binding == nil {
+		return nil
+	}
+	id := row.Summary.Task.ID
+	if !contract.ValidProduct(binding.ProductID) || !contract.ValidID(string(binding.RunID), "run") ||
+		binding.Generation != 0 || binding.InputSHA256 != "" {
+		return contract.Error(ports.ErrUsage, &id)
+	}
+	if row.Product == nil || row.Product.ID != binding.ProductID || row.Product.Run.RunID != binding.RunID {
+		return contract.Error(ports.ErrProductChanged, &id)
+	}
+	return nil
+}
+
 func ValidateAcceptance(record ports.TaskRecord, current *ports.ProductID, existing *ports.ProofRef, previousAttachment, attachment *ports.SHA256) error {
 	id := record.Summary.Task.ID
 	product := record.Product

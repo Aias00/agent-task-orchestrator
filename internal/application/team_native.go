@@ -2,6 +2,9 @@ package application
 
 import (
 	"context"
+	"fmt"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -33,7 +36,7 @@ func (a NativeTeamTasks) TeamFacts(ctx context.Context, c ports.Caller, t ports.
 	if a.Queries == nil {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
-	status, err := a.Queries.Status(ctx, c, ports.StatusRequest{Target: ports.TaskTarget(t)})
+	status, err := a.Queries.Status(ctx, c, ports.StatusRequest{Target: ports.TaskTarget(t), Surface: true})
 	if err != nil {
 		return out, err
 	}
@@ -96,4 +99,34 @@ func (a NativeTeamTasks) GraphReceipt(ctx context.Context, c ports.Caller, targe
 		}
 	}
 	return nil, nil
+}
+
+func (a NativeTeamTasks) ResumeTeamRepair(ctx context.Context, c ports.Caller, key ports.RequestKey, r ports.GraphRepair) (out ports.TeamRepairResume, err error) {
+	if a.Commands == nil || r.Run == nil {
+		return out, api(ports.ErrUnsupportedCapability)
+	}
+	ctx, err = a.taskContext(ctx, c)
+	if err != nil {
+		return out, err
+	}
+	target := ports.TaskTarget(r.Target)
+	// The native commands use distinct stable keys for the two durable effects.
+	inputKey := key + "-input"
+	text := fmt.Sprintf("团队退修（产物 %s，运行 %s）\n%s", r.Product, *r.Run, r.Reason)
+	input, err := a.Commands.InputAdd(ctx, c, ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: &inputKey},
+		Text: text, ExpectedProduct: &ports.AcceptanceBinding{ProductID: r.Product, RunID: *r.Run}})
+	if err != nil {
+		return out, err
+	}
+	out.InputRevision = input.Revision
+	resumed, err := a.Commands.Resume(ctx, c, ports.ResumeRequest{Mutation: ports.Mutation{Target: target, Key: &key},
+		Expected: &ports.ResumeBinding{Run: r.Run}, Automatic: true})
+	if err != nil {
+		return out, err
+	}
+	if resumed.RunID == nil && resumed.Command == nil || resumed.State != ports.EffectApplied && resumed.State != ports.EffectPrepared {
+		return out, contract.Error(ports.ErrRequestUnresolved, nil)
+	}
+	out.Run, out.Command = resumed.RunID, resumed.Command
+	return out, nil
 }

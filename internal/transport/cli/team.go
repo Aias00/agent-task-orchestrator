@@ -57,7 +57,7 @@ func runCollaboration(ctx context.Context, opts Options, c ports.Caller, argv []
 		return emitValue(opts, nil, result)
 	}
 	op := ports.Operation(argv[0])
-	if !catalog.Collaboration(op) {
+	if !catalog.WorkbenchOperation(op) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	path := fs.String("json", "-", "JSON argument file or '-' for stdin")
@@ -137,7 +137,9 @@ func openClusterProjects(ctx context.Context, cfg controllerConfig, service clus
 	}
 	native := application.NativeProjectTasks{Authorizer: service.Auth, Backend: service, Queries: service, Commands: service, Reload: host.ReloadProjectCaller(cfg.Auth)}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Parents: cfg.Store, Queries: service, Repair: scheduler.Parents.GraphRepair}
-	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth, TeamNodes: service.Nodes}, nil
+	resources := cluster.ProjectResources{Service: service, RPC: cfg.RPC}
+	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth,
+		TeamNodes: service.Nodes, ResourceAuth: service.Auth, ResourceNode: resources, ResolveAttachment: resources.ReadAttachment, AuthorizeAttachment: resources.AuthorizeAttachment}, nil
 }
 
 func runClusterCollaboration(ctx context.Context, opts Options, argv []string) int {
@@ -182,7 +184,7 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Authorizer: service.Auth}}
+	opts.Gateway = &gateway.Gateway{Backend: gateway.Backend{Projects: projects, Resources: projects, Commands: service, Queries: service, Authorizer: service.Auth}}
 	c := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	return runCollaboration(auth.WithPrincipal(ctx, principal), opts, c, argv[2:])
 }

@@ -3,6 +3,8 @@ package ports
 import "time"
 
 type TriggerRule struct {
+	Publisher     PrincipalID  `json:"publisher,omitempty"`
+	Executor      PrincipalID  `json:"executor,omitempty"`
 	Project       ProjectID    `json:"project_id"`
 	ID            string       `json:"id"`
 	Version       int64        `json:"version"`
@@ -25,8 +27,9 @@ type TriggerRule struct {
 }
 
 type TriggerVersion struct {
-	Rule   TriggerRule
-	Caller Caller
+	Rule      TriggerRule
+	Caller    Caller
+	Publisher Caller
 	// Configured source identity, including the provider and trusted remote binding.
 	SourceBinding SHA256
 }
@@ -58,7 +61,14 @@ type TriggerReceipt struct {
 	At         time.Time       `json:"at"`
 }
 
+type TriggerMergeTarget struct {
+	Issue     IssueID
+	Recipient PrincipalID
+	Root      TaskID
+}
+
 type TriggerRecord struct {
+	MergeRoot  TaskID `json:",omitempty"`
 	Receipt    TriggerReceipt
 	Digest     SHA256
 	LeaseUntil time.Time

@@ -49,7 +49,10 @@ func TestTriggerVCSNativeScheduleAndRevocation(t *testing.T) {
 			return auth.WithPrincipal(ctx, p), nil
 		},
 	}}
-	app := &application.Projects{Repository: repo, Tasks: taskAuthority}
+	app := &application.Projects{Repository: repo, Tasks: taskAuthority,
+		TriggerDelegationCurrent: func(publisher, executor ports.Caller, repo ports.RepoAlias, action string) bool {
+			return publisher.Principal == "@local" && executor.Principal == "fixture" && repo == "demo" && action == "create"
+		}}
 	f.gw.Backend.Projects = app
 	op := auth.LocalCaller()
 	p, err := app.DefaultLocalProject(f.ctx, op, []ports.RepoAlias{"demo"})

@@ -163,7 +163,7 @@ export class AtoIssueWorkflow extends TeamPanel {
     if (this.flow.stage !== 'archived') this.handoff(squad.body);
     const repair = this.flow.repair;
     if (repair) this.repairDetails(repair);
-    if (repair && !repair.cancelled && !repair.receipt || this.flow.stage === 'archived' && !this.stage?.return_to) return;
+    if (repair && !repair.cancelled && !repair.receipt && !repair.resume || this.flow.stage === 'archived' && !this.stage?.return_to) return;
 
     if (this.stage?.gate === 'handoff' && this.flow.stage !== 'archived') {
       const { form, button } = this.form(this.panel, 'Complete stage', () => this.send('advance', { reason: reason.value }));
@@ -196,11 +196,13 @@ export class AtoIssueWorkflow extends TeamPanel {
     box.append(element('summary', 'Repair proposal'), element('p', repair.request.reason));
     const receipt = repair.receipt || repair.preview;
     const items = element('ul');
-    const facts = [
-      `Graph revision ${receipt.graph_revision}`, `Frozen execution site ${receipt.node || 'Local'}`,
-      `Rebuild ${receipt.invalidated.join(', ')}`,
-      `Retained products ${receipt.retained.map(item => item.child).join(', ') || 'None'}`,
-    ];
+    const facts = repair.standalone
+      ? [repair.request.product_id, repair.request.run_id,
+        repair.stored_input_revision && `Input revision ${repair.stored_input_revision}`,
+        repair.resume?.run_id, repair.resume?.command_id].filter(Boolean)
+      : [`Graph revision ${receipt.graph_revision}`, `Frozen execution site ${receipt.node || 'Local'}`,
+        `Rebuild ${receipt.invalidated.join(', ')}`,
+        `Retained products ${receipt.retained.map(item => item.child).join(', ') || 'None'}`];
     if (repair.request.repair_child) facts.push(`Prerequisite repair ${repair.request.repair_child}`);
     if (receipt.dependencies?.length) facts.push(`Inputs ${receipt.dependencies.join(', ')}`);
     for (const blocked of receipt.blocked || []) facts.push(`${blocked.child} · ${blocked.state}`);
@@ -208,7 +210,7 @@ export class AtoIssueWorkflow extends TeamPanel {
     for (const fact of facts) items.append(element('li', fact));
     box.append(items);
     this.panel.append(box);
-    if (repair.cancelled || repair.receipt) return;
+    if (repair.cancelled || repair.receipt || repair.resume) return;
     if (repair.apply_key) {
       this.button(box, 'Retry approved repair', () => this.send('apply_repair', {
         expected_revision: repair.apply_expected_revision, reason: repair.apply_reason,
@@ -255,15 +257,15 @@ export class AtoIssueWorkflow extends TeamPanel {
       const note = formField(form, 'Decision note', element('input', null, { required: '', maxlength: 4096 }));
       form.append(button);
     }
-    if (this.stage.return_to && target.child_task_id && !facts.stopped) {
+    if (this.stage.return_to && (target.child_task_id || facts.state === "blocked" && facts.product_id) && !facts.stopped) {
       const { form, button } = this.form(result, 'Propose repair', () => this.send('propose_repair', {
         reason: reason.value,
         repair: { target, expected_graph_revision: facts.graph_revision, expected_epoch: facts.epoch,
           generation: facts.generation, run_id: facts.run_id, product_id: facts.product_id, reason: reason.value,
-          criterion: criterion.value, repair_child: child.value.trim() },
+          criterion: criterion.value, repair_child: child?.value.trim() },
       }));
       const criterion = formField(form, 'Acceptance criterion', options(element('select'), [['', 'None selected'], ...(facts.criteria || []).map(id => [id, id])]));
-      const child = formField(form, 'New prerequisite child (optional)', element('input', null, { pattern: '[a-zA-Z0-9_-]+' }));
+      const child = target.child_task_id && formField(form, 'New prerequisite child (optional)', element('input', null, { pattern: '[a-zA-Z0-9_-]+' }));
       const reason = formField(form, 'What needs repair', element('textarea', null, { required: '', maxlength: 4096 }));
       form.append(button);
     }

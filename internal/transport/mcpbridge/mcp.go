@@ -101,6 +101,7 @@ var collaborationToolFields = map[ports.Operation]string{
 	catalog.OpVCSTimeline:          "issue_id",
 	catalog.OpWakeupInbox:          "",
 	catalog.OpTaskVCS:              "task_id",
+	ports.OpProjectResourceNodes:   "project_id repo",
 	ports.OpProjectResourceList:    "project_id cursor limit",
 	ports.OpProjectResourceCapture: "project_id repo paths nodes preview request_id",
 	ports.OpProjectResourceRevoke:  "project_id resource_id request_id",

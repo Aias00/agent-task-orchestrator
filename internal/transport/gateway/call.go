@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -286,8 +287,13 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				req.Note = []byte(note)
 			}
 			if product, ok := args["product_id"].(string); ok {
-				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
-					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
+				run, _ := args["run_id"].(string)
+				generation, _ := args["generation"].(int64)
+				input, _ := args["input_sha256"].(string)
+				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(run),
+					Generation: ports.Generation(generation), InputSHA256: ports.SHA256(input)}
+			} else if args["run_id"] != nil || args["generation"] != nil || args["input_sha256"] != nil {
+				return nil, contract.Error(ports.ErrUsage, nil)
 			}
 			return c.Accept(ctx, caller, req)
 		})

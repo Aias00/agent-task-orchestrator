@@ -75,7 +75,7 @@ type ProjectReadTx interface {
 	TriggerRules(ProjectID, string, int) ([]TriggerRule, error)
 	TriggerRecord(RequestKey) (TriggerRecord, error)
 	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
-	MergeableTrigger(ProjectID, string, int64, time.Time) (RequestKey, error)
+	MergeableTrigger(ProjectID, string, int64, TriggerMergeTarget, time.Time, time.Time) (RequestKey, error)
 	ReadyTriggers(int) ([]RequestKey, error)
 	WakeupReceipts(PrincipalID, int) ([]TriggerReceipt, error)
 	VCSIntent(RequestKey) (VCSIntent, error)

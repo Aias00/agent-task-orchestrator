@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,13 +23,22 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
+type triggerDelegation struct {
+	Publisher  ports.PrincipalID `json:"publisher"`
+	Executor   ports.PrincipalID `json:"executor"`
+	Repository ports.RepoAlias   `json:"repository"`
+	Action     string            `json:"action"`
+}
+
 type automationConfig struct {
-	Control string                              `json:"control_id"`
-	Remotes map[string]vcs.Remote               `json:"remotes"`
-	Sources map[string]webhook.AutomationSource `json:"sources"`
+	Delegations []triggerDelegation                 `json:"trigger_delegations"`
+	Control     string                              `json:"control_id"`
+	Remotes     map[string]vcs.Remote               `json:"remotes"`
+	Sources     map[string]webhook.AutomationSource `json:"sources"`
 }
 
 type automationSettings struct {
+	delegations     []triggerDelegation
 	control         string
 	remotes         map[string]*vcs.Client
 	ingress         webhook.AutomationIngress
@@ -40,6 +50,15 @@ func loadAutomation(path string) (out automationSettings, err error) {
 	if err := readConfig(path, &raw); err != nil || !contract.ValidToken(raw.Control) {
 		return out, contract.Error(ports.ErrInvalidServerConfig, nil)
 	}
+	for _, grant := range raw.Delegations {
+		if (grant.Publisher != "@local" && !contract.ValidAlias(string(grant.Publisher))) ||
+			!contract.ValidAlias(string(grant.Executor)) || grant.Publisher == grant.Executor ||
+			!contract.ValidAlias(string(grant.Repository)) ||
+			!slices.Contains([]string{"create", "remind", "resume"}, grant.Action) {
+			return out, contract.Error(ports.ErrInvalidServerConfig, nil)
+		}
+	}
+	out.delegations = raw.Delegations
 	out.control, out.remotes = raw.Control, map[string]*vcs.Client{}
 	out.ingress.Sources = map[string]webhook.AutomationSource{}
 	for name, remote := range raw.Remotes {
@@ -104,6 +123,9 @@ func (a automationSettings) wire(repo ports.ProjectRepository, gw *gateway.Gatew
 		}
 		p, ok := cfg.Principals[c.Principal]
 		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[ports.ScopeControl]
+	}
+	app.TriggerDelegationCurrent = func(publisher, executor ports.Caller, repo ports.RepoAlias, action string) bool {
+		return slices.Contains(a.delegations, triggerDelegation{Publisher: publisher.Principal, Executor: executor.Principal, Repository: repo, Action: action})
 	}
 	gw.Backend.Projects = app
 	a.ingress.Receiver = app

@@ -17,7 +17,7 @@ nav{margin:.6rem 0 1.1rem}.panel,details,article{border:1px solid var(--line);ba
 <header><div class="shell"><h1>ATO 项目工作台</h1>{{if .Principal}}<form method="post" action="/workbench">{{.Principal}} <button name="action" value="logout">退出</button></form>{{end}}</div></header>
 <main class="shell">
 {{if .Principal}}
-<nav class="toolbar" aria-label="工作台" id="navigation" data-write="{{.Write}}" data-resources="{{.Resources}}">
+<nav class="toolbar" aria-label="工作台" id="navigation" data-principal="{{.Principal}}" data-write="{{.Write}}" data-resources="{{.Resources}}">
 <button data-screen="inbox">等我处理</button><button data-screen="projects">项目</button><button data-screen="drafts">私有草稿</button>
 </nav>
 <p id="status" class="status" role="status"></p>

@@ -43,6 +43,17 @@ func (deliveryPreviewSandbox) Prepare(_ context.Context, req ports.SandboxReques
 	return ports.SandboxedExec{Exec: cmd}, nil
 }
 
+type rollbackPreviewCleanup struct{ ports.ProjectRepository }
+
+func (r rollbackPreviewCleanup) DispatchWrite(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
+	return r.ProjectRepository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return errors.New("fixture rolled back after node cleanup")
+	})
+}
+
 func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Projects, projectPath, originalIssuePath string, originalIssue ports.Issue,
 	raw ports.JSONDocument, base ports.GitOID, previewDone <-chan error, rest func(string, string, string, any) json.RawMessage,
 	call func(string, string, string, any, bool) envelope.Result) {
@@ -221,7 +232,34 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	rest("POST", envPath, "cleanup-release-preview", map[string]string{"node": "local", "action": "cleanup"})
+	cleanup := map[string]string{"node": "local", "action": "cleanup"}
+	repo := app.Repository
+	app.Repository = rollbackPreviewCleanup{repo}
+	firstCleanup := call("POST", envPath, "lost-cleanup-receipt", cleanup, true)
+	app.Repository = repo
+	requireReply(t, firstCleanup, ports.ErrStateCorrupt)
+	select {
+	case err := <-previewDone:
+		must(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("node did not clean the first launch before collaboration rollback")
+	}
+	rest("POST", envPath, "restart-release-preview", map[string]string{"node": "local", "action": "start"})
+	rest("POST", envPath, "lost-cleanup-receipt", cleanup)
+	for deadline := time.Now().Add(8 * time.Second); ; {
+		result := call("GET", envPath+"/content?node=local", "", nil, true)
+		if result.OK {
+			break
+		}
+		requireReply(t, result, ports.ErrNotFound)
+		if time.Now().After(deadline) {
+			t.Fatal("old cleanup replay stopped the new preview")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	_, err = os.Stat(filepath.Join(f.root, "environments", "worktrees", trees[0].Name()))
+	must(t, err)
+	rest("POST", envPath, "cleanup-release-preview", cleanup)
 	cleaned = true
 	requireReply(t, call("GET", envPath+"/content?node=local", "", nil, true), ports.ErrNotFound)
 	select {

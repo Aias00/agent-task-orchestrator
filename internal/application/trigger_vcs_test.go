@@ -57,7 +57,7 @@ func triggerLinkedIssue(t *testing.T, f projectFixture) (ports.Issue, *triggerTa
 	return i, native
 }
 
-func TestTriggerVCSWebhookWakeMergeAndNativeGates(t *testing.T) {
+func TestCollaborationDeliveryTriggerDelegationWakeHandoffAndNativeGates(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
 	i, native := triggerLinkedIssue(t, f)
@@ -83,8 +83,25 @@ func TestTriggerVCSWebhookWakeMergeAndNativeGates(t *testing.T) {
 				Issue: i.ID, Root: root, MergeSeconds: merge}}, binding)
 		projectMust(t, err)
 	}
-	publish("wake", "remind", "synthetic", "pipeline.ready", synthetic.Binding(), 120, "")
-	publish("continue", "resume", "github", "check_run.completed", github.Binding(), 0, native.binding.ID)
+	publisher := f.person(t, "automation-publisher", ports.ProjectAdmin)
+	executor := ports.Caller{Principal: "automation-executor", Origin: ports.OriginREST, Authority: ports.LocalAuthority}
+	projectMust(t, f.admin.PutPrincipal(ctx, ports.ProjectPrincipal{ID: executor.Principal, Kind: ports.ServicePrincipal, Active: true}))
+	f.member(t, "executor-member", executor.Principal, ports.ProjectMember, true)
+	wake := application.TriggerAdminRequest{Key: "delegated-wake", RunAs: executor.Principal,
+		Rule: ports.TriggerRule{Project: f.main.ID, ID: "wake", Action: "remind", Source: "synthetic", Event: "pipeline.ready",
+			Repository: "demo", State: "active", Issue: i.ID, MergeSeconds: 120}}
+	_, err = f.app.PutTriggerRule(ctx, publisher, wake, synthetic.Binding())
+	projectCode(t, err, ports.ErrForbidden)
+	delegated := true
+	f.app.TriggerDelegationCurrent = func(p, e ports.Caller, repo ports.RepoAlias, action string) bool {
+		return delegated && p.Principal == publisher.Principal && e.Principal == executor.Principal && repo == "demo" && action == "remind"
+	}
+	published, err := f.app.PutTriggerRule(ctx, publisher, wake, synthetic.Binding())
+	projectMust(t, err)
+	if published.Publisher != publisher.Principal || published.Executor != executor.Principal {
+		t.Fatal("rule lost publishing or executing identity")
+	}
+	publish("continue", "resume", "github", "check_run.completed", github.Binding(), 120, native.binding.ID)
 	send := func(provider, id, actor, raw string, good bool) int {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, webhook.AutomationPath+provider, strings.NewReader(raw))
@@ -135,6 +152,31 @@ func TestTriggerVCSWebhookWakeMergeAndNativeGates(t *testing.T) {
 	if len(inbox) != 1 || inbox[0].ID != receipts[2].ID {
 		t.Fatalf("assignee inbox = %+v", inbox)
 	}
+	replacement := f.person(t, "replacement", ports.ProjectMember)
+	current, err := f.app.AuthorizeIssue(ctx, operator, i.ID, ports.IssueRead)
+	projectMust(t, err)
+	_, err = f.app.AssignIssue(ctx, operator, ports.IssueMutation{Issue: i.ID, Key: "handoff-wakeup", Expected: current.Revision},
+		replacement.Principal, "handoff before next delivery")
+	projectMust(t, err)
+	if synth("after-handoff", "user", true) != 202 {
+		t.Fatal("replacement reminder was not admitted")
+	}
+	projectMust(t, f.app.AdvanceTriggers(ctx))
+	newInbox, err := f.app.WakeupInbox(ctx, replacement)
+	projectMust(t, err)
+	if len(newInbox) != 1 || newInbox[0].Recipient != replacement.Principal || newInbox[0].MergedInto != "" {
+		t.Fatalf("original recipient absorbed handoff reminder: %+v", newInbox)
+	}
+	if synth("before-revocation", "user", true) != 202 {
+		t.Fatal("could not queue delegated delivery")
+	}
+	delegated = false
+	projectMust(t, f.app.AdvanceTriggers(ctx))
+	history, err := f.app.TriggerReceipts(ctx, publisher, f.main.ID, "wake")
+	projectMust(t, err)
+	if history[0].State != "skipped" || history[0].Reason != "authorization_revoked" {
+		t.Fatalf("queued delivery crossed delegation removal: %+v", history[0])
+	}
 	f.member(t, "revoke-recipient", assignee.Principal, ports.ProjectMember, false)
 	inbox, err = f.app.WakeupInbox(ctx, assignee)
 	projectMust(t, err)
@@ -159,8 +201,21 @@ func TestTriggerVCSWebhookWakeMergeAndNativeGates(t *testing.T) {
 		if send("github", c.id, "fixture", body, true) != 202 {
 			t.Fatalf("github delivery %s was refused", c.id)
 		}
+		if c.id == "ready" {
+			if send("github", "ready-again", "fixture", body, true) != 202 {
+				t.Fatal("could not deliver second resume wakeup")
+			}
+			r, err := f.app.TriggerReceipts(ctx, operator, f.main.ID, "continue")
+			projectMust(t, err)
+			if r[0].State != "merged" || r[0].MergedInto != r[1].ID {
+				t.Fatalf("pending resume for the same task was not merged: %+v", r)
+			}
+		}
 		projectMust(t, f.app.AdvanceTriggers(ctx))
 		r, err := f.app.TriggerReceipts(ctx, operator, f.main.ID, "continue")
+		if c.id == "ready" {
+			r = r[1:]
+		}
 		projectMust(t, err)
 		if r[0].Reason != c.reason || c.reason == "" && r[0].State != "accepted" || c.reason != "" && r[0].State != "skipped" {
 			t.Fatalf("%s gate: %+v", c.id, r[0])
@@ -171,7 +226,7 @@ func TestTriggerVCSWebhookWakeMergeAndNativeGates(t *testing.T) {
 	}
 }
 
-func TestTriggerVCSExternalReceiptReconciliation(t *testing.T) {
+func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
 	i, native := triggerLinkedIssue(t, f)
@@ -183,10 +238,16 @@ func TestTriggerVCSExternalReceiptReconciliation(t *testing.T) {
 	var mu sync.Mutex
 	var body string
 	posts := 0
-	merged := false
+	merged, moved, offline := false, false, false
+	requests := 0
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		requests++
+		if offline {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		token := "Bearer read-fixture"
 		if r.Method == http.MethodPost {
 			token = "Bearer write-fixture"
@@ -222,6 +283,9 @@ func TestTriggerVCSExternalReceiptReconciliation(t *testing.T) {
 				emit([]any{pull})
 			}
 		case "/repos/org/demo/pulls/42":
+			if moved {
+				pull["head"] = map[string]any{"ref": head, "sha": merge, "repo": repo}
+			}
 			if merged {
 				pull["state"], pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = "closed", true, "2026-11-30T10:00:00Z", merge
 			}
@@ -315,6 +379,29 @@ func TestTriggerVCSExternalReceiptReconciliation(t *testing.T) {
 			t.Fatalf("timeline leaked an external fact: %+v", event)
 		}
 	}
+	bound, err := f.app.BindVCS(ctx, operator, "bind-once", q.Subject, 42)
+	projectMust(t, err)
+	for _, outage := range []bool{true, false} {
+		mu.Lock()
+		offline, moved = outage, !outage
+		before := requests
+		mu.Unlock()
+		replayed, err := f.app.BindVCS(ctx, operator, "bind-once", q.Subject, 42)
+		projectMust(t, err)
+		if replayed.ID != bound.ID || replayed.Fact == nil || replayed.Fact.Commit != sha {
+			t.Fatalf("binding replay changed: %+v", replayed)
+		}
+		mu.Lock()
+		after := requests
+		mu.Unlock()
+		if before != after {
+			t.Fatal("binding replay queried remote")
+		}
+	}
+	_, err = f.app.BindVCS(ctx, operator, "bind-once", q.Subject, 43)
+	projectCode(t, err, ports.ErrRequestConflict)
+	_, err = f.app.BindVCS(ctx, outsider, "bind-once", q.Subject, 42)
+	projectCode(t, err, ports.ErrForbidden)
 }
 
 type fixtureRoundTrip http.HandlerFunc

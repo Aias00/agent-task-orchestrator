@@ -29,6 +29,10 @@ func resourceArguments(op ports.Operation, args map[string]any) (map[string]any,
 		return valid(s)
 	}
 	switch op {
+	case ports.OpProjectResourceNodes:
+		if !require("repo", contract.ValidAlias) {
+			return nil, usage()
+		}
 	case ports.OpProjectResourceList:
 		allowed = append(allowed, "limit")
 		if _, ok := args["limit"]; ok {

@@ -118,6 +118,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
+	if projects != nil {
+		gw.Backend.Resources = projects
+	}
 	if *automationPath != "" && (action == "serve" || action == "mcp" || action == "scheduler" || catalog.WorkbenchOperation(op)) {
 		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
 			return emit(opts, envelope.FromError(err))

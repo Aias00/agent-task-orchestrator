@@ -303,7 +303,15 @@ func (a *Projects) FindIssues(ctx context.Context, caller ports.Caller, q ports.
 	return out, err
 }
 
-func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (out ports.ProjectPage[ports.IssueEvent], err error) {
+func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (ports.ProjectPage[ports.IssueEvent], error) {
+	return a.issueTimeline(ctx, caller, issue, cursor, size, false)
+}
+
+func (a *Projects) SubscribedIssueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int) (ports.ProjectPage[ports.IssueEvent], error) {
+	return a.issueTimeline(ctx, caller, issue, cursor, size, true)
+}
+
+func (a *Projects) issueTimeline(ctx context.Context, caller ports.Caller, issue ports.IssueID, cursor string, size int, subscription bool) (out ports.ProjectPage[ports.IssueEvent], err error) {
 	scope, err := projectDigest([]any{"issue.timeline.v1", a.Repository.Control(), caller.Principal, issue})
 	if err != nil {
 		return out, err
@@ -320,6 +328,15 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		visible, err := a.AuthorizeIssueIn(tx, caller, issue, ports.IssueRead)
 		if err != nil {
 			return err
+		}
+		if subscription {
+			s, _, err := issueSubscription(tx, caller, issue)
+			if err != nil {
+				return err
+			}
+			if !s.Active {
+				return api(ports.ErrNotFound)
+			}
 		}
 		events, err := tx.Events(issue, after, limit+1)
 		if err != nil {
@@ -391,5 +408,14 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		visible = append(visible, e)
 	}
 	out.Items = visible
+	if subscription {
+		current, err := a.IssueSubscription(ctx, caller, issue)
+		if err != nil {
+			return ports.ProjectPage[ports.IssueEvent]{}, err
+		}
+		if !current.Active {
+			return ports.ProjectPage[ports.IssueEvent]{}, api(ports.ErrNotFound)
+		}
+	}
 	return out, nil
 }

@@ -475,9 +475,13 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 		f.claim(t, p.Task.ID, p.RunID)
 		return ports.LaunchReceipt{State: ports.EffectApplied}, nil
 	}}
+	rest("POST", base+"/team/agent", "alternate-agent", map[string]any{"name": "release", "expected_revision": 0,
+		"body": ports.TeamAgentConfig{Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "batch",
+			Repositories: []ports.RepoAlias{"demo"}, Model: "fixture-model"}})
 	otherDispatch := decode[ports.DispatchReceipt](t, deliveryCLI(t, f, "issue-dispatch", map[string]any{
 		"issue_id": other.ID, "expected_revision": other.Revision, "repo": "demo", "spec": json.RawMessage(raw),
 		"purpose": "Release notes", "request_id": "second-issue-dispatch",
+		"agents": []ports.TeamPlacement{{Agent: ports.TeamRef{Name: "release", Revision: 1}, Role: ports.ProcessWorker}},
 	}).Data)
 	otherRun, err := app.DispatchProjectIntent(f.ctx, otherDispatch.ID)
 	must(t, err)
@@ -492,7 +496,8 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	nextSpec["base_ref"] = json.RawMessage(`"HEAD"`)
 	body := map[string]any{"expected_revision": latest.Revision, "repo": "demo", "spec": nextSpec,
 		"purpose": "continue accepted deliverable", "continuation": source, "plan": plan,
-		"agents": []ports.TeamPlacement{{Role: ports.ProcessWorker, Deliverable: "compatibility note", Required: []ports.CapabilityName{"resume"}}}}
+		"agents": []ports.TeamPlacement{{Agent: ports.TeamRef{Name: "development", Revision: 1}, Role: ports.ProcessWorker,
+			Deliverable: "compatibility note", Required: []ports.CapabilityName{"resume"}}}}
 	wrongVersion := source
 	wrongVersion.Generation = fresh.Generation
 	body["continuation"] = wrongVersion
@@ -571,6 +576,20 @@ func TestCollaborationDeliveryWorkbench(t *testing.T) {
 	requireReply(t, secondTask, "")
 	if links := decode[[]ports.IssueTaskLink](t, secondTask.Data); len(links) != 1 || links[0].Root != otherRun.Root {
 		t.Fatalf("restart lost the second issue's task association: %+v", links)
+	}
+
+	for agent, root := range map[string]ports.TaskID{"development/1": continued.Root, "release/1": otherRun.Root} {
+		report := decode[struct {
+			Runs []struct {
+				Agent string       `json:"agent"`
+				Task  ports.TaskID `json:"task_id"`
+				Model string       `json:"model"`
+			} `json:"runs"`
+		}](t, rest("GET", base+"/insights?agent="+url.QueryEscape(agent), "", nil))
+		if len(report.Runs) != 1 || report.Runs[0].Agent != agent || report.Runs[0].Task != root ||
+			report.Runs[0].Model != "fixture-model" {
+			t.Fatalf("Agent filter aggregated by shared model: %s %+v", agent, report)
+		}
 	}
 
 	c := auth.NetworkCaller(f.cfg.Principals["fixture"], ports.OriginREST, ports.LocalAuthority)

@@ -288,7 +288,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	if fields == nil {
 		fields = make(record.Object)
 	}
-	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout"} {
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product"} {
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}

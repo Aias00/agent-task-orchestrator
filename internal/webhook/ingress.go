@@ -78,6 +78,10 @@ func (r route) freeze(m message) (admission, error) {
 		return admission{}, err
 	}
 	request := map[string]any{"repo": r.repo, "spec": spec}
+	if r.project != "" {
+		request["project_id"] = r.project
+		request["objective"] = json.RawMessage(objective)
+	}
 	if r.node != "" {
 		request["node"] = r.node
 	}

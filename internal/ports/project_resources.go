@@ -57,10 +57,11 @@ type CaptureProjectResource struct {
 }
 
 type ResourceTarget struct {
-	Project  ProjectID
-	Resource ProjectResourceID
-	Task     TaskTarget
-	Node     NodeID
+	Project   ProjectID
+	Resource  ProjectResourceID
+	Task      TaskTarget
+	Node      NodeID
+	Placement *NodeBinding `json:",omitempty"`
 }
 
 type ResourceAction string
@@ -91,14 +92,27 @@ type PreviewContent struct {
 // The application authorizes access before issuing any effect.
 type ProjectResourceNode interface {
 	Authorize(NodeID, TaskBinding) error
-	Declaration(NodeID, RepoAlias, string) (SHA256, error)
-	Capture(context.Context, Repository, []string) (ResourceSnapshot, error)
 	Environment(context.Context, ResourceTarget, StoredProjectResource, []SnapshotEntry, ResourceAction, RequestKey) (ResourceEnvironment, error)
 	Content(context.Context, ResourceTarget, StoredProjectResource, string) (PreviewContent, error)
 	CleanupResource(context.Context, StoredProjectResource) error
 }
 
+type LocalProjectResourceNode interface {
+	ProjectResourceNode
+	Declaration(NodeID, RepoAlias, string) (SHA256, error)
+	Capture(context.Context, Repository, []string) (ResourceSnapshot, error)
+}
+
+type PlacedProjectResources interface {
+	ProjectResourceNode
+	CapturePlacement(context.Context, Caller, CaptureProjectResource) (Repository, SHA256, ResourceSnapshot, error)
+	CheckPlacement(context.Context, Caller, Operation, RepoAlias, NodeID) error
+	TaskPlacement(context.Context, TaskTarget, TaskBinding) (TaskBinding, error)
+	ResourceNodes(context.Context, Caller, RepoAlias) ([]NodeID, error)
+}
+
 type ProjectResources interface {
+	ResourceNodes(context.Context, Caller, ProjectID, RepoAlias) ([]NodeID, error)
 	CaptureResource(context.Context, Caller, RequestKey, CaptureProjectResource) (ProjectResource, error)
 	ProjectResources(context.Context, Caller, ProjectID, string, int) (ProjectPage[ProjectResource], error)
 	RevokeResource(context.Context, Caller, RequestKey, ProjectID, ProjectResourceID) (ProjectResource, error)
@@ -107,6 +121,7 @@ type ProjectResources interface {
 }
 
 const (
+	OpProjectResourceNodes   Operation = "project_resource_nodes"
 	OpProjectResourceList    Operation = "project_resource_list"
 	OpProjectResourceCapture Operation = "project_resource_capture"
 	OpProjectResourceRevoke  Operation = "project_resource_revoke"
