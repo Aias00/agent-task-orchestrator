@@ -24,6 +24,7 @@ type Service struct {
 	Gateway *gateway.Gateway
 	Ops     map[ports.Operation]catalog.OperationMeta
 	MCPPath string
+	Node    http.Handler
 	routes  []catalog.Route
 }
 
@@ -49,6 +50,10 @@ func wrapMCP(next http.Handler, s *Service) http.Handler {
 }
 
 func (s *Service) dispatch(w http.ResponseWriter, r *http.Request) {
+	if s.Node != nil && r.URL.Path == "/node/v2/rpc" {
+		s.Node.ServeHTTP(w, r)
+		return
+	}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/health":
 		s.health(w, r)

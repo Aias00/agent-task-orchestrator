@@ -15,6 +15,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/http"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/mcpbridge"
 )
@@ -24,6 +25,7 @@ const version = "ato-go-transport"
 // Options configure CLI execution and long-running listeners.
 type Options struct {
 	Gateway *gateway.Gateway
+	Host    *host.Services
 	Out     io.Writer
 	Err     io.Writer
 	MCPMode bool
@@ -45,6 +47,10 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runServe(ctx, opts, argv[1:])
 	case "mcp":
 		return runMCP(ctx, opts, argv[1:])
+	case "cluster":
+		return runCluster(ctx, opts, argv[1:])
+	case "node":
+		return runNode(ctx, opts, argv[1:])
 	case "run", "list", "status", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
@@ -264,6 +270,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		Gateway: opts.Gateway,
 		Ops:     catalog.LocalOperations,
 		MCPPath: "/mcp",
+		Node:    nodeHandler(opts),
 	}
 	handler := svc.NewHandler()
 	if uds != "" {
