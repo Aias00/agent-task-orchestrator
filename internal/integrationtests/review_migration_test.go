@@ -38,7 +38,7 @@ type reviewRegression struct {
 	onCheck     func(ports.ExecRequest) int
 }
 
-func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any) *reviewRegression {
+func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, workerOptions ...func(map[string]any)) *reviewRegression {
 	t.Helper()
 	f := newLocal(t)
 	rr := &reviewRegression{localFixture: f}
@@ -52,6 +52,9 @@ func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[s
 		"objective": "verify review settlement", "scope": "fixture", "authorization": "temporary files only", "max_attempts": 2,
 		"acceptance": []map[string]any{{"id": "fixture", "kind": "command", "description": "fixture check", "checks": [][]string{{"fixture-check"}}}},
 	}}
+	for _, apply := range workerOptions {
+		apply(raw["worker_contract"].(map[string]any))
+	}
 	if reviewer != nil {
 		raw["reviewer"] = reviewer
 	}

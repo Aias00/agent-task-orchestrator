@@ -95,6 +95,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
 	services.App, services.Queries, services.Runtime = app, queries, runtimeHost
 	services.Executor = newExecutor(store, layout, git, providerAdapter(layout, cfg))
+	services.Executor.GuestTestConfigured = cfg.Guest != nil
 	app.Executor = services.Executor
 	app.Preflight = func(ctx context.Context, spec ports.FrozenSpec) error {
 		return runtimeHost.ValidatePlacement(ctx, spec, false)

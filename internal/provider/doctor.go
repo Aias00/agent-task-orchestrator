@@ -240,8 +240,22 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 		protocol := string(worker.Transport)
 		if worker.Kind == ports.ProviderDSH {
 			protocol = "headless_ndjson"
-			cfg, err := a.dshSettings("", "")
-			if err != nil || a.dshCredential(cfg) == "" || cfg.VerifiedModes[spec.Contract.Sandbox.Mode] == "" {
+			policy := spec.Contract.Sandbox
+			if policy.NetworkAccess != nil && !*policy.NetworkAccess || len(policy.WritableRoots) != 0 {
+				return contract.Error(ports.ErrUnsupportedCapability, nil)
+			}
+			facts, err := a.LegacyDSHCapabilities(ctx)
+			if err != nil {
+				return err
+			}
+			model := facts.DefaultModel
+			if worker.Model != nil {
+				model = worker.Model
+			}
+			if model == nil || !facts.Modes[policy.Mode].Available {
+				return contract.Error(ports.ErrUnsupportedCapability, nil)
+			}
+			if _, registered := facts.Models[*model]; !registered {
 				return contract.Error(ports.ErrUnsupportedCapability, nil)
 			}
 		}

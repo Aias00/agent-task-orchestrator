@@ -14,27 +14,28 @@ import (
 )
 
 type Executor struct {
-	Rows        ports.TaskRows
-	Runs        ports.LocalRunTx
-	Control     ports.LocalControlTx
-	Material    ports.TaskMaterialTx
-	Live        ports.LiveInputTx
-	ACP         ports.ACPJournal
-	Verify      ports.VerificationTx
-	Proof       ports.ProofReader
-	Worktrees   ports.Worktrees
-	Products    ports.Products
-	Publication ports.GitFinalizationTx
-	Fence       ports.GitPublicationFence
-	Inspector   ports.ProcessInspector
-	Locks       ports.HostLocks
-	Codec       ports.ContractCodec
-	Checks      ports.HostChecks
-	Packages    ports.ReviewPackages
-	Workers     map[ports.ProviderKind]ports.WorkerAdapter
-	Reviewers   map[ports.ProviderKind]ports.ReviewAdapter
-	RuntimeRoot string
-	Version     string
+	Rows                ports.TaskRows
+	Runs                ports.LocalRunTx
+	Control             ports.LocalControlTx
+	Material            ports.TaskMaterialTx
+	Live                ports.LiveInputTx
+	ACP                 ports.ACPJournal
+	Verify              ports.VerificationTx
+	Proof               ports.ProofReader
+	Worktrees           ports.Worktrees
+	Products            ports.Products
+	Publication         ports.GitFinalizationTx
+	Fence               ports.GitPublicationFence
+	Inspector           ports.ProcessInspector
+	Locks               ports.HostLocks
+	Codec               ports.ContractCodec
+	Checks              ports.HostChecks
+	Packages            ports.ReviewPackages
+	Workers             map[ports.ProviderKind]ports.WorkerAdapter
+	Reviewers           map[ports.ProviderKind]ports.ReviewAdapter
+	RuntimeRoot         string
+	Version             string
+	GuestTestConfigured bool
 	// StateRoot is the local database directory and owns worktree-locks/.
 	StateRoot string
 	Redact    func(string) string

@@ -69,18 +69,31 @@ type fakeProcess struct {
 	disposition  ports.ProcessDisposition
 	inspectError error
 	groupCalls   int
+	children     ports.ProcessInspector
 }
 
-func (p *fakeProcess) Identify(_ context.Context, pid int) (ports.ProcessIdentity, error) {
+func (p *fakeProcess) Identify(ctx context.Context, pid int) (ports.ProcessIdentity, error) {
+	if p.children != nil && pid != os.Getpid() {
+		return p.children.Identify(ctx, pid)
+	}
 	return ports.ProcessIdentity{PID: pid, Birth: "fixture-birth"}, nil
 }
-func (p *fakeProcess) Inspect(_ context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
+func (p *fakeProcess) Inspect(ctx context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
+	if p.children != nil && id.PID != os.Getpid() {
+		return p.children.Inspect(ctx, id)
+	}
 	return ports.ProcessObservation{Identity: id, Disposition: p.disposition, GroupID: &id.PID}, p.inspectError
 }
-func (p *fakeProcess) Members(context.Context, int) ([]ports.ProcessIdentity, error) {
+func (p *fakeProcess) Members(ctx context.Context, pgid int) ([]ports.ProcessIdentity, error) {
+	if p.children != nil && pgid != os.Getpid() {
+		return p.children.Members(ctx, pgid)
+	}
 	return nil, p.inspectError
 }
-func (p *fakeProcess) StopOwnedGroup(context.Context, ports.ProcessGroup, time.Duration) (ports.ProcessDisposition, error) {
+func (p *fakeProcess) StopOwnedGroup(ctx context.Context, group ports.ProcessGroup, grace time.Duration) (ports.ProcessDisposition, error) {
+	if p.children != nil && group.Leader.PID != os.Getpid() {
+		return p.children.StopOwnedGroup(ctx, group, grace)
+	}
 	p.groupCalls++
 	return p.disposition, p.inspectError
 }
