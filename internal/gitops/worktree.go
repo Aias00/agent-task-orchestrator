@@ -283,6 +283,10 @@ func linkedGitDir(ctx context.Context, wt ports.Worktree) (string, error) {
 }
 
 func (r *Repository) Remove(ctx context.Context, wt ports.Worktree) error {
+	return r.remove(ctx, wt, false)
+}
+
+func (r *Repository) remove(ctx context.Context, wt ports.Worktree, strict bool) error {
 	if err := r.binding(wt); err != nil {
 		return err
 	}
@@ -300,8 +304,11 @@ func (r *Repository) Remove(ctx context.Context, wt ports.Worktree) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"worktree", "remove", "--force"}
-	if filepath.Dir(wt.Path) != r.WorktreesDir {
+	args := []string{"worktree", "remove"}
+	if !strict {
+		args = append(args, "--force")
+	}
+	if !strict && filepath.Dir(wt.Path) != r.WorktreesDir {
 		gitdir, err := linkedGitDir(ctx, wt)
 		if err != nil {
 			return err

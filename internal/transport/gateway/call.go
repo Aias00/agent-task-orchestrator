@@ -258,6 +258,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			return nil, missing("TaskQueries")
 		}
 		req := ports.ListRequest{}
+		if v, ok := args["history_view"].(string); ok {
+			req.HistoryView = ports.TaskHistoryView(v)
+		}
 		if v, ok := args["repo"].(string); ok {
 			r := ports.RepoAlias(v)
 			req.Repo = &r

@@ -340,3 +340,16 @@ func (s *Local) event(ctx context.Context, tx *sql.Tx, task ports.TaskID, run *p
 		task, run, kind, document, record.Now()).Scan(&ref.ID)
 	return ref, err
 }
+
+func (s *Local) StandaloneTaskPage(ctx context.Context, repo *ports.RepoKey, after *ports.TaskID, limit int) (out []ports.TaskRecord, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		rows, err := readRows(ctx, tx, s.scanTask, "SELECT "+taskColumns+` FROM tasks
+			WHERE origin_kind NOT IN ('child_task','cluster_workflow') AND (? IS NULL OR repo_key=?)
+			AND id>coalesce(?,'') ORDER BY id LIMIT ?`, repo, repo, after, limit)
+		for _, row := range rows {
+			out = append(out, row.TaskRecord)
+		}
+		return err
+	})
+	return
+}
