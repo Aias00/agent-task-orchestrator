@@ -106,7 +106,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 	if r.Method == "GET" {
 		seen := map[string]bool{}
 		for key, vals := range r.URL.Query() {
-			if len(vals) != 1 || seen[key] {
+			if len(vals) != 1 || seen[key] || rt.Operation == ports.OpDecisionReceipt && vars[key] != "" {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			seen[key] = true

@@ -135,11 +135,14 @@ func operationTable() []operation {
 			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
 		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
 		op(ports.OpAnswer, human, true, "Record an explicit human answer.",
-			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, "")}),
+			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, ""),
+				"occurrence_id": decisionOccurrenceRule()}),
 			"task_id", "question_id", "answer", "request_id"),
 		op(ports.OpAccept, human, true, "Record human acceptance for the bound product.",
 			combine(mut, object{"evidence": boundedRule(8192), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
-				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule}), "task_id", "request_id"),
+				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule, "occurrence_id": decisionOccurrenceRule()}), "task_id", "request_id"),
+		op(ports.OpDecisionReceipt, human, false, "Read a recorded answer or acceptance decision.",
+			combine(child, object{"occurrence_id": decisionOccurrenceRule()}), "task_id", "occurrence_id"),
 		op(ports.OpResolve, control, true, "Record the exact resolved integration commit.",
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
@@ -319,4 +322,8 @@ func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
 		Scope: raw["scope"].(string), Locator: raw["locator"].(string), Checksum: raw["checksum"].(string),
 		Applicability: raw["applicability"].(string), Witness: raw["witness"].(string),
 		ExcerptSHA256: ports.SHA256(raw["excerpt_sha256"].(string))}, nil
+}
+
+func decisionOccurrenceRule() object {
+	return stringRule(75, 75, pattern(`occurrence-[0-9a-f]{64}`))
 }

@@ -189,6 +189,7 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			fields["node_reported_status"] = json.RawMessage(`"completed"`)
 			fields["status"], fields["reason"] = record.Document(state), record.Document(why)
 			delete(fields, "explanation")
+			delete(fields, "acceptance_occurrence")
 			value, e := record.JSON(fields)
 			if e != nil {
 				return e

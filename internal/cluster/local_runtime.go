@@ -302,6 +302,9 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 		}
 		out, err := r.Host.ApplyControl(ctx, localBinding(t), c.Kind, c.ID, c.Principal, c.Payload)
 		if err != nil {
+			if (c.Kind == ports.CommandAnswer || c.Kind == ports.CommandAccept) && task.DecisionRejection(err) {
+				return failureReceipt(errorCode(err))
+			}
 			return nil, err
 		}
 		return controlEnvelope(t, out)
@@ -531,7 +534,20 @@ func (r LocalNodeRuntime) ApplyMemberControl(ctx context.Context, ex ports.Child
 	return r.Host.ApplyControl(ctx, ex.Child.Task, c.Kind, c.ID, c.Principal, c.Arguments)
 }
 func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.ChildExecution, c ports.ParentCommand) (*ports.ControlReceipt, error) {
-	return r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID)
+	result, err := r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID)
+	if result != nil || err != nil || c.Kind != ports.CommandAnswer {
+		return result, err
+	}
+	historical, ok := r.Host.(interface {
+		ReconcileLegacyControl(context.Context, ports.TaskBinding, ports.JournalEntry) (*ports.ControlReceipt, error)
+	})
+	if !ok || ex.Child.Task.Node == nil {
+		return nil, nil
+	}
+	b := ex.Child.Task
+	return historical.ReconcileLegacyControl(ctx, b, ports.JournalEntry{LocalTaskID: b.ID, PreviousRunID: c.Target.RunID,
+		Fence:   ports.NodeFence{Binding: *b.Node, TaskID: b.ID},
+		Command: ports.CommandRecord{ID: c.ID, TaskID: b.ID, Kind: c.Kind, Principal: c.Principal, Payload: c.Arguments}})
 }
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	q.TaskID = ex.Child.Task.ID

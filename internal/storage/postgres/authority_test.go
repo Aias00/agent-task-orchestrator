@@ -13,6 +13,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/testfixture/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -39,6 +40,7 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 	if e != nil {
 		t.Skip("isolated PostgreSQL fixture requires pg_ctl")
 	}
+	postgresfixture.RequireIPC(t)
 	dir, e := os.MkdirTemp("/tmp", "ato-storage-pg-")
 	if e != nil {
 		t.Fatal(e)
@@ -63,16 +65,19 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 		t.Fatal(e)
 	}
 	params := "-c listen_addresses='' -c unix_socket_directories=" + dir
-	if e = admin(ctx, control, "-D", data, "-l", filepath.Join(dir, "postgres.log"), "-o", params, "-w", "start"); e != nil {
-		t.Fatal(e)
-	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if _, err := os.Stat(filepath.Join(data, "postmaster.pid")); os.IsNotExist(err) {
+			return
+		}
 		if e := admin(ctx, control, "-D", data, "-m", "immediate", "-w", "stop"); e != nil {
 			t.Error(e)
 		}
 	})
+	if e = admin(ctx, control, "-D", data, "-l", filepath.Join(dir, "postgres.log"), "-o", params, "-w", "start"); e != nil {
+		t.Fatal(e)
+	}
 	q := url.Values{"host": {dir}, "sslmode": {"disable"}}
 	dsn := url.URL{Scheme: "postgresql", User: url.User("fixture"), Path: "/postgres", RawQuery: q.Encode()}
 	pool, e := pgxpool.New(ctx, dsn.String())

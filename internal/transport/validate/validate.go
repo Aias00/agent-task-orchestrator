@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
 
@@ -296,6 +297,14 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		if _, err := requireReceipt(out, "receipt_id"); err != nil {
 			return nil, err
 		}
+	case ports.OpDecisionReceipt:
+		if _, err := requireTask(out, "task_id"); err != nil {
+			return nil, err
+		}
+		if !validDecisionOccurrence(out["occurrence_id"]) {
+			return nil, usage()
+		}
+		optionalTask(out, "child_task_id")
 	case ports.OpAnswer:
 		if _, err := requireTask(out, "task_id"); err != nil {
 			return nil, err
@@ -318,6 +327,11 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			return nil, err
 		}
 		optionalTask(out, "child_task_id")
+		if note, exists := out["evidence"]; exists {
+			if text, ok := note.(string); !ok || len(text) > 8192 || strings.ContainsRune(text, 0) {
+				return nil, usage()
+			}
+		}
 		_, productPresent := out["product_id"]
 		_, runPresent := out["run_id"]
 		_, genPresent := out["generation"]
@@ -364,6 +378,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 				optionalIntRange(out, "offset", 0, math.MaxInt64)
 			}
 		}
+	}
+	if value, exists := out["occurrence_id"]; exists && !validDecisionOccurrence(value) {
+		return nil, usage()
 	}
 	for k := range out {
 		if !knownField(op, k, localCLI) {
@@ -427,7 +444,18 @@ func maintenanceArguments(op ports.Operation, args map[string]any) error {
 	return nil
 }
 
+func validDecisionOccurrence(v any) bool {
+	id, ok := v.(string)
+	return ok && task.ValidOccurrence(id)
+}
+
 func knownField(op ports.Operation, field string, localCLI bool) bool {
+	if op == ports.OpDecisionReceipt {
+		return field == "task_id" || field == "child_task_id" || field == "occurrence_id"
+	}
+	if field == "occurrence_id" {
+		return op == ports.OpAnswer || op == ports.OpAccept
+	}
 	// Allow path parameters and operation fields only.
 	common := map[string]bool{
 		"task_id": true, "child_task_id": true, "request_id": true, "repo": true, "spec": true,

@@ -110,6 +110,10 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = watched.Watchdog
 	}
 	mergeLegacyDocument(doc, view.Document)
+	if view.AcceptanceOccurrence != nil {
+		raw, _ := json.Marshal(view.AcceptanceOccurrence)
+		doc["acceptance_occurrence"] = json.RawMessage(raw)
+	}
 	if len(view.ParentExceptionInbox) > 0 {
 		doc["parent_exception_inbox"] = view.ParentExceptionInbox
 	}
@@ -302,7 +306,7 @@ func nullableBlocker(code *ports.ErrorCode) any {
 func checkpointMember(raw json.RawMessage) map[string]any {
 	fields := publicObject(raw)
 	out := map[string]any{}
-	for _, key := range []string{"task_id", "parent_task_id", "child_key", "role", "generation", "run_id", "reason", "execution_node_id"} {
+	for _, key := range []string{"task_id", "parent_task_id", "child_key", "role", "generation", "run_id", "reason", "execution_node_id", "acceptance_occurrence"} {
 		if fields[key] != nil {
 			out[key] = fields[key]
 		}
@@ -354,7 +358,7 @@ func mergeLegacyDocument(dst map[string]any, doc ports.JSONDocument) {
 	mergeHistoryDocument(dst, extra)
 	for _, key := range []string{"input", "runtime_evidence", "failure_evidence",
 		"recovery", "stage", "check_history", "review_panel",
-		"product", "commit_on_completion", "host_finalization", "acceptance", "pending", "delivery", "worktree_state",
+		"product", "commit_on_completion", "host_finalization", "acceptance", "acceptance_occurrence", "pending", "delivery", "worktree_state",
 		"next_step", "parent_exception_delivery", "legacy_advisory_completion", "legacy_acceptance", "acpx_reviewer", "completion_notification",
 		"reviewer_configured", "authentication_evidence", "spec_sha256", "blocked_by", "error"} {
 		if _, exists := dst[key]; !exists && extra[key] != nil {

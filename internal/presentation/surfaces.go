@@ -77,6 +77,10 @@ func InboxRow(q ports.Question) map[string]any {
 		"created_at":   publicTime(&q.OpenedAt),
 		"continuation": q.Continuation,
 	}
+	if q.Occurrence != nil {
+		raw, _ := json.Marshal(q.Occurrence)
+		out["occurrence"] = json.RawMessage(raw)
+	}
 	return out
 }
 
@@ -113,6 +117,12 @@ func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[stri
 
 func publicTraceDetail(event ports.Event) ports.JSONDocument {
 	switch event.Kind {
+	case "question_answered", "acceptance_recorded":
+		fields := publicObject(event.Detail)
+		delete(fields, "decision")
+		delete(fields, "decision_result")
+		data, _ := json.Marshal(fields)
+		return data
 	case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
 		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident":
 		return nil
