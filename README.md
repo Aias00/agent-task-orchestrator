@@ -71,11 +71,7 @@ See [installation and activation](packaging/go/README.md) for service discovery 
 
 ## Quick start
 
-Initialize the local store once on a fresh installation.
-
-```sh
-ato system initialize --target local --confirm
-```
+On a fresh installation the first local run creates a SQLite controller and registers this computer as `local`. For an existing installation, [inventory the history and rehearse the cutover](docs/zh/single-control-migration.md) before switching which store accepts work.
 
 In a Git repository with at least one commit, save the following as `task.json` at the repository root. The worker writes one file and the host checks its contents.
 
@@ -98,14 +94,13 @@ In a Git repository with at least one commit, save the following as `task.json` 
 }
 ```
 
-For local Git tasks, `--repo` selects the checkout. The spec still requires a `repo` label, but a path saved on another machine cannot redirect the task. The first command resolves `base_ref` and previews the task. The second starts a worker.
+For local Git tasks, `--repo` selects the checkout. The spec requires a `repo` label. On a fresh desktop, submit directly to initialize the installation and start the worker.
 
 ```sh
-ato project validate --repo . --spec ./task.json
 ato run --repo . --spec ./task.json
 ```
 
-Replace `TASK_ID` with the returned `data.task_id`.
+Replace `TASK_ID` with the returned `data.task_id`. To preview before submitting on an empty desktop, first run `ato system initialize --target local --confirm`, then `ato project validate --repo . --spec ./task.json`. Validation resolves `base_ref` without launching a worker.
 
 ```sh
 ato watch TASK_ID
@@ -117,30 +112,20 @@ Look for `data.status` equal to `completed` and the `greeting` entry in `data.cr
 
 ## Local and remote tasks
 
-Start locally with SQLite. Add a controller when you want to dispatch work to other machines.
+One deployment holds all authorized tasks in one controller database. Start on the built-in SQLite controller. To add a machine, [enroll its execution node](docs/sqlite-controller.md#enroll-execution-nodes-on-this-desktop) and grant access to its repository aliases. Keep using the same task IDs, commands and Workbench address. Multiple controller hosts share one PostgreSQL database and policy.
 
-| Deployment | Storage |
-| --- | --- |
-| One machine running its own tasks | Built-in SQLite task store |
-| One controller host managing remote nodes | [SQLite on the controller host](docs/sqlite-controller.md) or PostgreSQL |
-| Multiple controller hosts sharing one cluster | [Shared PostgreSQL database](docs/go/operator/README.md#cluster-controller) |
-
-A **source** owns the task history. A **node** runs the work. Set `ATO_SOURCES_FILE` to the absolute path of a [private sources file](docs/unified-sources.md) to query several sources from the CLI. Each source keeps its own history and permissions.
-
-Suppose the `team` controller has a node named `east` and you have access to the `demo` repository. Set `base_ref` to a branch or commit available there. These commands list nodes and preview the task without starting a worker.
+The first run below uses the enrolled host. The second run requests the authorized `east` node and its `demo` checkout. Pin `base_ref` to a commit the node can read and use a fresh request ID per submission.
 
 ```sh
-ato nodes --source team
-ato project validate --node team:east --repo @demo --spec ./task.json
+ato run --repo . --spec ./task.json
+ato nodes
+ato run --node east --repo @demo --spec ./task.json --request-id "$SUBMIT_KEY"
+ato list
+ato status TASK_ID
+ato inbox --aggregate
 ```
 
-To run against the exact commit you previewed, copy the returned `base_commit` into `base_ref` before submitting. Set `SUBMIT_KEY` to a unique request ID. Reuse it only when retrying the same submission.
-
-```sh
-ato run --node team:east --repo @demo --spec ./task.json --request-id "$SUBMIT_KEY"
-```
-
-With no `--node` or `--source`, `ato run` defaults to local execution. Browsing remote tasks does not change that default. Use `ato status team:TASK_ID` to check progress on the `team` controller.
+Retry with the original arguments and key. An unavailable node retains its placement. Filtering by node on the board affects only that view. A separately administered controller can require explicit placement and its existing `--config`. [Deployment choices](docs/sqlite-controller.md) · [Compatibility with historical links](docs/unified-sources.md) · [Isolated rehearsal](docs/zh/single-control-verification.md)
 
 ## Execution workbench
 
@@ -156,7 +141,8 @@ ato web
 For a remote service, use the full board URL, including any deployment prefix. For direct HTTPS, pass both `--tls-cert` and `--tls-key` to `ato serve` and use an `https://` URL. [Connection settings](docs/cli-and-spec.md#open-a-workbench-task)
 
 - **Create a task.** With `execution_board_actions` enabled and permission to submit, choose Codex (default), Claude, Cursor, Pi, or DSH, optionally set a model override or command check, and select the review mode separately. Form drafts persist if you close and reopen the sheet. On a standalone host, **Add local repository** guides you through [`ato repository add` and access grants](docs/cli-and-spec.md#register-an-existing-local-checkout).
-- **Pick up a blocked task.** Open **My inbox** to see questions and decisions assigned to you. Follow the parent link to the affected child and inspect its review findings before granting more rounds. For a combined view, configure [`task_sources` for the signed-in user](docs/unified-sources.md#rest-mcp-and-execution-workbench-reads) on the server.
+- **Browse execution nodes.** One deployment shows all tasks and inbox items you can access, including work on the local node and enrolled remote nodes. **All nodes** filters the list. The create form has its own node selection and defaults to local execution on a host with a local execution node. [Execution workbench](docs/zh/go/execution-workbench.md)
+- **Pick up a blocked task.** Open **My inbox** to see questions and decisions assigned to you. Follow the parent link to the affected child and inspect its review findings before granting more rounds.
 - **Review a run.** Open **Execution result** to compare the worker's report with the changes recorded by the host, check results, and reviewer findings. Use **Evidence** and **Delivery** to inspect what was handed off and accepted.
 - **Navigate the board.** Press `/` to search, `r` to refresh, or `Esc` to return to the list. Drag-select cards to copy their task IDs.
 - **Inspect GitHub activity.** Open the **GitHub** workspace tab to browse yearly heatmaps, daily records, PRs/issues, and tracked repositories for authorized bindings. [GitHub integration](docs/github-integration.md)
@@ -174,7 +160,7 @@ Start with `ato status PARENT_ID --overview` and `ato inbox --aggregate --parent
 | What you want to know | Command |
 | --- | --- |
 | Which local tasks need attention? | [`ato brief --repo .`](docs/task-brief.md) |
-| Which decisions are pending across sources? | [`ato inbox --aggregate`](docs/unified-sources.md#reading-tasks-and-decisions) lists authorized items. Check `missing_sources` and, for multiple sources, `partial` and `source_errors` before relying on the count. |
+| What needs my input? | [`ato inbox --aggregate`](docs/zh/go/action-items.md) lists authorized questions and decisions. Check observation gaps before relying on the count. |
 | What changed since the last check? | [`ato status TASK_ID --since 0`](docs/task-brief.md) starts at the beginning. Pass `next_cursor` to `--since` to continue. |
 | Which original criteria still need evidence? | [`ato goal show TASK_ID`](docs/task-goals.md) follows linked local tasks. |
 | Which tasks have been archived? | [`ato list --archived`](docs/task-history.md) shows hidden tasks. `ato archive` and `ato restore` change visibility and preserve the worktree. Use `ato stop` to stop execution. |

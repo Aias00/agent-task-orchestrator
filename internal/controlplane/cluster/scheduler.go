@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
@@ -34,10 +35,28 @@ type Scheduler struct {
 // Tick claims one standalone task. Unknown commands are handled exclusively
 // by reconciliation. The command state is durable before any RPC write.
 func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
+	return s.tick(ctx, s.Authority.ClaimTask)
+}
+
+// TickTask is used by the short-lived embedded scheduler. Each private
+// process owns the wait for one reservation and uses the usual lease fences.
+func (s *Scheduler) TickTask(ctx context.Context, id ports.TaskID) (bool, error) {
+	store, ok := s.Authority.(interface {
+		ClaimTaskByID(context.Context, ports.TaskID, ports.OwnerID, time.Duration) (*ports.TaskLease, error)
+	})
+	if !ok || id == "" {
+		return false, contract.Error(ports.ErrUsage, nil)
+	}
+	return s.tick(ctx, func(ctx context.Context, owner ports.OwnerID, duration time.Duration) (*ports.TaskLease, error) {
+		return store.ClaimTaskByID(ctx, id, owner, duration)
+	})
+}
+
+func (s *Scheduler) tick(ctx context.Context, claim func(context.Context, ports.OwnerID, time.Duration) (*ports.TaskLease, error)) (worked bool, err error) {
 	if s.Owner == "" || s.RPCTimeout <= 0 || s.LeaseDuration <= s.RPCTimeout {
 		return false, contract.Error(ports.ErrUsage, nil)
 	}
-	l, err := s.Authority.ClaimTask(ctx, s.Owner, s.LeaseDuration)
+	l, err := claim(ctx, s.Owner, s.LeaseDuration)
 	if err != nil || l == nil {
 		return false, err
 	}
@@ -128,12 +147,25 @@ func (s *Scheduler) Tick(ctx context.Context) (worked bool, err error) {
 		return true, err
 	}
 	*l = renewed
+	// A denied dispatch also settles the checkpoint. Preserve the fresh
+	// questions and run evidence observed under this lease.
+	t.Snapshot = &snapshot
 	return true, s.dispatch(ctx, *l, t, *command)
 }
 
 func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.ClusterTask, cmd ports.CommandRecord) error {
 	cmd.State = ports.CommandUnknown
 	if err := s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd}); err != nil {
+		if record.Is(err, ports.ErrForbidden) && record.RequiresDecisionGrant(cmd.Kind) {
+			// The pending-to-unknown transition was refused under the command
+			// lock. No node call has been made, so this is a definitive failure.
+			cmd.State = ports.CommandFailed
+			cmd.Result, err = record.DeniedCommandResult()
+			if err != nil {
+				return err
+			}
+			return s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Command: &cmd, Snapshot: t.Snapshot})
+		}
 		// Admission is serialized with marking dispatch unknown. During a
 		// drain the original queued identity is still visible for STOP and replay.
 		if cmd.Kind.LaunchesStandalone() && errorCode(err) == ports.ErrRuntimeDraining {
@@ -171,43 +203,58 @@ func (s *Scheduler) Run(ctx context.Context, interval time.Duration, onError fun
 	if interval <= 0 || onError == nil {
 		return contract.Error(ports.ErrUsage, nil)
 	}
-	observer, stopObserver := context.WithCancel(ctx)
-	observerDone := make(chan struct{})
-	go func() {
-		defer close(observerDone)
-		s.runLifecycle(observer, interval)
-	}()
-	defer func() {
-		stopObserver()
-		<-observerDone
-	}()
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			var worked bool
-			if s.Parents != nil {
-				parentWorked, err := s.Parents.Tick(ctx)
-				worked = worked || parentWorked
+	// Do not put a remote workflow's reconciliation timeout on the
+	// critical path of an unrelated standalone dispatch. Each cursor has
+	// exactly one driver. The authority still arbitrates shared slots.
+	var workers sync.WaitGroup
+	workers.Go(func() { s.runLifecycle(ctx, interval) })
+	var report sync.Mutex
+	poll := func(tick func(context.Context) (bool, error)) {
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				worked, err := tick(ctx)
 				if err != nil && ctx.Err() == nil {
+					report.Lock()
 					onError(err)
+					report.Unlock()
 				}
-			}
-			taskWorked, err := s.Tick(ctx)
-			worked = worked || taskWorked
-			if err != nil && ctx.Err() == nil {
-				onError(err)
-			}
-			if worked {
-				timer.Reset(0)
-			} else {
-				timer.Reset(interval)
+				if worked && err == nil {
+					timer.Reset(0)
+				} else {
+					timer.Reset(interval)
+				}
 			}
 		}
 	}
+	if s.Parents != nil {
+		workers.Go(func() { poll(s.Parents.Tick) })
+	}
+	// A disconnected peer can consume its entire RPC timeout. On a
+	// mixed host, keep the in-process queue independently claimable.
+	rpc, mixed := s.Nodes.(RPCClient)
+	sites, scoped := s.Authority.(interface {
+		ClaimSiteTask(context.Context, ports.NodeID, bool, ports.OwnerID, time.Duration) (*ports.TaskLease, error)
+	})
+	if mixed && rpc.Local != nil && scoped {
+		lane := func(local bool) {
+			poll(func(ctx context.Context) (bool, error) {
+				return s.tick(ctx, func(c context.Context, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, error) {
+					return sites.ClaimSiteTask(c, rpc.Local.Binding.Node, local, owner, d)
+				})
+			})
+		}
+		workers.Go(func() { lane(false) })
+		lane(true)
+	} else {
+		poll(s.Tick)
+	}
+	workers.Wait()
+	return ctx.Err()
 }
 
 func (s *Scheduler) settleHostCheckRecovery(ctx context.Context, lease ports.TaskLease, snapshot ports.StatusView, key hostCheckKey, cause ports.ErrorCode) error {

@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"path/filepath"
-	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -42,6 +40,7 @@ func (s *Parents) SaveClusterMirror(ctx context.Context, snapshot ports.ParentSn
 	if e != nil {
 		return e
 	}
+	snapshot = record.ExecutionParent(snapshot)
 	p, e := record.DecodeParent(snapshot.Task.ID, "cluster-mirror", string(doc), record.Digest(doc), string(snapshot.Document), snapshot.Stop, snapshot.Epoch, record.Now())
 	if e != nil {
 		return e
@@ -154,8 +153,7 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		!json.Valid(next.Spec.Document) || next.Spec.Digest == "" || next.Spec.Base == "" {
 		return out, record.Error(ports.ErrBindingChanged)
 	}
-	generation := record.StableTaskID(*b.ParentID, "execution/"+b.ChildName+"/"+strconv.FormatInt(int64(*b.Generation), 10))
-	if filepath.Base(next.Worktree.Path) != string(generation) || ports.BranchName(next.Worktree.Ref) != "ato/"+string(generation) {
+	if !childCheckoutMatches(*b.ParentID, b.ChildName, *b.Generation, next.Worktree.Path, next.Worktree.Ref) {
 		return out, record.Error(ports.ErrBindingChanged)
 	}
 	l, e := s.worktreeLock(ctx, b.ID)

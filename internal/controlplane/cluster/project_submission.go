@@ -17,6 +17,24 @@ func (s Service) PrepareProjectSubmission(ctx context.Context, caller ports.Call
 	if err := s.ActionPolicy.Require(ports.PolicyTaskAdmission, nil); err != nil {
 		return nil, err
 	}
+	if s.LocalSite != nil {
+		if source.Node != nil || source.LocalRepoPath != "" || source.SpecDirectory != "" {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		parent, err := contract.IsParentSpec(source.RawSpec)
+		if err != nil {
+			return nil, err
+		}
+		q := ports.SubmitRequest{SpecSource: source}
+		repo, err := s.bindLocalSubmission(ctx, caller, &q, s.LocalSite, parent)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err = s.normalizeLocal(ctx, caller, ports.OpSubmit, source, s.LocalSite, repo, parent); err != nil {
+			return nil, err
+		}
+		return &repo, nil
+	}
 	// Native cluster admission owns its configuration, repository and node
 	// bindings. The outbox retains the requested alias and placement.
 	_, _, err := s.normalize(ctx, caller, ports.OpSubmit, source)
@@ -30,14 +48,22 @@ func (s Service) LookupProjectSubmission(ctx context.Context, caller ports.Calle
 	if err != nil {
 		return nil, err
 	}
-	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent || q.ExpectedRepository != nil {
+	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" {
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
-	args := map[string]any{"repo": q.RepoAlias, "spec": q.RawSpec}
-	if q.Node != nil {
-		args["node"] = *q.Node
+	var bound ports.Repository
+	if s.LocalSite != nil {
+		if q.Node != nil {
+			return nil, contract.Error(ports.ErrUsage, nil)
+		}
+		bound, err = s.bindLocalSubmission(ctx, caller, &q, s.LocalSite, isParent)
+		if err != nil {
+			return nil, err
+		}
+	} else if (q.Node == nil) != isParent || q.ExpectedRepository != nil {
+		return nil, contract.Error(ports.ErrUsage, nil)
 	}
-	intent, err := s.request(caller, ports.OpSubmit, q.Key, nil, args)
+	intent, err := s.submissionIntent(caller, q, s.LocalSite, bound)
 	if err != nil {
 		return nil, err
 	}

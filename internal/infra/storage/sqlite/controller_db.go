@@ -7,8 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -53,13 +55,18 @@ CREATE TABLE task_inputs(task TEXT NOT NULL REFERENCES tasks(id), revision INTEG
 // Controller owns a separate, host-local database. Commands, receipts, input
 // revisions and lease fences share a single BEGIN IMMEDIATE transaction.
 type Controller struct {
-	Cluster ports.ClusterID
-	Path    string
-	Policy  ports.JSONDocument
-	Codec   ports.ContractCodec
-	db      *database
-	nodes   map[ports.NodeID]record.ClusterNodeConfig
-	digest  ports.SHA256
+	Projects                        *ProjectStore
+	projectTaskDB, projectControlID string
+	embedded                        ports.NodeID
+	peers                           map[ports.NodeID]EmbeddedPeer
+	Cluster                         ports.ClusterID
+	Path                            string
+	Policy                          ports.JSONDocument
+	Codec                           ports.ContractCodec
+	db                              *database
+	nodes                           map[ports.NodeID]record.ClusterNodeConfig
+	digest                          ports.SHA256
+	reloaded                        *atomic.Pointer[controllerPolicy]
 }
 
 func (s *Controller) ClusterID() ports.ClusterID { return s.Cluster }
@@ -105,6 +112,9 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 	}
 	err = initialize(ctx, s.Path, true, func(tx *sql.Tx, v int) error {
 		if v == controllerVersion {
+			if err := s.loadEnrollment(ctx, tx); err != nil {
+				return err
+			}
 			return s.check(ctx, tx)
 		}
 		if v == 1 {
@@ -157,11 +167,17 @@ func (s *Controller) Open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = db.read(ctx, func(tx *sql.Tx) error { return s.check(ctx, tx) }); err != nil {
+	if err = db.read(ctx, func(tx *sql.Tx) error {
+		if err := s.loadEnrollment(ctx, tx); err != nil {
+			return err
+		}
+		return s.check(ctx, tx)
+	}); err != nil {
 		db.Close()
 		return err
 	}
 	s.db = db
+	s.reloaded = new(atomic.Pointer[controllerPolicy])
 	return nil
 }
 func (s *Controller) privateFile() error {
@@ -175,13 +191,67 @@ func (s *Controller) privateFile() error {
 	return nil
 }
 
+type controllerPolicy struct {
+	digest   ports.SHA256
+	document ports.JSONDocument
+}
+
+func (s *Controller) policy() controllerPolicy {
+	if s.reloaded != nil {
+		if live := s.reloaded.Load(); live != nil {
+			return *live
+		}
+	}
+	return controllerPolicy{s.digest, s.Policy}
+}
+
+// ReloadPolicy updates only the external controller's mutable authorization
+// fields. Persist the exact new binding so reopening rejects stale configs.
+func (s *Controller) ReloadPolicy(ctx context.Context, next ports.JSONDocument) error {
+	if s.embedded != "" || s.db == nil || s.reloaded == nil {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	if err := record.ReloadablePolicy(s.Policy, next); err != nil {
+		return err
+	}
+	raw, err := contract.CanonicalJSON(next)
+	if err != nil {
+		return err
+	}
+	lease, err := s.lockExecutionGrants(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	to := record.Digest(raw)
+	err = s.db.write(ctx, func(tx *sql.Tx) error {
+		if err := affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE controller_meta SET policy_sha=? WHERE singleton=1 AND cluster=? AND policy_sha IN (?,?)",
+			to, s.Cluster, s.policy().digest, to); err != nil {
+			return err
+		}
+		return s.cancelRevokedParentClaims(ctx, controllerTx{tx, ctx, raw})
+	})
+	if err == nil {
+		if to == s.digest {
+			s.reloaded.Store(nil)
+		} else {
+			s.reloaded.Store(&controllerPolicy{to, raw})
+		}
+	}
+	return err
+}
+
 func (s *Controller) check(ctx context.Context, tx *sql.Tx) error {
+	return s.checkDigest(ctx, tx, s.policy().digest)
+}
+
+func (s *Controller) checkDigest(ctx context.Context, tx *sql.Tx, expected ports.SHA256) error {
 	var id ports.ClusterID
 	var digest ports.SHA256
 	if err := tx.QueryRowContext(ctx, "SELECT cluster,policy_sha FROM controller_meta WHERE singleton=1").Scan(&id, &digest); err != nil {
 		return record.Error(ports.ErrClusterSchemaMismatch)
 	}
-	if id != s.Cluster || digest != s.digest {
+	if id != s.Cluster || digest != expected {
 		return record.Error(ports.ErrBindingChanged)
 	}
 	return nil
@@ -189,7 +259,8 @@ func (s *Controller) check(ctx context.Context, tx *sql.Tx) error {
 
 type controllerTx struct {
 	*sql.Tx
-	ctx context.Context
+	ctx    context.Context
+	policy ports.JSONDocument
 }
 
 func (s *Controller) transaction(ctx context.Context, write bool, fn func(controllerTx) error) error {
@@ -201,10 +272,19 @@ func (s *Controller) transaction(ctx context.Context, write bool, fn func(contro
 		run = s.db.write
 	}
 	return run(ctx, func(tx *sql.Tx) error {
-		if err := s.check(ctx, tx); err != nil {
+		policy := s.policy()
+		if err := s.checkDigest(ctx, tx, policy.digest); err != nil {
 			return err
 		}
-		return fn(controllerTx{tx, ctx})
+		if err := fn(controllerTx{tx, ctx, policy.document}); err != nil {
+			return err
+		}
+		// A request may have waited for the writer or replayed a receipt.
+		// Abort the transaction if its authenticated policy was replaced.
+		if write {
+			return contract.CheckWritePolicy(ctx)
+		}
+		return nil
 	})
 }
 func (s *Controller) health() ports.HealthView {
@@ -244,7 +324,7 @@ func (tx controllerTx) request(i ports.RequestIntent) ([]byte, error) {
 	var data []byte
 	err := tx.QueryRowContext(tx.ctx, "SELECT digest,data FROM receipts WHERE principal=? AND operation=? AND key=?", i.Caller.Principal, i.Operation, i.Key).Scan(&digest, &data)
 	if err == sql.ErrNoRows {
-		return nil, nil
+		return nil, tx.rejectMigratedRequestKey(i)
 	}
 	if err == nil && digest != i.Digest {
 		return nil, record.Error(ports.ErrRequestConflict)
@@ -329,7 +409,11 @@ func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeRep
 }
 
 func (s *Controller) BoardNotifications() ports.BoardNotificationStore {
-	return record.NotificationLedger{Run: s.db.ledgerRun}
+	return record.NotificationLedger{FailureMuted: originFailureMuted, Run: func(ctx context.Context, write bool, fn func(record.NotificationQuery) error) error {
+		return s.transaction(ctx, write, func(tx controllerTx) error {
+			return runNotificationQuery(ctx, tx.Tx, fn)
+		})
+	}}
 }
 
 // LockRole keeps one listener and one scheduler per local controller file.

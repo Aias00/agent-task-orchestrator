@@ -71,11 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main
 
 ## 快速开始
 
-首次安装后，初始化本地任务库。
-
-```sh
-ato system initialize --target local --confirm
-```
+空目录首次运行时，ATO 会创建 SQLite 控制库并自动登记本机节点 `local`。已有安装先[盘点历史并演练迁移和回退](docs/zh/single-control-migration.md)，确认原任务、运行证据和待办的归属后再切换接单入口。
 
 在一个已有至少一次提交的 Git 仓库根目录，将以下内容保存为 `task.json`。这个任务只允许 Worker 修改一个文件，由宿主检查文件内容。
 
@@ -98,14 +94,13 @@ ato system initialize --target local --confirm
 }
 ```
 
-在同一目录先预览，再提交。本机 Git 任务由 `--repo` 选择仓库。规范中的 `repo` 仍需填写，换机器后旧路径不会改变执行目标。预览会在选定仓库中解析 `base_ref`，只有第二条命令会启动 Worker。
+在同一目录直接提交，首次运行会初始化空桌面并启动 Worker。本机 Git 任务由 `--repo` 选择仓库，规范中的 `repo` 仍需填写，换机器后旧路径不会改变执行目标。
 
 ```sh
-ato project validate --repo . --spec ./task.json
 ato run --repo . --spec ./task.json
 ```
 
-用返回的 `data.task_id` 替换下面的 `TASK_ID`。
+用返回的 `data.task_id` 替换下面的 `TASK_ID`。如需在空桌面先预览，先执行 `ato system initialize --target local --confirm`，再执行 `ato project validate --repo . --spec ./task.json`。预览会解析 `base_ref`，无需启动 Worker。
 
 ```sh
 ato watch TASK_ID
@@ -117,30 +112,20 @@ ato project diff TASK_ID --stat
 
 ## 本机与远程任务
 
-在本机执行任务，用内置的 SQLite 即可。需要把任务派到其他机器时，再配置控制端。
+一次部署用一个控制库管理全部授权任务。本机默认用内置 SQLite。加机器时，在原部署[登记执行节点并授予仓库访问权](docs/sqlite-controller.md#enroll-execution-nodes-on-this-desktop)，沿用原来的任务 ID、命令和工作台地址。多台控制主机共同管理时，共享同一个 PostgreSQL 库和同一份策略。
 
-| 部署方式 | 存储选择 |
-| --- | --- |
-| 一台机器执行本机任务 | 内置 SQLite 任务库 |
-| 一台控制主机管理远程节点 | [控制主机上的 SQLite](docs/sqlite-controller.md) 或 PostgreSQL |
-| 多台控制主机共同管理同一个集群 | [共享 PostgreSQL 数据库](docs/go/operator/README.md#cluster-controller) |
-
-**任务来源**决定由哪个服务保存任务记录，**执行节点**决定在哪台机器上运行。将 `ATO_SOURCES_FILE` 设为[来源配置文件](docs/unified-sources.md)的绝对路径后，CLI 就能跨来源查询。各服务仍分别保存历史记录并管理访问权限。
-
-例如，控制端 `team` 已登记节点 `east`，你也有仓库 `demo` 的访问权限。将 `base_ref` 设为该节点可用的分支或提交，先查看节点并预览任务。以下命令不会启动 Worker。
+下面首次提交默认派到本机。远程示例假设你有 `east` 节点上 `demo` 仓库的权限。把 `base_ref` 固定到该节点可读的提交，为本次请求指定唯一的 `SUBMIT_KEY`。
 
 ```sh
-ato nodes --source team
-ato project validate --node team:east --repo @demo --spec ./task.json
+ato run --repo . --spec ./task.json
+ato nodes
+ato run --node east --repo @demo --spec ./task.json --request-id "$SUBMIT_KEY"
+ato list
+ato status TASK_ID
+ato inbox --aggregate
 ```
 
-如果希望任务使用预览时的确切版本，提交前将返回的 `base_commit` 填入 `base_ref`。将 `SUBMIT_KEY` 设为本次提交的唯一请求 ID。只有重试同一次提交时才复用它。
-
-```sh
-ato run --node team:east --repo @demo --spec ./task.json --request-id "$SUBMIT_KEY"
-```
-
-省略 `--node` 和 `--source` 时，`ato run` 默认在本机执行。浏览远程任务不会改变这个默认值。查进度时，可用 `ato status team:TASK_ID` 指定任务来源。
+重试同一次提交时复用原参数和请求键。指定节点离线时，任务保留原放置。看板筛选只改变当前视图。单独管理的控制主机沿用部署配置 `--config`，按授权明确指定执行节点。[部署与授权](docs/sqlite-controller.md) · [历史链接兼容](docs/unified-sources.md) · [隔离验收步骤](docs/zh/single-control-verification.md)
 
 ## 执行工作台
 
@@ -156,7 +141,8 @@ ato web
 连接远程服务时，填写包含部署路径前缀的完整看板网址。要直接启用 HTTPS，启动 `ato serve` 时同时指定 `--tls-cert` 和 `--tls-key`，并将看板地址改为 `https://` 开头。[连接与部署](docs/zh/workbench-self-hosting.md#连接执行看板)
 
 - **新建任务**。开启 `execution_board_actions` 且账号有提交权限时，可选择 Codex（默认）、Claude、Cursor、Pi 或 DSH，分别设置模型、验收命令和审阅方式。关闭再打开表单会保留草稿。单机用户可从「添加本地仓库」查看 [`ato repository add` 和授权步骤](docs/zh/workbench-self-hosting.md#添加本地仓库)。
-- **处理阻塞**。打开「待我处理」查看需要你答复的问题和决策。遇到追加复审轮次的请求，先从父任务进入对应子任务，查看审阅意见。要跨来源查看任务，请在服务端为登录账户配置 [`task_sources`](docs/unified-sources.md#rest-mcp-and-execution-workbench-reads)。
+- **浏览执行节点**。同一部署内，本机和已接入远程节点的授权任务及待办都在同一工作台。「全部节点」只筛选列表。新建表单独立选择执行节点，有本机执行节点的部署默认在本机执行。[执行工作台](docs/zh/go/execution-workbench.md)
+- **处理阻塞**。打开「待我处理」查看需要你答复的问题和决策。遇到追加复审轮次的请求，先从父任务进入对应子任务，查看审阅意见。
 - **核对执行结果**。在「执行结果」中对照 Worker 报告、宿主记录的文件变更、检查结果和审阅意见。通过「证据」和「交付」查看交接材料及验收情况。
 - **快速浏览看板**。按 `/` 搜索、`r` 刷新、`Esc` 返回列表。框选多张卡片可以批量复制任务 ID。
 - **查看 GitHub 活动**。切换到侧栏「GitHub」视图，可浏览授权仓库的年度热力图、每日动态、PR / Issue 与仓库同步状态。[GitHub 集成](docs/zh/github-integration.md)
@@ -174,7 +160,7 @@ ato web
 | 想了解什么 | 操作 |
 | --- | --- |
 | 当前仓库有哪些待办？ | [`ato brief --repo .`](docs/task-brief.md) 优先列出需要关注的本地任务。 |
-| 各个来源有哪些待处理事项？ | [`ato inbox --aggregate`](docs/unified-sources.md#reading-tasks-and-decisions) 汇总权限范围内的待办。核对数量时查看 `missing_sources`，跨来源查询时还应查看 `partial` 和 `source_errors`。 |
+| 哪些任务等我处理？ | [`ato inbox --aggregate`](docs/zh/go/action-items.md) 查看获准处理的提问和人工决定，计数时留意观测缺口。 |
 | 上次查看之后发生了什么？ | [`ato status TASK_ID --since 0`](docs/task-brief.md) 从头回放。下次把返回的 `next_cursor` 传给 `--since` 即可接着读。 |
 | 原始目标还有哪些条件缺少证据？ | [`ato goal show TASK_ID`](docs/task-goals.md) 查看关联的本地任务和验收条件覆盖情况。 |
 | 如何找回归档任务？ | [`ato list --archived`](docs/task-history.md) 查看已归档任务。`ato archive` 和 `ato restore` 调整列表可见性并保留工作树。停止执行请用 `ato stop`。 |

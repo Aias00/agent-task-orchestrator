@@ -63,6 +63,7 @@ func (r LocalNodeRuntime) verification(ctx context.Context, target ports.TaskBin
 }
 
 type LocalNodeRuntime struct {
+	WorkspaceDir string
 	Store        NodeTaskStore
 	Journal      ports.NodeJournal
 	Git          *gitops.Repository
@@ -87,11 +88,27 @@ func (r LocalNodeRuntime) localTask(ctx context.Context, t ports.ClusterTask) (p
 	if err != nil {
 		return found, err
 	}
-	if found.Summary.Task.Kind != ports.StandaloneTask ||
-		found.Origin.Kind != "cluster" && found.Origin.Kind != "cluster_host_git" && found.Origin.Kind != "api" ||
-		found.Origin.SessionID != nil || found.Spec.Digest != t.Spec.Digest || found.Spec.Base != t.Spec.Base ||
-		found.Summary.Task.Repository.Root != t.Spec.Repo.Root || found.Summary.Task.Repository.Key != t.Spec.Repo.Key ||
-		found.Worktree == nil || found.Worktree.Path != filepath.Join(r.Git.WorktreesDir, string(t.Placement.LocalTaskID)) {
+	if found.Summary.Task.Kind != ports.StandaloneTask || found.Spec.Digest != t.Spec.Digest || found.Spec.Base != t.Spec.Base ||
+		found.Summary.Task.Repository.Root != t.Spec.Repo.Root || found.Summary.Task.Repository.Key != t.Spec.Repo.Key {
+		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	if t.MigratedHistory {
+		store, ok := r.Store.(interface {
+			MigratedExecutionOwner(context.Context, ports.TaskBinding) (ports.PrincipalID, error)
+		})
+		if !ok {
+			return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		owner, err := store.MigratedExecutionOwner(ctx, localBinding(t))
+		if err != nil {
+			return ports.TaskRecord{}, err
+		}
+		if owner == "" || owner != t.Task.Owner {
+			return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+	} else if found.Origin.Kind != "cluster" && found.Origin.Kind != "cluster_host_git" && found.Origin.Kind != "api" ||
+		found.Origin.SessionID != nil || found.Worktree == nil ||
+		found.Worktree.Path != filepath.Join(r.Git.WorktreesDir, string(t.Placement.LocalTaskID)) {
 		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 	}
 	return found, nil
@@ -220,9 +237,46 @@ func rowInput(t ports.TaskRecord) *ports.Revision {
 	return t.Product.InputRevision
 }
 
-func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.ClusterTask, kind ports.RunKind, automatic bool) (ports.RunPreparation, error) {
+func (r LocalNodeRuntime) createStandalone(ctx context.Context, t ports.ClusterTask, b ports.TaskBinding) (ports.TaskRecord, error) {
+	if _, err := os.Lstat(filepath.Join(r.Git.WorktreesDir, string(b.ID))); !errors.Is(err, os.ErrNotExist) {
+		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	if contract.IsWorkspace(r.WorkspaceDir, t.Spec.Repo) {
+		if t.Spec.Base != contract.WorkspaceBase || contract.WorkspaceRepository(r.WorkspaceDir, b.Owner, b.ID).Root != t.Spec.Repo.Root {
+			return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		if err := gitops.CreateWorkspace(ctx, t.Spec.Repo); err != nil {
+			return ports.TaskRecord{}, err
+		}
+	}
+	ref := "refs/heads/" + ports.TaskBranch(b.ID)
+	if _, err := bundleGitText(ctx, t.Spec.Repo.Root, "show-ref", "--verify", "--quiet", ref); !gitExit(err, 1) {
+		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	wt, err := r.Git.Create(ctx, b, t.Spec)
+	if err != nil {
+		return ports.TaskRecord{}, err
+	}
+	origin := "cluster"
+	if t.Spec.Contract.CommitOnCompletion {
+		origin = "cluster_host_git"
+	}
+	return r.Store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
+		Summary: ports.TaskSummary{Task: b}, Spec: t.Spec, Worktree: &wt, Origin: ports.SubmissionOrigin{Kind: origin}}})
+}
+
+func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.ClusterTask, kind ports.RunKind, automatic bool, admission *StandaloneAdmission) (ports.RunPreparation, error) {
 	var empty ports.RunPreparation
 	b := localBinding(t)
+	// Placement, journal and publication keep the node fence. Only the
+	// in-process host can issue a non-delegated protected check. Never infer
+	// this capability from a caller-supplied node name or repository path.
+	if t.Spec.CheckFiles != nil {
+		if r.WorkspaceDir == "" {
+			return empty, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+		}
+		b.Node = nil
+	}
 	row, err := r.localTask(ctx, t)
 	first := missing(err)
 	if err != nil && !first {
@@ -236,23 +290,11 @@ func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.Cluster
 		if view.Task.State != "queued" {
 			return empty, contract.Error(ports.ErrExecutionUnknown, &t.Task.ID)
 		}
-		if _, err := os.Lstat(filepath.Join(r.Git.WorktreesDir, string(b.ID))); !errors.Is(err, os.ErrNotExist) {
-			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
-		}
-		ref := "refs/heads/ato/" + string(b.ID)
-		if _, err := bundleGitText(ctx, t.Spec.Repo.Root, "show-ref", "--verify", "--quiet", ref); !gitExit(err, 1) {
-			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
-		}
-		wt, err := r.Git.Create(ctx, b, t.Spec)
-		if err != nil {
-			return empty, err
-		}
-		origin := "cluster"
-		if t.Spec.Contract.CommitOnCompletion {
-			origin = "cluster_host_git"
-		}
-		row, err = r.Store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
-			Summary: ports.TaskSummary{Task: b}, Spec: t.Spec, Worktree: &wt, Origin: ports.SubmissionOrigin{Kind: origin}}})
+		err = admission.Prepare(ctx, func(fenced context.Context) error {
+			var err error
+			row, err = r.createStandalone(fenced, t, b)
+			return err
+		})
 		if err != nil {
 			return empty, err
 		}
@@ -312,15 +354,15 @@ func launchReceipt(t ports.ClusterTask, run ports.RunID) (ports.JSONDocument, er
 	return appliedReceipt(map[string]any{"local_task_id": t.Placement.LocalTaskID, "run_id": run})
 }
 
-func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
+func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, admission *StandaloneAdmission) (ports.JSONDocument, error) {
 	ctx = ports.WithLifecycleCommand(ctx, c.ID)
+	if c.Kind.LaunchesStandalone() && (admission == nil || admission.Launch == nil || admission.Prepare == nil) {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+	}
 	switch c.Kind {
 	case ports.CommandRecheck:
-		return r.applyRecheck(ctx, t, c, before)
+		return r.applyRecheck(ctx, t, c, admission.Launch)
 	case ports.CommandSubmit, ports.CommandResume:
-		if before == nil {
-			return nil, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
-		}
 		kind := ports.RunInitial
 		if c.Kind == ports.CommandResume {
 			kind = ports.RunResume
@@ -342,11 +384,11 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 				return nil, contract.Error(ports.ErrRuntimeDraining, &t.Task.ID)
 			}
 		}
-		p, err := r.prepareStandalone(ctx, t, kind, opts.Automatic)
+		p, err := r.prepareStandalone(ctx, t, kind, opts.Automatic, admission)
 		if err != nil {
 			return nil, err
 		}
-		err = before(ctx, p.RunID, func(fenced context.Context) error {
+		err = admission.Launch(ctx, p.RunID, func(fenced context.Context) error {
 			// The controller admission gate encloses both durable run creation
 			// and the only launch. A revoked issue cannot strand a prepared run.
 			if _, err := r.Store.PrepareRun(fenced, p); err != nil {

@@ -12,13 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 )
@@ -187,6 +187,25 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 		return err
 	}
 	sender := codexNoticeSender{layout: layout}
+	var sampled chan struct{}
+	if s.Controller != nil {
+		upstream := poll
+		sampled = make(chan struct{})
+		poll = func(call context.Context) {
+			select {
+			case <-sampled:
+			case <-call.Done():
+				return
+			}
+			if err := s.pollDeploymentOrigins(call, sender); err != nil && call.Err() == nil {
+				fmt.Fprintln(os.Stderr, "ATO submission notification: delivery unconfirmed")
+			}
+			if upstream != nil {
+				upstream(call)
+			}
+		}
+
+	}
 	settings, err := readSettings(layout)
 	if err != nil {
 		return err
@@ -231,6 +250,34 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 	if err != nil {
 		return err
 	}
+	if sampled != nil {
+		sampleCtx, cancel := context.WithCancel(ctx)
+		// Keep observations current even if a channel blocks its own poll.
+		observe := func() {
+			read, stop := context.WithTimeout(sampleCtx, 20*time.Second)
+			defer stop()
+			if err := s.observeDesktopDecisions(read); err != nil && sampleCtx.Err() == nil {
+				fmt.Fprintln(os.Stderr, "ATO local observation:", contract.PublicError(err).Code)
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			observe()
+			close(sampled)
+			tick := time.NewTicker(25 * time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-sampleCtx.Done():
+					return
+				case <-tick.C:
+					observe()
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	if _, err := o.StartObserver(ctx); err != nil {
 		return err
 	}
@@ -240,6 +287,19 @@ func (s *Services) ServeObserverWithNotifications(ctx context.Context, poll func
 		_, _ = o.StopObserver(stop)
 		_ = os.Remove(layout.observerPath())
 	}()
+	if s.Controller != nil {
+		delivery, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			layout.ClusterParentObserver(s.Controller, func(code ports.ErrorCode) {
+				if delivery.Err() == nil {
+					fmt.Fprintln(os.Stderr, "ATO workflow notification:", code)
+				}
+			})(delivery)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	if role == observer.LocalAuthority {
 		dispatch, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})

@@ -4,6 +4,18 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+// SubmissionRouteID is independent of the submitting process and the queue
+// address. Idempotent admission can only return the original destination.
+func SubmissionRouteID(id ports.TaskID) string {
+	return string(SHA256([]byte("verified-origin/" + string(id))))
+}
+
+// ExpirySummaryID gives the summary a durable idempotency key independent
+// of the permanently cancelled completion from which it was derived.
+func ExpirySummaryID(source string) string {
+	return string(SHA256([]byte("expired-completion-summary:" + source)))
+}
+
 func RequestKeyDigest(key ports.RequestKey) ports.SHA256 { return SHA256([]byte(key)) }
 
 func LocalRequestDigest(operation ports.Operation, args ports.JSONDocument, repo *ports.Repository) (ports.JSONDocument, ports.SHA256, error) {

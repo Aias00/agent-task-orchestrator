@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
@@ -12,13 +13,45 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/sources"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
+// ResponseCurrent checks both independent revocation boundaries. The controller
+// reads committed membership in a fresh transaction after node I/O and release.
+// Keep this separate from the listener check inside write transactions.
+func (g *Gateway) ResponseCurrent(ctx context.Context) bool {
+	if check := g.Backend.CheckTaskSession; check != nil && check(ctx) != nil {
+		return false
+	}
+	return auth.PolicyCurrent(ctx)
+}
+
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
+	// Pin every authenticated operation, including native calls and replays.
+	// The same generation travels through normalization to the write owner.
+	if caller != auth.LocalCaller() {
+		ctx = contract.WithWritePolicy(ctx, auth.PolicyCurrent)
+		defer func() {
+			if !g.ResponseCurrent(ctx) {
+				result = envelope.Fail(ports.ErrStaleRequest, "", nil)
+			}
+		}()
+		if !auth.PolicyCurrent(ctx) {
+			return envelope.Fail(ports.ErrStaleRequest, "", nil)
+		}
+	}
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = g.FinishResponse(ctx, attempt, op, result) }()
+	if native, err := g.MigratedTaskLink(ctx, args); err != nil {
+		return envelope.FromError(err)
+	} else if native != nil {
+		if err := sources.CheckControlBinding(op, native); err != nil {
+			return envelope.FromError(err)
+		}
+		return g.callNative(ctx, caller, op, native)
+	}
 	if res, used := g.sourceControl(ctx, caller, op, args); used {
 		return res
 	}
@@ -42,7 +75,7 @@ func (g *Gateway) callNative(ctx context.Context, caller ports.Caller, op ports.
 		return g.workbench(ctx, caller, op, fields, args)
 	}
 	meta, ok := catalog.LocalOperations[op]
-	if ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority {
+	if ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority && !(caller == auth.LocalCaller() && g.Backend.OpenTasks != nil) {
 		p, verified := auth.PrincipalFromContext(ctx)
 		if caller.Origin != ports.OriginREST || caller.Authority != ports.LocalAuthority || !verified || !p.LocalMaintenance || p.Name != caller.Principal || p.Authority != caller.Authority {
 			return envelope.Fail(ports.ErrNotFound, "", nil)
@@ -54,8 +87,25 @@ func (g *Gateway) callNative(ctx context.Context, caller ports.Caller, op ports.
 	if catalog.Collaboration(op) {
 		return g.callCollaboration(ctx, caller, op, args)
 	}
+	if caller.Origin == ports.OriginCLI && (g.Backend.OpenTasks != nil || caller.Authority == ports.ClusterAuthority) && catalog.RequiresRequestKey(op) {
+		if _, supplied := args["request_id"]; !supplied {
+			key, err := contract.NewID("request")
+			if err != nil {
+				return envelope.FromError(err)
+			}
+			args = maps.Clone(args)
+			if args == nil {
+				args = map[string]any{}
+			}
+			args["request_id"] = key
+		}
+	}
 	validateArgs := validate.Arguments
-	if caller == auth.LocalCaller() {
+	if g.Backend.OpenTasks != nil {
+		validateArgs = func(op ports.Operation, args map[string]any) (map[string]any, error) {
+			return validate.DeploymentArguments(op, args, caller == auth.LocalCaller(), caller.Origin == ports.OriginMCP)
+		}
+	} else if caller == auth.LocalCaller() {
 		validateArgs = validate.LocalCLIArguments
 	} else if caller.Origin == ports.OriginMCP {
 		validateArgs = func(op ports.Operation, args map[string]any) (map[string]any, error) {
@@ -74,6 +124,17 @@ func (g *Gateway) callNative(ctx context.Context, caller ports.Caller, op ports.
 	}
 	if !allowsPrincipal(ctx, caller, false, op, authorityOp) {
 		return envelope.Fail(ports.ErrForbidden, "", nil)
+	}
+	if g.Backend.OpenTasks != nil && !catalog.IsResourceOperation(op) {
+		backend, release, err := g.Backend.OpenTasks(ctx, caller, authorityOp, normalized)
+		if err != nil {
+			return envelope.FromError(err)
+		}
+		if release != nil {
+			defer release()
+			caller.Authority = ports.ClusterAuthority
+			g = &Gateway{Backend: backend}
+		}
 	}
 	if g.Backend.Authorizer != nil {
 		req := ports.AuthorityRequest{Caller: caller, Operation: authorityOp}
@@ -497,7 +558,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 					Generation: ports.Generation(generation), InputSHA256: ports.SHA256(input)}
 			}
 			// The unbound network form predates acceptance attachments.
-			if req.Binding != nil || req.OccurrenceID != "" || caller == auth.LocalCaller() {
+			if req.Binding != nil || req.OccurrenceID != "" || caller == auth.LocalCaller() ||
+				caller.Origin == ports.OriginCLI && caller.Authority == ports.ClusterAuthority {
 				req.Note = []byte(note)
 			}
 			return c.Accept(ctx, caller, req)

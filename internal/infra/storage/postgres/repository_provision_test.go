@@ -101,9 +101,8 @@ func provisioningRole(t *testing.T, ctx context.Context, admin *Store, role stri
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store := *admin
-	store.Pool = pool
-	return &store
+	return &Store{Pool: pool, Cluster: admin.Cluster, PolicySHA: admin.currentPolicySHA(),
+		Policy: admin.Policy, Nodes: admin.Nodes, Codec: admin.Codec, lifecycle: admin.lifecycle}
 }
 
 func TestManagedRepositoryProvisionUnderControllerACL(t *testing.T) {
@@ -163,5 +162,54 @@ func TestManagedRepositoryProvisionUnderControllerACL(t *testing.T) {
 	other, err := s.ManagedRepositoryGrants(ctx, "viewer")
 	if err != nil || len(other) != 0 {
 		t.Fatalf("managed grant visible to another principal: %v %v", other, err)
+	}
+}
+
+func TestDecisionPolicyReloadUnderControllerACL(t *testing.T) {
+	admin, ctx := managedAuthorityFixture(t)
+	applyProvisioningACL(t, ctx, admin)
+	// In the fixture the bootstrap connection created the schema. Real
+	// deployments create it under the migrator role from the outset.
+	if _, err := admin.Pool.Exec(ctx, `GRANT USAGE ON SCHEMA ato_cluster TO ato_migrator;
+		GRANT SELECT, UPDATE ON ato_cluster.meta TO ato_migrator`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	controller := provisioningRole(t, ctx, admin, "ato_controller")
+	node := provisioningRole(t, ctx, admin, "ato_node")
+	doc, err := contract.ParseObject(admin.Policy, ports.ErrInvalidServerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := doc["principals"].(map[string]any)["fixture"].(map[string]any)
+	principal["tool_profile"] = contract.ToolProfileRouter
+	next, err := contract.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.ReloadPolicy(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Health(ctx, ports.Caller{}); !ports.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("stale controller accepted: %v", err)
+	}
+	if _, err := controller.Health(ctx, ports.Caller{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controller.Pool.Exec(ctx, "UPDATE ato_cluster.meta SET policy='{}' WHERE singleton"); err == nil {
+		t.Fatal("runtime role can rewrite immutable policy")
+	}
+	delete(principal, "grants")
+	changed, err := contract.Encode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var applied bool
+	err = controller.Pool.QueryRow(ctx, "SELECT ato_cluster.reload_decision_policy($1,$2,$3)", record.Digest(next), string(changed), record.Digest(changed)).Scan(&applied)
+	if err != nil || applied {
+		t.Fatalf("runtime role can replace repository grants: %t %v", applied, err)
+	}
+	err = node.Pool.QueryRow(ctx, "SELECT ato_cluster.reload_decision_policy($1,$2,$3)", record.Digest(next), string(admin.Policy), admin.PolicySHA).Scan(&applied)
+	if err == nil {
+		t.Fatal("node role can update decision policy")
 	}
 }

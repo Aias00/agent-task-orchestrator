@@ -49,6 +49,7 @@ type Parent struct {
 	SpecDigest    ports.SHA256
 	Backend       string
 	Cluster       ports.ClusterID
+	Instances     map[ports.NodeID]ports.InstanceID
 	Nodes         map[string]Object
 	Notifications map[ports.NoticeID]ParentNotification
 	BoardPhases   map[ports.TaskID]BoardPhase
@@ -130,6 +131,9 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 			Deliverables []string                       `json:"deliverables"`
 			Consumes     []ports.DeliverableConsumption `json:"consumes"`
 		} `json:"nodes"`
+		Capabilities map[ports.NodeID]struct {
+			Instance ports.InstanceID `json:"instance_id"`
+		} `json:"capabilities"`
 		Order       []string      `json:"order"`
 		Max         int           `json:"max_parallel"`
 		Integration *ports.NodeID `json:"integration_node_id"`
@@ -149,16 +153,28 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 		}
 		p.Task.Repository.Root, p.Task.Repository.Key = embedded.Root, embedded.Key
 	}
-	var e error
-	p.Definition.Spec, e = Frozen(nil, p.Task.Repository, specWire.Base, "", specWire.Parent)
-	if e != nil {
-		return p, e
-	}
 	if len(specWire.Bindings) > 0 {
+		p.Instances = make(map[ports.NodeID]ports.InstanceID, len(specWire.Bindings))
 		p.Definition.NodeRepositories = make(map[ports.NodeID]ports.Repository, len(specWire.Bindings))
 		for id, b := range specWire.Bindings {
+			p.Instances[id] = specWire.Capabilities[id].Instance
 			p.Definition.NodeRepositories[id] = ports.Repository{Alias: specWire.Alias, Root: b.Root, Key: b.Key}
 		}
+	}
+	// The workflow row carries a public alias. Embedded check manifests
+	// belong to the checkout of the member that will execute them.
+	finalRepo := p.Task.Repository
+	if specWire.Final != nil && len(specWire.Bindings) > 0 {
+		var ok bool
+		finalRepo, ok = p.Definition.NodeRepositories[*specWire.Final]
+		if !ok {
+			return p, Error(ports.ErrBindingChanged)
+		}
+	}
+	var e error
+	p.Definition.Spec, e = Frozen(nil, finalRepo, specWire.Base, "", specWire.Parent)
+	if e != nil {
+		return p, e
 	}
 	p.Definition.MaxParallel = specWire.Max
 	p.Definition.Integration, p.Definition.FinalExecution = specWire.Integration, specWire.Final
@@ -404,7 +420,8 @@ func (p Parent) DecodeTransition(change ports.ParentTransition) (Parent, []ports
 	if err != nil {
 		return state, nil, err
 	}
-	if state.Mirror != p.Mirror || state.Backend != p.Backend || state.Cluster != p.Cluster || !SameParentOrigin(p, state) {
+	if state.Mirror != p.Mirror || state.Backend != p.Backend || state.Cluster != p.Cluster || !SameParentOrigin(p, state) ||
+		Get[int](state.State, LegacyLocalGraphRevisions) != Get[int](p.State, LegacyLocalGraphRevisions) {
 		return state, nil, Error(ports.ErrBindingChanged)
 	}
 	additions, err := GraphAdditions(p, state)

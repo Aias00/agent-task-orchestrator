@@ -437,6 +437,16 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 		if len(workers) > 0 {
 			policyPrincipal["worker_maintenance_nodes"] = workers
 		}
+		// Pin private destination enrollment to the controller policy
+		// revision without publishing the addresses in the policy document.
+		if targets := p.NotificationTargets[ports.ChannelCodex]; len(targets) != 0 {
+			digests := make([]ports.SHA256, 0, len(targets))
+			for _, target := range targets {
+				digests = append(digests, contract.SHA256([]byte(strings.ToLower(target))))
+			}
+			slices.Sort(digests)
+			policyPrincipal["codex_target_sha256"] = digests
+		}
 		if p.DSHSession != "" {
 			policyPrincipal["dsh_session_id"] = p.DSHSession
 		}

@@ -10,6 +10,12 @@
 
 为每个候选产物记录编译提交和二进制 SHA-256。同一开发版本号可对应多个构建。
 
+## 单控制面升级门槛
+
+新目录首次 `ato run` 会用内嵌 SQLite 登记本机。已有安装先查清原业务库、节点日志和旧调度进程，每个部署登记一个控制库。单控制主机可用 SQLite 或 PostgreSQL，多主机控制端共享同一个 PostgreSQL 数据库和策略。保留原入口和任务 ID，增加执行节点沿用原部署。
+
+使用[离线迁移与回退](../../single-control-migration.md)的隔离副本清点、迁移及核账流程。记录源摘要、阻塞项、节点执行根和回滚点。旧库已有记录时，先从原地址核对可见历史，核账完成并取得维护授权后再停写切换。切换后有新写入时，保持双方停写，先逐项对账，再确定恢复目标。代码验收、发布、部署和[实机验收 A10](../../single-control-verification.md)分别留证。
+
 ## 执行工作台灰度与回退
 
 候选版本的静态包来自该提交的 `web/workbench/release/`，由 `packaging/go/release.sh` 嵌入 `ato-go`。平台包的 MANIFEST 同时校验该二进制和附带 Circle 与前端依赖声明的 `THIRD-PARTY-NOTICES.txt`。生成产物后，在无前端工具链的目标上按正常方式启动 Go 服务，并通过浏览器核对脚本、样式和字体均由同源服务提供。 [发行包构建](../../../../packaging/go/README.md) · [前端重建](../../../../web/workbench/README.md)
@@ -42,7 +48,7 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 | 对象 | 基线接口和限制 |
 | --- | --- |
-| 新的本地状态 | `"$GO_ATO" system initialize --target local --confirm` 分别初始化任务、请求日志及父任务库。仅用于新根目录或经盘点的部分初始化恢复。 |
+| 新的本地状态 | `"$GO_ATO" system initialize --target local --confirm` 用于显式预置空目录的控制库、本机执行台账和日志。既有安装先按原绑定盘点。 |
 | 新的节点状态 | `"$GO_ATO" system initialize --target node --confirm` 增加节点 journal。两个 HOME 均须显式为绝对路径。 |
 | 本地任务库 | `"$GO_ATO" system migrate --target local --confirm` 将 schema 7 升至 8，要求持久 drain 和维护/Observer 锁。已到 8 时返回当前版本。回退使用下文的一致性备份恢复流程。 |
 | 父任务库 | `"$GO_ATO" system migrate --target parent --confirm` 执行 2 → 3，`system rollback --target parent --confirm` 执行 3 → 2，变更 active 索引。该事务以父库 schema 锁为界，操作员另行停止父调度器及其他 writer。 |

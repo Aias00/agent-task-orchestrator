@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+
 	"errors"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -58,6 +60,45 @@ func (s *Store) parentAdmission(ctx context.Context, tx pgx.Tx, data json.RawMes
 	return out, nil
 }
 
+func (s *Store) requireParentCommand(ctx context.Context, tx pgx.Tx, p clusterParent, actor ports.PrincipalID, kind ports.CommandKind) error {
+	if !record.RequiresDecisionGrant(kind) {
+		return nil
+	}
+	if len(p.Definition.NodeRepositories) == 0 || actor != p.Task.Owner && contract.CommandScope(kind) != ports.ScopeHuman {
+		return record.Error(ports.ErrForbidden)
+	}
+	policy, err := currentPrincipal(ctx, tx, actor)
+	if err != nil {
+		return err
+	}
+	if err := policy.CheckCommand(kind); err != nil {
+		return err
+	}
+	for site, repo := range p.Definition.NodeRepositories {
+		if err := requireParentGrant(ctx, tx, actor, site, repo.Alias); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkParentEffect is called inside the same transaction as the host effect
+// or graph checkpoint. Resolve the actor from the leased command, never from
+// the owner or the RPC payload.
+func (s *Store) checkParentEffect(ctx context.Context, tx pgx.Tx, p clusterParent, id ports.CommandID) error {
+	if id == "" {
+		return nil
+	}
+	cmd, err := scanParentCommand(tx.QueryRow(ctx, "SELECT "+parentCommandFields+" FROM ato_cluster.workflow_commands WHERE workflow_id=$1 AND id=$2", p.Task.ID, id))
+	if err != nil {
+		return err
+	}
+	if cmd.State != ports.CommandExecuting {
+		return record.Error(ports.ErrStaleRequest)
+	}
+	return s.requireParentCommand(ctx, tx, p, cmd.Principal, cmd.Kind)
+}
+
 func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlAdmission) (out ports.AdmissionReceipt, err error) {
 	if ports.Operation(a.Kind) != a.Request.Operation || a.ParentID == "" {
 		return out, record.Error(ports.ErrBindingChanged)
@@ -87,6 +128,9 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		}
 		p, e := s.parent(ctx, tx, a.ParentID, true)
 		if e != nil {
+			return e
+		}
+		if e = s.requireParentCommand(ctx, tx, p, a.Request.Caller.Principal, a.Kind); e != nil {
 			return e
 		}
 		if a.Kind == ports.CommandStop && !p.Stop && (p.Status == "completed" || p.Status == "notifying") {
@@ -254,6 +298,23 @@ func (s *Store) BeginParentCommand(ctx context.Context, f ports.ParentFence) (ou
 		}
 		if e != nil {
 			return e
+		}
+		// A retry may already have a durable graph marker or member
+		// receipt. Let it reconcile and fence only fresh writes below.
+		if cmd.State == ports.CommandPending {
+			if e = s.requireParentCommand(ctx, tx, p, cmd.Principal, cmd.Kind); record.Is(e, ports.ErrForbidden) {
+				result, err := record.DeniedCommandResult()
+				if err != nil {
+					return err
+				}
+				if e = changed(ctx, tx, ports.ErrLeaseLost, "UPDATE ato_cluster.workflow_commands SET state=$1,result=$2::jsonb WHERE id=$3 AND state=$4", ports.CommandFailed, string(result), cmd.ID, cmd.State); e != nil {
+					return e
+				}
+				cmd.Result = result
+				return s.traceParentCommand(ctx, tx, p, cmd, ports.CommandFailed, f.Fence)
+			} else if e != nil {
+				return e
+			}
 		}
 		if e = changed(ctx, tx, ports.ErrLeaseLost, `UPDATE ato_cluster.workflow_commands SET state='executing' WHERE id=$1 AND workflow_id=$2 AND state=$3`,
 			cmd.ID, p.Task.ID, cmd.State); e != nil {

@@ -11,6 +11,29 @@ import (
 
 var statusHistoryCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
+// The execution journal knows neither the private destination nor the
+// controller receipt. Use only the authorized delivery for the matching run.
+func applyControllerIntervention(doc map[string]any, notice *ports.InterventionNotice) {
+	if notice == nil || notice.RunID == nil {
+		return
+	}
+	for _, delivery := range notice.Deliveries {
+		if delivery.Destination != "origin_codex" || delivery.RouteID != contract.SubmissionRouteID(notice.TaskID) {
+			continue
+		}
+		delete(doc, "delivery")
+		delete(doc, "completion_notification")
+		delivery.RouteID = ""
+		history, _ := doc["run_history"].([]map[string]any)
+		for _, run := range history {
+			if run["run_id"] == *notice.RunID {
+				run["failure_notices"] = []ports.InterventionDelivery{delivery}
+			}
+		}
+		return
+	}
+}
+
 // The PG snapshot may have been written by Python. Project fixed fields
 // again at the public boundary instead of trusting arbitrary event detail.
 func mergeHistoryDocument(dst map[string]any, extra map[string]json.RawMessage) {

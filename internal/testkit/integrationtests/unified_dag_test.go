@@ -73,8 +73,12 @@ func runUnifiedDAG(t *testing.T, shared bool, scenario string) {
 		repoGrants[id] = []ports.RepoAlias{edge.repo.Alias}
 		configs[id] = record.ClusterNodeConfig{Capacity: 4, Repositories: repoGrants[id], TokenSHA: contract.SHA256([]byte(token))}
 	}
+	scopes := []ports.Scope{ports.ScopeRead, ports.ScopeHuman, ports.ScopeControl}
+	if grants["codex"].Scopes[ports.ScopeMaintain] {
+		scopes = append(scopes, ports.ScopeMaintain)
+	}
 	policy, err := (contract.Codec{}).CanonicalJSON(ports.JSONDocument(jsonText(t, map[string]any{
-		"nodes": configs, "principals": map[string]any{"codex": map[string]any{"grants": repoGrants}},
+		"nodes": configs, "principals": map[string]any{"codex": map[string]any{"grants": repoGrants, "scopes": scopes}},
 	})))
 	must(t, err)
 	if shared {

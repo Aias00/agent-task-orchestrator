@@ -144,6 +144,12 @@ func executionPhase(f ports.ExecutionPhaseFacts, openQuestion bool) (ports.Displ
 		return ports.PhaseReconciling, ports.ResponsibleExecutionHost, reconciliationReason(f), "Wait for invalidated execution cleanup"
 	case member && state == "invalidated" || f.Kind == ports.ParentTask && state == "reconciling":
 		return ports.PhaseReconciling, executionOwner(f.Responsible, ports.ResponsibleParentScheduler, ports.ResponsibleOperator), reconciliationReason(f), "Reconcile the current product bindings"
+	case f.Kind == ports.ParentTask && state == "waiting_input" && f.ManualPending != nil:
+		return ports.PhaseAwaitingAcceptance, ports.ResponsibleHuman, reason, "Review the current member product"
+	case f.Kind == ports.ParentTask && state == "waiting_input":
+		return ports.PhaseNeedsInput, ports.ResponsibleHuman, reason, "Review the current member question"
+	case f.Kind == ports.ParentTask && state == "awaiting_acceptance":
+		return ports.PhaseAwaitingAcceptance, ports.ResponsibleHuman, reason, "Review the current member product"
 	case f.Kind == ports.ParentTask && state == "notifying":
 		return ports.PhaseNotifying, ports.ResponsibleParentScheduler, reason, "Delivery notification in progress"
 	case !f.StopRequested && !f.StopSettled && f.Kind != ports.ParentTask && (!member || f.Generation != nil && f.InputSHA != "") &&

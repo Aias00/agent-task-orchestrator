@@ -15,6 +15,14 @@ import (
 // transaction. Questions are exported as references and occurrence bindings.
 func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out []ports.BoardObservation, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
+		migrated, err := migrationTableExists(ctx, tx, "migrated_execution_tasks")
+		if err != nil {
+			return err
+		}
+		origin := `t.origin_kind IN ('cluster','child_task','cluster_host_git')`
+		if migrated {
+			origin += ` OR EXISTS (SELECT 1 FROM migrated_execution_tasks m WHERE ` + migratedExecutionMatch + `)`
+		}
 		var products, handoffs []ports.TaskID
 		now := time.Now()
 		scan := func(row scanner) (ports.BoardObservation, error) {
@@ -56,7 +64,7 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 					AND a.state='active' AND a.last_seen=w.sampled_at ORDER BY a.first_seen DESC LIMIT 1)
 			FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
 			LEFT JOIN watchdog_state w ON w.task_id=t.id
-			WHERE t.id>? AND t.origin_kind IN ('cluster','child_task','cluster_host_git')
+			WHERE t.id>? AND (`+origin+`)
 				AND (t.status NOT IN ('passed','completed','stopped','cancelled') OR t.updated_at>=?)
 			ORDER BY t.id LIMIT ?`, after, record.Now()-300, ports.BoardObservationBatchSize)
 		if e != nil || len(rows) == 0 {

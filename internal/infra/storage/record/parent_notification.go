@@ -71,6 +71,12 @@ func (p Parent) memberNotice(c ports.ChildSnapshot) (ports.NoticeKind, string) {
 		}
 		return ports.NoticeParentBlocked, key
 	}
+	if p.Backend == "cluster" && c.State == "running" && c.RunID != nil {
+		observed := Get[ports.ActionObservation](p.Nodes[c.Task.ChildName], "action_items")
+		if Equal(observed.RunID, c.RunID) && Equal(observed.Generation, &c.Generation) && len(observed.Questions) != 0 {
+			return ports.NoticeParentInput, ""
+		}
+	}
 	return parentNotificationKind(c.State), ""
 }
 
@@ -507,6 +513,21 @@ func (o ParentOutbox) Claim(ctx context.Context, n ports.Notification) (out *por
 	return
 }
 
+// CancelRevokedClaims consumes only pre-send claims. A receipt for an
+// already issued attempt continues to bind to its original destination.
+func (p *Parent) CancelRevokedClaims(policy ports.JSONDocument, now time.Time) (changed bool) {
+	owner := PolicyPrincipal(policy, p.Task.Owner)
+	for id, n := range p.Notifications {
+		if n.Notice.Origin.Kind == "codex" && n.Notice.State == ports.NoticeClaimed &&
+			!owner.OriginRegistered(n.Notice.Target, n.Notice.Kind) {
+			n.setState(ports.NoticeCancelled, now)
+			p.Notifications[id] = n
+			changed = true
+		}
+	}
+	return
+}
+
 func (n *ParentNotification) setState(state ports.NoticeState, now time.Time) {
 	if n.Notice.Reason != nil && *n.Notice.Reason == ports.QueueOccupied {
 		n.Notice.Reason = nil
@@ -620,6 +641,12 @@ type ParentNoticeHistory interface {
 	ParentNoticeHistory(context.Context, ports.TaskID) ([]map[string]any, error)
 }
 
+// ControllerNoticeHistory is the caller-filtered status projection. The
+// private outbox retains its full receipts for authority reconciliation.
+type ControllerNoticeHistory interface {
+	ParentNoticeHistory(context.Context, ports.TaskID, ports.Caller) ([]map[string]any, error)
+}
+
 type ParentNoticeInbox interface {
 	ReadParentNoticeInbox(context.Context, ports.TaskID, ports.Caller) ([]ports.ParentExceptionNotice, error)
 }
@@ -663,10 +690,38 @@ func (p Parent) sortedParentNotices() []ParentNotification {
 }
 
 func (p Parent) PublicParentNotices() []map[string]any {
+	return p.publicNotices(nil)
+}
+
+// VisibleNotices evaluates each distinct event permission once under the
+// same policy snapshot as the outbox. An old or mismatched target is private.
+func (p Parent) VisibleNotices(c ports.Caller, allow func(*string, ports.NoticeKind) (bool, error)) ([]map[string]any, error) {
+	origin := ParentSubmissionOrigin(p.ParentSnapshot)
+	if c.Principal != p.Task.Owner || origin.Kind != "codex" || origin.SessionID == nil {
+		return nil, nil
+	}
+	grants := make(map[ports.NoticeKind]bool)
+	for _, row := range p.Notifications {
+		kind := row.Notice.Kind
+		if _, known := grants[kind]; !known {
+			ok, err := allow(origin.SessionID, kind)
+			if err != nil {
+				return nil, err
+			}
+			grants[kind] = ok
+		}
+	}
+	return p.publicNotices(func(n ParentNotification) bool {
+		return grants[n.Notice.Kind] && n.Owner == c.Principal && n.Notice.Origin.Kind == origin.Kind &&
+			Equal(n.Notice.Target, origin.SessionID) && Equal(n.Notice.Origin.SessionID, origin.SessionID)
+	}), nil
+}
+
+func (p Parent) publicNotices(visible func(ParentNotification) bool) []map[string]any {
 	rows := p.sortedParentNotices()
 	out := make([]map[string]any, 0, len(rows))
 	for _, n := range rows {
-		if n.Notice.Origin.Kind == "dsh" {
+		if n.Notice.Origin.Kind == "dsh" || visible != nil && !visible(n) {
 			continue
 		}
 		var reason any
@@ -711,23 +766,34 @@ func (p Parent) ParentNoticeRetained(child ports.ChildSnapshot, kind ports.Notic
 }
 
 // BlockerDelivery consults the private authority outbox, whose attempt fields
-// are deliberately omitted from the public checkpoint. An enrolled origin
-// alone is insufficient evidence that a sender owns this block.
-func (p Parent) BlockerDelivery(binding ports.ExecutionBinding, target string, actor ports.PrincipalID) (ports.InterventionDelivery, *ports.ChildSnapshot) {
+// are deliberately omitted from the public checkpoint. A competing route can
+// also detect a member question that still needs a parent checkpoint.
+func (p Parent) BlockerDelivery(binding ports.ExecutionBinding, target string, actor ports.PrincipalID) (ports.InterventionDelivery, *ports.ChildSnapshot, ports.NoticeKind) {
 	origin := p.noticeOrigin()
-	if origin.Kind != "codex" || p.Stop || (target == "" && p.Task.Owner != actor) || (target != "" && !strings.EqualFold(*origin.SessionID, target)) {
-		return ports.InterventionDelivery{}, nil
+	if origin.Kind != "codex" || origin.SessionID == nil || p.Stop || (target == "" && p.Task.Owner != actor) || (target != "" && !strings.EqualFold(*origin.SessionID, target)) {
+		return ports.InterventionDelivery{}, nil, ""
 	}
+	kind := ports.NoticeParentBlocked
 	var child *ports.ChildSnapshot
 	if binding.TaskID != p.Task.ID {
 		for _, c := range append(slices.Clone(p.Children), p.Final) {
-			if c.Task.ID == binding.TaskID && Equal(binding.Generation, &c.Generation) && Equal(binding.RunID, c.RunID) && c.State == "blocked" {
+			if c.Task.ID == binding.TaskID && Equal(binding.Generation, &c.Generation) && Equal(binding.RunID, c.RunID) {
+				kind, _ = p.memberNotice(c)
+				if kind != ports.NoticeParentInput && kind != ports.NoticeParentBlocked {
+					if target != "" && p.Backend == "cluster" && c.State == "running" && c.RunID != nil {
+						// A heartbeat can expose the question before the graph
+						// captures its notice. Give the exact original destination
+						// first claim while the scheduler confirms that observation.
+						return ports.InterventionDelivery{Destination: "origin_codex", State: ports.NoticePending}, &c, ports.NoticeParentInput
+					}
+					break
+				}
 				child = &c
 				break
 			}
 		}
 		if child == nil {
-			return ports.InterventionDelivery{}, nil
+			return ports.InterventionDelivery{}, nil, ""
 		}
 	}
 	var member ports.TaskID
@@ -735,7 +801,7 @@ func (p Parent) BlockerDelivery(binding ports.ExecutionBinding, target string, a
 		member = child.Task.ID
 	}
 	for _, n := range p.Notifications {
-		if n.Notice.Kind != ports.NoticeParentBlocked || n.MemberID != member || !p.noticeCurrent(n, time.Now()) {
+		if n.Notice.Kind != kind || n.MemberID != member || !p.noticeCurrent(n, time.Now()) {
 			continue
 		}
 		d := ports.InterventionDelivery{Destination: "origin_codex", State: n.Notice.State, At: &n.Notice.UpdatedAt}
@@ -749,10 +815,25 @@ func (p Parent) BlockerDelivery(binding ports.ExecutionBinding, target string, a
 				d.Reason = *n.Notice.Reason
 			}
 		}
-		return d, nil
+		return d, nil, kind
 	}
 	if child != nil && child.RunID != nil && p.Backend == "local" {
-		return ports.InterventionDelivery{Destination: "origin_codex", State: ports.NoticeUnqueued, Reason: "NOTICE_NOT_QUEUED"}, child
+		return ports.InterventionDelivery{Destination: "origin_codex", State: ports.NoticeUnqueued, Reason: "NOTICE_NOT_QUEUED"}, child, kind
 	}
-	return ports.InterventionDelivery{}, nil
+	return ports.InterventionDelivery{}, nil, ""
+}
+
+// ExecutionParent removes private delivery state from a node's checkpoint.
+func ExecutionParent(p ports.ParentSnapshot) ports.ParentSnapshot {
+	var state Object
+	if json.Unmarshal(p.Document, &state) != nil || state == nil {
+		p.Document = nil
+		return p
+	}
+	// Only the controller needs the immutable return address and receipts.
+	delete(state, "origin")
+	delete(state, "notification")
+	delete(state, "receipt_outbox")
+	p.Document, _ = json.Marshal(state)
+	return p
 }

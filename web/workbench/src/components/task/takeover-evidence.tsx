@@ -14,6 +14,7 @@ export interface TakeoverSession {
    control: boolean;
    answer: boolean;
    revision: number;
+   snapshotSequence?: number;
    original?: string;
    occurrence?: string;
    showInputs: () => void;
@@ -40,6 +41,9 @@ export function TakeoverEvidence({ detail, data, row, session }: {
    const { t, formatTime, formatList } = useLocale();
    const { card, selectedRun: run, uncertainty, recoveryEvent, inputProgress: inputs } = detail;
    if (run && run !== card.run_id) return null;
+   const node = card.node ?? '';
+   const owner = card.task_source;
+   const nodeRef = node && owner && !node.includes(':') && owner !== data.localTaskSource() ? owner + ':' + node : node;
    const trace = currentRunTrace(detail);
    const bound = trace?.source_instance && !trace.gap && !trace.resync_required ? trace : undefined;
    const traceHref = (event: number) => run ? data.taskReadHref(card, '/trace', {
@@ -91,8 +95,8 @@ export function TakeoverEvidence({ detail, data, row, session }: {
       {run && environment && <a className="underline" href={data.taskReadHref(card, '/evidence', {
          section: environment.section, run_id: run, source_instance: environment.source_instance,
       })}>{t('takeoverRunEnvironment')}</a>}
-      <WorkerEnvironment data={data} repo={detail.repository ?? ''} node={card.node ?? ''} cluster={session.cluster}
-         refreshVersion={session.revision} taskRun={{ task: card.task_id, run: run ?? '' }} />
+      <WorkerEnvironment data={data} repo={detail.repository ?? ''} node={nodeRef} cluster={session.cluster || Boolean(nodeRef)}
+         refreshVersion={session.revision} snapshotSequence={session.snapshotSequence} taskRun={{ task: card.task_id, run: run ?? '' }} />
       <p>{t('takeoverOperations', { actions: actions.length ? formatList(actions) :
          t(session.control || session.answer ? 'takeoverInspect' : 'boardReadOnly') })}</p>
       {inputs && <p>{t('takeoverRevisions', {
