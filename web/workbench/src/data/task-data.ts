@@ -521,6 +521,7 @@ export async function canResumeRecordedAnswer(data: WorkbenchData, original: Car
 
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    const unavailable: MessageKey[] = [];
+   const requestedRun = target.run_id || undefined;
    let boardReadFailed = false;
    const { board, lane, projected } = await optional(readTargetBoard(data, target, signal, sort).catch((error: unknown) => {
       boardReadFailed = error instanceof BoardRequestError && (error.status >= 500 || error.status === 429);
@@ -529,7 +530,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    if (projected?.kind === 'parent') {
       const status = projected.display_phase === 'blocked' && await data.readTaskData<StatusData>(target, '', {}, signal);
       const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
-      return { card, runs: [], dependencies: [], unavailable,
+      return { card, selectedRun: requestedRun, runs: [], dependencies: [], unavailable,
          ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
    }
    const { status, run: statusRun } = await readTaskStatus(data, target, signal, Boolean(target.run_id));
@@ -547,7 +548,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    };
    if (card.kind === 'parent' && !preview && boardReadFailed) {
       card.intervention_notice = currentIntervention(card, status.intervention_notice);
-      return { card, runs: [], dependencies: [], unavailable, parentLaneUnavailable: true };
+      return { card, selectedRun: requestedRun, runs: [], dependencies: [], unavailable, parentLaneUnavailable: true };
    }
    // Peek uses the run shown on the board, which may differ from the authority
    // or from a newer task-scoped projection.
@@ -564,12 +565,12 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
             created_at: card.created_at, updated_at: card.updated_at,
             display_phase: 'unknown', raw_status: card.raw_status, generation: card.generation, run_id: run,
          },
-         selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['runBindingChanged'],
+         selectedRun: card.kind === 'parent' ? requestedRun : requestedRun || run, runs: [], dependencies: [], unavailable: ['runBindingChanged'],
       };
    }
 
    card.product_id ||= statusProduct;
-   const selectedRun = target.run_id || run || status.run_history?.[0]?.run_id;
+   const selectedRun = card.kind === 'parent' ? requestedRun : requestedRun || run || status.run_history?.[0]?.run_id;
    card.intervention_notice = currentIntervention(card, status.intervention_notice, target.run_id);
    const member = card.kind === 'child' || card.kind === 'final';
    const inspectManifest = member && (!selectedRun || selectedRun === run);

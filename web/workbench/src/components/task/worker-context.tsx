@@ -6,6 +6,7 @@ import { WorkbenchError, type MessageKey } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { currentRunTrace, readContextManifest, type ContextAttempt, type ContextManifest, type TaskDetail } from '@/data/task-data';
 import { TakeoverEvidence, type TakeoverSession } from './takeover-evidence';
+import { StallDiagnosis } from './stall-diagnosis';
 import { evidenceLabel } from '@/model/worker-evidence';
 
 const groups = [
@@ -135,31 +136,37 @@ function Manifest({ page, error, data, detail, session }: {
 export function WorkerContext({ data, detail, session }: { data: WorkbenchData; detail: TaskDetail; session: TakeoverSession }) {
    const card = detail.card;
    const { t } = useLocale();
-   const [open, setOpen] = useState(false);
+   const [open, setOpen] = useState<AbortController>();
    const [result, setResult] = useState<{ card: Card; page?: ContextManifest; error?: MessageKey }>();
+   const diagnosisOnly = card.kind === 'parent' || Boolean(detail.selectedRun && detail.selectedRun !== card.run_id);
    useEffect(() => {
-      if (!open || !session.ready || !detail.selectedRun) return;
+      if (diagnosisOnly || !open || !session.ready || !detail.selectedRun) return;
       const controller = new AbortController();
       readContextManifest(data, card, controller.signal).then(page => {
          if (!controller.signal.aborted) setResult({ card, page });
       }, error => {
          if (controller.signal.aborted) return;
          const denied = error instanceof BoardRequestError && (error.status === 401 || error.status === 403);
-         setResult({ card, error: denied ? 'workerEvidenceDenied'
-            : error instanceof WorkbenchError && error.messageKey === 'runBindingChanged' ? 'runBindingChanged' : 'evidenceUnavailable' });
+         const changed = error instanceof BoardRequestError && error.code === 'BINDING_CHANGED' ||
+            error instanceof WorkbenchError && (error.messageKey === 'runBindingChanged' || error.messageKey === 'wrongTask');
+         // Revoke the read before React commits the invalidation, including any clipboard recheck.
+         if (denied || changed) open.abort();
+         setResult({ card, error: denied ? 'workerEvidenceDenied' : changed ? 'runBindingChanged' : 'evidenceUnavailable' });
       });
       return () => controller.abort();
-   }, [open, data, card, session.ready]);
+   }, [open, data, card, session.ready, diagnosisOnly, detail.selectedRun]);
+   if (diagnosisOnly) return session.ready ? <StallDiagnosis data={data} detail={detail} session={session} /> : null;
    const current = result?.card === card ? result : undefined;
    return <details id="takeover-evidence" className="min-w-0 rounded border bg-container/40 p-3 [overflow-wrap:anywhere]"
       onToggle={event => {
-         setOpen(event.currentTarget.open);
+         setOpen(event.currentTarget.open ? new AbortController() : undefined);
          if (!event.currentTarget.open) setResult(undefined);
       }}>
       <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('takeoverTitle')}{detail.selectedRun && ' · ' + t('workerContext')}</summary>
       <div className="space-y-3 pt-3 text-xs">
          {open && !detail.selectedRun && session.ready && <TakeoverEvidence detail={detail} data={data} session={session} />}
-         {open && detail.selectedRun && <Manifest page={current?.page} error={current?.error} data={data} detail={detail} session={session} />}
+         {open && detail.selectedRun && <Manifest page={current?.page} error={current?.error} data={data} detail={detail}
+            session={{ ...session, contextSignal: open.signal }} />}
       </div>
    </details>;
 }

@@ -70,6 +70,9 @@ func TestRetryPublishedContentChecksOnlyRecheck(t *testing.T) {
 			r.prep.ChecksOnly = true
 			r.prepareRecheck(t)
 			rechecked := r.run(t, "completed", "")
+			if got := prSnapshot(t, r, string(initial.HostGit.Candidate.Commit)); !got.Accepted || got.Comparison != "aligned" || got.Verdict != "approve" {
+				t.Fatalf("rechecked: %+v", got)
+			}
 			if r.workerCalls != 1 || reviewCalls != reviewer.turns || checkCalls != 1 || products.prepares != 1 || products.publishes != 1 || products.reconciles < 2 {
 				t.Fatalf("calls worker=%d review=%d check=%d prepare=%d publish=%d observe=%d", r.workerCalls, reviewCalls, checkCalls, products.prepares, products.publishes, products.reconciles)
 			}
@@ -366,6 +369,9 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 	if msg := string(git(wt.Task.Repository.Root, "show", "-s", "--format=%B", "HEAD")); !strings.Contains(msg, "Verified run: "+string(runOne)+"\n") {
 		t.Fatalf("landing lost original verification run: %q", msg)
 	}
+	if got := prSnapshot(t, r, string(row.HostGit.Candidate.Commit)); !got.Accepted || got.Comparison != "aligned" || got.PublicationRun != r.prep.RunID {
+		t.Fatalf("host retry: %+v", got)
+	}
 	if data["verified_run_id"] != string(runOne) || r.workerCalls != 1 || len(history) != 1 {
 		t.Fatalf("resume reverified product or lost provenance: workers=%d checks=%v %s", r.workerCalls, history, row.Product.Document)
 	}
@@ -573,6 +579,12 @@ func TestRetryHostGitWorkspaceWritesAndRetainsEvidence(t *testing.T) {
 	}
 	_, evidence, err := r.store.VerificationSnapshot(r.ctx, r.prep.Task, false)
 	must(t, err)
+	if got := prSnapshot(t, r, commit); got.Accepted || got.Comparison != "incomparable" || got.Verdict != "approve" || len(got.Checks) != 1 || got.Checks[0].State != "passed" {
+		t.Fatalf("pending manual: %+v", got)
+	}
+	if got := prSnapshot(t, r, strings.Repeat("f", 40)); got.Accepted || got.Comparison != "incomparable" {
+		t.Fatalf("manual pending on another head: %+v", got)
+	}
 	if len(evidence) != 2 || evidence[0].State != "passed" || evidence[1].State != "pending" {
 		t.Fatalf("review granted human acceptance: %+v", evidence)
 	}
@@ -585,10 +597,20 @@ func TestRetryHostGitWorkspaceWritesAndRetainsEvidence(t *testing.T) {
 	req := ports.AcceptRequest{Mutation: ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}}}
 	accepted, err := r.app.Accept(r.ctx, auth.LocalCaller(), req)
 	must(t, err)
+	if got := prSnapshot(t, r, commit); !got.Accepted || got.Comparison != "aligned" {
+		t.Fatalf("bound decision: %+v", got)
+	}
+	if got := prSnapshot(t, r, strings.Repeat("f", 40)); !got.Accepted || got.Comparison != "diverged" {
+		t.Fatalf("accepted on different commit: %+v", got)
+	}
+
 	_, err = r.app.Cleanup(r.ctx, auth.LocalCaller(), ports.CleanupRequest{TaskID: taskOne, Confirm: true})
 	must(t, err)
 	cleaned, err := r.store.Task(r.ctx, taskOne)
 	must(t, err)
+	if got := prSnapshot(t, r, commit); !got.Accepted || got.Comparison != "aligned" {
+		t.Fatalf("cleaned: %+v", got)
+	}
 	if cleaned.Product.RetainedCommit == nil || string(*cleaned.Product.RetainedCommit) != commit || cleaned.Acceptance == nil ||
 		!bytes.Equal(cleaned.Acceptance.Detail, accepted.Detail) || cleaned.WorktreeState != "removed" {
 		t.Fatalf("cleanup lost commit or acceptance: %+v", cleaned)

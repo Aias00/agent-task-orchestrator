@@ -27,10 +27,14 @@ func (m *MergeConflict) Unwrap() error {
 }
 
 func ancestor(ctx context.Context, root string, before, after ports.GitOID) (bool, error) {
+	return ancestorIn(ctx, root, nil, before, after)
+}
+
+func ancestorIn(ctx context.Context, root string, env []string, before, after ports.GitOID) (bool, error) {
 	if !oidPattern.MatchString(string(before)) || !oidPattern.MatchString(string(after)) {
 		return false, failure(ports.ErrInvalidEvidence, "invalid commit ID")
 	}
-	_, code, err := gitLimit(ctx, root, nil, nil, 4096, "merge-base", "--is-ancestor", string(before), string(after))
+	_, code, err := gitLimit(ctx, root, env, nil, 4096, "merge-base", "--is-ancestor", string(before), string(after))
 	if code == 1 {
 		return false, nil
 	}
@@ -231,25 +235,14 @@ func (r *Repository) MergeDependencies(ctx context.Context, wt ports.Worktree, i
 	}
 	env = append(env, "GIT_AUTHOR_NAME=ATO Host", "GIT_AUTHOR_EMAIL=ato-host@local", "GIT_COMMITTER_NAME=ATO Host", "GIT_COMMITTER_EMAIL=ato-host@local",
 		"GIT_AUTHOR_DATE=2000-01-01T00:00:00+00:00", "GIT_COMMITTER_DATE=2000-01-01T00:00:00+00:00")
+	commits := make([]ports.GitOID, len(deps))
 	for i, dep := range deps {
-		covered, err := ancestor(ctx, wt.Path, dep.Commit, head)
+		commits[i] = dep.Commit
+	}
+	for i, dep := range deps {
+		covered, err := dependencyCovered(ctx, wt.Path, env, head, commits, i)
 		if err != nil {
 			return wt, err
-		}
-		if covered {
-			continue
-		}
-		for j, other := range deps {
-			if j == i || other.Commit == dep.Commit && j > i {
-				continue
-			}
-			covered, err = ancestor(ctx, wt.Path, dep.Commit, other.Commit)
-			if err != nil {
-				return wt, err
-			}
-			if covered {
-				break
-			}
 		}
 		if covered {
 			continue
@@ -271,4 +264,22 @@ func (r *Repository) MergeDependencies(ctx context.Context, wt ports.Worktree, i
 	}
 	wt.Head = &head
 	return wt, nil
+}
+
+// Keep the first occurrence of a duplicate. A descendant anywhere in the
+// manifest covers its ancestors, even when it occurs later in the order.
+func dependencyCovered(ctx context.Context, root string, env []string, head ports.GitOID, commits []ports.GitOID, i int) (bool, error) {
+	commit := commits[i]
+	if covered, err := ancestorIn(ctx, root, env, commit, head); covered || err != nil {
+		return covered, err
+	}
+	for j, other := range commits {
+		if j == i || other == commit && j > i {
+			continue
+		}
+		if covered, err := ancestorIn(ctx, root, env, commit, other); covered || err != nil {
+			return covered, err
+		}
+	}
+	return false, nil
 }

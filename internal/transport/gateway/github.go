@@ -18,6 +18,12 @@ func (g *Gateway) github(ctx context.Context, caller ports.Caller, op ports.Oper
 		return svc.GitHubBoard(ctx, caller, ports.GitHubBoardQuery{Repo: ports.RepoAlias(repo), Year: int(year), Date: date})
 	}
 	key, _ := args["request_id"].(string)
+	if op == ports.OpGithubPREvidence || op == ports.OpGithubPRRefresh {
+		number, _ := args["number"].(int64)
+		return svc.GitHubPREvidence(ctx, caller, ports.GitHubPRQuery{
+			Repo: ports.RepoAlias(repo), Number: int(number), Key: ports.RequestKey(key), Refresh: op == ports.OpGithubPRRefresh,
+		})
+	}
 	q := ports.GitHubMutation{Key: ports.RequestKey(key), Repo: ports.RepoAlias(repo)}
 	if enabled, ok := args["enabled"].(bool); ok {
 		q.Enabled = &enabled

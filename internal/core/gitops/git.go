@@ -18,8 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,10 +31,13 @@ var _ ports.FullProductDiff = (*Repository)(nil)
 // Repository implements local worktrees and product storage. The owner supplies
 // the frozen spec from durable state for every read or write of a prior task.
 type Repository struct {
-	WorktreesDir string
-	LocalStorage *LocalWorktreeStorage
-	ArtifactsDir string
-	FrozenSpec   func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error)
+	// PreviewAuthority reads current, authorized bindings independently of
+	// the requested preview or cached evidence.
+	PreviewAuthority func(context.Context, ports.Repository, ports.TaskID) (PreviewBindings, error)
+	WorktreesDir     string
+	LocalStorage     *LocalWorktreeStorage
+	ArtifactsDir     string
+	FrozenSpec       func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error)
 	// CanonicalJSON is the shared contract codec for embedded acceptance evidence.
 	CanonicalJSON func(ports.JSONDocument) ([]byte, error)
 }

@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -10,13 +11,13 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 type NodeConfig struct {
@@ -178,6 +179,23 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	}
 	if err = observation(node.Binding).Bind(ctx, authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
+	}
+	node.Parent.Integration.Observe = s.Queries.cachePreview
+	node.Parent.Preview = func(ctx context.Context, ex ports.ChildExecution, query ports.MergePreviewQuery) (ports.EvidenceView, error) {
+		return s.Queries.runPreview(ctx, ex.Child.Task, query, func(refresh bool) (previewPlan, error) {
+			snapshot := ex.Authority
+			if refresh {
+				updated, err := authority.Parent(ctx, ex.Parent)
+				if err != nil {
+					return previewPlan{}, err
+				}
+				if snapshot == nil || snapshot.Definition.Digest != updated.Definition.Digest || !bytes.Equal(snapshot.Document, updated.Document) {
+					return previewPlan{}, contract.Error(ports.ErrBindingChanged, nil)
+				}
+				snapshot = &updated
+			}
+			return s.Queries.previewPlan(ctx, ex.Child.Task, snapshot, &ex.Child, query)
+		})
 	}
 	node.BoardObservations = func(ctx context.Context, after ports.TaskID) ([]ports.BoardObservation, error) {
 		rows, err := s.Local.BoardObservations(ctx, after)

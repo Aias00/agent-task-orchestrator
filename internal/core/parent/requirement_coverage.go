@@ -8,14 +8,18 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 // MemberStatusAllowed uses the direct member ID so authorization must resolve
 // the actual receipt owner, including for callers who can read the parent.
 func MemberStatusAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot) bool {
 	return memberReadAllowed(ctx, auth, caller, member, ports.OpStatus)
+}
+
+func MemberEvidenceAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot) bool {
+	return memberReadAllowed(ctx, auth, caller, member, ports.OpEvidence)
 }
 
 func memberReadAllowed(ctx context.Context, auth ports.Authorizer, caller ports.Caller, member ports.ChildSnapshot, op ports.Operation) bool {

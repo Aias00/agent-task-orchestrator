@@ -14,7 +14,7 @@ var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
 var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
 var workerFields = []string{"objective", "scope", "authorization", "acceptance"}
-var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "push_on_completion", "validation_scope", "verification_policy", "quota_recovery"}
+var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "push_on_completion", "validation_scope", "verification_policy", "quota_recovery", "expected_write_paths", "expected_read_paths"}
 
 func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
 	var out ports.AgentSelection
@@ -159,6 +159,20 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 			out.VerificationPolicy, doc["verification_policy"] = ports.VerificationPolicy(policy), policy
 		default:
 			return out, nil, ErrorDetail(invalidSpec, nil, "worker_contract.verification_policy must be observe_v1 or fingerprint_v1.")
+		}
+	}
+	for _, key := range []string{"expected_write_paths", "expected_read_paths"} {
+		if value, declared := raw[key]; declared {
+			paths, ok := expectedPaths(value)
+			if !ok {
+				return out, nil, bad
+			}
+			doc[key] = paths
+			if key == "expected_write_paths" {
+				out.ExpectedWritePaths = &paths
+			} else {
+				out.ExpectedReadPaths = &paths
+			}
 		}
 	}
 	sandbox, _ := fallback(raw, "sandbox", "workspace-write").(string)

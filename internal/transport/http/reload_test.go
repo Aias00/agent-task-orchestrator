@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"errors"
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -254,5 +255,90 @@ func TestMCPBuildFailurePreservesActiveHandler(t *testing.T) {
 	request("/mcp", "second", http.StatusOK, "second")
 	if builds != 4 {
 		t.Fatalf("built MCP handler %d times, want 4", builds)
+	}
+}
+
+type stallReloadQueries struct {
+	ports.TaskQueries
+	ports.Authorizer
+	fire  func()
+	count int
+}
+
+func (q *stallReloadQueries) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.AuthorizedScope, error) {
+	if r.Task == nil {
+		return ports.AuthorizedScope{}, nil
+	}
+	return ports.AuthorizedScope{Task: &ports.TaskBinding{ID: r.Task.TaskID, Kind: ports.StandaloneTask}}, nil
+}
+
+func (q *stallReloadQueries) Evidence(ctx context.Context, c ports.Caller, req ports.EvidenceRequest) (ports.EvidenceView, error) {
+	q.count++
+	if q.fire != nil {
+		q.fire()
+	}
+	return ports.EvidenceView{Target: ports.TaskBinding{ID: req.Target.TaskID, Kind: ports.StandaloneTask}, Section: *req.Section, Document: []byte(`{"stall_diagnosis":{"category":"unknown"},"takeover_text":"only-authorized-projection"}`)}, nil
+}
+
+func TestStallPolicyReloadDuringRead(t *testing.T) {
+	for _, kind := range []string{"read", "repository", "member", "mcp"} {
+		t.Run(kind, func(t *testing.T) {
+			svc, _ := testBrowserService()
+			svc.MCPPath = "/mcp"
+			store := auth.NewConfigStore(svc.Config)
+			svc.ConfigSource = store.Current
+			q := &stallReloadQueries{}
+			svc.Gateway.Backend.Queries = q
+			svc.Gateway.Backend.Authorizer = q
+			svc.Gateway.Backend.Projector = presentation.New()
+			h := svc.NewHandler()
+			call := func(token string) string {
+				t.Helper()
+				const root = "task-00000000000000000000000000000001"
+				path := browserTestOrigin + "/api/v1/tasks/" + root + "/evidence?section=stall_diagnosis"
+				if kind == "member" {
+					path += "&child_task_id=task-00000000000000000000000000000002"
+				}
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if kind == "mcp" {
+					req = httptest.NewRequest(http.MethodPost, browserTestOrigin+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ato_evidence","arguments":{"task_id":"`+root+`","section":"stall_diagnosis"}}}`))
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Accept", "application/json, text/event-stream")
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				res := httptest.NewRecorder()
+				h.ServeHTTP(res, req)
+				return res.Body.String()
+			}
+			initial := svc.Config.Principals["alice"].Token
+			if got := call(initial); !strings.Contains(got, "only-authorized-projection") {
+				t.Fatal("initial read: " + got)
+			}
+			q.fire = func() {
+				next := store.Current()
+				next.Principals = maps.Clone(next.Principals)
+				p := next.Principals["alice"]
+				if kind == "read" {
+					p.Scopes = map[ports.Scope]bool{}
+				} else {
+					p.Repos = map[ports.RepoAlias]bool{"different": true}
+				}
+				next.Principals["alice"] = p
+				store.Swap(next)
+			}
+			if got := call(initial); q.count != 2 || strings.Contains(got, "only-authorized-projection") || !strings.Contains(got, "FORBIDDEN") {
+				t.Fatalf("revocation %d %s", q.count, got)
+			}
+			q.fire = nil
+			if kind == "read" {
+				if got := call(initial); strings.Contains(got, "only-authorized-projection") || q.count != 2 {
+					t.Fatal("read permission persisted after reload")
+				}
+			}
+			store.Swap(svc.Config)
+			if got := call(initial); q.count != 3 || !strings.Contains(got, "only-authorized-projection") {
+				t.Fatal("reload " + got)
+			}
+		})
 	}
 }

@@ -80,16 +80,17 @@ func choice(items ...string) object { return object{"type": "string", "enum": it
 func pattern(s string) string       { return "^" + s + "$" }
 
 var (
-	booleanRule       = object{"type": "boolean"}
-	taskIDRule        = stringRule(0, 37, pattern(`task-[0-9a-f]{32}`))
-	runIDRule         = stringRule(0, 36, pattern(`run-[0-9a-f]{32}`))
-	keyRule           = stringRule(0, 128, pattern(keyPattern))
-	receiptIDRule     = stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))
-	memberRule        = stringRule(0, 128, pattern(tokenPattern))
-	shaRule           = stringRule(1, 64, pattern(`[0-9a-f]{64}`))
-	commitRule        = stringRule(1, 64, pattern(oidPattern))
-	aliasRule         = stringRule(1, 64, pattern(aliasPattern))
-	legacyTimeoutRule = combine(intRule(0, math.MaxInt64), object{"deprecated": true,
+	booleanRule         = object{"type": "boolean"}
+	taskIDRule          = stringRule(0, 37, pattern(`task-[0-9a-f]{32}`))
+	runIDRule           = stringRule(0, 36, pattern(`run-[0-9a-f]{32}`))
+	keyRule             = stringRule(0, 128, pattern(keyPattern))
+	receiptIDRule       = stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))
+	memberRule          = stringRule(0, 128, pattern(tokenPattern))
+	shaRule             = stringRule(1, 64, pattern(`[0-9a-f]{64}`))
+	previewSelectorRule = stringRule(1, 64, pattern(`(task-[0-9a-f]{32}|`+oidPattern+`)`))
+	commitRule          = stringRule(1, 64, pattern(oidPattern))
+	aliasRule           = stringRule(1, 64, pattern(aliasPattern))
+	legacyTimeoutRule   = combine(intRule(0, math.MaxInt64), object{"deprecated": true,
 		"description": "Optional historical value. ATO task execution has no deadline."})
 	reviewSections = []string{"groups", "members", "findings", "checked_items", "residual_risks", "legacy", "responses",
 		"revised_findings", "revised_checked_items", "revised_residual_risks"}
@@ -176,8 +177,11 @@ func operationTable() []operation {
 		op(ports.OpResolve, control, true, "Record the exact resolved integration commit.",
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
-			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
-				"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "standalone_delivery", "context", "run_eval", "attribution", "attempts", "verification_plan", "dependency_preview", "version_diff", "checks"),
+			combine(child, tracePage, timeline, reviewIDs, object{"preview_mode": choice("pair", "ordered_dependencies", "scope"), "preview_cache": choice("only"),
+				"left":  previewSelectorRule,
+				"right": previewSelectorRule, "base_oid": commitRule,
+				"section": choice("merge_preview", "stall_diagnosis", "manifest", "history", "spec", "execution", "diff",
+					"reviews", "trace", "runtime", "usage", "incidents", "run_usage", "execution_timeline", "standalone_delivery", "context", "run_eval", "attribution", "attempts", "verification_plan", "dependency_preview", "version_diff", "checks"),
 				"check_id": stringRule(1, 38, pattern(`check-[0-9a-f]{32}`)), "wait_seconds": intRule(0, ports.CheckWaitMaxSeconds),
 				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule, "attempt": intRule(1, math.MaxInt32)}), "task_id"),
 	}
@@ -234,6 +238,10 @@ func buildOperations(cluster bool) []operation {
 			object{"node": aliasRule, "remote": stringRule(1, 2048, ""), "request_id": keyRule}, "node", "remote", "request_id"))
 	}
 	return append(entries,
+		op(ports.OpGithubPREvidence, ports.ScopeRead, false, "Read cached GitHub PR evidence. MCP refresh=true requires control and request_id.",
+			object{"repo": aliasRule, "number": intRule(1, math.MaxInt32), "refresh": booleanRule, "request_id": keyRule}, "repo", "number"),
+		op(ports.OpGithubPRRefresh, ports.ScopeControl, true, "Refresh one visible GitHub PR with refresh=true and read access.",
+			object{"repo": aliasRule, "number": intRule(1, math.MaxInt32), "refresh": booleanRule, "request_id": keyRule}, "repo", "number", "refresh", "request_id"),
 		op(ports.OpGithubBoard, ports.ScopeRead, false, "Read the authorized GitHub dashboard snapshot.",
 			object{"year": intRule(2008, 2100), "date": stringRule(10, 10, pattern(`\d{4}-\d{2}-\d{2}`)), "repo": aliasRule}),
 		op(ports.OpGithubSync, ports.ScopeControl, true, "Synchronize cached GitHub dashboard data for tracked repositories.",

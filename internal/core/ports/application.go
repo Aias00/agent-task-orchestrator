@@ -310,11 +310,23 @@ const (
 	EvidenceAttribution EvidenceSection = "attribution"
 )
 
+const EvidenceStallDiagnosis EvidenceSection = "stall_diagnosis"
+
+const EvidenceMergePreview EvidenceSection = "merge_preview"
+
+type MergePreviewQuery struct {
+	Mode        string
+	Left, Right string
+	Base        GitOID
+	Cached      bool
+}
+
 type EvidenceRequest struct {
-	Attempt        *AttemptSelector `json:",omitempty"`
+	Preview        *MergePreviewQuery `json:",omitempty"`
+	Attempt        *AttemptSelector   `json:",omitempty"`
 	Target         TaskTarget
 	Section        *EvidenceSection
-	Run            *RunID // Optional exact history selection for EvidenceRunUsage.
+	Run            *RunID // Optional exact run selection for run usage, delivery and stall diagnosis.
 	Cursor         *int64
 	Limit          *int
 	Stat           bool
@@ -491,19 +503,19 @@ type SubmissionOrigin struct {
 const ReviewBudgetQuestion = "review_budget"
 
 type Question struct {
-	ID           RequestID
-	TaskID       TaskID
-	Command      *CommandID `json:",omitempty"`
-	RunID        *RunID
-	Kind         string
-	Text         string
-	Reason       string
-	State        string
-	Continuation *string
-	PurposeRef   *string
-	Answer       *string
-	OpenedAt     time.Time
-	ResolvedAt   *time.Time
+	ID            RequestID
+	TaskID        TaskID
+	Command       *CommandID `json:",omitempty"`
+	RunID         *RunID
+	Kind          string
+	Text          string
+	Reason        string
+	State         string
+	Continuation  *string
+	PurposeRef    *string
+	Answer        *string
+	OpenedAt      time.Time
+	ResolvedAt    *time.Time
 	Occurrence    *DecisionOccurrence  `json:",omitempty"`
 	Decision      *DecisionReceipt     `json:",omitempty"`
 	Clarification *ClarificationPrompt `json:"clarification,omitempty"`

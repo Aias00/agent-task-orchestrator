@@ -286,6 +286,9 @@ func (s FrozenSpec) PushEnabled() bool {
 }
 
 type WorkerContract struct {
+	ExpectedWritePaths *[]string `json:"expected_write_paths,omitempty"`
+	ExpectedReadPaths  *[]string `json:"expected_read_paths,omitempty"`
+
 	Objective          string
 	Scope              string
 	Authorization      string

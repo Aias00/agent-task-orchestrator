@@ -6,12 +6,14 @@ import (
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/github"
 )
 
 // GitHubStore is the cache-backed dashboard service used by GitHub.
 type GitHubStore interface {
+	PREvidence(context.Context, []string, string, int) (github.PREvidence, error)
+	RefreshPREvidence(context.Context, []string, []string, string, int) (github.PREvidence, error)
 	Bindings() []github.Binding
 	Board(context.Context, []string, int, string, string) (github.Board, error)
 	Sync(context.Context, []string, string) (github.SyncResult, error)
@@ -22,9 +24,10 @@ type GitHubStore interface {
 
 // GitHub adapts the GitHub dashboard cache to the shared operation surface.
 type GitHub struct {
-	Service GitHubStore
-	Local   *Local
-	Repos   func(context.Context, ports.Caller, ports.Operation) ([]ports.RepoAlias, error)
+	Service         GitHubStore
+	ProjectEvidence func(context.Context, ports.Caller, ports.RepoAlias, github.PREvidence) any
+	Local           *Local
+	Repos           func(context.Context, ports.Caller, ports.Operation) ([]ports.RepoAlias, error)
 }
 
 var _ ports.GitHubService = GitHub{}
@@ -64,6 +67,56 @@ func githubError(err error) error {
 	default:
 		return err
 	}
+}
+
+func (g GitHub) GitHubPREvidence(ctx context.Context, c ports.Caller, q ports.GitHubPRQuery) (any, error) {
+	if q.Repo == "" || q.Number <= 0 {
+		return nil, api(ports.ErrUsage)
+	}
+	visible, err := g.aliases(ctx, c, ports.OpGithubPREvidence, q.Repo)
+	if err != nil {
+		return nil, err
+	}
+	repo := string(q.Repo)
+	if q.Refresh {
+		controlled, err := g.aliases(ctx, c, ports.OpGithubPRRefresh, q.Repo)
+		if err != nil {
+			return nil, err
+		}
+		if g.Local == nil {
+			return nil, api(ports.ErrUnsupportedCapability)
+		}
+		var binding string
+		for _, b := range g.Service.Bindings() {
+			if b.Alias == repo {
+				binding = b.FullName
+			}
+		}
+		intent, err := intentFor(c, ports.OpGithubPRRefresh, &q.Key, map[string]any{"repo": repo, "number": q.Number, "binding": binding}, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		// Retain only the refresh receipt. Always project the current authorized
+		// snapshot, including on replay after task permissions have changed.
+		_, err = perform(ctx, g.Local, intent, nil, func(ctx context.Context) (bool, error) {
+			if binding == "" {
+				return false, api(ports.ErrUsage)
+			}
+			_, err := g.Service.RefreshPREvidence(ctx, visible, controlled, repo, q.Number)
+			return err == nil, githubError(err)
+		}, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	e, err := g.Service.PREvidence(ctx, visible, repo, q.Number)
+	if err != nil {
+		return nil, githubError(err)
+	}
+	if g.ProjectEvidence != nil {
+		return g.ProjectEvidence(ctx, c, q.Repo, e), nil
+	}
+	return e, nil
 }
 
 func (g GitHub) GitHubBoard(ctx context.Context, c ports.Caller, q ports.GitHubBoardQuery) (any, error) {

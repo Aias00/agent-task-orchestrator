@@ -6,15 +6,15 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/runtime"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffRequest) (ports.DiffView, error) {
@@ -162,6 +162,12 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 	binding, workflow, child, err := q.readTarget(ctx, c, ports.OpEvidence, req.Target, string(section))
 	if err != nil {
 		return ports.EvidenceView{}, err
+	}
+	if section == ports.EvidenceMergePreview {
+		return q.mergeEvidence(ctx, c, req, binding, workflow, child)
+	}
+	if section == ports.EvidenceStallDiagnosis {
+		return q.stallEvidence(ctx, c, req, binding, workflow, child)
 	}
 	if req.Timeline != nil {
 		return q.timelineEvidence(ctx, c, binding, binding.ID, req)
