@@ -43,9 +43,8 @@ func (s *Store) BindNodeHeartbeat(ctx context.Context, o ports.NodeObservation, 
 		var prior *ports.InstanceID
 		var binding json.RawMessage
 		var allowed []ports.RepoAlias
-		var capacity int
-		e := tx.QueryRow(ctx, "SELECT instance_id,binding,repositories,capacity FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE", o.Binding.Node).
-			Scan(&prior, &binding, &allowed, &capacity)
+		e := tx.QueryRow(ctx, "SELECT instance_id,binding,repositories FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE", o.Binding.Node).
+			Scan(&prior, &binding, &allowed)
 		if e != nil {
 			return e
 		}
@@ -57,7 +56,7 @@ func (s *Store) BindNodeHeartbeat(ctx context.Context, o ports.NodeObservation, 
 		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(controllerTokenSHA)) != 1 {
 			return record.Error(ports.ErrForbidden)
 		}
-		if len(fields) != len(allowed) || capacity != o.Capacity || !sameAliases(allowed, o.Repositories) || (prior != nil && *prior != o.Binding.Instance) {
+		if len(fields) != len(allowed) || !sameAliases(allowed, o.Repositories) || (prior != nil && *prior != o.Binding.Instance) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		for _, alias := range allowed {

@@ -37,6 +37,19 @@ func testAuthority(t *testing.T) (*Store, context.Context) {
 
 func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Context) {
 	t.Helper()
+	s, ctx := testUnboundAuthority(t, capacity)
+	node := s.Nodes["node"]
+	now := time.Now()
+	observation := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Capacity: capacity,
+		Repositories: node.Repositories, ObservedAt: &now}
+	if e := s.BindNodeHeartbeat(ctx, observation, []ports.Repository{{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}, node.TokenSHA); e != nil {
+		t.Fatal(e)
+	}
+	return s, ctx
+}
+
+func testUnboundAuthority(t *testing.T, capacity int) (*Store, context.Context) {
+	t.Helper()
 	initDB, e := exec.LookPath("initdb")
 	if e != nil {
 		t.Skip("isolated PostgreSQL fixture requires initdb")
@@ -103,13 +116,53 @@ func testAuthorityWithCapacity(t *testing.T, capacity int) (*Store, context.Cont
 	if _, e = s.Initialize(ctx); e != nil {
 		t.Fatal(e)
 	}
-	now := time.Now()
-	observation := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "fixture-node"}, Capacity: capacity,
-		Repositories: node.Repositories, ObservedAt: &now}
-	if e = s.BindNodeHeartbeat(ctx, observation, []ports.Repository{{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}}, token); e != nil {
-		t.Fatal(e)
-	}
 	return s, ctx
+}
+
+func TestHeartbeatPreservesConfiguredCapacity(t *testing.T) {
+	const configured = 2
+	s, ctx := testUnboundAuthority(t, configured)
+	binding := ports.NodeBinding{Cluster: s.Cluster, Node: "node", Instance: "fixture-node"}
+	repo := ports.Repository{Alias: "fixture", Root: "/fixture", Key: "/fixture/.git"}
+	bind := func(o ports.NodeObservation) error {
+		return s.BindNodeHeartbeat(ctx, o, []ports.Repository{repo}, s.Nodes[binding.Node].TokenSHA)
+	}
+	recordHeartbeat := func(o ports.NodeObservation) error {
+		return s.RecordNodeHeartbeat(ctx, o)
+	}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, step := range []struct {
+		name     string
+		reported int
+		send     func(ports.NodeObservation) error
+	}{
+		{"bind", 1, bind},
+		{"record", 3, recordHeartbeat},
+	} {
+		o := ports.NodeObservation{Binding: binding, Capacity: step.reported, Repositories: []ports.RepoAlias{repo.Alias}, ObservedAt: &at}
+		if err := step.send(o); err != nil {
+			t.Fatalf("%s heartbeat: %v", step.name, err)
+		}
+		nodes, err := s.NodeInventory(ctx)
+		if err != nil || len(nodes) != 1 {
+			t.Fatalf("inventory after %s: %v, %v", step.name, nodes, err)
+		}
+		node := nodes[0]
+		if node.Capacity != configured || node.Binding != binding || node.ObservedAt == nil || !node.ObservedAt.Equal(at) {
+			t.Fatalf("inventory after %s: %+v", step.name, node)
+		}
+		wrongInstance := o
+		wrongInstance.Binding.Instance = "other-instance"
+		if err := step.send(wrongInstance); !record.Is(err, ports.ErrBindingChanged) {
+			t.Fatalf("%s with changed instance: got %v, want BINDING_CHANGED", step.name, err)
+		}
+		wrongRepo := o
+		wrongRepo.Repositories = []ports.RepoAlias{"other-repo"}
+		if err := step.send(wrongRepo); !record.Is(err, ports.ErrBindingChanged) {
+			t.Fatalf("%s with changed repository: got %v, want BINDING_CHANGED", step.name, err)
+		}
+		at = at.Add(time.Second)
+	}
 }
 
 func fixtureAdmission(key string, id ports.TaskID) ports.ClusterAdmission {

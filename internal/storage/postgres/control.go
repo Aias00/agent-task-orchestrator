@@ -471,12 +471,11 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, o ports.NodeObservation
 		var instance *ports.InstanceID
 		var repos []ports.RepoAlias
 		var bound bool
-		var capacity int
-		e := tx.QueryRow(ctx, `SELECT instance_id,repositories,binding IS NOT NULL,capacity FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE`, o.Binding.Node).Scan(&instance, &repos, &bound, &capacity)
+		e := tx.QueryRow(ctx, `SELECT instance_id,repositories,binding IS NOT NULL FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE`, o.Binding.Node).Scan(&instance, &repos, &bound)
 		if e != nil {
 			return e
 		}
-		if !bound || instance == nil || *instance != o.Binding.Instance || capacity != o.Capacity || !sameAliases(repos, o.Repositories) {
+		if !bound || instance == nil || *instance != o.Binding.Instance || !sameAliases(repos, o.Repositories) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		return s.saveHeartbeat(ctx, tx, o)
