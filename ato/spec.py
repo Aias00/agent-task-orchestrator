@@ -78,7 +78,7 @@ MODEL_RE = re.compile(
     r"(?:\[[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+"
     r"(?:,[A-Za-z][A-Za-z0-9_-]*=[A-Za-z0-9_.:/-]+)*\])?"
 )
-WORKER_KINDS = ("codex", "claude", "cursor", "pi")
+WORKER_KINDS = ("codex", "claude", "cursor", "pi", "dsh")
 WORKER_SANDBOXES = ("workspace-write", "read-only")
 REVIEWER_KINDS = ("codex", "claude", "agy", "codex_acpx")
 DEFAULT_MAX_REVIEW_ROUNDS = 10

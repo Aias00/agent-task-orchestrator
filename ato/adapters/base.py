@@ -112,7 +112,7 @@ def review_environment(req: ReviewRequest, env: dict[str, str]) -> dict[str, str
 
 
 def without_origin(env: dict[str, str]) -> dict[str, str]:
-    return {k: v for k, v in env.items() if k not in ORIGIN_ENV}
+    return config.without_dsh_credentials({k: v for k, v in env.items() if k not in ORIGIN_ENV})
 
 
 def safe_review_detail(exc: Exception, secrets: tuple[str, ...]) -> str:
@@ -234,11 +234,13 @@ def readonly_sandbox_profile(runtime: Path, workspace: Path, *, writable_native:
 def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
                            prompt: str | None = None, timeout: int = 300,
                            stop_check=None, on_child: object = None,
-                           pipe_io: bool = False) -> tuple[int, bytes, bytes, str]:
+                           pipe_io: bool = False, stdout_lines: BoundedLines | None = None,
+                           stderr_limit: int = MAX_OUTPUT_BYTES) -> tuple[int, bytes, bytes, str]:
     """Poll an isolated child; sweep its group before reaping on every exit path."""
-    if pipe_io:
+    if pipe_io or stdout_lines is not None:
         return _run_piped_subprocess(argv, cwd=cwd, env=env, prompt=prompt, timeout=timeout,
-                                     stop_check=stop_check, on_child=on_child)
+                                     stop_check=stop_check, on_child=on_child,
+                                     stdout_lines=stdout_lines, stderr_limit=stderr_limit)
     with tempfile.TemporaryFile() as in_fh, tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
         if prompt is not None:
             in_fh.write(prompt.encode("utf-8"))
@@ -280,16 +282,49 @@ def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
         return proc.returncode, stdout, stderr, "OK" if proc.returncode == 0 else "PROCESS_ERROR"
 
 
-def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_child):
-    """Pass anonymous stdio across the AppArmor transition and cap retained output."""
+class BoundedLines:
+    """Consume LF-delimited byte records, reporting oversized or partial records as None."""
+
+    def __init__(self, consume, limit: int):
+        self.consume = consume
+        self.limit = limit
+        self.pending = bytearray()
+        self.discard = False
+
+    def feed(self, data: bytes) -> None:
+        parts = data.split(b"\n")
+        for index, part in enumerate(parts):
+            if not self.discard:
+                if len(self.pending) + len(part) > self.limit:
+                    self.pending.clear()
+                    self.discard = True
+                    self.consume(None)
+                else:
+                    self.pending.extend(part)
+            if index < len(parts) - 1:
+                if not self.discard:
+                    self.consume(bytes(self.pending))
+                self.pending.clear()
+                self.discard = False
+
+    def finish(self, *, eof: bool) -> None:
+        if (not eof or self.pending) and not self.discard:
+            self.consume(None)
+
+
+def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_child,
+                          stdout_lines, stderr_limit):
+    """Drain anonymous stdio while bounding captures and optionally consuming stdout records."""
     proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     pending = memoryview(prompt.encode("utf-8") if prompt is not None else b"")
     buffers = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    limits = {proc.stdout: MAX_OUTPUT_BYTES, proc.stderr: stderr_limit}
+    stdout_eof = False
     code = "OK"
     with selectors.DefaultSelector() as selector:
         def pump(events):
-            nonlocal pending
+            nonlocal pending, stdout_eof
             for ready, event in events:
                 stream = ready.fileobj
                 try:
@@ -300,9 +335,14 @@ def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_chi
                     else:
                         data = os.read(stream.fileno(), 65536)
                         if data:
-                            buf = buffers[stream]
-                            buf.extend(data[:MAX_OUTPUT_BYTES - len(buf)])
+                            if stream is proc.stdout and stdout_lines is not None:
+                                stdout_lines.feed(data)
+                            else:
+                                buf = buffers[stream]
+                                buf.extend(data[:limits[stream] - len(buf)])
                             continue
+                        if stream is proc.stdout:
+                            stdout_eof = True
                 except BlockingIOError:
                     continue
                 except BrokenPipeError:
@@ -343,7 +383,7 @@ def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_chi
                 drain_deadline = time.monotonic() + 0.25
                 while selector.get_map() and (remaining := drain_deadline - time.monotonic()) > 0:
                     for stream, output in buffers.items():
-                        if not stream.closed and len(output) >= MAX_OUTPUT_BYTES:
+                        if stdout_lines is None and not stream.closed and len(output) >= limits[stream]:
                             selector.unregister(stream)
                             stream.close()
                     if selector.get_map():
@@ -354,6 +394,8 @@ def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_chi
                         stream.close()
             if on_child is not None:
                 on_child(None, None)
+    if stdout_lines is not None:
+        stdout_lines.finish(eof=stdout_eof)
     stdout, stderr = map(bytes, buffers.values())
     rc = proc.returncode
     if code != "OK":
@@ -374,6 +416,9 @@ def get_worker_runner(kind: str):
     if kind == "pi":
         from ato.adapters.pi import run_worker
         return run_worker
+    if kind == "dsh":
+        from ato.adapters.dsh import run_worker
+        return run_worker
     raise TaskError("UNSUPPORTED_CAPABILITY", detail=f"Unknown worker kind: {kind}")
 
 
@@ -393,21 +438,24 @@ def get_reviewer_runner(kind: str):
     raise TaskError("UNSUPPORTED_CAPABILITY", detail=f"Unknown reviewer kind: {kind}")
 
 
-def doctor_all(*, probe_versions: bool = False) -> dict:
+def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
+               probe_dsh_provider: str | None = None, dsh_env: dict | None = None) -> dict:
     """Report CLI discovery separately from enforcement. Version calls are opt-in."""
     from ato.adapters.acpx import host_configuration
     from ato.adapters.pi import _path_guard_mjs
     from ato.adapters.sandbox import MODES, OUTER_ROLES, SandboxStatus, sandbox_status
+    from ato.adapters.dsh import doctor as dsh_doctor
 
     reports = {}
     executables = {kind: config.resolve_executable(kind)
                    for kind in ("codex", "claude", "cursor", "agy", "pi")}
     versions = {}
     if probe_versions:
+        version_env = config.without_dsh_credentials(dict(os.environ))
         for kind, exe in executables.items():
             if exe:
                 try:
-                    res = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
+                    res = subprocess.run([exe, "--version"], env=version_env, capture_output=True, text=True, timeout=10)
                     if res.returncode == 0:
                         versions[kind] = (res.stdout.strip().splitlines() or [""])[0][:120]
                 except (OSError, subprocess.SubprocessError):
@@ -441,7 +489,9 @@ def doctor_all(*, probe_versions: bool = False) -> dict:
                 "version": versions.get(kind), "modes": modes}
 
     return {
-        "worker": {k: inspect("worker", k) for k in ("codex", "claude", "cursor", "pi")},
+        "worker": {**{k: inspect("worker", k) for k in ("codex", "claude", "cursor", "pi")},
+                   "dsh": dsh_doctor(probe=probe_versions or probe_dsh_local or bool(probe_dsh_provider),
+                                     sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env)},
         "reviewer_kinds": ["codex", "claude", "agy", "codex_acpx"],
         "reviewers": {k: inspect("reviewer", k) for k in ("codex", "claude", "agy", "codex_acpx")},
         "sandbox_available": sys.platform == "darwin" and SANDBOX_EXEC.is_file(),

@@ -10,7 +10,7 @@ from ato.workflows.backend import LocalBackend
 from ato.workflows.engine import Engine
 from ato.workflows.interfaces import (child_view, evidence_operation, execution_evidence, manifest_evidence,
                                       parent_view, submission_receipt, target)
-from ato.workflows.spec import FINAL, digest, normalize
+from ato.workflows.spec import FINAL, digest, normalize, require_local_dsh_workers
 from ato.workflows.store import WorkflowStore
 
 
@@ -31,9 +31,10 @@ def require_local(row):
     require(row["state"]["backend"] == "local", "CLUSTER_TASK_CONFIG_REQUIRED", row["id"])
 
 
-def validate(repo, raw, *, alias=None, spec_directory=None):
+def validate(repo, raw, *, alias=None, spec_directory=None, child_env=None):
     require(not has_secret(raw, secret_values()), "INVALID_SPEC")
     doc = normalize(repo, raw, alias=alias, spec_directory=spec_directory)
+    require_local_dsh_workers(doc, env=child_env)
     return {"valid": True, "role": "parent", "backend": "local", "repo": alias or doc["repo_root"],
             "spec_sha256": digest(doc), "base_commit": doc["base_commit"],
             "order": doc["order"], "max_parallel": doc["max_parallel"]}

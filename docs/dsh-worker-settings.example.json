@@ -1,0 +1,14 @@
+{
+  "dsh_worker": {
+    "executable": "/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+    "node": "/opt/node/bin/node",
+    "api_key_env": "ATO_DSH_PROVIDER_API_KEY",
+    "base_url": "https://api.deepseek.com/anthropic",
+    "default_model": "flash",
+    "models": {
+      "flash": {"provider": "deepseek-official", "model": "deepseek-flash"},
+      "pro": {"provider": "deepseek-official", "model": "deepseek-v4-pro"}
+    },
+    "verified_modes": {}
+  }
+}

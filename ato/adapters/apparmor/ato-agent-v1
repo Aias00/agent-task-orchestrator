@@ -7,6 +7,9 @@ profile ato-agent-v1 {
   # Mounts are selected by ATO. The read-only worktree mount also applies
   # to the reviewer. No hard links, profile transitions, mounts or ptrace.
   /** mrix,
+  # DSH's filesystem tools can read outside the worktree. Keep process
+  # credential and memory interfaces inaccessible in the private PID namespace.
+  deny /proc/**/{environ,mem} r,
   /dev/{null,zero,random,urandom} rw,
   /tmp{/,/**} rwk,
   @{ato_root}/workspace{/,/**} rwk,

@@ -159,7 +159,10 @@ def build_parser() -> _Parser:
 
     agent = cmd(daily, "agent", "Adapter diagnostics, reviewer selection, and user questions.")
     asub = agent.add_subparsers(dest="subcommand", required=True)
-    _opt(cmd(asub, "doctor", "Inspect installed agent CLI capabilities."), "probe-versions", flag=True)
+    doctor = cmd(asub, "doctor", "Inspect installed agent CLI capabilities.")
+    _opt(doctor, "probe-versions", flag=True)
+    doctor.add_argument("--probe-dsh-provider", choices=("workspace-write", "read-only"),
+                        help="Explicitly run a live DSH request in this sandbox mode.")
     cmd(asub, "binding", "Read task origin and reviewer configuration.", "task_id")
     rev = cmd(asub, "reviewer", "Update a task reviewer; panels require --reviewer-id for an existing member.", "task_id")
     _opt(rev, "kind", required=True)
@@ -222,7 +225,9 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         if op == "project":
             if parent_spec:
                 return local_tasks.validate(args.repo, raw, spec_directory=path.parent)
-            return normalize_spec_document(args.repo, raw, spec_directory=path.parent).preview()
+            norm = normalize_spec_document(args.repo, raw, spec_directory=path.parent)
+            executor.require_dsh_worker(norm.document["worker_contract"])
+            return norm.preview()
         foreground = getattr(args, "foreground", False)
         key = getattr(args, "request_id", None)
         if parent_spec:
@@ -241,6 +246,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         def prepare():
             nonlocal norm
             norm = normalize_spec_document(args.repo, raw, spec_directory=path.parent)
+            executor.require_dsh_worker(norm.document["worker_contract"])
 
         def effect():
             data = executor.submit_normalized(st, norm, foreground=foreground, task_id=task_id,
@@ -399,7 +405,8 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
 
     if op == "agent":
         if sub == "doctor":
-            return doctor_all(probe_versions=getattr(args, "probe_versions", False))
+            return doctor_all(probe_versions=getattr(args, "probe_versions", False),
+                              probe_dsh_provider=getattr(args, "probe_dsh_provider", None))
         if sub == "binding":
             task = st.get_task(args.task_id)
             return {
