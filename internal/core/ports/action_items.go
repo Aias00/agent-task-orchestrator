@@ -8,12 +8,13 @@ import (
 const OpActionItems Operation = "action_items"
 
 type ActionItemsRequest struct {
-	QuestionsOnly bool
-	Repo          *RepoAlias
-	Node          *NodeID
-	ParentID      *TaskID
-	Cursor        string
-	Limit         int
+	IncludeViewDigest bool `json:"-"`
+	QuestionsOnly     bool
+	Repo              *RepoAlias
+	Node              *NodeID
+	ParentID          *TaskID
+	Cursor            string
+	Limit             int
 }
 
 type ActionItemType string
@@ -52,6 +53,7 @@ type ActionItemGap struct {
 }
 
 type ActionItemsPage struct {
+	ViewDigest     SHA256          `json:"view_digest,omitempty"`
 	Items          []ActionItem    `json:"items"`
 	Count          int             `json:"count"`
 	HasMore        bool            `json:"has_more"`

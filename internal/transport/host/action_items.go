@@ -169,5 +169,12 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 		return out, err
 	}
 	key := auth.ActionItemsCursorKey(ctx, c, q.Layout.TasksDB) + "\x00" + string(grants)
+	if req.IncludeViewDigest && local {
+		ledger, err := q.Store.LedgerIdentity()
+		if err != nil {
+			return out, err
+		}
+		key += "\x00" + string(ledger)
+	}
 	return task.PageActionItems(c, key, req, rows, gaps)
 }

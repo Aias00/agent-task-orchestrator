@@ -9,8 +9,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
@@ -90,7 +90,16 @@ func (s Service) ActionItems(ctx context.Context, c ports.Caller, req ports.Acti
 	}
 	key := auth.ActionItemsCursorKey(ctx, c, "ato-cluster-action-items")
 	if grants, ok := s.Auth.(Grants); ok {
-		p, err := json.Marshal(grants.Principals[c.Principal])
+		grant := grants.Principals[c.Principal]
+		if req.IncludeViewDigest {
+			// Include effective managed-repository grants even when the
+			// newly visible namespace currently contributes no items.
+			grant, err = grants.principalGrant(ctx, c.Principal)
+			if err != nil {
+				return out, err
+			}
+		}
+		p, err := json.Marshal(grant)
 		if err != nil {
 			return out, err
 		}

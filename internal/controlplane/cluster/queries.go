@@ -18,7 +18,14 @@ import (
 
 func childSummary(ch ports.ChildSnapshot, p ports.ParentSnapshot) ports.TaskSummary {
 	reason := record.Get[*ports.ErrorCode](record.Get[record.Object](record.Object{"child": ch.Document}, "child"), "error")
-	return ports.TaskSummary{Task: publicTask(ch.Task), State: ports.TaskState(ch.State), Blocker: reason, Updated: p.Updated}
+	binding := publicTask(ch.Task)
+	// The checkpoint stores placement in the frozen definition, even
+	// before a node has reported its first observation.
+	node := p.Definition.Placement(ch.Task.ChildName, false)
+	if node != "" && (binding.Node == nil || binding.Node.Node != node) {
+		binding.Node = &ports.NodeBinding{Node: node}
+	}
+	return ports.TaskSummary{Task: binding, State: ports.TaskState(ch.State), Blocker: reason, Updated: p.Updated}
 }
 
 func parentSummary(p ports.ParentSnapshot) ports.TaskSummary {
@@ -175,6 +182,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		protectStatusDocument(&out, s.protectedValues())
 		if q.Surface {
+			ch.Task.Node = out.Task.Task.Node
 			ch.Observation = &out
 			return presentation.MemberSurfaceView(*p, *ch), nil
 		}
