@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -90,6 +91,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var timeout int64
 	var generation int64
 	var foreground, checkHistory bool
+	var aggregate, inboxCursorSet bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -121,6 +123,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.BoolVar(&checkHistory, "check-history", false, "")
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
+	} else if argv[0] == "inbox" {
+		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+		fs.Func("cursor", "", func(s string) error {
+			listCursor, inboxCursorSet = s, true
+			return nil
+		})
 	} else {
 		fs.Int64Var(&cursor, "cursor", 0, "")
 	}
@@ -129,9 +137,21 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	op := mapCommand(argv[0])
+	if aggregate {
+		op = ports.OpActionItems
+	} else if op == ports.OpInbox && inboxCursorSet {
+		var err error
+		cursor, err = strconv.ParseInt(listCursor, 0, 64)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		listCursor = ""
+	}
 	args := map[string]any{}
 	if repo != "" {
-		if op != ports.OpList {
+		if op == ports.OpActionItems {
+			args["repo"] = strings.TrimPrefix(repo, "@")
+		} else if op != ports.OpList {
 			args["repo"] = repo
 		} else if alias, ok := strings.CutPrefix(repo, "@"); ok {
 			if alias == "" {
@@ -171,7 +191,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if generation >= 0 {
 		args["generation"] = generation
 	}
-	if listCursor != "" {
+	if listCursor != "" || aggregate && inboxCursorSet {
 		args["cursor"] = listCursor
 	}
 	if checkHistory {
@@ -180,7 +200,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if cursor != 0 {
 		args["cursor"] = cursor
 	}
-	if op == ports.OpInbox {
+	if op == ports.OpInbox || op == ports.OpActionItems {
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "limit" {
 				args["limit"] = limit

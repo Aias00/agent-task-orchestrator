@@ -169,6 +169,18 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	_ = fields.Set("execution", map[string]any{"state": state, "verified": idle || state == "running", "stop_requested": row.Stop, "run_id": runID})
 	_ = fields.Set("execution_policy", ports.ObserverOnly)
 	_ = fields.Set("execution_deadline", nil)
+	details := standaloneActionDetails{}
+	if row.Product != nil && runID != nil && row.Product.Run.RunID == *runID {
+		details.InputSHA = row.Product.InputSHA256
+		manual := task.ManualActionPending(row)
+		details.ManualPending = &manual
+	}
+	if row.Summary.Task.ID != "" && (state == "unknown" || task.UnknownActionState(string(out.Task.State), out.Task.Blocker)) {
+		details.RecoveryEvent = task.ActionRecoveryEvent(out.Document, runID)
+	}
+	if details.ManualPending != nil || details.RecoveryEvent != nil {
+		_ = fields.Set("action_item_details", details)
+	}
 	out.Document, err = contract.Encode(fields)
 	return out, err
 }

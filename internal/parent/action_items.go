@@ -1,0 +1,60 @@
+package parent
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+func withActionItems(report ports.ChildReport, status ports.StatusView) (ports.ChildReport, error) {
+	var fields struct {
+		Pending []struct {
+			ID ports.RequestID `json:"request_id"`
+		} `json:"pending"`
+	}
+	_ = json.Unmarshal(status.Document, &fields)
+	run := report.Run.Binding
+	o := ports.ActionObservation{RunID: &run.RunID, Generation: run.Task.Generation}
+	for _, q := range fields.Pending {
+		if contract.ValidID(string(q.ID), "request") {
+			o.Questions = append(o.Questions, q.ID)
+		}
+	}
+	if report.State == "unknown" || task.UnknownActionState(string(status.Task.State), status.Task.Blocker) {
+		o.RecoveryEvent = task.ActionRecoveryEvent(status.Document, o.RunID)
+	}
+	doc := reportFields(report)
+	if err := doc.Set("action_items", o); err != nil {
+		return report, err
+	}
+	var err error
+	report.Document, err = contract.Encode(doc)
+	return report, err
+}
+
+func saveActionObservation(n record.Object, ch ports.ChildSnapshot, r ports.ChildReport) {
+	o := record.Get[ports.ActionObservation](reportFields(r), "action_items")
+	if o.RunID == nil || *o.RunID != r.Run.Binding.RunID || o.Generation == nil || *o.Generation != ch.Generation {
+		return
+	}
+	slices.Sort(o.Questions)
+	if len(o.Questions) == 0 && r.Product == nil && !task.UnknownActionState(r.State, r.Run.Reason) {
+		delete(n, "action_items")
+		return
+	}
+	prior := record.Get[ports.ActionObservation](n, "action_items")
+	now := time.Now().UTC()
+	// Refresh a continuing observation without writing on every scheduler tick.
+	if prior.ObservedAt != nil && now.Sub(*prior.ObservedAt) < task.ActionObservationTTL/3 &&
+		record.Equal(prior.RunID, o.RunID) && record.Equal(prior.Generation, o.Generation) &&
+		record.Equal(prior.RecoveryEvent, o.RecoveryEvent) && slices.Equal(prior.Questions, o.Questions) {
+		return
+	}
+	o.ObservedAt = &now
+	_ = n.Set("action_items", o)
+}

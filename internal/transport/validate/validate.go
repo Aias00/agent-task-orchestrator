@@ -140,6 +140,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 	if ports.CommandKind(op).StandaloneMaintenance() {
 		return out, maintenanceArguments(op, out)
 	}
+	if op == ports.OpActionItems {
+		return out, actionItemsArguments(out)
+	}
 	switch op {
 	case ports.OpRuntimeStatus:
 		if len(out) != 0 {

@@ -152,6 +152,7 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 		return false, nil
 	}
 	run := r.Run
+	saveActionObservation(n, ch, r)
 	_ = n.Set("run_id", run.Binding.RunID)
 	_ = n.Set("run_outcome", run.Outcome)
 	_ = n.Set("run_error", run.Reason)
