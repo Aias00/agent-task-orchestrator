@@ -240,9 +240,10 @@ const (
 // code registry and mapping from safe messages to CLI/HTTP/MCP. Do not serialize
 // causes or expose a task ID through a permission error.
 type APIError struct {
-	Code    ErrorCode `json:"code"`
-	Message string    `json:"message"`
-	TaskID  *TaskID   `json:"task_id"`
+	Code     ErrorCode        `json:"code"`
+	Message  string           `json:"message"`
+	TaskID   *TaskID          `json:"task_id"`
+	Conflict *LandingConflict `json:"conflict,omitempty"`
 }
 
 func (e *APIError) Error() string { return string(e.Code) + ": " + e.Message }

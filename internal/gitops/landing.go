@@ -245,16 +245,21 @@ func rejectOverlap(changes []ports.DiffFile, dirty []string) error {
 	}
 	sort.Strings(paths)
 	for _, name := range dirty {
+		original := name
 		// A dirty file can also obstruct a new directory, or be inside a
 		// directory which the landing replaces with a file.
 		i := sort.SearchStrings(paths, name+"/")
 		if i < len(paths) && strings.HasPrefix(paths[i], name+"/") {
-			return failure(ports.ErrHostGitConflict, "primary checkout changes overlap the verified product")
+			return landingConflictFailure("primary checkout changes overlap the verified product", ports.LandingConflict{
+				Category: landingConflictDirty, Paths: []string{original}, Recovery: "preserve_host_worktree",
+			})
 		}
 		for {
 			i := sort.SearchStrings(paths, name)
 			if i < len(paths) && paths[i] == name {
-				return failure(ports.ErrHostGitConflict, "primary checkout changes overlap the verified product")
+				return landingConflictFailure("primary checkout changes overlap the verified product", ports.LandingConflict{
+					Category: landingConflictDirty, Paths: []string{original}, Recovery: "preserve_host_worktree",
+				})
 			}
 			last := strings.LastIndexByte(name, '/')
 			if last < 0 {
@@ -314,14 +319,16 @@ func landingCommit(ctx context.Context, root string, env []string, head ports.Gi
 	if head == c.Expected {
 		return c.Commit, nil
 	}
-	out, code, err := gitLimit(ctx, root, env, nil, 64<<20, "merge-tree", "--write-tree", "--merge-base="+string(c.Expected), string(head), string(c.Commit))
-	if code == 1 {
-		return "", failure(ports.ErrHostGitConflict, "verified product conflicts with the primary branch")
-	}
+	tree, conflicts, err := mergeLandingTrees(ctx, root, env, c.Expected, head, c.Commit)
 	if err != nil {
 		return "", err
 	}
-	tree := ports.GitOID(strings.TrimSuffix(string(out), "\n"))
+	if len(conflicts) != 0 {
+		return "", landingConflictFailure("verified product conflicts with the primary branch", ports.LandingConflict{
+			Category: landingConflictTextMerge, Paths: conflicts, FrozenBase: c.Product.Base,
+			Candidate: c.Commit, TargetHead: head, Recovery: "landing_repair",
+		})
+	}
 	current, err := gitText(ctx, root, env, "rev-parse", string(head)+"^{tree}")
 	if err != nil || current == string(tree) {
 		return head, err
@@ -353,6 +360,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 	if err := recoverLandingIndexes(common, (landingTarget{candidate: c.Commit}).indexLockOwner()); err != nil {
 		return err
 	}
+	var retryEvidence ports.LandingConflict
 	for attempt := 0; attempt < 3; attempt++ {
 		t, err := r.readLanding(ctx, wt, c, spec.CheckFiles, mainOnly)
 		if err != nil {
@@ -361,14 +369,23 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		if plan != nil && plan.Ref == t.ref {
 			t.syncBase = plan.Local
 		}
+		retryEvidence = ports.LandingConflict{FrozenBase: c.Product.Base, Candidate: c.Commit, TargetRef: t.ref, TargetHead: t.head}
 		if t.landed && t.witnessed && t.ref == "" {
 			return nil // Legacy task-ref-only completion.
 		}
 		if err := verifyLandingBase(ctx, root, c.Product.Base, t.head); err != nil {
+			var api *ports.APIError
+			if errors.As(err, &api) && api.Conflict == nil && api.Code == ports.ErrHostGitConflict {
+				api.Conflict = &ports.LandingConflict{Category: landingConflictTargetMoved, FrozenBase: c.Product.Base,
+					Candidate: c.Commit, TargetRef: t.ref, TargetHead: t.head, Recovery: "reconcile_landing_receipt"}
+			}
 			return err
 		}
 		if t.witnessed && !t.landed {
-			return failure(ports.ErrHostGitConflict, "primary branch no longer contains the recorded landing")
+			return landingConflictFailure("primary branch no longer contains the recorded landing", ports.LandingConflict{
+				Category: landingConflictTargetMoved, FrozenBase: c.Product.Base, Candidate: c.Commit,
+				TargetRef: t.ref, TargetHead: t.head, Receipt: &ports.LandingReceipt{Target: t.ref, Head: t.witness}, Recovery: "reconcile_landing_receipt",
+			})
 		}
 		if t.landed && t.witnessed && t.pending == "" {
 			return nil
@@ -379,7 +396,10 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		}
 		if t.pending != "" {
 			if !t.landed {
-				return failure(ports.ErrHostGitConflict, "primary branch changed before checkout sync")
+				return landingConflictFailure("primary branch changed before checkout sync", ports.LandingConflict{
+					Category: landingConflictTargetMoved, FrozenBase: c.Product.Base, Candidate: c.Commit,
+					TargetRef: t.ref, TargetHead: t.head, Receipt: &ports.LandingReceipt{Target: t.ref, Head: t.witness}, Recovery: "reconcile_landing_receipt",
+				})
 			}
 			if err := check(ctx); err != nil {
 				return err
@@ -426,11 +446,22 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 			}
 			taskHead, readErr := optionalOID(ctx, root, c.Ref)
 			if readErr == nil && taskHead != c.Commit {
-				return failure(ports.ErrHostGitConflict, "candidate is no longer the task branch head")
+				return landingConflictFailure("candidate is no longer the task branch head", ports.LandingConflict{
+					Category: landingConflictStale, FrozenBase: c.Product.Base, Candidate: c.Commit,
+					TargetRef: t.ref, TargetHead: t.head, Recovery: "recreate_candidate",
+				})
 			}
 			head, readErr := optionalOID(ctx, root, t.ref)
 			branch, branchErr := checkoutBranch(ctx, root)
 			if readErr != nil || branchErr != nil || head == t.head && branch == t.checkout {
+				var api *ports.APIError
+				if errors.As(err, &api) && api.Conflict != nil {
+					api.Conflict.FrozenBase, api.Conflict.Candidate = c.Expected, c.Commit
+					api.Conflict.TargetRef, api.Conflict.TargetHead = t.ref, t.head
+					if api.Conflict.Receipt == nil && t.witness != "" {
+						api.Conflict.Receipt = &ports.LandingReceipt{Target: t.ref, Head: t.witness}
+					}
+				}
 				return err
 			}
 			continue
@@ -444,7 +475,8 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		}
 		return nil
 	}
-	return failure(ports.ErrHostGitConflict, "primary branch moved repeatedly during landing")
+	retryEvidence.Category, retryEvidence.Recovery = landingConflictRetryExhaust, "retry_landing"
+	return landingConflictFailure("primary branch moved repeatedly during landing", retryEvidence)
 }
 
 func verifyLandingBase(ctx context.Context, root string, base, head ports.GitOID) error {

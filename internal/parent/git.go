@@ -37,7 +37,7 @@ func (g GitIntegration) Integrate(ctx context.Context, ex ports.ChildExecution) 
 		if err != nil {
 			var conflict *gitops.MergeConflict
 			if errors.As(err, &conflict) {
-				_ = fields.Set("conflict", map[string]any{"source": conflict.Child, "commit": conflict.Commit, "previous_head": conflict.PreviousHead, "paths": conflict.Paths})
+				_ = fields.Set("conflict", map[string]any{"category": conflict.Category, "frozen_base": conflict.FrozenBase, "source": conflict.Child, "commit": conflict.Commit, "previous_head": conflict.PreviousHead, "paths": conflict.Paths})
 				doc, encodeErr := manifestFrom(fields)
 				if encodeErr != nil {
 					return m, encodeErr

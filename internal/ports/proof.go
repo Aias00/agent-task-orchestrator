@@ -456,6 +456,20 @@ type LandingReceipt struct {
 	Intent         SHA256 `json:"intent,omitempty"`
 }
 
+// LandingConflict retains bounded, machine-readable evidence for a rejected
+// host landing. Category values let callers choose recovery while preserving
+// the legacy HOST_GIT_CONFLICT error code.
+type LandingConflict struct {
+	Category   string          `json:"category"`
+	Paths      []string        `json:"paths,omitempty"`
+	FrozenBase GitOID          `json:"frozen_base,omitempty"`
+	Candidate  GitOID          `json:"candidate,omitempty"`
+	TargetRef  string          `json:"target_ref,omitempty"`
+	TargetHead GitOID          `json:"target_head,omitempty"`
+	Receipt    *LandingReceipt `json:"landing_receipt,omitempty"`
+	Recovery   string          `json:"recovery,omitempty"`
+}
+
 type GitPublication struct {
 	Landing       *LandingReceipt `json:",omitempty"`
 	PushPending   bool            `json:",omitempty"`
@@ -464,6 +478,7 @@ type GitPublication struct {
 	State         EffectState
 	RefHead       *GitOID
 	Reason        *ErrorCode
+	Conflict      *LandingConflict `json:"conflict,omitempty"`
 }
 
 type Worktrees interface {

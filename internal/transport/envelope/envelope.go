@@ -57,7 +57,11 @@ func FromError(err error) Result {
 	if !errors.As(err, &api) {
 		api = &ports.APIError{Code: ports.ErrInternal, Message: DefaultMessage(ports.ErrInternal)}
 	}
-	return Fail(api.Code, api.Message, api.TaskID)
+	out := Fail(api.Code, api.Message, api.TaskID)
+	if out.Error != nil {
+		out.Error.Conflict = api.Conflict
+	}
+	return out
 }
 
 // ExitCode returns the CLI exit code for an error code.

@@ -11,6 +11,8 @@ import (
 // MergeConflict carries the durable facts the workflow owner records for
 // explicit resolution. MERGE_HEAD and the conflicted index stay intact.
 type MergeConflict struct {
+	Category     string
+	FrozenBase   ports.GitOID
 	Child        string
 	Commit       ports.GitOID
 	PreviousHead ports.GitOID
@@ -191,7 +193,7 @@ func (r *Repository) MergeDependencies(ctx context.Context, wt ports.Worktree, i
 				return err
 			}
 			names := nul(paths)
-			return &MergeConflict{Child: dep.ChildName, Commit: wanted, PreviousHead: head, Paths: names[:min(len(names), diffFileLimit)]}
+			return &MergeConflict{Category: "text_merge_conflict", FrozenBase: wt.Base, Child: dep.ChildName, Commit: wanted, PreviousHead: head, Paths: names[:min(len(names), diffFileLimit)]}
 		}
 		return failure(ports.ErrInvalidEvidence, "MERGE_HEAD does not match an authorized dependency")
 	}

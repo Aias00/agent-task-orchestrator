@@ -170,7 +170,26 @@ func TestPublishPrimaryBranch(t *testing.T) {
 	t.Run("text conflict", func(t *testing.T) {
 		f := newLandingFixture(t)
 		f.advance("hello.txt")
+		pub, err := f.repo.PublishRefCAS(t.Context(), f.c)
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Conflict == nil || api.Conflict.Category != landingConflictTextMerge ||
+			api.Conflict.FrozenBase != f.c.Expected || api.Conflict.Candidate != f.c.Commit ||
+			api.Conflict.TargetHead == "" || len(api.Conflict.Paths) != 1 || api.Conflict.Paths[0] != "hello.txt" ||
+			pub.Conflict == nil || pub.Conflict.Category != landingConflictTextMerge {
+			t.Fatalf("text conflict evidence: %+v, %+v, %v", pub, api, err)
+		}
 		f.assertConflict()
+	})
+	t.Run("stale candidate evidence", func(t *testing.T) {
+		f := newLandingFixture(t)
+		bad := f.c
+		bad.Commit = ports.GitOID(strings.Repeat("0", 40))
+		pub, err := f.repo.PublishRefCAS(t.Context(), bad)
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Conflict == nil || api.Conflict.Category != landingConflictInvalid ||
+			api.Conflict.Candidate != bad.Commit || pub.Conflict == nil {
+			t.Fatalf("stale candidate evidence: %+v, %v", pub, err)
+		}
 	})
 	for _, change := range []string{"unstaged", "staged", "untracked"} {
 		t.Run(change, func(t *testing.T) {

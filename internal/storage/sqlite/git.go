@@ -15,23 +15,24 @@ var _ ports.GitFinalizationTx = (*Local)(nil)
 var _ ports.LocalPublicationTx = (*Local)(nil)
 
 type hostReceipt struct {
-	State         string                `json:"state"`
-	Run           ports.RunID           `json:"run_id"`
-	Verified      ports.RunID           `json:"verified_run_id"`
-	Spec          ports.SHA256          `json:"spec_sha256"`
-	Branch        string                `json:"branch"`
-	Base          ports.GitOID          `json:"base_commit"`
-	Product       ports.ProductID       `json:"product_id"`
-	Reviewer      ports.SHA256          `json:"reviewer_sha256"`
-	Expected      ports.GitOID          `json:"expected_ref,omitempty"`
-	Tree          ports.GitOID          `json:"tree,omitempty"`
-	Commit        ports.GitOID          `json:"candidate_commit,omitempty"`
-	Published     *ports.GitOID         `json:"commit,omitempty"`
-	Reason        *ports.ErrorCode      `json:"error_code,omitempty"`
-	PushProtocol  bool                  `json:"push_protocol,omitempty"`
-	LegacyPushRun ports.RunID           `json:"legacy_push_run_id,omitempty"`
-	Landing       *ports.LandingReceipt `json:"landing,omitempty"`
-	Send          *publicationSend      `json:"send,omitempty"`
+	State         string                 `json:"state"`
+	Run           ports.RunID            `json:"run_id"`
+	Verified      ports.RunID            `json:"verified_run_id"`
+	Spec          ports.SHA256           `json:"spec_sha256"`
+	Branch        string                 `json:"branch"`
+	Base          ports.GitOID           `json:"base_commit"`
+	Product       ports.ProductID        `json:"product_id"`
+	Reviewer      ports.SHA256           `json:"reviewer_sha256"`
+	Expected      ports.GitOID           `json:"expected_ref,omitempty"`
+	Tree          ports.GitOID           `json:"tree,omitempty"`
+	Commit        ports.GitOID           `json:"candidate_commit,omitempty"`
+	Published     *ports.GitOID          `json:"commit,omitempty"`
+	Reason        *ports.ErrorCode       `json:"error_code,omitempty"`
+	Conflict      *ports.LandingConflict `json:"conflict,omitempty"`
+	PushProtocol  bool                   `json:"push_protocol,omitempty"`
+	LegacyPushRun ports.RunID            `json:"legacy_push_run_id,omitempty"`
+	Landing       *ports.LandingReceipt  `json:"landing,omitempty"`
+	Send          *publicationSend       `json:"send,omitempty"`
 }
 
 func (s *Local) publicationEvidence(ctx context.Context, tx *sql.Tx, t taskRow, p ports.Product, verified ports.RunID) (ports.SHA256, error) {
@@ -410,6 +411,7 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	default:
 		return record.Error(ports.ErrRequestUnresolved)
 	}
+	h.Conflict = p.Conflict
 	h.Landing = p.Landing
 	saved, e := productWithReceipt(*t.Product, h)
 	if e != nil {

@@ -52,9 +52,32 @@ func protectStatusDocument(view *ports.StatusView, protected []string) {
 	}
 	if host := record.Get[record.Object](fields, "host_finalization"); fields["host_finalization"] != nil {
 		public := record.Object{}
-		for _, key := range []string{"state", "run_id", "product_id", "commit", "candidate_commit", "error_code", "branch", "target_ref", "target_commit", "push", "push_state"} {
+		for _, key := range []string{"state", "run_id", "product_id", "commit", "candidate_commit", "error_code", "branch", "target_ref", "target_commit", "push", "push_state", "conflict"} {
 			if value := record.Get[string](host, key); safe(value) {
 				public[key] = host[key]
+			}
+		}
+		if conflict := record.Get[record.Object](host, "conflict"); conflict != nil {
+			out := record.Object{}
+			for _, key := range []string{"category", "frozen_base", "candidate", "target_ref", "target_head", "recovery"} {
+				if value := record.Get[string](conflict, key); safe(value) {
+					out[key] = conflict[key]
+				}
+			}
+			if paths := record.Get[[]string](conflict, "paths"); len(paths) <= 128 {
+				valid := true
+				for _, path := range paths {
+					if len(path) > 4096 || !safe(path) {
+						valid = false
+						break
+					}
+				}
+				if valid && len(paths) > 0 {
+					out["paths"], _ = json.Marshal(paths)
+				}
+			}
+			if len(out) > 0 {
+				public["conflict"], _ = json.Marshal(out)
 			}
 		}
 		delete(fields, "host_finalization")

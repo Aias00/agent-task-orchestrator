@@ -256,6 +256,11 @@ func (f *repairFixture) integrationPath(t *testing.T) string {
 
 func TestLocalConflictRepairDefaultDriver(t *testing.T) {
 	f := repairSetup(t, "", true)
+	fields, err := record.Decode[record.Object](string(f.snapshot(t).Final.Manifest.Document))
+	mustRepair(t, err)
+	if category := record.Get[string](record.Get[record.Object](fields, "conflict"), "category"); category != "text_merge_conflict" {
+		t.Fatalf("missing machine-readable integration conflict category: %q", category)
+	}
 	if _, present := os.LookupEnv("ATO_CONFLICT_REPAIR_PARENTS"); present {
 		t.Fatal("unexpected parent allowlist")
 	}

@@ -66,7 +66,11 @@ STOP 后保留 intent，恢复需要显式 resume。任务分支出现意外提�
 内容漂移在发布前检测时拒绝更新 ref，在 CAS 后发现漂移时保留已发布的已验证提交并阻止
 结算，恢复时须重新匹配已验证内容。
 
-`HOST_GIT_CONFLICT` 表示任务分支异常移动、目标分支合并冲突或主工作树无法安全更新，`HOST_GIT_FAILED` 表示 Git 对象准备或发布
+`HOST_GIT_CONFLICT` 表示任务分支异常移动、目标分支合并冲突或主工作树无法安全更新，收尾回执中的 `conflict.category`
+会进一步标记 `text_merge_conflict`、`target_moved`、`retry_exhausted`、`dirty_worktree`、`stale_candidate`
+或 `invalid_candidate`。回执同时保留冻结 base、候选提交、目标引用与目标 head、冲突路径和修复动作。
+可安全处理的纯文本冲突会通过现有 landing repair 工作流重建工作树，worker 解决标记后再运行原有检查。
+`HOST_GIT_FAILED` 表示 Git 对象准备或发布
 失败。`PRODUCT_CHANGED`、`GUARDRAIL_VIOLATION`、`BINDING_CHANGED`、
 `INVALID_EVIDENCE` 与清理错误指示相应的门禁。修复原因后，resume 创建宿主收尾 run，
 保留原验证 run，不重投 worker、重跑检查或重跑审阅。宿主收尾 run 的历史 worker timeout
