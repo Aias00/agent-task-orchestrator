@@ -50,6 +50,7 @@ function loadDetail(name, imports) {
       './usage-details': { EffectiveUsage: stub },
       './worker-environment': { WorkerEnvironment: stub },
       './worker-activity': { WorkerActivitySummary: stub },
+      './topology-entry': { TopologyEntry: stub },
       './worker-context': { WorkerContext: stub },
       './input-receipts': { InputDeliverySummary: stub, InputReceiptHistory: stub },
       ...imports,

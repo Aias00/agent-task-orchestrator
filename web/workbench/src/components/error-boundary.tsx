@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from 'react';
 
-export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+export class ErrorBoundary extends Component<{ children: ReactNode; fallback?: ReactNode }, { failed: boolean }> {
    state = { failed: false };
 
    static getDerivedStateFromError() {
@@ -13,6 +13,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 
    render() {
       if (!this.state.failed) return this.props.children;
+      if (this.props.fallback) return this.props.fallback;
       const chinese = document.documentElement.lang === 'zh-CN';
       return (
          <main className="mx-auto max-w-lg space-y-4 p-6">

@@ -16,6 +16,7 @@ import { Assignment, ParentAssignments } from './assignment';
 import { PlannedHandoffs } from './preflight';
 import { EffectiveUsage } from './usage-details';
 import { WorkerActivitySummary } from './worker-activity';
+import { TopologyEntry } from './topology-entry';
 
 export function CopyLink({ href }: { href: string }) {
    const { t } = useLocale();
@@ -221,6 +222,8 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                {children}
                {detail && <div className={show('overview') ? 'mt-6' : 'hidden'}><DetailNotices detail={detail} /></div>}
                {data && (detail?.parentLane || parent && actionKey) && <div className={show('overview') ? 'mt-8' : 'hidden'}>
+                  {show('overview') && parent && actionKey && !target.run_id &&
+                     <TopologyEntry key={actionKey} data={data} detail={inputReady ? detail : undefined} target={target} linkFor={linkFor} />}
                   <ParentAssignments key={JSON.stringify([actionKey, sort])} target={target}
                      lane={inputReady ? detail?.parentLane : undefined} data={data} linkFor={linkFor}
                      summaryUnavailable={inputReady && detail?.unavailable?.includes('currentBoardSummary')}

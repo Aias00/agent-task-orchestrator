@@ -35,6 +35,7 @@ export interface AcceptanceEvidence {
 }
 
 export interface ProcessEvidence {
+   declared?: { agent?: string };
    version: number;
    run_id: string;
    cleanup: string;

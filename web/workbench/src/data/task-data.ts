@@ -69,7 +69,7 @@ interface LaunchCommand {
    CreatedAt?: string;
 }
 
-interface StatusData {
+export interface StatusData {
    commands?: LaunchCommand[];
    repo?: string;
    recovery?: { run_id: string; worker_event_id?: number };
@@ -105,12 +105,13 @@ interface StatusData {
    next_step?: string;
    generation?: number;
    run_id?: string;
-   active_run?: RunRef;
-   execution?: { run_id: string | null };
+   active_run?: RunRef & { attempt?: number };
+   execution?: { run_id: string | null; elapsed_seconds?: number | null };
+   updated_at?: number | string;
    run_history?: RunRef[];
    execution_evidence?: { run_id: string; handoff?: ExecutionHandoff; execution_environment?: ProcessEvidence };
    input?: InputProgress;
-   stage?: { stage_id?: string; turn?: number };
+   stage?: { stage_id?: string; turn?: number; elapsed_seconds?: number | null };
    host_check_progress?: { current?: HostCheck; last_settled?: HostCheck };
    watchdog?: { observation?: WorkerActivityObservation };
    verification_ledger?: VerificationLedger;
@@ -123,7 +124,11 @@ interface ObservationEvidence {
    at?: number | string | null;
 }
 
-interface DependencyEdge {
+export interface DependencyEdge {
+   task_source?: string;
+   generation?: number;
+   run_id?: string;
+   product_id?: string;
    task_id?: string;
    child_key: string;
    status: string;
@@ -137,7 +142,9 @@ interface MemberDependencies {
    depended_by?: DependencyEdge[];
 }
 
-interface CheckpointMember extends MemberDependencies {
+export interface CheckpointMember extends MemberDependencies {
+   task_source?: string;
+   parent_task_id?: string;
    task_id?: string;
    status: string;
    generation: number;
@@ -145,9 +152,21 @@ interface CheckpointMember extends MemberDependencies {
    product_id?: string;
    commit?: string;
    registration_gap?: string;
+   child_key?: string;
+   category?: string;
+   display_phase?: string;
+   reason?: string;
+   next_step?: string;
+   waiting_for?: { task_id?: string; child_key?: string; status: string }[];
+   recheck_at?: string;
+   product_state?: string;
 }
 
-interface ParentOverview {
+export interface ParentOverview {
+   status?: string;
+   display_phase?: string;
+   reason?: string;
+   task_source?: string;
    task_id: string;
    source?: string;
    updated_at?: number | string | null;
@@ -171,7 +190,7 @@ interface RegisteredReceipt extends ProductBinding {
    at?: number | null;
 }
 
-interface ManifestData {
+export interface ManifestData {
    task_id: string;
    generation?: number;
    run_id?: string;
@@ -180,7 +199,7 @@ interface ManifestData {
    manifest?: { dependencies?: DependencyPin[] } | null;
 }
 
-interface HostCheck {
+export interface HostCheck {
    task_id: string;
    check_id?: string;
    attempt?: number;

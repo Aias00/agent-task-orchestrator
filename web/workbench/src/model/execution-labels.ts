@@ -18,6 +18,7 @@ export function executionStatus(value: string, t: Translate) {
 // These are the fixed next_step values emitted by the Go execution board.
 // Preserve any new or custom server-provided guidance until it has a translation.
 const nextStepKeys = [
+   'topologyMonitorStatus', 'topologyWaitDeps', 'topologyWaitScheduler', 'topologyVerifyRetained',
    'waitForStop', 'waitForInvalidation', 'reconcileProducts',
    'deliveryInProgress', 'reviewProductAtOrigin', 'automaticConflictRepair',
    'waitForRepair', 'restoreHost', 'restoreHostPeriod',
@@ -36,3 +37,6 @@ export function executionNextStep(value: string, t: Translate) {
    const key = nextSteps.get(value);
    return key ? t(key) : value;
 }
+
+export const topologyActivityLabels = { quiet: 'topologyQuiet', active: 'topologyActive', exited: 'topologyExited', unknown: 'unknown' } as const;
+export const topologyProductLabels = { changed: 'topologyChanged', verified: 'topologyVerified', pending_verification: 'topologyPendingVerification' } as const;

@@ -115,3 +115,11 @@ node --test --test-reporter=tap web/workbench/tests/attention-evidence-browser.t
 任务摘要中的「跨设备接手」打开当前运行的 Worker 上下文，可按派发事件核对远端回包、协议活动、节点诊断、输入回执和人工决定。运行或回执缺失时可沿原任务入口核实。接手视图按需读取，操作继续使用现有权限及入口。「追加轮数并继续返工」会在答复落账后重新核对原问题、产物与控制权限，普通刷新期间仍可结算同一绑定的请求。[接手说明](../../docs/zh/go/execution-workbench.md#跨设备接手) · [构建包离线回放](tests/takeover-evidence-browser.test.mjs)
 
 在任务详情的「概览 → 冻结指令」展开「按产物核对验收」，或从「交付与依赖」进入。逐项核对冻结条件、当期运行及产物对应的回执、输入来源、复核引用与材料缺口。首次运行前也能按条件核对已保存的输入修订，派发与复核仍待核实。交付记录分别展示验收、约定终点、远端包含性、进程释放和工作树处置。宿主条件回执、父登记回执和脱敏审阅正文各有来源；同一产物重验后应核对本轮条件。开放 PR 的交付记录省略头提交，可在交付记录、任务状态及审阅详情中核对各自可证实的版本。[操作位置与证据说明](../../docs/zh/go/execution-workbench.md#按产物核对交接和验收) · [离线回放](tests/handoff-acceptance-browser.test.mjs)
+
+## 父任务执行拓扑
+
+在父任务概览的「父任务分工」上方打开「执行拓扑」。拓扑按需读取授权总览的 `children`、`dependency_index` 与 `final_acceptance`，支持分工分页与旧版成员边。选择节点可查看依赖缺口、登记产物、输入绑定及运行证据。运行阶段、宿主检查和审阅分别展示。证据栏目受限会触发状态重验，确认任务失权时同步撤下旧详情和操作。原分工入口仍可用于操作。构建包回放沿用本页的 Playwright 环境变量。[中文指南](../../docs/zh/go/execution-workbench.md#阅读父任务执行拓扑) · [English guide](../../docs/go/execution-workbench.md#read-a-parent-execution-topology)
+
+```sh
+node --test --test-reporter=tap web/workbench/tests/execution-topology-browser.test.mjs
+```
