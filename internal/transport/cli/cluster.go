@@ -43,11 +43,7 @@ func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Ser
 	if err != nil {
 		return cluster.Service{}, cluster.Scheduler{}, err
 	}
-	var parents cluster.ParentSchedulerAuthority
-	if cfg.Store != nil {
-		parents = cfg.Store
-	}
-	service, scheduler, err := cluster.NewController(cfg.Authority, parents, cfg.Authority, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
+	service, scheduler, err := cluster.NewController(cfg.Authority, cfg.Authority, cfg.Authority, cfg.RPC, cfg.Grants, ports.OwnerID(owner), cfg.Lease, min(15*time.Second, cfg.Lease/2))
 	if err != nil {
 		return service, scheduler, err
 	}
@@ -179,7 +175,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer cfg.close()
-	if cfg.Local != nil && (action == "project-migrate" || action == "migrate" || action == "configure" || *parentNotices) {
+	if cfg.Local != nil && (action == "project-migrate" || action == "migrate" || action == "configure") {
 		return emit(opts, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
 	}
 	if action == "project-migrate" {
@@ -412,13 +408,13 @@ func runClusterScheduler(ctx context.Context, opts Options, cfg controllerConfig
 	if parentNotices {
 		layout := host.LayoutFromEnv()
 		fault := func(code ports.ErrorCode) { _, _ = fmt.Fprintln(opts.Err, code) }
-		run := layout.ClusterParentObserver(cfg.Store, fault, service.ParentActivity)
+		run := layout.ClusterParentObserver(cfg.Authority, fault, service.ParentActivity)
 		notificationConfig := auth.NewConfigStore(cfg.Auth)
 		defer watchConfigReload(ctx, opts.Err, notificationConfig, func(ctx context.Context) (auth.Config, error) {
 			return reloadCluster(ctx, config, cfg)
 		})()
 		pollBoard := layout.BoardCodexPoll(gw, notificationConfig.Current, fault)
-		release, err := cfg.Store.AcquireParentObserver(ctx)
+		release, err := cfg.Authority.AcquireParentObserver(ctx)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}

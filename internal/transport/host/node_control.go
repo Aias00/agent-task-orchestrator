@@ -75,7 +75,16 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 		result, err = h.applyNodeEffect(ctx, b, row, op, actor, intent.Key, payload)
 	}
 	if err != nil {
-		return empty, err
+		if b.ParentID == nil || (kind != ports.CommandAnswer && kind != ports.CommandRecover) ||
+			!(ports.Is(err, ports.ErrStaleRequest) || ports.Is(err, ports.ErrDecisionConflict)) {
+			return empty, err
+		}
+		// Both errors precede the effect or roll the transaction back.
+		_, active, readErr := h.bound(ctx, b)
+		if readErr != nil {
+			return empty, readErr
+		}
+		result = ports.ControlReceipt{Task: b, RunID: runID(active), State: ports.EffectRejected}
 	}
 	return h.finishNodeControl(ctx, intent, result)
 }
@@ -96,7 +105,8 @@ func controlReceipt(doc ports.JSONDocument, id ports.TaskID) (ports.ControlRecei
 	var raw envelope.Result
 	var result ports.ControlReceipt
 	if json.Unmarshal(doc, &raw) != nil || !raw.OK || raw.SchemaVersion != ports.EnvelopeVersion ||
-		json.Unmarshal(raw.Data, &result) != nil || result.Task.ID != id || result.State != ports.EffectApplied {
+		json.Unmarshal(raw.Data, &result) != nil || result.Task.ID != id || (result.State != ports.EffectApplied && (result.Task.ParentID == nil ||
+		result.State != ports.EffectNotIssued && result.State != ports.EffectRejected)) {
 		return ports.ControlReceipt{}, contract.Error(ports.ErrInvalidEvidence, &id)
 	}
 	return result, nil
@@ -122,6 +132,12 @@ func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding,
 	if saved == nil || saved.State != ports.EffectApplied {
 		// Control admission precedes every recovery write. The task lock
 		// excludes an in-flight admission while the node journal is reconciled.
+		if saved == nil && b.ParentID != nil && (kind == ports.CommandAnswer || kind == ports.CommandRecover) {
+			if priorRun == nil || !sameRunID(runID(active), priorRun) {
+				return nil, nil
+			}
+			return &ports.ControlReceipt{Task: b, RunID: priorRun, State: ports.EffectNotIssued}, nil
+		}
 		if (kind.StandaloneMaintenance() || kind == ports.CommandRecover) && saved == nil {
 			return &ports.ControlReceipt{Task: b, State: ports.EffectNotIssued}, nil
 		}
@@ -178,7 +194,7 @@ func (h *RuntimeHost) reconcileNodeEffect(ctx context.Context, b ports.TaskBindi
 	var err error
 	switch intent.Operation {
 	case ports.OpAnswer:
-		saved, err = h.reconcileNodeAnswer(ctx, b, actor, intent.Key, args)
+		saved, err = h.reconcileNodeAnswer(ctx, b, actor, intent.Key, args, active, priorRun)
 	case ports.OpAccept:
 		if args.Occurrence == "" {
 			saved, err = reconcileNodeAcceptance(b, row, active, priorRun, args)
@@ -195,6 +211,19 @@ func (h *RuntimeHost) reconcileNodeEffect(ctx context.Context, b ports.TaskBindi
 			saved, err = rows.ReadRecoveryReceipt(ctx, ports.RecoveryResolution{
 				Run: ports.RunBinding{Task: b, RunID: args.Run}, Token: args.Token, Evidence: args.EvidenceSHA, Actor: actor,
 			})
+			if err == nil && saved == nil && b.ParentID != nil && priorRun != nil && sameRunID(active, priorRun) &&
+				args.Run == *priorRun && contract.ValidSHA(args.Token) && contract.ValidSHA(args.EvidenceSHA) {
+				// A missing matching receipt alone can also mean a different
+				// operator reconciled the run. Require the original open token.
+				doc, e := h.Queries.Store.RecoveryEvidence(ctx, b.ID, args.Run)
+				if e != nil {
+					return nil, e
+				}
+				var pending nodeEffectArgs
+				if json.Unmarshal(doc, &pending) == nil && pending.Run == args.Run && pending.Token == args.Token {
+					saved = &ports.ControlReceipt{Task: b, RunID: priorRun, State: ports.EffectNotIssued}
+				}
+			}
 		}
 	}
 	if err != nil || saved == nil {
@@ -235,13 +264,17 @@ func reconcileNodeAcceptance(b ports.TaskBinding, row ports.TaskRecord, active, 
 	return r, nil
 }
 
-func (h *RuntimeHost) reconcileNodeAnswer(ctx context.Context, b ports.TaskBinding, actor ports.PrincipalID, key ports.RequestKey, args nodeEffectArgs) (*ports.ControlReceipt, error) {
+func (h *RuntimeHost) reconcileNodeAnswer(ctx context.Context, b ports.TaskBinding, actor ports.PrincipalID, key ports.RequestKey, args nodeEffectArgs, active, priorRun *ports.RunID) (*ports.ControlReceipt, error) {
 	q, err := h.App.Rows.Question(ctx, args.Question)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if b.ParentID != nil && priorRun != nil && sameRunID(active, priorRun) &&
+		q.TaskID == b.ID && sameRunID(q.RunID, priorRun) && q.State == "open" && q.Decision == nil && q.Answer == nil {
+		return &ports.ControlReceipt{Task: b, RunID: priorRun, State: ports.EffectNotIssued}, nil
 	}
 	// The question and its decision event were committed together. Require
 	// the original writer's request key before settling the interrupted intent.

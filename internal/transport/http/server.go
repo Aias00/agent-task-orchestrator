@@ -359,8 +359,11 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	}
 	// Remote placement from the collaboration URL also requires both
 	// controllers' workbench permissions. Native collaboration keeps its scope.
-	if _, explicitNode := args["node"]; err == nil && workbench && rt.Operation == ports.OpSubmit &&
-		(explicitNode || principal.Authority == ports.ClusterAuthority) {
+	_, explicitNode := args["node"]
+	source, explicitSource := args["source"]
+	localSource := principal.TaskSources != nil && source == principal.TaskSources.Local
+	if err == nil && workbench && rt.Operation == ports.OpSubmit &&
+		(explicitNode || explicitSource && !localSource || principal.Authority == ports.ClusterAuthority) {
 		cfg := s.requestConfig(r.Context())
 		if !cfg.ExecutionBoardEnabled || !cfg.ExecutionBoardActions || !principal.HasScope(rt.Operation) {
 			err = &ports.APIError{Code: ports.ErrForbidden}

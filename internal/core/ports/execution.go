@@ -83,6 +83,7 @@ type LaunchObservation struct {
 }
 
 type RunPreparationMode struct {
+	CommandID        CommandID   `json:"command_id,omitempty"`
 	ReviewBudget     int         `json:"review_budget,omitempty"`
 	ChecksOnly       bool        `json:"checks_only"`
 	VerificationOnly bool        `json:"verification_only"`

@@ -30,7 +30,7 @@ func (s *Controller) node(tx controllerTx, id ports.NodeID) (controllerNode, err
 	n.Capacity, n.Repositories = cfg.Capacity, cfg.Repositories
 	n.State = ports.ObservationUnknown
 	err := tx.QueryRowContext(tx.ctx, `SELECT coalesce(instance,''),repositories,observation,receipt,
- (SELECT count(*) FROM tasks WHERE node=? AND reserved) FROM nodes WHERE id=?`, id, id).Scan(&n.Binding.Instance, &repos, &raw, &receipt, &n.Reservations)
+ (SELECT count(*) FROM tasks WHERE node=? AND reserved)+(SELECT count(*) FROM workflow_slots WHERE node_id=nodes.id) FROM nodes WHERE id=?`, id, id).Scan(&n.Binding.Instance, &repos, &raw, &receipt, &n.Reservations)
 	if err != nil {
 		return n, err
 	}

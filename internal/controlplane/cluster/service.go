@@ -578,6 +578,9 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
 				return out, err
 			} else if prior != nil {
+				if a := ports.Ingress(ctx); a != nil {
+					a.Duplicate = true
+				}
 				return *prior, nil
 			}
 			resolved, err := parent.ResolveMemberAcceptance(*ch, ports.AcceptRequest{OccurrenceID: occurrence})
@@ -631,6 +634,9 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 			if prior, err := s.Authority.FindClusterRequest(ctx, intent); err != nil {
 				return out, err
 			} else if prior != nil {
+				if a := ports.Ingress(ctx); a != nil {
+					a.Duplicate = true
+				}
 				return *prior, nil
 			}
 			if next == "" {

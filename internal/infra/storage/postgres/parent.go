@@ -526,6 +526,9 @@ func (s *Store) AppendParentInput(ctx context.Context, b ports.TaskBinding, i po
 			if e == nil && out.TaskID != b.ID {
 				return record.Error(ports.ErrRequestConflict)
 			}
+			if attempt := ports.Ingress(ctx); e == nil && attempt != nil {
+				attempt.Duplicate = true
+			}
 			return e
 		}
 		p, e := s.parent(ctx, tx, b.RootID(), true)

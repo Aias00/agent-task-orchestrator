@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -129,12 +130,18 @@ func (s *Controller) replay(tx controllerTx, i ports.RequestIntent, data []byte)
 	var ids struct {
 		Task    ports.TaskID    `json:"task_id"`
 		Command ports.CommandID `json:"command_id"`
+		Parent  ports.TaskID    `json:"parent_task_id"`
 	}
 	if json.Unmarshal(data, &ids) != nil || ids.Task == "" || ids.Command == "" {
 		return out, record.Error(ports.ErrStateCorrupt)
 	}
 	if i.TaskID != nil && *i.TaskID != ids.Task {
 		return out, record.Error(ports.ErrRequestConflict)
+	}
+	if ids.Parent != "" {
+		r, e := s.parentAdmission(tx.ctx, tx, data)
+		r.Replay = true
+		return r, e
 	}
 	t, e := s.task(tx, ids.Task)
 	if e != nil {
@@ -207,10 +214,8 @@ func (s *Controller) admitCommand(ctx context.Context, a ports.ClusterAdmission)
 		if e = tx.saveRequest(i, result); e != nil {
 			return e
 		}
-		if attempt := ports.Ingress(ctx); attempt != nil {
-			if e = affectedRow(tx.Tx, ctx, ports.ErrNotFound, `UPDATE lifecycle_ingress SET repo=?,task=?,command=?,logical=? WHERE id=? AND principal=? AND authority=? AND outcome='pending'`, t.Task.Repository.Alias, t.Task.ID, cmd.ID, attempt.LogicalID, attempt.ID, attempt.Principal, attempt.Authority); e != nil {
-				return e
-			}
+		if e = tx.bindIngress(t.Task, &cmd.ID); e != nil {
+			return e
 		}
 		out = ports.AdmissionReceipt{Command: cmd, Task: t.Task, Data: record.Document(result)}
 		return nil
@@ -226,6 +231,9 @@ func (s *Controller) submit(tx controllerTx, a ports.ClusterAdmission) (controlT
 	f := a.Frozen
 	if f == nil || f.Task.ID == "" || f.Placement.LocalTaskID == "" || f.Placement.Repo == "" || !json.Valid(f.RawSpec) {
 		return empty, record.Error(ports.ErrUsage)
+	}
+	if e := checkClusterTaskCollision(tx.ctx, tx, f.Task.ID); e != nil {
+		return empty, e
 	}
 	n, e := s.capacity(tx, f.Placement.Node)
 	if e != nil {
@@ -332,14 +340,18 @@ func (s *Controller) land(tx controllerTx, t controlTask, binding ports.TaskBind
 
 // ReadSettledDecision returns only node-acknowledged decision receipts.
 func (s *Controller) ReadSettledDecision(ctx context.Context, task ports.TaskID, parent *ports.TaskID, occurrence string) (out *ports.DecisionReceipt, err error) {
-	if parent != nil {
-		return nil, record.Error(ports.ErrNotFound)
-	}
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		var raw string
-		err := tx.QueryRowContext(ctx, `SELECT json_extract(body,'$.Result.data.Detail.decision') FROM commands
+		var err error
+		if parent != nil {
+			err = tx.QueryRowContext(ctx, `SELECT json_extract(result,'$.data.Detail.decision') FROM workflow_commands
+ WHERE workflow_id=? AND state='acknowledged' AND operation='answer'
+ AND json_extract(result,'$.data.Task.ID')=? AND json_extract(result,'$.data.Detail.decision.occurrence.occurrence_id')=? ORDER BY seq LIMIT 1`, *parent, task, occurrence).Scan(&raw)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT json_extract(body,'$.Result.data.Detail.decision') FROM commands
  WHERE task=? AND state='acknowledged' AND kind IN ('answer','accept')
  AND json_extract(body,'$.Result.data.Detail.decision.occurrence.occurrence_id')=? ORDER BY seq LIMIT 1`, task, occurrence).Scan(&raw)
+		}
 		if err == sql.ErrNoRows {
 			return nil
 		}

@@ -64,6 +64,21 @@ type ResumeBinding struct {
 	Epoch         *Epoch      `json:"control_epoch"`
 }
 
+// Matches checks the same fenced run and generation at command admission
+// and when the parent authority applies the command.
+func (expected ResumeBinding) Matches(parent ParentSnapshot, member *ChildSnapshot) bool {
+	if expected.OnlyIfBlocked && (parent.Stop || member == nil && parent.Status != "blocked" || member != nil && member.State != "blocked") {
+		return false
+	}
+	if expected.Epoch == nil || *expected.Epoch != parent.Epoch {
+		return false
+	}
+	if member == nil {
+		return expected.Run == nil && expected.Generation == nil
+	}
+	return Equal(expected.Run, member.RunID) && Equal(expected.Generation, &member.Generation)
+}
+
 type RecoverRequest struct {
 	Mutation
 	RunID          RunID

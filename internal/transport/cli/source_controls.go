@@ -86,7 +86,7 @@ func selectsRemoteSpec(argv []string, submit bool) bool {
 	var flags localSpecFlags
 	fs := flags.flagSet(io.Discard, submit)
 	_ = fs.Parse(argv)
-	return visitedFlag(fs, "node")
+	return visitedFlag(fs, "node") || visitedFlag(fs, "source")
 }
 
 func visitedFlag(fs *flag.FlagSet, name string) bool {

@@ -5,8 +5,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 func (e *Engine) invalidate(ctx context.Context, c *checkpoint, name string) error {
@@ -244,17 +244,10 @@ func findLocalControl(state record.Object, i ports.RequestIntent) (*ports.RunID,
 	return prior.Run, ok, nil
 }
 
-func ResumeMatches(expected ports.ResumeBinding, parent ports.ParentSnapshot, member *ports.ChildSnapshot) bool {
-	if expected.OnlyIfBlocked && (parent.Stop || member == nil && parent.Status != "blocked" || member != nil && member.State != "blocked") {
-		return false
-	}
-	if expected.Epoch == nil || *expected.Epoch != parent.Epoch {
-		return false
-	}
-	if member == nil {
-		return expected.Run == nil && expected.Generation == nil
-	}
-	return ports.Equal(expected.Run, member.RunID) && ports.Equal(expected.Generation, &member.Generation)
+// ResumeMatches retains the engine entry point for callers that validate
+// the frozen request before handing it to the parent authority.
+func ResumeMatches(expected ports.ResumeBinding, snapshot ports.ParentSnapshot, member *ports.ChildSnapshot) bool {
+	return expected.Matches(snapshot, member)
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {

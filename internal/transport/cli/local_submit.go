@@ -24,9 +24,9 @@ import (
 )
 
 type localSpecFlags struct {
-	repo, spec, request, after, node string
-	retryTask, retryRun, retryCommit string
-	foreground                       bool
+	repo, spec, request, after, node, source string
+	retryTask, retryRun, retryCommit         string
+	foreground                               bool
 }
 
 func (f *localSpecFlags) flagSet(out io.Writer, submit bool) *flag.FlagSet {
@@ -39,6 +39,7 @@ func (f *localSpecFlags) flagSet(out io.Writer, submit bool) *flag.FlagSet {
 	fs.StringVar(&f.retryTask, "retry-from-task", "", "predecessor standalone task ID")
 	fs.StringVar(&f.retryRun, "retry-from-run", "", "settled predecessor run ID")
 	fs.StringVar(&f.retryCommit, "retry-from-commit", "", "optional run-witnessed handoff commit")
+	controlSelector(fs, "source", "configured controller for a placed workflow", &f.source)
 	controlSelector(fs, "node", "execution node or source:node", &f.node)
 	if submit {
 		fs.Usage = func() {
@@ -89,8 +90,8 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if fs.Parse(argv) != nil || fs.NArg() != 0 || flags.repo == "@" || flags.spec == "" || !submit && (flags.foreground || flags.request != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	remote := visitedFlag(fs, "node")
-	if remote && (flags.node == "" || flags.repo == "" || flags.foreground || flags.after != "" ||
+	remote := visitedFlag(fs, "node") || visitedFlag(fs, "source")
+	if remote && (visitedFlag(fs, "node") && flags.node == "" || visitedFlag(fs, "source") && flags.source == "" || flags.repo == "" || flags.foreground || flags.after != "" ||
 		flags.retryTask != "" || flags.retryRun != "" || flags.retryCommit != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -125,7 +126,13 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		return finish(envelope.FromError(err))
 	}
 	if remote {
-		args := map[string]any{"repo": strings.TrimPrefix(flags.repo, "@"), "spec": spec, "node": flags.node}
+		args := map[string]any{"repo": strings.TrimPrefix(flags.repo, "@"), "spec": spec}
+		if flags.node != "" {
+			args["node"] = flags.node
+		}
+		if flags.source != "" {
+			args["source"] = flags.source
+		}
 		op := ports.OpValidate
 		if submit {
 			op = ports.OpSubmit

@@ -312,8 +312,8 @@ ato resume "team:$PARENT_ID" --request-id "$RESUME_KEY"
 ato stop "desk:$TASK_ID" --request-id "$STOP_KEY"
 ```
 
-Omitting the node from `ato run` or the ordinary submission and validation
-operations selects the native local authority. `ato nodes` lists visible
+Omitting both placement selectors from `ato run` and validation selects the
+native local authority. `ato nodes` lists visible
 controller nodes as `node_ref` values, with failures under `missing_sources`.
 A bare node alias selects the only configured controller when there is one.
 Use `source:node` to identify a controller explicitly. Supply a repository
@@ -322,12 +322,23 @@ Preflight resolves the ref on the selected node and reports the commit.
 Set `base_ref` to that commit when submitting against the exact previewed
 baseline. The owner normalizes and validates the spec again at admission.
 
-For a parent spec, the selected node fixes integration, every ordinary member
-and final acceptance to that site. Any placement already declared in the spec
-must agree with the selector. The controller validates the fixed commit and
-node binding before admitting the parent. It keeps the original DAG,
-independent verification and admission policy. Native `ato cluster` commands
-still accept their existing placement fields and options.
+For a parent spec, `--node team:east` places integration, all children and
+final acceptance on east. Every explicit placement must agree with that node.
+
+To distribute a workflow, choose the controller with `--source team`. Set
+`execution_node_id` on each child and set `integration_node_id` and
+`final_node_id` on the parent. A placement can be a bare alias or a
+qualified reference under the same controller. The controller checks grants
+and freezes the repository and commit at every site before admission.
+
+```sh
+ato project validate --source team --repo @demo --spec workflow.json
+ato run --source team --repo @demo --spec workflow.json --request-id "$SUBMIT_KEY"
+```
+
+REST and MCP accept the same fully placed spec with `source` and `repo`.
+Retry an interrupted submission at the same source with the same key and
+spec. Use the qualified parent ID for subsequent status and decisions.
 
 An enrolled REST or MCP principal can pass `node` to submit or validate.
 REST accepts `source` in the JSON body alongside a bare node alias, or a

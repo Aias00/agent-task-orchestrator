@@ -13,7 +13,27 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
-const controllerVersion = 1
+const controllerVersion = 2
+
+// Workflow leases use monotonically increasing fences. The member index
+// maps transport task IDs back to the sole authoritative workflow row.
+const controllerWorkflowDDL = `
+CREATE TABLE workflows (
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL, request_digest TEXT NOT NULL,
+ spec TEXT NOT NULL, spec_digest TEXT NOT NULL, state TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
+ control_epoch INTEGER NOT NULL DEFAULT 0, lease_owner TEXT, fence INTEGER NOT NULL DEFAULT 0, lease_until INTEGER,
+ created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE(owner,request_key));
+CREATE TABLE workflow_tasks(task_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id),name TEXT NOT NULL, UNIQUE(workflow_id,name));
+CREATE TABLE workflow_slots(workflow_id TEXT NOT NULL REFERENCES workflows(id),name TEXT NOT NULL,node_id TEXT NOT NULL REFERENCES nodes(id),
+ PRIMARY KEY(workflow_id,name,node_id));
+CREATE INDEX workflow_capacity ON workflow_slots(node_id);
+CREATE TABLE workflow_commands(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, workflow_id TEXT NOT NULL REFERENCES workflows(id),
+ operation TEXT NOT NULL, principal TEXT NOT NULL, arguments TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', result TEXT);
+CREATE INDEX workflow_history ON workflow_commands(workflow_id,seq);
+CREATE INDEX workflow_pending ON workflow_commands(workflow_id,state);
+`
+
 const controllerDDL = `
 CREATE TABLE controller_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),cluster TEXT NOT NULL,policy_sha TEXT NOT NULL,draining INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE nodes(id TEXT PRIMARY KEY, instance TEXT, repositories BLOB, observation BLOB, receipt INTEGER);
@@ -70,7 +90,7 @@ func (s *Controller) validate() error {
 	return nil
 }
 
-// Initialize accepts only a new file or an already bound controller file.
+// Initialize creates or explicitly upgrades a controller after checking its binding.
 func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 	if err := s.validate(); err != nil {
 		return ports.HealthView{}, err
@@ -87,6 +107,15 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 		if v == controllerVersion {
 			return s.check(ctx, tx)
 		}
+		if v == 1 {
+			if err := s.check(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, controllerWorkflowDDL); err != nil {
+				return err
+			}
+			return setVersion(ctx, tx, controllerVersion)
+		}
 		if v != 0 {
 			return record.Error(ports.ErrClusterSchemaMismatch)
 		}
@@ -97,7 +126,7 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 		if count != 0 {
 			return record.Error(ports.ErrClusterSchemaMismatch)
 		}
-		if _, err := tx.ExecContext(ctx, controllerDDL+ingressDDL+record.BoardNotificationDDL); err != nil {
+		if _, err := tx.ExecContext(ctx, controllerDDL+controllerWorkflowDDL+ingressDDL+record.BoardNotificationDDL); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO controller_meta(singleton,cluster,policy_sha) VALUES(1,?,?)", s.Cluster, s.digest); err != nil {
@@ -200,6 +229,17 @@ func (tx controllerTx) request(i ports.RequestIntent) ([]byte, error) {
 	if i.Caller.Principal == "" || i.Operation == "" || i.Key == "" || i.Digest == "" {
 		return nil, record.Error(ports.ErrUsage)
 	}
+	// Parent submissions own their key in workflows. Check that namespace
+	// again under the admission write lock even after a read-side miss.
+	if i.Operation == ports.OpSubmit {
+		var taken bool
+		if err := tx.QueryRowContext(tx.ctx, "SELECT EXISTS(SELECT 1 FROM workflows WHERE owner=? AND request_key=?)", i.Caller.Principal, i.Key).Scan(&taken); err != nil {
+			return nil, err
+		}
+		if taken {
+			return nil, record.Error(ports.ErrRequestConflict)
+		}
+	}
 	var digest ports.SHA256
 	var data []byte
 	err := tx.QueryRowContext(tx.ctx, "SELECT digest,data FROM receipts WHERE principal=? AND operation=? AND key=?", i.Caller.Principal, i.Operation, i.Key).Scan(&digest, &data)
@@ -266,14 +306,21 @@ func (s *Controller) RuntimeInventory(ctx context.Context) (out ports.RuntimeRep
  count(*) FILTER (WHERE json_extract(document,'$.Snapshot.Document.execution.state') IN ('active','running')) FROM tasks`).Scan(&tasks.Reserved, &tasks.Unsettled, &tasks.Waiting, &tasks.Unknown, &tasks.Active); e != nil {
 			return e
 		}
-		var pending int
-		if e = tx.QueryRowContext(ctx, "SELECT count(*) FROM commands WHERE state IN ('pending','dispatch_unknown')").Scan(&pending); e != nil {
+		var pending, slots, unsettled, waiting int
+		if e = tx.QueryRowContext(ctx, `SELECT
+ (SELECT count(*) FROM commands WHERE state IN ('pending','dispatch_unknown'))+
+ (SELECT count(*) FROM workflow_commands WHERE state IN ('pending','executing','unknown')),
+ (SELECT count(*) FROM workflow_slots),
+ count(*) FILTER (WHERE `+workflowUnsettled+`),
+ count(*) FILTER (WHERE json_extract(state,'$.status') IN ('waiting_input','awaiting_acceptance')) FROM workflows w`).Scan(&pending, &slots, &unsettled, &waiting); e != nil {
 			return e
 		}
 		doc, e := record.JSON(map[string]any{
 			"maintenance": map[string]any{"draining": out.Draining, "version": controllerVersion}, "node_protocol": record.NodeProtocol,
 			"tasks":              map[string]int{"reserved": tasks.Reserved, "unsettled": tasks.Unsettled, "waiting_human": tasks.Waiting, "unknown": tasks.Unknown, "active": tasks.Active},
 			"unsettled_commands": pending,
+			"workflow_slots":     slots,
+			"workflows":          map[string]int{"unsettled": unsettled, "waiting_human": waiting},
 		})
 		out.Document = record.Document(doc)
 		return e
@@ -297,3 +344,14 @@ func (s *Controller) LockRole(ctx context.Context, role string) (ports.FileLease
 }
 
 func controllerTime() time.Time { return time.Now().UTC() }
+
+func (tx controllerTx) bindIngress(task ports.TaskBinding, cmd *ports.CommandID) error {
+	attempt := ports.Ingress(tx.ctx)
+	if attempt == nil {
+		return nil
+	}
+	return affectedRow(tx.Tx, tx.ctx, ports.ErrNotFound, `UPDATE lifecycle_ingress SET
+ repo=coalesce(nullif(?,''),repo),task=?,command=coalesce(?,''),logical=?
+ WHERE id=? AND principal=? AND authority=? AND outcome='pending'`,
+		task.Repository.Alias, task.ID, cmd, attempt.LogicalID, attempt.ID, attempt.Principal, attempt.Authority)
+}

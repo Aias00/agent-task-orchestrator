@@ -39,15 +39,20 @@ func SourceSchema(op ports.Operation, raw json.RawMessage) json.RawMessage {
 	}
 	props["source"] = object{"type": "string", "description": description}
 	if op == ports.OpSubmit || op == ports.OpValidate {
-		props["node"] = object{"type": "string", "description": "Select a remote node. Use source:node when multiple controllers are configured."}
+		props["node"] = object{"type": "string", "description": "Select one remote node using source:node, or select source and specify all execution, integration and final nodes in the workflow."}
 		// Native requests retain their original spec variants. The remote
 		// authority validates the spec after the selected node is applied.
 		if native, ok := schema["oneOf"].([]any); ok {
+			placed := object{
+				"required":   []string{"source", "repo", "spec"},
+				"properties": object{"spec": object{"type": "object", "required": []string{"children", "integration_node_id", "final_node_id"}}},
+			}
+			single := object{"required": []string{"node", "repo"}}
 			for i, entry := range native {
-				native[i] = object{"allOf": []any{entry, object{"not": object{"required": []string{"node"}}}}}
+				native[i] = object{"allOf": []any{entry, object{"not": object{"anyOf": []any{single, placed}}}}}
 			}
 			props["spec"] = object{"type": "object"}
-			schema["oneOf"] = append(native, object{"required": []string{"node", "repo"}})
+			schema["oneOf"] = append(native, single, object{"allOf": []any{placed, object{"not": object{"required": []string{"node"}}}}})
 		}
 	}
 	if op == ports.OpStatus {

@@ -21,6 +21,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
@@ -149,6 +150,10 @@ type controllerFile struct {
 
 type controllerAuthority interface {
 	cluster.ServiceAuthority
+	cluster.ParentSchedulerAuthority
+	record.ParentNoticeStore
+	record.ParentProgressStore
+	AcquireParentObserver(context.Context) (func(), error)
 	cluster.ParentIndex
 	Initialize(context.Context) (ports.HealthView, error)
 }

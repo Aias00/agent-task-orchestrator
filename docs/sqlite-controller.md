@@ -1,7 +1,7 @@
 # SQLite controller storage
 
 Use a host-local SQLite controller database when one controller host manages
-remote standalone tasks. The existing local ATO service continues to use its
+remote tasks and parent workflows. The existing local ATO service continues to use its
 own SQLite task stores. A controller with `dsn_env` uses the existing
 PostgreSQL authority. Use that configuration when multiple controller hosts
 must share one authority.
@@ -51,10 +51,35 @@ node completes before it receives STOP, the controller checks the final run
 and input revision before exposing completion and manual acceptance. Later
 inputs fence the old product from acceptance and normal landing.
 
-This release supports standalone remote tasks with checks on the execution
-node. Remote workflows, cross-node check delegation, cluster project
-collaboration, and PostgreSQL lifecycle export use the PostgreSQL controller.
-SQLite initializes the current schema explicitly and requires the same pinned
-policy on restart. The existing PostgreSQL migration and policy reconfiguration
-commands apply to PostgreSQL controllers.
+## Distributed workflows
 
+The scheduler uses the same controller for placement, member IDs, reservations,
+input revisions, command receipts, and final approval. Each execution node
+keeps a private journal and a local mirror of its assigned work. A dropped
+launch response leaves the reservation in place until reconciliation can
+identify the original run. Restart the controller and scheduler with their
+original file and policy, and reconnect nodes with their original journals.
+
+Workflow and standalone submissions share a request key per principal.
+After losing a reply, replay the original submission with its original key.
+Changing the submission type with that key returns `REQUEST_CONFLICT`.
+
+An interrupted answer or recovery is reconciled on the bound member under
+its task lock. The node retains the original decision or recovery event, or
+records a run-bound negative receipt when it can prove no effect occurred.
+Once the controller reports that negative result, use a fresh key to request
+the effect. Missing evidence keeps the command unresolved. STOP preserves the
+identity of the earlier launch attempt so cleanup can release its reservation
+after confirming the member is idle.
+
+For a version 1 controller, stop both controller roles, back up the file and
+run `ato cluster init --config controller.json` with the pinned policy. The
+transaction adds the workflow tables and advances the schema to version 2.
+Ordinary startup checks the version. Restore the backup to roll back the
+upgrade before accepting new work.
+
+Use [explicit workflow placement](unified-sources.md) to choose more than one
+execution node. Each placement needs a grant for the repository alias and
+the same base commit. Standalone checks run on the execution node. Cluster
+project collaboration, lifecycle export and policy reconfiguration use
+PostgreSQL.

@@ -125,7 +125,7 @@ func CheckControlBinding(op ports.Operation, args map[string]any) error {
 	return nil
 }
 
-func fixedPlacement(spec map[string]any, node string) (map[string]any, bool, error) {
+func fixedPlacement(spec map[string]any, authority, node string) (map[string]any, bool, error) {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return nil, false, contract.Error(ports.ErrInvalidSpec, nil)
@@ -135,11 +135,31 @@ func fixedPlacement(spec map[string]any, node string) (map[string]any, bool, err
 		return spec, false, err
 	}
 	spec = maps.Clone(spec)
+	// An explicit controller may receive a fully placed graph. A node
+	// override fills missing placements and must agree with every given one.
 	bind := func(doc map[string]any, key string) error {
-		if given, ok := doc[key]; ok && given != node {
+		value, exists := doc[key]
+		if !exists && node != "" {
+			doc[key] = node
+			return nil
+		}
+		name, ok := value.(string)
+		if !ok {
+			return contract.Error(ports.ErrUsage, nil)
+		}
+		if source, selected, qualified := strings.Cut(name, ":"); qualified {
+			if source != authority {
+				return contract.Error(ports.ErrBindingChanged, nil)
+			}
+			name = selected
+		}
+		if !contract.ValidAlias(name) {
+			return contract.Error(ports.ErrUsage, nil)
+		}
+		if node != "" && name != node {
 			return contract.Error(ports.ErrBindingChanged, nil)
 		}
-		doc[key] = node
+		doc[key] = name
 		return nil
 	}
 	if err := bind(spec, "integration_node_id"); err != nil {
@@ -189,14 +209,15 @@ func (c *ClusterReader) Control(ctx context.Context, op ports.Operation, args ma
 	var nodeRef string
 	var parentSubmission bool
 	if op == ports.OpSubmit || op == ports.OpValidate {
-		node, ok := args["node"].(string)
-		if !ok {
-			return envelope.Fail(ports.ErrUsage, "Select an execution node for remote submission.", nil)
-		}
-		nodeRef = string(c.ID) + ":" + node
-		spec, parent, err := fixedPlacement(args["spec"].(map[string]any), node)
+		node, _ := args["node"].(string)
+		spec, parent, err := fixedPlacement(args["spec"].(map[string]any), string(c.ID), node)
 		if err != nil {
 			return envelope.FromError(err)
+		}
+		if node != "" {
+			nodeRef = string(c.ID) + ":" + node
+		} else if !parent {
+			return failure(ports.ErrUsage)
 		}
 		args["spec"] = spec
 		if parent {
@@ -318,7 +339,7 @@ func (c *ClusterReader) Control(ctx context.Context, op ports.Operation, args ma
 		}
 	}
 	bindRef(doc, string(c.ID))
-	if op == ports.OpSubmit {
+	if op == ports.OpSubmit && nodeRef != "" {
 		doc["node_ref"] = nodeRef
 	}
 	if key != "" {
