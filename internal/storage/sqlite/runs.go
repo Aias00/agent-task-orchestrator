@@ -166,12 +166,17 @@ func (s *Local) SaveProgress(ctx context.Context, p ports.RunProgress) error {
 		return record.Error(ports.ErrInvalidJSON)
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		t, _, e := s.owned(ctx, tx, p.Run, false)
+		t, run, e := s.owned(ctx, tx, p.Run, false)
 		if e != nil {
 			return e
 		}
 		if p.Event != nil {
 			switch p.Event.Kind {
+			case ports.WorkerProtocolActivityEvent:
+				if len(p.Stage) != 0 || !record.Equal(run.Binding.OwnerEpoch, p.Run.OwnerEpoch) {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
+				return s.saveWorkerActivity(ctx, tx, p.Run, p.Event.Detail)
 			case "retry_predecessor", "retry_replacement", "retry_failure_delivery":
 				return record.Error(ports.ErrInvalidEvidence)
 			}

@@ -105,6 +105,11 @@ func lifecycleMemberNode(p ports.ParentSnapshot, c ports.ChildSnapshot) *ports.N
 // LifecycleFacts projects bounded owner metadata for both local and remote evidence.
 func LifecycleFacts(kind, raw string) (string, map[string]any) {
 	switch kind {
+	case ports.WorkerProtocolActivityEvent:
+		if fact := ports.DecodeWorkerProtocolActivity(Document(raw)); fact != nil {
+			return kind, map[string]any{"worker_activity": fact}
+		}
+		return kind, nil
 	case ports.RemoteDeliveryIntentEvent, ports.RemoteDeliveryOpenedEvent, ports.RemoteDeliveryObservedEvent:
 		event, err := Decode[struct {
 			Scope       ports.RemoteDeliveryScope       `json:"scope"`

@@ -137,6 +137,12 @@ func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[stri
 
 func publicTraceDetail(event ports.Event) ports.JSONDocument {
 	switch event.Kind {
+	case ports.WorkerProtocolActivityEvent:
+		if fact := ports.DecodeWorkerProtocolActivity(event.Detail); event.Ref.RunID != nil && fact != nil && fact.Dispatch < event.Ref.ID {
+			body, _ := json.Marshal(fact)
+			return body
+		}
+		return nil
 	case "run_prepared":
 		var mode ports.RunPreparationMode
 		if json.Unmarshal(event.Detail, &mode) != nil {

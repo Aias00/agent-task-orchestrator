@@ -178,7 +178,7 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		Watchdog json.RawMessage `json:"watchdog"`
 	}
 	if json.Unmarshal(view.Document, &watched) == nil && len(watched.Watchdog) > 0 {
-		doc["watchdog"] = watchdogDelivery(watched.Watchdog, view.Intervention)
+		doc["watchdog"] = watchdogDelivery(publicWatchdogWorkerActivity(watched.Watchdog, view.Run), view.Intervention)
 	}
 	mergeLegacyDocument(doc, view.Document)
 	// Older nodes recorded the published commit only in host_finalization.

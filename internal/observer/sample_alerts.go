@@ -155,6 +155,10 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 		if a.Kind == ports.WatchdogStalled {
 			n.Body = fmt.Sprintf("ATO 任务 %s 的运行 %s 仍存活，长时间无可见进展。请用 ato status %s 核对。", id, *run, id)
 		}
+		if a.Kind == unhandledFailure && d.WorkerActivity != nil && d.WorkerActivity.State == "blocked" &&
+			run != nil && d.WorkerActivity.Run == *run {
+			n.Body += task.WorkerBlockNotice(d.WorkerActivity.Reason, d.WorkerActivity.Next)
+		}
 		if row.Origin.Kind != "codex" || n.Target == nil || !uuid.MatchString(*n.Target) {
 			n.Target, n.State = nil, ports.NoticeUnsupported
 			n.Reason = new(ports.ErrorCode("NO_ORIGIN_DESTINATION"))
@@ -220,7 +224,11 @@ func progressBody(id ports.TaskID, run ports.RunID, start, at time.Time, d sampl
 		body += "本轮宿主检查 " + state + "。责任方为执行宿主，等待本轮验收回执。"
 	}
 	if d.Stage == "implement" || d.Stage == "verification_repair" {
-		body += "当前由 worker 处理，等待 worker 提交候选产物。"
+		if d.WorkerActivity != nil && d.WorkerActivity.Run == run && d.WorkerActivity.State == "waiting_tool" {
+			body += "Worker 有待结束的工具调用。请查看 trace 中的调用事件。"
+		} else {
+			body += "当前由 worker 处理，等待 worker 提交候选产物。"
+		}
 	}
 	if d.Checks != nil && d.Checks.LastSettled != nil && d.Checks.LastSettled.Result != nil {
 		c := d.Checks.LastSettled

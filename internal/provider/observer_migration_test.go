@@ -58,11 +58,11 @@ func TestObserverNativeTurnDeadlinePolicy(t *testing.T) {
 			exe, home := fixtureExecutable(t), fixtureWorkerCodexHome(t)
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
-				var events []string
+				var events []ports.ProviderEvent
 				var writes []string
 				var interrupted time.Time
 				req.Hooks.Event = func(_ context.Context, event ports.ProviderEvent) error {
-					events = append(events, event.Kind)
+					events = append(events, event)
 					return nil
 				}
 				req.Hooks.Exec.Stop = func(context.Context) (bool, error) {
@@ -123,11 +123,12 @@ func TestObserverNativeTurnDeadlinePolicy(t *testing.T) {
 					Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: exe},
 						CodexHome: home, CodexLocalSockets: []string{}}}
 				out, err := a.RunWorker(t.Context(), req)
-				if err != nil || out.Native == nil || out.Native.TurnID != "fixture-turn" || out.Native.ThreadID != "fixture-thread" {
+				native := ports.NativeTurn{ThreadID: "fixture-thread", TurnID: "fixture-turn"}
+				if err != nil || out.Native == nil || *out.Native != native {
 					t.Fatalf("native work failed: %+v %v", out, err)
 				}
 				wantWrites := []string{"initialize", "initialized", "thread/start", "turn/start"}
-				wantEvents := []string{"native_turn_started", "native_turn_terminal"}
+				endPhase, terminalStatus := "stream_ended", "completed"
 				switch mode {
 				case "late-terminal":
 					if out.Status != ports.WorkerCompleted || time.Since(start) != terminalAt {
@@ -136,18 +137,20 @@ func TestObserverNativeTurnDeadlinePolicy(t *testing.T) {
 				case "confirmed-stop", "unconfirmed-stop":
 					wantWrites = append(wantWrites, "turn/interrupt")
 					want, elapsed := ports.ErrStopped, 2500*time.Millisecond
+					terminalStatus = "interrupted"
 					if mode == "unconfirmed-stop" {
 						want, elapsed = "TERMINAL_UNVERIFIED", 3*time.Second
-						wantEvents = wantEvents[:1]
+						endPhase, terminalStatus = "gap", ""
 					}
 					if out.FailureCode == nil || *out.FailureCode != want || interrupted.Sub(start) < stopAt ||
 						interrupted.Sub(start) > stopAt+time.Second || time.Since(interrupted) != elapsed {
 						t.Fatalf("stop result or interrupt lifetime is wrong: %+v, sent=%v elapsed=%v", out, interrupted.Sub(start), time.Since(interrupted))
 					}
 				}
-				if !slices.Equal(writes, wantWrites) || !slices.Equal(events, wantEvents) {
-					t.Fatalf("protocol writes=%v events=%v, want %v %v", writes, events, wantWrites, wantEvents)
+				if !slices.Equal(writes, wantWrites) {
+					t.Fatalf("protocol writes = %v, want %v", writes, wantWrites)
 				}
+				assertAppServerTurnEvents(t, events, req.Dispatch, native, endPhase, terminalStatus)
 			})
 		})
 	}

@@ -80,6 +80,12 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 			observation["state"] = last["state"]
 		}
 	}
+	if matches && run != nil && sample.Task.ID == row.Summary.Task.ID &&
+		(current || run.State == ports.RunSettled && sampleError == nil && ports.TaskState(status) == row.Summary.State) {
+		if activity := publicWorkerActivity(raw["worker_activity"], run.Binding.RunID, sample.At); activity != nil {
+			observation["worker_activity"] = activity
+		}
+	}
 	observation["current"] = current
 	observation["sampled_at"] = publicTime(&sample.At)
 	observation["heartbeat_fresh_seconds"] = 15
