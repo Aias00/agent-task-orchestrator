@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "execution": "not_run",
+  "fixtures": "Use temporary ATO_HOME and CODEX_HOME, disposable Git repositories, isolated PostgreSQL and SQLite, and synthetic worker and reviewer launchers. Never connect to configured hosts or provider accounts.",
+  "cases": [
+    {
+      "id": "C14-local-diamond-capacity",
+      "schedule": ["Submit A and B as roots with max_parallel=2", "A completes while B blocks", "Reconcile C which depends on A and B", "Rebuild B", "Complete B and C", "Verify final on the integrated tree"],
+      "expect": ["Two root runs may be active", "C and final wait", "Task IDs remain fixed while affected generations advance", "Final host checks see the diff from the initial base", "The final run has no worker dispatch"]
+    },
+    {
+      "id": "C14-recheck-and-review",
+      "schedule": ["Complete an accepted final run", "Queue a final verification-only recheck", "Read old approvals", "Attempt to accept using the old run or input digest", "Use an exact current human decision"],
+      "expect": ["Same final ID and generation", "New run owns independent host checks", "Old approval remains historical", "Only the current approval can release the gate"]
+    },
+    {
+      "id": "C15-contested-owner",
+      "schedule": ["Claim a task concurrently from controllers A and B", "A records unknown dispatch and loses its reply", "Allow its lease to expire", "B claims and reconciles", "Send A's old epoch again"],
+      "expect": ["Only one active authority", "Old epoch cannot write the journal or mirrors", "No RPC apply for the unknown command", "Binding and reservation remain on the original node"]
+    },
+    {
+      "id": "C15-disconnect-at-launch",
+      "schedule": ["Lose RPC after node journal reservation", "Repeat after durable run preparation", "Repeat after actual process start", "Reconnect only the original node", "Request STOP while the node is unreachable"],
+      "expect": ["Reserved-only can be cleared with durable pre-effect evidence", "Prepared or launched run is reconciled in place", "Disconnect and lease expiry preserve capacity", "STOP is durable first", "A reused PID cannot be stopped"]
+    },
+    {
+      "id": "C16-shared-listener",
+      "schedule": ["Mount local, controller and node routes on one listener", "Send a local principal's bearer to the node route", "Send the node bearer to public task routes", "Change Host, Origin, protocol and instance independently"],
+      "expect": ["Role separation", "Old wire or wrong incarnation rejects before journal writes", "An allowed controller bearer reaches v2 over the configured network"]
+    },
+    {
+      "id": "A16-input-seal-race",
+      "schedule": ["Append revision 2 around launch", "Inject a missing or modified prefix entry", "Append again while the host prepares a Git candidate", "Compete with STOP at ref CAS"],
+      "expect": ["The source prefix is structurally verified", "Latest uncovered input prevents settlement", "The PG seal cannot witness a different run and prefix", "The original ref is never overwritten without its CAS expectation"]
+    },
+    {
+      "id": "R3-local-parent-start-order",
+      "schedule": ["Write the parent launch checkpoint and prepare the member run", "Commit parent STOP before fence entry, then repeat with startup entering first through a separate SQLite connection", "Repeat for resume with a lost spawn result and old run still in the parent checkpoint", "Retry with stale epoch, wrong member, changed generation, wrong prior run, changed manifest and a cluster mirror"],
+      "expect": ["STOP-first never calls spawn", "Start-first holds the parent writer until spawn returns, including cancellation", "STOP finds the original newly prepared run and uses exact-run CAS", "Unknown launch remains bound to the current generation and occupies a slot", "The same attempt reconciles without a second spawn"]
+    },
+    {
+      "id": "R3-command-input-transaction",
+      "schedule": ["Append the first input before fenced launch", "Compete for the task lock with an append and STOP during a synthetic spawn", "Try old owner epoch, control version and node instance", "Corrupt a storage revision or payload digest", "Lose the launch reply after recording the original run"],
+      "expect": ["Only the authoritative prefix observed under the task lock reaches the callback", "Append and STOP wait for callback release", "Following STOP cannot issue a new grant and reconciliation revokes the old local grant", "Unknown capacity and original run survive retry"]
+    },
+    {
+      "id": "R3-history-keyset-grants",
+      "schedule": ["List an empty index, then add completed, stopped and blocked parents", "Page across more than 100 parent IDs with child IDs on either side of the public cursor", "Repeat as owner, other actor, human with full grants, and human missing a frozen site grant"],
+      "expect": ["Standalone, parent, child and final IDs are strictly ordered without omissions or duplicates", "HasMore counts only authorized matches", "Repo and node filters use the applicable placement and never bypass all-site parent authorization"]
+    },
+    {
+      "id": "A18-receipts-generation",
+      "schedule": ["Read and ACK generation 1 by two consumers", "Invalidate and rebuild the upstream child", "Deliver generation 1 ACK and artifact after generation 2 admission"],
+      "expect": ["Cursors are cumulative and scoped to actor plus consumer", "Old receipts remain readable with current_generation false", "Late evidence cannot release generation 2 capacity or its dependency gate"]
+    },
+    {
+      "id": "cross-node-bundle-ancestry",
+      "schedule": ["Export dependency and integration bundles for a diamond with checked commits", "Interrupt transfer at chunk and ref publication boundaries", "Inject a bad chunk, unrelated prerequisite, oversized delta, wrong tree and symbolic ref"],
+      "expect": ["Only a fully verified closure publishes", "Duplicate chunks and identical CAS are replay safe", "A different or symbolic ref is preserved", "Final checkout is the accepted integrated tree"]
+    },
+    {
+      "id": "UP08A-witness-and-freshness",
+      "schedule": ["Load a declaration without diagnostics", "Persist a local diagnostic without provider execution", "Add an authenticated original run witness", "Restart with a different incarnation", "Try a differently scoped principal"],
+      "expect": ["Declared, diagnosed and witnessed semantics stay distinct", "No provider probe occurs on reads", "Old instance cannot assert current capability", "Run witnesses are filtered by current task grants"]
+    }
+  ]
+}

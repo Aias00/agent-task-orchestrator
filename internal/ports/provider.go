@@ -1,0 +1,283 @@
+package ports
+
+import (
+	"context"
+	"time"
+)
+
+type ProviderKind string
+
+const (
+	ProviderCodex  ProviderKind = "codex"
+	ProviderClaude ProviderKind = "claude"
+	ProviderCursor ProviderKind = "cursor"
+	ProviderPi     ProviderKind = "pi"
+	ProviderDSH    ProviderKind = "dsh"
+	ProviderAGY    ProviderKind = "agy"
+	ProviderACPX   ProviderKind = "codex_acpx"
+)
+
+type WorkerTransport string
+
+const (
+	WorkerBatch     WorkerTransport = "batch"
+	WorkerAppServer WorkerTransport = "app_server"
+)
+
+type WorkerRequest struct {
+	Dispatch       DispatchIntent
+	Worktree       string
+	RuntimeDir     string
+	Prompt         string
+	Sandbox        SandboxPolicy
+	Agent          AgentSelection
+	ControllerArgs []string
+	Hooks          ProviderHooks
+	LiveInput      NativeInput
+}
+
+type WorkerStatus string
+
+const (
+	WorkerCompleted  WorkerStatus = "completed"
+	WorkerBlocked    WorkerStatus = "blocked"
+	WorkerNeedsInput WorkerStatus = "needs_input"
+	WorkerFailed     WorkerStatus = "failed"
+)
+
+type WorkerResult struct {
+	Status      WorkerStatus
+	Summary     string
+	Blocker     string
+	NextStep    string
+	ExitCode    *int
+	Reported    bool
+	FailureCode *ErrorCode
+	AuthWitness *string
+	Native      *NativeTurn
+	Metadata    JSONDocument
+}
+
+type WorkerAdapter interface {
+	RunWorker(context.Context, WorkerRequest) (WorkerResult, error)
+}
+
+type ProviderHooks struct {
+	Exec  ExecHooks
+	Event func(context.Context, ProviderEvent) error
+	Usage func(context.Context, UsageSample) error
+}
+
+type ProviderEvent struct {
+	Kind   string
+	Run    RunBinding
+	Native *NativeTurn
+	Input  *LiveInputReceipt
+	Detail JSONDocument
+}
+
+type NativeTurn struct {
+	ThreadID string
+	TurnID   string
+}
+
+type NativeInput interface {
+	Offer(context.Context, RunBinding, NativeTurn) (*LiveInputOffer, error)
+	BeginDelivery(context.Context, LiveInputOffer) (LiveInputReceipt, error)
+	SettleDelivery(context.Context, LiveInputReceipt) error
+}
+
+type LiveInputOffer struct {
+	Run        RunBinding
+	Native     NativeTurn
+	Records    []InputRecord
+	Through    Revision
+	PayloadSHA SHA256
+}
+
+type LiveInputReceipt struct {
+	Offer      LiveInputOffer
+	RequestID  *RequestID
+	State      EffectState
+	ObservedAt *time.Time
+	Ref        *EventRef
+}
+
+type UsageSample struct {
+	Run         RunBinding
+	Provider    ProviderKind
+	Source      string
+	ObservedAt  time.Time
+	Input       *int64
+	CachedInput *int64
+	Output      *int64
+	Reasoning   *int64
+	Total       *int64
+	Detail      JSONDocument
+}
+
+type ReviewPhase string
+
+const (
+	ReviewInitial  ReviewPhase = "initial"
+	ReviewResponse ReviewPhase = "response"
+)
+
+type ReviewerRequestBinding struct {
+	Run       RunBinding
+	Product   ProductID
+	ConfigSHA SHA256
+	GroupID   *int64
+	MemberID  *string
+	Round     int
+	Phase     ReviewPhase
+	InputSHA  SHA256
+}
+
+type ReviewRequest struct {
+	Binding             ReviewerRequestBinding
+	Agent               AgentSelection
+	Worktree            string
+	RuntimeDir          string
+	Prompt              string
+	SessionMode         string
+	ResumeSessionID     *string
+	AssessmentsRequired bool
+	Hooks               ProviderHooks
+	ACP                 ACPJournal
+}
+
+type Finding struct {
+	ID, Severity, Category, File, Lines, Title, Evidence, RequiredFix string
+	Document                                                          JSONDocument // Frozen historical review shape.
+}
+
+type ReviewVerdict struct {
+	Verdict      string
+	Summary      string
+	Findings     []Finding
+	CheckedItems []string
+	Risks        []string
+	Assessments  *ReviewAssessments
+}
+
+type Assessment struct {
+	Conclusion string
+	Summary    string
+}
+
+type ReviewAssessments struct {
+	Requirements    Assessment
+	CodeQuality     Assessment
+	MissingEvidence []string
+}
+
+type FindingResponse struct {
+	FindingID   string
+	Disposition string
+	Rationale   string
+}
+
+type ReviewResult struct {
+	OK        bool
+	Code      ErrorCode
+	Verdict   *ReviewVerdict
+	Responses []FindingResponse
+	SessionID *string
+	Detail    string
+	Metadata  JSONDocument
+}
+
+type ReviewAdapter interface {
+	RunReview(context.Context, ReviewRequest) (ReviewResult, error)
+}
+
+type CapabilityName string
+
+type CapabilityDeclaration struct {
+	Name      CapabilityName
+	Provider  ProviderKind
+	Role      ProcessRole
+	Protocol  string
+	Supported bool
+}
+
+type CapabilityDiagnostic struct {
+	Declaration CapabilityDeclaration
+	Installed   *bool
+	Available   *bool
+	Path        *string
+	Version     *string
+	Reason      *ErrorCode
+	Detail      string
+	At          *time.Time
+}
+
+type CapabilityWitness struct {
+	Declaration CapabilityDeclaration
+	Binding     RunBinding
+	Node        *NodeBinding
+	Native      *NativeTurn
+	Ref         EventRef
+	State       Observation
+	At          time.Time
+}
+
+type DoctorRequest struct {
+	ProbeVersions    bool
+	ProbeDSHProvider *SandboxMode // Explicit live probe only.
+}
+
+type DoctorReport struct {
+	Declarations []CapabilityDeclaration
+	Diagnostics  []CapabilityDiagnostic
+	Witnesses    []CapabilityWitness
+}
+
+type ProviderDoctor interface {
+	Diagnose(context.Context, DoctorRequest) (DoctorReport, error)
+}
+
+type ACPIntent struct {
+	RequestID RequestID
+	Binding   ReviewerRequestBinding
+	Bridge    JSONDocument
+}
+
+// ACPLaunchWitness is emitted after the native process starts. LaunchID is
+// supplied by acpx, independently of the host-observed PID/birth identity.
+// It must not be inferred from the pre-launch bridge document or synthesized.
+type ACPLaunchWitness struct {
+	LaunchID string
+	Process  ProcessGroup
+}
+
+type ACPDispatch struct {
+	Intent    ACPIntent
+	LaunchID  string
+	Process   ProcessGroup
+	SessionID *string
+	RecordID  string
+	Native    JSONDocument
+}
+
+type ACPReceipt struct {
+	Dispatch ACPDispatch
+	Accepted bool
+	State    EffectState
+	Receipt  JSONDocument
+}
+
+type ACPJournal interface {
+	BeginACP(context.Context, ACPIntent) error
+	RecordACPLaunch(context.Context, ACPIntent, ACPLaunchWitness) error
+	AuthorizeACPDispatch(context.Context, ACPDispatch) error
+	// Commit the launch/dispatch record first; guard the bounded ACK write
+	// against STOP and stale ownership. Ambiguous writes remain unresolved.
+	WithACPAck(context.Context, ACPDispatch, string, func(context.Context) error) error
+	// Records evidence only; never substitutes for the fenced ACK write.
+	RecordACPAck(context.Context, ACPDispatch, string, bool) error
+	RecordACPReceipt(context.Context, ACPReceipt) error
+	RecordACPCleanup(context.Context, RequestID, ProcessDisposition, bool) error
+	UnsettledACP(context.Context, TaskID) (*ACPReceipt, error)
+}

@@ -1,0 +1,594 @@
+package contract
+
+import (
+	"bytes"
+	"context"
+	"maps"
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+const FinalChild = "__final__"
+
+var parentRequired = []string{"schema_version", "repo", "base_ref", "worker_contract", "children", "max_parallel"}
+
+func IsParentSpec(doc ports.JSONDocument) (bool, error) {
+	raw, err := parseObject(doc, ports.ErrInvalidJSON)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range []string{"children", "max_parallel", "integration_node_id", "final_node_id"} {
+		if _, ok := raw[key]; ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalization) (ports.ParentDefinition, error) {
+	var out ports.ParentDefinition
+	raw, err := readSpecSource(request.Source)
+	if err != nil {
+		return out, err
+	}
+	cluster := request.Source.Node != nil
+	for _, key := range []string{"integration_node_id", "final_node_id"} {
+		if _, present := raw[key]; present {
+			cluster = true
+		}
+	}
+	required := parentRequired
+	childRequired := []string{"child_key", "depends_on", "worker_contract"}
+	if cluster {
+		required = slices.Concat(required, []string{"integration_node_id", "final_node_id"})
+		childRequired = append(childRequired, "execution_node_id")
+	}
+	bad := Error(invalidSpec, nil)
+	if !hasFields(raw, required, []string{"reviewer", "guardrails"}) {
+		return out, bad
+	}
+	if !versionOne(raw["schema_version"]) {
+		return out, Error(ports.ErrUnsupportedVersion, nil)
+	}
+	canonical, err := Encode(raw)
+	if err != nil || len(canonical) > MaxSpecBytes {
+		return out, bad
+	}
+	parallel, ok := inRange(raw["max_parallel"], 1, 16)
+	children, list := raw["children"].([]any)
+	if !ok || !list || len(children) == 0 || len(children) > 64 {
+		return out, bad
+	}
+	out.MaxParallel = int(parallel)
+	if cluster {
+		out.Integration, ok = nodeID(raw["integration_node_id"])
+		if !ok {
+			return ports.ParentDefinition{}, bad
+		}
+		out.FinalExecution, ok = nodeID(raw["final_node_id"])
+		if !ok {
+			return ports.ParentDefinition{}, bad
+		}
+		base, _ := raw["base_ref"].(string)
+		if !ValidOID(ports.GitOID(base)) {
+			return ports.ParentDefinition{}, bad
+		}
+		if request.Source.Node == nil {
+			return ports.ParentDefinition{}, Error(ports.ErrUnsupportedCapability, nil)
+		}
+	}
+	parentRaw := object{"schema_version": raw["schema_version"], "repo": raw["repo"], "base_ref": raw["base_ref"],
+		"worker_contract": raw["worker_contract"], "reviewer": raw["reviewer"]}
+	if guard, ok := raw["guardrails"]; ok {
+		parentRaw["guardrails"] = guard
+	}
+	parent, err := c.normalizeTask(ctx, request, parentRaw)
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	if parent.Contract.CommitOnCompletion {
+		return ports.ParentDefinition{}, Error(ports.ErrHostGitScopeUnsupported, nil)
+	}
+	if len(parent.Contract.Sandbox.WritableRoots) != 0 {
+		return ports.ParentDefinition{}, Error(ports.ErrForbidden, nil)
+	}
+	parent.Contract.Sandbox.WritableRoots = []string{}
+	parent.Contract.MaxAttempts = 1
+	if err := rewriteWorker(&parent, true); err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	out.Spec = parent
+	seen := make(map[string]bool)
+	atSelectedNode := cluster && (*request.Source.Node == *out.Integration || *request.Source.Node == *out.FinalExecution)
+	for _, item := range children {
+		entry, _ := item.(object)
+		if !hasFields(entry, childRequired, []string{"reviewer"}) {
+			return ports.ParentDefinition{}, bad
+		}
+		name, _ := entry["child_key"].(string)
+		deps, ok := textList(entry["depends_on"], 64, ValidToken, true)
+		if !ValidToken(name) || seen[name] || !ok {
+			return ports.ParentDefinition{}, bad
+		}
+		seen[name] = true
+		slices.Sort(deps)
+		entryRaw := maps.Clone(parentRaw)
+		entryRaw["base_ref"] = string(parent.Base)
+		entryRaw["worker_contract"], entryRaw["reviewer"] = entry["worker_contract"], entry["reviewer"]
+		child, err := c.normalizeTask(ctx, request, entryRaw)
+		if err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		if err := inheritWorker(parent.Contract, &child.Contract); err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		if err := rewriteWorker(&child, false); err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		n := ports.ChildDefinition{Name: name, DependsOn: deps, Spec: child}
+		if cluster {
+			n.Execution, ok = nodeID(entry["execution_node_id"])
+			if !ok {
+				return ports.ParentDefinition{}, bad
+			}
+			atSelectedNode = atSelectedNode || *request.Source.Node == *n.Execution
+		}
+		out.Children = append(out.Children, n)
+	}
+	if cluster && !atSelectedNode {
+		return ports.ParentDefinition{}, Error(ports.ErrNotFound, nil)
+	}
+	out.Children, err = orderChildren(out.Children)
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	doc := parentObject(out)
+	data, err := Encode(doc)
+	if err != nil || len(data) > MaxParentBytes {
+		return ports.ParentDefinition{}, bad
+	}
+	out.Document, out.Digest = data, SHA256(data)
+	return out, nil
+}
+
+func nodeID(v any) (*ports.NodeID, bool) {
+	s, ok := v.(string)
+	if !ok || !ValidToken(s) {
+		return nil, false
+	}
+	node := ports.NodeID(s)
+	return &node, true
+}
+
+func inheritWorker(parent ports.WorkerContract, child *ports.WorkerContract) error {
+	if child.CommitOnCompletion {
+		return Error(ports.ErrHostGitScopeUnsupported, nil)
+	}
+	if child.Authorization != parent.Authorization || len(child.Sandbox.WritableRoots) != 0 ||
+		parent.Sandbox.Mode == ports.SandboxReadOnly && child.Sandbox.Mode != ports.SandboxReadOnly ||
+		isEnabled(child.Sandbox.NetworkAccess) && !isEnabled(parent.Sandbox.NetworkAccess) {
+		return Error(ports.ErrForbidden, nil)
+	}
+	child.Sandbox.WritableRoots = []string{}
+	if child.Sandbox.NetworkAccess == nil {
+		child.Sandbox.NetworkAccess = parent.Sandbox.NetworkAccess
+	}
+	if child.Agent.Kind == ports.ProviderCodex && child.Sandbox.Mode == ports.SandboxReadOnly && isEnabled(child.Sandbox.NetworkAccess) {
+		return Error(ports.ErrUnsupportedCapability, nil)
+	}
+	child.Scope = "Parent objective: " + parent.Objective + "\nParent scope: " + parent.Scope + "\nChild scope: " + child.Scope
+	return nil
+}
+
+func isEnabled(value *bool) bool { return value != nil && *value }
+
+func rewriteWorker(spec *ports.FrozenSpec, parent bool) error {
+	doc, err := parseObject(spec.Document, ports.ErrStateCorrupt)
+	if err != nil {
+		return err
+	}
+	worker := doc["worker_contract"].(object)
+	if parent {
+		worker["max_attempts"] = 1
+	} else {
+		worker["scope"] = spec.Contract.Scope
+	}
+	perms := object{"writable_roots": []string{}}
+	if spec.Contract.Sandbox.NetworkAccess != nil {
+		perms["network_access"] = *spec.Contract.Sandbox.NetworkAccess
+	}
+	worker["permissions"] = perms
+	spec.Document, err = Encode(doc)
+	if err != nil {
+		return err
+	}
+	spec.Digest = SHA256(spec.Document)
+	return nil
+}
+
+// Python chooses all currently ready nodes per wave, in lexical order.
+func orderChildren(children []ports.ChildDefinition) ([]ports.ChildDefinition, error) {
+	byName := make(map[string]ports.ChildDefinition, len(children))
+	for _, child := range children {
+		if !ValidToken(child.Name) || byName[child.Name].Name != "" {
+			return nil, Error(invalidSpec, nil)
+		}
+		byName[child.Name] = child
+	}
+	for _, child := range children {
+		for _, dep := range child.DependsOn {
+			if byName[dep].Name == "" || dep == child.Name {
+				return nil, Error(invalidSpec, nil)
+			}
+		}
+	}
+	out := make([]ports.ChildDefinition, 0, len(children))
+	ordered := make(map[string]bool, len(children))
+	for len(out) < len(children) {
+		ready := make([]string, 0)
+		for name, child := range byName {
+			if !ordered[name] && !slices.ContainsFunc(child.DependsOn, func(dep string) bool { return !ordered[dep] }) {
+				ready = append(ready, name)
+			}
+		}
+		if len(ready) == 0 {
+			return nil, ErrorDetail(invalidSpec, nil, "Task dependencies contain a cycle.")
+		}
+		slices.Sort(ready)
+		for _, name := range ready {
+			ordered[name] = true
+			out = append(out, byName[name])
+		}
+	}
+	return out, nil
+}
+
+func parentObject(parent ports.ParentDefinition) object {
+	order := make([]string, 0, len(parent.Children))
+	nodes := make([]object, 0, len(parent.Children))
+	for _, child := range parent.Children {
+		order = append(order, child.Name)
+		node := object{"id": child.Name, "depends_on": child.DependsOn, "spec": child.Spec.Document}
+		if child.Execution != nil {
+			node["node_id"] = *child.Execution
+		}
+		nodes = append(nodes, node)
+	}
+	return object{"schema_version": 1, "repo_root": parent.Spec.Repo.Root, "repo_key": parent.Spec.Repo.Key,
+		"base_commit": parent.Spec.Base, "parent": parent.Spec.Document, "max_parallel": parent.MaxParallel,
+		"failure_policy": "continue_independent", "order": order, "nodes": nodes}
+}
+
+// AssembleClusterParent combines authenticated node-local normalizations with
+// their original wire capability documents. The application authorizes every
+// site and verifies node identity before collecting these inputs.
+func AssembleClusterParent(alias ports.RepoAlias, definition ports.ParentDefinition,
+	sites map[ports.NodeID]ports.ParentDefinition, capabilities map[ports.NodeID]ports.JSONDocument) (ports.ParentDefinition, error) {
+	var out ports.ParentDefinition
+	bad := Error(ports.ErrBindingChanged, nil)
+	if definition.Integration == nil || definition.FinalExecution == nil || !ValidAlias(string(alias)) {
+		return out, bad
+	}
+	final, ok := sites[*definition.FinalExecution]
+	if !ok {
+		return out, bad
+	}
+	selected := map[ports.NodeID]bool{*definition.Integration: true, *definition.FinalExecution: true}
+	for _, planned := range definition.Children {
+		if planned.Execution == nil {
+			return out, bad
+		}
+		selected[*planned.Execution] = true
+	}
+	caps := make(map[ports.NodeID]ports.JSONDocument, len(selected))
+	bindings := make(map[ports.NodeID]object, len(selected))
+	repos := make(map[ports.NodeID]ports.Repository, len(selected))
+	for node := range selected {
+		site, ok := sites[node]
+		if !ok || !sameParentPlan(definition, site) || site.Spec.Repo.Alias != alias ||
+			site.Spec.Repo.Root == "" || site.Spec.Repo.Key == "" {
+			return out, bad
+		}
+		facts, err := parseObject(capabilities[node], ports.ErrInvalidEvidence)
+		if err != nil {
+			return out, err
+		}
+		runtime, _ := facts["runtime"].(object)
+		if runtime["execution_policy"] != ports.ObserverOnly {
+			return out, Error(ports.ErrRuntimeHandoverIncompatible, nil)
+		}
+		caps[node] = capabilities[node]
+		repos[node] = site.Spec.Repo
+		bindings[node] = object{"root": site.Spec.Repo.Root, "key": site.Spec.Repo.Key}
+	}
+	out = final
+	out.Children = slices.Clone(final.Children)
+	out.NodeRepositories = repos
+	for i, planned := range definition.Children {
+		out.Children[i] = sites[*planned.Execution].Children[i]
+	}
+	doc := parentObject(out)
+	doc["repo_root"], doc["repo_key"], doc["repo_alias"] = alias, alias, alias
+	doc["integration_node_id"], doc["final_node_id"] = *definition.Integration, *definition.FinalExecution
+	doc["bindings"], doc["capabilities"] = bindings, caps
+	data, err := Encode(doc)
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	if len(data) > MaxParentBytes {
+		return ports.ParentDefinition{}, Error(ports.ErrBodyTooLarge, nil)
+	}
+	out.Document, out.Digest = data, SHA256(data)
+	return out, nil
+}
+
+func sameParentPlan(a, b ports.ParentDefinition) bool {
+	if a.Spec.Base != b.Spec.Base || a.MaxParallel != b.MaxParallel ||
+		len(a.Children) != len(b.Children) || a.Integration == nil || b.Integration == nil ||
+		a.FinalExecution == nil || b.FinalExecution == nil ||
+		*a.Integration != *b.Integration || *a.FinalExecution != *b.FinalExecution {
+		return false
+	}
+	for i, child := range a.Children {
+		other := b.Children[i]
+		if child.Name != other.Name || !slices.Equal(child.DependsOn, other.DependsOn) ||
+			child.Execution == nil || other.Execution == nil || *child.Execution != *other.Execution {
+			return false
+		}
+	}
+	return true
+}
+
+// RebaseTask freezes the selected integration commit for child/final execution.
+// The DAG supplies the verified base and tree.
+func RebaseTask(spec ports.FrozenSpec, base, tree ports.GitOID) (ports.FrozenSpec, error) {
+	if !ValidOID(base) || tree != "" && !ValidOID(tree) {
+		return ports.FrozenSpec{}, Error(ports.ErrInvalidSpec, nil)
+	}
+	raw, err := parseObject(spec.Document, ports.ErrStateCorrupt)
+	if err != nil {
+		return ports.FrozenSpec{}, err
+	}
+	original, err := Digest(raw)
+	if err != nil || original != spec.Digest || raw["base_ref"] != string(spec.Base) {
+		return ports.FrozenSpec{}, Error(ports.ErrStateCorrupt, nil)
+	}
+	raw["base_ref"] = base
+	doc, err := Encode(raw)
+	if err != nil {
+		return ports.FrozenSpec{}, err
+	}
+	spec.Document, spec.Digest, spec.Base, spec.BaseTree = doc, SHA256(doc), base, tree
+	return spec, nil
+}
+
+// VerifyDocument verifies a history digest and retains the original bytes.
+// A jsonb-extracted value that cannot reproduce the old digest fails closed.
+func VerifyDocument(data ports.JSONDocument, expected ports.SHA256) (ports.JSONDocument, error) {
+	canonical, err := CanonicalJSON(data)
+	if err != nil || !ValidSHA(expected) || SHA256(canonical) != expected {
+		return nil, Error(ports.ErrStateCorrupt, nil)
+	}
+	return bytes.Clone(data), nil
+}
+
+// ReadFrozenParent verifies the authoritative digest before interpreting any
+// child binding. Cluster documents retain their original capability objects.
+func ReadFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports.Repository) (ports.ParentDefinition, error) {
+	return readFrozenParent(data, expected, repo, nil)
+}
+
+// ReadNodeParent decodes the node-specific reply to workflow_validate. The
+// caller authenticates the node and obtains its authorized repository binding.
+func ReadNodeParent(data ports.JSONDocument, repo ports.Repository, placement ports.ParentDefinition) (ports.ParentDefinition, error) {
+	canonical, err := CanonicalJSON(data)
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	return readFrozenParent(data, SHA256(canonical), repo, &placement)
+}
+
+func readFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports.Repository, placement *ports.ParentDefinition) (ports.ParentDefinition, error) {
+	var out ports.ParentDefinition
+	raw, err := parseObject(data, ports.ErrStateCorrupt)
+	if err != nil {
+		return out, err
+	}
+	if !versionOne(raw["schema_version"]) {
+		return out, Error(ports.ErrUnsupportedVersion, nil)
+	}
+	canonical, err := Encode(raw)
+	bad := Error(ports.ErrStateCorrupt, nil)
+	if err != nil || len(canonical) > MaxParentBytes || !ValidSHA(expected) || SHA256(canonical) != expected {
+		return out, bad
+	}
+	required := []string{"schema_version", "repo_root", "repo_key", "base_commit", "parent", "max_parallel", "failure_policy", "order", "nodes"}
+	_, cluster := raw["repo_alias"]
+	if cluster && placement != nil {
+		return out, bad
+	}
+	if cluster {
+		required = append(required, "repo_alias", "integration_node_id", "final_node_id", "bindings", "capabilities")
+	}
+	parallel, ok := inRange(raw["max_parallel"], 1, 16)
+	items, list := raw["nodes"].([]any)
+	order, ordered := textList(raw["order"], 64, ValidToken, true)
+	base, _ := raw["base_commit"].(string)
+	if !hasFields(raw, required, nil) || !ok || !list || !ordered || len(items) == 0 || len(items) != len(order) ||
+		raw["failure_policy"] != "continue_independent" || !ValidOID(ports.GitOID(base)) {
+		return out, bad
+	}
+	out.MaxParallel = int(parallel)
+
+	if cluster {
+		out.Integration, out.FinalExecution, out.NodeRepositories, err = readSiteBindings(raw, repo.Alias)
+		if err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		repo = out.NodeRepositories[*out.FinalExecution]
+	} else {
+		root, rootOK := raw["repo_root"].(string)
+		key, keyOK := raw["repo_key"].(string)
+		if !rootOK || !keyOK || root == "" || key == "" {
+			return out, bad
+		}
+		if repo.Root != "" && (repo.Root != root || string(repo.Key) != key) {
+			return out, Error(ports.ErrBindingChanged, nil)
+		}
+		repo.Root, repo.Key = root, ports.RepoKey(key)
+	}
+	out.Spec, err = readEmbeddedSpec(raw["parent"], repo, ports.GitOID(base))
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	nodeRequired := []string{"id", "depends_on", "spec"}
+	used := make(map[ports.NodeID]bool)
+	if cluster {
+		used[*out.Integration], used[*out.FinalExecution] = true, true
+	} else if placement != nil {
+		out.Integration, out.FinalExecution = placement.Integration, placement.FinalExecution
+	}
+	if cluster || placement != nil {
+		nodeRequired = append(nodeRequired, "node_id")
+	}
+	for i, item := range items {
+		n, _ := item.(object)
+		deps, ok := textList(n["depends_on"], 64, ValidToken, true)
+		if !ok || !slices.IsSorted(deps) || n["id"] != order[i] || !hasFields(n, nodeRequired, nil) {
+			return ports.ParentDefinition{}, bad
+		}
+		child := ports.ChildDefinition{Name: order[i], DependsOn: deps}
+		childRepo := repo
+		if cluster || placement != nil {
+			child.Execution, ok = nodeID(n["node_id"])
+			if !ok {
+				return ports.ParentDefinition{}, bad
+			}
+		}
+		if cluster {
+			childRepo, ok = out.NodeRepositories[*child.Execution]
+			if !ok {
+				return ports.ParentDefinition{}, bad
+			}
+			used[*child.Execution] = true
+		}
+		child.Spec, err = readEmbeddedSpec(n["spec"], childRepo, ports.GitOID(base))
+		if err != nil {
+			return ports.ParentDefinition{}, err
+		}
+		out.Children = append(out.Children, child)
+	}
+	sorted, err := orderChildren(out.Children)
+	if err != nil || len(used) != len(out.NodeRepositories) {
+		return ports.ParentDefinition{}, bad
+	}
+	for i, child := range sorted {
+		if child.Name != order[i] {
+			return ports.ParentDefinition{}, bad
+		}
+	}
+	if placement != nil && !sameParentPlan(out, *placement) {
+		return ports.ParentDefinition{}, Error(ports.ErrBindingChanged, nil)
+	}
+	out.Document, out.Digest = bytes.Clone(data), expected
+	return out, nil
+}
+
+func readSiteBindings(raw object, expectedAlias ports.RepoAlias) (*ports.NodeID, *ports.NodeID, map[ports.NodeID]ports.Repository, error) {
+	bad := Error(ports.ErrStateCorrupt, nil)
+	alias, ok := raw["repo_alias"].(string)
+	if !ok || !ValidAlias(alias) || raw["repo_root"] != alias || raw["repo_key"] != alias {
+		return nil, nil, nil, bad
+	}
+	if expectedAlias != "" && string(expectedAlias) != alias {
+		return nil, nil, nil, Error(ports.ErrBindingChanged, nil)
+	}
+	integration, intOK := nodeID(raw["integration_node_id"])
+	final, finalOK := nodeID(raw["final_node_id"])
+	bindings, bindingsOK := raw["bindings"].(object)
+	facts, factsOK := raw["capabilities"].(object)
+	if !intOK || !finalOK || !bindingsOK || !factsOK || len(bindings) != len(facts) {
+		return nil, nil, nil, bad
+	}
+	repos := make(map[ports.NodeID]ports.Repository, len(bindings))
+	for node, value := range bindings {
+		binding, _ := value.(object)
+		root, rootOK := binding["root"].(string)
+		key, keyOK := binding["key"].(string)
+		_, known := facts[node].(object)
+		if !ValidToken(node) || !rootOK || !keyOK || root == "" || key == "" || !known ||
+			!hasFields(binding, []string{"root", "key"}, nil) {
+			return nil, nil, nil, bad
+		}
+		repos[ports.NodeID(node)] = ports.Repository{Alias: ports.RepoAlias(alias), Root: root, Key: ports.RepoKey(key)}
+	}
+	if _, ok := repos[*integration]; !ok {
+		return nil, nil, nil, bad
+	}
+	if _, ok := repos[*final]; !ok {
+		return nil, nil, nil, bad
+	}
+	return integration, final, repos, nil
+}
+
+func readEmbeddedSpec(raw any, repo ports.Repository, base ports.GitOID) (ports.FrozenSpec, error) {
+	doc, err := Encode(raw)
+	if err != nil {
+		return ports.FrozenSpec{}, Error(ports.ErrStateCorrupt, nil)
+	}
+	spec, err := ReadFrozenTask(doc, SHA256(doc), repo, "")
+	if err == nil && spec.Base != base {
+		return ports.FrozenSpec{}, Error(ports.ErrBindingChanged, nil)
+	}
+	return spec, err
+}
+
+// ClusterParentPlacement derives the fixed commit and all requested sites
+// from the submitted contract before requesting node-local normalization.
+func ClusterParentPlacement(source ports.SpecSource) (ports.ParentDefinition, error) {
+	var out ports.ParentDefinition
+	raw, err := readSpecSource(source)
+	if err != nil {
+		return out, err
+	}
+	bad := Error(invalidSpec, nil)
+	if source.RepoAlias == "" || !ValidAlias(string(source.RepoAlias)) {
+		return out, Error(ports.ErrInvalidRepo, nil)
+	}
+	required := slices.Concat(parentRequired, []string{"integration_node_id", "final_node_id"})
+	if !hasFields(raw, required, []string{"reviewer", "guardrails"}) {
+		return out, bad
+	}
+	if !versionOne(raw["schema_version"]) {
+		return out, Error(ports.ErrUnsupportedVersion, nil)
+	}
+	integration, intOK := nodeID(raw["integration_node_id"])
+	final, finalOK := nodeID(raw["final_node_id"])
+	parallel, parallelOK := inRange(raw["max_parallel"], 1, 16)
+	items, list := raw["children"].([]any)
+	base, _ := raw["base_ref"].(string)
+	if !intOK || !finalOK || !parallelOK || !list || len(items) == 0 || len(items) > 64 ||
+		!ValidOID(ports.GitOID(base)) {
+		return out, bad
+	}
+	out.Spec.Base, out.MaxParallel = ports.GitOID(base), int(parallel)
+	out.Integration, out.FinalExecution = integration, final
+	for _, item := range items {
+		child, _ := item.(object)
+		deps, valid := textList(child["depends_on"], 64, ValidToken, true)
+		name, _ := child["child_key"].(string)
+		execution, assigned := nodeID(child["execution_node_id"])
+		if !hasFields(child, []string{"child_key", "depends_on", "worker_contract", "execution_node_id"}, []string{"reviewer"}) ||
+			!valid || !assigned || !ValidToken(name) {
+			return ports.ParentDefinition{}, bad
+		}
+		slices.Sort(deps)
+		out.Children = append(out.Children, ports.ChildDefinition{Name: name, DependsOn: deps, Execution: execution})
+	}
+	out.Children, err = orderChildren(out.Children)
+	if err != nil {
+		return ports.ParentDefinition{}, err
+	}
+	return out, nil
+}

@@ -1,0 +1,434 @@
+package parent
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+func (e *Engine) invalidate(ctx context.Context, c *checkpoint, name string) error {
+	for _, n := range c.descendants(name) {
+		state := "invalidating"
+		if !occupies(c.child(n).State) {
+			state = "invalidated"
+		}
+		c.set(n, state, ports.ErrProductChanged)
+		_ = c.nodes[n].Set("acceptance", nil)
+	}
+	c.status("reconciling", ports.ErrProductChanged)
+	_ = c.state.Set("product", nil)
+	_ = c.state.Set("notification", nil)
+	return c.save(ctx, e.Authority, false)
+}
+
+func (c *checkpoint) descendants(name string) []string {
+	marked := map[string]bool{name: true}
+	var result []string
+	for _, n := range c.order {
+		for _, dep := range c.definitions[n].DependsOn {
+			if marked[dep] {
+				marked[n] = true
+			}
+		}
+		if marked[n] {
+			result = append(result, n)
+		}
+	}
+	return result
+}
+
+func (e *Engine) cleanup(ctx context.Context, c *checkpoint, name string) error {
+	ex, err := c.execution(name)
+	if err != nil {
+		return err
+	}
+	if err = e.Backend.StopChild(ctx, ex); err != nil {
+		c.set(name, ex.Child.State, code(err))
+		return c.save(ctx, e.Authority, false)
+	}
+	if ex.Child.State == "resetting" {
+		c.set(name, "pending", "")
+	} else {
+		c.set(name, "invalidated", ports.ErrProductChanged)
+	}
+	return c.save(ctx, e.Authority, false)
+}
+
+func (e *Engine) RequestStop(ctx context.Context, id ports.TaskID) error {
+	current, err := e.Authority.Parent(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.Stop {
+		return nil
+	}
+	if current.Status == "completed" || current.Status == "notifying" {
+		return contract.Error(ports.ErrNotResumable, &id)
+	}
+	return e.Authority.RequestParentStop(ctx, id, current.Epoch)
+}
+
+func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
+	unsettled := false
+	for _, name := range c.order {
+		ex, err := c.execution(name)
+		if err != nil {
+			return err
+		}
+		if !occupies(ex.Child.State) {
+			continue
+		}
+		if ex.Child.State == "resetting" || ex.Child.State == "invalidating" {
+			if err = e.cleanup(ctx, c, name); err != nil {
+				return err
+			}
+			unsettled = unsettled || occupies(c.child(name).State)
+			continue
+		}
+		if err = e.Backend.StopChild(ctx, ex); err != nil {
+			c.set(name, "unknown", code(err))
+			unsettled = true
+			if err = c.save(ctx, e.Authority, false); err != nil {
+				return err
+			}
+			continue
+		}
+		r, err := e.Backend.QueryChild(ctx, ex)
+		switch {
+		case err != nil || (r.State != "absent" && r.State != "prepared" && (!reportBinds(ex, r) || r.Run.State != ports.RunSettled || r.State == "unknown")):
+			c.set(name, "unknown", ports.ErrCleanupBlocked)
+			unsettled = true
+		case r.State == "absent" || r.State == "prepared":
+			if ex.Child.RunID != nil {
+				c.set(name, "unknown", ports.ErrCleanupBlocked)
+				unsettled = true
+			} else {
+				c.set(name, "pending", "")
+			}
+		default:
+			_ = c.nodes[name].Set("run_id", r.Run.Binding.RunID)
+			c.set(name, "stopped", ports.ErrStopped)
+		}
+		if err = c.save(ctx, e.Authority, false); err != nil {
+			return err
+		}
+	}
+	if unsettled {
+		c.status("stopping", ports.ErrStopped)
+	} else {
+		c.status("stopped", ports.ErrStopped)
+	}
+	return c.save(ctx, e.Authority, false)
+}
+
+type Control struct {
+	Fence      ports.ParentFence
+	Command    ports.CommandID // Durable cluster command; blank for local controls.
+	Kind       ports.CommandKind
+	Actor      ports.PrincipalID
+	Acceptance *ports.AcceptanceBinding
+	Note       []byte
+	Resolution ports.GitOID
+}
+
+func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
+	if ctl.Kind == ports.CommandStop {
+		return e.RequestStop(ctx, id)
+	}
+	l, err := e.LocalLeases.AcquireParentLease(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	defer l.Release()
+	c, err := e.checkpoint(ctx, id, nil)
+	if err != nil {
+		return err
+	}
+	return e.control(ctx, c, ctl)
+}
+
+func (e *Engine) ControlLeased(ctx context.Context, lease ports.TaskLease, ctl Control) error {
+	c, err := e.checkpoint(ctx, lease.TaskID, &lease)
+	if err != nil {
+		return err
+	}
+	return e.control(ctx, c, ctl)
+}
+
+func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error {
+	if ctl.Command != "" {
+		if record.Get[ports.CommandID](c.state, "last_dag_control") == ctl.Command {
+			return nil
+		}
+		if ctl.Fence.ControlEpoch != c.snapshot.Epoch {
+			return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+		}
+	}
+	name := ctl.Fence.ChildName
+	ch := c.child(name)
+	if name != "" {
+		if ch.Task.ID == "" {
+			return contract.Error(ports.ErrNotFound, nil)
+		}
+		manifestDigest := contract.SHA256([]byte("null"))
+		if ch.Manifest != nil {
+			manifestDigest = ch.Manifest.Digest
+		}
+		if ctl.Command != "" && (ctl.Fence.Generation != ch.Generation ||
+			ctl.Kind != ports.CommandAccept && !record.Equal(ctl.Fence.RunID, ch.RunID) ||
+			ctl.Fence.ManifestSHA != nil && manifestDigest != *ctl.Fence.ManifestSHA) {
+			return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+		}
+	}
+	switch ctl.Kind {
+	case ports.CommandResume:
+		if err := e.resume(ctx, c, name); err != nil {
+			return err
+		}
+	case ports.CommandAccept:
+		if err := e.accept(ctx, c, name, ctl); err != nil {
+			return err
+		}
+	case ports.CommandResolve:
+		if c.snapshot.Stop {
+			return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+		}
+		if ch.State != "integration_conflict" || ch.Manifest == nil {
+			return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+		}
+		ex, err := c.execution(name)
+		if err != nil {
+			return err
+		}
+		ex.Control.ManifestSHA = &ex.Manifest.Digest
+		m, err := e.Integration.ResolveIntegration(ctx, ex, ctl.Resolution)
+		if err != nil {
+			return err
+		}
+		if !samePlan(ex.Manifest, m) || m.Resolution == nil || *m.Resolution != ctl.Resolution {
+			return contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
+		}
+		_ = c.nodes[name].Set("manifest", m.Document)
+		c.set(name, "pending", "")
+		c.status("queued", nil)
+	default:
+		return contract.Error(ports.ErrTaskControlUnsupported, &c.snapshot.Task.ID)
+	}
+	if ctl.Command != "" {
+		_ = c.state.Set("last_dag_control", ctl.Command)
+	}
+	return c.save(ctx, e.Authority, ctl.Kind == ports.CommandResume)
+}
+
+func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
+	if name == "" && (c.snapshot.Status == "completed" || c.snapshot.Status == "notifying") {
+		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+	}
+	for _, n := range c.order {
+		ch := c.child(n)
+		if occupies(ch.State) && (ch.State == "unknown" || ch.State == "invalidating" || ch.State == "resetting" || c.snapshot.Stop) {
+			return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
+		}
+	}
+	if name != "" {
+		switch c.child(name).State {
+		case "passed", "awaiting_acceptance", "invalidated":
+			return c.rebuild(name)
+		}
+	}
+	if c.snapshot.Status == "notifying" {
+		return contract.Error(ports.ErrBusy, &c.snapshot.Task.ID)
+	}
+	found := false
+	for _, n := range c.order {
+		if name != "" && name != n {
+			continue
+		}
+		if record.Get[string](c.nodes[n], "state") == "resetting" {
+			continue
+		}
+		ch := c.child(n)
+		switch ch.State {
+		case "blocked", "waiting_input", "stopped":
+		default:
+			continue
+		}
+		if ch.RunID == nil {
+			c.set(n, "pending", "")
+		} else {
+			ex, err := c.execution(n)
+			if err != nil {
+				return err
+			}
+			r, err := e.Backend.QueryChild(ctx, ex)
+			if err != nil {
+				return err
+			}
+			if !reportBinds(ex, r) || r.Run.State != ports.RunSettled || r.State == "unknown" {
+				return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
+			}
+			if r.State == "waiting_input" && record.Get[bool](reportFields(r), "open_questions") {
+				return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
+			}
+			if r.State == "verified" {
+				if err = c.rebuild(n); err != nil {
+					return err
+				}
+			} else {
+				_ = c.nodes[n].Set("resume_from", ch.RunID)
+				delete(c.nodes[n], "launch_attempts")
+				c.set(n, "retry_pending", "")
+			}
+		}
+		found = true
+	}
+	if !found {
+		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+	}
+	c.status("queued", nil)
+	return nil
+}
+
+func (c *checkpoint) rebuild(name string) error {
+	names := c.descendants(name)
+	for _, n := range names {
+		ch := c.child(n)
+		if ch.Generation >= maxGeneration || ch.State == "unknown" || ch.State == "resetting" {
+			return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
+		}
+	}
+	for _, n := range names {
+		ch := c.child(n)
+		node := c.nodes[n]
+		previous := record.Object{}
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error"} {
+			previous[key] = node[key]
+			if key != "generation" {
+				_ = node.Set(key, nil)
+			}
+		}
+		_ = node.Set("history", append(record.Get[[]record.Object](node, "history"), previous))
+		_ = node.Set("generation", ch.Generation+1)
+		_ = node.Set("replace", true)
+		delete(node, "resume_from")
+		delete(node, "retry_kind")
+		delete(node, "checks_only")
+		delete(node, "launch_attempts")
+		delete(node, "blocked_by")
+		c.set(n, "resetting", "")
+	}
+	_ = c.state.Set("product", nil)
+	_ = c.state.Set("notification", nil)
+	c.status("queued", "REBUILDING_DEPENDENTS")
+	return nil
+}
+
+func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
+	ch := c.child(name)
+	if c.snapshot.Stop {
+		return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+	}
+	if ch.Artifact == nil || ch.Manifest == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") ||
+		ctl.Acceptance == nil || len(ctl.Note) > 8192 || !utf8.Valid(ctl.Note) || bytes.IndexByte(ctl.Note, 0) >= 0 ||
+		strings.TrimSpace(string(ctl.Note)) == "" || ctl.Actor == "" {
+		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
+	}
+	want := ports.AcceptanceBinding{ProductID: ch.Artifact.ProductID, RunID: ch.Artifact.RunID, Generation: ch.Generation, InputSHA256: ch.Manifest.Digest}
+	if want != *ctl.Acceptance {
+		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+	}
+	ex, err := c.execution(name)
+	if err != nil {
+		return err
+	}
+	if len(manualCriteria(ex.Frozen)) == 0 {
+		return contract.Error(ports.ErrTaskControlUnsupported, &ch.Task.ID)
+	}
+	r, err := e.Backend.QueryChild(ctx, ex)
+	if err != nil {
+		return err
+	}
+	if r.State != "verified" || !reportBinds(ex, r) || r.Run.State != ports.RunSettled || verifyProduct(ex, r) != nil || r.Product.ID != want.ProductID {
+		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+	}
+	a, err := e.Backend.ExportChild(ctx, ex)
+	if err != nil {
+		return err
+	}
+	if !sameArtifact(a, *ch.Artifact) {
+		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+	}
+	n := c.nodes[name]
+	digest := contract.SHA256(ctl.Note)
+	if ch.Approval != nil {
+		prior := record.Get[record.Object](n, "acceptance")
+		if *ch.Approval != want || record.Get[ports.SHA256](prior, "evidence_sha256") != digest {
+			return contract.Error(ports.ErrDecisionConflict, &ch.Task.ID)
+		}
+		return nil
+	}
+	_ = n.Set("acceptance", map[string]any{"actor": ctl.Actor, "product_id": want.ProductID, "run_id": want.RunID,
+		"generation": want.Generation, "input_sha256": want.InputSHA256, "evidence_sha256": digest, "recorded_at": record.Now()})
+	c.set(name, "passed", "")
+	c.status("queued", nil)
+	return nil
+}
+
+// RecheckFinalLocal queues a new verification-only run on the current
+// integrated tree. It keeps the final task ID and generation and requires a
+// new human decision for that run when the frozen contract has a manual gate.
+func (e *Engine) RecheckFinalLocal(ctx context.Context, id ports.TaskID, checksOnly bool) error {
+	l, err := e.LocalLeases.AcquireParentLease(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	defer l.Release()
+	c, err := e.checkpoint(ctx, id, nil)
+	if err != nil {
+		return err
+	}
+	ch := c.snapshot.Final
+	if c.snapshot.Stop || ch.RunID == nil || ch.Manifest == nil || occupies(ch.State) || c.snapshot.Status == "notifying" {
+		return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
+	}
+	for _, name := range c.definitions[Final].DependsOn {
+		if c.child(name).State != "passed" || c.child(name).Artifact == nil {
+			return contract.Error(ports.ErrChecksRequired, &ch.Task.ID)
+		}
+	}
+	ex, err := c.execution(Final)
+	if err != nil {
+		return err
+	}
+	r, err := e.Backend.QueryChild(ctx, ex)
+	if err != nil {
+		return err
+	}
+	if !reportBinds(ex, r) || r.Run.State != ports.RunSettled || r.State == "unknown" || r.State == "waiting_input" {
+		return contract.Error(ports.ErrRequestUnresolved, &ch.Task.ID)
+	}
+	n := c.nodes[Final]
+	history := record.Get[[]record.Object](n, "history")
+	entry := record.Object{}
+	for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision",
+		"input_material_sha256", "observed_product_id", "run_outcome", "run_error"} {
+		entry[key] = n[key]
+	}
+	_ = n.Set("history", append(history, entry))
+	_ = n.Set("resume_from", ch.RunID)
+	_ = n.Set("retry_kind", ports.RunRecheck)
+	_ = n.Set("checks_only", checksOnly)
+	for _, key := range []string{"artifact", "acceptance", "input_revision", "input_material_sha256", "observed_product_id", "launch_attempts"} {
+		delete(n, key)
+	}
+	_ = c.state.Set("product", nil)
+	_ = c.state.Set("notification", nil)
+	c.set(Final, "retry_pending", "")
+	c.status("queued", nil)
+	return c.save(ctx, e.Authority, false)
+}
