@@ -24,6 +24,7 @@ const (
 	BoardNoticeBlocked    BoardNoticeKind = "blocked"
 	BoardNoticeCompleted  BoardNoticeKind = "completed"
 	BoardNoticeStopped    BoardNoticeKind = "stopped"
+	BoardNoticeFailed     BoardNoticeKind = "failed"
 )
 
 type NotificationRoute struct {

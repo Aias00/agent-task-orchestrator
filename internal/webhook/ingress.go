@@ -28,7 +28,8 @@ type message struct {
 	provider, tenant, app, id, chat, sender, material string
 	kind, parent, root, target                        string
 	direct, plain                                     bool
-	chatFallback                                      bool
+	chatFallback, threaded                            bool
+	source, conversation                              string
 }
 
 type admission struct {
@@ -110,6 +111,7 @@ func (r route) freezeTask(m message, guidance string) (admission, error) {
 }
 
 type ingress struct {
+	ato      submitter
 	adapters map[string]adapter
 	cfg      settings
 	store    *store
@@ -129,6 +131,7 @@ func newIngress(db *store, cfg settings) *ingress {
 		adapters[telegramPath] = cfg.telegram.telegramAdapter
 	}
 	return &ingress{
+		ato:      newSubmitter(cfg.endpoint, cfg.token),
 		adapters: adapters,
 		cfg:      cfg,
 		store:    db,
@@ -137,6 +140,10 @@ func newIngress(db *store, cfg settings) *ingress {
 }
 
 func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == associationPath && h.cfg.feishuSecret != "" {
+		h.manageFeishu(w, r)
+		return
+	}
 	provider, ok := h.adapters[r.URL.Path]
 	if !ok {
 		http.NotFound(w, r)
@@ -190,6 +197,18 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ingress) admit(ctx context.Context, m message, now time.Time) error {
+	verified := h.cfg.followupRoutes(m)
+	m.threaded = len(verified) > 0
+	if m.kind == followupCommand || m.kind == newTopicCommand {
+		if !m.threaded {
+			return nil
+		}
+		job, err := (route{}).freeze(m)
+		if err != nil {
+			return err
+		}
+		return h.store.admitSpecial(ctx, job, now)
+	}
 	if m.kind == chatTurn {
 		routes := h.cfg.chatRoutes(m)
 		if len(routes) == 0 {

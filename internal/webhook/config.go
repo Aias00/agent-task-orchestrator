@@ -43,6 +43,7 @@ type config struct {
 }
 
 type feishuConfig struct {
+	NotificationOutbox      bool   `json:"notification_outbox,omitempty"`
 	AcceptGroupText         bool   `json:"accept_group_text,omitempty"`
 	AllowUnlistedGroupChats bool   `json:"allow_unlisted_group_chats,omitempty"`
 	AppID                   string `json:"app_id"`
@@ -63,20 +64,21 @@ type routeConfig struct {
 }
 
 type settings struct {
-	listen       string
-	stateDir     string
-	endpoint     string
-	taskWebURL   string
-	token        string
-	feishu       feishuAdapter
-	feishuSecret string
-	routes       map[string]route
-	directRoutes map[string]route
-	groups       map[string]projectGroup
-	openGroup    projectGroup
-	chat         *chatSettings
-	chatSecrets  []string
-	telegram     *telegramSettings
+	listen             string
+	stateDir           string
+	endpoint           string
+	taskWebURL         string
+	token              string
+	feishu             feishuAdapter
+	feishuSecret       string
+	notificationOutbox bool
+	routes             map[string]route
+	directRoutes       map[string]route
+	groups             map[string]projectGroup
+	openGroup          projectGroup
+	chat               *chatSettings
+	chatSecrets        []string
+	telegram           *telegramSettings
 }
 
 type route struct {
@@ -168,6 +170,10 @@ func compileSettings(cfg config) (settings, error) {
 			return settings{}, err
 		}
 	}
+	if cfg.Feishu.NotificationOutbox && (appSecret == "" || cfg.Feishu.TenantKey == "" || webOrigin == "") {
+		return settings{}, errors.New("notification_outbox requires app_secret_env, tenant_key and task_web_url")
+	}
+	out.notificationOutbox = cfg.Feishu.NotificationOutbox
 	if n := len(cfg.Routes) + len(cfg.DirectRoutes) + len(cfg.ProjectGroups); n == 0 || n > 64 {
 		return settings{}, errors.New("configure between 1 and 64 chat or direct routes")
 	}
@@ -214,11 +220,12 @@ func compileSettings(cfg config) (settings, error) {
 		return settings{}, err
 	}
 	out.chat = chat
+	out.chatSecrets = []string{token, key, verify, appSecret}
+	if out.telegram != nil {
+		out.chatSecrets = append(out.chatSecrets, out.telegram.token)
+	}
 	if chat != nil {
-		out.chatSecrets = []string{token, key, verify, appSecret, chat.token}
-		if out.telegram != nil {
-			out.chatSecrets = append(out.chatSecrets, out.telegram.token)
-		}
+		out.chatSecrets = append(out.chatSecrets, chat.token)
 	}
 	out.feishu, out.feishuSecret = adapter, appSecret
 	out.routes, out.directRoutes, out.groups, out.openGroup = routes, directRoutes, groups, open

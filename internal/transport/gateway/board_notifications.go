@@ -26,7 +26,9 @@ func (g *Gateway) boardNotifications(ctx context.Context, c ports.Caller, op por
 	var err error
 	switch op {
 	case ports.OpBoardNotificationRead:
-		if notificationFields(args, "route_id", "delivery_id") && notificationArg(args, "route_id") != "" {
+		if notificationFields(args, "route_id", "delivery_id", "attempt_id") {
+			result, err = s.VerifyFeishuAttempt(ctx, c, notificationArg(args, "route_id"), notificationArg(args, "delivery_id"), notificationArg(args, "attempt_id"))
+		} else if notificationFields(args, "route_id", "delivery_id") && notificationArg(args, "route_id") != "" {
 			result, err = s.Receipt(ctx, c, notificationArg(args, "route_id"), notificationArg(args, "delivery_id"))
 		} else if notificationFields(args, "route_id", "state") || notificationFields(args, "route_id", "state", "cursor") {
 			result, err = s.Receipts(ctx, c, notificationArg(args, "route_id"), ports.BoardNoticeState(notificationArg(args, "state")), notificationArg(args, "cursor"))

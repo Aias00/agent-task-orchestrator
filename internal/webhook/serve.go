@@ -21,12 +21,15 @@ func Serve(ctx context.Context, configPath string) error {
 		return err
 	}
 	defer db.close()
+	db.notificationOutbox = cfg.notificationOutbox
 	listener, err := net.Listen("tcp", cfg.listen)
 	if err != nil {
 		return errors.New("cannot listen on configured loopback address")
 	}
+	ingress := newIngress(db, cfg)
+	defer ingress.ato.client.CloseIdleConnections()
 	srv := &http.Server{
-		Handler:           newIngress(db, cfg),
+		Handler:           ingress,
 		ReadHeaderTimeout: 600 * time.Millisecond,
 		ReadTimeout:       2 * time.Second,
 		WriteTimeout:      2100 * time.Millisecond,
@@ -46,8 +49,9 @@ func Serve(ctx context.Context, configPath string) error {
 	}, time.Now}
 	var messaging *conversationWorker
 	replies := map[string]func(context.Context, replyIntent) (string, string){}
+	var feishu *feishuReplies
 	if cfg.feishuSecret != "" {
-		feishu := &feishuReplies{app: cfg.feishu.app, secret: cfg.feishuSecret,
+		feishu = &feishuReplies{app: cfg.feishu.app, secret: cfg.feishuSecret,
 			client: directClient(6*time.Second, 4*time.Second)}
 		defer feishu.client.CloseIdleConnections()
 		replies["feishu"] = feishu.send
@@ -71,6 +75,12 @@ func Serve(ctx context.Context, configPath string) error {
 	defer cancel()
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- w.run(run, messaging) }()
+	var noticeDone chan error
+	if cfg.notificationOutbox {
+		outbox := feishuNoticeWorker{store: db, cfg: cfg, ato: submitter, client: feishu}
+		noticeDone = make(chan error, 1)
+		go func() { noticeDone <- outbox.run(run) }()
+	}
 	var chatDone chan error
 	if cfg.chat != nil {
 		model := newChatModel(cfg.chat)
@@ -96,6 +106,11 @@ func Serve(ctx context.Context, configPath string) error {
 		if err != nil {
 			runErr = errors.New("webhook conversation worker could not access durable state")
 		}
+	case err := <-noticeDone:
+		noticeDone = nil
+		if err != nil {
+			runErr = errors.New("webhook notification worker could not access durable state")
+		}
 	case err := <-httpDone:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			runErr = errors.New("webhook listener failed")
@@ -115,6 +130,11 @@ func Serve(ctx context.Context, configPath string) error {
 	if chatDone != nil {
 		if err := <-chatDone; err != nil && runErr == nil {
 			runErr = errors.New("webhook conversation worker could not access durable state")
+		}
+	}
+	if noticeDone != nil {
+		if err := <-noticeDone; err != nil && runErr == nil {
+			runErr = errors.New("webhook notification worker could not access durable state")
 		}
 	}
 	return runErr

@@ -15,7 +15,7 @@ func NewClusterGateway(service cluster.Service, pricing ports.InsightPricing, in
 	if authority, ok := service.Authority.(interface {
 		BoardNotifications() ports.BoardNotificationStore
 	}); ok {
-		notifications = application.BoardNotifications{Store: authority.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(service.Auth)}
+		notifications = application.BoardNotifications{Store: authority.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(service.Auth), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(service.Auth)}
 	}
 	return &gateway.Gateway{Backend: gateway.Backend{
 		Commands: service, Queries: service, Health: service, Authorizer: service.Auth,

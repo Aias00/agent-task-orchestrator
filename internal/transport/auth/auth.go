@@ -16,18 +16,20 @@ import (
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
-	Name                ports.PrincipalID
-	Token               string
-	Scopes              map[ports.Scope]bool
-	Repos               map[ports.RepoAlias]bool
-	WorktreeRepos       map[ports.RepoAlias]bool
-	WorkspaceOwners     map[ports.PrincipalID]bool
-	TaskWorkspaces      bool
-	Authority           ports.Authority
-	DSHSession          ports.DSHSessionID
-	LocalMaintenance    bool // Opt in to standalone task maintenance over authenticated REST.
-	NotificationTargets map[ports.NotificationChannel][]string
-	Personal            bool // Explicitly enrolled for browser sign-in.
+	Name                  ports.PrincipalID
+	Token                 string
+	Scopes                map[ports.Scope]bool
+	Repos                 map[ports.RepoAlias]bool
+	WorktreeRepos         map[ports.RepoAlias]bool
+	WorkspaceOwners       map[ports.PrincipalID]bool
+	TaskWorkspaces        bool
+	Authority             ports.Authority
+	DSHSession            ports.DSHSessionID
+	LocalMaintenance      bool // Opt in to standalone task maintenance over authenticated REST.
+	NotificationTargets   map[ports.NotificationChannel][]string
+	FeishuOperator        ports.PrincipalID
+	FeishuFollowupTargets []string
+	Personal              bool // Explicitly enrolled for browser sign-in.
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.

@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -49,10 +50,24 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 	route, _ := w.cfg.messageRoute(r.message)
 	allowed := w.cfg.allows(r.message, r.repo) && route.project == r.project &&
 		(r.project == "" || route.node == r.node)
+	associated := strings.HasPrefix(r.outcome, "followup_")
+	if associated || r.kind == newTopicCommand {
+		allowed = len(w.cfg.followupRoutes(r.message)) > 0
+	}
 	if r.chatScope != "" {
 		allowed = w.cfg.chatScope(r.message) == r.chatScope && (r.repo == "" || allowed)
 	}
-	if allowed && r.taskID != "" && (r.project != "" || r.outcome == "status_surface" && !route.taskIDs[r.taskID]) {
+	if allowed && r.kind == chatCompletion {
+		var issued bool
+		if !w.cfg.notificationOutbox {
+			issued, err = w.store.terminalNoticeIssued(ctx, r.taskID, feishuTarget(r.message))
+			if err != nil {
+				return false, err
+			}
+		}
+		allowed = !w.cfg.notificationOutbox && !issued
+	}
+	if allowed && !associated && r.taskID != "" && (r.project != "" || r.outcome == "status_surface" && !route.taskIDs[r.taskID]) {
 		scope := control{message: r.message, repo: r.repo, project: r.project, node: r.node}
 		allowed, err = w.authorizedTask(ctx, scope, r.taskID)
 		if err != nil {
@@ -61,6 +76,12 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 	}
 	if !allowed {
 		return true, w.store.finishReply(ctx, r, pending, "skipped", "")
+	}
+	if associated {
+		r.text, err = w.associatedReply(ctx, r)
+		if err != nil {
+			return false, err
+		}
 	}
 	if r.outcome == "status_surface" {
 		if w.cfg.taskWebURL == "" {
@@ -84,6 +105,9 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 
 func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	finish := func(result controlResult) error { return w.store.finishControl(ctx, c, result, w.now()) }
+	if c.kind == followupCommand || c.kind == inputCommand && c.association != "" && c.association != "none" {
+		return w.handleAssociation(ctx, c)
+	}
 	route, _ := w.cfg.messageRoute(c.message)
 	if !w.cfg.allows(c.message, c.repo) || route.project != c.project || c.project != "" && route.node != c.node {
 		if c.state == inFlight {
@@ -113,6 +137,9 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		grantedStatus := c.project == "" && c.kind == statusCommand && w.cfg.taskWebURL != "" && route.taskIDs[id]
 		if len(matches) > 1 || (!grantedStatus && (len(matches) != 1 || !matches[0].accepted())) || len(parent) > 1 ||
 			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
+			if c.association == "none" && len(parent) == 0 && len(matches) == 0 {
+				return finish(controlResult{rejected, "followup_denied", followupDenied})
+			}
 			return finish(unresolved(c))
 		}
 		c.taskID = id

@@ -140,13 +140,15 @@ type controllerFile struct {
 		CAFile    string            `json:"ca_file"`
 	} `json:"nodes"`
 	Principals map[ports.PrincipalID]struct {
-		TokenEnv            string                                 `json:"token_env"`
-		TokenFile           string                                 `json:"token_file,omitempty"`
-		NotificationTargets map[ports.NotificationChannel][]string `json:"notification_targets,omitempty"`
-		Personal            bool                                   `json:"personal,omitempty"`
-		Scopes              []ports.Scope                          `json:"scopes"`
-		Grants              map[ports.NodeID][]ports.RepoAlias     `json:"grants"`
-		DSHSession          ports.DSHSessionID                     `json:"dsh_session_id"`
+		TokenEnv              string                                 `json:"token_env"`
+		TokenFile             string                                 `json:"token_file,omitempty"`
+		NotificationTargets   map[ports.NotificationChannel][]string `json:"notification_targets,omitempty"`
+		FeishuOperator        ports.PrincipalID                      `json:"feishu_operator,omitempty"`
+		FeishuFollowupTargets []string                               `json:"feishu_followup_targets,omitempty"`
+		Personal              bool                                   `json:"personal,omitempty"`
+		Scopes                []ports.Scope                          `json:"scopes"`
+		Grants                map[ports.NodeID][]ports.RepoAlias     `json:"grants"`
+		DSHSession            ports.DSHSessionID                     `json:"dsh_session_id"`
 	} `json:"principals"`
 }
 
@@ -335,7 +337,7 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 		}
 		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants}
 		p := auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
-		if !configureNotificationTargets(&p, raw.NotificationTargets) || !registerDSHSession(&p, raw.DSHSession, dshSessions) {
+		if !configureNotificationTargets(&p, raw.NotificationTargets) || !configureFeishuFollowup(&p, raw.FeishuOperator, raw.FeishuFollowupTargets) || !registerDSHSession(&p, raw.DSHSession, dshSessions) {
 			return out, bad
 		}
 		cfg.Principals[id] = p
@@ -344,6 +346,11 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 			policyPrincipal["dsh_session_id"] = p.DSHSession
 		}
 		policyPrincipals[id] = policyPrincipal
+	}
+	for _, p := range cfg.Principals {
+		if p.FeishuOperator != "" && !cfg.Principals[p.FeishuOperator].Personal {
+			return out, bad
+		}
 	}
 	if cfg.StdioPrincipal != "" && cfg.Principals[cfg.StdioPrincipal].Name == "" {
 		return out, bad

@@ -165,7 +165,7 @@ func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	}
 	s.Gateway.Backend.ExecutionBoard = application.ExecutionBoard{Reader: reader}
 	if !s.App.NodeStore {
-		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust)}
+		s.Gateway.Backend.Notifications = application.BoardNotifications{Store: s.Local.BoardNotifications(), AuthorizeTarget: auth.AuthorizeNotificationTarget, CanDecide: auth.NotificationDecisionGrant(trust), QuestionActor: auth.NotificationQuestionActor, CanReadRoute: auth.NotificationOperatorGrant(trust)}
 	}
 }
 
