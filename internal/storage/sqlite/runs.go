@@ -241,24 +241,35 @@ func (s *Local) idleWithRemoval(ctx context.Context, tx *sql.Tx, t taskRow, remo
 }
 
 func (s *Local) PrepareRun(ctx context.Context, p ports.RunPreparation) (out ports.RunRecord, err error) {
-	maintenance, e := lock(ctx, s.path+".maintenance.lock", false, true)
-	if e != nil {
-		return out, e
-	}
-	defer maintenance.Release()
-	w, e := s.worktreeLock(ctx, p.Task.ID)
-	if e != nil {
-		return out, e
-	}
-	defer w.Release()
-	err = s.write(ctx, func(tx *sql.Tx) error { out, err = s.prepareRun(ctx, tx, p); return err })
+	err = s.withRunPreparation(ctx, p.Task.ID, func(tx *sql.Tx) error {
+		out, err = s.prepareRun(ctx, tx, p)
+		return err
+	})
 	if err != nil {
 		return ports.RunRecord{}, err
 	}
 	return
 }
 
+func (s *Local) withRunPreparation(ctx context.Context, id ports.TaskID, action func(*sql.Tx) error) error {
+	maintenance, e := lock(ctx, s.path+".maintenance.lock", false, true)
+	if e != nil {
+		return e
+	}
+	defer maintenance.Release()
+	w, e := s.worktreeLock(ctx, id)
+	if e != nil {
+		return e
+	}
+	defer w.Release()
+	return s.write(ctx, action)
+}
+
 func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparation) (ports.RunRecord, error) {
+	return s.prepareRunWithHandoff(ctx, tx, p, false)
+}
+
+func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.RunPreparation, continuingHandoff bool) (ports.RunRecord, error) {
 	var out ports.RunRecord
 	if p.RunID == "" || p.ExpectedRowRevision < 1 {
 		return out, record.Error(ports.ErrUsage)
@@ -280,7 +291,7 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		}
 		old, e := preparedRequest(ctx, tx, p.Task.ID, request)
 		if e == nil {
-			if old != p.RunID {
+			if continuingHandoff || old != p.RunID {
 				return out, record.Error(ports.ErrRequestConflict)
 			}
 			existing, err := s.run(ctx, tx, t, old)
@@ -321,6 +332,9 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	}
 	if t.Summary.ForegroundClosure != nil {
 		return out, record.Error(ports.ErrNotResumable)
+	}
+	if !continuingHandoff && t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
+		return out, record.Error(ports.ErrHostCheckHandoffPending)
 	}
 	if err = admission(ctx, tx); err != nil {
 		return out, err

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	LocalSchemaVersion     = 7
+	LocalSchemaVersion     = 8
 	ParentSchemaVersion    = 3
 	PGSchemaVersion        = 7
 	NodeWireVersion        = 1
