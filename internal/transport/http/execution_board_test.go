@@ -1,0 +1,380 @@
+package http_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
+	rest "github.com/Aias00/agent-task-orchestrator/internal/transport/http"
+)
+
+const boardOrigin = "http://127.0.0.1:8787"
+const boardMount = "/local/workbench/board"
+const boardAPI = "/local/workbench/api/v1/"
+
+func boardConfig(authority ports.Authority) auth.Config {
+	return auth.Config{
+		AllowedHosts: map[string]bool{"127.0.0.1:8787": true}, AllowedOrigins: map[string]bool{boardOrigin: true},
+		MaxBodyBytes: 1 << 20, ExecutionBoardEnabled: true,
+		Principals: map[ports.PrincipalID]auth.Principal{
+			"alice": {Name: "alice", Authority: authority, Token: "fixture-execution-board-alice-secret",
+				Personal: true, Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true, ports.ScopeHuman: true},
+				TaskWorkspaces: true},
+			"reader": {Name: "reader", Authority: authority, Token: "fixture-execution-board-reader-secret",
+				Personal: true, Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeHuman: true},
+				WorkspaceOwners: map[ports.PrincipalID]bool{"alice": true}},
+		},
+	}
+}
+
+func boardRequest(h http.Handler, method, target, body string, cookie *http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, boardOrigin+target, strings.NewReader(body))
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	return res
+}
+
+func boardLogin(t *testing.T, h http.Handler, target, credential string) *http.Cookie {
+	t.Helper()
+	form := url.Values{"action": {"login"}, "credential": {credential}}
+	res := boardRequest(h, http.MethodPost, target, form.Encode(), nil, map[string]string{
+		"Content-Type": "application/x-www-form-urlencoded", "Origin": boardOrigin,
+	})
+	cookies := res.Result().Cookies()
+	if res.Code != http.StatusSeeOther || res.Header().Get("Location") != target || len(cookies) != 1 ||
+		!cookies[0].HttpOnly || cookies[0].Path != "/local" {
+		t.Fatalf("board login %d %v %s", res.Code, res.Header(), res.Body)
+	}
+	return cookies[0]
+}
+
+func boardPage(t *testing.T, res *httptest.ResponseRecorder) ports.ExecutionBoardPage {
+	t.Helper()
+	var reply ports.Envelope[ports.ExecutionBoardPage]
+	if err := json.Unmarshal(res.Body.Bytes(), &reply); err != nil || res.Code != http.StatusOK || !reply.OK || reply.Data == nil {
+		t.Fatalf("board response %d %s", res.Code, res.Body)
+	}
+	return *reply.Data
+}
+
+func boardAssets(t *testing.T) *rest.ExecutionBoardAssets {
+	t.Helper()
+	files := fstest.MapFS{
+		".vite/manifest.json": {Data: []byte(`{
+			"index.html":{"file":"assets/index-1234AbCd.js","isEntry":true,"imports":["_vendor.js"],"dynamicImports":["src/detail.ts"]},
+			"style.css":{"file":"assets/index-1234AbCd.css","src":"style.css"},
+			"_vendor.js":{"file":"assets/vendor-1234AbCd.js","assets":["assets/font-1234AbCd.woff2"]},
+			"src/detail.ts":{"file":"assets/detail-1234AbCd.js","isDynamicEntry":true}
+		}`)},
+		"assets/index-1234AbCd.js":   {Data: []byte("import './detail-1234AbCd.js'")},
+		"assets/index-1234AbCd.css":  {Data: []byte("body { color: navy }")},
+		"assets/vendor-1234AbCd.js":  {Data: []byte("export {}")},
+		"assets/detail-1234AbCd.js":  {Data: []byte("export {}")},
+		"assets/font-1234AbCd.woff2": {Data: []byte("fixture")},
+		"assets/unlisted.js":         {Data: []byte("unlisted")},
+	}
+	assets, err := rest.LoadExecutionBoardAssets(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(files, "assets/vendor-1234AbCd.js")
+	if _, err := rest.LoadExecutionBoardAssets(files); err == nil {
+		t.Fatal("manifest with a missing dependency loaded")
+	}
+	files["assets/vendor-1234AbCd.js"] = &fstest.MapFile{Data: []byte("export {}")}
+	return assets
+}
+
+func TestExecutionBoardHTTPStandalone(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	t.Setenv("ATO_REPO_ROOT", "")
+	ctx := t.Context()
+	if _, err := host.Maintenance(ctx, host.LayoutFromEnv(), "initialize", "local"); err != nil {
+		t.Fatal(err)
+	}
+	local, err := host.Bootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := local.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg := boardConfig(ports.LocalAuthority)
+	if err := local.ConfigureLocal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	create := func(n int, owner ports.PrincipalID, title string) ports.TaskID {
+		t.Helper()
+		id := ports.TaskID(fmt.Sprintf("task-%032x", n))
+		doc, err := json.Marshal(map[string]any{"worker_contract": map[string]any{"objective": title, "acceptance": []any{}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := local.Local.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
+			Summary: ports.TaskSummary{Task: ports.TaskBinding{ID: id, Kind: ports.StandaloneTask,
+				Repository: contract.WorkspaceRepository(local.App.WorkspaceDir, owner, id)}},
+			Spec: ports.FrozenSpec{Document: doc, Base: ports.GitOID(strings.Repeat("a", 40)), Digest: contract.SHA256(doc)},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	first := create(1, "alice", "First synthetic task")
+	second := create(2, "alice", "Second synthetic task")
+	hidden := create(3, "other", "Hidden synthetic task")
+	store := auth.NewConfigStore(cfg)
+	handler := (&rest.Service{ConfigSource: store.Current, Gateway: local.Gateway, BasePath: "/local",
+		Ops: catalog.ServerOperations(ports.LocalAuthority, false), ExecutionBoardAssets: boardAssets(t)}).NewHandler()
+
+	get := func(target string, cookie *http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
+		return boardRequest(handler, http.MethodGet, target, "", cookie, headers)
+	}
+	deep := boardMount + "/tasks/" + string(first) + "?run=fixture"
+	loginPage := get(deep, nil, map[string]string{"Accept": "text/html"})
+	if loginPage.Code != http.StatusUnauthorized || !strings.Contains(loginPage.Body.String(), `name="credential"`) {
+		t.Fatalf("missing standalone sign-in %d %s", loginPage.Code, loginPage.Body)
+	}
+	alice := boardLogin(t, handler, deep, cfg.Principals["alice"].Token)
+	reader := boardLogin(t, handler, boardMount, cfg.Principals["reader"].Token)
+	page := get(deep, alice, map[string]string{"Sec-Fetch-Mode": "navigate"})
+	for _, want := range []string{
+		`content="/local/workbench/board/"`, `content="/local/workbench/api/v1/"`, `name="ato-board-actions" content="false"`,
+		`src="/local/workbench/board/assets/index-1234AbCd.js"`,
+		`rel="modulepreload" href="/local/workbench/board/assets/vendor-1234AbCd.js"`,
+		`rel="stylesheet" href="/local/workbench/board/assets/index-1234AbCd.css"`,
+	} {
+		if !strings.Contains(page.Body.String(), want) {
+			t.Errorf("shell missing %s: %s", want, page.Body)
+		}
+	}
+	if page.Code != 200 || page.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(page.Header().Get("Content-Security-Policy"), "base-uri 'none'; frame-ancestors 'none'") ||
+		!strings.Contains(page.Header().Get("Content-Security-Policy"), "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'") ||
+		strings.Contains(page.Body.String(), "detail-1234AbCd.js") {
+		t.Fatalf("invalid board shell %d %v %s", page.Code, page.Header(), page.Body)
+	}
+	for _, file := range []string{"index-1234AbCd.css", "detail-1234AbCd.js", "font-1234AbCd.woff2"} {
+		res := get(boardMount+"/assets/"+file, alice, nil)
+		if res.Code != 200 || !strings.Contains(res.Header().Get("Cache-Control"), "immutable") {
+			t.Errorf("asset %s = %d %v", file, res.Code, res.Header())
+		}
+	}
+	for _, target := range []string{boardMount + "/assets/missing.js", boardMount + "/assets/unlisted.js",
+		boardMount + "/.vite/manifest.json", boardMount + "/api/v1/execution-board", boardAPI + "missing", "/workbench/board"} {
+		if res := get(target, alice, map[string]string{"Accept": "text/html"}); res.Code != 404 {
+			t.Errorf("%s returned %d", target, res.Code)
+		}
+	}
+	if res := get(deep, alice, map[string]string{"Accept": "application/json"}); res.Code != 404 {
+		t.Fatalf("non-navigation returned SPA HTML %d", res.Code)
+	}
+
+	target := boardAPI + "execution-board?limit=1"
+	firstResponse := get(target, alice, nil)
+	firstPage := boardPage(t, firstResponse)
+	etag := firstResponse.Header().Get("ETag")
+	if len(firstPage.Groups) != 1 || firstPage.Groups[0].Root.TaskID != first || firstPage.Groups[0].ProjectID != nil ||
+		firstPage.NextCursor == nil || firstPage.Sequence <= 0 || etag == "" ||
+		firstResponse.Header().Get("Cache-Control") != "private, no-cache" {
+		t.Fatalf("first root page %+v %v", firstPage, firstResponse.Header())
+	}
+	next := boardPage(t, get(target+"&cursor="+url.QueryEscape(*firstPage.NextCursor), alice, nil))
+	if len(next.Groups) != 1 || next.Groups[0].Root.TaskID != second || next.NextCursor != nil || next.Sequence <= firstPage.Sequence {
+		t.Fatalf("next root page %+v", next)
+	}
+	if res := get(target+"&assigned_to_me=false&search=%20", alice, map[string]string{"If-None-Match": `"other", W/` + etag}); res.Code != 304 ||
+		res.Body.Len() != 0 || res.Header().Get("ETag") != etag {
+		t.Fatalf("normalized conditional response %d %v %s", res.Code, res.Header(), res.Body)
+	}
+	for _, test := range []struct {
+		target string
+		cookie *http.Cookie
+		status int
+	}{
+		{target, nil, 401}, {target, reader, 200}, {target + "&display_phase=typo", alice, 400},
+		{target + "&limit=1", alice, 400}, {target + "&member_cursor=invalid", alice, 400},
+		{boardAPI + "tasks/" + string(hidden), alice, 404},
+		{boardAPI + "tasks/" + string(first), alice, 200},
+		{boardAPI + "tasks/" + string(first) + "/inbox", alice, 200},
+	} {
+		res := get(test.target, test.cookie, map[string]string{"If-None-Match": etag})
+		if res.Code != test.status || res.Code == 200 && res.Header().Get("ETag") == etag {
+			t.Errorf("%s returned %d %s", test.target, res.Code, res.Body)
+		}
+	}
+	var overview, cliErrors bytes.Buffer
+	if code := cli.Run(ctx, cli.Options{Host: local, Gateway: local.Gateway, Out: &overview, Err: &cliErrors},
+		[]string{"status", string(first), "--overview"}); code != 0 ||
+		!strings.Contains(overview.String(), "["+string(firstPage.Groups[0].Root.DisplayPhase)+"]") {
+		t.Fatalf("CLI overview %d %s %s", code, &overview, &cliErrors)
+	}
+	question, err := local.Local.OpenQuestion(ctx, ports.Question{TaskID: first, Kind: "question", Text: "Synthetic question body"}, nil)
+	if err != nil || question.Occurrence == nil {
+		t.Fatalf("open synthetic question: %+v, %v", question, err)
+	}
+	fresh := get(target, alice, map[string]string{"If-None-Match": etag})
+	freshPage := boardPage(t, fresh)
+	if freshPage.AssignedCount != 1 || freshPage.Groups[0].Root.DisplayPhase != ports.PhaseNeedsInput ||
+		strings.Contains(fresh.Body.String(), "Synthetic question body") || fresh.Header().Get("ETag") == etag {
+		t.Fatalf("question projection %+v %v", freshPage, fresh.Header())
+	}
+	if assigned := boardPage(t, get(boardAPI+"execution-board?assigned_to_me=true", alice, nil)); len(assigned.Groups) != 1 ||
+		assigned.Groups[0].Root.TaskID != first || assigned.Groups[0].Root.Questions[0].OccurrenceID != question.Occurrence.ID {
+		t.Fatalf("assigned questions %+v", assigned)
+	}
+	items := get(boardAPI+"action-items", alice, nil)
+	if items.Code != 200 || !strings.Contains(items.Body.String(), question.Occurrence.ID) {
+		t.Fatalf("action items %d %s", items.Code, items.Body)
+	}
+
+	write := func(target, body, origin, key string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		headers := map[string]string{"Origin": origin, "Content-Type": "application/json"}
+		if key != "" {
+			headers["Idempotency-Key"] = key
+		}
+		return boardRequest(handler, http.MethodPost, target, body, cookie, headers)
+	}
+	taskPath := boardAPI + "tasks/" + string(first)
+	answer := taskPath + "/questions/" + string(question.ID) + "/answer"
+	if res := write(answer, `{"answer":"yes"}`, boardOrigin, "fixture-answer", alice); res.Code != 404 {
+		t.Fatalf("write flag off %d %s", res.Code, res.Body)
+	}
+	cfg.ExecutionBoardActions = true
+	store.Swap(cfg)
+	for _, test := range []struct {
+		path, body, origin, key string
+		cookie                  *http.Cookie
+		status                  int
+	}{
+		{answer, `{"answer":"yes"}`, boardOrigin, "fixture-answer", alice, 400},
+		{taskPath + "/inputs", `{"text":"fixture"}`, boardOrigin, "", alice, 400},
+		{taskPath + "/inputs", `{"text":"fixture"}`, "https://wrong.example", "fixture-input", alice, 403},
+		{taskPath + "/inputs", `{"text":"fixture"}`, boardOrigin, "fixture-input", reader, 403},
+		{taskPath + "/inputs", `{"text":"fixture"}`, boardOrigin, "fixture-input", alice, 200},
+		{taskPath + "/accept", `{}`, boardOrigin, "fixture-manual", alice, 404},
+		{answer, fmt.Sprintf(`{"answer":"yes","occurrence_id":%q}`, question.Occurrence.ID), boardOrigin, "fixture-answer", alice, 200},
+	} {
+		res := write(test.path, test.body, test.origin, test.key, test.cookie)
+		if res.Code != test.status {
+			t.Errorf("write %s = %d: %s", test.path, res.Code, res.Body)
+		}
+	}
+	if receipt := get(taskPath+"/decisions/"+question.Occurrence.ID, alice, nil); receipt.Code != 200 {
+		t.Fatalf("decision receipt %d %s", receipt.Code, receipt.Body)
+	}
+
+	preReload := get(target, alice, nil)
+	store.Swap(cfg)
+	postReload := get(target, alice, map[string]string{"If-None-Match": preReload.Header().Get("ETag")})
+	if postReload.Code != 200 || postReload.Header().Get("ETag") == preReload.Header().Get("ETag") {
+		t.Fatalf("same payload under new policy generation %d %v", postReload.Code, postReload.Header())
+	}
+	principal := cfg.Principals["alice"]
+	principal.Scopes = map[ports.Scope]bool{ports.ScopeControl: true}
+	cfg.Principals["alice"] = principal
+	store.Swap(cfg)
+	if res := get(target, alice, map[string]string{"If-None-Match": "*"}); res.Code != 403 || res.Header().Get("ETag") != "" {
+		t.Fatalf("revoked scope condition returned %d %v", res.Code, res.Header())
+	}
+	cfg.ExecutionBoardEnabled = false
+	store.Swap(cfg)
+	for _, target := range []string{target, boardMount} {
+		if res := get(target, alice, nil); res.Code != 404 {
+			t.Fatalf("disabled %s returned %d", target, res.Code)
+		}
+	}
+}
+
+type boardClusterAuthority struct {
+	*postgres.Store
+	view     ports.ClusterBoardAuthorityView
+	calls    int
+	readHook func()
+}
+
+func (a *boardClusterAuthority) ClusterBoardAuthority(_ context.Context, _ ports.ClusterBoardReadScope) (ports.ClusterBoardAuthorityView, error) {
+	a.calls++
+	if a.readHook != nil {
+		a.readHook()
+	}
+	return a.view, nil
+}
+
+// Calls through this RPC fixture or legacy per-task authority paths fail the test.
+type boardClusterRPC struct{ ports.NodeRPC }
+
+func TestExecutionBoardHTTPCluster(t *testing.T) {
+	cfg := boardConfig(ports.ClusterAuthority)
+	node := ports.NodeBinding{Cluster: "fixture", Node: "visible", Instance: "synthetic-node"}
+	root := ports.TaskID("task-00000000000000000000000000000001")
+	hidden := ports.TaskID("task-00000000000000000000000000000002")
+	project := ports.ProjectID("project-00000000000000000000000000000001")
+	authority := &boardClusterAuthority{view: ports.ClusterBoardAuthorityView{
+		Now: time.Now(), Sequence: 3,
+		Tasks: []ports.ClusterTask{
+			{Task: ports.TaskBinding{ID: root}, Placement: ports.Placement{Node: node, Repo: "allowed"}, Status: "completed"},
+			{Task: ports.TaskBinding{ID: hidden}, Placement: ports.Placement{Node: node, Repo: "restricted"}, Status: "completed"},
+		},
+		Projects: map[ports.TaskID]ports.ProjectID{root: project},
+	}}
+	grants := map[ports.PrincipalID]cluster.PrincipalGrant{
+		"alice": {Scopes: cfg.Principals["alice"].Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{node.Node: {"allowed": true}}},
+	}
+	service, _, err := cluster.NewController(authority, authority, authority, boardClusterRPC{}, grants, "fixture", time.Minute, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgStore := auth.NewConfigStore(cfg)
+	handler := (&rest.Service{ConfigSource: cfgStore.Current, Gateway: host.NewClusterGateway(service, cfg.InsightPricing, nil),
+		Cluster: true, BasePath: "/local", Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
+		ExecutionBoardAssets: boardAssets(t)}).NewHandler()
+	cookie := boardLogin(t, handler, boardMount, cfg.Principals["alice"].Token)
+	target := boardAPI + "execution-board?project_id=" + string(project)
+	res := boardRequest(handler, http.MethodGet, target, "", cookie, nil)
+	page := boardPage(t, res)
+	if len(page.Groups) != 1 || page.Groups[0].Root.TaskID != root || page.Groups[0].Root.DisplayPhase != ports.PhasePassed ||
+		page.Groups[0].ProjectID == nil || *page.Groups[0].ProjectID != project || authority.calls != 1 {
+		t.Fatalf("cluster board page %+v, reads %d", page, authority.calls)
+	}
+	poll := boardRequest(handler, http.MethodGet, target, "", cookie, map[string]string{"If-None-Match": res.Header().Get("ETag")})
+	if poll.Code != 304 || authority.calls != 2 {
+		t.Fatalf("cluster poll %d, reads %d", poll.Code, authority.calls)
+	}
+	legacy := boardRequest(handler, http.MethodGet, boardAPI+"tasks", "", cookie, nil)
+	if legacy.Code != 404 {
+		t.Fatalf("board unexpectedly enabled the legacy cluster workbench: %d %s", legacy.Code, legacy.Body)
+	}
+	authority.readHook = func() { cfgStore.Swap(cfg) }
+	raced := boardRequest(handler, http.MethodGet, target, "", cookie, map[string]string{"If-None-Match": res.Header().Get("ETag")})
+	if raced.Code != 409 || raced.Header().Get("ETag") != "" || authority.calls != 3 {
+		t.Fatalf("policy changed during cluster poll: %d %v", raced.Code, raced.Header())
+	}
+}

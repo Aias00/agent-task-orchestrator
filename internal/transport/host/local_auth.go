@@ -148,3 +148,23 @@ func (a LocalTrust) visible(bound ports.Repository, p auth.Principal) bool {
 	}
 	return false
 }
+
+// authorizeExecutionBoardBinding applies local policy to a binding already read
+// from the authoritative ledger. The reader authorizes the root before members.
+func (a LocalTrust) authorizeExecutionBoardBinding(ctx context.Context, caller ports.Caller, task ports.TaskBinding, op ports.Operation) (bool, error) {
+	if _, err := a.Authorize(ctx, ports.AuthorityRequest{Caller: caller, Operation: op}); err != nil {
+		var api *ports.APIError
+		if errors.As(err, &api) && api.Code == ports.ErrForbidden {
+			return false, nil
+		}
+		return false, err
+	}
+	if caller == auth.LocalCaller() {
+		return true, nil
+	}
+	p, _ := auth.PrincipalFromContext(ctx)
+	if task.Kind == ports.StandaloneTask {
+		return a.visibleTask(task, p), nil
+	}
+	return a.visible(task.Repository, p), nil
+}

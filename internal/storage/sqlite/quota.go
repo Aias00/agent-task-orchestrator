@@ -300,8 +300,10 @@ func (s *Local) cancelQuotaPreparation(ctx context.Context, tx *sql.Tx, t taskRo
 		WHERE id=? AND active_run_id=? AND stop_requested=0`, reason, now, id, *t.active); err != nil {
 		return err
 	}
-	_, err := s.event(ctx, tx, id, t.active, "run_settled", map[string]any{"outcome": "blocked"})
-	return err
+	if _, err := s.event(ctx, tx, id, t.active, "run_settled", map[string]any{"outcome": "blocked"}); err != nil {
+		return err
+	}
+	return s.markBoardPhase(ctx, tx, id)
 }
 
 func (s *Local) requireQuotaResume(ctx context.Context, tx *sql.Tx, t taskRow, p ports.RunPreparation) error {

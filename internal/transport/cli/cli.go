@@ -165,7 +165,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.BoolVar(&checkHistory, "check-history", false, "")
 	fs.BoolVar(&details, "details", false, "show questions and input receipts")
 	if argv[0] == "status" {
-		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
 	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
@@ -519,6 +519,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
 	basePath := httpBasePathFlag(fs)
+	dist := fs.String("execution-board-dist", "", "serve a Vite execution board release from this directory")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -529,6 +530,11 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	assets, closeAssets, err := loadExecutionBoardRelease(*dist)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	defer closeAssets()
 	if opts.Host == nil {
 		services, err := host.Bootstrap(ctx)
 		if err != nil {
@@ -547,12 +553,13 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	wireLocalCredentialReload(opts.Host, store)
 	wireProjectConfigReload(opts.Gateway.Backend.Projects, store, nil)
 	svc := &http.Service{
-		ConfigSource: store.Current,
-		Gateway:      opts.Gateway,
-		Ops:          catalog.ServerOperations(ports.LocalAuthority, false),
-		MCPPath:      "/mcp",
-		BasePath:     *basePath,
-		Role:         "standalone",
+		ConfigSource:         store.Current,
+		Gateway:              opts.Gateway,
+		Ops:                  catalog.ServerOperations(ports.LocalAuthority, false),
+		MCPPath:              "/mcp",
+		BasePath:             *basePath,
+		Role:                 "standalone",
+		ExecutionBoardAssets: assets,
 	}
 	handler := svc.NewHandler()
 	launcherEnv := opts.Host.LauncherEnvironment()

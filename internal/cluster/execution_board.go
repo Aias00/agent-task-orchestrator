@@ -1,0 +1,261 @@
+package cluster
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+var _ ports.ExecutionBoardReader = Service{}
+
+type clusterBoardAuthority interface {
+	ClusterBoardAuthority(context.Context, ports.ClusterBoardReadScope) (ports.ClusterBoardAuthorityView, error)
+}
+
+func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q ports.ExecutionBoardQuery) (out ports.ExecutionBoardSnapshot, err error) {
+	if s.Auth == nil {
+		return out, contract.Error(ports.ErrForbidden, nil)
+	}
+	if _, err = s.authorize(ctx, caller, ports.OpStatus, nil, nil, nil); err != nil {
+		return out, err
+	}
+	grants, ok := s.Auth.(Grants)
+	store, stored := s.Authority.(clusterBoardAuthority)
+	if !ok || !stored {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	grant := grants.Principals[caller.Principal]
+	if q.Limit < 0 || q.MemberLimit < 0 || q.RootTaskID == nil && q.MemberCursor != "" ||
+		q.RootTaskID != nil && (q.Cursor != "" || !contract.ValidID(string(*q.RootTaskID), "task")) ||
+		len(q.Search) > 512 {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	q.Search = strings.ToLower(strings.TrimSpace(q.Search))
+	key := auth.ActionItemsCursorKey(ctx, caller, "ato-cluster-execution-board")
+	cursors := newBoardCursors(key, caller, grant, q)
+	rootAfter, err := cursors.decode(q.Cursor, "")
+	if err != nil {
+		return out, err
+	}
+	var memberAfter ports.TaskID
+	if q.RootTaskID != nil {
+		memberAfter, err = cursors.decode(q.MemberCursor, *q.RootTaskID)
+		if err != nil {
+			return out, err
+		}
+	}
+	v, err := store.ClusterBoardAuthority(ctx, ports.ClusterBoardReadScope{
+		Principal: caller.Principal, Repositories: grant.Repositories, Human: grant.Scopes[ports.ScopeHuman],
+	})
+	if err != nil {
+		return out, err
+	}
+	view := boardView{authority: v, principal: caller.Principal, grant: grant, protected: s.ProtectedValues}
+	filter := boardFilter{
+		query: q, projects: map[ports.ProjectID]bool{}, phases: map[ports.DisplayPhase]bool{},
+		responsible: map[ports.ExecutionResponsible]bool{}, nodes: map[ports.NodeID]bool{},
+		questions: map[string]bool{},
+	}
+	out.Sequence = v.Sequence
+	groups := make([]ports.ExecutionBoardGroupSnapshot, 0, boardLimit(q.Limit)+1)
+	// The source may prefilter for efficiency. These checks also keep the
+	// task policy next to the projection of its per-occurrence permissions.
+	for _, row := range v.Tasks {
+		if !grant.Repositories[row.Placement.Node.Node][row.Placement.Repo] {
+			continue
+		}
+		project, visible := view.project(row.Task.ID)
+		if !visible {
+			continue
+		}
+		group := view.standalone(row)
+		group.ProjectID = project
+		groups = filter.addGroup(groups, group, rootAfter)
+	}
+	for _, parent := range v.Parents {
+		if parent.Task.Owner != caller.Principal && !grant.Scopes[ports.ScopeHuman] ||
+			len(parent.Definition.NodeRepositories) == 0 {
+			continue
+		}
+		project, visible := view.project(parent.Task.ID)
+		if !visible || !view.canSeeParent(parent) {
+			continue
+		}
+		group := view.parent(parent)
+		group.ProjectID = project
+		groups = filter.addGroup(groups, group, rootAfter)
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+
+	slices.SortFunc(groups, func(a, b ports.ExecutionBoardGroupSnapshot) int {
+		return strings.Compare(string(a.Root.TaskID), string(b.Root.TaskID))
+	})
+	limit := boardLimit(q.Limit)
+	if len(groups) > limit {
+		next := cursors.encode(groups[limit-1].Root.TaskID, "")
+		out.NextCursor, groups = &next, groups[:limit]
+	}
+	if q.RootTaskID != nil && len(groups) == 0 {
+		return out, contract.Error(ports.ErrNotFound, nil)
+	}
+	for i := range groups {
+		group := &groups[i]
+		slices.SortFunc(group.Members, func(a, b ports.ExecutionPhaseFacts) int {
+			return strings.Compare(string(a.TaskID), string(b.TaskID))
+		})
+		start := 0
+		for start < len(group.Members) && group.Members[start].TaskID <= memberAfter {
+			start++
+		}
+		end := min(start+boardLimit(q.MemberLimit), len(group.Members))
+		if end < len(group.Members) {
+			next := cursors.encode(group.Members[end-1].TaskID, group.Root.TaskID)
+			group.NextMemberCursor = &next
+		}
+		group.Members = group.Members[start:end]
+	}
+	out.Groups, out.AssignedCount, out.MissingSources = groups, len(filter.questions), filter.gaps
+	out.Filters = ports.ExecutionBoardFilters{
+		Projects: slices.Sorted(maps.Keys(filter.projects)), Phases: slices.Sorted(maps.Keys(filter.phases)),
+		Responsible: slices.Sorted(maps.Keys(filter.responsible)), Nodes: slices.Sorted(maps.Keys(filter.nodes)),
+	}
+	slices.SortFunc(out.MissingSources, func(a, b ports.ActionItemGap) int {
+		return strings.Compare(string(a.TaskID)+"\x00"+a.Source+"\x00"+a.Code, string(b.TaskID)+"\x00"+b.Source+"\x00"+b.Code)
+	})
+	out.MissingSources = slices.CompactFunc(out.MissingSources, func(a, b ports.ActionItemGap) bool {
+		return a.TaskID == b.TaskID && a.Source == b.Source && a.SourceInstance == b.SourceInstance && a.Code == b.Code &&
+			record.Equal(a.ObservedAt, b.ObservedAt)
+	})
+	return out, nil
+}
+
+func boardLimit(limit int) int {
+	if limit == 0 {
+		return ports.ExecutionBoardDefaultLimit
+	}
+	return min(limit, ports.ExecutionBoardMaxLimit)
+}
+
+type boardFilter struct {
+	query       ports.ExecutionBoardQuery
+	projects    map[ports.ProjectID]bool
+	phases      map[ports.DisplayPhase]bool
+	responsible map[ports.ExecutionResponsible]bool
+	nodes       map[ports.NodeID]bool
+	questions   map[string]bool
+	gaps        []ports.ActionItemGap
+}
+
+func (f *boardFilter) match(root ports.TaskID, facts ports.ExecutionPhaseFacts) (ports.ExecutionCard, bool) {
+	card := presentation.ProjectExecutionPhase(root, facts)
+	f.phases[card.DisplayPhase], f.responsible[card.Responsible] = true, true
+	if card.Node != nil {
+		f.nodes[*card.Node] = true
+	}
+	for _, q := range card.Questions {
+		if q.OccurrenceID != "" {
+			f.questions[string(card.TaskID)+"\x00"+q.OccurrenceID] = true
+		}
+	}
+	f.gaps = append(f.gaps, card.MissingSources...)
+	search := f.query.Search
+	return card, presentation.MatchesExecutionBoardCard(f.query, card) &&
+		(search == "" || strings.Contains(strings.ToLower(strings.Join([]string{
+			string(card.TaskID), string(card.ProductID), string(card.RawReason), string(card.Reason), card.Title, card.ChildKey,
+		}, "\n")), search) || card.RunID != nil && strings.Contains(strings.ToLower(string(*card.RunID)), search))
+}
+
+func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group ports.ExecutionBoardGroupSnapshot, after ports.TaskID) []ports.ExecutionBoardGroupSnapshot {
+	root := group.Root.TaskID
+	if group.ProjectID != nil {
+		f.projects[*group.ProjectID] = true
+	}
+	before := len(f.gaps)
+	_, rootMatch := f.match(root, group.Root)
+	members := group.Members[:0]
+	for _, facts := range group.Members {
+		card, matches := f.match(root, facts)
+		if matches {
+			members = append(members, facts)
+		}
+		if group.Summary.WaitingOn == nil && boardWaiting(card.DisplayPhase) {
+			group.Summary.WaitingOn = &ports.ExecutionGroupWait{TaskID: card.TaskID, Phase: card.DisplayPhase,
+				Responsible: card.Responsible, Reason: card.Reason}
+		}
+	}
+	group.Summary.MatchedCount = len(members)
+	if group.Root.Kind == ports.StandaloneTask && rootMatch {
+		group.Summary.MatchedCount = 1
+	}
+	finalMatch := false
+	if group.FinalAcceptance != nil {
+		card, matched := f.match(root, *group.FinalAcceptance)
+		finalMatch = matched
+		if group.Summary.WaitingOn == nil && boardWaiting(card.DisplayPhase) {
+			group.Summary.WaitingOn = &ports.ExecutionGroupWait{TaskID: card.TaskID, Phase: card.DisplayPhase,
+				Responsible: card.Responsible, Reason: card.Reason}
+		}
+	}
+	if root <= after || (!rootMatch && !finalMatch && len(members) == 0 && f.query.RootTaskID == nil) ||
+		f.query.ProjectID != nil && !record.Equal(f.query.ProjectID, group.ProjectID) ||
+		f.query.RootTaskID != nil && root != *f.query.RootTaskID {
+		return groups
+	}
+	group.Members = members
+	group.MissingSources = append(group.MissingSources, f.gaps[before:]...)
+	return append(groups, group)
+}
+
+func boardWaiting(phase ports.DisplayPhase) bool {
+	switch phase {
+	case ports.PhaseNeedsInput, ports.PhaseBlocked, ports.PhaseAwaitingAcceptance,
+		ports.PhaseAwaitingParentReceipt, ports.PhaseWaitingDependency, ports.PhaseReconciling:
+		return true
+	default:
+		return false
+	}
+}
+
+type boardCursors struct{ key []byte }
+
+func newBoardCursors(key string, caller ports.Caller, grant PrincipalGrant, q ports.ExecutionBoardQuery) boardCursors {
+	q.Cursor, q.MemberCursor, q.RootTaskID = "", "", nil
+	q.Limit, q.MemberLimit = 0, 0
+	mac := hmac.New(sha256.New, []byte(key))
+	_ = json.NewEncoder(mac).Encode([]any{"ato-cluster-execution-board-v1", caller, grant, q})
+	return boardCursors{key: mac.Sum(nil)}
+}
+
+func (c boardCursors) encode(after, root ports.TaskID) string {
+	mac := hmac.New(sha256.New, c.key)
+	_ = json.NewEncoder(mac).Encode([]ports.TaskID{root, after})
+	return base64.RawURLEncoding.EncodeToString(append(mac.Sum(nil), []byte(after)...))
+}
+
+func (c boardCursors) decode(value string, root ports.TaskID) (ports.TaskID, error) {
+	if value == "" {
+		return "", nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(raw) <= sha256.Size {
+		return "", contract.Error(ports.ErrStaleRequest, nil)
+	}
+	after := ports.TaskID(raw[sha256.Size:])
+	if !contract.ValidID(string(after), "task") || !hmac.Equal([]byte(value), []byte(c.encode(after, root))) {
+		return "", contract.Error(ports.ErrStaleRequest, nil)
+	}
+	return after, nil
+}

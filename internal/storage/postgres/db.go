@@ -28,6 +28,9 @@ var inputsDDL string
 //go:embed runtime.sql
 var runtimeDDL string
 
+//go:embed execution_board.sql
+var executionBoardDDL string
+
 type NodeConfig struct {
 	Capacity     int               `json:"capacity"`
 	Repositories []ports.RepoAlias `json:"repositories"`
@@ -232,7 +235,7 @@ func (s *Store) Initialize(ctx context.Context) (out ports.HealthView, err error
 			_, e := s.checkMeta(ctx, tx, s.PolicySHA, false)
 			return e
 		}
-		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL); e != nil {
+		if e := execDDL(ctx, tx, baseDDL, inputsDDL, runtimeDDL, parentDDL, executionBoardDDL); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO ato_cluster.meta(version,cluster_id,policy_sha256,policy) VALUES($1,$2,$3,$4::jsonb)",
@@ -287,13 +290,18 @@ func (s *Store) Migrate(ctx context.Context, confirmed bool) (out ports.HealthVi
 		if v == ports.PGSchemaVersion {
 			return nil
 		}
-		if e = execDDL(ctx, tx, parentDDL); e != nil {
-			return e
+		if v < 5 {
+			if e = execDDL(ctx, tx, parentDDL); e != nil {
+				return e
+			}
+			if e = quiescent(ctx, tx, false); e != nil {
+				return e
+			}
+			if e = execDDL(ctx, tx, inputsDDL, runtimeDDL); e != nil {
+				return e
+			}
 		}
-		if e = quiescent(ctx, tx, false); e != nil {
-			return e
-		}
-		if e = execDDL(ctx, tx, inputsDDL, runtimeDDL); e != nil {
+		if e = execDDL(ctx, tx, executionBoardDDL); e != nil {
 			return e
 		}
 		_, e = tx.Exec(ctx, "UPDATE ato_cluster.meta SET version=$1 WHERE singleton", ports.PGSchemaVersion)

@@ -59,6 +59,9 @@ func (s *Services) OpenProjects(ctx context.Context, control string, cfg auth.Co
 		s.ProjectStore = store
 	}
 	s.configureProjects(cfg)
+	if trust, ok := s.Queries.Auth.(LocalTrust); ok {
+		s.configureExecutionBoard(trust)
+	}
 	return nil
 }
 
