@@ -57,3 +57,33 @@ func TestStandaloneCodexWorkerPackagePreflight(t *testing.T) {
 		t.Fatalf("incomplete replacement accepted: %v", err)
 	}
 }
+
+func TestCodexPlacementDoesNotProbeUnselectedSandbox(t *testing.T) {
+	provider := filepath.Join(t.TempDir(), "synthetic-provider")
+	if err := os.WriteFile(provider, []byte("#!/bin/sh\nexit 99\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var probes []ports.SandboxRequest
+	a := Adapter{Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{
+		ports.ProviderCodex: provider, ports.ProviderClaude: provider, ports.ProviderPi: provider,
+	}}, Exec: platform.Executor{}, Inspector: platform.Inspector{},
+		Sandbox: migrationSandbox{diagnose: func(req ports.SandboxRequest) ports.CapabilityDiagnostic {
+			probes = append(probes, req)
+			available := false
+			return ports.CapabilityDiagnostic{Available: &available}
+		}}}
+	spec := ports.FrozenSpec{Contract: ports.WorkerContract{Agent: ports.AgentSelection{Kind: ports.ProviderCodex}}}
+	if err := a.ValidatePlacement(t.Context(), spec, false); err != nil || len(probes) != 0 {
+		t.Fatalf("Codex placement: probes=%v, err=%v", probes, err)
+	}
+	spec.Reviewer = &ports.ReviewerConfig{Members: []ports.ReviewMemberConfig{
+		{Agent: ports.AgentSelection{Kind: ports.ProviderCodex}},
+		{Agent: ports.AgentSelection{Kind: ports.ProviderClaude}},
+	}}
+	if err := a.ValidatePlacement(t.Context(), spec, true); err == nil || contract.PublicError(err).Code != ports.ErrUnsupportedCapability {
+		t.Fatalf("unavailable reviewer accepted: %v", err)
+	}
+	if len(probes) != 1 || probes[0].Provider != ports.ProviderClaude || probes[0].Role != ports.ProcessReviewer {
+		t.Fatalf("reviewer probes = %v", probes)
+	}
+}
