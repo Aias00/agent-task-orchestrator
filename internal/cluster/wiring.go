@@ -1,0 +1,76 @@
+package cluster
+
+import (
+	"context"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+type NodeDependencies struct {
+	Authority NodeAuthority
+	Parents   ParentNodeAuthority
+	Mirror    ParentMirror
+	Journal   ports.NodeJournal
+	Tasks     interface {
+		parent.ChildStore
+		NodeTaskStore
+	}
+	Launcher           ports.RunLauncher
+	Host               ExecutionHost
+	Git                *gitops.Repository
+	GitAuthority       ports.ClusterGitFence
+	LegacyArtifactsDir string
+	Bundles            ports.BundleStorage
+	Codec              ports.ContractCodec
+	Repositories       map[ports.RepoAlias]ports.Repository
+	Observe            func(context.Context, ports.NodeBinding) (ports.NodeObservation, error)
+}
+
+// BindNode assembles the execution host over already opened authorities. The
+// caller owns explicit initialization, migration, credentials and listeners.
+func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d NodeDependencies) (*Node, error) {
+	if d.Authority == nil || d.Parents == nil || d.Mirror == nil || d.Journal == nil || d.Tasks == nil ||
+		d.Launcher == nil || d.Host == nil || d.Git == nil || d.GitAuthority == nil || d.Bundles == nil ||
+		d.Codec == nil || d.Observe == nil || len(d.Repositories) == 0 {
+		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
+	binding, err := d.Journal.BindNode(ctx, cluster, id)
+	if err != nil {
+		return nil, err
+	}
+	if binding.Cluster != cluster || binding.Node != id || binding.Instance == "" {
+		return nil, contract.Error(ports.ErrNodeIdentityMismatch, nil)
+	}
+	runtime := LocalNodeRuntime{Store: d.Tasks, Journal: d.Journal, LegacyArtifactsDir: d.LegacyArtifactsDir, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
+	local := parent.LocalBackend{Store: d.Tasks, Git: d.Git, Launcher: d.Launcher, Runtime: d.Host, Live: d.Host.SyncMemberLive}
+	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories,
+		Observation: func(c context.Context) (ports.NodeObservation, error) {
+			v, err := d.Observe(c, binding)
+			if err != nil {
+				return v, err
+			}
+			if store, ok := d.Tasks.(CapabilityStore); ok {
+				v.Capabilities.Witnesses, err = store.CapabilityWitnesses(c, binding)
+			}
+			v.Capabilities = record.PublicCapabilities(v.Capabilities, binding)
+			return v, err
+		},
+		ValidatePlacement: d.Host.ValidatePlacement, Parent: &ParentNode{Authority: d.Parents, Mirror: d.Mirror,
+			Backend: local, Integration: parent.GitIntegration{Git: d.Git}, Bundles: d.Bundles, Runtime: runtime}}, nil
+}
+
+func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index ParentIndex, nodes ports.NodeRPC,
+	grants map[ports.PrincipalID]PrincipalGrant, owner ports.OwnerID, lease, timeout time.Duration) (Service, Scheduler, error) {
+	if a == nil || parents == nil || index == nil || nodes == nil || owner == "" || timeout <= 0 || lease <= timeout {
+		return Service{}, Scheduler{}, contract.Error(ports.ErrUsage, nil)
+	}
+	service := Service{Authority: a, Auth: Grants{Authority: a, Principals: grants}, NodesRPC: nodes, RPCTimeout: timeout, Index: index}
+	scheduler := Scheduler{Authority: a, Nodes: nodes, Owner: owner, LeaseDuration: lease, RPCTimeout: timeout,
+		Parents: NewParentScheduler(parents, a, nodes, owner, lease, timeout)}
+	return service, scheduler, nil
+}

@@ -1,0 +1,159 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+var noticeReason = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
+
+func parentException(kind ports.NoticeKind) bool {
+	return kind == ports.NoticeParentBlocked || kind == ports.NoticeParentInput
+}
+
+// SampleParentException enqueues only a currently actionable local member.
+// The parent transaction excludes STOP and generation changes until the
+// independent task database commits the notification.
+func (s *Local) SampleParentException(ctx context.Context, id ports.TaskID) error {
+	return s.withParentNotice(ctx, id, func(p record.Parent, child ports.ChildSnapshot) error {
+		var kind ports.NoticeKind
+		switch child.State {
+		case "blocked":
+			kind = ports.NoticeParentBlocked
+		case "waiting_input", "awaiting_acceptance":
+			kind = ports.NoticeParentInput
+		default:
+			return nil
+		}
+		target := parentNoticeTarget(p)
+		if target == nil || p.ParentNoticeRetained(child, kind) {
+			return nil
+		}
+		return s.write(ctx, func(tx *sql.Tx) error {
+			key, err := s.exceptionKey(ctx, tx, p, child, kind)
+			if err != nil || key == "" {
+				return err
+			}
+			// A task revision can change without opening another incident.
+			// A retained send or ambiguous attempt for this run still owns delivery.
+			withoutRevision := key[:strings.LastIndexByte(key, ':')]
+			prefix := withoutRevision[:strings.LastIndexByte(withoutRevision, ':')+1]
+			var retained bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notifications
+				WHERE task_id=? AND substr(dedupe_key,1,length(?))=?
+				AND state IN ('pending','claimed','unknown','sent','muted'))`, id, prefix, prefix).Scan(&retained); err != nil || retained {
+				return err
+			}
+			reason := record.Get[string](p.Nodes[child.Task.ChildName], "error")
+			if !noticeReason.MatchString(reason) {
+				reason = "HUMAN_REQUIRED"
+				if kind == ports.NoticeParentBlocked {
+					reason = "BLOCKED"
+				}
+			}
+			body := fmt.Sprintf("ATO 父任务 %s 的阶段 %s（子任务 %s）需要处理，原因 %s。请查看父任务 status 和 inbox，通过父任务执行处理。", p.Task.ID, child.Task.ChildName, id, reason)
+			return insertNotice(ctx, tx, ports.Notification{Kind: kind, TaskID: id, Target: target, DedupeKey: key, Body: body})
+		})
+	})
+}
+
+func (s *Local) withParentNotice(ctx context.Context, id ports.TaskID, action func(record.Parent, ports.ChildSnapshot) error) error {
+	parents, err := OpenParents(ctx, s.path, s.codec, false)
+	if err != nil {
+		return err
+	}
+	defer parents.Close()
+	return parents.write(ctx, func(tx *sql.Tx) error {
+		var parentID ports.TaskID
+		err := tx.QueryRowContext(ctx, "SELECT workflow_id FROM workflow_tasks WHERE task_id=?", id).Scan(&parentID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		p, err := parents.parent(ctx, tx, parentID)
+		if err != nil {
+			return err
+		}
+		for _, child := range p.Children {
+			if child.Task.ID == id {
+				return action(p, child)
+			}
+		}
+		if p.Final.Task.ID == id {
+			return action(p, p.Final)
+		}
+		return record.Error(ports.ErrBindingChanged)
+	})
+}
+
+func parentNoticeTarget(p record.Parent) *string {
+	origin := record.Get[[]*string](p.State, "origin")
+	if p.Stop || p.Mirror || p.Backend != "local" || len(origin) != 2 ||
+		origin[0] == nil || *origin[0] != "codex" || origin[1] == nil || !queueUUID.MatchString(*origin[1]) {
+		return nil
+	}
+	return origin[1]
+}
+
+func (s *Local) exceptionKey(ctx context.Context, tx *sql.Tx, p record.Parent, child ports.ChildSnapshot, kind ports.NoticeKind) (string, error) {
+	expected := child.State
+	switch kind {
+	case ports.NoticeParentBlocked:
+		if expected != "blocked" {
+			return "", nil
+		}
+	case ports.NoticeParentInput:
+		if expected != "waiting_input" && expected != "awaiting_acceptance" {
+			return "", nil
+		}
+	default:
+		return "", nil
+	}
+	if child.RunID == nil || p.Status == "completed" || p.Status == "stopped" ||
+		(expected == "awaiting_acceptance" && (child.Artifact == nil || child.Artifact.RunID != *child.RunID || child.Approval != nil)) {
+		return "", nil
+	}
+	var rev ports.Revision
+	err := tx.QueryRowContext(ctx, `SELECT revision FROM tasks t WHERE id=? AND origin_kind='child_task' AND stop_requested=0
+		AND active_run_id=?
+		AND ((status=? AND ?='blocked')
+		  OR (status='waiting_input' AND ?='waiting_input' AND EXISTS(
+			SELECT 1 FROM questions q WHERE q.task_id=t.id AND q.state='open' AND COALESCE(
+				(SELECT e.run_id FROM events e WHERE e.task_id=q.task_id AND e.kind='question_opened'
+				 AND json_extract(e.detail_json,'$.request_id')=q.id ORDER BY e.id DESC LIMIT 1),t.active_run_id)=t.active_run_id))
+		  OR (?='awaiting_acceptance' AND status IN ('completed','awaiting_acceptance') AND EXISTS(
+			SELECT 1 FROM runs r WHERE r.id=t.active_run_id AND r.task_id=t.id AND r.phase='settled' AND r.outcome='completed')))`,
+		child.Task.ID, *child.RunID, expected, expected, expected, expected).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	t, err := s.task(ctx, tx, child.Task.ID)
+	if err != nil {
+		return "", err
+	}
+	if t.Summary.Task.Repository.Key != p.Task.Repository.Key || t.Summary.Task.Repository.Root != p.Task.Repository.Root {
+		return "", nil
+	}
+	binding, err := watchdogBinding(ctx, tx, t)
+	if err != nil {
+		return "", err
+	}
+	if binding.Generation != nil && (*binding.Generation != child.Generation ||
+		binding.ParentID == nil || *binding.ParentID != p.Task.ID || binding.ChildName != child.Task.ChildName) ||
+		binding.Generation == nil && child.Generation != 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("%s:%s:%s:%d:%s:%d:%d", kind, p.Task.ID, child.Task.ID, child.Generation, *child.RunID, p.Epoch, rev), nil
+}

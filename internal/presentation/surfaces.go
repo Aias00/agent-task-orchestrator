@@ -1,0 +1,332 @@
+package presentation
+
+import (
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+// TaskList projects list pagination with legacy task summary fields.
+func (p *Projector) TaskList(list ports.TaskList) map[string]any {
+	tasks := make([]map[string]any, 0, len(list.Tasks))
+	for _, t := range list.Tasks {
+		tasks = append(tasks, p.TaskSummary(t))
+	}
+	out := map[string]any{"tasks": tasks, "next_cursor": list.NextCursor}
+	if list.NextCursor != nil {
+		out["next_cursor"] = string(*list.NextCursor)
+	}
+	if list.HasMore {
+		out["has_more"] = true
+	}
+	return out
+}
+
+// TaskSummary matches projections.task_summary legacy fields.
+func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
+	status := coalesce(string(t.State), "unknown")
+	out := map[string]any{
+		"task_id":    string(t.Task.ID),
+		"repo":       string(t.Task.Repository.Alias),
+		"status":     status,
+		"updated_at": publicTime(&t.Updated),
+		"reason":     nullableBlocker(t.Blocker),
+	}
+	if t.Task.Kind != "" && t.Task.Kind != ports.StandaloneTask {
+		applyPublicIdentity(out, t.Task)
+	}
+	return out
+}
+
+// InboxPage projects inbox pagination with legacy row shape.
+func (p *Projector) InboxPage(page ports.Page[ports.Question]) map[string]any {
+	return p.InboxPageWithTotal(page, page.InboxTotal)
+}
+
+// InboxPageWithTotal takes the count before slicing the authorized rows.
+func (p *Projector) InboxPageWithTotal(page ports.Page[ports.Question], total *int64) map[string]any {
+	rows := make([]map[string]any, 0, len(page.Items))
+	for _, q := range page.Items {
+		rows = append(rows, InboxRow(q))
+	}
+	out := map[string]any{
+		"requests":    rows,
+		"count":       total,
+		"next_cursor": page.NextCursor,
+	}
+	if page.InboxTask != nil {
+		out["task_id"] = *page.InboxTask
+		unavailable := page.Unavailable
+		if unavailable == nil {
+			unavailable = []ports.InboxUnavailable{}
+		}
+		out["unavailable"] = unavailable
+	}
+	return out
+}
+
+// InboxRow maps one authorized question to the historical inbox row.
+func InboxRow(q ports.Question) map[string]any {
+	out := map[string]any{
+		"request_id":   string(q.ID),
+		"task_id":      string(q.TaskID),
+		"kind":         q.Kind,
+		"question":     q.Text,
+		"reason":       q.Reason,
+		"created_at":   publicTime(&q.OpenedAt),
+		"continuation": q.Continuation,
+	}
+	return out
+}
+
+// Trace projects trace/events with legacy and paginated metadata.
+func (p *Projector) Trace(view ports.TraceView) map[string]any {
+	id := view.TaskID
+	if id == "" && len(view.Events) != 0 {
+		id = view.Events[0].Ref.TaskID
+	}
+	return p.TraceForTask(view, id)
+}
+
+// TraceForTask also binds empty pages to the authorized public task ID.
+func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[string]any {
+	events := make([]map[string]any, 0, len(view.Events))
+	for _, e := range view.Events {
+		events = append(events, map[string]any{
+			"id": e.Ref.ID, "run_id": nullableRunID(e.Ref.RunID), "kind": e.Kind,
+			"created_at": publicTime(&e.OccurredAt), "detail": publicTraceDetail(e),
+		})
+	}
+	out := map[string]any{"events": events}
+	if id != "" {
+		out["task_id"] = id
+	}
+	if view.RunID != nil && view.Execution != nil {
+		out["execution_evidence"] = ExecutionEvidence(*view.RunID, view.Execution.Inputs, view.Execution.Handoff)
+	}
+	if view.Paginated {
+		out["next_cursor"] = view.NextCursor
+	}
+	return out
+}
+
+func publicTraceDetail(event ports.Event) ports.JSONDocument {
+	switch event.Kind {
+	case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
+		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident":
+		return nil
+	}
+	return event.Detail
+}
+
+// Diff projects authorized diff metadata.
+func (p *Projector) Diff(view ports.DiffView, taskID ports.TaskID) map[string]any {
+	out := map[string]any{
+		"task_id":   string(taskID),
+		"base":      string(view.Base),
+		"truncated": view.Truncated,
+	}
+	if len(view.Files) > 0 {
+		files := make([]map[string]any, 0, len(view.Files))
+		for _, f := range view.Files {
+			row := map[string]any{"path": f.Path, "status": f.Status}
+			if f.Added != nil {
+				row["added"] = *f.Added
+			}
+			if f.Deleted != nil {
+				row["deleted"] = *f.Deleted
+			}
+			files = append(files, row)
+		}
+		out["files"] = files
+	}
+	if len(view.Patch) > 0 {
+		out["patch_bytes"] = len(view.Patch)
+	}
+	return out
+}
+
+// LegacyNodeDiff projects the frozen node v1 field names. Summary is
+// computed at the Git adapter before the files array is clipped.
+func LegacyNodeDiff(view ports.DiffView, id ports.TaskID, stat bool) map[string]any {
+	files := make([]map[string]any, 0, len(view.Files))
+	for _, f := range view.Files {
+		files = append(files, map[string]any{"path": f.Path, "status": f.Status, "lines_added": f.Added,
+			"lines_deleted": f.Deleted, "binary": f.Binary, "is_test": gitops.IsTestPath(f.Path)})
+	}
+	var patch any
+	if !stat {
+		patch = string(view.Patch)
+	}
+	return map[string]any{"task_id": id, "base": view.Base, "summary": view.Summary, "files": files,
+		"patch": patch, "patch_truncated": view.Truncated}
+}
+
+func LegacyWorkflowDiff(view ports.DiffView, id ports.TaskID, stat bool) map[string]any {
+	out := LegacyNodeDiff(view, id, stat)
+	out["branch"], out["worktree_state"] = view.LegacyBranch, view.LegacyWorktreeState
+	return out
+}
+
+// InputList projects material pagination.
+func (p *Projector) InputList(view ports.InputListView) map[string]any {
+	items := make([]map[string]any, 0, len(view.Items))
+	for _, r := range view.Items {
+		row := map[string]any{
+			"id":        r.ID,
+			"revision":  int64(r.Revision),
+			"actor":     string(r.Actor),
+			"origin":    string(r.Origin),
+			"text":      r.Text,
+			"digest":    string(r.Digest),
+			"timestamp": r.At.Unix(),
+		}
+		if r.SourceRef != nil {
+			row["source_ref"] = r.SourceRef
+		}
+		items = append(items, row)
+	}
+	out := map[string]any{
+		"task_id":         string(view.TaskID),
+		"stored_revision": int64(view.StoredRevision),
+		"inputs":          items,
+	}
+	if view.NextCursor != nil {
+		out["next_cursor"] = *view.NextCursor
+	}
+	if view.HasMore {
+		out["has_more"] = true
+	}
+	return out
+}
+
+// Reviews forwards section-specific items with paging metadata.
+func (p *Projector) Reviews(page ports.ReviewPage) map[string]any {
+	return map[string]any{
+		"section":     string(page.Section),
+		"items":       page.Items,
+		"next_cursor": page.NextCursor,
+		"has_more":    page.HasMore,
+	}
+}
+
+func LegacyNodeReviews(page ports.ReviewPage, req ports.ReviewsRequest, id ports.TaskID) map[string]any {
+	items := page.Items
+	if items == nil {
+		items = []ports.JSONDocument{}
+	}
+	doc := map[string]any{"task_id": id, "section": page.Section, "items": items, "total": page.Total, "next_cursor": page.NextCursor}
+	switch {
+	case page.Section == ports.ReviewLegacy || req.ReviewID != nil:
+		doc["review_id"] = req.ReviewID
+	case req.GroupID != nil:
+		doc["group_id"], doc["member_id"] = req.GroupID, req.MemberID
+	}
+	meta := publicObject(page.Metadata)
+	for _, key := range []string{"run_id", "product_id", "verdict", "summary", "assessments"} {
+		if raw, ok := meta[key]; ok {
+			doc[key] = raw
+		}
+	}
+	return doc
+}
+
+// Evidence projects the authorized section using the historical top-level keys.
+func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
+	out := map[string]any{"task_id": view.Target.ID}
+	if view.Target.ParentID != nil {
+		out["parent_task_id"], out["child_key"] = *view.Target.ParentID, view.Target.ChildName
+	}
+	var keys []string
+	switch view.Section {
+	case ports.EvidenceRuntime:
+		keys = []string{"usage", "incidents", "incidents_truncated", "unobserved_tasks"}
+	case ports.EvidenceUsage:
+		keys = []string{"samples", "next_cursor"}
+	case ports.EvidenceIncidents:
+		keys = []string{"incidents", "next_cursor"}
+	case ports.EvidenceTrace:
+		keys = []string{"events", "next_cursor", "execution_evidence"}
+	case ports.EvidenceReviews:
+		keys = []string{"section", "items", "next_cursor", "has_more"}
+	case ports.EvidenceManifest:
+		keys = []string{"repo", "role", "backend", "status", "reason", "generation", "run_id",
+			"parent_status", "stop_requested", "execution", "execution_policy", "execution_deadline",
+			"input_sha256", "manifest", "children", "final_acceptance", "runtime_evidence"}
+	case ports.EvidenceSpec:
+		if view.Target.ParentID == nil {
+			out["section"] = string(view.Section)
+			if len(view.Document) != 0 {
+				out["document"] = view.Document
+			}
+			return out
+		}
+		keys = []string{"spec_sha256", "spec"}
+	case ports.EvidenceHistory:
+		keys = []string{"items", "next_cursor"}
+	case ports.EvidenceDiff:
+		keys = []string{"base", "branch", "worktree_state", "summary", "files", "patch", "truncated", "patch_bytes"}
+	case ports.EvidenceExecution:
+		keys = []string{"run_id", "execution_policy", "execution_deadline", "inputs", "handoff"}
+	default:
+		out["section"] = string(view.Section)
+		if len(view.Document) != 0 {
+			out["document"] = view.Document
+		}
+		return out
+	}
+	section := publicObject(view.Document)
+	for _, key := range keys {
+		if raw, ok := section[key]; ok {
+			if key == "incidents" && view.Target.Kind != ports.ParentTask {
+				out[key] = publicIncidentRows(raw, view.Target.ID)
+			} else {
+				out[key] = raw
+			}
+		}
+	}
+	return out
+}
+
+func publicIncidentRows(raw json.RawMessage, task ports.TaskID) any {
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil || rows == nil {
+		return nil
+	}
+	id, _ := json.Marshal(task)
+	out := make([]map[string]json.RawMessage, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		item := map[string]json.RawMessage{"task_id": id}
+		for _, key := range []string{"cursor", "latest_event", "first_seen", "last_seen", "occurrences",
+			"fingerprint", "provider", "category", "phase", "origin", "code"} {
+			if v := row[key]; v != nil {
+				item[key] = v
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// Binding projects agent binding discovery.
+func (p *Projector) Binding(b ports.AgentBinding) map[string]any {
+	out := map[string]any{
+		"task_id": string(b.TaskID),
+		"worker": map[string]any{
+			"kind":      string(b.Worker.Kind),
+			"transport": string(b.Worker.Transport),
+		},
+		"origin": map[string]any{"kind": b.Origin.Kind},
+	}
+	if b.Worker.Model != nil {
+		out["worker"].(map[string]any)["model"] = *b.Worker.Model
+	}
+	if b.Reviewer != nil {
+		out["reviewer"] = map[string]any{"kind": string(b.Reviewer.Agent.Kind)}
+	}
+	return out
+}

@@ -1,0 +1,5 @@
+{"type":"session","id":"pi-synthetic"}
+{"type":"message_end","message":{"role":"assistant","id":"message-1","timestamp":1000,"stopReason":"toolUse","usage":{"input":10,"output":3,"cacheRead":2,"cacheWrite":1}}}
+{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"ignore this"}]}}
+{"type":"message_end","message":{"role":"assistant","id":"message-2","timestamp":1001,"stopReason":"stop","usage":{"input":12,"output":8,"cacheRead":3,"cacheWrite":0},"content":[{"type":"text","text":"{\"status\":\"completed\",\"summary\":\"pi final\",\"blocker\":\"\",\"next_step\":\"\"}"}]}}
+{"type":"agent_end"}

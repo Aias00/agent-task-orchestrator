@@ -1,0 +1,103 @@
+package postgres
+
+import (
+	"context"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s *Store) PendingParentNotices(ctx context.Context) (out []ports.Notification, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT n.value->'Notice' FROM ato_cluster.workflows w
+			CROSS JOIN LATERAL jsonb_each(w.state->'receipt_outbox'->'`+record.ParentNoticeField+`') n
+			WHERE w.id LIKE 'task-%' AND (n.value->'Notice'->>'State'='pending'
+				OR (n.value->'Notice'->>'State'='claimed' AND (n.value->>'Expires')::timestamptz<=clock_timestamp()))
+			ORDER BY (n.value->'Notice'->>'UpdatedAt')::timestamptz,n.key LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowTo[ports.Notification])
+		return err
+	})
+	return
+}
+
+func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice ports.NoticeID, authorize bool, fn func(*record.Parent, bool, time.Time) (bool, error)) error {
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		p, err := s.parent(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		n, ok := p.Notifications[notice]
+		if !ok {
+			return nil
+		}
+		allowed := true
+		if authorize {
+			for node := range p.Definition.NodeRepositories {
+				err := requireParentGrant(ctx, tx, p.Task.Owner, node, p.Task.Repository.Alias, "control")
+				if record.Is(err, ports.ErrForbidden) {
+					allowed = false
+					break
+				}
+				if err != nil {
+					return err
+				}
+			}
+			allowed = allowed && len(p.Definition.NodeRepositories) != 0 && n.Owner == p.Task.Owner
+		}
+
+		var now time.Time
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			return err
+		}
+		dirty, err := fn(&p.Parent, allowed, now.UTC())
+		if err != nil || !dirty {
+			return err
+		}
+		raw, err := p.EncodeState()
+		if err != nil {
+			return err
+		}
+		return changed(ctx, tx, ports.ErrBindingChanged, "UPDATE ato_cluster.workflows SET state=$1::jsonb WHERE id=$2 AND control_epoch=$3", raw, id, p.Epoch)
+	})
+}
+
+func (s *Store) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (rows []map[string]any, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		p, err := s.parent(ctx, tx, id, false)
+		if err == nil {
+			rows = p.PublicParentNotices()
+		}
+		return err
+	})
+	return
+}
+
+// AcquireParentObserver pins the controller queue owner for this authority.
+// Closing the dedicated connection releases the session lock on normal exit
+// or process failure. Individual deliveries still use the durable row CAS.
+func (s *Store) AcquireParentObserver(ctx context.Context) (func(), error) {
+	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		return nil, mapError(err)
+	}
+	closeConn := func() {
+		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = conn.Close(stop)
+	}
+	var owned bool
+	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock(817263021)").Scan(&owned)
+	if err != nil || !owned {
+		closeConn()
+		if err != nil {
+			return nil, mapError(err)
+		}
+		return nil, record.Error(ports.ErrBusy)
+	}
+	return closeConn, nil
+}

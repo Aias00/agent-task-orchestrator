@@ -1,0 +1,64 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+func (s *Parents) PendingParentNotices(ctx context.Context) (out []ports.Notification, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = readRows(ctx, tx, func(row scanner) (ports.Notification, error) {
+			var raw string
+			if err := row.Scan(&raw); err != nil {
+				return ports.Notification{}, err
+			}
+			return record.Decode[ports.Notification](raw)
+		}, `SELECT json_extract(n.value,'$.Notice') FROM workflows w
+			JOIN json_each(w.state_json,'$.receipt_outbox.`+record.ParentNoticeField+`') n
+			WHERE w.id LIKE 'task-%' AND (json_extract(n.value,'$.Notice.State')='pending'
+				OR (json_extract(n.value,'$.Notice.State')='claimed' AND julianday(json_extract(n.value,'$.Expires'))<=julianday('now')))
+			ORDER BY json_extract(n.value,'$.Notice.UpdatedAt'), n.key LIMIT 100`)
+		return err
+	})
+	return
+}
+
+func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice ports.NoticeID, authorize bool, fn func(*record.Parent, bool, time.Time) (bool, error)) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if p.Mirror || p.Backend != "local" {
+			return record.Error(ports.ErrForbidden)
+		}
+		if _, ok := p.Notifications[notice]; !ok {
+			return nil
+		}
+		dirty, err := fn(&p, true, time.Now().UTC())
+		if err != nil || !dirty {
+			return err
+		}
+		doc, err := p.EncodeState()
+		if err != nil {
+			return err
+		}
+		return affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE workflows SET state_json=? WHERE id=? AND control_epoch=?", doc, id, p.Epoch)
+	})
+}
+
+func (s *Parents) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (rows []map[string]any, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, id)
+		if err == nil && !p.Mirror && p.Backend == "local" {
+			rows = p.PublicParentNotices()
+		}
+		return err
+	})
+	return
+}

@@ -1,0 +1,165 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+var _ parent.LocalAuthority = (*Parents)(nil)
+
+func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBinding, ports.ParentFence) {
+	t.Helper()
+	s, ctx, _ := fixtureLocal(t)
+	if err := InitializeParents(ctx, s.path); err != nil {
+		t.Fatal(err)
+	}
+	p, err := OpenParents(ctx, s.path, fixtureCodec{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	before, err := p.CreateParent(ctx, ports.ParentAdmission{
+		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
+		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: ports.OpSubmit, Key: "parent-launch", Digest: "digest"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := record.Document(`{"base_commit":"fixture-base"}`)
+	stage, err := record.Decode[record.Object](string(before.Document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := record.Get[map[string]record.Object](stage, "nodes")
+	oldRun := ports.RunID("run-00000000000000000000000000000001")
+	node := nodes["child"]
+	for key, value := range map[string]any{"state": "resuming", "manifest": manifest, "generation": 2, "run_id": oldRun} {
+		if err = node.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = stage.Set("nodes", nodes); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := record.JSON(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := before
+	after.Document = record.Document(doc)
+	if err = p.SaveTransition(ctx, ports.ParentTransition{Before: before, After: after}); err != nil {
+		t.Fatal(err)
+	}
+	digest := record.Digest(manifest)
+	return p, ctx, before.Children[0].Task, ports.ParentFence{ParentID: before.Task.ID, ChildName: "child", ControlEpoch: before.Epoch,
+		Generation: 2, RunID: &oldRun, ManifestSHA: &digest}
+}
+
+func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {
+	p, ctx, member, f := fixtureParentLaunch(t)
+	start := func(context.Context, ports.ParentSnapshot) error {
+		t.Fatal("invalid binding reached spawn")
+		return nil
+	}
+	wrongManifest := ports.SHA256("wrong")
+	for _, tc := range []struct {
+		name string
+		edit func(*ports.ParentFence)
+		code ports.ErrorCode
+	}{
+		{"epoch", func(v *ports.ParentFence) { v.ControlEpoch++ }, ports.ErrStaleRequest},
+		{"generation", func(v *ports.ParentFence) { v.Generation++ }, ports.ErrBindingChanged},
+		{"run", func(v *ports.ParentFence) { v.RunID = nil }, ports.ErrBindingChanged},
+		{"manifest", func(v *ports.ParentFence) { v.ManifestSHA = &wrongManifest }, ports.ErrBindingChanged},
+		{"PG owner", func(v *ports.ParentFence) { v.Owner, v.Fence = "scheduler", 1 }, ports.ErrForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := f
+			tc.edit(&changed)
+			called := false
+			err := p.WithLocalLaunchFence(ctx, changed, member.ID, func(context.Context, ports.ParentSnapshot) error { called = true; return nil })
+			if called || !record.Is(err, tc.code) {
+				t.Fatalf("invalid binding called=%v err=%v", called, err)
+			}
+		})
+	}
+	if err := p.WithLocalLaunchFence(ctx, f, f.ParentID, start); !record.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("wrong task ID returned %v", err)
+	}
+	if err := p.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE workflows SET state_json=json_set(state_json,'$.cluster_mirror',json('true')) WHERE id=?", f.ParentID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WithLocalLaunchFence(ctx, f, member.ID, start); !record.Is(err, ports.ErrForbidden) {
+		t.Fatalf("mirror admitted local launch: %v", err)
+	}
+}
+
+func TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError(t *testing.T) {
+	p, ctx, member, f := fixtureParentLaunch(t)
+	other, err := OpenParents(ctx, p.taskDB, fixtureCodec{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	t.Cleanup(cancel)
+	launchCtx, cancelLaunch := context.WithCancel(ctx)
+	t.Cleanup(cancelLaunch)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+	launch := make(chan error, 1)
+	lost := errors.New("synthetic lost launch acknowledgement")
+	go func() {
+		launch <- p.WithLocalLaunchFence(launchCtx, f, member.ID, func(context.Context, ports.ParentSnapshot) error {
+			close(entered)
+			<-release
+			return lost
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-launch:
+		t.Fatalf("launch never entered: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Even canceling the initiating request cannot release the writer until
+	// the short spawn call returns. Use an independent writer to detect it.
+	cancelLaunch()
+	tx, err := other.writer.BeginTx(ctx, nil)
+	if err == nil {
+		_ = tx.Rollback()
+		t.Fatal("competing STOP writer entered before spawn returned")
+	}
+	if !isBusy(err) {
+		t.Fatalf("competing writer returned %v", err)
+	}
+	stop := make(chan error, 1)
+	go func() { stop <- other.RequestParentStop(ctx, f.ParentID, f.ControlEpoch) }()
+	unlock()
+	if err = <-launch; !errors.Is(err, lost) {
+		t.Fatalf("launch callback error was lost: %v", err)
+	}
+	if err = <-stop; err != nil {
+		t.Fatal(err)
+	}
+	if err = p.WithLocalLaunchFence(ctx, f, member.ID, func(context.Context, ports.ParentSnapshot) error {
+		t.Fatal("STOP won but replay reached spawn")
+		return nil
+	}); !record.Is(err, ports.ErrStopped) {
+		t.Fatalf("stopped replay returned %v", err)
+	}
+}

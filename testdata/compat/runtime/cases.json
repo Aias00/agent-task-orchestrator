@@ -1,0 +1,265 @@
+{
+  "version": 1,
+  "execution": "not_run",
+  "isolation": {
+    "state": "temporary ATO_HOME and CODEX_HOME per case",
+    "repository": "synthetic local Git repository",
+    "provider": "scripted local port implementations and controllable child processes",
+    "network": "none"
+  },
+  "cases": [
+    {
+      "id": "submit-cancel-after-admission",
+      "given": "Admit a local standalone task and persist its launching run. Block the launcher at the process gate.",
+      "when": "Close the submitting HTTP connection before releasing the process gate, then exit the submitting process after release.",
+      "expect": [
+        "The child has its own session and file-backed runner log.",
+        "MarkRunStarted observes PID and birth before the private gate opens. Only that process can claim the run.",
+        "The worker, checks and reviewer receive no request deadline. One terminal result can be read on a fresh request."
+      ]
+    },
+    {
+      "id": "launch-journal-crash-windows",
+      "given": "Use one authorized principal and submit request key. Crash after BeginRequest, after CreateTask, after process start before MarkRunStarted, and after MarkRunStarted before releasing the private pipe.",
+      "when": "Replay concurrently and compare with a same-key request whose spec body differs.",
+      "expect": [
+        "Each intent has at most one task and run. The changed body gets IDEMPOTENCY_CONFLICT.",
+        "A child without the complete gate payload never calls the worker. Existing launch intent prevents a second spawn for that run.",
+        "The request reads an existing result or reports an unresolved effect. No replay grants a new run."
+      ]
+    },
+    {
+      "id": "observer-only-legacy-timeout",
+      "given": "Use a stored spec with historical worker timeout and reviewer timeout source. Supply a deprecated nonnegative resume override.",
+      "when": "Let simulated worker, host check and reviewer continue past those legacy values.",
+      "expect": [
+        "Task and run keep historical timeout facts for display. Execution policy is observer_only and execution_deadline is absent or null.",
+        "Duration alone never cancels a process, settles a run, or releases its ownership. Explicit STOP still takes effect."
+      ]
+    },
+    {
+      "id": "frozen-argv-and-rework",
+      "given": {
+        "acceptance": [
+          {
+            "id": "checks.first",
+            "kind": "command",
+            "description": "Inspect the fixture",
+            "checks": [
+              [
+                "fixture-check",
+                "one argument",
+                ""
+              ],
+              [
+                "fixture-check",
+                "--second"
+              ]
+            ]
+          },
+          {
+            "id": "human.followup",
+            "kind": "manual",
+            "description": "Review the evidence"
+          },
+          {
+            "id": "checks.last",
+            "kind": "command",
+            "description": "Verify the remaining fixture",
+            "checks": [
+              [
+                "fixture-check",
+                "$x;echo never-shell-expanded"
+              ]
+            ]
+          }
+        ],
+        "first_attempt": "fail checks.first invocation 1 and pass checks.last"
+      },
+      "when": "Complete worker attempt 1 and repair the check failure in attempt 2.",
+      "expect": [
+        "The role contract on both dispatches contains every criterion and ordered argv. The dispatch binds spec, criteria, contract view and prompt SHA to the persisted input snapshot.",
+        "The host passes argv as provided, runs argv in the isolated worktree, and skips only the remaining argv in the failed criterion. Manual has no host subprocess.",
+        "Both check attempts remain addressable, and both use the same frozen input revision and digest.",
+        "Initial revision 0 has a dispatch with handoff not_applicable. The second attempt has a handoff with facts.binding.attempt equal to 2."
+      ]
+    },
+    {
+      "id": "unsafe-dispatch-unknown",
+      "given": "Open a worker dispatch. Lose the adapter response after a simulated native side effect, or return model prose claiming it never ran.",
+      "when": "Attempt resume before and after operator recovery with a bound token and evidence SHA.",
+      "expect": [
+        "The run blocks as EXECUTION_UNKNOWN and there is no second adapter call before recovery.",
+        "Recovery checks the originating run and token, records the operator evidence, and creates no new run.",
+        "A separate explicit resume creates a fresh run. Recovering the same token with different evidence conflicts."
+      ]
+    },
+    {
+      "id": "pre-execution-transient",
+      "given": "Return adapter machine evidence of a pre_execution transient, execution none and side_effects none, with an in-range retry_after_seconds.",
+      "when": "Advance to the next allowed attempt, and separately deliver STOP during backoff.",
+      "expect": [
+        "Only the witnessed safe class permits bounded retry. The retry is another attempt of the same run and has the same input snapshot.",
+        "STOP during backoff prevents a subsequent worker dispatch."
+      ]
+    },
+    {
+      "id": "stop-pid-reuse-descendants",
+      "given": "Record an executor and child with a birth witness. Simulate a recycled leader PID, an unavailable process table, and an exited leader with a surviving previously witnessed descendant.",
+      "when": "Deliver STOP and try to resume.",
+      "expect": [
+        "STOP is persisted before any signal. A recycled leader or ambiguous group is never signaled.",
+        "Only members whose group ownership remains witnessed may receive signals.",
+        "Unverified cleanup retains a blocker and process evidence. Verified cleanup allows a separate resume only after any dispatch uncertainty is reconciled."
+      ]
+    },
+    {
+      "id": "question-answer-new-run",
+      "given": "A scripted worker reports needs_input for a Codex-origin task with an authenticated session.",
+      "when": "Reissue the answer with the same request key while attempting resume, then repeat with another answer.",
+      "expect": [
+        "One question and its outbox notice share a transaction. The worker run settles waiting_input.",
+        "Same-answer replay returns the existing decision; different content conflicts. Answer creates no worker or approval.",
+        "Explicit resume after the answer creates a fresh run, including the answer and structured handoff in its prompt."
+      ]
+    },
+    {
+      "id": "input-prefix-late-append",
+      "given": "Freeze input revision 3, then concurrently append rev4 and a duplicate of rev4 by the same actor and key during verification.",
+      "when": "Settle once after checks, and once during publication authorization.",
+      "expect": [
+        "The natural key yields one rev4 receipt. Same key and different payload conflicts.",
+        "The checked product keeps rev3 and its digest. New input keeps completion pending. No completion notice or publication is granted from late input.",
+        "A checks-only run cannot claim coverage of a new prefix merely by picking it up."
+      ]
+    },
+    {
+      "id": "native-ack-and-unknown",
+      "given": "Use explicit Codex app-server transport, a frozen input snapshot and one later stored input. Simulate accept, rejection, ACK loss and wrong thread/turn.",
+      "when": "Call Offer, then BeginDelivery before writing the provider request, and SettleDelivery with the matched effect.",
+      "expect": [
+        "Only a current grant and owner can persist an offer. An ACK for another run, thread, turn or input cannot settle it.",
+        "Accepted, rejected and unknown remain distinct. A native ACK alone changes no covered revision.",
+        "An unresolved offer remains on the original run and is not sent again. Operator recovery precedes any fresh resume."
+      ]
+    },
+    {
+      "id": "handoff-history-page-and-exact-binding",
+      "given": "Use a resume then a same-run rework. Place more than 200 unrelated usage events between handoff creation and reference lookup, include legacy host handoff with the same event name, and preserve evidence from another run.",
+      "when": "Inspect the worker dispatch, then change its handoff reference, attempt, revision or digest independently.",
+      "expect": [
+        "Resume uses a fresh snapshot. Rework uses that run's same frozen snapshot and points to the preceding attempt of the same run.",
+        "The typed handoff reference survives pagination. History from an unrelated run is not substituted for worker failure evidence. A historical host handoff does not become worker handoff.",
+        "A mismatched reference, attempt or snapshot cannot project an attached dispatch."
+      ]
+    },
+    {
+      "id": "child-dependency-manifest-dispatch",
+      "given": "Admit generation zero through the local DAG and place a full parent_admission dependency_manifest in the local ledger. Then replace the generation, with a new checkout ID, spec and manifest. Also use the node child launch and a verification-only final task whose integrated base is distinct from the frozen spec base.",
+      "when": "Launch through the private executor pipe on the initial run, explicitly resume, and trigger same-run rework.",
+      "expect": [
+        "The private pipe preserves DAG kind, parent, child, generation, epoch, node and checkout identity while the executor reloads repo, frozen spec and worktree from the ledger.",
+        "The generation zero worker dispatch has handoff not_applicable and independently binds the canonical dependency manifest, digest and task-scoped event ref in its assembly.",
+        "Resume and rework retain the selected current-generation dependency ref in the handoff and assembly. The replacement checkout passes the original worktree verifier with its generation-scoped identity.",
+        "The final task preserves its distinct frozen and integrated bases and retains verification-only execution."
+      ]
+    },
+    {
+      "id": "child-dependency-manifest-fail-closed",
+      "given": "Use a current child generation with only old-generation events, legacy partial manifests or task_generation summaries. Separately supply a valid current event followed by stale events, duplicate current events, a foreign binding or a tampered nested document, digest or tree.",
+      "when": "Prepare worker context, or start verification for the final task.",
+      "expect": [
+        "Old-generation events and task_generation summaries never become current manifest evidence. A complete current receipt remains usable when a newer event belongs to a different generation.",
+        "Missing or unverifiable current evidence records unknown with a reason and blocks before a worker dispatch or verification checks. There is no backfill.",
+        "A current outer binding mismatch, duplicate receipt or modified nested content is rejected. Standalone runs still use the normal contract without DAG evidence."
+      ]
+    },
+    {
+      "id": "required-and-optional-context-budget",
+      "given": "Use ordered checks with an empty argv element, paired path/commit reference, controller-attested source and a prior answer. Prepare one oversized required block and a second scenario with only oversized optional rework feedback.",
+      "when": "Attempt worker dispatch for each scenario.",
+      "expect": [
+        "Required overflow retains a worker_context_rejected event and existing frozen evidence. No worker intent or invocation occurs.",
+        "Optional feedback can be omitted with a reason and digest. The host argv, input reference pairing, source witness and required handoff remain complete.",
+        "Quoted answers, input and prior feedback carry no new check or tool authorization."
+      ]
+    },
+    {
+      "id": "owner-loss-between-dispatch-and-adapter",
+      "given": "Open a worker dispatch, then replace its owner witness before the pre-adapter check. Separately persist STOP with the original owner intact at the same boundary.",
+      "when": "Allow the original executor to continue and then observe the original run.",
+      "expect": [
+        "The stale executor invokes no adapter and does not write a STOP settlement on behalf of the current owner. Fenced write failures preserve the original unknown intent.",
+        "The original owner with a durable STOP can record a not-issued resolution before settling STOP."
+      ]
+    },
+    {
+      "id": "native-steer-wire-contract-and-restart",
+      "given": "Provide a valid active app-server run and a post-freeze record. Use a fake provider transport and restart the executor after durable offer, once before wire write and once after success but before durable ACK.",
+      "when": "Pass the offer through the existing adapter pre-send validation and attempt another offer after restart.",
+      "expect": [
+        "Offer digest matches the rendered steer text. BeginDelivery returns prepared and a durable nonzero reference before one wire write.",
+        "Restart retains the original unresolved offer and blocks another send. The operator resolves the original effect and explicit resume can freeze the newly stored prefix.",
+        "With verified ACK, the native progress advances independently. Product coverage remains bound to the verified worker prefix."
+      ]
+    },
+    {
+      "id": "manual-acceptance-product-binding",
+      "given": "Keep a completed checked product with a pending manual criterion. Separately use changed files, a legacy advisory completion and a stopped task.",
+      "when": "Submit the same human acceptance twice, then try a different evidence attachment and a stale product.",
+      "expect": [
+        "Only the exact checked product and currently authorized human receive a manual receipt.",
+        "Repeated equal evidence has one receipt. Conflicting evidence or product drift fails without advancing checks or acceptance."
+      ]
+    },
+    {
+      "id": "cross-review-product-and-revision",
+      "given": "Use a frozen AGY and Codex panel with ordered initial/reply phases. Return advisory findings and revised verdicts.",
+      "when": "Change the task row revision between the host witness and FinishReviewGroup, and in another run modify the worktree or index from the reviewer.",
+      "expect": [
+        "Both responses use the retained initial receipts for the same round/product/config.",
+        "The host passes the verified Product and task revision to GroupFinish.Witness. Stale revision or changed content denies success.",
+        "A mutation witness fails closed even if the model returns approve."
+      ]
+    },
+    {
+      "id": "acp-cleanup-r1",
+      "given": "Use a configured codex_acpx reviewer with a genuine bridge launch ID, host-observed PID/birth and a durable dispatch intent.",
+      "when": "Change LaunchID, deliver STOP before ACK, and simulate a lost cleanup receipt.",
+      "expect": [
+        "The adapter calls RecordACPLaunch with the native LaunchID and host process witness, then uses matching ACPDispatch.LaunchID and WithACPAck.",
+        "Runtime passes the shared R1 journal through to the adapter. There is no inferred launch ID, fabricated ACK, or acceptance from unknown cleanup."
+      ]
+    },
+    {
+      "id": "git-candidate-loss",
+      "given": "Seal a checked standalone host-Git product and persist its candidate. Lose the caller response immediately after the ref CAS.",
+      "when": "Explicitly resume for finalization, with the ref at the candidate, at the original base, and at unrelated history in separate fixtures.",
+      "expect": [
+        "Candidate stays bound to the expected old OID, selected inputs and originally verified run.",
+        "The candidate ref can be observed and settled without a second ref update. The original CAS can run only inside the owner, STOP and input fence.",
+        "An unrelated OID is never overwritten. Product/input drift and STOP prevent completion."
+      ]
+    },
+    {
+      "id": "r2-shared-transitions",
+      "given": "Use an already published host-Git product, a completed task eligible for worktree cleanup, and a host check stopped after its child was reaped.",
+      "when": "Recheck the published product, attempt cleanup, and settle the stopped verification dispatch.",
+      "expect": [
+        "Recheck retains publication only for the original product and ref and requires an applicable prior approval for checks-only mode.",
+        "Cleanup holds the same worktree authority across retention, removal and task-row CAS.",
+        "A fenced resolver records verified STOP of the original check, while a lost result remains unresolved."
+      ]
+    },
+    {
+      "id": "host-finalize-resume-receipt",
+      "given": "Prepare a host-finalize resume for an existing publication candidate. Independently set the ref to the candidate, the expected old OID and an unrelated OID.",
+      "when": "Resume with a request key, then replay it including after loss of the first response.",
+      "expect": [
+        "The persisted completed run yields an applied receipt.",
+        "The unrelated ref is untouched. A durably settled ref conflict yields rejected with HOST_GIT_CONFLICT on first response and replay.",
+        "The expected old OID leaves the existing candidate unresolved. Replaying the request performs no second ref effect."
+      ]
+    }
+  ]
+}

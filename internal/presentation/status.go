@@ -1,0 +1,452 @@
+package presentation
+
+import (
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+// Status projects an authorized StatusView into the shared CLI/REST/MCP document.
+func (p *Projector) Status(view ports.StatusView) map[string]any {
+	facts := factsFromView(view)
+	meta := p.progressMetaFromView(view)
+	facts.Task.State = ports.TaskState(legacyStatus(view, meta.LegacyAdvisory))
+	explanation := task.Explain(facts)
+	doc := map[string]any{
+		"task_id":     string(view.Task.Task.ID),
+		"repo":        view.Task.Task.Repository.Alias,
+		"status":      legacyStatus(view, meta.LegacyAdvisory),
+		"reason":      nullableBlocker(view.Task.Blocker),
+		"updated_at":  publicTime(&view.Task.Updated),
+		"progress":    p.Progress(explanation, meta),
+		"explanation": explanationLegacy(explanation, view.Task.Task),
+		"checks":      checkSummaries(view.Checks),
+		"review":      reviewSummary(view.Review),
+	}
+	binding := view.Task.Task
+	applyPublicIdentity(doc, binding)
+	if view.Execution.Source == "cluster_snapshot" || binding.Kind == ports.ParentTask && stringField(view.Document, "backend") == "cluster" {
+		doc["backend"] = "cluster"
+	}
+	execution := map[string]any{
+		"state": explanation.State, "run_id": nullableRunID(explanation.RunID),
+		"verified": explanation.Verified, "stop_requested": explanation.Stop,
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
+		"elapsed_seconds": nil,
+	}
+	if stage := publicStage(view); stage != nil {
+		doc["stage"] = stage
+	}
+	if view.Execution.Current && view.Run != nil && view.Run.StartedAt != nil && view.Run.FinishedAt != nil &&
+		!view.Run.FinishedAt.Before(*view.Run.StartedAt) {
+		execution["elapsed_seconds"] = view.Run.FinishedAt.Sub(*view.Run.StartedAt).Seconds()
+	}
+	doc["execution"] = execution
+	if view.Execution.Policy != "" {
+		doc["execution_policy"], doc["execution_deadline"] = view.Execution.Policy, nil
+	}
+	if (view.Execution.Current && view.Run != nil || view.Execution.Source == "parent_checkpoint") && publicObject(view.Document)["input"] == nil {
+		doc["input"] = inputProgress(view.Execution.Inputs)
+	}
+	if view.Run != nil {
+		doc["active_run"] = map[string]any{
+			"run_id":  string(view.Run.Binding.RunID),
+			"state":   string(view.Run.State),
+			"attempt": int64(view.Run.Binding.Attempt),
+		}
+		doc["execution_evidence"] = ExecutionEvidence(view.Run.Binding.RunID, view.Execution.Inputs, view.Execution.Handoff)
+	}
+	if view.Criteria != nil {
+		doc["criterion_evidence"] = p.VerificationRows(view.Criteria)
+		doc["verification_plan"] = p.VerificationPlan(view.Criteria)
+	}
+	if view.Review != nil {
+		doc["review_receipt"] = reviewSummary(view.Review)
+	}
+	if view.Parent != nil {
+		parent := p.ParentSnapshot(view.Parent)
+		doc["parent"] = parent
+		for _, key := range []string{"children", "final_acceptance", "control_epoch", "stop_requested", "runtime_evidence", "integration_node_id", "final_node_id"} {
+			if value, exists := parent[key]; exists {
+				doc[key] = value
+			}
+		}
+		doc["backend"] = parent["backend"]
+	} else if binding.Kind == ports.ParentTask {
+		fields := publicObject(view.Document)
+		for _, key := range []string{"control_epoch", "stop_requested"} {
+			if fields[key] != nil {
+				doc[key] = fields[key]
+			}
+		}
+		if fields["children"] != nil {
+			var children []json.RawMessage
+			if json.Unmarshal(fields["children"], &children) == nil {
+				rows := make([]map[string]any, 0, len(children))
+				for _, child := range children {
+					rows = append(rows, checkpointMember(child))
+				}
+				doc["children"] = rows
+			}
+		}
+		if fields["final_acceptance"] != nil {
+			doc["final_acceptance"] = checkpointMember(fields["final_acceptance"])
+		}
+	}
+	if view.NodeObservation != nil {
+		doc["node_observation"] = p.NodeObservation(*view.NodeObservation)
+	}
+	if len(view.Commands.Items) > 0 {
+		doc["commands"] = view.Commands.Items
+	}
+	if view.ParentCommands != nil {
+		doc["parent_commands"] = view.ParentCommands.Items
+	}
+	var watched struct {
+		Watchdog json.RawMessage `json:"watchdog"`
+	}
+	if json.Unmarshal(view.Document, &watched) == nil && len(watched.Watchdog) > 0 {
+		doc["watchdog"] = watched.Watchdog
+	}
+	mergeLegacyDocument(doc, view.Document)
+	return doc
+}
+
+func factsFromView(view ports.StatusView) task.StatusFacts {
+	f := task.StatusFacts{
+		Task:         view.Task,
+		Dependencies: view.Execution.Explanation.Dependencies,
+		BlockedBy:    blockedByFromDocument(view.Document),
+		Inputs:       view.Execution.Inputs,
+		Criteria:     view.Criteria,
+		Source:       view.Execution.Source,
+		ObservedAt:   view.Execution.At,
+	}
+	if view.Run != nil {
+		rid := view.Run.Binding.RunID
+		f.RunID = &rid
+		f.Stop = view.Run.Stop
+		f.HasExecution = view.Run.State == ports.RunRunning || view.Run.State == ports.RunLaunching
+		if view.Execution.Current && f.Task.Blocker == nil && view.Run.Reason != nil {
+			f.Task.Blocker = view.Run.Reason
+		}
+	}
+	if view.Parent != nil {
+		f.Stop = view.Parent.Stop
+	} else if view.Task.Task.Kind == ports.ParentTask {
+		f.Stop = boolField(view.Document, "stop_requested")
+	}
+	f.Current = view.Execution.Current
+	if stage := publicStage(view); stage != nil {
+		f.StageID = stringValue(stage["stage_id"])
+		_ = json.Unmarshal(stage["no_progress_streak"], &f.NoProgressStreak)
+	}
+	var pending []json.RawMessage
+	if raw := publicObject(view.Document)["pending"]; len(raw) > 0 && json.Unmarshal(raw, &pending) == nil && pending != nil {
+		f.QuestionsKnown, f.OpenQuestions = true, len(pending)
+	}
+	f.ReportedState = view.Execution.Explanation.State
+	if view.Execution.Explanation.State == "" {
+		f.ReportedState = string(view.Execution.Activity)
+	}
+	if (f.ReportedState == "active" || f.ReportedState == "running") && view.Execution.Activity != ports.ObservationWitnessed {
+		f.ReportedState = "unknown"
+	}
+	ex := view.Execution.Explanation
+	if ex.Phase != "" || ex.Reason != "" {
+		f.Dependencies = ex.Dependencies
+	}
+	return f
+}
+
+func (p *Projector) progressMetaFromView(view ports.StatusView) ProgressMeta {
+	meta := ProgressMeta{BlockedBy: blockedByFromDocument(view.Document)}
+	if snap := stringField(view.Document, "snapshot_ref"); snap != "" {
+		meta.SnapshotRef = snap
+	} else if view.Task.Task.Generation != nil && view.Task.Task.ControlEpoch != nil {
+		meta.SnapshotRef = string(view.Task.Task.ID) + "/g" + itoa64(*view.Task.Task.Generation) + "/e" + itoa64(*view.Task.Task.ControlEpoch)
+	}
+	meta.WorkChange = stringField(view.Document, "work_change_state")
+	meta.ActivitySource = coalesce(view.Execution.Source, p.DefaultSource, "observer")
+	meta.ObservedAt = view.Execution.At
+	meta.LegacyAdvisory = boolField(view.Document, "legacy_advisory_completion")
+	meta.AuthenticationWitness = stringField(view.Document, "authentication_witness")
+	return meta
+}
+
+func legacyStatus(view ports.StatusView, legacy bool) string {
+	status := coalesce(string(view.Task.State), "unknown")
+	if legacy {
+		return "blocked"
+	}
+	return status
+}
+
+func explanationLegacy(e task.StatusExplanation, binding ports.TaskBinding) map[string]any {
+	actions := e.ActionNames
+	if actions == nil {
+		actions = []string{}
+	}
+	var next any
+	targets := make(map[string]ports.TaskID, len(actions))
+	for i, action := range actions {
+		if i == 0 {
+			next = action
+		}
+		targets[action] = binding.ID
+		if action == "stop" && binding.ParentID != nil {
+			targets[action] = *binding.ParentID
+		}
+	}
+	at := e.At
+	if at == nil {
+		at = &e.RecordedAt
+	}
+	return map[string]any{
+		"phase":                e.Phase,
+		"reason_code":          e.Reason,
+		"responsible":          nullableString(e.Responsible),
+		"reason_category":      nullableString(e.ReasonCategory),
+		"allowed_next_actions": actions,
+		"next_action":          next, "action_task_ids": targets,
+		"input": inputProgress(e.Inputs), "host_checks": e.HostChecks,
+		"review": e.Review, "manual_acceptance": e.ManualAcceptance,
+		"evidence": map[string]any{"source": e.Source, "at": publicTime(at),
+			"recorded_at": publicTime(&e.RecordedAt), "run_id": nullableRunID(e.RunID)},
+		"execution": map[string]any{
+			"state":          e.State,
+			"reported_state": e.ReportedState,
+			"verified":       e.Verified,
+			"stop_requested": e.Stop,
+			"run_id":         nullableRunID(e.RunID),
+		},
+	}
+}
+
+func checkSummaries(checks []ports.CheckReceipt) []map[string]any {
+	out := make([]map[string]any, 0, len(checks))
+	for _, c := range checks {
+		out = append(out, map[string]any{
+			"criterion_id": c.Criterion,
+			"state":        c.State,
+			"receipt_id":   c.Proof.ReceiptID,
+		})
+	}
+	return out
+}
+
+func reviewSummary(r *ports.ReviewReceipt) map[string]any {
+	if r == nil {
+		return nil
+	}
+	out := map[string]any{
+		"receipt_id":    r.Proof.ReceiptID,
+		"product_id":    string(r.Binding.Product),
+		"round":         r.Binding.Round,
+		"reviewer_kind": nullableString(string(r.Adapter)),
+		"current":       nil,
+		"run_id":        string(r.Binding.Run.RunID),
+	}
+	if r.Result.Verdict != nil {
+		out["verdict"] = r.Result.Verdict.Verdict
+	}
+	return out
+}
+
+func publicStage(view ports.StatusView) map[string]json.RawMessage {
+	if !view.Execution.Current || view.Run == nil || view.Run.Binding.Task.ID != view.Task.Task.ID {
+		return nil
+	}
+	fields := publicObject(view.Run.Stage)
+	if fields == nil {
+		return nil
+	}
+	out := make(map[string]json.RawMessage)
+	for _, key := range []string{"stage_id", "category", "state", "turn", "attempts", "max_attempts",
+		"elapsed_seconds", "execution_failures", "verification_failures", "review_rework_rounds",
+		"no_progress_streak", "remaining_stage_ids"} {
+		if fields[key] != nil {
+			out[key] = fields[key]
+		}
+	}
+	var steps []map[string]json.RawMessage
+	if json.Unmarshal(fields["steps"], &steps) == nil && steps != nil {
+		outSteps := make([]map[string]json.RawMessage, 0, len(steps))
+		for _, step := range steps {
+			clean := make(map[string]json.RawMessage)
+			for _, key := range []string{"stage_id", "step_id", "state", "attempts"} {
+				if v := step[key]; v != nil {
+					clean[key] = v
+				}
+			}
+			outSteps = append(outSteps, clean)
+		}
+		out["steps"], _ = json.Marshal(outSteps)
+	}
+	return out
+}
+
+func nullableBlocker(code *ports.ErrorCode) any {
+	if code == nil {
+		return nil
+	}
+	return string(*code)
+}
+
+// Cluster parent status currently supplies controller checkpoint summaries
+// rather than full member read views.
+func checkpointMember(raw json.RawMessage) map[string]any {
+	fields := publicObject(raw)
+	out := map[string]any{}
+	for _, key := range []string{"task_id", "parent_task_id", "child_key", "role", "generation", "run_id", "reason", "execution_node_id"} {
+		if fields[key] != nil {
+			out[key] = fields[key]
+		}
+	}
+	if stringValue(fields["role"]) == string(ports.FinalTask) {
+		out["role"] = "final_acceptance"
+	}
+	out["status"] = coalesce(stringValue(fields["state"]), "unknown")
+	out["execution"] = map[string]any{"state": "unknown", "verified": false}
+	out["backend"] = "cluster"
+	return out
+}
+
+func applyPublicIdentity(doc map[string]any, binding ports.TaskBinding) {
+	role := string(binding.Kind)
+	if binding.Kind == ports.FinalTask {
+		role = "final_acceptance"
+	}
+	if role == "" {
+		role = "standalone"
+	}
+	doc["role"], doc["parent_task_id"] = role, binding.ParentID
+	doc["execution_node_id"], doc["backend"] = nil, "local"
+	if binding.Node != nil {
+		doc["execution_node_id"], doc["backend"] = binding.Node.Node, "cluster"
+	}
+	if binding.ChildName != "" {
+		doc["child_key"] = binding.ChildName
+	}
+	if binding.Generation != nil {
+		doc["generation"] = *binding.Generation
+	}
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func mergeLegacyDocument(dst map[string]any, doc ports.JSONDocument) {
+	extra := publicObject(doc)
+	if dst["review"] == nil && extra["review"] != nil {
+		review := publicObject(extra["review"])
+		dst["review"] = selectEvidenceFields(review, "run_id", "product_id", "reviewer_kind", "verdict", "round", "current")
+	}
+	// The read adapter supplies these already-sanitized section DTOs.
+	mergeHistoryDocument(dst, extra)
+	for _, key := range []string{"input", "runtime_evidence", "failure_evidence",
+		"recovery", "stage", "check_history", "review_panel",
+		"product", "commit_on_completion", "host_finalization", "acceptance", "pending", "delivery", "worktree_state",
+		"next_step", "parent_exception_delivery", "legacy_advisory_completion", "legacy_acceptance", "acpx_reviewer", "completion_notification",
+		"reviewer_configured", "authentication_evidence", "spec_sha256", "blocked_by", "error"} {
+		if _, exists := dst[key]; !exists && extra[key] != nil {
+			dst[key] = extra[key]
+		}
+	}
+}
+
+func stringField(doc ports.JSONDocument, key string) string {
+	if len(doc) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(doc, &m) != nil {
+		return ""
+	}
+	v, _ := m[key].(string)
+	return v
+}
+
+func boolField(doc ports.JSONDocument, key string) bool {
+	if len(doc) == 0 {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(doc, &m) != nil {
+		return false
+	}
+	v, _ := m[key].(bool)
+	return v
+}
+
+func blockedByFromDocument(doc ports.JSONDocument) []string {
+	if len(doc) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(doc, &m) != nil {
+		return nil
+	}
+	raw, ok := m["blocked_by"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func itoa64(v int64) string {
+	if v == 0 {
+		return "0"
+	}
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	var buf [20]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
+
+// ExecutionEvidence is the read-scope projection for a previously authorized
+// task. Raw handoff facts, origin, repository paths and input bodies are private.
+func ExecutionEvidence(run ports.RunID, inputs ports.InputProgress, handoff *ports.Handoff) map[string]any {
+	doc := map[string]any{
+		"run_id": run, "execution_policy": ports.ObserverOnly, "execution_deadline": nil,
+		"inputs": map[string]any{
+			"stored_revision": inputs.Stored, "selected_revision": inputs.Selected,
+			"prepared_revision": inputs.Prepared, "native_ack_revision": inputs.NativeAck,
+			"covered_revision": inputs.Covered, "pending": inputs.Pending,
+		},
+	}
+	if handoff != nil && handoff.Binding.RunID == run {
+		proof := map[string]any{
+			"version": handoff.Version, "status": handoff.Status,
+			"attempt": handoff.Binding.Attempt, "selected_revision": handoff.Inputs.Revision,
+		}
+		if handoff.Dispatch != nil {
+			proof["dispatch_event_id"] = handoff.Dispatch.ID
+		}
+		doc["handoff"] = proof
+	}
+	return doc
+}

@@ -1,0 +1,89 @@
+package presentation
+
+import (
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+// ParentSnapshot projects parent/final collaboration receipts with shared progress binding.
+func (p *Projector) ParentSnapshot(snap *ports.ParentSnapshot) map[string]any {
+	if snap == nil {
+		return nil
+	}
+	children := make([]map[string]any, 0, len(snap.Children))
+	members := make([]MemberRuntimeEvidence, 0, len(snap.Children)+1)
+	for _, c := range snap.Children {
+		child, runtime := childSnapshot(p, snap, c)
+		children = append(children, child)
+		members = append(members, runtime)
+	}
+	final, runtime := childSnapshot(p, snap, snap.Final)
+	runtime.Final = true
+	members = append(members, runtime)
+	out := map[string]any{
+		"task_id": string(snap.Task.ID), "repo": snap.Task.Repository.Alias,
+		"status": string(snap.Status), "stop_requested": snap.Stop, "control_epoch": snap.Epoch,
+		"updated_at": publicTime(&snap.Updated), "children": children, "final_acceptance": final,
+		"runtime_evidence": ParentRuntimeEvidence(snap.Task.ID, members),
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
+	}
+	applyPublicIdentity(out, snap.Task)
+	if snap.Definition.Integration != nil {
+		out["integration_node_id"], out["backend"] = *snap.Definition.Integration, "cluster"
+	}
+	if snap.Definition.FinalExecution != nil {
+		out["final_node_id"], out["backend"] = *snap.Definition.FinalExecution, "cluster"
+	}
+	return out
+}
+
+func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnapshot) (map[string]any, MemberRuntimeEvidence) {
+	binding := c.Task
+	binding.ParentID, binding.Generation = &parent.Task.ID, &c.Generation
+	view := ports.StatusView{
+		Task:      ports.TaskSummary{Task: binding, State: ports.TaskState(c.State), Updated: parent.Updated},
+		Execution: ports.ExecutionView{Source: "parent_checkpoint", Inputs: c.Input, Policy: ports.ObserverOnly},
+	}
+	runtime := MemberRuntimeEvidence{Task: binding.ID}
+	if observed := c.Observation; observed != nil && observed.Task.Task.ID == binding.ID &&
+		sameGeneration(observed.Task.Task.Generation, binding.Generation) &&
+		observed.Run != nil && c.RunID != nil && observed.Run.Binding.RunID == *c.RunID {
+		view.Run, view.Checks, view.Criteria, view.Review = observed.Run, observed.Checks, observed.Criteria, observed.Review
+		view.Execution = observed.Execution
+		view.Document = observed.Document
+		runtime.Document = publicObject(observed.Document)["runtime_evidence"]
+	}
+	out := p.Status(view)
+	out["run_id"], out["parent_status"] = nullableRunID(c.RunID), parent.Status
+	out["stop_requested"] = parent.Stop
+	return out, runtime
+}
+
+// ReceiptsPage projects parent collaboration cursors.
+func (p *Projector) ReceiptsPage(view ports.ReceiptsView) map[string]any {
+	items := make([]map[string]any, 0, len(view.Receipts))
+	for _, r := range view.Receipts {
+		row := map[string]any{
+			"receipt_id": r.ID,
+			"kind":       r.Kind,
+			"cursor":     r.Cursor,
+			"generation": int64(r.Generation),
+			"at":         r.At.Unix(),
+		}
+		if r.ChildID != nil {
+			row["child_task_id"] = string(*r.ChildID)
+		}
+		items = append(items, row)
+	}
+	out := map[string]any{
+		"parent_id": string(view.ParentID),
+		"consumer":  view.Consumer,
+		"receipts":  items,
+	}
+	if view.HasMore {
+		out["next_cursor"] = view.NextCursor
+	}
+	if view.HasMore {
+		out["has_more"] = true
+	}
+	return out
+}

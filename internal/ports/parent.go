@@ -1,0 +1,178 @@
+package ports
+
+import (
+	"context"
+	"time"
+)
+
+type ChildDefinition struct {
+	Name      string
+	DependsOn []string
+	Execution *NodeID
+	Spec      FrozenSpec
+}
+
+type ParentDefinition struct {
+	Spec             FrozenSpec
+	Children         []ChildDefinition
+	MaxParallel      int
+	Integration      *NodeID
+	FinalExecution   *NodeID
+	NodeRepositories map[NodeID]Repository
+	NodeCapabilities map[NodeID]DoctorReport
+	Document         JSONDocument
+	Digest           SHA256
+}
+
+type DependencyProduct struct {
+	ChildName  string
+	TaskID     TaskID
+	RunID      RunID
+	Generation Generation
+	ProductID  ProductID
+	Commit     GitOID
+	Tree       GitOID
+	Bundle     *BundleManifest
+}
+
+type IntegrationManifest struct {
+	Base         GitOID
+	InputTree    *GitOID
+	Dependencies []DependencyProduct
+	Resolution   *GitOID
+	Integrated   *BundleManifest
+	Document     JSONDocument
+	Digest       SHA256
+}
+
+type ChildSnapshot struct {
+	Task        TaskBinding
+	Generation  Generation
+	State       string
+	RunID       *RunID
+	Manifest    *IntegrationManifest
+	Artifact    *DependencyProduct
+	Approval    *AcceptanceBinding
+	Input       InputProgress
+	Observation *StatusView
+	Document    JSONDocument
+}
+
+type ParentSnapshot struct {
+	Task       TaskBinding
+	Definition ParentDefinition
+	Children   []ChildSnapshot
+	Final      ChildSnapshot
+	Stop       bool
+	Status     TaskState
+	Epoch      Epoch
+	Updated    time.Time
+	Document   JSONDocument
+}
+
+type ParentReceipt struct {
+	ParentID          TaskID
+	ChildID           *TaskID
+	Cursor            int64
+	ID                string
+	Kind              string
+	At                time.Time
+	Generation        Generation
+	RunID             *RunID
+	CurrentGeneration bool
+	CurrentRun        bool
+	Acknowledged      bool
+	Detail            JSONDocument
+}
+
+type ReceiptsView struct {
+	ParentID           TaskID
+	Consumer           string
+	AcknowledgedCursor int64
+	Receipts           []ParentReceipt
+	NextCursor         int64
+	HasMore            bool
+}
+
+type ReceiptsRequest struct {
+	ParentID TaskID
+	Consumer string
+	Page     InputPage
+}
+
+type ReceiptAckRequest struct {
+	ParentID  TaskID
+	Key       RequestKey
+	Consumer  string
+	Cursor    int64
+	ReceiptID string
+}
+
+type ConsumerPosition struct {
+	ParentID  TaskID
+	Principal PrincipalID
+	Consumer  string
+	Cursor    int64
+	ReceiptID *string
+}
+
+type ParentAdmission struct {
+	Definition ParentDefinition
+	Request    RequestIntent
+	Origin     SubmissionOrigin
+}
+
+type ParentTransition struct {
+	Before ParentSnapshot
+	After  ParentSnapshot
+	Lease  *TaskLease
+}
+
+type ParentAuthority interface {
+	FindParentRequest(context.Context, RequestIntent) (*ParentSnapshot, error)
+	CreateParent(context.Context, ParentAdmission) (ParentSnapshot, error)
+	Parent(context.Context, TaskID) (ParentSnapshot, error)
+	ResolveMember(context.Context, TaskID) (*TaskBinding, error)
+	ActiveParents(context.Context, *TaskID, int) ([]TaskID, error)
+	SaveTransition(context.Context, ParentTransition) error
+	RequestParentStop(context.Context, TaskID, Epoch) error
+	AppendParentInput(context.Context, TaskBinding, RequestIntent, InputAddRequest) (InputRecord, error)
+	ReadParentInputs(context.Context, TaskBinding) ([]InputRecord, error)
+	ReadReceipts(context.Context, PrincipalID, ReceiptsRequest) (ReceiptsView, error)
+	AcknowledgeReceipt(context.Context, PrincipalID, ReceiptAckRequest) (ConsumerPosition, error)
+}
+
+type ChildExecution struct {
+	Parent    TaskID
+	Authority *ParentSnapshot
+	Child     ChildSnapshot
+	Manifest  IntegrationManifest
+	Frozen    FrozenSpec
+	Control   ParentFence
+	Inputs    []InputRecord
+}
+
+type ChildReport struct {
+	State       string
+	Run         *RunRecord
+	Product     *Product
+	Inputs      InputProgress
+	Explanation Explanation
+	Document    JSONDocument
+}
+
+type ChildBackend interface {
+	PrepareChild(context.Context, ChildExecution) (IntegrationManifest, error)
+	LaunchChild(context.Context, ChildExecution, RunKind) (RunID, error)
+	QueryChild(context.Context, ChildExecution) (ChildReport, error)
+	StopChild(context.Context, ChildExecution) error
+	SyncChildInputs(context.Context, ChildExecution) error
+	SyncChildAcceptance(context.Context, ChildExecution, AcceptanceBinding) error
+	ExportChild(context.Context, ChildExecution) (DependencyProduct, error)
+	ReadChildEvidence(context.Context, ChildExecution, EvidenceRequest) (EvidenceView, error)
+}
+
+type ParentIntegration interface {
+	Integrate(context.Context, ChildExecution) (IntegrationManifest, error)
+	ResolveIntegration(context.Context, ChildExecution, GitOID) (IntegrationManifest, error)
+}

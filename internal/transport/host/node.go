@@ -1,0 +1,111 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+type NodeConfig struct {
+	ID        ports.NodeID
+	Token     string
+	Capacity  int
+	Authority *postgres.Store
+	Boundary  auth.Config
+}
+
+func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, error) {
+	if s.App == nil || !s.App.NodeStore || c.Authority == nil || c.Token == "" || c.Capacity < 1 {
+		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
+	layout := s.Layout
+	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: layout.Home}
+	lease, err := (platform.Locks{}).Acquire(ctx, filepath.Join(filepath.Dir(layout.NodeJournalDB), "service.lock"), false)
+	if err != nil {
+		return nil, err
+	}
+	cleanup := lease.Release
+	parents, err := sqlite.OpenParents(ctx, layout.TasksDB, codec, false)
+	if err != nil {
+		return nil, errors.Join(err, cleanup())
+	}
+	closeNode := func() error { return errors.Join(parents.Close(), cleanup()) }
+	journal, err := sqlite.OpenNode(ctx, layout.NodeJournalDB, codec, false)
+	if err != nil {
+		return nil, errors.Join(err, closeNode())
+	}
+	closeAll := func() error { return errors.Join(journal.Close(), closeNode()) }
+	inspector := platform.Inspector{}
+	process, err := inspector.Identify(ctx, os.Getpid())
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	report, err := Doctor(ctx, layout, false)
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	s.stripLauncherCredentials(c.Boundary.CredentialNames)
+	s.Queries.Repos = c.Boundary.Repositories
+	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
+	for alias := range c.Boundary.Repositories {
+		aliases = append(aliases, alias)
+	}
+	slices.Sort(aliases)
+	observation := func(b ports.NodeBinding) cluster.NodeObserver {
+		return cluster.NodeObserver{Binding: b, Aliases: aliases, Capacity: c.Capacity, Witnesses: s.Local,
+			Runtime: func(ctx context.Context) (ports.RuntimeInstance, error) {
+				now := time.Now().UTC()
+				v := ports.RuntimeInstance{Binding: &b, Process: &process, ObservedAt: &now,
+					Declaration: ports.RuntimeDeclaration{Role: "node", Version: Version, Schema: ports.LocalSchemaVersion,
+						Handover: ports.RuntimeHandoverVersion, Policy: ports.ObserverOnly}, State: ports.ObservationUnknown}
+				obs, err := inspector.Inspect(ctx, process)
+				if err != nil {
+					return v, err
+				}
+				draining, err := s.Local.IsDraining(ctx)
+				if err != nil {
+					return v, err
+				}
+				v.Current = obs.Identity == process && obs.Disposition == ports.ProcessLive
+				if v.Current && !draining {
+					v.State = ports.ObservationWitnessed
+				}
+				return v, nil
+			},
+			Capabilities: func(context.Context) (ports.DoctorReport, error) { return report, nil },
+		}
+	}
+	node, err := cluster.BindNode(ctx, c.Authority.Cluster, c.ID, cluster.NodeDependencies{
+		Authority: c.Authority, Parents: c.Authority, Mirror: parents, Journal: journal, Tasks: s.Local,
+		Launcher: s.App.Launcher, Host: s.Runtime, Git: s.Queries.Git, GitAuthority: c.Authority,
+		LegacyArtifactsDir: filepath.Join(filepath.Dir(layout.NodeJournalDB), "artifacts"),
+		Bundles: cluster.Bundles{Directory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "bundles"),
+			LegacyDirectory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "workflow-bundles"), Locks: platform.Locks{}},
+		Codec: codec, Repositories: c.Boundary.Repositories,
+		Observe: func(ctx context.Context, b ports.NodeBinding) (ports.NodeObservation, error) {
+			return observation(b).Observe(ctx)
+		},
+	})
+	if err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	if err = observation(node.Binding).Bind(ctx, c.Authority, c.Boundary.Repositories, c.Token); err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	s.Node = node
+	s.Runtime.Node = &node.Binding
+	s.NodeRPC = cluster.RPCHandler{Node: node, ControllerToken: c.Token, AllowedHosts: c.Boundary.AllowedHosts,
+		AllowedOrigins: c.Boundary.AllowedOrigins, MaxBodyBytes: c.Boundary.MaxBodyBytes}
+	return closeAll, nil
+}

@@ -1,0 +1,421 @@
+package ports
+
+import (
+	"context"
+	"time"
+)
+
+// RawSpec carries the validated object and its request bytes before new-spec
+// normalization. Historical replay can precede current new-intent validation.
+type SpecSource struct {
+	RepoAlias     RepoAlias
+	LocalRepoPath string // CLI only
+	SpecDirectory string // CLI only
+	Node          *NodeID
+	RawSpec       JSONDocument
+}
+
+type SubmitRequest struct {
+	SpecSource
+	Key        *RequestKey // CLI may omit; network submissions require a key.
+	Foreground bool        // Standalone local CLI only.
+}
+
+type Mutation struct {
+	Target TaskTarget
+	Key    *RequestKey
+}
+
+type ResumeRequest struct {
+	Mutation
+	Foreground           bool
+	LegacyTimeoutSeconds *int64
+}
+
+type RecoverRequest struct {
+	Mutation
+	RunID          RunID
+	RecoveryToken  SHA256
+	EvidenceSHA256 SHA256
+}
+
+type AnswerRequest struct {
+	Mutation
+	QuestionID RequestID
+	Answer     string
+}
+
+type AcceptanceBinding struct {
+	ProductID   ProductID
+	RunID       RunID
+	Generation  Generation
+	InputSHA256 SHA256
+}
+
+type AcceptRequest struct {
+	Mutation
+	Binding *AcceptanceBinding // Required for child/final, forbidden for standalone.
+	Note    []byte             // CLI may read an authorized evidence file.
+}
+
+type ResolveRequest struct {
+	Mutation
+	Commit GitOID
+}
+
+type RecheckRequest struct {
+	TaskID     TaskID
+	ChecksOnly bool
+}
+
+type CleanupRequest struct {
+	TaskID  TaskID
+	Confirm bool
+}
+
+type AskRequest struct {
+	TaskID       TaskID
+	Kind         string
+	Question     string
+	Reason       string
+	Continuation *string
+	PurposeRef   *string
+}
+
+type ReviewerRequest struct {
+	TaskID   TaskID
+	MemberID *string
+	Agent    AgentSelection
+	Evidence *string
+}
+
+type DrainMode string
+
+const (
+	Drain DrainMode = "drain"
+	Open  DrainMode = "open"
+)
+
+type DrainRequest struct {
+	Key  *RequestKey // Optional for trusted local system drain.
+	Mode DrainMode
+}
+
+type SubmissionReceipt struct {
+	Task     TaskBinding
+	RunID    *RunID
+	Command  *CommandID
+	Children []TaskBinding
+	Final    *TaskBinding
+	Detail   JSONDocument // Versioned transport-specific data such as foreground completion.
+}
+
+type ControlReceipt struct {
+	Task    TaskBinding
+	RunID   *RunID
+	Command *CommandID
+	State   EffectState
+	Detail  JSONDocument // Operation-specific retained receipt, codec-owned shape.
+}
+
+type TaskCommands interface {
+	Submit(context.Context, Caller, SubmitRequest) (SubmissionReceipt, error)
+	Stop(context.Context, Caller, Mutation) (ControlReceipt, error)
+	Resume(context.Context, Caller, ResumeRequest) (ControlReceipt, error)
+	Recover(context.Context, Caller, RecoverRequest) (ControlReceipt, error)
+	Answer(context.Context, Caller, AnswerRequest) (ControlReceipt, error)
+	Accept(context.Context, Caller, AcceptRequest) (ControlReceipt, error)
+	Resolve(context.Context, Caller, ResolveRequest) (ControlReceipt, error)
+	InputAdd(context.Context, Caller, InputAddRequest) (InputRecord, error)
+	ReceiptAck(context.Context, Caller, ReceiptAckRequest) (ConsumerPosition, error)
+	Recheck(context.Context, Caller, RecheckRequest) (ControlReceipt, error)
+	Cleanup(context.Context, Caller, CleanupRequest) (ControlReceipt, error)
+	Ask(context.Context, Caller, AskRequest) (Question, error)
+	SetReviewer(context.Context, Caller, ReviewerRequest) (ControlReceipt, error)
+	SetDrain(context.Context, Caller, DrainRequest) (RuntimeReport, error)
+}
+
+type ListRequest struct {
+	Repo          *RepoAlias
+	LocalRepoPath *string // CLI only
+	ParentTaskID  *TaskID
+	Node          *NodeID
+	Cursor        *TaskID
+	Limit         *int
+}
+
+type TaskList struct {
+	Tasks      []TaskSummary
+	NextCursor *TaskID
+	HasMore    bool
+}
+
+type StatusRequest struct {
+	Target       TaskTarget
+	CheckHistory bool
+	Commands     InputPage
+	// Set by the authorized host, never by public status request parsing.
+	IncludeRecovery bool `json:",omitempty"`
+}
+
+type DiffRequest struct {
+	Target TaskTarget
+	Stat   bool
+}
+
+type TraceRequest struct {
+	Target TaskTarget
+	Cursor *EventID
+	Limit  *int
+}
+
+// Nil paging input selects legacy recent-200. The codec emits page metadata
+// only for an explicit cursor or limit. The event ID is scoped to the task.
+type TraceView struct {
+	TaskID     TaskID `json:",omitempty"`
+	RunID      *RunID
+	Execution  *ExecutionView
+	Events     []Event
+	Paginated  bool
+	NextCursor *EventID
+	HasMore    bool
+}
+
+type ReviewsRequest struct {
+	Target   TaskTarget
+	GroupID  *int64
+	ReviewID *int64
+	MemberID *string
+	Section  *ReviewSection
+	Page     InputPage
+}
+
+type ReviewSection string
+
+const (
+	ReviewGroups               ReviewSection = "groups"
+	ReviewMembers              ReviewSection = "members"
+	ReviewFindings             ReviewSection = "findings"
+	ReviewCheckedItems         ReviewSection = "checked_items"
+	ReviewResidualRisks        ReviewSection = "residual_risks"
+	ReviewLegacy               ReviewSection = "legacy"
+	ReviewResponses            ReviewSection = "responses"
+	ReviewRevisedFindings      ReviewSection = "revised_findings"
+	ReviewRevisedCheckedItems  ReviewSection = "revised_checked_items"
+	ReviewRevisedResidualRisks ReviewSection = "revised_residual_risks"
+)
+
+type ReviewPage struct {
+	Section    ReviewSection
+	Items      []JSONDocument // Section-specific groups/findings/response DTOs from verification.
+	NextCursor *int64
+	HasMore    bool
+	Total      *int64       `json:"-"` // Task-scoped total for the selected historical section.
+	Metadata   JSONDocument `json:"-"` // Legacy receipt fields from the same read transaction.
+}
+
+type EvidenceSection string
+
+const (
+	EvidenceManifest  EvidenceSection = "manifest"
+	EvidenceHistory   EvidenceSection = "history"
+	EvidenceSpec      EvidenceSection = "spec"
+	EvidenceExecution EvidenceSection = "execution"
+	EvidenceDiff      EvidenceSection = "diff"
+	EvidenceReviews   EvidenceSection = "reviews"
+	EvidenceTrace     EvidenceSection = "trace"
+	EvidenceRuntime   EvidenceSection = "runtime"
+	EvidenceUsage     EvidenceSection = "usage"
+	EvidenceIncidents EvidenceSection = "incidents"
+)
+
+type EvidenceRequest struct {
+	Target        TaskTarget
+	Section       *EvidenceSection
+	Cursor        *int64
+	Limit         *int
+	Stat          bool
+	CheckHistory  bool
+	GroupID       *int64
+	ReviewID      *int64
+	MemberID      *string
+	ReviewSection *ReviewSection
+}
+
+type EvidenceView struct {
+	Target   TaskBinding
+	Section  EvidenceSection
+	Document JSONDocument // The existing per-section shape plus additive fields.
+}
+
+type InboxRequest struct {
+	Target *TaskTarget // nil is the trusted local global inbox.
+	Page   InputPage
+}
+
+type TaskState string
+type RunState string
+
+type TaskSummary struct {
+	Task    TaskBinding
+	State   TaskState
+	Blocker *ErrorCode
+	Updated time.Time
+}
+
+type StatusView struct {
+	Task            TaskSummary
+	Run             *RunRecord
+	Commands        Page[CommandRecord]
+	ParentCommands  *Page[ParentCommand]
+	Execution       ExecutionView
+	Checks          []CheckReceipt
+	Criteria        []CriterionEvidence
+	Review          *ReviewReceipt
+	Parent          *ParentSnapshot
+	NodeObservation *NodeObservation
+	Document        JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
+}
+
+type WorkflowRunObservation struct {
+	LaunchPending       bool
+	ExecutorLive        bool
+	ChildCleanupPending bool
+	Owner               *RuntimeInstance
+	Input               map[string]any
+	RuntimeEvidence     JSONDocument
+}
+
+type ExecutionView struct {
+	Policy      string
+	Source      string
+	At          *time.Time
+	Current     bool
+	Activity    Observation
+	Inputs      InputProgress
+	Handoff     *Handoff
+	Explanation Explanation
+}
+
+type Explanation struct {
+	State        string
+	Reason       string
+	Phase        string
+	NextActions  []ActionHint
+	Dependencies []DependencyExplanation
+	Evidence     []EventRef
+}
+
+type ActionHint struct {
+	Operation Operation
+	Reason    string
+	Target    TaskTarget
+}
+
+type DependencyExplanation struct {
+	TaskID TaskID
+	State  string
+	Reason string
+}
+
+type TaskQueries interface {
+	Repositories(context.Context, Caller) ([]RepoAlias, error)
+	Validate(context.Context, Caller, SpecSource) (ValidationReceipt, error)
+	List(context.Context, Caller, ListRequest) (TaskList, error)
+	Status(context.Context, Caller, StatusRequest) (StatusView, error)
+	Diff(context.Context, Caller, DiffRequest) (DiffView, error)
+	Trace(context.Context, Caller, TraceRequest) (TraceView, error)
+	Reviews(context.Context, Caller, ReviewsRequest) (ReviewPage, error)
+	Evidence(context.Context, Caller, EvidenceRequest) (EvidenceView, error)
+	Inbox(context.Context, Caller, InboxRequest) (Page[Question], error)
+	InputList(context.Context, Caller, InputListRequest) (InputListView, error)
+	Receipts(context.Context, Caller, ReceiptsRequest) (ReceiptsView, error)
+	Binding(context.Context, Caller, TaskID) (AgentBinding, error)
+	RuntimeStatus(context.Context, Caller) (RuntimeReport, error)
+	Nodes(context.Context, Caller) ([]NodeObservation, error)
+	Artifact(context.Context, Caller, TaskID) (ArtifactManifest, error)
+	ArtifactRead(context.Context, Caller, ArtifactReadRequest) (ArtifactChunk, error)
+}
+
+type AgentBinding struct {
+	TaskID   TaskID
+	Worker   AgentSelection
+	Reviewer *ReviewerConfig
+	Origin   SubmissionOrigin
+}
+
+type SubmissionOrigin struct {
+	Kind           string
+	SessionID      *string
+	OriginalModel  *string
+	OriginalEffort *string
+}
+
+type Question struct {
+	ID           RequestID
+	TaskID       TaskID
+	RunID        *RunID
+	Kind         string
+	Text         string
+	Reason       string
+	State        string
+	Continuation *string
+	PurposeRef   *string
+	Answer       *string
+	OpenedAt     time.Time
+	ResolvedAt   *time.Time
+}
+
+type Operation string
+
+const (
+	OpRuntimeStatus Operation = "runtime_status"
+	OpRuntimeDrain  Operation = "runtime_drain"
+	OpRepositories  Operation = "repositories"
+	OpValidate      Operation = "validate"
+	OpSubmit        Operation = "submit"
+	OpList          Operation = "list"
+	OpStatus        Operation = "status"
+	OpDiff          Operation = "diff"
+	OpReviews       Operation = "reviews"
+	OpTrace         Operation = "trace"
+	OpStop          Operation = "stop"
+	OpRecover       Operation = "recover"
+	OpResume        Operation = "resume"
+	OpInputAdd      Operation = "input_add"
+	OpInputList     Operation = "input_list"
+	OpReceipts      Operation = "receipts"
+	OpReceiptAck    Operation = "receipt_ack"
+	OpInbox         Operation = "inbox"
+	OpAnswer        Operation = "answer"
+	OpAccept        Operation = "accept"
+	OpResolve       Operation = "resolve"
+	OpEvidence      Operation = "evidence"
+	OpNodes         Operation = "nodes"
+	OpArtifact      Operation = "artifact"
+	OpArtifactRead  Operation = "artifact_read"
+	OpRecheck       Operation = "recheck"
+	OpCleanup       Operation = "cleanup"
+	OpAsk           Operation = "ask"
+	OpSetReviewer   Operation = "set_reviewer"
+	OpBinding       Operation = "binding"
+)
+
+type HealthView struct {
+	Authority Authority
+	Cluster   *ClusterID
+	Schema    *int
+	Database  string
+	Status    string
+}
+
+type ServiceHealth interface {
+	Health(context.Context, Caller) (HealthView, error)
+}
+
+type ValidationReceipt struct {
+	Spec    *FrozenSpec
+	Parent  *ParentDefinition
+	Preview JSONDocument // Existing authorized preview per surface and topology.
+}

@@ -1,0 +1,322 @@
+package contract
+
+import (
+	"maps"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+const TracePageLimit = 20
+
+type OperationDescription struct {
+	Operation   ports.Operation
+	Scope       ports.Scope
+	Mutation    bool
+	Description string
+	Schema      ports.JSONDocument
+}
+
+type operation struct {
+	op          ports.Operation
+	scope       ports.Scope
+	mutation    bool
+	description string
+	properties  object
+	required    []string
+}
+
+func op(id ports.Operation, scope ports.Scope, mutation bool, description string, properties object, required ...string) operation {
+	if properties == nil {
+		properties = object{}
+	}
+	if required == nil {
+		required = []string{}
+	}
+	return operation{id, scope, mutation, description, properties, required}
+}
+
+func combine(objects ...object) object {
+	out := object{}
+	for _, obj := range objects {
+		maps.Copy(out, obj)
+	}
+	return out
+}
+
+func schema(properties object, required ...string) object {
+	if required == nil {
+		required = []string{}
+	}
+	return object{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+}
+
+func stringRule(minimum, maximum int, pattern string) object {
+	rule := object{"type": "string", "minLength": minimum, "maxLength": maximum}
+	if pattern != "" {
+		rule["pattern"] = pattern
+	}
+	return rule
+}
+
+func intRule(low, high int64) object {
+	return object{"type": "integer", "minimum": low, "maximum": high}
+}
+
+func arrayRule(item object, minItems, maxItems int) object {
+	return object{"type": "array", "items": item, "minItems": minItems, "maxItems": maxItems}
+}
+
+func choice(items ...string) object { return object{"type": "string", "enum": items} }
+func pattern(s string) string       { return "^" + s + "$" }
+
+var (
+	booleanRule       = object{"type": "boolean"}
+	taskIDRule        = stringRule(0, 37, pattern(`task-[0-9a-f]{32}`))
+	runIDRule         = stringRule(0, 36, pattern(`run-[0-9a-f]{32}`))
+	keyRule           = stringRule(0, 128, pattern(keyPattern))
+	memberRule        = stringRule(0, 128, pattern(tokenPattern))
+	shaRule           = stringRule(1, 64, pattern(`[0-9a-f]{64}`))
+	commitRule        = stringRule(1, 64, pattern(oidPattern))
+	aliasRule         = stringRule(1, 64, pattern(aliasPattern))
+	legacyTimeoutRule = combine(intRule(0, math.MaxInt64), object{"deprecated": true,
+		"description": "Optional historical value. ATO task execution has no deadline."})
+	reviewSections = []string{"groups", "members", "findings", "checked_items", "residual_risks", "legacy", "responses",
+		"revised_findings", "revised_checked_items", "revised_residual_risks"}
+)
+
+var networkOperations = operationTable()
+
+func operationTable() []operation {
+	task := object{"task_id": taskIDRule}
+	child := combine(task, object{"child_task_id": taskIDRule})
+	mut := combine(child, object{"request_id": keyRule})
+	page := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, 100)}
+	tracePage := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, TracePageLimit)}
+	reviewIDs := object{"group_id": intRule(1, math.MaxInt64), "review_id": intRule(1, math.MaxInt64), "member_id": memberRule}
+	material := combine(schema(object{"path": boundedRule(512), "commit": commitRule}), object{"minProperties": 1})
+	read, control, human, maintain := ports.ScopeRead, ports.ScopeControl, ports.ScopeHuman, ports.ScopeMaintain
+	return []operation{
+		op(ports.OpRuntimeStatus, maintain, false, "Read witnessed service identity, compatibility and drain inventory.", nil),
+		op(ports.OpRuntimeDrain, maintain, true, "Persist a runtime admission drain or reopen admission.",
+			object{"mode": choice("drain", "open"), "request_id": keyRule}, "mode", "request_id"),
+		op(ports.OpRepositories, read, false, "List repository aliases available to this principal.", nil),
+		op(ports.OpValidate, control, false, "Validate an inline spec naming an allowed repository alias.",
+			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}}, "repo", "spec"),
+		op(ports.OpSubmit, control, true, "Submit asynchronously. Poll status for task and evidence.",
+			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}, "request_id": keyRule}, "repo", "spec", "request_id"),
+		op(ports.OpList, read, false, "List authorized standalone tasks, parents and children.",
+			object{"repo": stringRule(1, 8192, ""), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
+		op(ports.OpStatus, read, false, "Read task execution, checks, reviewer, STOP and Git finalization facts.",
+			combine(child, object{"check_history": booleanRule}), "task_id"),
+		op(ports.OpDiff, read, false, "Read bounded task changes.", combine(child, object{"stat": booleanRule}), "task_id"),
+		op(ports.OpReviews, read, false, "Read paginated review history and cross-review responses.",
+			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
+		op(ports.OpTrace, read, false, "Read recent task events or page forward by task event ID.",
+			combine(child, tracePage), "task_id"),
+		op(ports.OpStop, control, true, "Request durable STOP.", combine(task, object{"request_id": keyRule}), "task_id", "request_id"),
+		op(ports.OpRecover, human, true, "Record a human reconciliation of unknown execution or input delivery.",
+			combine(mut, object{"run_id": runIDRule, "recovery_token": shaRule, "evidence_sha256": shaRule}),
+			"task_id", "request_id", "run_id", "recovery_token", "evidence_sha256"),
+		op(ports.OpResume, control, true, "Resume an eligible task or retry verified Git publication.",
+			combine(mut, object{"timeout_seconds": legacyTimeoutRule}), "task_id", "request_id"),
+		op(ports.OpInputAdd, control, true, "Persist bounded task material.",
+			combine(mut, object{"text": boundedRule(8192), "materials": arrayRule(material, 0, 8), "source_ref": sourceReferenceSchema()}),
+			"task_id", "request_id", "text"),
+		op(ports.OpInputList, read, false, "Read ordered task input records.", combine(child, page), "task_id"),
+		op(ports.OpReceipts, read, false, "Read a parent receipt page.",
+			combine(task, page, object{"consumer": keyRule}), "task_id", "consumer"),
+		op(ports.OpReceiptAck, control, true, "Acknowledge a parent receipt cursor for this consumer.",
+			combine(task, object{"consumer": keyRule, "request_id": keyRule,
+				"cursor": intRule(1, math.MaxInt64), "receipt_id": stringRule(1, 72, pattern(`receipt-[0-9a-f]{64}`))}),
+			"task_id", "consumer", "request_id", "cursor", "receipt_id"),
+		op(ports.OpInbox, read, false, "Read open human questions for one allowed task.", combine(child, page), "task_id"),
+		op(ports.OpAnswer, human, true, "Record an explicit human answer.",
+			combine(mut, object{"question_id": stringRule(0, 40, pattern(`request-[0-9a-f]{32}`)), "answer": stringRule(1, 8192, "")}),
+			"task_id", "question_id", "answer", "request_id"),
+		op(ports.OpAccept, human, true, "Record human acceptance for the bound product.",
+			combine(mut, object{"evidence": boundedRule(8192), "product_id": stringRule(1, 72, pattern(`product-[0-9a-f]{64}`)),
+				"run_id": runIDRule, "generation": intRule(0, 16), "input_sha256": shaRule}), "task_id", "request_id"),
+		op(ports.OpResolve, control, true, "Record the exact resolved integration commit.",
+			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
+		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
+			combine(child, tracePage, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
+				"reviews", "trace", "runtime", "usage", "incidents", "verification_plan", "dependency_preview"),
+				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule}), "task_id"),
+	}
+}
+
+func sourceReferenceSchema() object {
+	return schema(object{"version": intRule(1, 1), "system": boundedRule(64), "project": boundedRule(256),
+		"scope": boundedRule(64), "locator": boundedRule(1024), "checksum": boundedRule(128),
+		"applicability": boundedRule(256), "witness": boundedRule(256), "excerpt_sha256": shaRule},
+		"version", "system", "project", "scope", "locator", "checksum", "applicability", "witness", "excerpt_sha256")
+}
+
+func operationSet(cluster bool) []operation {
+	if !cluster {
+		return networkOperations
+	}
+	return append(slices.Clone(networkOperations),
+		op(ports.OpNodes, ports.ScopeRead, false, "List execution nodes available to this principal.", nil),
+		op(ports.OpArtifact, ports.ScopeRead, false, "Export an idle task's complete binary patch and manifest.",
+			object{"task_id": taskIDRule}, "task_id"),
+		op(ports.OpArtifactRead, ports.ScopeRead, false, "Read a bounded artifact chunk.",
+			object{"task_id": taskIDRule, "artifact_id": shaRule, "offset": intRule(0, MaxParentBytes)}, "task_id", "artifact_id"))
+}
+
+func operationProperties(entry operation, cluster bool) object {
+	props := maps.Clone(entry.properties)
+	if cluster {
+		switch entry.op {
+		case ports.OpValidate, ports.OpSubmit, ports.OpList:
+			props["node"] = aliasRule
+		case ports.OpStatus:
+			props["command_cursor"], props["command_limit"] = intRule(0, math.MaxInt64), intRule(1, 100)
+		}
+	}
+	return props
+}
+
+// Operations returns shared discovery facts. The transport owns routing,
+// topology-specific CLI-only operations and the REST/MCP protocol envelopes.
+func Operations(cluster, mcp bool) ([]OperationDescription, error) {
+	entries := operationSet(cluster)
+	out := make([]OperationDescription, 0, len(entries))
+	for _, entry := range entries {
+		props := operationProperties(entry, cluster)
+		var variants []object
+		if entry.op == ports.OpValidate || entry.op == ports.OpSubmit {
+			submission := submissionSchema(cluster)
+			props["spec"] = submission
+			if cluster {
+				specVariants := submission["oneOf"].([]object)
+				variants = []object{
+					{"required": []string{"node"}, "properties": object{"spec": specVariants[0]}},
+					{"not": object{"required": []string{"node"}}, "properties": object{"spec": specVariants[1]}},
+				}
+			}
+			if mcp {
+				props["repo"] = aliasRule
+			}
+		}
+		shape := schema(props, entry.required...)
+		if variants != nil {
+			shape["oneOf"] = variants
+		}
+		doc, err := Encode(shape)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, OperationDescription{entry.op, entry.scope, entry.mutation, entry.description, doc})
+	}
+	return out, nil
+}
+
+// ValidateArguments is intentionally shallow. In particular an admitted
+// request can replay before newer nested spec constraints are evaluated.
+func ValidateArguments(operationID ports.Operation, args ports.JSONDocument, cluster bool) (ports.JSONDocument, error) {
+	var entry operation
+	for _, candidate := range operationSet(cluster) {
+		if candidate.op == operationID {
+			entry = candidate
+			break
+		}
+	}
+	if entry.properties == nil {
+		return nil, Error(ports.ErrNotFound, nil)
+	}
+	properties := operationProperties(entry, cluster)
+	raw, err := parseObject(args, ports.ErrUsage)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range entry.required {
+		if _, exists := raw[key]; !exists {
+			return nil, Error(ports.ErrUsage, nil)
+		}
+	}
+	for key, value := range raw {
+		rule, _ := properties[key].(object)
+		if !validArgument(value, rule) {
+			return nil, Error(ports.ErrUsage, nil)
+		}
+	}
+	switch operationID {
+	case ports.OpStatus:
+		raw["check_history"] = fallback(raw, "check_history", false)
+	case ports.OpDiff:
+		raw["stat"] = fallback(raw, "stat", false)
+	case ports.OpInputAdd:
+		raw["materials"] = fallback(raw, "materials", []any{})
+	}
+	return Encode(raw)
+}
+
+func validArgument(value any, rule object) bool {
+	switch rule["type"] {
+	case "string":
+		s, ok := value.(string)
+		if !ok {
+			return false
+		}
+		minimum, _ := fallback(rule, "minLength", 0).(int)
+		maximum, _ := fallback(rule, "maxLength", 8192).(int)
+		if !validChars(s, minimum, maximum) {
+			return false
+		}
+		if items, ok := rule["enum"].([]string); ok {
+			return slices.Contains(items, s)
+		}
+		if p, _ := rule["pattern"].(string); p != "" && p != nonblankPattern {
+			match, err := regexp.MatchString(p, s)
+			return err == nil && match
+		}
+		return true
+	case "integer":
+		minimum, _ := rule["minimum"].(int64)
+		maximum, _ := rule["maximum"].(int64)
+		_, ok := inRange(value, minimum, maximum)
+		return ok
+	case "boolean":
+		_, ok := value.(bool)
+		return ok
+	case "array":
+		_, ok := value.([]any)
+		return ok
+	case "object":
+		_, ok := value.(object)
+		return ok
+	default:
+		return false
+	}
+}
+
+func ValidateSourceReference(doc ports.JSONDocument) (*ports.SourceRef, error) {
+	raw, err := parseObject(doc, ports.ErrUsage)
+	if err != nil {
+		return nil, err
+	}
+	shape := sourceReferenceSchema()
+	required := shape["required"].([]string)
+	properties := shape["properties"].(object)
+	bad := Error(ports.ErrUsage, nil)
+	if !hasFields(raw, required, nil) {
+		return nil, bad
+	}
+	for _, key := range required {
+		if !validArgument(raw[key], properties[key].(object)) {
+			return nil, bad
+		}
+		if text, ok := raw[key].(string); ok && strings.TrimFunc(text, whitespace) == "" {
+			return nil, bad
+		}
+	}
+	return &ports.SourceRef{Version: 1, System: raw["system"].(string), Project: raw["project"].(string),
+		Scope: raw["scope"].(string), Locator: raw["locator"].(string), Checksum: raw["checksum"].(string),
+		Applicability: raw["applicability"].(string), Witness: raw["witness"].(string),
+		ExcerptSHA256: ports.SHA256(raw["excerpt_sha256"].(string))}, nil
+}

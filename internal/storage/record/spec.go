@@ -1,0 +1,138 @@
+package record
+
+import (
+	"encoding/json"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+type agentWire struct {
+	Kind      ports.ProviderKind    `json:"kind"`
+	Model     *string               `json:"model"`
+	Effort    *string               `json:"effort"`
+	Transport ports.WorkerTransport `json:"transport"`
+}
+
+func (a agentWire) agent() ports.AgentSelection {
+	return ports.AgentSelection{Kind: a.Kind, Model: a.Model, Effort: a.Effort, Transport: a.Transport}
+}
+
+func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID, digest ports.SHA256, raw json.RawMessage) (ports.FrozenSpec, error) {
+	var w struct {
+		Base     ports.GitOID `json:"base_ref"`
+		BaseTree ports.GitOID `json:"base_tree"`
+		Version  int          `json:"schema_version"`
+		Worker   struct {
+			Objective     string
+			Scope         string
+			Authorization string
+			Agent         agentWire
+			Model         *string
+			Sandbox       ports.SandboxMode
+			MaxAttempts   int    `json:"max_attempts"`
+			MaxNoProgress *int   `json:"max_no_progress_rounds"`
+			Timeout       *int64 `json:"timeout_seconds"`
+			Commit        bool   `json:"commit_on_completion"`
+			Acceptance    []ports.Criterion
+			Permissions   struct {
+				Network *bool    `json:"network_access"`
+				Roots   []string `json:"writable_roots"`
+			}
+		} `json:"worker_contract"`
+		Worktree struct {
+			Links []string `json:"shared_env_links"`
+		}
+		Guardrails struct {
+			Protected []string `json:"protected_paths"`
+			Forbid    []string `json:"forbid_delete_paths"`
+		}
+		Reviewer json.RawMessage
+	}
+	out := ports.FrozenSpec{Document: raw, Repo: repo, Base: base, Digest: digest}
+	if e := json.Unmarshal(raw, &w); e != nil {
+		return out, Error(ports.ErrStateCorrupt)
+	}
+	if w.Base != "" {
+		if base != "" && base != w.Base {
+			return out, Error(ports.ErrBindingChanged)
+		}
+		out.Base = w.Base
+	}
+	out.BaseTree = w.BaseTree
+	out.Legacy = w.Version != 1 || w.Worker.Timeout != nil
+	out.Contract = ports.WorkerContract{Objective: w.Worker.Objective, Scope: w.Worker.Scope, Authorization: w.Worker.Authorization,
+		Agent: w.Worker.Agent.agent(), LegacyModel: w.Worker.Model, Sandbox: ports.SandboxPolicy{Mode: w.Worker.Sandbox,
+			NetworkAccess: w.Worker.Permissions.Network, WritableRoots: w.Worker.Permissions.Roots},
+		Acceptance: w.Worker.Acceptance, CommitOnCompletion: w.Worker.Commit, MaxAttempts: w.Worker.MaxAttempts,
+		MaxNoProgress: w.Worker.MaxNoProgress, LegacyTimeoutSeconds: w.Worker.Timeout}
+	if out.Contract.Agent.Transport == "" {
+		out.Contract.Agent.Transport = ports.WorkerBatch
+	}
+	out.Guardrails = ports.Guardrails{ProtectedPaths: w.Guardrails.Protected, ForbidDeletePaths: w.Guardrails.Forbid}
+	out.SharedEnvironmentLinks = w.Worktree.Links
+	var e error
+	if len(w.Reviewer) > 0 && string(w.Reviewer) != "null" {
+		out.Reviewer, e = Reviewer(codec, w.Reviewer)
+	}
+	return out, e
+}
+
+func Reviewer(codec ports.ContractCodec, d json.RawMessage) (*ports.ReviewerConfig, error) {
+	type member struct {
+		ID        string
+		Agent     agentWire
+		Kind      ports.ProviderKind
+		Allowed   []ports.ProviderKind `json:"allowed_kinds"`
+		Session   string               `json:"session_mode"`
+		Checklist []string
+		Timeout   *int64 `json:"timeout_seconds"`
+	}
+	var w struct {
+		member
+		Max         int  `json:"max_review_rounds"`
+		Cross       bool `json:"cross_review"`
+		Assessments bool `json:"assessments_required"`
+		DesignDocs  []struct {
+			Path   string
+			Digest ports.SHA256 `json:"sha256"`
+		} `json:"design_docs"`
+		Members []json.RawMessage
+	}
+	if e := json.Unmarshal(d, &w); e != nil {
+		return nil, Error(ports.ErrStateCorrupt)
+	}
+	r := &ports.ReviewerConfig{Agent: w.Agent.agent(), AllowedKinds: w.Allowed, SessionMode: w.Session, MaxRounds: w.Max, Checklist: w.Checklist,
+		CrossReview: w.Cross, AssessmentRequired: w.Assessments, LegacyTimeoutSeconds: w.Timeout, Document: d}
+	if r.Agent.Kind == "" {
+		r.Agent.Kind = w.Kind
+	}
+	if codec != nil {
+		p, e := codec.CanonicalJSON(d)
+		if e != nil {
+			return nil, e
+		}
+		r.Digest = Digest(p)
+	}
+	for _, doc := range w.DesignDocs {
+		r.DesignDocs = append(r.DesignDocs, ports.FrozenDesignDoc{Path: doc.Path, Digest: doc.Digest})
+	}
+	for _, raw := range w.Members {
+		var m member
+		if e := json.Unmarshal(raw, &m); e != nil {
+			return nil, Error(ports.ErrStateCorrupt)
+		}
+		v := ports.ReviewMemberConfig{ID: m.ID, Agent: m.Agent.agent(), AllowedKinds: m.Allowed, SessionMode: m.Session, Checklist: m.Checklist, LegacyTimeoutSeconds: m.Timeout}
+		if v.Agent.Kind == "" {
+			v.Agent.Kind = m.Kind
+		}
+		if codec != nil {
+			p, e := codec.CanonicalJSON(raw)
+			if e != nil {
+				return nil, e
+			}
+			v.ConfigSHA = Digest(p)
+		}
+		r.Members = append(r.Members, v)
+	}
+	return r, nil
+}

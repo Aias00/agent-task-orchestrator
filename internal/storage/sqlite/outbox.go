@@ -1,0 +1,472 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+var _ ports.Outbox = (*Local)(nil)
+
+const claimLifetime = 60 * time.Second
+
+var queueUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+const noticeSelect = `SELECT n.id,n.dedupe_key,n.task_id,n.kind,n.target_session,n.body,n.state,n.receipt_id,n.error,n.updated_at,
+	n.delivery_json,t.origin_kind,t.origin_session_id,t.repo_root,t.repo_key
+	FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.delivery_json IS NOT NULL`
+
+type delivery struct {
+	Claim   string       `json:"claim,omitempty"`
+	Attempt string       `json:"attempt,omitempty"`
+	Binding ports.SHA256 `json:"binding,omitempty"`
+}
+
+type noticeRow struct {
+	ports.Notification
+	delivery *delivery
+}
+
+func scanNotice(row scanner) (noticeRow, error) {
+	var n noticeRow
+	var updated float64
+	var doc string
+	if err := row.Scan(&n.ID, &n.DedupeKey, &n.TaskID, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &updated, &doc,
+		&n.Origin.Kind, &n.Origin.SessionID, &n.Repository.Root, &n.Repository.Key); err != nil {
+		return n, err
+	}
+	n.UpdatedAt = record.Time(updated)
+	var err error
+	n.delivery, err = record.Decode[*delivery](doc)
+	if n.State == ports.NoticeClaimed {
+		n.ReceiptID = nil
+	}
+	return n, err
+}
+
+func noticeByID(ctx context.Context, tx *sql.Tx, id ports.NoticeID) (*noticeRow, error) {
+	n, err := scanNotice(tx.QueryRowContext(ctx, noticeSelect+" AND n.id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &n, err
+}
+
+func knownNotice(kind ports.NoticeKind) bool {
+	switch kind {
+	case ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
+		return true
+	}
+	return false
+}
+
+func sameNotice(x, y ports.Notification) bool {
+	return x.ID == y.ID && x.DedupeKey == y.DedupeKey && x.TaskID == y.TaskID && x.Kind == y.Kind && x.Body == y.Body && record.Equal(x.Target, y.Target)
+}
+
+func (s *Local) noticeBinding(n noticeRow) (ports.SHA256, error) {
+	if s.codec == nil {
+		return "", record.Error(ports.ErrInvalidJSON)
+	}
+	data, err := record.JSON([]any{n.ID, n.TaskID, n.Kind, n.DedupeKey, n.Target, n.Body, n.Origin.Kind, n.Origin.SessionID, n.Repository.Root, n.Repository.Key})
+	if err != nil {
+		return "", err
+	}
+	canon, err := s.codec.CanonicalJSON(record.Document(data))
+	if err != nil {
+		return "", err
+	}
+	return record.Digest(canon), nil
+}
+
+func insertNotice(ctx context.Context, tx *sql.Tx, n ports.Notification) error {
+	if !knownNotice(n.Kind) || n.DedupeKey == "" || n.TaskID == "" {
+		return record.Error(ports.ErrUsage)
+	}
+	if n.State == "" {
+		n.State = ports.NoticePending
+	}
+	switch n.State {
+	case ports.NoticePending, ports.NoticeMuted, ports.NoticeCancelled, ports.NoticeUnsupported:
+	default:
+		return record.Error(ports.ErrUsage)
+	}
+	if n.ID == "" {
+		id, err := record.ID("notice")
+		if err != nil {
+			return err
+		}
+		n.ID = ports.NoticeID(id)
+	}
+	now := record.Now()
+	_, err := tx.ExecContext(ctx, `INSERT INTO notifications(id,dedupe_key,task_id,kind,target_session,body,state,error,created_at,updated_at,delivery_json)
+		VALUES(?,?,?,?,?,?,?,?,?,?,'{}') ON CONFLICT(dedupe_key) DO NOTHING`, n.ID, n.DedupeKey, n.TaskID, n.Kind, n.Target, n.Body, n.State, n.Reason, now, now)
+	if err != nil {
+		return err
+	}
+	var task ports.TaskID
+	var kind ports.NoticeKind
+	var target *string
+	var body string
+	if err = tx.QueryRowContext(ctx, "SELECT task_id,kind,target_session,body FROM notifications WHERE dedupe_key=?", n.DedupeKey).Scan(&task, &kind, &target, &body); err != nil {
+		return err
+	}
+	if task != n.TaskID || kind != n.Kind || body != n.Body || !record.Equal(target, n.Target) {
+		return record.Error(ports.ErrRequestConflict)
+	}
+	return nil
+}
+
+func (s *Local) Enqueue(ctx context.Context, n ports.Notification) error {
+	return s.write(ctx, func(tx *sql.Tx) error { return insertNotice(ctx, tx, n) })
+}
+
+func (s *Local) Pending(ctx context.Context) (out []ports.Notification, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		rows, e := readRows(ctx, tx, scanNotice, noticeSelect+` AND t.origin_kind<>'workflow' AND
+			(n.state='pending' OR (n.state='claimed' AND n.updated_at<?)) ORDER BY n.created_at,n.rowid`, record.Now()-claimLifetime.Seconds())
+		for _, row := range rows {
+			out = append(out, row.Notification)
+		}
+		return e
+	})
+	return
+}
+
+func (s *Local) Claim(ctx context.Context, n ports.Notification) (out *ports.NoticeClaim, err error) {
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		now := time.Now()
+		row, e := noticeByID(ctx, tx, n.ID)
+		if e != nil {
+			return e
+		}
+		if row == nil || !sameNotice(n, row.Notification) || row.Origin.Kind == "workflow" || !knownNotice(row.Kind) {
+			return nil
+		}
+		if row.State != ports.NoticePending && !(row.State == ports.NoticeClaimed && now.After(row.UpdatedAt.Add(claimLifetime))) {
+			return nil
+		}
+		token, e := record.ID("claim")
+		if e != nil {
+			return e
+		}
+		binding, e := s.noticeBinding(*row)
+		if e != nil {
+			return e
+		}
+		doc, e := record.JSON(delivery{Claim: token, Binding: binding})
+		if e != nil {
+			return e
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='claimed',receipt_id=NULL,error=NULL,updated_at=?,delivery_json=? WHERE id=? AND state=?`,
+			record.Unix(now), doc, n.ID, row.State); e != nil {
+			return e
+		}
+		row.State = ports.NoticeClaimed
+		row.UpdatedAt = now
+		row.ReceiptID = nil
+		row.Reason = nil
+		out = &ports.NoticeClaim{Notice: row.Notification, Token: token, Binding: binding, ExpiresAt: now.Add(claimLifetime)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return
+}
+
+func (s *Local) validClaim(row *noticeRow, c ports.NoticeClaim, now time.Time) (bool, error) {
+	if row == nil || row.State != ports.NoticeClaimed || row.delivery == nil || !sameNotice(c.Notice, row.Notification) || c.Token == "" ||
+		now.After(row.UpdatedAt.Add(claimLifetime)) {
+		return false, nil
+	}
+	binding, err := s.noticeBinding(*row)
+	return *row.delivery == (delivery{Claim: c.Token, Binding: c.Binding}) && c.Binding == binding, err
+}
+
+func (s *Local) Begin(ctx context.Context, c ports.NoticeClaim, w *ports.ParentNoticeWitness) (out *ports.NoticeAttempt, err error) {
+	if parentException(c.Notice.Kind) {
+		found := false
+		err = s.withParentNotice(ctx, c.Notice.TaskID, func(p record.Parent, child ports.ChildSnapshot) error {
+			found = true
+			target := parentNoticeTarget(p)
+			if target == nil || !record.Equal(target, c.Notice.Target) {
+				return s.cancelParentException(ctx, c)
+			}
+			var e error
+			out, e = s.beginNotice(ctx, c, nil, func(tx *sql.Tx) (bool, error) {
+				key, err := s.exceptionKey(ctx, tx, p, child, c.Notice.Kind)
+				return key != "" && key == c.Notice.DedupeKey, err
+			})
+			return e
+		})
+		if err == nil && !found {
+			err = s.cancelParentException(ctx, c)
+		}
+		return
+	}
+	if c.Notice.Kind != ports.NoticeParent {
+		return s.beginNotice(ctx, c, nil, nil)
+	}
+	if w == nil || w.ParentID == "" || w.FinalID != c.Notice.TaskID || c.Notice.Target == nil || *c.Notice.Target != w.Target ||
+		c.Notice.DedupeKey != "task-completed:"+string(w.ParentID)+":"+string(w.Commit) {
+		return nil, record.Error(ports.ErrBindingChanged)
+	}
+	parents, e := OpenParents(ctx, s.path, s.codec, false)
+	if e != nil {
+		return nil, e
+	}
+	defer parents.Close()
+	l, e := parents.AcquireParentLease(ctx, w.ParentID, false)
+	if e != nil {
+		return nil, e
+	}
+	defer l.Release()
+	err = parents.write(ctx, func(tx *sql.Tx) error {
+		p, e := parents.parent(ctx, tx, w.ParentID)
+		if e != nil {
+			return e
+		}
+		source := record.Get[[]*string](p.State, "origin")
+		product := record.Get[record.Object](p.State, "product")
+		if p.Mirror || p.Backend != "local" || p.Stop || p.Status != "completed" || p.Final.Task.ID != w.FinalID || p.Epoch != w.Epoch || p.Final.State != "passed" || p.Final.Artifact == nil || p.Final.Artifact.Commit != w.Commit ||
+			len(source) != 2 || source[0] == nil || *source[0] != "codex" || source[1] == nil || *source[1] != w.Target ||
+			w.Commit == "" || record.Get[ports.GitOID](product, "commit") != w.Commit {
+			code := ports.ErrorCode("PARENT_TASK_NOT_COMPLETED")
+			_, e = s.DisposeBeforeSend(ctx, c, ports.NoticeCancelled, &code)
+			return e
+		}
+		out, e = s.beginNotice(ctx, c, w, nil)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	return
+}
+
+func (s *Local) cancelParentException(ctx context.Context, c ports.NoticeClaim) error {
+	code := ports.ErrorCode("PARENT_EXCEPTION_INACTIVE")
+	_, err := s.DisposeBeforeSend(ctx, c, ports.NoticeCancelled, &code)
+	return err
+}
+
+func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parent *ports.ParentNoticeWitness, currentException func(*sql.Tx) (bool, error)) (out *ports.NoticeAttempt, err error) {
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		now := time.Now()
+		row, e := noticeByID(ctx, tx, c.Notice.ID)
+		if e != nil {
+			return e
+		}
+		valid, e := s.validClaim(row, c, now)
+		if e != nil || !valid {
+			return e
+		}
+		if row.Target == nil || !queueUUID.MatchString(*row.Target) || !knownNotice(row.Kind) {
+			return nil
+		}
+		if row.Kind == ports.NoticeParent {
+			if parent == nil || row.Origin.Kind != "child_task" || parent.Target != *row.Target || parent.FinalID != row.TaskID || parent.ParentID == "" || parent.Commit == "" {
+				return nil
+			}
+			var current bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND stop_requested=0 AND status='completed')`, row.TaskID).Scan(&current); e != nil || !current {
+				return e
+			}
+		} else if parentException(row.Kind) {
+			if currentException == nil {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			current, e := currentException(tx)
+			if e != nil {
+				return e
+			}
+			if !current {
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='PARENT_EXCEPTION_INACTIVE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		} else if row.Origin.Kind != "codex" || !record.Equal(row.Origin.SessionID, row.Target) {
+			return nil
+		}
+		if row.Kind == ports.NoticeQuestion {
+			var open bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM questions q JOIN tasks t ON t.id=q.task_id
+				WHERE q.id=? AND q.task_id=? AND q.state='open' AND t.stop_requested=0)`, strings.TrimPrefix(row.DedupeKey, "question:"), row.TaskID).Scan(&open); e != nil {
+				return e
+			}
+			if !open {
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='QUESTION_NOT_OPEN',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		}
+		if row.Kind == ports.NoticeWatchdog {
+			var current bool
+			e = tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM watchdog_alerts a JOIN watchdog_state w ON w.task_id=a.task_id
+				JOIN tasks t ON t.id=a.task_id
+				WHERE a.task_id=? AND 'watchdog:'||a.id=? AND a.state='active'
+				AND a.run_id IS w.run_id AND a.run_id IS t.active_run_id
+				AND w.revision=t.revision AND a.last_seen=w.sampled_at AND t.stop_requested=0
+				AND json_valid(w.metrics_json) AND COALESCE(json_extract(w.metrics_json,'$.sample_unavailable'),0)=0)`,
+				row.TaskID, row.DedupeKey).Scan(&current)
+			if e != nil {
+				return e
+			}
+			if !current {
+				// The next sample can revalidate this alert. No send intent exists
+				// yet, so release the claim without consuming the dedupe key.
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='pending',error=NULL,updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		}
+		id, e := record.ID("claim")
+		if e != nil {
+			return e
+		}
+		doc, e := record.JSON(delivery{Attempt: id, Binding: c.Binding})
+		if e != nil {
+			return e
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='unknown',error='DELIVERY_UNCONFIRMED',updated_at=?,delivery_json=? WHERE id=? AND state='claimed'`, record.Unix(now), doc, row.ID); e != nil {
+			return e
+		}
+		row.State = ports.NoticeUnknown
+		reason := ports.ErrorCode("DELIVERY_UNCONFIRMED")
+		row.Reason = &reason
+		row.UpdatedAt = now
+		out = &ports.NoticeAttempt{Notice: row.Notification, AttemptID: id, Binding: c.Binding, StartedAt: now}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return
+}
+
+func (s *Local) Finish(ctx context.Context, a ports.NoticeAttempt, r ports.QueueReceipt) (ok bool, err error) {
+	if a.Notice.Target == nil || r.Target != *a.Notice.Target || r.AttemptID != a.AttemptID || r.Binding != a.Binding ||
+		!queueUUID.MatchString(r.MessageID) || strings.EqualFold(r.MessageID, r.Target) {
+		return false, nil
+	}
+	receipt := strings.ToLower(r.MessageID)
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		row, e := noticeByID(ctx, tx, a.Notice.ID)
+		if e != nil || row == nil {
+			return e
+		}
+		if !sameNotice(row.Notification, a.Notice) || row.delivery == nil || *row.delivery != (delivery{Attempt: a.AttemptID, Binding: a.Binding}) {
+			return nil
+		}
+		binding, e := s.noticeBinding(*row)
+		if e != nil || binding != a.Binding {
+			return e
+		}
+		if row.State == ports.NoticeSent {
+			ok = row.ReceiptID != nil && *row.ReceiptID == receipt
+			return nil
+		}
+		if row.State != ports.NoticeUnknown {
+			return nil
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='sent',receipt_id=?,error=NULL,updated_at=? WHERE id=? AND state='unknown'`, receipt, record.Now(), row.ID); e != nil {
+			return e
+		}
+		ok = true
+		return nil
+	})
+	return ok && err == nil, err
+}
+
+func (s *Local) DisposeBeforeSend(ctx context.Context, c ports.NoticeClaim, state ports.NoticeState, reason *ports.ErrorCode) (ok bool, err error) {
+	switch state {
+	case ports.NoticeMuted, ports.NoticeCancelled, ports.NoticeUnsupported:
+	case ports.NoticePending:
+		if c.Token == "" {
+			return false, record.Error(ports.ErrUsage)
+		}
+	default:
+		return false, record.Error(ports.ErrUsage)
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		row, e := noticeByID(ctx, tx, c.Notice.ID)
+		if e != nil || row == nil {
+			return e
+		}
+		if c.Token == "" {
+			if row.State != ports.NoticePending || !sameNotice(row.Notification, c.Notice) {
+				return nil
+			}
+		} else {
+			valid, e := s.validClaim(row, c, time.Now())
+			if e != nil || !valid {
+				return e
+			}
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state=?,error=?,updated_at=?,delivery_json='{}' WHERE id=? AND state=?`, state, reason, record.Now(), row.ID, row.State); e != nil {
+			return e
+		}
+		ok = true
+		return nil
+	})
+	return ok && err == nil, err
+}
+
+// EnqueueNotice returns the retained row so a parent can checkpoint the
+// original local notice ID by its business dedupe key.
+func (s *Local) EnqueueNotice(ctx context.Context, n ports.Notification) (out ports.Notification, err error) {
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		if e := insertNotice(ctx, tx, n); e != nil {
+			return e
+		}
+		result, e := scanNotice(tx.QueryRowContext(ctx, noticeSelect+" AND n.dedupe_key=?", n.DedupeKey))
+		out = result.Notification
+		return e
+	})
+	if err != nil {
+		return ports.Notification{}, err
+	}
+	return
+}
+
+func (s *Local) NoticeHistory(ctx context.Context, id ports.TaskID) (out []ports.Notification, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var e error
+		out, e = readRows(ctx, tx, func(row scanner) (n ports.Notification, e error) {
+			n.TaskID = id
+			var now float64
+			e = row.Scan(&n.ID, &n.DedupeKey, &n.Kind, &n.Target, &n.Body, &n.State, &n.ReceiptID, &n.Reason, &now)
+			n.UpdatedAt = record.Time(now)
+			if n.State == ports.NoticeClaimed {
+				n.ReceiptID = nil
+			}
+			return
+		}, `SELECT id,dedupe_key,kind,target_session,body,state,receipt_id,error,updated_at FROM notifications
+			WHERE task_id=? ORDER BY created_at,rowid`, id)
+		return e
+	})
+	return
+}
+
+func (s *Local) NotificationCounts(ctx context.Context) (map[ports.NoticeState]int64, error) {
+	counts := map[ports.NoticeState]int64{}
+	err := s.read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT state, COUNT(*) FROM notifications GROUP BY state")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var state ports.NoticeState
+			var count int64
+			if err := rows.Scan(&state, &count); err != nil {
+				return err
+			}
+			counts[state] = count
+		}
+		return rows.Err()
+	})
+	return counts, err
+}
