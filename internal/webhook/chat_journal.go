@@ -242,9 +242,9 @@ func (h chatHost) RecordReply(ctx context.Context, key string, reply, state, cod
 	if reply != "" {
 		replyState = pending
 	}
-	return expectOne(h.store.db.ExecContext(ctx, `UPDATE jobs SET state=?,outcome=?,chat_answer=?,reply_text=?,reply_state=?,
+	return expectOne(h.store.db.ExecContext(ctx, `UPDATE jobs SET state=?,outcome=?,ambiguous=?,chat_answer=?,reply_text=?,reply_state=?,
 		updated_at=? WHERE key=? AND kind='chat' AND state='pending'`,
-		state, code, reply, reply, replyState, now.UnixMilli(), key))
+		state, code, state == uncertain, reply, reply, replyState, now.UnixMilli(), key))
 }
 
 func (h chatHost) HandoffTask(ctx context.Context, key, repo, material, contextMessageID, answer string, now time.Time) error {

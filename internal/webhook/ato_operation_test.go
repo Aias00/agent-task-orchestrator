@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,85 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
+
+func TestChatHostRequiresPersonalSessionForTeamResources(t *testing.T) {
+	const (
+		endpoint = "http://127.0.0.1:8765" + submitPath
+		project  = "project-00000000000000000000000000000001"
+		path     = "/api/v1/projects/" + project + "/team/agent"
+	)
+	agent := func(name string, repo ports.RepoAlias) ports.TeamResource {
+		t.Helper()
+		body, err := json.Marshal(ports.TeamAgentConfig{
+			Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "batch",
+			Repositories: []ports.RepoAlias{repo}, Instructions: "Fixture instructions for " + string(repo),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ports.TeamResource{Project: project, Kind: ports.TeamAgent, TeamRef: ports.TeamRef{Name: name, Revision: 1}, Body: body}
+	}
+	inRoute, outside := agent("demo-agent", "demo"), agent("other-agent", "other")
+	for _, tc := range []struct {
+		name string
+		op   ports.Operation
+		args string
+	}{
+		{"list", catalog.TeamResources, ""},
+		{"named revision", catalog.TeamResources, `,"name":"other-agent","revision":1`},
+		{"save revision", catalog.TeamResourceSave, fmt.Sprintf(`,"name":%q,"expected_revision":1,"body":%s`, outside.Name, outside.Body)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			cfg := conversationSettings(t)
+			cfg.chat = fixtureChatRuntime{}
+			cfg.feishu.acceptGroupText = true
+			cfg.chatAccess = chatAccess{Actions: true, Operations: true}
+			cfg.endpoint, cfg.token = endpoint, fixtureBearer
+			r := cfg.routes["oc_example"]
+			r.project = project
+			cfg.routes["oc_example"] = r
+			db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), endpoint)
+			ingress := newIngress(db, cfg)
+			host := (&Receiver{cfg: cfg, ingress: ingress, worker: worker{store: db}}).ChatHost()
+			var requests []string
+			ingress.ato.client.Transport = staticTransport(func(req *http.Request) (*http.Response, error) {
+				requests = append(requests, req.Method+" "+req.URL.String())
+				w := httptest.NewRecorder()
+				switch {
+				case req.URL.Path == path && req.Method == http.MethodGet && req.URL.Query().Get("name") == outside.Name:
+					writeJSON(w, envelope.OK([]ports.TeamResource{outside}))
+				case req.URL.Path == path && req.Method == http.MethodGet:
+					writeJSON(w, envelope.OK([]ports.TeamResource{inRoute, outside}))
+				case req.URL.Path == path && req.Method == http.MethodPost:
+					saved := outside
+					saved.Revision++
+					writeJSON(w, envelope.OK(saved))
+				default:
+					t.Fatalf("unexpected team request: %s %s", req.Method, req.URL)
+				}
+				return w.Result(), nil
+			})
+			sendConversation(t, ingress, "om_team_resource", "oc_example", "", "", fmt.Sprintf(
+				`/ato op %s {"project_id":%q,"kind":"agent"%s}`, tc.op, project, tc.args))
+			turn, err := host.NextTurn(ctx)
+			if err != nil || turn.ID != "om_team_resource" {
+				t.Fatalf("missing authenticated turn: %+v %v", turn, err)
+			}
+			if routes := host.Routes(turn.ChatMessage); len(routes) != 1 || routes["demo"].Project != project {
+				t.Fatalf("expected one route to the project's demo repository: %+v", routes)
+			}
+			result, code, err := host.CallOperation(ctx, turn.Key, tc.op)
+			if err != nil || code != "operation_personal" || result.OK || len(result.Data) != 0 || len(requests) != 0 {
+				t.Errorf("code %q, result %+v, requests %v, err %v", code, result, requests, err)
+			}
+			stored, err := host.NextTurn(ctx)
+			if err != nil || stored.Key != turn.Key || stored.OperationStarted {
+				t.Errorf("unexpected operation reservation: %+v %v", stored, err)
+			}
+		})
+	}
+}
 
 func TestChatHostRequiresPersonalSessionForProjectAndRuntimeOperations(t *testing.T) {
 	const (

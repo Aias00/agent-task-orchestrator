@@ -133,6 +133,9 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 	}
 	routes := w.host.Routes(c.ChatMessage)
 	if c.Scope == "" || w.runtime.chatScope(c.ChatMessage, routes) != c.Scope {
+		if c.OperationStarted || len(c.CleanupProgress) > 0 {
+			return finish("", uncertain, "operation_unconfirmed")
+		}
 		return finish("", rejected, "route_changed")
 	}
 	if c.OperationStarted {

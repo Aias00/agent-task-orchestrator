@@ -213,7 +213,8 @@ func (h chatHost) CallOperation(ctx context.Context, key string, op ports.Operat
 		catalog.ViewList, catalog.ViewSave, catalog.IssueTaskAct, catalog.TeamWorkflowGet, catalog.TeamWorkflowAction,
 		catalog.IssueTimeline, catalog.IssueSubscriptionEvents, catalog.IssueInsights, catalog.ProjectInsights,
 		catalog.IssueLinks, catalog.IssueDispatchGet, catalog.IssueAttachment, catalog.TemplateList,
-		catalog.ProjectMember, catalog.TeamAgentPreview, ports.OpRuntimeStatus, ports.OpRuntimeDrain,
+		catalog.ProjectMember, catalog.TeamResources, catalog.TeamResourceSave, catalog.TeamAgentPreview,
+		ports.OpRuntimeStatus, ports.OpRuntimeDrain,
 		ports.OpProjectResourceNodes, ports.OpProjectResourceList, ports.OpProjectResourceRevoke:
 		return empty, "operation_personal", nil
 	case ports.OpWorktreeFacts:

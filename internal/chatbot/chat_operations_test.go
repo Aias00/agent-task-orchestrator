@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
@@ -20,6 +21,92 @@ func TestOperationReplyTruncatesLongLineAtRuneBoundary(t *testing.T) {
 	reply := operationReply(op, webhook.ATOResult{OK: true, Data: []byte(`{}`)})
 	if !utf8.ValidString(reply) || reply != prefix+"\n…" {
 		t.Fatalf("expected truncation before the split rune, got %d bytes (valid UTF-8: %t)", len(reply), utf8.ValidString(reply))
+	}
+}
+
+func TestBaseVersionInterruptedChatMutationSettlesUncertain(t *testing.T) {
+	const project = "project-00000000000000000000000000000001"
+	for _, tc := range []struct {
+		name, prompt string
+		op           ports.Operation
+	}{
+		{"reserved operation", `/ato op issue_create {"project_id":"` + project + `","title":"Fixture issue"}`, catalog.IssueCreate},
+		{"partially processed cleanup", "清理前2个", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			fixture := newReceiverFixture(t)
+			fixture.tenant, fixture.operations, fixture.legacyScope = true, true, true
+			fixture.project, fixture.node = project, "node-a"
+			var posts int
+			if tc.op != "" {
+				fixture.transport = func(req *http.Request) (*http.Response, error) {
+					if req.Method != http.MethodPost || req.URL.Path != "/api/v1/projects/"+project+"/issues" || req.Header.Get("Idempotency-Key") == "" {
+						t.Fatalf("unexpected ATO request: %s %s", req.Method, req.URL)
+					}
+					posts++
+					w := httptest.NewRecorder()
+					writeJSON(w, fixtureOK(ports.Issue{ID: "issue-00000000000000000000000000000001", Project: project}))
+					return w.Result(), nil
+				}
+			}
+			h, bot := fixture.open(t)
+			const messageID = "om_interrupted_mutation"
+			sendConversation(t, h, messageID, "oc_example", "", "", tc.prompt)
+			host := h.ChatHost()
+			turn, err := host.NextTurn(ctx)
+			if err != nil || turn.ID != messageID || turn.Scope == "" || turn.Scope == bot.chatScope(turn.ChatMessage, host.Routes(turn.ChatMessage)) {
+				t.Fatalf("missing pending turn under the base scope: %+v %v", turn, err)
+			}
+			if tc.op != "" {
+				// The old process stops after sending the mutation and before recording its reply.
+				result, code, err := host.CallOperation(ctx, turn.Key, tc.op)
+				if err != nil || code != "" || !result.OK || posts != 1 {
+					t.Fatalf("fixture mutation was not sent once: %+v, code %q, POSTs %d, err %v", result, code, posts, err)
+				}
+			} else {
+				// Persist the batch as it would appear after reserving its first item.
+				head := strings.Repeat("1", 40)
+				batch := cleanupBatch{Repo: "demo", Items: []cleanupCandidate{
+					{ID: fixtureTaskID, Head: head}, {ID: "task-00000000000000000000000000000002", Head: head},
+				}, Results: []string{"未取得有效回执"}}
+				raw, err := json.Marshal(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := host.SaveCleanupProgress(ctx, turn.Key, raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			fixture.legacyScope = false
+			fixture.transport = func(req *http.Request) (*http.Response, error) {
+				t.Fatalf("restarted mutation reached ATO: %s %s", req.Method, req.URL)
+				return nil, nil
+			}
+			h, bot = fixture.open(t)
+			host = h.ChatHost()
+			restored, err := host.NextTurn(ctx)
+			if err != nil || restored.Key != turn.Key || restored.Scope != turn.Scope ||
+				restored.OperationStarted != (tc.op != "") || (len(restored.CleanupProgress) > 0) != (tc.op == "") {
+				t.Fatalf("interrupted mutation was not restored: %+v %v", restored, err)
+			}
+			worker := chatWorker{runtime: bot, host: host, now: time.Now}
+			if !stepFixture(t, worker.step) || stepFixture(t, worker.step) {
+				t.Fatal("interrupted mutation did not settle exactly once")
+			}
+			stepFixture(t, h.Step)
+			rows := statusFixture(t, fixture.dir)
+			if len(rows) != 1 || rows[0].State != "uncertain" || rows[0].Outcome != "operation_unconfirmed" || !rows[0].Ambiguous {
+				t.Fatalf("wrong interrupted mutation receipt: %+v", rows)
+			}
+			if len(fixture.replies) != 0 {
+				t.Fatalf("reply sent under an obsolete chat scope: %+v", fixture.replies)
+			}
+		})
 	}
 }
 
