@@ -68,9 +68,10 @@ func BootstrapReadOnly(ctx context.Context) (*Services, error) {
 		return nil, errors.Join(err, s.Close())
 	}
 	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
-	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil)}
+	s.App = &application.Local{FollowupVersion: Version, RejectMaterial: materialGuard(nil),
+		ResolveRepository: codec.ResolveRepository, WorkspaceDir: trust.WorkspaceDir, NodeStore: nodeJournalExists(layout.NodeJournalDB)}
 	queries := &LocalQueries{App: s.App, Store: store, Runtime: layout.RuntimeRoot, Layout: layout}
-	if !nodeJournalExists(layout.NodeJournalDB) {
+	if !s.App.NodeStore {
 		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
 			s.Parents, err = sqlite.OpenParents(ctx, layout.TasksDB, codec, true)
 			if err != nil {

@@ -28,6 +28,9 @@ var LocalRoutes = []Route{
 	{"POST", "/api/v1/validate", ports.OpValidate},
 	{"POST", "/api/v1/tasks", ports.OpSubmit},
 	{"GET", "/api/v1/tasks", ports.OpList},
+	{"GET", "/api/v1/brief", ports.OpTaskBrief},
+	{"GET", "/api/v1/tasks/{task_id}/changes", ports.OpTaskChanges},
+	{"GET", "/api/v1/tasks/{task_id}/events/{event_id}", ports.OpTaskEvent},
 	{"GET", "/api/v1/tasks/{task_id}", ports.OpStatus},
 	{"GET", "/api/v1/tasks/{task_id}/activity", ports.OpActivity},
 	{"GET", "/api/v1/tasks/{task_id}/activity/stream", ports.OpActivity},
@@ -92,6 +95,9 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpList:          {ports.OpList, ports.ScopeRead, "List authorized standalone tasks, parents and children.", false, "ato_list"},
 	ports.OpActivity:      {ports.OpActivity, ports.ScopeRead, "Read incremental live activity.", false, "ato_activity"},
 	ports.OpStatus:        {ports.OpStatus, ports.ScopeRead, "Read current task, run, Observer samples, checks, reviewer, STOP and opt-in host Git finalization facts.", false, "ato_status"},
+	ports.OpTaskBrief:     {ports.OpTaskBrief, ports.ScopeRead, "Read the authorized local task brief.", false, ""},
+	ports.OpTaskChanges:   {ports.OpTaskChanges, ports.ScopeRead, "Read changes strictly after a task event.", false, ""},
+	ports.OpTaskEvent:     {ports.OpTaskEvent, ports.ScopeRead, "Read one authorized task event.", false, ""},
 	ports.OpTaskGoal:      {ports.OpTaskGoal, ports.ScopeRead, "Read the task's authorized goal lineage and evidence coverage.", false, ""},
 	ports.OpTaskSurface:   {ports.OpTaskSurface, ports.ScopeRead, "Read who is waiting, why, the next action, and task input coverage.", false, "ato_task_surface"},
 	ports.OpDiff:          {ports.OpDiff, ports.ScopeRead, "Read bounded task changes.", false, "ato_diff"},
@@ -156,6 +162,9 @@ func ServerOperations(authority ports.Authority, automation bool) map[ports.Oper
 	ops := Operations(automation)
 	if authority != ports.LocalAuthority {
 		delete(ops, ports.OpTaskGoal)
+		delete(ops, ports.OpTaskBrief)
+		delete(ops, ports.OpTaskChanges)
+		delete(ops, ports.OpTaskEvent)
 	}
 	if authority != ports.ClusterAuthority {
 		delete(ops, ports.OpRepositoryProvision)

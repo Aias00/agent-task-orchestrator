@@ -287,6 +287,26 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.presentList(list), nil
 	case ports.OpActivity:
 		return g.queryActivity(ctx, caller, args)
+	case ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
+		reader, ok := g.Backend.Queries.(ports.TaskBriefReader)
+		if !ok {
+			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		limit, _ := args["limit"].(int64)
+		switch op {
+		case ports.OpTaskBrief:
+			req := ports.TaskBriefRequest{Expand: args["expand"] == true, Limit: int(limit)}
+			if repo, ok := args["repo"].(string); ok {
+				alias := ports.RepoAlias(repo)
+				req.Repo = &alias
+			}
+			return reader.TaskBrief(ctx, caller, req)
+		case ports.OpTaskChanges:
+			return reader.TaskChanges(ctx, caller, ports.TaskChangesRequest{Task: targetFromArgs(args).TaskID,
+				Since: args["since"].(string), Limit: int(limit)})
+		default:
+			return reader.TaskEvent(ctx, caller, ports.TaskEventRequest{Task: targetFromArgs(args).TaskID, Event: args["event_id"].(string)})
+		}
 	case ports.OpTaskGoal:
 		reader, ok := g.Backend.Queries.(ports.TaskGoalReader)
 		if !ok {

@@ -308,6 +308,8 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 			return nil, err
 		}
 		return out, nil
+	case ports.OpTaskBrief, ports.OpTaskChanges, ports.OpTaskEvent:
+		return out, taskReadArguments(op, out, cluster)
 	case ports.OpTaskGoal:
 		if cluster {
 			return nil, contract.Error(ports.ErrNotFound, nil)
