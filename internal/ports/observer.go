@@ -10,11 +10,13 @@ type NoticeState string
 type NoticeID string
 
 const (
-	NoticeCompletion NoticeKind = "completion"
-	NoticeFailure    NoticeKind = "failure"
-	NoticeQuestion   NoticeKind = "question"
-	NoticeWatchdog   NoticeKind = "watchdog"
-	NoticeParent     NoticeKind = "parent_task_completion"
+	NoticeCompletion    NoticeKind = "completion"
+	NoticeFailure       NoticeKind = "failure"
+	NoticeQuestion      NoticeKind = "question"
+	NoticeWatchdog      NoticeKind = "watchdog"
+	NoticeParent        NoticeKind = "parent_task_completion"
+	NoticeParentBlocked NoticeKind = "parent_task_blocked"
+	NoticeParentInput   NoticeKind = "parent_task_waiting_input"
 
 	NoticePending     NoticeState = "pending"
 	NoticeClaimed     NoticeState = "claimed"
@@ -91,6 +93,7 @@ type NotificationPolicy struct {
 }
 
 type WatchdogSample struct {
+	Revision   Revision
 	Task       TaskBinding
 	Run        *RunBinding
 	At         time.Time
@@ -103,14 +106,18 @@ type WatchdogSample struct {
 }
 
 type WatchdogAlert struct {
-	ID         string
-	TaskID     TaskID
-	RunID      *RunID
-	Kind       string
-	State      string
-	LastSeenAt time.Time
-	NoticeID   *NoticeID
-	Detail     JSONDocument
+	NotificationState string
+	NotificationError *ErrorCode
+	FirstSeenAt       time.Time
+	ResolvedAt        *time.Time
+	ID                string
+	TaskID            TaskID
+	RunID             *RunID
+	Kind              string
+	State             string
+	LastSeenAt        time.Time
+	NoticeID          *NoticeID
+	Detail            JSONDocument
 }
 
 type WatchdogTx interface {

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -19,6 +20,12 @@ const parentSelect = `SELECT id,owner,spec,spec_digest,state,stop_requested,cont
 const parentActive = `(w.state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
 	OR (w.stop_requested AND w.state->>'status'<>'stopped') OR EXISTS(SELECT 1 FROM ato_cluster.workflow_commands c
 	WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))`
+
+// The v2 controller cannot drive a parent explicitly frozen with the Python
+// protocol. Keep these rows visible in history without taking their lease.
+const parentTypedScheduler = `NOT EXISTS (SELECT 1 FROM jsonb_each(
+	CASE WHEN jsonb_typeof(w.spec->'capabilities')='object' THEN w.spec->'capabilities' ELSE '{}'::jsonb END
+	) AS c WHERE c.value->>'protocol'='1')`
 
 type clusterParent struct {
 	record.Parent
@@ -217,7 +224,7 @@ func (s *Store) ClaimParent(ctx context.Context, owner ports.OwnerID, cursor *po
 	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		l := ports.TaskLease{Owner: owner}
 		e := tx.QueryRow(ctx, `WITH candidate AS(SELECT w.id FROM ato_cluster.workflows w WHERE w.id LIKE 'task-%'
-			AND ($1::text IS NULL OR w.id>$1) AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentActive+`
+			AND ($1::text IS NULL OR w.id>$1) AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp()) AND `+parentActive+" AND "+parentTypedScheduler+`
 			ORDER BY w.id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE ato_cluster.workflows w SET
 			lease_owner=$2,fence=w.fence+1,lease_until=clock_timestamp()+$3::double precision*interval '1 second'
 			FROM candidate c WHERE c.id=w.id RETURNING w.id,w.fence,w.lease_until`, cursor, owner, duration.Seconds()).Scan(&l.TaskID, &l.Epoch, &l.Until)
@@ -344,7 +351,21 @@ func (s *Store) verifyParentNode(ctx context.Context, tx pgx.Tx, p clusterParent
 	if instance == nil || *instance != node.Instance {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
+	if s.NodeTokenSHA != "" {
+		var token ports.SHA256
+		if e = tx.QueryRow(ctx, `SELECT COALESCE(policy->'nodes'->$1::text->>'token_sha256','')
+			FROM ato_cluster.meta WHERE singleton`, node.Node).Scan(&token); e != nil {
+			return e
+		}
+		if subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
+			return record.Error(ports.ErrForbidden)
+		}
+	}
 	spec := record.Get[record.Object](record.Object{"spec": p.SpecDoc}, "spec")
+	capabilities := record.Get[map[ports.NodeID]record.Object](spec, "capabilities")
+	if frozenInstance := record.Get[ports.InstanceID](capabilities[node.Node], "instance_id"); frozenInstance != "" && frozenInstance != node.Instance {
+		return record.Error(ports.ErrNodeIdentityMismatch)
+	}
 	frozen := record.Get[map[ports.NodeID]nodeRepository](spec, "bindings")
 	pinned, ok := frozen[node.Node]
 	alias := record.Get[string](spec, "repo_alias")
@@ -644,6 +665,20 @@ func (s *Store) WithParentFence(ctx context.Context, f ports.ParentFence, node p
 		}
 		if e = s.verifyParentNode(ctx, tx, p, f.ChildName, node); e != nil {
 			return e
+		}
+		if !allowStop && f.ChildName != "" {
+			child, err := p.Child(f.ChildName)
+			if err != nil {
+				return err
+			}
+			if child.State == "launching" || child.State == "resuming" || child.State == "preparing" || child.State == "reserved" {
+				if err = requireParentOwner(ctx, tx, p, node); err != nil {
+					return err
+				}
+				if err = requireParentLaunchSlot(ctx, tx, p.Task.ID, f.ChildName, node.Node); err != nil {
+					return err
+				}
+			}
 		}
 		return fn(ctx, p.ParentSnapshot)
 	})

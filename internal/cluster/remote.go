@@ -53,9 +53,6 @@ func (r RemoteBackend) placement(ctx context.Context, ex ports.ChildExecution, i
 		return p, ports.NodeBinding{}, err
 	}
 	node, err := r.node(ctx, id)
-	if err == nil && node.Error != nil && *node.Error == ports.ErrUnsupportedVersion {
-		err = contract.Error(*node.Error, &p.Task.ID)
-	}
 	return p, node.Binding, err
 }
 
@@ -66,6 +63,9 @@ func (r RemoteBackend) node(ctx context.Context, id ports.NodeID) (ports.NodeObs
 	}
 	for _, n := range nodes {
 		if n.Binding.Node == id && n.Binding.Instance != "" {
+			if n.Error != nil && *n.Error == ports.ErrUnsupportedVersion {
+				return ports.NodeObservation{}, contract.Error(*n.Error, nil)
+			}
 			return n, nil
 		}
 	}

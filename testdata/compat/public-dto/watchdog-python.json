@@ -1,0 +1,20 @@
+{
+  "wall_seconds": 12.25,
+  "run_count": 1,
+  "resume_count": 0,
+  "recheck_count": 0,
+  "extra_step_attempts": 2,
+  "kernel_execution_seconds": null,
+  "observed_wait_seconds": 1.25,
+  "observed_active_seconds": 4.75,
+  "observation": {
+    "state": "quiet",
+    "phase": "running",
+    "stage": "fixture",
+    "observer_started_at": 90,
+    "interval_seconds": 30,
+    "owner": {"pid": 42, "startup_identity": "private-owner", "disposition": "live"},
+    "native_turn": {"state": "started", "at": 95, "session_id": "private-session"}
+  },
+  "diff_signature": "private-digest"
+}

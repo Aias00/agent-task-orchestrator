@@ -191,10 +191,24 @@ func (n *Node) ReceiveBundle(ctx context.Context, b ports.NodeBinding, r ports.B
 	if r.Offset != r.Chunk.Offset {
 		return out, invalidBundle()
 	}
-	err := n.withBundle(ctx, b, r.BundleReadRequest, false, func(_ ports.Repository, m ports.BundleManifest) error {
-		var e error
-		out, e = n.Parent.Bundles.ReceiveBundle(ctx, m, r.Chunk)
-		return e
+	lock, err := n.childLock(ctx, b, r.Fence)
+	if err != nil {
+		return out, err
+	}
+	defer lock.Release()
+	err = n.withChild(ctx, r.Fence, r.Source != IntegrationSource, false, false, func(c context.Context, p ports.ParentSnapshot, ex ports.ChildExecution) error {
+		if ex.Child.State != "preparing" && ex.Child.State != "reserved" && ex.Child.State != "launching" && ex.Child.State != "resuming" {
+			return contract.Error(ports.ErrStaleRequest, &r.Fence.ParentID)
+		}
+		manifest, _, err := expectedBundle(p, ex, r.Source)
+		if err != nil {
+			return err
+		}
+		if manifest.ID != r.BundleID {
+			return invalidBundle()
+		}
+		out, err = n.Parent.Bundles.ReceiveBundle(c, *manifest, r.Chunk)
+		return err
 	})
 	return out, err
 }

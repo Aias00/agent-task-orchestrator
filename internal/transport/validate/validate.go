@@ -154,6 +154,12 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 		if _, err := requireAny(out, "spec"); err != nil {
 			return nil, err
 		}
+		if v, ok := out["node"]; ok {
+			text, ok := v.(string)
+			if !ok || !keyPat.MatchString(text) {
+				return nil, usage()
+			}
+		}
 		if op == ports.OpSubmit {
 			if _, err := requireKey(out, "request_id"); err != nil {
 				return nil, err
@@ -281,6 +287,25 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 			return nil, err
 		}
 		optionalTask(out, "child_task_id")
+		_, productPresent := out["product_id"]
+		_, runPresent := out["run_id"]
+		_, genPresent := out["generation"]
+		_, inputPresent := out["input_sha256"]
+		if productPresent || runPresent || genPresent || inputPresent {
+			reference, ok := out["product_id"].(string)
+			if !ok || !product.MatchString(reference) {
+				return nil, usage()
+			}
+			if _, err := requireRun(out, "run_id"); err != nil {
+				return nil, err
+			}
+			if _, err := requireIntRange(out, "generation", 0, math.MaxInt64); err != nil {
+				return nil, err
+			}
+			if _, err := requireSHA(out, "input_sha256"); err != nil {
+				return nil, err
+			}
+		}
 	case ports.OpResolve:
 		if _, err := requireTask(out, "task_id"); err != nil {
 			return nil, err
@@ -292,7 +317,7 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 			return nil, err
 		}
 		optionalTask(out, "child_task_id")
-	case ports.OpNodes, ports.OpArtifact, ports.OpArtifactRead:
+	case ports.OpNodes, ports.OpArtifact, ports.OpArtifactRead, ports.OpBinding:
 		if op == ports.OpNodes {
 			if len(out) != 0 {
 				return nil, usage()
@@ -300,6 +325,12 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 		} else {
 			if _, err := requireTask(out, "task_id"); err != nil {
 				return nil, err
+			}
+			if op == ports.OpArtifactRead {
+				if _, err := requireSHA(out, "artifact_id"); err != nil {
+					return nil, err
+				}
+				optionalIntRange(out, "offset", 0, math.MaxInt64)
 			}
 		}
 	}
@@ -320,7 +351,8 @@ func knownField(op ports.Operation, field string) bool {
 		"run_id": true, "recovery_token": true, "evidence_sha256": true, "text": true, "materials": true,
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
-		"artifact_id": true, "timeout_seconds": true,
+		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
+		"foreground": op == ports.OpSubmit || op == ports.OpResume,
 	}
 	return common[field]
 }

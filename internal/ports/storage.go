@@ -10,6 +10,7 @@ type TaskRecord struct {
 	Spec                     FrozenSpec
 	Revision                 Revision
 	Worktree                 *Worktree
+	WorktreeState            string
 	Stop                     bool
 	Origin                   SubmissionOrigin
 	Product                  *Product
@@ -39,10 +40,11 @@ type TaskCreation struct {
 }
 
 type RunClaim struct {
-	TaskID      TaskID
-	RunID       RunID
-	Identity    ProcessIdentity
-	LaunchToken SHA256
+	TaskID         TaskID
+	RunID          RunID
+	Identity       ProcessIdentity
+	LaunchToken    SHA256
+	RuntimeVersion string
 }
 
 type RunProgress struct {
@@ -52,9 +54,10 @@ type RunProgress struct {
 }
 
 type StopRequest struct {
-	TaskID      TaskID
-	ExpectedRun *RunID
-	Reason      *ErrorCode
+	RequireExpectedRun bool
+	TaskID             TaskID
+	ExpectedRun        *RunID
+	Reason             *ErrorCode
 }
 
 type LocalRunTx interface {
@@ -176,10 +179,11 @@ type RequestJournal interface {
 }
 
 type LiveInputGrant struct {
-	Run     RunBinding
-	Node    *NodeBinding
-	Version *int64
-	Records []InputRecord
+	AuthorityEpoch *Epoch // Verified PG lease/fence epoch, distinct from the host process owner.
+	Run            RunBinding
+	Node           *NodeBinding
+	Version        *int64
+	Records        []InputRecord
 }
 
 type LiveInputTx interface {

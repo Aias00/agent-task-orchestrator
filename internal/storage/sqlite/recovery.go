@@ -20,12 +20,12 @@ type recoveryView struct {
 
 func (s *Local) recoverable(ctx context.Context, tx *sql.Tx, task ports.TaskID, run ports.RunID) (out *recoveryView, kind string, offers []liveRow, err error) {
 	var event *ports.EventID
-	e := tx.QueryRowContext(ctx, `SELECT id,kind FROM events WHERE task_id=? AND kind IN ('worker_dispatch_open','worker_dispatch_resolved',
-		'worker_failure_evidence','verification_dispatch_open','verification_dispatch_resolved') ORDER BY id DESC LIMIT 1`, task).Scan(&event, &kind)
+	e := tx.QueryRowContext(ctx, `SELECT id,kind FROM events WHERE task_id=? AND run_id=? AND kind IN ('worker_dispatch_open','worker_dispatch_resolved',
+		'worker_failure_evidence','verification_dispatch_open','verification_dispatch_resolved') ORDER BY id DESC LIMIT 1`, task, run).Scan(&event, &kind)
 	if errors.Is(e, sql.ErrNoRows) {
-		e = tx.QueryRowContext(ctx, `SELECT e.id FROM events e WHERE e.task_id=? AND e.kind='worker_started' AND NOT EXISTS(
+		e = tx.QueryRowContext(ctx, `SELECT e.id FROM events e WHERE e.task_id=? AND e.run_id=? AND e.kind='worker_started' AND NOT EXISTS(
 			SELECT 1 FROM events f WHERE f.task_id=e.task_id AND f.run_id=e.run_id AND f.kind='worker_finished' AND f.id>e.id)
-			ORDER BY e.id DESC LIMIT 1`, task).Scan(&event)
+			ORDER BY e.id DESC LIMIT 1`, task, run).Scan(&event)
 		if errors.Is(e, sql.ErrNoRows) {
 			e = nil
 		}
@@ -56,6 +56,11 @@ func (s *Local) recoverable(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 	if e != nil {
 		return nil, "", nil, e
 	}
+	for _, offer := range offers {
+		if offer.ref.RunID == nil || *offer.ref.RunID != run {
+			return nil, "", nil, record.Error(ports.ErrInputDeliveryUnknown)
+		}
+	}
 	if event == nil && len(offers) == 0 {
 		return nil, kind, nil, nil
 	}
@@ -82,7 +87,17 @@ func (s *Local) recoverable(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 
 func (s *Local) RecoveryEvidence(ctx context.Context, task ports.TaskID, run ports.RunID) (out ports.JSONDocument, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
+		var active *ports.RunID
+		if err := tx.QueryRowContext(ctx, "SELECT active_run_id FROM tasks WHERE id=?", task).Scan(&active); err != nil {
+			return err
+		}
+		if active == nil || *active != run {
+			return record.Error(ports.ErrBindingChanged)
+		}
 		v, _, _, e := s.recoverable(ctx, tx, task, run)
+		if record.Is(e, ports.ErrInputDeliveryUnknown) {
+			return nil
+		}
 		if e != nil || v == nil {
 			return e
 		}

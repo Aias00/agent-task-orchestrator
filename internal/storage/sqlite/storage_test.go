@@ -334,3 +334,39 @@ func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
 		t.Fatalf("parent begin is not durable: %v %v", pending, e)
 	}
 }
+
+func TestLegacyDrainPersistsWithoutChangingSchema(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "ato.db")
+	if err := InitializeLocal(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := DrainLegacyLocal(ctx, path, "fixture"); !record.Is(err, ports.ErrLocalSchemaMismatch) {
+		t.Fatalf("schema 6 unexpectedly accepted by legacy drain: %v", err)
+	}
+	db, err := connect(path, "rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "PRAGMA user_version=5; DELETE FROM runtime_maintenance"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DrainLegacyLocal(ctx, path, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DrainLegacyLocal(ctx, path, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	var schema int
+	var actor string
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != 5 {
+		t.Fatalf("schema=%d err=%v", schema, err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT actor FROM runtime_maintenance WHERE draining=1").Scan(&actor); err != nil || actor != "fixture" {
+		t.Fatalf("actor=%q err=%v", actor, err)
+	}
+	if schema, err := MigrateLocal(ctx, path, ports.NotificationUpgrade); err != nil || schema != ports.LocalSchemaVersion {
+		t.Fatalf("schema=%d err=%v", schema, err)
+	}
+}

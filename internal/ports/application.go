@@ -154,6 +154,8 @@ type StatusRequest struct {
 	Target       TaskTarget
 	CheckHistory bool
 	Commands     InputPage
+	// Set by the authorized host, never by public status request parsing.
+	IncludeRecovery bool `json:",omitempty"`
 }
 
 type DiffRequest struct {
@@ -170,6 +172,9 @@ type TraceRequest struct {
 // Nil paging input selects legacy recent-200. The codec emits page metadata
 // only for an explicit cursor or limit. The event ID is scoped to the task.
 type TraceView struct {
+	TaskID     TaskID `json:",omitempty"`
+	RunID      *RunID
+	Execution  *ExecutionView
 	Events     []Event
 	Paginated  bool
 	NextCursor *EventID

@@ -1,0 +1,105 @@
+package presentation
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+func comparePublicGolden(t *testing.T, name string, doc map[string]any) {
+	t.Helper()
+	want, err := os.ReadFile("../../testdata/compat/public-dto/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b any
+	if json.Unmarshal(want, &a) != nil || json.Unmarshal(got, &b) != nil || !reflect.DeepEqual(a, b) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestPublicDTOPagingAndEvidence(t *testing.T) {
+	p := New()
+	at := time.Unix(100, 125_000_000)
+	id := ports.TaskID("task-fixture")
+	page := ports.TraceView{Paginated: true, Events: []ports.Event{
+		{Ref: ports.EventRef{ID: 42, TaskID: id}, Kind: "queued", OccurredAt: at, Detail: json.RawMessage(`{"source":"fixture"}`)},
+	}}
+	comparePublicGolden(t, "trace-end", p.Trace(page))
+	if empty := p.TraceForTask(ports.TraceView{}, id); empty["task_id"] != id || empty["next_cursor"] != nil {
+		t.Fatalf("unpaged empty trace: %#v", empty)
+	}
+	total, next, answer := int64(3), int64(2), "private"
+	inbox := ports.Page[ports.Question]{NextCursor: &next, Items: []ports.Question{
+		{ID: "question-fixture", TaskID: id, Kind: "question", Text: "Continue?", Reason: "NEEDS_INPUT", OpenedAt: at, Answer: &answer},
+	}}
+	comparePublicGolden(t, "inbox-page", p.InboxPageWithTotal(inbox, &total))
+	comparePublicGolden(t, "runtime-section", p.Evidence(ports.EvidenceView{
+		Target: ports.TaskBinding{ID: id}, Section: ports.EvidenceRuntime,
+		Document: json.RawMessage(`{"task_id":"internal-id","usage":{"input_tokens":null},"incidents":[],"incidents_truncated":false,"owner":"private"}`),
+	}))
+}
+
+func TestWatchdogHistoricalObservationAndRestart(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/compat/public-dto/watchdog-python.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, now := time.Unix(90, 0), time.Unix(125, 0)
+	task := ports.TaskRecord{Revision: 4}
+	sample := &ports.WatchdogSample{Revision: 4, At: time.Unix(100, 0), Detail: raw}
+	code := ports.ErrorCode("private-notification")
+	alert := ports.WatchdogAlert{NotificationState: "unknown", NotificationError: &code}
+	service := ports.ObserverReport{Current: true, StartedAt: &start, Heartbeat: &now}
+	doc := Watchdog(task, nil, sample, []ports.WatchdogAlert{alert}, service, now)
+	if obs := doc["observation"].(map[string]any); obs["current"] != true || obs["state"] != "quiet" {
+		t.Fatalf("historical observation was lost: %v", obs)
+	}
+	if metrics := doc["metrics"].(map[string]any); metrics["observed_active_seconds"] != 4.75 ||
+		metrics["kernel_execution_seconds"] != nil || metrics["run_count"] != int64(1) {
+		t.Fatalf("historical metrics were lost: %v", metrics)
+	}
+	data, err := json.Marshal(doc)
+	if err != nil || strings.Contains(string(data), "private") || !strings.Contains(string(data), "DELIVERY_UNCONFIRMED") {
+		t.Fatalf("watchdog redaction: %s (%v)", data, err)
+	}
+	service.StartedAt = &now
+	if obs := Watchdog(task, nil, sample, nil, service, now)["observation"].(map[string]any); obs["current"] != false || obs["state"] != "unknown" {
+		t.Fatalf("prior observer became current after restart: %v", obs)
+	}
+}
+
+func TestPublicStatusUsesAuthorityAndSanitizedStage(t *testing.T) {
+	id := ports.TaskID("task-fixture")
+	binding := ports.TaskBinding{ID: id, Kind: ports.StandaloneTask}
+	reason := ports.ErrorCode("NODE_UNAVAILABLE")
+	runReason := ports.ErrorCode("CHECKS_FAILED")
+	view := ports.StatusView{
+		Task: ports.TaskSummary{Task: binding, State: "running", Blocker: &reason},
+		Run: &ports.RunRecord{Binding: ports.RunBinding{Task: binding, RunID: "run-fixture"},
+			State: ports.RunRunning, Reason: &runReason,
+			Stage: json.RawMessage(`{"stage_id":"verify","native_session_id":"private-stage"}`)},
+		Execution: ports.ExecutionView{Source: "cluster_snapshot", Explanation: ports.Explanation{State: "active"}},
+		Document:  json.RawMessage(`{"execution":{"state":"active","runtime":{"pid":42}},"origin_session_id":"private-origin"}`),
+	}
+	doc := New().Status(view)
+	execution := doc["execution"].(map[string]any)
+	explanation := doc["explanation"].(map[string]any)
+	if doc["reason"] != "NODE_UNAVAILABLE" || explanation["reason_code"] != "NODE_UNAVAILABLE" ||
+		execution["state"] != "unknown" || execution["verified"] != false {
+		t.Fatalf("node evidence upgraded the authority status: %v", doc)
+	}
+	data, err := json.Marshal(doc)
+	if err != nil || strings.Contains(string(data), "private") || strings.Contains(string(data), "\"pid\"") {
+		t.Fatalf("status redaction: %s (%v)", data, err)
+	}
+}

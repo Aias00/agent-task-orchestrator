@@ -17,12 +17,14 @@ var _ ports.LocalControlTx = (*Local)(nil)
 var _ ports.WorktreeRemovalTx = (*Local)(nil)
 var _ ports.LocalMaintenance = (*Local)(nil)
 
-const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref,answer,state,created_at,answered_at`
+const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref,answer,state,created_at,answered_at,
+	(SELECT e.run_id FROM events e WHERE e.task_id=questions.task_id
+	AND e.kind='question_opened' AND json_extract(e.detail_json,'$.request_id')=questions.id ORDER BY e.id DESC LIMIT 1)`
 
 func scanQuestion(row scanner) (q ports.Question, err error) {
 	var at float64
 	var answered *float64
-	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered)
+	err = row.Scan(&q.ID, &q.TaskID, &q.Kind, &q.Text, &q.Reason, &q.Continuation, &q.PurposeRef, &q.Answer, &q.State, &at, &answered, &q.RunID)
 	q.OpenedAt = record.Time(at)
 	if answered != nil {
 		r := record.Time(*answered)
@@ -78,6 +80,9 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		}
 		if t.Stop || t.Summary.State == "completed" || t.Summary.State == "stopped" || (q.RunID != nil && !record.Equal(t.active, q.RunID)) {
 			return record.Error(ports.ErrStopped)
+		}
+		if q.RunID == nil {
+			q.RunID = t.active
 		}
 		now := record.Now()
 		if _, e = tx.ExecContext(ctx, `INSERT INTO questions(id,task_id,kind,question,reason,continuation,purpose_ref,state,created_at)
@@ -141,7 +146,21 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		if q.State != "open" {
 			return record.Error(ports.ErrStaleRequest)
 		}
+		task, e := s.task(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if q.RunID != nil && !record.Equal(q.RunID, task.active) {
+			return record.Error(ports.ErrStaleRequest)
+		}
 		if e = affectedRow(tx, ctx, ports.ErrStaleRequest, `UPDATE questions SET answer=?,state='answered',answered_at=? WHERE id=? AND task_id=? AND state='open'`, req.Answer, record.Now(), q.ID, id); e != nil {
+			return e
+		}
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET revision=revision+1,updated_at=? WHERE id=? AND revision=?`,
+			record.Now(), id, task.Revision); e != nil {
+			return e
+		}
+		if _, e = s.event(ctx, tx, id, task.active, "question_answered", map[string]any{"request_id": q.ID}); e != nil {
 			return e
 		}
 		out, e = question(ctx, tx, q.ID)
@@ -471,6 +490,15 @@ func (s *Local) CommitDrain(ctx context.Context, actor ports.PrincipalID, mode p
 			ON CONFLICT(id) DO UPDATE SET draining=excluded.draining,changed_at=excluded.changed_at,actor=excluded.actor
 			WHERE runtime_maintenance.draining<>excluded.draining`, out.Draining, record.Now(), actor)
 		return e
+	})
+	return
+}
+
+func (s *Local) IsDraining(ctx context.Context) (draining bool, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var err error
+		draining, err = drainState(ctx, tx)
+		return err
 	})
 	return
 }

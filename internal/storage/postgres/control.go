@@ -444,13 +444,13 @@ func (s *Store) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, 
 		var raw string
 		if e := tx.QueryRow(ctx, `SELECT draining,jsonb_build_object(
 			'maintenance',jsonb_build_object('draining',draining,'maintenance_changed_at',maintenance_changed_at,'version',version),
-			'node_protocol',1,
+			'node_protocol',$1::integer,
 			'tasks',(SELECT jsonb_build_object(
 				'reserved',count(*) FILTER(WHERE reserved),
 				'unsettled',count(*) FILTER(WHERE status IN ('queued','dispatch_unknown','reconciling','stop_requested')),
 				'waiting_human',count(*) FILTER(WHERE status='waiting_input'),
 				'unknown',count(*) FILTER(WHERE snapshot->'execution'->>'state'='unknown'),
-				'active',count(*) FILTER(WHERE snapshot->'execution'->>'state'='active')) FROM ato_cluster.tasks),
+				'active',count(*) FILTER(WHERE snapshot->'execution'->>'state' IN ('active','running'))) FROM ato_cluster.tasks),
 			'workflows',(SELECT jsonb_build_object(
 				'unsettled',count(*) FILTER(WHERE state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
 					OR (stop_requested AND state->>'status'<>'stopped')),
@@ -461,7 +461,7 @@ func (s *Store) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, 
 			'scheduler_observations',coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.observed_at DESC) FROM
 				(SELECT instance_id,report,observed_at FROM ato_cluster.runtime_instances
 				WHERE observed_at>clock_timestamp()-interval '90 seconds' ORDER BY observed_at DESC LIMIT 50)o),'[]'::jsonb)
-			) FROM ato_cluster.meta WHERE singleton`).Scan(&out.Draining, &raw); e != nil {
+			) FROM ato_cluster.meta WHERE singleton`, nodeProtocol).Scan(&out.Draining, &raw); e != nil {
 			return e
 		}
 		out.Document = record.Document(raw)

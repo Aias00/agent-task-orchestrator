@@ -2,56 +2,72 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
-	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
 
 // Services holds role-specific drivers surfaced to CLI subcommands.
 type Services struct {
-	Gateway  *gateway.Gateway
-	Layout   Layout
-	Local    *sqlite.Local
-	Requests *sqlite.Requests
-	App      *application.Local
-	Queries  *LocalQueries
-	Runtime  *RuntimeHost
-	Node     *cluster.Node
-	NodeRPC  cluster.RPCHandler
-	Cluster  cluster.Service
+	Gateway      *gateway.Gateway
+	Layout       Layout
+	Local        *sqlite.Local
+	Requests     *sqlite.Requests
+	Parents      *sqlite.Parents
+	ParentEngine *parent.Engine
+	Executor     *runtime.Executor
+	App          *application.Local
+	Queries      *LocalQueries
+	Runtime      *RuntimeHost
+	Node         *cluster.Node
+	NodeRPC      cluster.RPCHandler
+	Cluster      cluster.Service
 }
 
-// Bootstrap opens durable state when present and wires gateway backends.
-// Missing ATO_HOME or tasks.db keeps transport handlers unimplemented (no stub success).
+// Bootstrap wires local services against an initialized task and request ledger.
 func Bootstrap(ctx context.Context) (*Services, error) {
 	layout := LayoutFromEnv()
 	proj := presentation.New()
-	codec := contract.Codec{}
+	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: layout.Home}
 	services := &Services{Layout: layout, Gateway: &gateway.Gateway{Backend: gateway.Backend{Projector: proj, Codec: codec}}}
 	if _, err := os.Stat(layout.TasksDB); err != nil {
-		return services, nil
+		if os.IsNotExist(err) {
+			return nil, contract.Error(ports.ErrLocalSchemaMismatch, nil)
+		}
+		return nil, err
+	}
+	cfg, err := readSettings(layout)
+	if err != nil {
+		return nil, err
 	}
 	store, err := sqlite.OpenLocal(ctx, layout.TasksDB, codec, "local", false, platform.Inspector{})
 	if err != nil {
 		return services, err
 	}
 	services.Local = store
-	journal, err := sqlite.OpenRequests(ctx, sqlite.RequestPath(layout.TasksDB), codec, false)
+	journal, err := sqlite.OpenRequests(ctx, layout.RequestsDB, codec, false)
 	if err != nil {
-		return services, err
+		return nil, errors.Join(err, store.Close())
 	}
 	services.Requests = journal
-	repos := repositoriesFromEnv(layout.Home)
+	repos, err := repositoriesFromEnv(ctx, codec)
+	if err != nil {
+		return nil, errors.Join(err, journal.Close(), store.Close())
+	}
 	git := &gitops.Repository{
 		WorktreesDir:  layout.WorktreesDir,
 		ArtifactsDir:  layout.ArtifactsDir,
@@ -64,17 +80,43 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 			return row.Spec, nil
 		},
 	}
-	exe, _ := os.Executable()
-	auth := LocalTrust{Rows: store}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, errors.Join(err, services.Close())
+	}
+	auth := LocalTrust{Rows: store, Repos: repos}
 	app := &application.Local{
 		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
-		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.Home,
-		ResolveRepository: resolveRepo(repos), NodeStore: nodeJournalExists(layout.NodeJournalDB),
+		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
+		ResolveRepository: codec.ResolveRepository, NodeStore: nodeJournalExists(layout.NodeJournalDB),
 	}
-	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot}
+	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}
 	services.App, services.Queries, services.Runtime = app, queries, runtimeHost
+	services.Executor = newExecutor(store, layout, git, providerAdapter(layout, cfg))
+	app.Executor = services.Executor
+	app.Preflight = func(ctx context.Context, spec ports.FrozenSpec) error {
+		return runtimeHost.ValidatePlacement(ctx, spec, false)
+	}
+	if !app.NodeStore {
+		if _, err := os.Stat(sqlite.ParentPath(layout.TasksDB)); err == nil {
+			parents, err := sqlite.OpenParents(ctx, layout.TasksDB, codec, false)
+			if err != nil {
+				return nil, errors.Join(err, services.Close())
+			}
+			services.Parents = parents
+			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents}
+			app.Authorization, queries.Auth, auth = trust, trust, trust
+			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive}, git, store)
+			fallback := *app
+			commands := &application.ParentCommands{Local: &fallback, Service: parent.Service{Authority: parents, Auth: trust}, Engine: services.ParentEngine}
+			app.Parent = commands
+			queries.Parent = commands
+		} else if !os.IsNotExist(err) {
+			return nil, errors.Join(err, services.Close())
+		}
+	}
 	services.Gateway.Backend = gateway.Backend{
 		Commands:   app,
 		Queries:    queries,
@@ -87,35 +129,27 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	return services, nil
 }
 
-func repositoriesFromEnv(home string) map[ports.RepoAlias]ports.Repository {
+func repositoriesFromEnv(ctx context.Context, codec contract.Codec) (map[ports.RepoAlias]ports.Repository, error) {
 	out := map[ports.RepoAlias]ports.Repository{}
 	if root := os.Getenv("ATO_REPO_ROOT"); root != "" {
 		alias := ports.RepoAlias(os.Getenv("ATO_REPO_ALIAS"))
 		if alias == "" {
 			alias = "default"
 		}
-		key := os.Getenv("ATO_REPO_KEY")
-		if key == "" {
-			key = filepath.Join(root, ".git")
+		if !contract.ValidAlias(string(alias)) {
+			return nil, contract.Error(ports.ErrInvalidServerConfig, nil)
 		}
-		out[alias] = ports.Repository{Alias: alias, Root: root, Key: ports.RepoKey(key)}
+		repo, err := codec.ResolveRepository(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if key := os.Getenv("ATO_REPO_KEY"); key != "" && key != string(repo.Key) {
+			return nil, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		repo.Alias = alias
+		out[alias] = repo
 	}
-	_ = home
-	return out
-}
-
-func resolveRepo(repos map[ports.RepoAlias]ports.Repository) func(context.Context, string) (ports.Repository, error) {
-	return func(_ context.Context, alias string) (ports.Repository, error) {
-		if repo, ok := repos[ports.RepoAlias(alias)]; ok {
-			return repo, nil
-		}
-		for _, repo := range repos {
-			if string(repo.Alias) == alias || repo.Root == alias {
-				return repo, nil
-			}
-		}
-		return ports.Repository{}, contract.Error(ports.ErrNotFound, nil)
-	}
+	return out, nil
 }
 
 func nodeJournalExists(path string) bool {
@@ -126,9 +160,70 @@ func nodeJournalExists(path string) bool {
 // ServeInternalExecutor handles the private child argv before normal CLI parsing.
 // handled is true when argv requests the internal executor role.
 func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (handled bool, err error) {
-	if s == nil || s.Local == nil {
+	if len(argv) == 0 || argv[0] != runtime.ExecutorArgument {
 		return false, nil
 	}
-	ok, err := runtime.ServeExecutor(ctx, argv, s.Local, nil)
-	return ok, err
+	if s == nil || s.Local == nil || s.Executor == nil {
+		return true, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	return runtime.ServeExecutor(ctx, argv, s.Local, s.Executor)
+}
+
+func (s *Services) Close() error {
+	var err error
+	if s.Parents != nil {
+		err = s.Parents.Close()
+	}
+	if s.Requests != nil {
+		err = errors.Join(err, s.Requests.Close())
+	}
+	if s.Local != nil {
+		err = errors.Join(err, s.Local.Close())
+	}
+	return err
+}
+
+// ConfigureLocal applies listener policy before any requests are accepted.
+func (s *Services) ConfigureLocal(cfg auth.Config) error {
+	if s == nil || s.Local == nil || s.App.NodeStore {
+		return contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	trust := LocalTrust{Rows: s.Local, Repos: cfg.Repositories}
+	if s.Queries.Parent != nil {
+		trust.Parents = s.Parents
+		s.Queries.Parent.Service.Auth = trust
+		s.Queries.Parent.Local.Authorization = trust
+	}
+	s.App.Authorization = trust
+	s.Queries.Auth, s.Queries.Repos = trust, cfg.Repositories
+	s.Gateway.Backend.Authorizer = trust
+	s.stripLauncherCredentials(cfg.CredentialNames)
+	return nil
+}
+
+func (s *Services) stripLauncherCredentials(configured []string) {
+	launcher := s.App.Launcher.(*runtime.Launcher)
+	names := map[string]bool{}
+	values := map[string]bool{}
+	for _, name := range append(credentialNames(), configured...) {
+		names[name] = true
+		if value := os.Getenv(name); value != "" {
+			values[value] = true
+		}
+	}
+	var env []string
+	for _, pair := range launcher.Environment {
+		name, value, ok := strings.Cut(pair, "=")
+		if ok && !names[name] && !values[value] && !strings.HasPrefix(name, "ATO_SERVER_") && !strings.HasPrefix(name, "ATO_CLUSTER_") {
+			env = append(env, pair)
+		}
+	}
+	launcher.Environment = env
+}
+
+func (s *Services) ServeParentScheduler(ctx context.Context, report func(error)) error {
+	if s.ParentEngine == nil {
+		return contract.Error(ports.ErrLocalSchemaMismatch, nil)
+	}
+	return s.ParentEngine.RunLocal(ctx, 2*time.Second, report)
 }

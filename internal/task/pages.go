@@ -51,7 +51,7 @@ func ReadTrace(ctx context.Context, rows ports.TaskRows, id ports.TaskID, cursor
 	if len(items) > fetch {
 		return ports.TraceView{}, contract.Error(ports.ErrStateCorrupt, &id)
 	}
-	view := ports.TraceView{Paginated: paginated, Events: items}
+	view := ports.TraceView{TaskID: id, Paginated: paginated, Events: items}
 	if items == nil {
 		view.Events = []ports.Event{}
 	}

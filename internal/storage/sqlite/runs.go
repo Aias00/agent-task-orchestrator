@@ -26,7 +26,11 @@ func admission(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func (s *Local) CreateTask(ctx context.Context, creation ports.TaskCreation) (out ports.TaskRecord, err error) {
+func (s *Local) CreateTask(ctx context.Context, creation ports.TaskCreation) (ports.TaskRecord, error) {
+	return s.createTask(ctx, creation, nil)
+}
+
+func (s *Local) createTask(ctx context.Context, creation ports.TaskCreation, manifest *ports.IntegrationManifest) (out ports.TaskRecord, err error) {
 	t := creation.Task
 	b := t.Summary.Task
 	if !taskIDPattern.MatchString(string(b.ID)) || t.Spec.Digest == "" || t.Spec.Base == "" ||
@@ -84,6 +88,11 @@ func (s *Local) CreateTask(ctx context.Context, creation ports.TaskCreation) (ou
 		if e != nil {
 			return e
 		}
+		if manifest != nil {
+			if e = s.appendChildManifest(ctx, tx, t, *manifest); e != nil {
+				return e
+			}
+		}
 		if creation.Run != nil {
 			p := *creation.Run
 			if p.Task.ID != b.ID || p.Kind != ports.RunInitial {
@@ -98,6 +107,9 @@ func (s *Local) CreateTask(ctx context.Context, creation ports.TaskCreation) (ou
 		}
 		r, e := s.task(ctx, tx, b.ID)
 		out = r.TaskRecord
+		if manifest != nil {
+			out.Summary.Task = b
+		}
 		return e
 	})
 	if err != nil {
@@ -388,7 +400,7 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 				return record.Error(ports.ErrBusy)
 			}
 			if _, e = s.event(ctx, tx, c.TaskID, &c.RunID, "runtime_run_owner", map[string]any{"pid": c.Identity.PID, "startup_identity": c.Identity.Birth,
-				"execution_policy": ports.ObserverOnly, "schema_version": ports.LocalSchemaVersion, "handover_protocol": ports.RuntimeHandoverVersion, "role": "executor", "reported_at": record.Now()}); e != nil {
+				"version": c.RuntimeVersion, "execution_policy": ports.ObserverOnly, "schema_version": ports.LocalSchemaVersion, "handover_protocol": ports.RuntimeHandoverVersion, "role": "executor", "reported_at": record.Now()}); e != nil {
 				return e
 			}
 		}
@@ -581,7 +593,7 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 		if e != nil {
 			return e
 		}
-		if req.ExpectedRun != nil && !record.Equal(req.ExpectedRun, t.active) {
+		if (req.RequireExpectedRun || req.ExpectedRun != nil) && !record.Equal(req.ExpectedRun, t.active) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		if !t.Stop && t.Summary.State != "completed" {

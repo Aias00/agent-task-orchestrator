@@ -321,3 +321,66 @@ func (s *Local) ReadReviews(ctx context.Context, id ports.TaskID, r ports.Review
 	})
 	return
 }
+
+// StatusReviews projects only summary data and checks whether each receipt
+// matches the current run, product and effective reviewer digest.
+func (s *Local) StatusReviews(ctx context.Context, row ports.TaskRecord, run *ports.RunID) (review, panel ports.JSONDocument, err error) {
+	id := row.Summary.Task.ID
+	var product ports.ProductID
+	if row.Product != nil && run != nil && row.Product.Run.RunID == *run {
+		product = row.Product.ID
+	}
+	var reviewer ports.SHA256
+	if row.Reviewer != nil {
+		reviewer = row.Reviewer.Digest
+	}
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var reviewedRun ports.RunID
+		var reviewedProduct *ports.ProductID
+		var config *ports.SHA256
+		var kind, verdict string
+		var round int
+		err := tx.QueryRowContext(ctx, `SELECT run_id,product_id,reviewer_sha256,reviewer_kind,verdict,round
+			FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1`, id).
+			Scan(&reviewedRun, &reviewedProduct, &config, &kind, &verdict, &round)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil {
+			current := run != nil && reviewedRun == *run && reviewedProduct != nil && *reviewedProduct == product &&
+				product != "" && config != nil && *config == reviewer && reviewer != ""
+			data, err := record.JSON(map[string]any{"run_id": reviewedRun, "product_id": reviewedProduct,
+				"reviewer_kind": kind, "verdict": verdict, "round": round, "current": current})
+			if err != nil {
+				return err
+			}
+			review = record.Document(data)
+		}
+		var group int64
+		err = tx.QueryRowContext(ctx, "SELECT id FROM review_groups WHERE task_id=? ORDER BY id DESC LIMIT 1", id).Scan(&group)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		doc, err := s.reviewSummary(ctx, tx, group, id)
+		if err != nil {
+			return err
+		}
+		fields, err := record.Decode[record.Object](string(doc))
+		if err != nil {
+			return err
+		}
+		current := run != nil && record.Get[ports.RunID](fields, "run_id") == *run && product != "" &&
+			record.Get[ports.ProductID](fields, "product_id") == product && reviewer != "" &&
+			record.Get[ports.SHA256](fields, "config_sha256") == reviewer
+		if err := fields.Set("current", current); err != nil {
+			return err
+		}
+		data, err := record.JSON(fields)
+		panel = record.Document(data)
+		return err
+	})
+	return
+}

@@ -112,6 +112,7 @@ func (o *Observer) statusLocked() ports.ObserverReport {
 	v := o.report
 	v.Process = copyPtr(v.Process)
 	v.Heartbeat = copyPtr(v.Heartbeat)
+	v.StartedAt = copyPtr(v.StartedAt)
 	v.Counts = make(map[ports.NoticeState]int64, len(o.report.Counts))
 	for k, n := range o.report.Counts {
 		v.Counts[k] = n
@@ -153,7 +154,7 @@ func (o *Observer) StartObserver(ctx context.Context) (ports.ObserverReport, err
 	l := &loop{cancel: cancel, done: make(chan struct{})}
 	o.active = l
 	now := time.Now()
-	o.report = ports.ObserverReport{Process: copyPtr(&o.d.Process), Heartbeat: &now, Counts: make(map[ports.NoticeState]int64)}
+	o.report = ports.ObserverReport{Process: copyPtr(&o.d.Process), Heartbeat: &now, StartedAt: &now, Counts: make(map[ports.NoticeState]int64)}
 	go o.serve(lifetime, l, lease, now)
 	return o.statusLocked(), nil
 }

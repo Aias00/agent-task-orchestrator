@@ -62,6 +62,7 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 	}
 	t.Summary.Updated = record.Time(updated)
 	t.LegacyAdvisoryCompletion = t.Summary.State == "completed" && t.Summary.Blocker != nil && *t.Summary.Blocker == "CHECKS_FAILED"
+	t.WorktreeState = worktreeState
 	t.present = worktreeState == "present" && path != nil
 	t.removed = worktreeState == "removed"
 	if path != nil {

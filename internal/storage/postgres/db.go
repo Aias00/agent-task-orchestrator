@@ -35,12 +35,13 @@ type NodeConfig struct {
 }
 
 type Store struct {
-	Pool      *pgxpool.Pool
-	Cluster   ports.ClusterID
-	PolicySHA ports.SHA256
-	Policy    ports.JSONDocument
-	Nodes     map[ports.NodeID]NodeConfig
-	Codec     ports.ContractCodec
+	Pool         *pgxpool.Pool
+	Cluster      ports.ClusterID
+	PolicySHA    ports.SHA256
+	NodeTokenSHA ports.SHA256
+	Policy       ports.JSONDocument
+	Nodes        map[ports.NodeID]NodeConfig
+	Codec        ports.ContractCodec
 }
 
 var _ ports.ClusterMaintenance = (*Store)(nil)

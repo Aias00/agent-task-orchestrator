@@ -10,44 +10,52 @@ func (p *Projector) ParentSnapshot(snap *ports.ParentSnapshot) map[string]any {
 		return nil
 	}
 	children := make([]map[string]any, 0, len(snap.Children))
+	members := make([]MemberRuntimeEvidence, 0, len(snap.Children)+1)
 	for _, c := range snap.Children {
-		children = append(children, childSnapshot(p, c))
+		child, runtime := childSnapshot(p, snap, c)
+		children = append(children, child)
+		members = append(members, runtime)
 	}
+	final, runtime := childSnapshot(p, snap, snap.Final)
+	runtime.Final = true
+	members = append(members, runtime)
 	out := map[string]any{
-		"task_id":    string(snap.Task.ID),
-		"status":     string(snap.Status),
-		"stop":       snap.Stop,
-		"epoch":      int64(snap.Epoch),
-		"updated_at": snap.Updated.Unix(),
-		"children":   children,
-		"final":      childSnapshot(p, snap.Final),
+		"task_id": string(snap.Task.ID), "repo": snap.Task.Repository.Alias,
+		"status": string(snap.Status), "stop_requested": snap.Stop, "control_epoch": snap.Epoch,
+		"updated_at": publicTime(&snap.Updated), "children": children, "final_acceptance": final,
+		"runtime_evidence": ParentRuntimeEvidence(snap.Task.ID, members),
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
 	}
-	if len(snap.Document) > 0 {
-		out["document"] = snap.Document
+	applyPublicIdentity(out, snap.Task)
+	if snap.Definition.Integration != nil {
+		out["integration_node_id"], out["backend"] = *snap.Definition.Integration, "cluster"
+	}
+	if snap.Definition.FinalExecution != nil {
+		out["final_node_id"], out["backend"] = *snap.Definition.FinalExecution, "cluster"
 	}
 	return out
 }
 
-func childSnapshot(p *Projector, c ports.ChildSnapshot) map[string]any {
-	out := map[string]any{
-		"name":       c.Task.ChildName,
-		"task_id":    string(c.Task.ID),
-		"generation": int64(c.Generation),
-		"state":      c.State,
+func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnapshot) (map[string]any, MemberRuntimeEvidence) {
+	binding := c.Task
+	binding.ParentID, binding.Generation = &parent.Task.ID, &c.Generation
+	view := ports.StatusView{
+		Task:      ports.TaskSummary{Task: binding, State: ports.TaskState(c.State), Updated: parent.Updated},
+		Execution: ports.ExecutionView{Source: "parent_checkpoint", Inputs: c.Input, Policy: ports.ObserverOnly},
 	}
-	if c.RunID != nil {
-		out["run_id"] = string(*c.RunID)
+	runtime := MemberRuntimeEvidence{Task: binding.ID}
+	if observed := c.Observation; observed != nil && observed.Task.Task.ID == binding.ID &&
+		sameGeneration(observed.Task.Task.Generation, binding.Generation) &&
+		observed.Run != nil && c.RunID != nil && observed.Run.Binding.RunID == *c.RunID {
+		view.Run, view.Checks, view.Criteria, view.Review = observed.Run, observed.Checks, observed.Criteria, observed.Review
+		view.Execution = observed.Execution
+		view.Document = observed.Document
+		runtime.Document = publicObject(observed.Document)["runtime_evidence"]
 	}
-	if c.Observation != nil {
-		out["status"] = p.Status(*c.Observation)
-	}
-	if c.Input.Stored != 0 {
-		out["input"] = inputProgress(c.Input)
-	}
-	if len(c.Document) > 0 {
-		out["document"] = c.Document
-	}
-	return out
+	out := p.Status(view)
+	out["run_id"], out["parent_status"] = nullableRunID(c.RunID), parent.Status
+	out["stop_requested"] = parent.Stop
+	return out, runtime
 }
 
 // ReceiptsPage projects parent collaboration cursors.

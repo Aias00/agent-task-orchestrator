@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -40,17 +43,34 @@ type RPCResponse struct {
 
 // Handler serves authenticated node protocol v1.
 type Handler struct {
-	Identity Identity
-	Node     ports.NodeRPC
+	Identity        Identity
+	MaxBodyBytes    int64
+	Node            ports.NodeRPC
+	Binding         ports.NodeBinding
+	LookupCommand   commandLookup
+	LegacyParent    func(context.Context, ports.NodeBinding, ports.TaskID, string, *ports.ParentFence, string, map[string]any) (any, error)
+	ReconcileLegacy func(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error)
 }
 
 // ServeHTTP validates wire shape then delegates to NodeRPC.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
+		return
+	}
 	if r.Method != http.MethodPost {
 		write(w, h.reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil)))
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 8*1024*1024))
+	limit := int64(1 << 20)
+	if h.MaxBodyBytes > 0 {
+		limit = min(limit, h.MaxBodyBytes)
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if int64(len(body)) > limit {
+		write(w, h.reply(envelope.Fail(ports.ErrBodyTooLarge, "", nil)))
+		return
+	}
 	if err != nil {
 		write(w, h.reply(envelope.Fail(ports.ErrInvalidJSON, "", nil)))
 		return
@@ -60,9 +80,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, h.reply(envelope.FromError(err)))
 		return
 	}
+	if len(parsed) != 5 {
+		write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
+		return
+	}
+	for _, k := range []string{"protocol", "cluster_id", "node_id", "operation", "arguments"} {
+		if parsed[k] == nil {
+			write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
+			return
+		}
+	}
 	req := RPCRequest{}
-	raw, _ := json.Marshal(parsed)
-	if err := json.Unmarshal(raw, &req); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&req); err != nil {
 		write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
 		return
 	}
@@ -94,23 +125,58 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 			data = map[string]any{"ready": obs.Ready, "capabilities": obs.Capabilities}
 		}
 	case "validate":
-		if len(req.Arguments) != 2 {
+		repo, repoOK := req.Arguments["repo"].(string)
+		raw, specOK := req.Arguments["spec"].(map[string]any)
+		if len(req.Arguments) != 2 || !repoOK || !specOK {
 			return h.reply(envelope.Fail(ports.ErrUsage, "", nil))
 		}
-		repo, _ := req.Arguments["repo"].(string)
-		spec, _ := json.Marshal(req.Arguments["spec"])
+		base, _ := raw["base_ref"].(string)
+		if !contract.ValidOID(ports.GitOID(base)) {
+			return h.reply(envelope.Fail(ports.ErrInvalidSpec, "", nil))
+		}
+		spec, _ := json.Marshal(raw)
 		var out ports.NodeValidation
 		out, err = h.Node.Validate(ctx, binding, ports.SpecSource{RepoAlias: ports.RepoAlias(repo), RawSpec: spec})
-		data = out
-	case "apply", "reconcile", "evidence":
-		return h.reply(envelope.Fail(ports.ErrUnsupportedCapability, "Operation pending NodeRPC wiring.", nil))
+		if err == nil && out.Spec.Base != ports.GitOID(base) {
+			return h.reply(envelope.Fail(ports.ErrBaseCommitUnavailable, "", nil))
+		}
+		if err == nil {
+			preview := map[string]any{}
+			if json.Unmarshal(out.Preview, &preview) != nil || preview == nil {
+				return h.reply(envelope.Fail(ports.ErrNodeProtocolError, "", nil))
+			}
+			preview["repo"] = repo
+			preview["worker_kind"] = out.Spec.Contract.Agent.Kind
+			preview["sandbox"] = out.Spec.Contract.Sandbox.Mode
+			data = map[string]any{"document": out.Spec.Document, "spec_sha256": out.Spec.Digest, "preview": preview}
+		}
+	case "apply", "reconcile":
+		data, err = h.legacyApply(ctx, req.Arguments, req.Operation == "apply")
+	case "workflow_validate":
+		data, err = h.legacyValidateParent(ctx, binding, req.Arguments)
+	case "workflow_query", "workflow_submit", "workflow_resume", "workflow_stop", "workflow_integrate",
+		"workflow_bundle_read", "workflow_bundle_receive", "workflow_bundle_publish", "workflow_bundle_status",
+		"workflow_artifact", "workflow_sync_input", "workflow_evidence", "workflow_resolve", "workflow_answer", "workflow_recover":
+		data, err = h.legacyParent(ctx, req.Arguments, req.Operation)
+	case "evidence":
+		data, err = h.legacyEvidence(ctx, req.Arguments)
 	default:
+		if strings.HasPrefix(req.Operation, "workflow_") {
+			return h.reply(envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+		}
 		return h.reply(envelope.Fail(ports.ErrNotFound, "", nil))
 	}
 	if err != nil {
 		return h.reply(envelope.FromError(err))
 	}
-	return h.reply(envelope.OK(data))
+	raw, encodeErr := json.Marshal(data)
+	if encodeErr != nil {
+		return h.reply(envelope.Fail(ports.ErrNodeProtocolError, "", nil))
+	}
+	if len(raw) > 7<<20 {
+		return h.reply(envelope.Fail(ports.ErrBodyTooLarge, "", nil))
+	}
+	return h.reply(envelope.OK(json.RawMessage(raw)))
 }
 
 func (h *Handler) reply(res envelope.Result) RPCResponse {

@@ -54,6 +54,10 @@ type OperationMeta struct {
 
 // LocalOperations is the v2.4.0 local+cluster task surface from docs/go/operation-matrix.json.
 var LocalOperations = map[ports.Operation]OperationMeta{
+	ports.OpRecheck:       {ports.OpRecheck, ports.ScopeMaintain, "Recheck a retained verification run.", true, ""},
+	ports.OpCleanup:       {ports.OpCleanup, ports.ScopeMaintain, "Remove an eligible worktree.", true, ""},
+	ports.OpAsk:           {ports.OpAsk, ports.ScopeControl, "Record a human question.", true, ""},
+	ports.OpSetReviewer:   {ports.OpSetReviewer, ports.ScopeMaintain, "Set a local reviewer configuration.", true, ""},
 	ports.OpRuntimeStatus: {ports.OpRuntimeStatus, ports.ScopeMaintain, "Read witnessed service identity, compatibility and drain inventory.", false, "ato_runtime_status"},
 	ports.OpRuntimeDrain:  {ports.OpRuntimeDrain, ports.ScopeMaintain, "Persist a runtime admission drain or reopen admission.", true, "ato_runtime_drain"},
 	ports.OpRepositories:  {ports.OpRepositories, ports.ScopeRead, "List repository aliases available to this principal.", false, "ato_repositories"},

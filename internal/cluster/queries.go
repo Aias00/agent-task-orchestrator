@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -96,6 +97,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	if err != nil {
 		return out, err
 	}
+	_, recoveryErr := s.authorize(ctx, c, ports.OpRecover, &q.Target, nil, nil)
+	q.IncludeRecovery = recoveryErr == nil
 	if p == nil {
 		t, err := s.Authority.ClusterTask(ctx, b.ID)
 		if err != nil {
@@ -119,20 +122,27 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.At = t.ObservedAt
 		out.Execution.Source = "cluster_snapshot"
 		out.Document = publicDocument(out.Document)
-		snapshot := record.Get[record.Object](record.Get[record.Object](record.Object{"task": out.Document}, "task"), "execution")
+		document := record.Get[record.Object](record.Object{"task": out.Document}, "task")
+		snapshot := record.Get[record.Object](document, "execution")
 		run := record.Get[*ports.RunID](snapshot, "run_id")
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
-		if run != nil || q.CheckHistory {
-			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
+		if t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
+			backend := RemoteBackend{Timeout: s.RPCTimeout}
+			call, cancel, callErr := backend.callContext(ctx, ports.ChildExecution{})
+			if callErr != nil {
+				return out, nil
+			}
+			request := bindEvidence(ports.NodeEvidenceRequest{TaskID: b.ID, Operation: ports.OpStatus, Status: &q})
+			r, err := s.NodesRPC.Evidence(call, t.Placement.Node, request)
+			cancel()
 			if err == nil && r.Status != nil && r.Status.Task.Task.ID == t.Placement.LocalTaskID {
-				if q.CheckHistory {
+				if q.CheckHistory && run == nil && r.Status.Run == nil {
 					out.Checks = r.Status.Checks
 				}
-				if run != nil && r.Status.Run != nil && r.Status.Run.Binding.RunID == *run &&
-					r.Status.Run.Binding.Task.ID == t.Placement.LocalTaskID {
-					out.Checks, out.Review = r.Status.Checks, r.Status.Review
-					if len(r.Status.Criteria) > 0 {
-						out.Criteria = r.Status.Criteria
+				if run != nil {
+					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
+					if q.IncludeRecovery {
+						mergeNodeRecovery(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					}
 				}
 			}
@@ -145,18 +155,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		if d, err := definition(*p, ch.Task.ChildName); err == nil {
 			out.Criteria = unavailableCriteria(d.Spec, "source_unavailable")
 		}
-		if ch.RunID != nil {
-			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
-			if err == nil && r.Status != nil && r.Status.Run != nil && r.Status.Task.Task.ID == ch.Task.ID &&
-				r.Status.Run.Binding.RunID == *ch.RunID && r.Status.Run.Binding.Task.ID == ch.Task.ID {
-				out.Checks, out.Review = r.Status.Checks, r.Status.Review
-				if len(r.Status.Criteria) > 0 {
-					out.Criteria = r.Status.Criteria
-				}
-			}
-		}
-		parent.ApplyAcceptanceEvidence(*p, *ch, out.Criteria)
 		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
+		s.memberObservation(ctx, *p, *ch, q, &out)
+		parent.ApplyAcceptanceEvidence(*p, *ch, out.Criteria)
 		return out, nil
 	}
 	out.Task = parentSummary(*p)
@@ -170,13 +171,125 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	out.ParentCommands = &cmds
 	statuses := make([]map[string]any, 0, len(p.Children))
+	runtimeMembers := make([]presentation.MemberRuntimeEvidence, 0, len(p.Children)+1)
 	for _, child := range p.Children {
 		statuses = append(statuses, memberDocument(*p, child))
+		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child))
 	}
+	runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
 	out.Document, err = contract.Encode(map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
 		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
+		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 	return out, err
+}
+
+func (s Service) memberObservation(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot, q ports.StatusRequest, out *ports.StatusView) {
+	if ch.RunID == nil {
+		return
+	}
+	ex, err := parent.Execution(p, ch.Task.ChildName, nil)
+	if err != nil {
+		return
+	}
+	backend := RemoteBackend{Authority: s.Authority, Inventory: s.Authority, Nodes: s.NodesRPC, Timeout: s.RPCTimeout}
+	request := bindEvidence(ports.NodeEvidenceRequest{TaskID: ch.Task.ID, Operation: ports.OpStatus, Status: &q})
+	r, err := backend.Evidence(ctx, ex, request)
+	if err == nil {
+		mergeNodeStatus(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
+		if q.IncludeRecovery {
+			mergeNodeRecovery(out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
+		}
+	}
+}
+
+func (s Service) memberRuntime(ctx context.Context, p ports.ParentSnapshot, ch ports.ChildSnapshot) presentation.MemberRuntimeEvidence {
+	observed := ports.StatusView{Task: childSummary(ch, p)}
+	s.memberObservation(ctx, p, ch, ports.StatusRequest{}, &observed)
+	return presentation.MemberRuntimeEvidence{Task: ch.Task.ID, Final: ch.Task.Kind == ports.FinalTask,
+		Document: record.Get[ports.JSONDocument](record.Get[record.Object](record.Object{"status": observed.Document}, "status"), "runtime_evidence")}
+}
+
+// The caller binds the RPC to the frozen node instance. PG owns task status
+// and the expected run; the node contributes only matched read evidence.
+func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) {
+	if observed == nil || observed.Run == nil || observed.Task.Task.ID != local {
+		return
+	}
+	binding := observed.Run.Binding
+	if binding.RunID != run || binding.Task.ID != local ||
+		!record.Equal(binding.Task.Generation, generation) ||
+		!record.Equal(observed.Task.Task.Generation, generation) {
+		return
+	}
+	out.Run = &ports.RunRecord{
+		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
+		State:   observed.Run.State, Stop: observed.Run.Stop,
+	}
+	out.Execution.Source = "node_read"
+	out.Execution.At = observed.Execution.At
+	inputs := observed.Execution.Inputs
+	if out.Execution.Inputs.Stored > inputs.Stored {
+		inputs.Stored = out.Execution.Inputs.Stored
+		inputs.Pending = inputs.Covered == nil || *inputs.Covered < inputs.Stored
+	}
+	out.Execution.Inputs = inputs
+	if proof := observed.Execution.Handoff; proof != nil &&
+		proof.Binding.RunID == run && proof.Binding.Task.ID == local &&
+		proof.Binding.Attempt == binding.Attempt && record.Equal(proof.Binding.Task.Generation, generation) {
+		out.Execution.Handoff = &ports.Handoff{
+			Version: proof.Version, Status: proof.Status, Binding: out.Run.Binding,
+			Inputs: ports.InputSnapshot{Revision: proof.Inputs.Revision},
+		}
+		if proof.Dispatch != nil && proof.Dispatch.TaskID == local && record.Equal(proof.Dispatch.RunID, &run) {
+			out.Execution.Handoff.Dispatch = &ports.EventRef{ID: proof.Dispatch.ID}
+		}
+	}
+	observedDocument := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
+	if raw := observedDocument["runtime_evidence"]; len(raw) != 0 {
+		fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
+		if fields == nil {
+			fields = make(record.Object)
+		}
+		fields["runtime_evidence"] = publicDocument(raw)
+		out.Document, _ = contract.Encode(fields)
+	}
+	out.Checks, out.Review = observed.Checks, observed.Review
+	if len(observed.Criteria) > 0 {
+		out.Criteria = observed.Criteria
+	}
+}
+
+func boundNodeRecovery(observed *ports.StatusView, id ports.TaskID, run ports.RunID, generation *ports.Generation) map[string]any {
+	if observed == nil || observed.Run == nil || observed.Task.Task.ID != id || observed.Run.Binding.RunID != run ||
+		observed.Run.Binding.Task.ID != id || !record.Equal(observed.Run.Binding.Task.Generation, generation) {
+		return nil
+	}
+	status := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
+	recovery := record.Get[record.Object](status, "recovery")
+	token := record.Get[ports.SHA256](recovery, "recovery_token")
+	if record.Get[ports.RunID](recovery, "run_id") != run || !contract.ValidSHA(token) {
+		return nil
+	}
+	return map[string]any{"run_id": run, "recovery_token": token,
+		"worker_event_id": record.Get[*ports.EventID](recovery, "worker_event_id"),
+		"input_ids":       record.Get[[]string](recovery, "input_ids")}
+}
+
+func mergeNodeRecovery(out, observed *ports.StatusView, id ports.TaskID, run ports.RunID, generation *ports.Generation) {
+	if out.Run == nil || out.Run.Binding.RunID != run {
+		return
+	}
+	recovery := boundNodeRecovery(observed, id, run, generation)
+	if recovery == nil {
+		return
+	}
+	status := record.Get[record.Object](record.Object{"status": out.Document}, "status")
+	if status == nil {
+		status = record.Object{}
+	}
+	_ = status.Set("recovery", recovery)
+	out.Document, _ = contract.Encode(status)
 }
 
 func explainMember(p ports.ParentSnapshot, ch ports.ChildSnapshot, summary ports.TaskSummary) ports.Explanation {
@@ -323,6 +436,10 @@ func (s Service) read(ctx context.Context, c ports.Caller, t ports.TaskTarget, s
 	if err != nil {
 		return ports.NodeEvidence{}, err
 	}
+	return s.readBound(ctx, b, p, ch, r)
+}
+
+func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.ParentSnapshot, ch *ports.ChildSnapshot, r ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	r.TaskID = b.ID
 	r = bindEvidence(r)
 	backend := RemoteBackend{Authority: s.Authority, Inventory: s.Authority, Nodes: s.NodesRPC, Timeout: s.RPCTimeout}
@@ -400,14 +517,20 @@ func (s Service) Diff(ctx context.Context, c ports.Caller, q ports.DiffRequest) 
 	return *data.Diff, nil
 }
 func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest) (ports.TraceView, error) {
-	data, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q})
+	binding, parent, child, err := s.target(ctx, c, ports.OpTrace, q.Target, "")
+	if err != nil {
+		return ports.TraceView{}, err
+	}
+	data, err := s.readBound(ctx, binding, parent, child, ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q})
 	if err != nil {
 		return ports.TraceView{}, err
 	}
 	if data.Trace == nil {
 		return ports.TraceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
 	}
+	data.Trace.TaskID = binding.ID
 	for i := range data.Trace.Events {
+		data.Trace.Events[i].Ref.TaskID = binding.ID
 		data.Trace.Events[i].Detail = publicDocument(data.Trace.Events[i].Detail)
 	}
 	return *data.Trace, nil
@@ -437,11 +560,20 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	if p != nil && ch == nil {
 		switch section {
 		case "", "manifest":
-			doc := publicDocument(p.Definition.Document)
-			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, nil
+			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
+			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, err
+		case "usage", "incidents":
+			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)
 		}
+	}
+	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
+		member := *ch
+		member.Task = publicTask(b)
+		view, err := presentation.New().MemberEvidence(p, member, ports.EvidenceSection(section))
+		view.Document = publicDocument(view.Document)
+		return view, err
 	}
 	data, err := s.read(ctx, c, q.Target, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
 	if err != nil {
@@ -457,6 +589,27 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 
 func (s Service) aggregateEvidence(ctx context.Context, c ports.Caller, p ports.ParentSnapshot, q ports.EvidenceRequest, section string) (ports.EvidenceView, error) {
 	out := ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceSection(section)}
+	if out.Section == ports.EvidenceRuntime {
+		var members []presentation.MemberRuntimeEvidence
+		for _, child := range append(slices.Clone(p.Children), p.Final) {
+			member := presentation.MemberRuntimeEvidence{Task: child.Task.ID, Final: child.Task.Kind == ports.FinalTask}
+			if child.RunID != nil {
+				target := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &child.Task.ID}
+				req := ports.EvidenceRequest{Target: target, Section: &out.Section}
+				data, err := s.read(ctx, c, target, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &req})
+				if err != nil && !mayBeUnknown(err) && !missing(err) {
+					return out, err
+				}
+				if err == nil && data.Evidence != nil && data.Evidence.Target.ID == child.Task.ID && data.Evidence.Section == out.Section {
+					member.Document = publicDocument(data.Evidence.Document)
+				}
+			}
+			members = append(members, member)
+		}
+		var err error
+		out.Document, err = contract.Encode(presentation.ParentRuntimeEvidence(p.Task.ID, members))
+		return out, err
+	}
 	var rows []map[string]any
 	for _, ch := range append(slices.Clone(p.Children), p.Final) {
 		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &ch.Task.ID}
@@ -480,22 +633,31 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if q.Target == nil {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	_, p, ch, err := s.target(ctx, c, ports.OpInbox, *q.Target, "")
+	binding, p, ch, err := s.target(ctx, c, ports.OpInbox, *q.Target, "")
 	if err != nil {
 		return out, err
 	}
-	if p == nil || ch != nil {
-		data, err := s.read(ctx, c, *q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
+	if p == nil {
+		data, err := s.readBound(ctx, binding, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
 		if err != nil {
 			return out, err
 		}
 		if data.Inbox == nil {
 			return out, contract.Error(ports.ErrNodeProtocolError, nil)
 		}
+		data.Inbox.InboxTask = &binding.ID
+		for i := range data.Inbox.Items {
+			data.Inbox.Items[i].TaskID = binding.ID
+		}
 		return *data.Inbox, nil
 	}
+	out.InboxTask = &q.Target.TaskID
+	members := append(slices.Clone(p.Children), p.Final)
+	if ch != nil {
+		members = []ports.ChildSnapshot{*ch}
+	}
 	var rows []ports.Question
-	var limit int = 20
+	var limit int = 100
 	var cursor int64
 	if q.Page.Limit != nil {
 		limit = *q.Page.Limit
@@ -506,21 +668,35 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if limit < 1 || limit > 100 || cursor < 0 {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	for _, member := range append(slices.Clone(p.Children), p.Final) {
+	for _, member := range members {
 		if member.RunID == nil {
 			continue
 		}
 		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &member.Task.ID}
 		r := ports.InboxRequest{Target: &t}
+		var memberRows []ports.Question
 		for {
 			data, err := s.read(ctx, c, t, "", ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &r})
 			if err != nil {
-				return out, err
+				code := errorCode(err)
+				switch code {
+				case ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeProtocolError, ports.ErrNodeIdentityMismatch, ports.ErrNodeAuthRequired, ports.ErrUnsupportedVersion:
+					node, _ := site(*p, member.Task.ChildName, false)
+					out.Unavailable = append(out.Unavailable, ports.InboxUnavailable{Task: member.Task.ID, Node: node, Code: code})
+					memberRows = nil
+				default:
+					return out, err
+				}
+				break
 			}
 			if data.Inbox == nil {
 				return out, contract.Error(ports.ErrNodeProtocolError, nil)
 			}
-			rows = append(rows, data.Inbox.Items...)
+			for _, question := range data.Inbox.Items {
+				if question.TaskID == member.Task.ID && record.Equal(question.RunID, member.RunID) {
+					memberRows = append(memberRows, question)
+				}
+			}
 			if !data.Inbox.HasMore {
 				break
 			}
@@ -530,6 +706,7 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 			}
 			r.Page.Cursor = next
 		}
+		rows = append(rows, memberRows...)
 	}
 	slices.SortFunc(rows, func(a, b ports.Question) int {
 		if n := b.OpenedAt.Compare(a.OpenedAt); n != 0 {
@@ -540,8 +717,12 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if cursor > int64(len(rows)) {
 		return out, contract.Error(ports.ErrStaleRequest, nil)
 	}
-	end := min(cursor+int64(limit), int64(len(rows)))
-	out.Items, out.HasMore = rows[cursor:end], end < int64(len(rows))
+	total := int64(len(rows))
+	if len(out.Unavailable) == 0 {
+		out.InboxTotal = &total
+	}
+	end := min(cursor+int64(limit), total)
+	out.Items, out.HasMore = rows[cursor:end], end < total
 	if out.HasMore {
 		out.NextCursor = &end
 	}

@@ -233,6 +233,23 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			entry = *j
 			return nil
 		}
+		if n.ValidatePlacement != nil {
+			if err := n.ValidatePlacement(c, ex.Frozen, ch.Task.Kind == ports.FinalTask); err != nil {
+				return err
+			}
+		}
+		// A new command ID (for example another launch attempt after a lost
+		// response) cannot replace a newer local run that PG has not observed.
+		report, err := n.Parent.Backend.QueryChild(c, ex)
+		if err != nil {
+			return err
+		}
+		if report.State == "unknown" ||
+			(kind == ports.RunInitial && report.Run != nil) ||
+			(kind == ports.RunResume && (report.Run == nil || ch.RunID == nil ||
+				report.Run.Binding.RunID != *ch.RunID || report.Run.State != ports.RunSettled)) {
+			return contract.Error(ports.ErrExecutionUnknown, &ch.Task.ID)
+		}
 		entry, err = n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: nf, LocalTaskID: ch.Task.ID, PreviousRunID: ch.RunID})
 		owned = err == nil
 		return err
@@ -390,8 +407,8 @@ func (n *Node) SyncChildInput(ctx context.Context, b ports.NodeBinding, f ports.
 	}
 	defer lock.Release()
 	err = n.withChild(ctx, f, false, false, true, func(c context.Context, _ ports.ParentSnapshot, ex ports.ChildExecution) error {
-		if ex.Child.RunID == nil || ex.Child.State != "running" {
-			return nil
+		if ex.Child.RunID == nil || (ex.Child.State != "running" && ex.Child.State != "launching") {
+			return contract.Error(ports.ErrStaleRequest, &ex.Child.Task.ID)
 		}
 		if err := n.Parent.Backend.SyncInputs(c, ex); err != nil {
 			return err

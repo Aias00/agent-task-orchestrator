@@ -297,6 +297,16 @@ func (n *Node) settleRetained(ctx context.Context, l ports.TaskLease, t ports.Cl
 }
 
 func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease) (ports.StatusView, error) {
+	return n.reconcile(ctx, binding, l, false)
+}
+
+// ReconcileLegacy persists the observation under the same host lock as the
+// local read. The v1 scheduler expects the node to perform that settlement.
+func (n *Node) ReconcileLegacy(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease) (ports.StatusView, error) {
+	return n.reconcile(ctx, binding, l, true)
+}
+
+func (n *Node) reconcile(ctx context.Context, binding ports.NodeBinding, l ports.TaskLease, settle bool) (ports.StatusView, error) {
 	var out ports.StatusView
 	if err := n.verifyBinding(binding, false); err != nil {
 		return out, err
@@ -396,6 +406,9 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 			return out, err
 		}
 		out, err = n.Runtime.InspectStandalone(ctx, t)
+	}
+	if err == nil && settle {
+		err = n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Snapshot: &out})
 	}
 	return out, err
 }

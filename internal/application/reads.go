@@ -50,7 +50,7 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 		id = &t.Summary.Task.ID
 	}
 	var cursor int64
-	limit := 20
+	limit := 100
 	if req.Page.Cursor != nil {
 		cursor = *req.Page.Cursor
 	}
@@ -66,6 +66,7 @@ func (a *Local) Inbox(ctx context.Context, c ports.Caller, req ports.InboxReques
 		return page, err
 	}
 	total := int64(len(rows))
+	page.InboxTotal, page.InboxTask = &total, id
 	if cursor >= total {
 		page.Items = []ports.Question{}
 		return page, nil

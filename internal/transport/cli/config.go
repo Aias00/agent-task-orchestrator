@@ -1,85 +1,89 @@
 package cli
 
 import (
-	"encoding/json"
-	"os"
+	"context"
+	"path/filepath"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 type configFile struct {
-	AllowedHosts   []string `json:"allowed_hosts"`
-	AllowedOrigins []string `json:"allowed_origins"`
-	MaxBodyBytes   int64    `json:"max_body_bytes"`
-	Principals     []struct {
-		Name      string   `json:"name"`
-		Token     string   `json:"token"`
-		Scopes    []string `json:"scopes"`
-		Repos     []string `json:"repos"`
-		Authority string   `json:"authority"`
-	} `json:"principals"`
-	Repositories map[string]struct {
-		Key  string `json:"key"`
-		Root string `json:"root"`
-	} `json:"repositories"`
+	listenerPolicy
+	StdioPrincipal ports.PrincipalID          `json:"stdio_principal"`
+	Principals     map[string]configPrincipal `json:"principals"`
+	Repositories   map[string]string          `json:"repositories"`
 }
 
-// LoadServerConfig reads the JSON server config referenced by serve/mcp commands.
-func LoadServerConfig(path string) (auth.Config, error) {
-	if path == "" {
-		return auth.Config{}, &ports.APIError{Code: ports.ErrInvalidServerConfig}
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return auth.Config{}, &ports.APIError{Code: ports.ErrInvalidServerConfig}
-	}
+type configPrincipal struct {
+	TokenEnv     string   `json:"token_env"`
+	Scopes       []string `json:"scopes"`
+	Repositories []string `json:"repositories"`
+}
+
+func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
+	bad := &ports.APIError{Code: ports.ErrInvalidServerConfig}
 	var file configFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return auth.Config{}, &ports.APIError{Code: ports.ErrInvalidServerConfig}
+	if err := readConfig(path, &file); err != nil || len(file.Repositories) == 0 || len(file.Principals) == 0 {
+		return auth.Config{}, bad
 	}
-	cfg := auth.Config{
-		AllowedHosts:   map[string]bool{},
-		AllowedOrigins: map[string]bool{},
-		MaxBodyBytes:   file.MaxBodyBytes,
-		Principals:     map[ports.PrincipalID]auth.Principal{},
-		Repositories:   map[ports.RepoAlias]ports.Repository{},
+	cfg, err := file.listenerPolicy.boundary()
+	if err != nil {
+		return auth.Config{}, err
 	}
-	if cfg.MaxBodyBytes <= 0 {
-		cfg.MaxBodyBytes = 1024 * 1024
-	}
-	for _, h := range file.AllowedHosts {
-		cfg.AllowedHosts[h] = true
-	}
-	for _, o := range file.AllowedOrigins {
-		cfg.AllowedOrigins[o] = true
-	}
-	for _, p := range file.Principals {
-		scopes := map[ports.Scope]bool{}
-		for _, s := range p.Scopes {
-			scopes[ports.Scope(s)] = true
+	cfg.StdioPrincipal = file.StdioPrincipal
+	cfg.Principals = map[ports.PrincipalID]auth.Principal{}
+	cfg.Repositories = map[ports.RepoAlias]ports.Repository{}
+	codec := contract.Codec{Exec: platform.Executor{}}
+	roots := map[string]bool{}
+	for key, root := range file.Repositories {
+		if !contract.ValidAlias(key) || !filepath.IsAbs(root) {
+			return auth.Config{}, bad
 		}
-		repos := map[ports.RepoAlias]bool{}
-		for _, r := range p.Repos {
-			repos[ports.RepoAlias(r)] = true
+		repo, err := codec.ResolveRepository(ctx, root)
+		if err != nil || roots[repo.Root] {
+			return auth.Config{}, bad
 		}
-		authz := ports.LocalAuthority
-		if p.Authority == "cluster" {
-			authz = ports.ClusterAuthority
-		}
-		cfg.Principals[ports.PrincipalID(p.Name)] = auth.Principal{
-			Name:      ports.PrincipalID(p.Name),
-			Token:     p.Token,
-			Scopes:    scopes,
-			Repos:     repos,
-			Authority: authz,
-		}
+		roots[repo.Root] = true
+		repo.Alias = ports.RepoAlias(key)
+		cfg.Repositories[repo.Alias] = repo
 	}
-	for alias, repo := range file.Repositories {
-		cfg.Repositories[ports.RepoAlias(alias)] = ports.Repository{
-			Alias: ports.RepoAlias(alias),
-			Key:   ports.RepoKey(repo.Key),
-			Root:  repo.Root,
+	tokens := map[string]bool{}
+	for name, entry := range file.Principals {
+		token := configuredSecret(entry.TokenEnv, serverSecretName)
+		if !contract.ValidAlias(name) || token == "" || tokens[token] || len(entry.Scopes) == 0 || len(entry.Repositories) == 0 {
+			return auth.Config{}, bad
+		}
+		tokens[token] = true
+		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Authority: ports.LocalAuthority,
+			Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
+		for _, name := range entry.Scopes {
+			scope := ports.Scope(name)
+			switch scope {
+			case ports.ScopeRead, ports.ScopeControl, ports.ScopeHuman, ports.ScopeMaintain:
+				p.Scopes[scope] = true
+			default:
+				return auth.Config{}, bad
+			}
+		}
+		if p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] {
+			return auth.Config{}, bad
+		}
+		for _, name := range entry.Repositories {
+			alias := ports.RepoAlias(name)
+			if _, ok := cfg.Repositories[alias]; !ok {
+				return auth.Config{}, bad
+			}
+			p.Repos[alias] = true
+		}
+		cfg.CredentialNames = append(cfg.CredentialNames, entry.TokenEnv)
+		cfg.Principals[p.Name] = p
+	}
+	if cfg.StdioPrincipal != "" {
+		if _, ok := cfg.Principals[cfg.StdioPrincipal]; !ok {
+			return auth.Config{}, bad
 		}
 	}
 	return cfg, nil

@@ -89,21 +89,28 @@ func (r LocalNodeRuntime) localTask(ctx context.Context, t ports.ClusterTask) (p
 func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.ClusterTask) (ports.StatusView, error) {
 	var out ports.StatusView
 	b := localBinding(t)
+	var runID *ports.RunID
 	row, err := r.localTask(ctx, t)
 	idle := false
 	if missing(err) {
 		out.Task = ports.TaskSummary{Task: b, State: "queued"}
 		// A node-local absence is positive only when there is no earlier
 		// authoritative run to account for.
-		idle = t.PublishRun == nil
+		runID = t.PublishRun
+		idle = runID == nil
 		if t.Snapshot != nil {
 			var old struct {
 				Execution struct {
 					Run *ports.RunID `json:"run_id"`
 				} `json:"execution"`
 			}
-			if json.Unmarshal(t.Snapshot.Document, &old) != nil || old.Execution.Run != nil {
+			if json.Unmarshal(t.Snapshot.Document, &old) != nil {
 				idle = false
+			} else if old.Execution.Run != nil {
+				idle = false
+				if runID == nil {
+					runID = old.Execution.Run
+				}
 			}
 		}
 		if t.Desired == "stop" && idle {
@@ -122,7 +129,6 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 		}
 	}
 	state := "unknown"
-	var runID *ports.RunID
 	if out.Run != nil {
 		runID = &out.Run.Binding.RunID
 	}
@@ -404,6 +410,13 @@ func (r LocalNodeRuntime) FinalizeStandalone(ctx context.Context, t ports.Cluste
 
 func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.ClusterTask, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	if _, err := r.localTask(ctx, t); err != nil {
+		if q.Status != nil && missing(err) {
+			view, err := r.InspectStandalone(ctx, t)
+			if err != nil {
+				return ports.NodeEvidence{}, err
+			}
+			return ports.NodeEvidence{Status: &view}, nil
+		}
 		return ports.NodeEvidence{}, err
 	}
 	local := localBinding(t)
@@ -430,8 +443,26 @@ func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.C
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	q.TaskID = ex.Child.Task.ID
 	out, err := r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
-	if err == nil && q.Status != nil {
-		err = r.verification(ctx, ex.Child.Task, out.Status, q.Status.CheckHistory)
+	if err != nil || q.Status == nil || out.Status == nil {
+		return out, err
 	}
-	return out, err
+	if err = r.verification(ctx, ex.Child.Task, out.Status, q.Status.CheckHistory); err != nil {
+		return out, err
+	}
+	status := out.Status
+	if status.Run == nil || ex.Child.RunID == nil || status.Run.Binding.RunID != *ex.Child.RunID ||
+		status.Run.Binding.Task.ID != ex.Child.Task.ID {
+		return out, nil
+	}
+	// The local run ledger carries the task ID. Its generation comes from the
+	// exact PG run binding checked by the node before this read.
+	run := *status.Run
+	run.Binding.Task = ex.Child.Task
+	status.Run = &run
+	if proof := status.Execution.Handoff; proof != nil && proof.Binding.RunID == run.Binding.RunID && proof.Binding.Task.ID == run.Binding.Task.ID {
+		bound := *proof
+		bound.Binding.Task = ex.Child.Task
+		status.Execution.Handoff = &bound
+	}
+	return out, nil
 }

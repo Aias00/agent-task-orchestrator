@@ -20,6 +20,8 @@ type ChildStore interface {
 	ports.LocalRunTx
 	ports.TaskMaterialTx
 	ports.ProofReader
+	CreateChildTask(context.Context, ports.TaskRecord, ports.IntegrationManifest) (ports.TaskRecord, error)
+	VerifyChildManifest(context.Context, ports.TaskRecord, ports.IntegrationManifest) error
 	ReplaceChildGeneration(context.Context, ports.TaskRecord, ports.TaskRecord, ports.IntegrationManifest) (ports.TaskRecord, error)
 }
 
@@ -98,6 +100,12 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 		ch.Task.Kind != ports.FinalTask && ex.Frozen.Base != ex.Manifest.Base {
 		return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
 	}
+	manifest, err := ReadManifest(ex.Manifest.Document)
+	if err != nil || manifest.Digest != ex.Manifest.Digest || manifest.Base != ex.Manifest.Base ||
+		!record.Equal(manifest.InputTree, ex.Manifest.InputTree) {
+		return empty, contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
+	}
+	ex.Manifest = manifest
 	current, err := b.Store.Task(ctx, ch.Task.ID)
 	absent := isAbsent(err)
 	if err != nil && !absent {
@@ -112,6 +120,13 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 		if filepath.Base(current.Worktree.Path) == string(checkout) {
 			if current.Spec.Digest != ex.Frozen.Digest {
 				return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+			}
+			// An existing checkout is not evidence that admission was recorded.
+			// Historical missing receipts remain unknown; do not synthesize them.
+			current.Summary.Task = ch.Task
+			current.Summary.Task.Repository = ex.Frozen.Repo
+			if err := b.Store.VerifyChildManifest(ctx, current, ex.Manifest); err != nil {
+				return empty, err
 			}
 			return current, nil
 		}
@@ -150,7 +165,7 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 	next := ports.TaskRecord{Summary: ports.TaskSummary{Task: task, State: "queued"}, Spec: ex.Frozen,
 		Worktree: &wt, Reviewer: ex.Frozen.Reviewer, Origin: ports.SubmissionOrigin{Kind: "child_task"}}
 	if absent {
-		return b.Store.CreateTask(ctx, ports.TaskCreation{Task: next})
+		return b.Store.CreateChildTask(ctx, next, ex.Manifest)
 	}
 	return b.Store.ReplaceChildGeneration(ctx, current, next, ex.Manifest)
 }
@@ -443,7 +458,7 @@ func (b LocalBackend) StopChild(ctx context.Context, ex ports.ChildExecution) er
 	// STOP can follow a resumed spawn before the parent committed the new
 	// run ID. Resolve the active generation under the caller's parent/host
 	// task lock and pass the observed run to the runtime's STOP compare-and-set.
-	if expected != nil && (ex.Child.State == "resuming" || ex.Child.State == "unknown" || ex.Child.State == "launching") {
+	if ex.Child.State == "resuming" || ex.Child.State == "unknown" || ex.Child.State == "launching" {
 		report, err := b.QueryChild(ctx, ex)
 		if err != nil {
 			return err
