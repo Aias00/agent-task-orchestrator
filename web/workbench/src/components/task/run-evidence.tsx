@@ -209,7 +209,7 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied, sess
          </nav>
          {status && <p className="text-xs">{t('runStatus', { status: executionStatus(status, t) })}</p>}
          <CheckEvidence detail={detail} />
-         {current && session && (sourceChanged ? <p id="takeover-evidence" role="status">{t('runBindingChanged')}</p> : <WorkerContext key={JSON.stringify([detail.card.node, detail.card.generation,
+         {session && (current && sourceChanged ? <p id="takeover-evidence" role="status">{t('runBindingChanged')}</p> : <WorkerContext key={JSON.stringify([detail.card.node, detail.card.generation,
             detail.card.product_id, detail.timeline?.source_instance, session.control, session.answer])}
             data={data} detail={{ ...detail, timeline: timeline && { ...timeline, events } }} session={session} />)}
          <ActivityFeed timeline={timeline} events={events}>

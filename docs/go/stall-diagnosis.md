@@ -13,6 +13,10 @@ REST 接受 `GET /api/v1/tasks/{task_id}/evidence?section=stall_diagnosis`，工
 
 事项入口使用 `GET /api/v1/issues/{issue_id}/tasks/{root_task_id}?operation=evidence&section=stall_diagnosis`，可附相同选择器。事项授权和任务授权都要通过。根任务查询的 `members` 只含可读成员的图状态、固定产物、复核和可见依赖。每个成员的预算和差异需单独读取。
 
+## 工作台交接
+
+当前运行从「跨设备接手」展开「停滞诊断」。先核对归因和限制，再看有效预算与建议。成员或运行切换会取消读取。点击「复制脱敏摘要」会复查授权及快照版本。内容变化时显示新快照，需核实后再次点击。浏览器只将服务端授权并与面板投影一致的 `takeover_text` 写入剪贴板。必要绑定缺失、授权撤销或快照无法核实时关闭复制。[工作台操作说明](../zh/go/execution-workbench.md)
+
 ## 读法
 
 - `stall_diagnosis.binding` 给出实际读取的任务、成员、代次、修订、运行及适用的派发、产物和输入绑定。省略运行时只解析一次。显式选择不存在的运行会收到找不到记录的错误。历史选择带 `historical=true`，仅供回溯，旧阶段未留存的计数显示为未知。
@@ -23,6 +27,16 @@ REST 接受 `GET /api/v1/tasks/{task_id}/evidence?section=stall_diagnosis`，工
 - `exportable=true` 时，`takeover_brief` 和 `takeover_text` 来自同一脱敏对象。若缺少必要快照绑定会关闭导出。遇到 `BINDING_CHANGED` 时丢弃旧结果并重新读取。执行节点不支持该区段或不可达时，入口返回相应错误。
 
 诊断没有执行副作用。所有建议均供人工决定。调用者可使用已授权的原始证据接口进一步核实缺口。
+
+## 共用验收样例
+
+[领域判定样例](../../testdata/parity/stall_diagnosis.json) 同时供 [Go 判定](../../internal/core/task/stall_diagnosis_test.go)、[公开投影](../../internal/controlplane/presentation/stall_test.go) 和[发布包浏览器回放](../../web/workbench/tests/stall-diagnosis-browser.test.mjs) 使用。浏览器按样例预期构造已授权响应，核对逐轮变更、预算、回避记录、历史标签与行动。工作台直接显示服务端给出的分类、预算余量和候选行动。
+
+在仓库根目录设置 `ATO_BOARD_PLAYWRIGHT` 指向本机已安装的 Playwright 模块入口，并使用已安装的 Chromium 运行以下回放。核对回执中通过数大于零、失败数和跳过数均为零。
+
+```sh
+node --test --test-reporter=tap web/workbench/tests/stall-diagnosis-browser.test.mjs
+```
 
 ## 快照失效与交接限制
 

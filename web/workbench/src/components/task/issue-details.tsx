@@ -113,12 +113,13 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
 
 export type DetailSection = 'all' | 'overview' | 'activity' | 'evidence' | 'delivery';
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, onEvidenceDenied, actions, canAnswer = actions, ready = true, cluster = false, refresh, sort, refreshVersion, snapshotSequence, originalTaskHref, section = 'all', onSection, openGoal, openChanges, status, children }: {
    detail?: TaskDetail;
    data?: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
    onDenied: (error: unknown) => void;
+   onEvidenceDenied: (error: unknown) => void;
    actions: boolean;
    canAnswer?: boolean;
    ready?: boolean;
@@ -160,7 +161,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
       });
    }
 
-   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion,
+   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion, onEvidenceDenied,
       original: originalTaskHref, occurrence: target.occurrence_id,
       showInputs: () => showEvidence('overview', 'receipts-' + target.task_id) };
    return (
@@ -206,6 +207,7 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied, 
                         run={selectedRun} actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh}
                         refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} onDenied={onDenied} />
                   </div>
+                  {card.kind === 'parent' && <div className="mt-4"><WorkerContext data={data} detail={detail} session={session} /></div>}
                   {card.kind !== 'parent' && <>
                      <div className={show('overview') ? undefined : 'hidden'}><ExecutionResultPanel result={detail.executionResult} running={detail.runs.find((r) => r.run_id === selectedRun)?.state === 'running'} /></div>
                      <div className={show('delivery') ? 'mt-8' : 'hidden'}><Handoffs detail={detail} linkFor={linkFor} />
