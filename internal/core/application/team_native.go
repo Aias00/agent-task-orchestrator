@@ -7,14 +7,14 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type NativeTeamTasks struct {
 	NativeProjectTasks
 	Parents ports.ParentAuthority
-	Queries ports.TaskQueries
+	Queries ProjectTaskQueries
 	Repair  func(context.Context, ports.Caller, ports.RequestKey, ports.GraphRepair, bool) (ports.GraphReceipt, error)
 }
 

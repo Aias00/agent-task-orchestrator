@@ -10,7 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
-const interventionNextStep = "Open My inbox in the workbench or run ato inbox --aggregate. The aggregate inbox covers questions, manual acceptance and reconciliation. For other blockers run ato status <source:task-id> on the owning service."
+const interventionNextStep = "Open My inbox in the workbench or run ato inbox --aggregate. The aggregate inbox covers questions, manual acceptance and reconciliation. For other blockers run ato status <task-id> on the owning service."
 
 type submissionIntervention struct {
 	OriginWarning ports.ErrorCode            `json:"intervention_origin_warning,omitempty"`
@@ -130,6 +130,11 @@ func (g *Gateway) submissionIntervention(ctx context.Context, caller ports.Calle
 }
 
 func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, view ports.StatusView) *ports.InterventionNotice {
+	if g.Backend.IngressAuthority == ports.LocalAuthority {
+		// The enrolled host dispatches with a controller grant. Notification
+		// ownership and channel grants retain the listener's caller identity.
+		caller.Authority = ports.LocalAuthority
+	}
 	doc := record.Get[record.Object](record.Object{"status": view.Document}, "status")
 	execution := record.Get[record.Object](doc, "execution")
 	if view.Run != nil && view.Run.Stop || view.Parent != nil && view.Parent.Stop ||
@@ -177,7 +182,12 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 		}
 	}
 	p, authenticated := auth.PrincipalFromContext(ctx)
-	if authenticated && p.Name == caller.Principal && p.Authority == caller.Authority && p.HasScope(ports.OpBoardNotificationRead) {
+	operator := caller
+	authorized := authenticated && p.Name == caller.Principal && p.Authority == caller.Authority && p.HasScope(ports.OpBoardNotificationRead)
+	if authorized {
+		operator = auth.NetworkCaller(p, ports.OriginREST, p.Authority)
+	}
+	if authorized || caller == auth.LocalCaller() && g.Backend.IngressAuthority == ports.LocalAuthority {
 		board := g.Backend.executionBoardService()
 		if board == nil {
 			return nil
@@ -207,7 +217,7 @@ func (g *Gateway) projectIntervention(ctx context.Context, caller ports.Caller, 
 					}
 				}
 				current.Intervention = card.Intervention
-				if notice, err := s.Intervention(ctx, auth.NetworkCaller(p, ports.OriginREST, p.Authority), current); err == nil {
+				if notice, err := s.Intervention(ctx, operator, current); err == nil {
 					return notice
 				}
 				break

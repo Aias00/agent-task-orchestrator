@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"encoding/json"
+	"github.com/jackc/pgx/v5"
 	"testing"
 	"time"
 
@@ -58,9 +59,18 @@ func TestClusterParentTransitionCreatesNoRunNoticeAndRevokedOwnerCannotSend(t *t
 	if effect, err := box.Begin(ctx, *claim, nil); err != nil || effect != nil {
 		t.Fatalf("ungranted owner reached send %+v %v", effect, err)
 	}
-	rows, err := s.ParentNoticeHistory(ctx, before.Task.ID)
-	if err != nil || len(rows) != 1 || rows[0]["state"] != ports.NoticeCancelled {
-		t.Fatalf("settled %+v %v", rows, err)
+	var retained ports.NoticeState
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		p, err := s.parent(ctx, tx, before.Task.ID, false)
+		retained = p.Notifications[pending[0].ID].Notice.State
+		return err
+	})
+	if err != nil || retained != ports.NoticeCancelled {
+		t.Fatalf("settled %s %v", retained, err)
+	}
+	rows, err := s.ParentNoticeHistory(ctx, before.Task.ID, ports.Caller{Principal: "fixture", Authority: ports.ClusterAuthority})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("ungranted owner read history %+v %v", rows, err)
 	}
 }
 

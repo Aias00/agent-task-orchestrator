@@ -1,10 +1,79 @@
 # SQLite controller storage
 
-Use a host-local SQLite controller database when one controller host manages
-remote tasks and parent workflows. The existing local ATO service continues to use its
-own SQLite task stores. A controller with `dsn_env` uses the existing
-PostgreSQL authority. Use that configuration when multiple controller hosts
-must share one authority.
+A new desktop installation enrolls the host as `local` in its SQLite
+controller. Each CLI, REST and MCP request uses the same task IDs and
+controller commands. The execution node retains its journal, checkouts and
+runtime evidence. The steps below also support a separately configured
+SQLite controller. For multiple controller hosts use one PostgreSQL
+authority with `dsn_env`.
+
+## Ordinary task commands
+
+On a desktop with an enrolled peer, use the alias granted on the chosen
+node. The CLI also resolves local checkout paths on its own host.
+
+```sh
+ato run --repo . --spec task.json --foreground
+ato run --node worker-a --repo @application --spec task.json --request-id example-1
+ato nodes
+ato list --limit 20
+ato status TASK_ID
+ato trace TASK_ID
+```
+
+Omitting `--node` uses the enrolled host for a standalone task. A graph
+with explicit placements must name all execution sites. A failed node
+request retains its selected site. Use the same request ID and arguments
+to retry. The CLI generates a key when one is omitted. For REST send
+`Idempotency-Key` and for MCP pass `request_id` on keyed writes.
+
+The desktop listener maps each principal's `repositories` to the pinned
+local checkouts. To authorize a peer, add a per-principal grant such as
+`"node_grants": {"worker-a": ["application"]}` and grant that alias on the
+enrolled peer. Both the site and the principal must still allow the alias.
+The read and control scopes also apply. An external controller requires
+explicit placement and its existing node grants.
+
+## Enroll execution nodes on this desktop
+
+Use the desktop operator's account to write a complete inventory of remote
+sites. The following example grants the pinned checkout to the local operator.
+Use a distinct, random node secret in the named environment variable on
+both hosts. The inventory contains only its environment variable name.
+
+```json
+{
+  "nodes": {
+    "worker-a": {
+      "url": "https://worker-a.example.com:8799",
+      "token_env": "ATO_CLUSTER_WORKER_A_TOKEN",
+      "capacity": 2,
+      "repositories": ["application"],
+      "grants": ["application"]
+    }
+  }
+}
+```
+
+Run `ato nodes configure --file membership.json` from the enrolled desktop.
+Then start or restart `ato serve` with the existing server configuration, TLS
+and a host allowlist for its public origin. Configure the peer with
+`cluster_id` set to `local`, its enrolled node ID and repositories, and the
+desktop listener's HTTPS origin as `controller_url`. Start the execution
+service using the [node proxy setup](node-authority-proxy.md).
+Heartbeat binding pins the execution identity and repository keys. A connection
+loss retains the original command, node and task ID for journal reconciliation.
+
+Replacing the inventory fences old controller handles and reverse sessions.
+A busy site must settle before removal. Submit an empty `{"nodes":{}}`
+inventory to remove the last remote site. Restart the listener after a
+membership change. Reloading the listener's principal policy separately
+updates the execution grants used by scheduler processes. The controller
+checks the original owner, repository and site at launch, including the
+registered session for a session-bound parent. STOP and journal reconciliation
+remain available to authorized operators after an execution grant is removed.
+
+## Separately configured host
 
 1. Start with the [cluster controller example](../examples/cluster/control.json).
    Replace the `dsn_env` property with `"sqlite_path": "/srv/ato/controller/control.db"`.
@@ -26,9 +95,17 @@ must share one authority.
    credential or access to the controller file.
 5. Submit a standalone task with an explicit execution node and a request key.
    For example, run
-   `ato cluster submit --config controller.json --node worker-a --repo application --spec task.json --request-id example-1`.
-   Query the result with `ato cluster status --config controller.json --task-id TASK_ID`.
+   `ato run --config controller.json --node worker-a --repo @application --spec task.json --request-id example-1`.
+   Query the result with `ato status TASK_ID --config controller.json`.
+   The original `ato cluster submit` and `ato cluster status` commands accept
+   the same controller file and policy.
    Retry an interrupted submission with the same request key and arguments.
+
+For a Codex destination or tool profile change, update the controller
+configuration and send SIGHUP to both controller roles. The authority commits
+the new policy before the listener publishes it. A process that still has the
+previous policy must reload before it can access the updated authority. Use
+the updated configuration when reopening the same SQLite database.
 
 The controller retains placement, node incarnation, command receipts,
 reservations, input revisions, lease epochs and the latest witnessed execution
@@ -81,5 +158,5 @@ upgrade before accepting new work.
 Use [explicit workflow placement](unified-sources.md) to choose more than one
 execution node. Each placement needs a grant for the repository alias and
 the same base commit. Standalone checks run on the execution node. Cluster
-project collaboration, lifecycle export and policy reconfiguration use
-PostgreSQL.
+project collaboration, lifecycle export and changes to the pinned node or
+repository policy for a separately configured controller use PostgreSQL.

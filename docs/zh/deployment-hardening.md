@@ -32,7 +32,7 @@
 | 角色 | 权限与用途 |
 | --- | --- |
 | `ato_migrator` | 拥有 ATO schema 与对象，执行显式 init、migrate、策略 configure 和协作库维护。凭据只在维护窗口提供。 |
-| `ato_controller` | 控制端和 scheduler 的运行期 DML。可更新 drain 字段，固定的 meta 策略、版本及 DDL 留给迁移角色。 |
+| `ato_controller` | 控制端和 scheduler 的运行期 DML。可更新 drain 字段，并通过受限数据库函数热重载 Codex 通知目标和工具配置。节点及仓库授权、版本和 DDL 仍由迁移角色管理。 |
 | `ato_node` | 只访问节点绑定和心跳、任务和输入、命令、父任务租约及保留位、生命周期流验证所需的显式表。可读取策略以验证绑定，写入范围由列权限限定。协作 schema 及 `collab_*` 表、meta 写入和 DDL 均不授予节点。 |
 
 1. 在新库中，以 DBA 的连接运行角色模板的 bootstrap 分支。下面用 libpq 服务名举例，连接配置及认证资料由 DBA 单独提供。
@@ -54,6 +54,8 @@
    ```sh
    PGSERVICE=ato-admin psql -f examples/deploy/postgres/least-privilege-roles.sql
    ```
+
+控制端通知目标或工具配置变化时，更新同一份配置并向各控制端和 scheduler 发送 SIGHUP。现有数据库由迁移角色执行 `cluster migrate --confirm` 安装重载函数，再按上一步授予控制端执行权限。
 
 4. 在预生产分别验证控制端健康、调度与协作操作，以及节点绑定、心跳、任务回执、父任务栅栏和生命周期查询。核对 `ato_node` 的 schema CREATE、协作 USAGE 和 meta UPDATE 权限均为 false，并确认控制端只有指定的 meta 更新列。节点授权的隔离单位是表和列，同一角色仍可访问授予表中的所有行。将节点及数据库网络置于受控信任边界，每个主机的数据库凭据独立管理。
 

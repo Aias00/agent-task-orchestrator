@@ -3,14 +3,15 @@ package application
 import (
 	"context"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 )
 
 type TaskHistory struct {
-	Auth   ports.Authorizer
-	Record func(context.Context, ports.PrincipalID, ports.TaskHistoryRequest) (ports.TaskHistoryReceipt, error)
+	LocalSite *ports.NodeBinding
+	Auth      ports.Authorizer
+	Record    func(context.Context, ports.PrincipalID, ports.TaskHistoryRequest) (ports.TaskHistoryReceipt, error)
 }
 
 func (a TaskHistory) LocalBinding(ctx context.Context, caller ports.Caller, op ports.Operation, id ports.TaskID) (ports.TaskBinding, error) {
@@ -21,7 +22,14 @@ func (a TaskHistory) LocalBinding(ctx context.Context, caller ports.Caller, op p
 	if err != nil {
 		return ports.TaskBinding{}, err
 	}
-	if scope.Task == nil || scope.Task.ID != id || scope.Task.Node != nil || scope.Task.LocalTaskID != nil {
+	if scope.Task == nil || scope.Task.ID != id {
+		return ports.TaskBinding{}, api(ports.ErrClusterTaskConfigRequired)
+	}
+	if a.LocalSite != nil {
+		if !ports.Equal(scope.Node, a.LocalSite) || scope.Task.Node != nil && !ports.Equal(scope.Task.Node, a.LocalSite) {
+			return ports.TaskBinding{}, api(ports.ErrBindingChanged)
+		}
+	} else if scope.Task.Node != nil || scope.Task.LocalTaskID != nil {
 		return ports.TaskBinding{}, api(ports.ErrClusterTaskConfigRequired)
 	}
 	return *scope.Task, nil

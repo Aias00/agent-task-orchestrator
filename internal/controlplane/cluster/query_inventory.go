@@ -33,7 +33,7 @@ func (s Service) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObserva
 				return nil, err
 			}
 		}
-		if len(repos) == 0 {
+		if len(repos) == 0 && (s.LocalSite == nil || n.Binding != s.LocalSite.Binding || c.Principal != "@local" || c.Origin != ports.OriginCLI) {
 			continue
 		}
 		n.Repositories = repos

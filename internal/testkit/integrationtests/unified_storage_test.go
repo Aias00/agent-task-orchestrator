@@ -17,9 +17,11 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
 func TestUnifiedStorage(t *testing.T) {
@@ -39,6 +41,10 @@ func TestUnifiedStorage(t *testing.T) {
 }
 
 func sqliteDispatch(t *testing.T, scenario string) {
+	controllerDispatch(t, scenario, false)
+}
+
+func controllerDispatch(t *testing.T, scenario string, shared bool) {
 	f := newMaintenanceNode(t)
 	ctx, b := f.ctx, f.node.Binding
 	f.app.Locks = platform.Locks{}
@@ -48,20 +54,52 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	caller := func(name ports.PrincipalID) ports.Caller {
 		return auth.NetworkCaller(people[name], ports.OriginCLI, ports.ClusterAuthority)
 	}
-	policy := ports.JSONDocument(jsonText(t, map[string]any{"nodes": map[ports.NodeID]record.ClusterNodeConfig{
+	nodes := map[ports.NodeID]record.ClusterNodeConfig{
 		b.Node: {Capacity: 1, Repositories: []ports.RepoAlias{f.repo.Alias}, TokenSHA: contract.SHA256([]byte(fixtureNodeToken))},
-	}}))
+	}
+	policy, err := (contract.Codec{}).CanonicalJSON(ports.JSONDocument(jsonText(t, map[string]any{
+		"nodes": nodes,
+		"principals": map[string]any{"codex": map[string]any{
+			"scopes": []ports.Scope{ports.ScopeRead, ports.ScopeHuman, ports.ScopeControl, ports.ScopeMaintain},
+			"grants": map[ports.NodeID][]ports.RepoAlias{b.Node: {f.repo.Alias}},
+		}},
+	})))
+	must(t, err)
 	path := filepath.Join(t.TempDir(), "control.db")
 	config := func() *sqlite.Controller {
 		return &sqlite.Controller{Cluster: b.Cluster, Path: path, Codec: contract.Codec{}, Policy: policy}
 	}
-	store := config()
+	var store interface {
+		ports.ControllerAuthority
+		cluster.ParentIndex
+		cluster.HeartbeatAuthority
+	}
+	var nodeAuthority cluster.NodeAuthorityBackend
+	var reopen, closeStore func()
 	localDB := config()
 	localDB.Path = f.path
-	_, err := localDB.Initialize(ctx)
+	_, err = localDB.Initialize(ctx)
 	requireCode(t, err, ports.ErrClusterSchemaMismatch)
-	_, err = store.Initialize(ctx)
-	must(t, err)
+	if shared {
+		pool, dbctx := privatePostgres(t)
+		db := initPostgresController(t, dbctx, pool, b.Cluster, nodes, policy)
+		reopen = func() {
+			db = &postgres.Store{Pool: pool, Cluster: b.Cluster, Nodes: nodes, Codec: contract.Codec{}, Policy: policy, PolicySHA: contract.SHA256(policy)}
+			must(t, db.EnsureLifecycle(ctx))
+			store, nodeAuthority = db, host.WrapPostgresNodeAuthority(db)
+		}
+		closeStore = pool.Reset
+	} else {
+		db := config()
+		_, err = db.Initialize(ctx)
+		must(t, err)
+		reopen = func() {
+			db = config()
+			must(t, db.Open(ctx))
+			store, nodeAuthority = db, db
+		}
+		closeStore = func() { must(t, db.Close()) }
+	}
 	// The controller sees only the node RPC endpoint. The reverse direction
 	// has its own authenticated HTTP listener and transaction fence sessions.
 	var drop, offline, loseReconcile, beforeApply atomic.Bool
@@ -101,10 +139,9 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	initialBind := true
 	start := func() func() {
 		t.Helper()
-		store = config()
-		must(t, store.Open(ctx))
+		reopen()
 		backend := httptest.NewUnstartedServer(nil)
-		proxy, e := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: store, AllowedHosts: map[string]bool{backend.Listener.Addr().String(): true}, NodeTokens: map[ports.NodeID]string{b.Node: fixtureNodeToken}})
+		proxy, e := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: nodeAuthority, AllowedHosts: map[string]bool{backend.Listener.Addr().String(): true}, NodeTokens: map[ports.NodeID]string{b.Node: fixtureNodeToken}})
 		must(t, e)
 		backend.Config.Handler = proxy
 		backend.Start()
@@ -139,7 +176,7 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			must(t, proxyClient.Close())
 			backend.Close()
 			must(t, proxy.Close())
-			must(t, store.Close())
+			closeStore()
 		}
 	}
 	closeController := start()
@@ -180,7 +217,8 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	}
 	replay()
 	var input ports.InputRecord
-	if scenario != "completed" && scenario != "completion-race" && scenario != "stale-completion" {
+	completion := scenario == "completed" || scenario == "lost-completion" || scenario == "lost-observed-completion"
+	if !completion && scenario != "completion-race" && scenario != "stale-completion" {
 		inputRequest := ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("storage-input"))}, Text: "Retain this input at the execution host."}
 		input, err = svc.InputAdd(ctx, caller("codex"), inputRequest)
 		must(t, err)
@@ -195,9 +233,14 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	_, err = svc.Submit(ctx, caller("codex"), other)
 	requireCode(t, err, ports.ErrRequestConflict)
 	// A second connection must not take over while a lease is current.
-	peer := config()
-	must(t, peer.Open(ctx))
-	t.Cleanup(func() { _ = peer.Close() })
+	peer := store
+	var peerDB *sqlite.Controller
+	if !shared {
+		peerDB = config()
+		must(t, peerDB.Open(ctx))
+		t.Cleanup(func() { _ = peerDB.Close() })
+		peer = peerDB
+	}
 	duration := 500 * time.Millisecond
 	if scenario != "ordinary" {
 		duration = 120 * time.Millisecond
@@ -226,7 +269,9 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	_, err = store.FenceTask(ctx, *next, &ports.NodeBinding{Cluster: b.Cluster, Node: b.Node, Instance: "wrong"})
 	requireCode(t, err, ports.ErrLeaseLost)
 	must(t, store.ReleaseLease(ctx, *next))
-	must(t, peer.Close())
+	if peerDB != nil {
+		must(t, peerDB.Close())
+	}
 	tick := func() {
 		t.Helper()
 		worked, e := scheduler.Tick(ctx)
@@ -295,6 +340,43 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	resume := func() {
 		_, e := svc.Resume(ctx, caller("codex"), ports.ResumeRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("explicit-recovery"))}})
 		must(t, e)
+	}
+	rejectResume := func(automatic bool) {
+		t.Helper()
+		before, e := store.ClusterTask(ctx, id)
+		must(t, e)
+		history, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		key := ports.RequestKey("invalid-resume")
+		if automatic {
+			key = "invalid-automatic-resume"
+		}
+		_, e = svc.Resume(ctx, caller("codex"), ports.ResumeRequest{Mutation: ports.Mutation{Target: target, Key: &key}, Automatic: automatic})
+		requireCode(t, e, ports.ErrNotResumable)
+		after, e := store.ClusterTask(ctx, id)
+		must(t, e)
+		commands, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if after.Version != before.Version || len(commands.Items) != len(history.Items) {
+			t.Fatal("rejected resume advanced the control version or appended a command")
+		}
+		state(before.Status, false)
+	}
+	assertStoppedCommand := func(kind ports.CommandKind, unknown bool) {
+		t.Helper()
+		page, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if len(page.Items) < 2 || page.Items[len(page.Items)-1].Kind != ports.CommandStop {
+			t.Fatal("missing new STOP")
+		}
+		prior := page.Items[len(page.Items)-2]
+		want := ports.CommandSuperseded
+		if unknown {
+			want = ports.CommandUnknown
+		}
+		if prior.Kind != kind || prior.State != want {
+			t.Fatalf("old command %+v, expected %s", prior, want)
+		}
 	}
 	assertClosed := func() {
 		p, e := store.PendingCommand(ctx, id)
@@ -418,12 +500,54 @@ func sqliteDispatch(t *testing.T, scenario string) {
 		state("blocked", false)
 		h, e := store.CommandHistory(ctx, id, ports.InputPage{})
 		must(t, e)
+		row, e := store.ClusterTask(ctx, id)
+		must(t, e)
+		var failure record.ClusterObservation
+		must(t, json.Unmarshal(row.Snapshot.Document, &failure))
+		if failure.Reason == nil || *failure.Reason != ports.ErrLaunchFailed || failure.Execution.Run != nil || !failure.Execution.Verified {
+			t.Fatal("missing definitive no-launch evidence")
+		}
+		offline.Store(true)
+		view, e := svc.Status(ctx, caller("codex"), ports.StatusRequest{Target: target})
+		must(t, e)
+		offline.Store(false)
+		var retained record.ClusterObservation
+		must(t, json.Unmarshal(view.Document, &retained))
+		if view.Task.State != "blocked" || !record.Equal(retained.Reason, failure.Reason) {
+			t.Fatal("missing cached no-launch status")
+		}
 		if len(f.launches) != 0 || len(h.Items) != 1 || h.Items[0].State != ports.CommandFailed || len(h.Items[0].Result) == 0 {
 			t.Fatalf("no failure proof: %+v", h)
 		}
 		_, e = f.store.CommitDrain(ctx, "node", ports.Open)
 		must(t, e)
 		resume()
+		if scenario == "before-apply" {
+			// The first resume also has no prior run. Lose its dispatch
+			// before the node can create any execution evidence.
+			beforeApply.Store(true)
+			tick()
+			if beforeApply.Load() {
+				t.Fatal("resume reached the node")
+			}
+			restart()
+			tick()
+			assertClosed()
+			state("blocked", false)
+			after, e := store.ClusterTask(ctx, id)
+			must(t, e)
+			var idle record.ClusterObservation
+			must(t, json.Unmarshal(after.Snapshot.Document, &idle))
+			history, e := store.CommandHistory(ctx, id, ports.InputPage{})
+			must(t, e)
+			if idle.Execution.Run != nil || !idle.Execution.Verified || !record.Equal(idle.Reason, failure.Reason) ||
+				len(f.launches) != 0 || len(history.Items) != 2 || history.Items[1].Kind != ports.CommandResume ||
+				history.Items[1].State != ports.CommandFailed || len(history.Items[1].Result) == 0 {
+				t.Fatal("missing failed resume evidence")
+			}
+			_, e = svc.Resume(ctx, caller("codex"), ports.ResumeRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("retry-no-launch"))}})
+			must(t, e)
+		}
 		tick()
 		state("blocked", false)
 		if len(f.launches) != 1 {
@@ -435,6 +559,22 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			markUnknown(scenario == "reserved-submit")
 		}
 		halt()
+		assertStoppedCommand(ports.CommandSubmit, scenario != "queued-stop")
+		if scenario != "queued-stop" {
+			lease, e := store.ClaimTask(ctx, "superseded", time.Minute)
+			must(t, e)
+			if lease == nil {
+				t.Fatal("missing reconciliation lease")
+			}
+			row, e := store.ClusterTask(ctx, id)
+			must(t, e)
+			if !row.Placement.Reserved {
+				t.Fatal("capacity released before reconciliation")
+			}
+			_, e = f.node.Apply(ctx, b, ports.LeaseCommand{Lease: *lease, Command: *receipt.Command, Node: b, Version: 1})
+			requireCode(t, e, ports.ErrStaleRequest)
+			must(t, store.ReleaseLease(ctx, *lease))
+		}
 		tick()
 		if scenario != "queued-stop" {
 			restart()
@@ -442,6 +582,11 @@ func sqliteDispatch(t *testing.T, scenario string) {
 		}
 		state("stopped", false)
 		assertClosed()
+		page, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if len(page.Items) != 2 || page.Items[0].ID != *receipt.Command || scenario != "queued-stop" && (page.Items[0].State != ports.CommandFailed || len(page.Items[0].Result) == 0) {
+			t.Fatalf("submit identity or failure proof lost: %+v", page.Items)
+		}
 		if len(f.launches) != 0 {
 			t.Fatal("unexpected submit after STOP")
 		}
@@ -544,11 +689,23 @@ func sqliteDispatch(t *testing.T, scenario string) {
 		tick()
 		assertClosed()
 		state("stopped", false)
+		commands, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if len(commands.Items) != 2 || commands.Items[0].ID != *receipt.Command || commands.Items[0].State != ports.CommandAcknowledged {
+			t.Fatal("lost original launch acknowledgement")
+		}
+		var result ports.Envelope[struct {
+			Run ports.RunID `json:"run_id"`
+		}]
+		must(t, json.Unmarshal(commands.Items[0].Result, &result))
+		if !result.OK || result.Data == nil || result.Data.Run != f.launches[0].RunID {
+			t.Fatal("reconciliation lost the applied launch receipt")
+		}
 		if len(f.launches) != 1 {
 			t.Fatal("duplicate issue")
 		}
 		return
-	case "completed", "completion-race", "stale-completion":
+	case "completed", "completion-race", "stale-completion", "lost-completion", "lost-observed-completion":
 		fixtureGit(t, f.localFixture)(f.repo.Root, "branch", "-M", "main")
 		rt := f.node.Runtime.(cluster.LocalNodeRuntime)
 		settle := func(p ports.RunPreparation) {
@@ -562,14 +719,23 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			must(t, e)
 			_, e = f.store.ClaimRun(ctx, ports.RunClaim{TaskID: id, RunID: p.RunID, Identity: identity})
 			must(t, e)
-			if scenario == "completed" {
+			if completion && scenario != "lost-observed-completion" {
 				settle(p)
 			}
 			return ports.LaunchReceipt{State: ports.EffectApplied}, nil
 		}}
 		f.node.Runtime = rt
+		if scenario == "lost-completion" {
+			drop.Store(true)
+		}
 		tick()
-		if scenario != "completed" {
+		if scenario == "lost-completion" {
+			if drop.Load() {
+				t.Fatal("completion Apply reply was not dropped")
+			}
+			state("completed", false)
+		}
+		if !completion || scenario == "lost-observed-completion" {
 			row, e := store.ClusterTask(ctx, id)
 			must(t, e)
 			if !row.Placement.Reserved {
@@ -577,19 +743,39 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			}
 			settle(f.launches[0])
 			if scenario == "stale-completion" {
-				_, e := svc.InputAdd(ctx, caller("codex"), ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("late-input"))}, Text: "late"})
+				// Clean the completed node checkout while the controller
+				// still holds the preceding active observation.
+				local, e := f.store.Task(ctx, id)
+				must(t, e)
+				_, e = f.app.RemoveTaskWorktree(ctx, local)
+				must(t, e)
+				_, e = svc.InputAdd(ctx, caller("codex"), ports.InputAddRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("late-input"))}, Text: "late"})
 				must(t, e)
 			}
 		}
+		before, e := store.ClusterTask(ctx, id)
+		must(t, e)
 		firstStop := halt()
-		if scenario == "completed" {
+		if completion && scenario != "lost-observed-completion" {
+			after, e := store.ClusterTask(ctx, id)
+			must(t, e)
+			if after.Version != before.Version || after.Desired != before.Desired {
+				t.Fatal("STOP advanced completed run")
+			}
 			state("completed", false)
 			assertClosed()
 			if firstStop.State != ports.EffectApplied {
 				t.Fatal("completed STOP was deferred")
 			}
 		} else {
+			if scenario == "lost-observed-completion" {
+				markUnknown(true)
+				loseReconcile.Store(true)
+			}
 			tick()
+			if scenario == "lost-observed-completion" && loseReconcile.Load() {
+				t.Fatal("reconcile reply retained")
+			}
 		}
 		restart()
 		again := halt()
@@ -603,6 +789,9 @@ func sqliteDispatch(t *testing.T, scenario string) {
 		page, e := svc.ActionItems(ctx, caller("codex"), ports.ActionItemsRequest{Limit: 10})
 		must(t, e)
 		if scenario == "stale-completion" {
+			if len(f.launches) != 1 {
+				t.Fatal("STOP relaunched the completed run")
+			}
 			state("blocked", false)
 			r, e := store.ClusterTask(ctx, id)
 			must(t, e)
@@ -619,11 +808,21 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			must(t, e)
 			_, e = store.AdmitLand(ctx, r.Task, ports.RequestIntent{TaskID: &id, Operation: ports.OpLand, Caller: caller("codex"), Key: "land", Digest: contract.SHA256(body), Arguments: body})
 			requireCode(t, e, ports.ErrChecksRequired)
+			var observation record.ClusterObservation
+			must(t, json.Unmarshal(r.Snapshot.Document, &observation))
+			if observation.Worktree != "removed" || !observation.Execution.Verified || observation.Execution.State != "idle" {
+				t.Fatal("expected a removed checkout with a verified idle run")
+			}
+			rejectResume(false)
+			rejectResume(true)
 			return
 		}
 		state("completed", false)
 		row, e := store.ClusterTask(ctx, id)
 		must(t, e)
+		if row.Fault != nil {
+			t.Fatal("late transport fault replaced completed observation")
+		}
 		if row.Desired != "run" || !bytes.Contains(row.Snapshot.Document, []byte("acceptance_occurrence")) || len(f.launches) != 1 {
 			t.Fatal("completion lost")
 		}
@@ -661,6 +860,11 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	if drop.Load() || len(f.launches) != 1 {
 		t.Fatalf("expected one launch despite lost reply, launches=%d", len(f.launches))
 	}
+	unobserved, err := store.ClusterTask(ctx, id)
+	must(t, err)
+	if unobserved.Status != "reconciling" || unobserved.Placement.Reserved || unobserved.Fault == nil {
+		t.Fatal("lost launch reply did not leave a released task awaiting reconciliation")
+	}
 	var duringDrain ports.InputRecord
 	if scenario == "ordinary" {
 		drain(ports.Drain)
@@ -672,6 +876,33 @@ func sqliteDispatch(t *testing.T, scenario string) {
 	closeController()
 	closeController = start()
 	replay()
+	if scenario == "cleanup" {
+		// An older node can report idle without supplying verification.
+		// Exercise admission against that observation under a real lease.
+		lease, e := store.ClaimTask(ctx, "observer", time.Minute)
+		must(t, e)
+		if lease == nil {
+			t.Fatal("missing post-fault observation lease")
+		}
+		current, e := store.FenceTask(ctx, *lease, &b)
+		must(t, e)
+		view, e := f.node.Runtime.InspectStandalone(ctx, current)
+		must(t, e)
+		fields, e := record.Decode[record.Object](string(view.Document))
+		must(t, e)
+		execution := record.Get[record.Object](fields, "execution")
+		delete(execution, "verified")
+		must(t, fields.Set("execution", execution))
+		view.Document, e = json.Marshal(fields)
+		must(t, e)
+		must(t, store.SettleCommand(ctx, ports.ClusterSettlement{Lease: *lease, Snapshot: &view}))
+		state("blocked", false)
+		rejectResume(false)
+		// Leave the task eligible for the scheduler's full observation.
+		fault := ports.ErrNodeUnavailable
+		must(t, store.SettleCommand(ctx, ports.ClusterSettlement{Lease: *lease, Fault: &fault}))
+		must(t, store.ReleaseLease(ctx, *lease))
+	}
 	tick()
 	history, err := store.CommandHistory(ctx, id, ports.InputPage{})
 	must(t, err)
@@ -720,7 +951,65 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			t.Fatal("unexpected launch count after recovery")
 		}
 		return
-	case "recovered-stop", "applied-recovery", "reserved-recovery", "stale-recovery":
+	case "lost-resume", "lost-recheck":
+		if scenario == "lost-resume" {
+			resume()
+		} else {
+			_, e := svc.Recheck(ctx, caller("codex"), ports.RecheckRequest{TaskID: id, ChecksOnly: true, Key: pointer(ports.RequestKey("checks"))})
+			must(t, e)
+		}
+		drop.Store(true)
+		tick()
+		if drop.Load() {
+			t.Fatal("apply reply retained")
+		}
+		prior, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if len(prior.Items) != 2 || prior.Items[1].State != ports.CommandAcknowledged || len(prior.Items[1].Result) == 0 {
+			t.Fatal("node did not commit its receipt before reply loss")
+		}
+		restart()
+		tick()
+		state("blocked", false)
+		assertClosed()
+		row, e := store.ClusterTask(ctx, id)
+		must(t, e)
+		results, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if row.Fault != nil || len(f.launches) != 2 || len(results.Items) != 2 || results.Items[1].State != ports.CommandAcknowledged || len(results.Items[1].Result) == 0 {
+			t.Fatalf("lost settled run: %+v %+v", row, results)
+		}
+		if results.Items[1].ID != prior.Items[1].ID || !bytes.Equal(results.Items[1].Result, prior.Items[1].Result) {
+			t.Fatal("reconciliation replaced the original settled command")
+		}
+		view, e := svc.Status(ctx, caller("codex"), ports.StatusRequest{Target: target})
+		must(t, e)
+		list, e := svc.List(ctx, caller("codex"), ports.ListRequest{})
+		must(t, e)
+		if view.Task.State != "blocked" || len(list.Tasks) != 1 || list.Tasks[0].State != "blocked" {
+			t.Fatal("control views lost blocked status")
+		}
+		return
+	case "queued-recheck", "unknown-recheck":
+		_, e := svc.Recheck(ctx, caller("codex"), ports.RecheckRequest{TaskID: id, ChecksOnly: true, Key: pointer(ports.RequestKey("checks"))})
+		must(t, e)
+		if scenario == "unknown-recheck" {
+			markUnknown(true)
+		}
+		halt()
+		assertStoppedCommand(ports.CommandRecheck, scenario == "unknown-recheck")
+		tick()
+		if scenario == "unknown-recheck" {
+			restart()
+			tick()
+		}
+		assertClosed()
+		state("stopped", false)
+		if len(f.launches) != 1 {
+			t.Fatal("old recheck executed after stop")
+		}
+		return
+	case "recovered-stop", "applied-recovery", "reserved-recovery", "stale-recovery", "queued-recovery", "unknown-recovery":
 		run := f.launches[0].RunID
 		// The synthetic worker exited with an unclosed dispatch. The local
 		// recovery transaction remains the sole source for the operator effect.
@@ -748,11 +1037,16 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			if drop.Load() {
 				t.Fatal("recovery reply was not dropped")
 			}
-		case "reserved-recovery":
-			markUnknown(true)
+		case "reserved-recovery", "queued-recovery", "unknown-recovery":
+			if scenario != "queued-recovery" {
+				markUnknown(scenario == "reserved-recovery")
+			}
 			halt()
+			assertStoppedCommand(ports.CommandRecover, scenario != "queued-recovery")
 			tick()
-			tick()
+			if scenario != "queued-recovery" {
+				tick()
+			}
 		case "applied-recovery":
 			f.node.Authority = &lostSettlement{NodeAuthority: f.node.Authority}
 			tick()
@@ -765,6 +1059,13 @@ func sqliteDispatch(t *testing.T, scenario string) {
 		}
 		restart()
 		assertClosed()
+		if scenario == "queued-recovery" || scenario == "unknown-recovery" || scenario == "reserved-recovery" {
+			// STOP closed the control commands. The original dispatch is
+			// still open and has no verified recovery effect.
+			state("stop_requested", false)
+		} else if scenario == "applied-recovery" || scenario == "recovered-stop" {
+			state("stopped", false)
+		}
 		again, e := svc.Recover(ctx, caller("codex"), request)
 		must(t, e)
 		if again.Command == nil || result.Command == nil || *again.Command != *result.Command {
@@ -773,16 +1074,26 @@ func sqliteDispatch(t *testing.T, scenario string) {
 		records, e := store.CommandHistory(ctx, id, ports.InputPage{})
 		must(t, e)
 		expected := ports.CommandAcknowledged
-		if scenario == "stale-recovery" || scenario == "reserved-recovery" {
+		if scenario == "queued-recovery" {
+			expected = ports.CommandSuperseded
+		} else if scenario == "stale-recovery" || scenario == "reserved-recovery" || scenario == "unknown-recovery" {
 			expected = ports.CommandFailed
 		}
-		for _, item := range records.Items {
-			if item.ID == *result.Command && item.State != expected {
-				t.Fatalf("recovery state %s expected %s", item.State, expected)
+		var recovery *ports.CommandRecord
+		for i := range records.Items {
+			if records.Items[i].ID == *result.Command {
+				recovery = &records.Items[i]
 			}
 		}
-		if expected == ports.CommandAcknowledged {
-			state("stopped", false)
+		if recovery == nil || recovery.State != expected || expected != ports.CommandSuperseded && len(recovery.Result) == 0 {
+			t.Fatalf("recovery %+v expected %s", recovery, expected)
+		}
+		if scenario == "queued-recovery" {
+			worked, err := scheduler.Tick(ctx)
+			must(t, err)
+			if worked {
+				t.Fatal("superseded recovery still claimable")
+			}
 		}
 		if len(f.launches) != 1 {
 			t.Fatal("operator recovery launched a new run")
@@ -850,12 +1161,19 @@ func sqliteDispatch(t *testing.T, scenario string) {
 
 	halt()
 	switch scenario {
+	case "queued-resume", "reserved-resume":
+		assertStoppedCommand(ports.CommandResume, scenario == "reserved-resume")
+	case "queued-second-stop":
+		_, err = svc.Stop(ctx, caller("codex"), ports.Mutation{Target: target, Key: pointer(ports.RequestKey("second-stop"))})
+		must(t, err)
+		assertStoppedCommand(ports.CommandStop, false)
 	case "lost-stop":
 		drop.Store(true)
 	case "repeated-stop":
 		markUnknown(true)
 		_, err = svc.Stop(ctx, caller("codex"), ports.Mutation{Target: target, Key: pointer(ports.RequestKey("second-stop"))})
 		must(t, err)
+		assertStoppedCommand(ports.CommandStop, true)
 	case "reserved-stop", "lost-reconcile":
 		markUnknown(true)
 		if scenario == "lost-reconcile" {
@@ -910,9 +1228,15 @@ func sqliteDispatch(t *testing.T, scenario string) {
 			t.Fatal("worktree not removed")
 		}
 		restart()
-		_, err = svc.Resume(ctx, caller("codex"), ports.ResumeRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("removed"))}})
-		requireCode(t, err, ports.ErrNotResumable)
+		rejectResume(false)
 		return
+	}
+	if scenario == "reserved-resume" {
+		h, e := store.CommandHistory(ctx, id, ports.InputPage{})
+		must(t, e)
+		if len(h.Items) != 3 || h.Items[1].Kind != ports.CommandResume || h.Items[1].State != ports.CommandFailed || len(h.Items[1].Result) == 0 {
+			t.Fatalf("missing resume failure proof %+v", h)
+		}
 	}
 	if scenario == "reserved-resume" || scenario == "queued-resume" || scenario == "repeated-stop" {
 		resumeAfter := ports.ResumeRequest{Mutation: ports.Mutation{Target: target, Key: pointer(ports.RequestKey("after-journal"))}}
@@ -932,20 +1256,60 @@ func sqliteHandoff(t *testing.T, f *localFixture, n *cluster.Node, scheduler *cl
 	ctx, node := f.ctx, n.Binding
 	token := contract.SHA256([]byte(fixtureNodeToken))
 	config := record.ClusterNodeConfig{Capacity: 1, Repositories: []ports.RepoAlias{f.repo.Alias}, TokenSHA: token}
-	policy := jsonText(t, map[string]any{"nodes": map[ports.NodeID]record.ClusterNodeConfig{node.Node: config}, "principals": map[ports.PrincipalID]any{b.Owner: map[string]any{"grants": map[ports.NodeID][]ports.RepoAlias{node.Node: {f.repo.Alias}}}}})
+	policy := jsonText(t, map[string]any{"nodes": map[ports.NodeID]record.ClusterNodeConfig{node.Node: config, "local": config}, "principals": map[ports.PrincipalID]any{b.Owner: map[string]any{"grants": map[ports.NodeID][]ports.RepoAlias{node.Node: {f.repo.Alias}}}}})
 	store := &sqlite.Controller{Cluster: node.Cluster, Path: filepath.Join(t.TempDir(), "checks.db"), Codec: contract.Codec{}, Policy: ports.JSONDocument(policy)}
 	_, err := store.Initialize(ctx)
 	must(t, err)
 	must(t, store.Open(ctx))
 	t.Cleanup(func() { must(t, store.Close()) })
+	// The execution site's HTTP handler owns a separate, pinned pool.
+	// The scheduling instance is closed and reopened during the transfer.
+	backend := &sqlite.Controller{Cluster: store.Cluster, Path: store.Path, Codec: store.Codec, Policy: store.Policy}
+	must(t, backend.Open(ctx))
+	t.Cleanup(func() { must(t, backend.Close()) })
 	server := httptest.NewUnstartedServer(nil)
-	h, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: store, AllowedHosts: map[string]bool{server.Listener.Addr().String(): true}, NodeTokens: map[ports.NodeID]string{node.Node: fixtureNodeToken}})
+	h, err := cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: backend, AllowedHosts: map[string]bool{server.Listener.Addr().String(): true}, NodeTokens: map[ports.NodeID]string{node.Node: fixtureNodeToken}})
 	must(t, err)
-	server.Config.Handler = h
+	var gate atomic.Bool
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var request struct{ Operation string }
+		if err != nil || json.Unmarshal(body, &request) != nil {
+			panic(http.ErrAbortHandler)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if request.Operation != "begin_host_check_dispatch_fence" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		// Withhold delivery of the granted session so finish cannot arrive.
+		// The unrelated site must acquire the same SQLite writer now.
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, r)
+		if out.Code == http.StatusOK {
+			if err := claimDuringCheck(r.Context(), backend, node, f.repo, spec, raw, b); err != nil {
+				t.Errorf("independent task at dispatch gate: %v", err)
+			} else {
+				gate.Store(true)
+			}
+		}
+		for k, v := range out.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(out.Code)
+		_, _ = w.Write(out.Body.Bytes())
+	})
 	server.Start()
 	proxy, err := cluster.NewNodeProxyClient(cluster.NodeProxyClientConfig{Cluster: node.Cluster, Node: node.Node, ControllerURL: server.URL, Token: fixtureNodeToken, AllowHTTP: true})
 	must(t, err)
-	t.Cleanup(func() { must(t, proxy.Close()); server.Close(); must(t, h.Close()) })
+	t.Cleanup(func() {
+		must(t, proxy.Close())
+		server.Close()
+		must(t, h.Close())
+		if !gate.Load() {
+			t.Error("host dispatch gate not observed")
+		}
+	})
 	n.Authority = proxy
 	now := time.Now().UTC()
 	obs := ports.NodeObservation{Binding: node, Capacity: 1, Repositories: config.Repositories, Ready: true, Current: true, ObservedAt: &now, Runtime: &ports.RuntimeInstance{Binding: &node, Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}}
@@ -964,6 +1328,29 @@ func sqliteHandoff(t *testing.T, f *localFixture, n *cluster.Node, scheduler *cl
 	must(t, store.ReleaseLease(ctx, *lease))
 	scheduler.Authority = store
 	return store
+}
+
+func claimDuringCheck(ctx context.Context, db *sqlite.Controller, node ports.NodeBinding, repo ports.Repository, spec ports.FrozenSpec, raw ports.JSONDocument, b ports.TaskBinding) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	node.Node = "local"
+	now := time.Now().UTC()
+	obs := ports.NodeObservation{Binding: node, Capacity: 1, Repositories: []ports.RepoAlias{repo.Alias}, Ready: true, Current: true, ObservedAt: &now, Runtime: &ports.RuntimeInstance{Binding: &node, Declaration: ports.RuntimeDeclaration{Policy: ports.ObserverOnly, Handover: ports.RuntimeHandoverVersion}}}
+	if err := db.BindNodeHeartbeat(ctx, obs, []ports.Repository{repo}, contract.SHA256([]byte(fixtureNodeToken))); err != nil {
+		return err
+	}
+	b.ID, b.Node = taskTwo, &node
+	task := ports.ClusterTask{Task: b, Spec: spec, RawSpec: raw, Placement: ports.Placement{Node: node, Repo: repo.Alias, LocalTaskID: b.ID}}
+	_, err := db.AdmitCommand(ctx, ports.ClusterAdmission{Kind: ports.CommandSubmit, Frozen: &task, Request: ports.RequestIntent{Operation: ports.OpSubmit, Caller: ports.Caller{Principal: b.Owner, Authority: ports.ClusterAuthority}, Key: "during-host-check", Digest: contract.SHA256(raw)}})
+	if err != nil {
+		return err
+	}
+	// Keep this row leased so the handoff loop only polls the source.
+	lease, err := db.ClaimTaskByID(ctx, b.ID, "independent", time.Minute)
+	if err == nil && lease == nil {
+		return contract.Error(ports.ErrLeaseLost, &b.ID)
+	}
+	return err
 }
 
 func sqliteCheckMode(mode string) bool {

@@ -21,7 +21,7 @@ func LocalProjectControl() string {
 }
 
 func (s *Services) openProjects(ctx context.Context) error {
-	if s.App.NodeStore || s.ProjectStore != nil {
+	if s.ProjectStore != nil || s.App.NodeStore && s.Controller == nil {
 		return nil
 	}
 	if _, err := os.Stat(sqlite.ProjectPath(s.Layout.TasksDB)); err != nil {
@@ -44,7 +44,7 @@ func (s *Services) openProjects(ctx context.Context) error {
 
 // OpenProjects binds collaboration to one control ledger for the lifetime of Services.
 func (s *Services) OpenProjects(ctx context.Context, control string, cfg auth.Config) error {
-	if s.App.NodeStore {
+	if s.App.NodeStore && s.Controller == nil {
 		return contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if s.ProjectStore != nil {
@@ -121,6 +121,18 @@ func (s *Services) configureProjects(cfg auth.Config) {
 		cfg.Repositories = s.Queries.Repos
 	}
 	a.RepositoryGrant = ProjectRepositoryGrant(cfg)
+	if s.Controller != nil {
+		d := deployedProjectTasks{services: s, cfg: cfg}
+		native.Authorizer, native.Backend, native.Queries, native.Commands = d, d, d, d
+		tasks.NativeProjectTasks, tasks.Queries = native, d
+		tasks.Parents, tasks.Repair = s.Controller, d.repair
+		a.Tasks, a.TeamTasks, a.TeamAuthorization = native, tasks, d
+		if s.Gateway.Backend.Resources != nil {
+			a.ResourceAuth = d
+		}
+		a.TeamNodes = d.localNodes
+		return
+	}
 	a.TeamNodes = func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
 		report, err := Doctor(ctx, s.Layout, false)
 		if err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
@@ -96,7 +97,7 @@ func reloadCluster(ctx context.Context, path string, initial controllerConfig) (
 	if err != nil {
 		return auth.Config{}, err
 	}
-	if next.SQLitePath != initial.SQLitePath || initial.SQLitePath != "" && !bytes.Equal(initial.Policy, next.Policy) || next.DSN != initial.DSN || next.Lease != initial.Lease ||
+	if next.SQLitePath != initial.SQLitePath || next.DSN != initial.DSN || next.Lease != initial.Lease ||
 		!reflect.DeepEqual(initial.Nodes, next.Nodes) || !maps.Equal(initial.RPC.Endpoints, next.RPC.Endpoints) ||
 		!maps.Equal(initial.NodeCAs, next.NodeCAs) || !reflect.DeepEqual(initial.Grants, next.Grants) ||
 		initial.Auth.StdioPrincipal != next.Auth.StdioPrincipal || !reflect.DeepEqual(initial.Auth.InsightPricing, next.Auth.InsightPricing) {
@@ -106,6 +107,40 @@ func reloadCluster(ctx context.Context, path string, initial controllerConfig) (
 		if p.DSHSession != next.Auth.Principals[id].DSHSession {
 			return auth.Config{}, contract.Error(ports.ErrBindingChanged, nil)
 		}
+	}
+	durablePolicy := next.Policy
+	if initial.Local == nil {
+		// PostgreSQL has always permitted listener-only bearer rotation.
+		// Keep those startup hashes pinned in the execution policy.
+		nextDoc, err := contract.ParseObject(next.Policy, ports.ErrInvalidServerConfig)
+		if err != nil {
+			return auth.Config{}, err
+		}
+		oldDoc, err := contract.ParseObject(initial.Policy, ports.ErrInvalidServerConfig)
+		if err != nil {
+			return auth.Config{}, err
+		}
+		for id, v := range nextDoc["principals"].(map[string]any) {
+			prior := oldDoc["principals"].(map[string]any)[id].(map[string]any)
+			v.(map[string]any)["token_sha256"] = prior["token_sha256"]
+		}
+		durablePolicy, err = contract.Encode(nextDoc)
+		if err != nil {
+			return auth.Config{}, err
+		}
+	}
+	if err := record.ReloadablePolicy(initial.Policy, durablePolicy); err != nil {
+		return auth.Config{}, err
+	}
+	// Publish the durable policy before releasing the new listener snapshot.
+	// Both scheduler and HTTP handlers use this same path on SIGHUP.
+	if initial.Local != nil {
+		err = initial.Local.ReloadPolicy(ctx, durablePolicy)
+	} else if initial.Store != nil {
+		err = initial.Store.ReloadPolicy(ctx, durablePolicy)
+	}
+	if err != nil {
+		return auth.Config{}, err
 	}
 	return next.Auth, nil
 }

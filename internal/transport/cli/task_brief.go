@@ -125,7 +125,7 @@ func runTaskRead(ctx context.Context, opts Options, command string, args []strin
 
 func openTaskReader(ctx context.Context, opts Options, config string) (ports.TaskBriefReader, context.Context, ports.Caller, func(), error) {
 	caller := auth.LocalCaller()
-	if config == "" {
+	if config == "" && opts.Gateway.Backend.OpenTasks == nil && !host.LayoutFromEnv().Embedded() {
 		if opts.Host != nil && opts.Host.Queries != nil {
 			return opts.Host.Queries, ctx, caller, func() {}, nil
 		}
@@ -146,6 +146,37 @@ func openTaskReader(ctx context.Context, opts Options, config string) (ports.Tas
 		}
 		ctx = auth.WithPrincipal(auth.WithConfig(ctx, cfg), p)
 		caller = auth.NetworkCaller(p, ports.OriginREST, ports.LocalAuthority)
+	}
+	if host.LayoutFromEnv().Embedded() || opts.Gateway.Backend.OpenTasks != nil {
+		svc := opts.Host
+		closeService := func() {}
+		if svc == nil {
+			var err error
+			svc, err = host.Bootstrap(ctx)
+			if err != nil {
+				return nil, ctx, caller, nil, err
+			}
+			closeService = func() { _ = svc.Close() }
+		}
+		if config != "" {
+			if err := svc.ConfigureLocal(cfg); err != nil {
+				closeService()
+				return nil, ctx, caller, nil, err
+			}
+		}
+		access, release, err := svc.Gateway.Backend.OpenTasks(ctx, caller, ports.OpStatus, nil)
+		if err != nil {
+			closeService()
+			return nil, ctx, caller, nil, err
+		}
+		r, ok := access.Queries.(ports.TaskBriefReader)
+		if !ok {
+			_ = release()
+			closeService()
+			return nil, ctx, caller, nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		caller.Authority = ports.ClusterAuthority
+		return r, ctx, caller, func() { _ = release(); closeService() }, nil
 	}
 	services, err := host.BootstrapReadOnly(ctx)
 	if err != nil {
