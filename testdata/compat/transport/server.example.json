@@ -1,0 +1,17 @@
+{
+  "allowed_hosts": ["127.0.0.1:8787", "localhost:8787"],
+  "allowed_origins": ["https://cursor.example"],
+  "max_body_bytes": 1048576,
+  "principals": [
+    {
+      "name": "controller",
+      "token": "replace-me",
+      "scopes": ["read", "control", "human", "maintain"],
+      "repos": ["demo"],
+      "authority": "local"
+    }
+  ],
+  "repositories": {
+    "demo": {"key": "demo-key", "root": "/tmp/demo-repo"}
+  }
+}
