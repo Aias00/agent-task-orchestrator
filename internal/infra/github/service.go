@@ -9,6 +9,63 @@ import (
 	"time"
 )
 
+// PREvidence only reads the local cache. The caller supplies visible aliases.
+func (s *Service) PREvidence(ctx context.Context, visible []string, repo string, number int) (PREvidence, error) {
+	if !aliasSet(visible)[repo] {
+		return PREvidence{}, ErrForbidden
+	}
+	b, ok := s.bindings[repo]
+	if !ok || number <= 0 {
+		return PREvidence{}, ErrUsage
+	}
+	return s.store.evidence(ctx, b, number)
+}
+
+// RefreshPREvidence requires both visibility and the caller's control grant.
+// Transport resolves these sets independently before invoking the mutation.
+func (s *Service) RefreshPREvidence(ctx context.Context, visible, controlled []string, repo string, number int) (PREvidence, error) {
+	if !aliasSet(visible)[repo] || !aliasSet(controlled)[repo] {
+		return PREvidence{}, ErrForbidden
+	}
+	b, ok := s.bindings[repo]
+	if !ok || number <= 0 {
+		return PREvidence{}, ErrUsage
+	}
+	base, err := s.store.baseline(ctx, b.FullName, number)
+	if err != nil {
+		return PREvidence{}, err
+	}
+	if base.alias != b.Alias {
+		return PREvidence{}, ErrNotFound
+	}
+	var pull restPull
+	_, err = s.client.do(ctx, "GET", fmt.Sprintf("/repos/%s/pulls/%d", b.FullName, number), nil, &pull)
+	var e *PREvidence
+	switch {
+	case err != nil:
+		e = unavailable(b.FullName, number, base.rows[number].head, "sync_error")
+	case pull.Number != number:
+		e = unavailable(b.FullName, number, base.rows[number].head, "missing_pr")
+	case pull.State != "open":
+		e = unavailable(b.FullName, number, pull.Head.SHA, "missing_pr")
+	default:
+		syncer := Syncer{Client: s.client, Store: s.store, Now: s.now}
+		e = syncer.fetchEvidence(ctx, b.FullName, map[int]string{number: pull.Head.SHA}, &evidenceBudget{client: s.client}, true)[number]
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if ctx.Err() != nil {
+		e = unavailable(b.FullName, number, base.rows[number].head, "sync_error")
+	}
+	if err := s.store.publishOne(writeCtx, base, e); err != nil {
+		return PREvidence{}, err
+	}
+	if ctx.Err() != nil {
+		return PREvidence{}, ctx.Err()
+	}
+	return s.PREvidence(ctx, visible, repo, number)
+}
+
 // Config configures the GitHub dashboard service.
 type Config struct {
 	Token      string

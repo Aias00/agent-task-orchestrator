@@ -63,12 +63,23 @@ GitHub 缓存属于派生状态，单独保存在 ATO 状态目录（`ATO_HOME`�
 表：
 
 - `github_tracked_repos`：别名、完整名称、owner、name、默认分支、颜色标签、启用状态、上次同步时间，以及开放 PR/Issue 计数。
-- `github_tracked_items`：每个仓库的 Pull Request 与 Issue 快照（state、draft、author、标签、URL、时间）。
+- `github_tracked_items`：每个仓库的 Pull Request 与 Issue 快照（state、draft、author、标签、URL、时间）。PR 行还记录 head SHA、GitHub 审阅决定、采样时间、完整性和版本。旧记录迁移后等首次同步再判定。
+- `github_pr_reviews` 和 `github_pr_checks` 保存已观测的审阅与检查证据。
 - `github_project_items`：Projects v2 卡片（项目、仓库、内容类型与编号、状态、优先级、迭代、URL、时间）。
 - `github_daily_activities`：供热力图和日报视图使用的按日期活动记录。
 - `github_sync_state`：按范围的同步状态、上次同步时间与错误信息。
 
 取消跟踪会删除该仓库的缓存行，下次同步会重新生成。缓存文件以仅属主可用权限创建在任务账本旁，沿用现有单机状态布局。
+
+### Pull Request 证据
+
+同步按每批 20 个开放 PR 查询，逐项核对 REST head、GraphQL head 与末次提交的 SHA。审阅与检查上下文各取前 50 条，各自最多补 3 页。每个仓库的证据同步共用 20 次请求预算，包含复核。剩余额度低于 200 时停止后续证据请求。每条未覆盖的 PR 都带有缺口原因。仓库同步失败时，先前明细归入历史。迟到的结果按采样前记录的版本和 head 校验。
+
+Go 服务将摘要放在 `Item.Evidence`。调用方传入可见仓库别名，通过 `Service.PREvidence` 读取缓存。显式调用 `Service.RefreshPREvidence` 时，调用方还需独立解析控制权限，传入两个授权集合。定向刷新仅采样一个开放 PR，按需读取 Actions 作业与取消注解。历史只列已观测记录，完整性单独标识。无法确认先后时 `is_latest` 为 null。审阅状态描述可见意见，GitHub 分支保护与 ATO 任务验收分别判定。
+
+同次同步的剩余额度低于 200 时，后续仓库也停止证据查询。请求次数按仓库单独计数。`sample_scope` 标明证据来自仓库同步（`repo`）或定向刷新（`pr`）。仓库同步报错后，定向成功只恢复该 PR，其他 PR 仍保留缺口，仓库回执继续反映批量同步结果。
+
+同一 head、来源、工作流、运行和检查在排队、执行和完成期间沿用已核实的尝试编号与逻辑键，状态和时间采用本次采样值。迟到的成功汇总遗漏已知较新尝试时，标记 `attempt_order_unknown`。只在 Actions 作业列表中观测到的历史记录保留引用，最新标记为空。连接变化导致同一 ID 出现冲突状态时，采样标为不完整，保留阻塞项，另一状态记入 `conflicting_state`。
 
 ## 工作台
 

@@ -64,11 +64,22 @@ Tables:
 
 - `github_tracked_repos`: alias, full name, owner, name, default branch, color tag, enabled flag, last sync time, open PR/issue counters.
 - `github_tracked_items`: pull request and issue snapshots per repository (state, draft, author, labels, URLs, timestamps).
+- `github_pr_reviews` and `github_pr_checks` store sampled review and CI evidence. The tracked PR row carries the head SHA, GitHub review decision, sample time, completeness, and version. A migration leaves existing items unverified until sync.
 - `github_project_items`: Projects v2 cards (project, repository, content type and number, status, priority, iteration, URL, timestamp).
 - `github_daily_activities`: dated activity records used by the heatmap and the daily record view.
 - `github_sync_state`: per-scope sync status, last sync time, and error message.
 
 Removing tracking deletes the repository's cached rows; the next sync rebuilds them. The cache file is created owner-only beside the task ledger, and mirrors the existing standalone state layout.
+
+### Pull request evidence
+
+Sync selects open PRs in groups of 20. For each PR it matches the REST head, GraphQL head and last commit. Reviews and contexts each start with 50 records and allow three additional pages. Rechecks share the repository's 20-request evidence budget. Further evidence requests stop below 200 remaining points. Each incomplete PR carries a reason. A repository fetch failure makes the previous details historical, and a superseded write leaves newer evidence in place.
+
+The Go service exposes the board summary under `Item.Evidence`. `Service.PREvidence` reads a tracked PR from the cache. `Service.RefreshPREvidence` accepts independently authorized visible and control aliases and samples one open PR. The caller resolves both grants. Only this explicit refresh requests Actions jobs and cancellation annotations. History contains observed records and has its own completeness flag. An unknown attempt order leaves `is_latest` null. The cache reports visible opinions independently of GitHub's branch protection and ATO task acceptance.
+
+The rate-limit stop applies to all remaining repositories in the same sync. The request counter resets per repository. `sample_scope` identifies a repository sample (`repo`) or a targeted refresh (`pr`). After a repository failure, a successful targeted sample restores just that PR. Other PRs retain their gaps and the repository receipt still describes the bulk operation.
+
+A verified run attempt and logical key follow the same head, source, workflow, run and check through queue, execution and completion. Each poll supplies the current status and timestamps. A delayed success missing a known newer attempt yields `attempt_order_unknown`. Jobs seen only in Actions history retain their references without a latest flag. A changing connection can yield a second state for one ID. The incomplete sample keeps the blocker and records the alternate state in `conflicting_state`.
 
 ## Workbench
 
