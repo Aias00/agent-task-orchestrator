@@ -340,6 +340,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
 		return out, api(ports.ErrUsage)
 	}
+	if req.Force && (!trustedLocal(c) || req.Automatic) {
+		return out, api(ports.ErrForbidden)
+	}
 	call, cancel := context.WithTimeout(ctx, placementTimeout)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
@@ -355,6 +358,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	args := map[string]any{}
 	if req.Automatic {
 		args["automatic"] = true
+	}
+	if req.Force {
+		args["force"] = true
 	}
 	if req.LegacyTimeoutSeconds != nil {
 		if trustedLocal(c) {
@@ -401,9 +407,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if t.Summary.ForegroundClosure != nil {
 			return api(ports.ErrNotResumable)
 		}
-		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
-			return api(ports.ErrHostCheckHandoffPending)
-		}
 		taskID := t.Summary.Task.ID
 		active, err := a.Rows.ActiveRunID(ctx, taskID)
 		if err != nil {
@@ -412,6 +415,9 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if x := req.Expected; x != nil && (!record.Equal(x.Run, active) ||
 			!record.Equal(x.Generation, t.Summary.Task.Generation) || !record.Equal(x.Epoch, t.Summary.Task.ControlEpoch)) {
 			return api(ports.ErrStaleRequest)
+		}
+		if t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending && !req.Force {
+			return a.diagnoseHostCheckResume(ctx, t)
 		}
 		if req.Automatic {
 			if t.Stop {
@@ -486,7 +492,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return err
 		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
-			Frozen: t.Spec, Worktree: &wt, Request: intent}
+			Frozen: t.Spec, Worktree: &wt, Request: intent, ForceHostCheckResume: req.Force}
 		if trustedLocal(c) && !req.Automatic {
 			prep.FollowupVersion = a.FollowupVersion
 		}

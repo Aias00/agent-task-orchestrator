@@ -45,29 +45,39 @@ type HostCheckCandidate struct {
 }
 
 type HostCheckCommand struct {
-	Criterion string   `json:"criterion_id"`
-	Argv      []string `json:"argv"`
+	Criterion  string   `json:"criterion_id"`
+	Argv       []string `json:"argv"`
+	Cases      []string `json:"required_cases,omitempty"`
+	Assertions []string `json:"required_assertions,omitempty"`
+	Artifacts  []string `json:"required_artifacts,omitempty"`
+}
+
+type HostCheckEnvironment struct {
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	Toolchain SHA256 `json:"toolchain_sha256"`
 }
 
 // HostCheckPlan freezes the delegation. Dispatch names the applied worker
 // dispatch on the original run. Commands are drawn from the frozen spec.
 type HostCheckPlan struct {
-	Version       int                  `json:"version"`
-	Key           RequestKey           `json:"key"`
-	Dispatch      EventRef             `json:"worker_dispatch"`
-	Attempt       Attempt              `json:"attempt"`
-	Generation    *Generation          `json:"generation,omitempty"`
-	ControlEpoch  *Epoch               `json:"control_epoch,omitempty"`
-	Spec          SHA256               `json:"spec_sha256"`
-	InputRevision Revision             `json:"input_revision"`
-	InputSHA      SHA256               `json:"input_sha256"`
-	Candidate     HostCheckCandidate   `json:"candidate"`
-	WorkerProbe   HostCheckProbe       `json:"worker_probe"`
-	Commands      []HostCheckCommand   `json:"commands"`
-	Offer         HostCheckRequirement `json:"offer"`
-	Execute       HostCheckRequirement `json:"execute"`
-	Import        HostCheckRequirement `json:"import"`
-	Resume        HostCheckRequirement `json:"resume"`
+	Version       int                   `json:"version"`
+	Key           RequestKey            `json:"key"`
+	Dispatch      EventRef              `json:"worker_dispatch"`
+	Attempt       Attempt               `json:"attempt"`
+	Generation    *Generation           `json:"generation,omitempty"`
+	ControlEpoch  *Epoch                `json:"control_epoch,omitempty"`
+	Spec          SHA256                `json:"spec_sha256"`
+	InputRevision Revision              `json:"input_revision"`
+	InputSHA      SHA256                `json:"input_sha256"`
+	Candidate     HostCheckCandidate    `json:"candidate"`
+	WorkerProbe   HostCheckProbe        `json:"worker_probe"`
+	Environment   *HostCheckEnvironment `json:"required_environment,omitempty"`
+	Commands      []HostCheckCommand    `json:"commands"`
+	Offer         HostCheckRequirement  `json:"offer"`
+	Execute       HostCheckRequirement  `json:"execute"`
+	Import        HostCheckRequirement  `json:"import"`
+	Resume        HostCheckRequirement  `json:"resume"`
 }
 
 type HostCheckHandoffOpen struct {
@@ -141,13 +151,24 @@ type HostCheckCommandResult struct {
 
 // HostCheckReport pairs results positionally with the frozen commands.
 type HostCheckReport struct {
-	Key        RequestKey               `json:"key"`
-	Lease      EventID                  `json:"lease_event_id"`
-	PlanSHA    SHA256                   `json:"plan_sha256"`
-	Candidate  HostCheckCandidate       `json:"observed_candidate"`
-	StartedAt  time.Time                `json:"started_at"`
-	FinishedAt time.Time                `json:"finished_at"`
-	Commands   []HostCheckCommandResult `json:"commands"`
+	Key           RequestKey               `json:"key"`
+	Lease         EventID                  `json:"lease_event_id"`
+	PlanSHA       SHA256                   `json:"plan_sha256"`
+	Candidate     HostCheckCandidate       `json:"observed_candidate"`
+	Environment   *HostCheckEnvironment    `json:"observed_environment,omitempty"`
+	InputRevision *Revision                `json:"input_revision,omitempty"`
+	InputSHA      SHA256                   `json:"input_sha256,omitempty"`
+	Equivalence   *HostCheckEquivalence    `json:"equivalence,omitempty"`
+	StartedAt     time.Time                `json:"started_at"`
+	FinishedAt    time.Time                `json:"finished_at"`
+	Commands      []HostCheckCommandResult `json:"commands"`
+}
+
+// HostCheckEquivalence attests that the authorized checker verified the planned
+// commit separately. Each entry lists its artifacts for the corresponding argv.
+type HostCheckEquivalence struct {
+	Planned   HostCheckCandidate     `json:"planned_candidate"`
+	Artifacts [][]HostCheckObjectRef `json:"planned_artifacts"`
 }
 
 type HostCheckReceipt struct {
@@ -158,33 +179,65 @@ type HostCheckReceipt struct {
 }
 
 type HostCheckImport struct {
-	Key     RequestKey
-	Receipt EventID
-	Digest  SHA256
+	Key             RequestKey
+	Receipt         EventID
+	Digest          SHA256
+	ObjectsVerified bool
 }
 
 type HostCheckInput struct {
-	Event    EventRef          `json:"event"`
-	Key      RequestKey        `json:"key"`
-	Receipt  EventID           `json:"receipt_event_id"`
-	Digest   SHA256            `json:"receipt_sha256"`
-	InputID  string            `json:"input_id"`
-	Revision Revision          `json:"input_revision"`
-	Actor    HostCheckIdentity `json:"actor"`
+	Event           EventRef          `json:"event"`
+	Key             RequestKey        `json:"key"`
+	Receipt         EventID           `json:"receipt_event_id"`
+	Digest          SHA256            `json:"receipt_sha256"`
+	InputID         string            `json:"input_id"`
+	Revision        Revision          `json:"input_revision"`
+	Actor           HostCheckIdentity `json:"actor"`
+	ObjectsVerified bool              `json:"objects_verified,omitempty"`
 }
 
 type HostCheckContinuation struct {
-	Event EventRef          `json:"event"`
-	Key   RequestKey        `json:"key"`
-	Input EventID           `json:"input_event_id"`
-	Run   RunID             `json:"run_id"`
-	Actor HostCheckIdentity `json:"actor"`
+	Event      EventRef             `json:"event"`
+	Key        RequestKey           `json:"key"`
+	Input      EventID              `json:"input_event_id"`
+	Run        RunID                `json:"run_id"`
+	Actor      HostCheckIdentity    `json:"actor"`
+	Assessment *HostCheckAssessment `json:"assessment,omitempty"`
 }
 
 type HostCheckResume struct {
 	Key       RequestKey
 	Input     EventID
 	Candidate HostCheckCandidate
+	Reconcile bool `json:",omitempty"`
+}
+
+type HostCheckAssessment struct {
+	Expected         HostCheckCandidate `json:"expected_candidate"`
+	Tested           HostCheckCandidate `json:"tested_candidate"`
+	Observed         HostCheckCandidate `json:"observed_candidate"`
+	Applicable       bool               `json:"applicable"`
+	Rerun            []string           `json:"rerun_criteria,omitempty"`
+	FailedCases      []string           `json:"failed_cases,omitempty"`
+	FailedAssertions []string           `json:"failed_assertions,omitempty"`
+}
+
+type HostCheckGuidance struct {
+	State       HostCheckHandoffState `json:"state"`
+	Open        EventID               `json:"open_event_id"`
+	Receipt     EventID               `json:"receipt_event_id,omitempty"`
+	Input       *Revision             `json:"input_revision,omitempty"`
+	Covered     bool                  `json:"input_covered"`
+	Run         *RunID                `json:"continuation_run_id,omitempty"`
+	Owner       ProcessRole           `json:"responsible"`
+	Missing     []string              `json:"missing,omitempty"`
+	Next        string                `json:"next_step"`
+	Checks      *HostCheckAssessment  `json:"checks,omitempty"`
+	Environment Observation           `json:"environment_readiness"`
+}
+
+type HostCheckCandidateObserver interface {
+	ObserveHostCheckCandidate(context.Context, Worktree) (HostCheckCandidate, error)
 }
 
 type HostCheckHandoffState string

@@ -142,7 +142,15 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 <dt>状态{{if and .Parent .Progress (eq .Progress.State "settled")}}（父任务记录）{{end}}</dt><dd>{{.Status}} · {{.Reason}}</dd>
 {{if .Owner}}<dt>任务所有者</dt><dd>{{.Owner}}</dd>{{end}}
 {{if .Responsible}}<dt>当前处理方</dt><dd>{{.Responsible}}</dd>{{end}}
-<dt>下一步</dt><dd>{{if .NextStep}}{{.NextStep}}{{else}}—{{end}}</dd>
+<dt>下一步</dt><dd>{{if and .HostCheck .HostCheck.Next}}{{.HostCheck.Next}}{{else if .NextStep}}{{.NextStep}}{{else}}—{{end}}</dd>
+{{with .HostCheck}}
+{{with .Missing}}<dt>缺少证据</dt><dd>{{range .}}<div>{{.}}</div>{{end}}</dd>{{end}}
+{{with .Checks}}
+{{with .Rerun}}<dt>需重跑的验收条件</dt><dd>{{range .}}<div>{{.}}</div>{{end}}</dd>{{end}}
+{{with .FailedCases}}<dt>失败用例</dt><dd>{{range .}}<div>{{.}}</div>{{end}}</dd>{{end}}
+{{with .FailedAssertions}}<dt>失败断言</dt><dd>{{range .}}<div>{{.}}</div>{{end}}</dd>{{end}}
+{{end}}
+{{end}}
 {{if .DependsOn}}<dt>等待依赖</dt><dd>{{range .DependsOn}}<div><a href="{{taskPath $.BasePath .Task}}">{{.Task}}</a> · {{.Reason}}</div>{{end}}</dd>{{end}}
 <dt>执行代次</dt><dd>{{if .Generation}}{{.Generation}}{{else}}未知{{end}}</dd>
 {{if .Run}}<dt>当前运行</dt><dd><code>{{.Run}}</code>{{with .TimelineRun}} · <a href="{{taskPath $.BasePath $.ID}}?run_id={{.}}">运行时间线</a>{{end}}</dd>{{end}}

@@ -52,6 +52,7 @@ type SurfaceAcceptance struct {
 }
 
 type TaskSurfaceRow struct {
+	HostCheck     *ports.HostCheckGuidance    `json:"host_check_handoff,omitempty"`
 	Quota         *ports.QuotaStatus          `json:"quota,omitempty"`
 	Criteria      []map[string]any            `json:"criterion_evidence,omitempty"`
 	Acceptance    *SurfaceAcceptance          `json:"acceptance,omitempty"`
@@ -388,7 +389,16 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 		}
 	}
 	for i, action := range e.NextActions {
+		if view.HostCheckHandoff != nil && out.Reason == string(ports.ErrHostCheckHandoffPending) && e.ActionNames[i] == "resume" {
+			continue
+		}
 		out.Actions = append(out.Actions, TaskSurfaceAction{Name: e.ActionNames[i], Task: action.Target.TaskID})
+	}
+	if g := view.HostCheckHandoff; g != nil {
+		out.HostCheck = g
+		if g.Next != "" && out.Status == "blocked" {
+			out.Responsible, out.NextStep = string(g.Owner), "host_check_handoff"
+		}
 	}
 	// A recorded question can be answered even if the host's idleness is
 	// unknown. The resume action still requires an independent idle witness.

@@ -34,6 +34,7 @@ type Mutation struct {
 type ResumeRequest struct {
 	Mutation
 	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
+	Force                bool // Local operator explicitly reopens a parked host-check worker.
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
 	Expected             *ResumeBinding
@@ -330,6 +331,7 @@ type StatusView struct {
 	// Node-to-controller receipts are filtered by caller authority before projection.
 	NodeAcceptanceSuggestions map[string]AcceptanceSource `json:",omitempty"`
 	Quota                     *QuotaStatus                `json:",omitempty"`
+	HostCheckHandoff          *HostCheckGuidance          `json:",omitempty"`
 
 	Task            TaskSummary
 	Run             *RunRecord

@@ -220,8 +220,15 @@ func (s *Local) OpenHostCheckHandoff(ctx context.Context, actor ports.HostCheckA
 		}
 		reason := ports.ErrHostCheckHandoffPending
 		next := "Wait for the authorized host check receipt and its import into task input."
+		var notice *ports.Notification
+		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
+			notice = &ports.Notification{TaskID: b.Task.ID, Kind: ports.NoticeFailure,
+				DedupeKey: fmt.Sprintf("failure:%s:%s", b.Task.ID, b.RunID), Target: t.Origin.SessionID,
+				Body:   fmt.Sprintf("ATO 任务 %s 正在等待授权检查方提交冻结命令的回执。请在 ato status 查看处理角色、缺失证据和下一步。", b.Task.ID),
+				Origin: t.Origin, Repository: t.Summary.Task.Repository, State: ports.NoticePending}
+		}
 		_, e = s.settleRun(ctx, tx, ports.RunOutcome{Run: b, ExpectedRevision: req.ExpectedRevision, State: "blocked",
-			Reason: &reason, NextStep: &next, Stage: record.Document(`{"stage_id":"host_check_handoff","steps":[]}`)}, nil)
+			Reason: &reason, NextStep: &next, Notify: notice, Stage: record.Document(`{"stage_id":"host_check_handoff","steps":[]}`)}, nil)
 		if e == nil {
 			out = ports.HostCheckHandoff{Open: &ref, Plan: &p, PlanSHA: sha, State: ports.HostHandoffPending, StoredInput: &p.InputRevision}
 		}
@@ -406,7 +413,7 @@ func (s *Local) ImportHostCheckReceipt(ctx context.Context, actor ports.HostChec
 			return e
 		}
 		if h.Input != nil {
-			if h.Input.Key != req.Key || h.Input.Receipt != req.Receipt || h.Input.Digest != req.Digest {
+			if h.Input.Key != req.Key || h.Input.Receipt != req.Receipt || h.Input.Digest != req.Digest || h.Input.ObjectsVerified != req.ObjectsVerified {
 				return record.Error(ports.ErrRequestConflict)
 			}
 			out = *h.Input
@@ -424,6 +431,9 @@ func (s *Local) ImportHostCheckReceipt(ctx context.Context, actor ports.HostChec
 		if h.Receipt.Event.ID != req.Receipt || h.Receipt.Digest != req.Digest {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if h.Plan.Environment != nil && !req.ObjectsVerified {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
 		rows, e := inputs(ctx, tx, ref.Task)
 		if e != nil {
 			return e
@@ -435,7 +445,7 @@ func (s *Local) ImportHostCheckReceipt(ctx context.Context, actor ports.HostChec
 		if e != nil {
 			return e
 		}
-		out = ports.HostCheckInput{Key: req.Key, Receipt: req.Receipt, Digest: req.Digest, InputID: in.ID, Revision: in.Revision, Actor: actor.Identity}
+		out = ports.HostCheckInput{Key: req.Key, Receipt: req.Receipt, Digest: req.Digest, InputID: in.ID, Revision: in.Revision, Actor: actor.Identity, ObjectsVerified: req.ObjectsVerified}
 		out.Event, e = s.event(ctx, tx, ref.Task, h.Open.RunID, hostCheckImported, hostCheckEvent[ports.HostCheckInput]{ref.Open, out})
 		return e
 	})
@@ -509,15 +519,22 @@ func (s *Local) PrepareHostCheckContinuation(ctx context.Context, actor ports.Ho
 		if h.Input == nil {
 			return record.Error(ports.ErrHostCheckHandoffPending)
 		}
+		if req.Reconcile && (h.Plan.Environment == nil || !h.Input.ObjectsVerified) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
 		var originalNode *ports.NodeBinding
 		if node := h.Plan.Offer.Executor.Node; node.Cluster != "" {
 			originalNode = &node
 		}
-		if h.Input.Event.ID != req.Input || req.Candidate != h.Plan.Candidate || prep.Task.ID != ref.Task || prep.RunID == *h.Open.RunID ||
+		if h.Input.Event.ID != req.Input || prep.Task.ID != ref.Task || prep.RunID == *h.Open.RunID ||
 			prep.Frozen.Digest != h.Plan.Spec || prep.Frozen.Base != h.Plan.Candidate.Base ||
 			!reflect.DeepEqual(prep.Frozen.Contract.Agent, t.Spec.Contract.Agent) || !record.Equal(prep.Task.Generation, h.Plan.Generation) ||
 			!record.Equal(prep.Task.ControlEpoch, h.Plan.ControlEpoch) ||
 			!record.Equal(prep.Task.Node, originalNode) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		if req.Candidate != h.Plan.Candidate && (!req.Reconcile || !h.Input.ObjectsVerified ||
+			req.Candidate.Base != h.Plan.Candidate.Base || !task.ValidHostCandidate(req.Candidate)) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		rows, e := inputs(ctx, tx, ref.Task)
@@ -533,6 +550,10 @@ func (s *Local) PrepareHostCheckContinuation(ctx context.Context, actor ports.Ho
 			return e
 		}
 		entry := hostCheckPrepared{HostCheckContinuation: ports.HostCheckContinuation{Key: req.Key, Input: req.Input, Run: prep.RunID, Actor: actor.Identity}, ArgsSHA: digest}
+		if req.Reconcile {
+			assessment := task.AssessHostCheck(h.HostCheckHandoff, req.Candidate)
+			entry.Assessment = &assessment
+		}
 		_, e = s.event(ctx, tx, ref.Task, h.Open.RunID, hostCheckContinued, hostCheckEvent[hostCheckPrepared]{ref.Open, entry})
 		return e
 	})
@@ -540,4 +561,54 @@ func (s *Local) PrepareHostCheckContinuation(ctx context.Context, actor ports.Ho
 		return ports.RunRecord{}, err
 	}
 	return out, nil
+}
+
+func (s *Local) validateDelegatedChecks(ctx context.Context, tx *sql.Tx, t taskRow, set ports.CheckSet) error {
+	hasReceipt := slices.ContainsFunc(set.Receipts, func(c ports.CheckReceipt) bool { return c.Delegated != nil })
+	if !hasReceipt {
+		if set.DelegatedCandidate != nil {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		return nil
+	}
+	if set.DelegatedCandidate == nil {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	h, err := s.hostCheckLedger(ctx, tx, t, 0)
+	if err != nil {
+		return err
+	}
+	if h.Continuation == nil || h.Continuation.Assessment == nil ||
+		!task.HostCheckInputMatches(h.HostCheckHandoff, set.Run.RunID, set.ExpectedInputs) ||
+		h.StoredInput == nil || *h.StoredInput != set.ExpectedInputs.Revision {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	passed := task.HostCheckPassedCriteria(h.HostCheckHandoff, *set.DelegatedCandidate)
+	for _, c := range set.Receipts {
+		if c.Delegated != nil && (!slices.Contains(passed, c.Criterion) || c.State != "passed" ||
+			!sameCheckEvent(c.Delegated, &h.Receipt.Event)) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+	}
+	var reconciled bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events d
+		JOIN events r ON r.task_id=d.task_id AND r.run_id=d.run_id AND r.id>d.id AND r.kind='worker_dispatch_resolved'
+			AND json_extract(r.detail_json,'$.dispatch_id')=d.id AND json_extract(r.detail_json,'$.state')='applied'
+		JOIN events f ON f.task_id=d.task_id AND f.run_id=d.run_id AND f.id>r.id AND f.kind='worker_finished'
+			AND json_extract(f.detail_json,'$.dispatch_id')=d.id AND json_extract(f.detail_json,'$.status')='completed'
+			AND json_extract(f.detail_json,'$.reported')=1
+		WHERE d.task_id=? AND d.run_id=? AND d.kind='worker_dispatch_open'
+			AND json_extract(d.detail_json,'$.attempt')=? AND json_extract(d.detail_json,'$.revision')=?
+			AND json_extract(d.detail_json,'$.input_sha256')=? AND f.id<?
+			AND EXISTS(SELECT 1 FROM json_each(d.detail_json,'$.assembly.Items') item
+				WHERE json_extract(item.value,'$.Kind')='host_check_receipt'
+				AND json_extract(item.value,'$.Included')=1 AND json_extract(item.value,'$.Ref.ID')=?))`,
+		set.Run.Task.ID, set.Run.RunID, set.Run.Attempt, set.ExpectedInputs.Revision, set.ExpectedInputs.Digest, set.Dispatch.ID, h.Receipt.Event.ID).Scan(&reconciled)
+	if err != nil {
+		return err
+	}
+	if !reconciled {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	return nil
 }

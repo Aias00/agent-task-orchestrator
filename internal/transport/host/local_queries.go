@@ -540,6 +540,27 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 	}
 	view.Checks, view.Criteria = checks, criteria
+	handoff, err := q.Store.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: row.Summary.Task.ID})
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if handoff.Open != nil {
+		guidance := task.HostCheckResumeGuidance(handoff)
+		if row.Product != nil && guidance.Run != nil && guidance.Input != nil && row.Product.InputRevision != nil {
+			guidance.Covered = (row.Product.Run.RunID == *guidance.Run || row.Product.ProducingRun == *guidance.Run) &&
+				*row.Product.InputRevision >= *guidance.Input
+		}
+		if guidance.Covered && row.Summary.State == "completed" {
+			guidance.Missing, guidance.Next = nil, ""
+		} else if guidance.Run != nil && guidance.Checks != nil && row.Summary.State == "blocked" && len(guidance.Checks.Rerun) != 0 {
+			guidance.Missing = []string{"passing results for the listed criteria"}
+			guidance.Next = "Inspect the failed cases and assertions, repair the candidate, and rerun the listed criteria."
+		}
+		if handoff.State == ports.HostHandoffInactive {
+			guidance.Missing, guidance.Next, guidance.Owner = nil, "", ""
+		}
+		view.HostCheckHandoff = &guidance
+	}
 	view.Execution.Verification, err = q.Store.ReadVerificationLedger(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
 		return ports.StatusView{}, err

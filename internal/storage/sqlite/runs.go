@@ -333,7 +333,8 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 	if t.Summary.ForegroundClosure != nil {
 		return out, record.Error(ports.ErrNotResumable)
 	}
-	if !continuingHandoff && t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
+	if !continuingHandoff && !(p.ForceHostCheckResume && p.Kind == ports.RunResume && p.Task.Kind == ports.StandaloneTask && p.Task.Node == nil) &&
+		t.Summary.Blocker != nil && *t.Summary.Blocker == ports.ErrHostCheckHandoffPending {
 		return out, record.Error(ports.ErrHostCheckHandoffPending)
 	}
 	if err = admission(ctx, tx); err != nil {

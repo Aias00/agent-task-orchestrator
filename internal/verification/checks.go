@@ -101,6 +101,11 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	binding := ports.ProofBinding{TaskID: id, RunID: &b.RunID, Attempt: &b.Attempt, ProductID: req.Snapshot,
 		Base: &wt.Base, Input: &req.Inputs, Generation: b.Task.Generation}
 	out = ports.CheckSet{Run: b, Binding: binding, Dispatch: dispatch, Passed: true, ExpectedInputs: req.Inputs, Receipts: []ports.CheckReceipt{}}
+	delegated, candidate, covered, err := c.delegatedChecks(ctx, req)
+	if err != nil {
+		return out, err
+	}
+	out.DelegatedCandidate = candidate
 	env := c.Env
 	if env == nil {
 		env = os.Environ()
@@ -115,7 +120,9 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	secrets := provider.Secrets(env, explicit)
 	env = provider.Environment(env, c.TransportCredentialNames, c.TransportCredentialValues)
 	if registry, ok := c.Tx.(ports.CheckExecutionTx); ok &&
-		slices.ContainsFunc(req.Criteria, func(criterion ports.Criterion) bool { return criterion.Kind == ports.CommandCriterion }) {
+		slices.ContainsFunc(req.Criteria, func(criterion ports.Criterion) bool {
+			return criterion.Kind == ports.CommandCriterion && !slices.Contains(covered, criterion.ID)
+		}) {
 		// The dispatch anchors task, run, criteria, authority and frozen
 		// input. This additional digest binds the actual process setup.
 		profile, err := json.Marshal(struct {
@@ -145,6 +152,19 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 		excerpts := []string{}
 		if product.ID != *req.Snapshot || product.Base != wt.Base {
 			receipt.Proof.Binding.ProductID = nil
+		}
+		if slices.Contains(covered, criterion.ID) {
+			receipt.Delegated = delegated
+			for _, argv := range criterion.Checks {
+				receipt.Invocations = append(receipt.Invocations, ports.CheckInvocation{Argv: slices.Clone(argv), Passed: true})
+			}
+			digest, err := contract.CheckReceiptDigest(id, criterion.ID, receipt.State, receipt.Invocations)
+			if err != nil {
+				return out, err
+			}
+			receipt.Proof.ReceiptID = string(digest)
+			out.Receipts = append(out.Receipts, receipt)
+			continue
 		}
 		for _, args := range criterion.Checks {
 			argv := slices.Clone(args)
@@ -220,6 +240,13 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 	if err != nil {
 		return out, err
 	}
+	if candidate != nil {
+		after, err := c.Products.(ports.HostCheckCandidateObserver).ObserveHostCheckCandidate(ctx, wt)
+		if err != nil {
+			return out, err
+		}
+		changed = changed || *candidate != after
+	}
 	if changed || product.ID != *req.Snapshot || product.Base != wt.Base {
 		out.Passed = false
 		code := ports.ErrProductChanged
@@ -246,6 +273,30 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 		}
 	}
 	return out, nil
+}
+
+func (c Checks) delegatedChecks(ctx context.Context, req ports.CheckRequest) (*ports.EventRef, *ports.HostCheckCandidate, []string, error) {
+	ledger, ok := c.Tasks.(ports.HostCheckHandoffTx)
+	observer, observes := c.Products.(ports.HostCheckCandidateObserver)
+	if !ok || !observes {
+		return nil, nil, nil, nil
+	}
+	h, err := ledger.ReadHostCheckHandoff(ctx, ports.HostCheckHandoffRef{Task: req.Binding.Task.ID})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if h.Continuation == nil || h.Continuation.Assessment == nil || !task.HostCheckInputMatches(h, req.Binding.RunID, req.Inputs) {
+		return nil, nil, nil, nil
+	}
+	candidate, err := observer.ObserveHostCheckCandidate(ctx, req.Worktree)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	covered := task.HostCheckPassedCriteria(h, candidate)
+	if len(covered) == 0 {
+		return nil, nil, nil, nil
+	}
+	return &h.Receipt.Event, &candidate, covered, nil
 }
 
 func (c Checks) invoke(ctx context.Context, id ports.TaskID, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {

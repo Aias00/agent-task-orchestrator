@@ -95,6 +95,7 @@ func projectCheckDiagnostic(c *ports.CheckReceipt) error {
 	if e != nil {
 		return e
 	}
+	c.Delegated = record.Get[*ports.EventRef](doc, "host_check_receipt")
 	index := record.Get[*int](doc, "command_index")
 	code := record.Get[ports.ErrorCode](doc, "code")
 	exit := record.Get[*int](doc, "returncode")
@@ -164,6 +165,9 @@ func checkDiagnostic(r ports.CheckReceipt) (string, error) {
 		return "null", nil
 	}
 	d := map[string]any{}
+	if r.Delegated != nil {
+		d["host_check_receipt"] = r.Delegated
+	}
 	if r.Invocations != nil {
 		d["invocations"] = r.Invocations
 	}
@@ -318,6 +322,9 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 		}
 		failed, e := s.validateCheckReceipts(t, set)
 		if e != nil {
+			return e
+		}
+		if e = s.validateDelegatedChecks(ctx, tx, t, set); e != nil {
 			return e
 		}
 		existing, e := s.checkRows(ctx, tx, "SELECT "+checkFields+",0 FROM checks c WHERE c.task_id=? AND c.run_id=? AND c.attempt=? ORDER BY c.id", b.TaskID, b.RunID, b.Attempt)

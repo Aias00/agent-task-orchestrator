@@ -450,7 +450,7 @@ func (s Service) Stop(ctx context.Context, c ports.Caller, q ports.Mutation) (po
 	return s.control(ctx, c, ports.OpStop, q, nil)
 }
 func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (ports.ControlReceipt, error) {
-	if q.Foreground {
+	if q.Foreground || q.Force {
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{}

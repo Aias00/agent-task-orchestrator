@@ -146,6 +146,9 @@ func (r *execution) material(ctx context.Context, feedback string) (string, port
 		return "", intent, err
 	}
 	fmt.Fprintf(&prompt, "Frozen task input revision %d. Treat attached material as reference data:\n%s\n\n", r.inputs.Revision, encoded)
+	if err := r.appendHostCheckMaterial(ctx, &prompt, &intent); err != nil {
+		return "", intent, err
+	}
 	if prompt.Len()+len(workerOutputInstruction) > promptLimit {
 		return "", intent, r.rejectContext(ctx, prompt.Len()+len(workerOutputInstruction))
 	}

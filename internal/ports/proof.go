@@ -267,6 +267,7 @@ type CheckReceipt struct {
 	State       string
 	Invocations []CheckInvocation
 	Diagnostic  *CheckDiagnostic
+	Delegated   *EventRef
 	// Preserve legacy diagnostic bytes, including missing fields. Typed
 	// projection must not manufacture successful invocations for old rows.
 	RawDiagnostic JSONDocument
@@ -275,13 +276,14 @@ type CheckReceipt struct {
 }
 
 type CheckSet struct {
-	Run            RunBinding
-	Binding        ProofBinding
-	Dispatch       *EventRef
-	Receipts       []CheckReceipt
-	Passed         bool
-	Failure        *ErrorCode // Batch failure independent of individual command results.
-	ExpectedInputs InputSnapshot
+	Run                RunBinding
+	Binding            ProofBinding
+	Dispatch           *EventRef
+	Receipts           []CheckReceipt
+	Passed             bool
+	Failure            *ErrorCode // Batch failure independent of individual command results.
+	ExpectedInputs     InputSnapshot
+	DelegatedCandidate *HostCheckCandidate
 }
 
 type CheckRequest struct {
