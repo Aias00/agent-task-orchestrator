@@ -271,6 +271,21 @@ func (a NativeProjectTasks) TriggerResumeReceipt(ctx context.Context, c ports.Ca
 }
 
 func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return a.lookupProjectResume(ctx, c, q, false)
+}
+
+func (a *Local) LookupProjectRepairResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return a.lookupProjectResume(ctx, c, q, true)
+}
+
+func (a *Local) ProjectRepairInputs(ctx context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	if a.Material == nil {
+		return nil, api(ports.ErrUnsupportedCapability)
+	}
+	return a.Material.StoredInputs(ctx, id)
+}
+
+func (a *Local) lookupProjectResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest, repair bool) (*ports.ControlReceipt, error) {
 	id := q.Target.TaskID
 	if !q.Automatic || q.Key == nil || q.Target.ChildTaskID != nil || q.Foreground || q.LegacyTimeoutSeconds != nil ||
 		c.Authority != ports.LocalAuthority || !contract.ValidID(string(id), "task") {
@@ -301,7 +316,11 @@ func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports
 			return nil, err
 		}
 		binding = row.Summary.Task
-		intent, err = mutationIntent(c, ports.OpResume, q.Mutation, row, map[string]any{"automatic": true})
+		args := map[string]any{"automatic": true}
+		if q.Expected != nil {
+			args["expected_binding"] = q.Expected
+		}
+		intent, err = mutationIntent(c, ports.OpResume, q.Mutation, row, args)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +333,36 @@ func (a *Local) LookupProjectResume(ctx context.Context, c ports.Caller, q ports
 		r, err := readRetained(*old, decodeControl(binding))
 		return &r, err
 	}
-	if binding.Kind != ports.StandaloneTask || a.Launcher == nil {
+	if binding.Kind != ports.StandaloneTask {
+		return nil, nil
+	}
+	if repair {
+		lookup, ok := a.Runs.(ports.RunRequestLookup)
+		if !ok {
+			return nil, api(ports.ErrUnsupportedCapability)
+		}
+		run, err := lookup.PreparedRequestRun(ctx, binding, old.Intent)
+		if isCode(err, ports.ErrRequestUnresolved) {
+			// The journal entry predates the atomic run preparation.
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if run.Launch == nil {
+			return nil, api(ports.ErrRequestUnresolved)
+		}
+		state := run.Launch.Receipt.State
+		if run.Launch.Claimed && state == "" {
+			state = ports.EffectApplied
+		}
+		if state == "" || state == ports.EffectUnknown {
+			return nil, api(ports.ErrRequestUnresolved)
+		}
+		r := receiptFor(binding, &run.Binding.RunID, state, launchDetail(run.Launch.Receipt))
+		return &r, nil
+	}
+	if a.Launcher == nil {
 		return nil, nil
 	}
 	run, err := a.preparedRequest(ctx, binding, *old)

@@ -201,12 +201,17 @@ func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, create
 		if err = createExtensions(); err != nil {
 			return err
 		}
-		if _, err = db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
-			return err
-		}
-	case ports.ProjectSchemaVersion:
+	case 3, ports.ProjectSchemaVersion:
 	default:
 		return record.Error(ports.ErrUnsupportedVersion)
+	}
+	if version < ports.ProjectSchemaVersion {
+		if err := repairWorkflowIndex(ctx, db); err != nil {
+			return err
+		}
+		if _, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
+			return err
+		}
 	}
 	return ChangeMode(ctx, db, control, ports.ProjectsActive, false)
 }

@@ -2,12 +2,15 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func (a *Projects) resourceRepository(ctx context.Context, caller ports.Caller, alias ports.RepoAlias, op ports.Operation) (ports.Repository, error) {
@@ -287,6 +290,17 @@ func (a *Projects) authorizedEnvironment(ctx context.Context, tx ports.ProjectRe
 	return resource, nil
 }
 
+type resourceEffect struct {
+	Placement  *ports.NodeBinding
+	Repository ports.Repository
+	Snapshot   ports.SHA256
+}
+
+type resourceEffectReceipt struct {
+	ports.ResourceEnvironment
+	Pending *resourceEffect `json:"pending,omitempty"`
+}
+
 func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller, key ports.RequestKey, target ports.ResourceTarget,
 	action ports.ResourceAction) (out ports.ResourceEnvironment, err error) {
 	if action == ports.ResourceStatus {
@@ -309,29 +323,90 @@ func (a *Projects) ResourceEnvironment(ctx context.Context, caller ports.Caller,
 		write = a.Repository.DispatchWrite
 	}
 	target.Placement = nil
-	var placement *ports.NodeBinding
+	body := []any{target, action}
+	const operation = "resource.environment"
+	var intent *resourceEffect
+	var digest ports.SHA256
 	err = write(ctx, func(tx ports.ProjectWriteTx) error {
+		var placement *ports.NodeBinding
 		resource, err := a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &placement)
 		if err != nil {
 			return err
 		}
-		out, err = projectRequest(tx, caller, key, "resource.environment", []any{target, action}, func() (ports.ResourceEnvironment, error) {
-			var entries []ports.SnapshotEntry
-			if action == ports.ResourcePrepare || action == ports.ResourceStart {
-				entries, err = tx.ResourceEntries(target.Resource)
-				if err != nil {
-					return out, err
-				}
-			}
-			effect, err := projectDigest([]any{caller.Principal, key})
-			if err != nil {
-				return out, err
-			}
-			nodeTarget := target
-			nodeTarget.Placement = placement
-			return a.ResourceNode.Environment(ctx, nodeTarget, resource, entries, action, ports.RequestKey(effect))
-		})
+		prior, hash, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, operation, body)
+		if err != nil {
+			return err
+		}
+		digest = hash
+		if prior != nil {
+			out, intent = prior.ResourceEnvironment, prior.Pending
+			return nil
+		}
+		intent = &resourceEffect{Placement: placement, Repository: resource.Repo, Snapshot: resource.Summary.Digest}
+		doc, err := json.Marshal(resourceEffectReceipt{Pending: intent})
+		if err != nil {
+			return err
+		}
+		return tx.SaveRequest(caller.Principal, key, digest, doc)
+	})
+	if err != nil || intent == nil {
+		return out, err
+	}
+
+	var resource ports.StoredProjectResource
+	var entries []ports.SnapshotEntry
+	nodeTarget := target
+	err = a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
+		var err error
+		resource, err = a.authorizedEnvironment(ctx, tx, caller, target, ports.OpProjectResourceAction, teardown, &nodeTarget.Placement)
+		if err != nil {
+			return err
+		}
+		if !record.Equal(intent.Placement, nodeTarget.Placement) || intent.Repository != resource.Repo ||
+			intent.Snapshot != resource.Summary.Digest {
+			return api(ports.ErrBindingChanged)
+		}
+		if !teardown {
+			entries, err = tx.ResourceEntries(target.Resource)
+		}
 		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	effect, err := projectDigest([]any{caller.Principal, key})
+	if err != nil {
+		return out, err
+	}
+	out, err = a.ResourceNode.Environment(ctx, nodeTarget, resource, entries, action, ports.RequestKey(effect))
+	if err != nil {
+		return out, err
+	}
+	// Settlement needs the original binding and key even if access changed
+	// while the node was acting. Any subsequent replay checks current access.
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err = a.Repository.DispatchWrite(settle, func(tx ports.ProjectWriteTx) error {
+		prior, _, err := readProjectRequest[resourceEffectReceipt](tx, caller, key, operation, body)
+		if err != nil {
+			return err
+		}
+		if prior == nil {
+			return api(ports.ErrStateCorrupt)
+		}
+		if prior.Pending == nil {
+			out = prior.ResourceEnvironment
+			return nil
+		}
+		if prior.Pending.Repository != intent.Repository || prior.Pending.Snapshot != intent.Snapshot ||
+			!record.Equal(prior.Pending.Placement, intent.Placement) {
+			return api(ports.ErrBindingChanged)
+		}
+		doc, err := json.Marshal(out)
+		if err != nil {
+			return err
+		}
+		return tx.SettleRequest(caller.Principal, key, digest, doc)
 	})
 	return
 }

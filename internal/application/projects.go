@@ -17,8 +17,7 @@ import (
 type Projects struct {
 	Repository               ports.ProjectRepository
 	Tasks                    ProjectTaskAuthority
-	AuthorizeAttachment      func(context.Context, ports.Caller, ports.RepoAlias) error
-	ResolveAttachment        func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
+	ResolveAttachment        func(context.Context, ports.Caller, ports.GitAttachment, *ports.GitAttachmentSource) (ports.GitAttachmentData, error)
 	ResourceNode             ports.ProjectResourceNode
 	ResourceAuth             ports.Authorizer
 	TeamTasks                ports.TeamTaskAuthority

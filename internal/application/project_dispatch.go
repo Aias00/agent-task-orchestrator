@@ -8,6 +8,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 const (
@@ -246,7 +247,8 @@ func (a *Projects) markIssued(ctx context.Context, d ports.ProjectDispatchIntent
 			if err != nil {
 				return err
 			}
-			if facts.Commit != d.Continuation.Commit || facts.InputSHA != d.Continuation.InputSHA {
+			if facts.Commit != d.Continuation.Commit || facts.InputSHA != d.Continuation.InputSHA ||
+				!record.Equal(facts.InputRevision, d.Continuation.InputRevision) {
 				return api(ports.ErrBindingChanged)
 			}
 		}
@@ -338,6 +340,7 @@ func dispatchErrorCode(err error) ports.ErrorCode {
 func definitiveDispatchDenial(err error) bool {
 	return accessDenied(err) || isCode(err, ports.ErrInvalidSpec) || isCode(err, ports.ErrInvalidRepo) ||
 		isCode(err, ports.ErrUsage) || isCode(err, ports.ErrBindingChanged) || isCode(err, ports.ErrUnsupportedCapability) ||
+		isCode(err, ports.ErrStaleRequest) || isCode(err, ports.ErrChecksRequired) ||
 		isCode(err, ports.ErrUnsupportedVersion) || isCode(err, ports.ErrInvalidJSON) || isCode(err, ports.ErrHostGitScopeUnsupported) || isCode(err, ports.ErrStopped)
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func agentInstructions(tx ports.ProjectReadTx, p ports.ProjectID, agent ports.TeamAgentConfig) ([]string, error) {
@@ -229,7 +230,7 @@ func applyTeamAgent(doc map[string]any, agent ports.TeamAgentConfig, instruction
 }
 
 func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, tx ports.ProjectWriteTx, d ports.ProjectDispatchIntent) error {
-	if !slices.ContainsFunc(d.Agents, func(agent ports.BoundTeamAgent) bool { return len(agent.Required) > 0 }) {
+	if len(d.Agents) == 0 {
 		return nil
 	}
 	if native, ok := a.Tasks.(interface {
@@ -241,20 +242,17 @@ func (a *Projects) checkFrozenTeamRequirements(ctx context.Context, tx ports.Pro
 			return err
 		}
 	}
+	issue, err := tx.IssueRecord(d.Receipt.Issue)
+	if err != nil {
+		return err
+	}
 	for _, pick := range d.Agents {
-		if len(pick.Required) == 0 {
-			continue
-		}
-		issue, err := tx.IssueRecord(d.Receipt.Issue)
-		if err != nil {
-			return err
-		}
 		_, _, candidate, err := a.pickTeamAgent(ctx, tx, d.Caller, issue.Project, d.Request.RepoAlias,
 			ports.TeamPlacement{Agent: pick.Agent, Role: pick.Role, Required: pick.Required}, pick.Node)
 		if err != nil {
 			return err
 		}
-		if candidate.Instance != pick.Instance {
+		if !record.Equal(candidate.Node, pick.Node) || candidate.Instance != pick.Instance {
 			return api(ports.ErrBindingChanged)
 		}
 	}
@@ -400,7 +398,7 @@ func (a *Projects) freezeTeamPlacement(ctx context.Context, tx ports.ProjectRead
 		}
 		bound = append(bound, ports.BoundTeamAgent{Agent: ref, Child: pick.Child, Reviewer: pick.Reviewer, Node: chosen,
 			Instance: candidate.Instance, Role: agent.Role, Provider: agent.Provider, Model: agent.Model,
-			Deliverable: pick.Deliverable, Required: pick.Required, Reason: reason})
+			Deliverable: pick.Deliverable, Required: agent.Capabilities, Reason: reason})
 	}
 	encoded, err := contract.Encode(doc)
 	src.RawSpec = encoded

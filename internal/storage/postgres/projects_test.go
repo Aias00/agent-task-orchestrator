@@ -78,3 +78,56 @@ func TestProjectCorePostgresMigrationAndHistory(t *testing.T) {
 		t.Fatalf("PG cursor reset after rollback: %+v", next)
 	}
 }
+
+func TestCollaborationDeliveryPostgresStandaloneRepairIndexUpgrade(t *testing.T) {
+	s, ctx := testAuthority(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.MigrateProjects(ctx))
+	store, err := s.OpenProjects(ctx, false)
+	must(err)
+	owner := ports.Caller{Principal: "repair-owner", Origin: ports.OriginREST, Authority: ports.ClusterAuthority}
+	admin := application.ProjectIdentityAdmin{Repository: store}
+	must(admin.PutPrincipal(ctx, ports.ProjectPrincipal{ID: owner.Principal, Kind: ports.HumanPrincipal, Active: true}))
+	app := &application.Projects{Repository: store}
+	workspace, err := app.CreateWorkspace(ctx, owner, "ws", "Repair evidence")
+	must(err)
+	project, err := app.CreateProject(ctx, owner, "project", workspace.ID, "Project", []ports.RepoAlias{"fixture"})
+	must(err)
+	issue, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "repair", Title: "Repair", Objective: "Retain the native command"})
+	must(err)
+	command := ports.CommandID("command-00000000000000000000000000000001")
+	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		return tx.PutWorkflow(issue.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{
+			Standalone: true, ApplyKey: "approval", Resume: &ports.TeamRepairResume{InputRevision: 1, Command: &command},
+		}})
+	}))
+	must(s.DrainProjects(ctx))
+	must(s.DowngradeProjects(ctx, false))
+	_, err = s.Pool.Exec(ctx, "UPDATE ato_collaboration.collab_issue_workflow SET repair_pending=1 WHERE issue=$1", issue.ID)
+	must(err)
+	_, err = s.Pool.Exec(ctx, "UPDATE ato_collaboration.collab_meta SET version=3")
+	must(err)
+	if _, err := s.OpenProjects(ctx, false); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Fatalf("implicit v3 upgrade: %v", err)
+	}
+	must(s.MigrateProjects(ctx))
+	store, err = s.OpenProjects(ctx, false)
+	must(err)
+	must(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		flow, err := tx.Workflow(issue.ID)
+		if err != nil {
+			return err
+		}
+		if flow == nil || flow.Repair.Resume == nil || *flow.Repair.Resume.Command != command || flow.Repair.AwaitingReceipt() {
+			t.Fatalf("lost native repair receipt: %+v", flow)
+		}
+		return nil
+	}))
+	must(s.DrainProjects(ctx))
+	must(s.DowngradeProjects(ctx, false))
+}

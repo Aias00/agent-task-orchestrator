@@ -66,6 +66,11 @@ func listWorkbench[T any](tx ports.ProjectReadTx, kind, scope, after string, siz
 	}
 }
 
+type storedAttachment struct {
+	ports.Attachment
+	Source *ports.GitAttachmentSource `json:"git_source,omitempty"`
+}
+
 func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMutation, comment ports.IssueComment) (out ports.IssueEvent, err error) {
 	if !validText(comment.Text, 32768, true) || len(comment.Mentions) > 32 || len(comment.Attachments) > 8 {
 		return out, api(ports.ErrUsage)
@@ -106,6 +111,7 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 			public := comment
 			public.Attachments = slices.Clone(comment.Attachments)
 			for n, file := range comment.Attachments {
+				var source *ports.GitAttachmentSource
 				if file.Git != nil {
 					if a.ResolveAttachment == nil {
 						return out, api(ports.ErrUnsupportedCapability)
@@ -113,21 +119,21 @@ func (a *Projects) Comment(ctx context.Context, c ports.Caller, q ports.IssueMut
 					if err := checkProjectRepo(tx, i.Project, file.Git.Repository); err != nil {
 						return out, err
 					}
-					data, err := a.ResolveAttachment(ctx, c, *file.Git)
+					data, err := a.ResolveAttachment(ctx, c, *file.Git, nil)
 					if err != nil {
 						return out, err
 					}
-					if !validText(data, 65536, false) {
+					if !validText(data.Text, 65536, false) {
 						return out, api(ports.ErrInvalidEvidence)
 					}
-					file.Text = data
+					file.Text, source = data.Text, &data.Source
 				}
 				file.ID, err = contract.NewID("attachment")
 				if err != nil {
 					return out, err
 				}
 				file.Digest = contract.SHA256([]byte(file.Text))
-				if err := putWorkbench(tx, "attachment", string(i.ID), file.ID, 0, file); err != nil {
+				if err := putWorkbench(tx, "attachment", string(i.ID), file.ID, 0, storedAttachment{Attachment: file, Source: source}); err != nil {
 					return out, err
 				}
 				file.Text = ""
@@ -147,18 +153,28 @@ func (a *Projects) Attachment(ctx context.Context, c ports.Caller, issue ports.I
 		if err != nil {
 			return err
 		}
-		out, err = getWorkbench[ports.Attachment](tx, "attachment", string(issue), id, 0)
-		if err != nil || out.Git == nil {
+		stored, err := getWorkbench[storedAttachment](tx, "attachment", string(issue), id, 0)
+		if err != nil {
 			return err
 		}
-		if err := checkProjectRepo(tx, visible.Issue.Project, out.Git.Repository); err != nil {
-			return err
+		if stored.Git != nil {
+			if err := checkProjectRepo(tx, visible.Issue.Project, stored.Git.Repository); err != nil {
+				return err
+			}
+			if a.ResolveAttachment == nil {
+				return api(ports.ErrUnsupportedCapability)
+			}
+			data, err := a.ResolveAttachment(ctx, c, *stored.Git, stored.Source)
+			if err != nil {
+				return err
+			}
+			if contract.SHA256([]byte(data.Text)) != stored.Digest {
+				return api(ports.ErrBindingChanged)
+			}
+			stored.Text = data.Text
 		}
-		if a.AuthorizeAttachment != nil {
-			return a.AuthorizeAttachment(ctx, c, out.Git.Repository)
-		}
-		_, err = a.resourceRepository(ctx, c, out.Git.Repository, ports.OpRepositories)
-		return err
+		out = stored.Attachment
+		return nil
 	})
 	return out, err
 }

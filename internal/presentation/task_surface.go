@@ -80,8 +80,9 @@ type TaskSurfaceAction struct {
 }
 
 type TaskSurfaceProduct struct {
-	ID     ports.ProductID `json:"product_id"`
-	Commit ports.GitOID    `json:"commit,omitempty"`
+	ID                ports.ProductID `json:"product_id"`
+	Commit            ports.GitOID    `json:"commit,omitempty"`
+	ContinuationReady bool            `json:"continuation_ready,omitempty"`
 }
 
 type TaskDependency struct {
@@ -246,7 +247,9 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 		id := record.Get[ports.ProductID](product, "product_id")
 		run := record.Get[ports.RunID](product, "run_id")
 		if contract.ValidProduct(id) && run == view.Run.Binding.RunID {
-			out.Product = &TaskSurfaceProduct{ID: id, Commit: record.Get[ports.GitOID](product, "commit")}
+			commit := record.Get[ports.GitOID](product, "commit")
+			out.Product = &TaskSurfaceProduct{ID: id, Commit: commit,
+				ContinuationReady: contract.ValidOID(commit) && task.StandaloneProductGate(view, run, id) == "passed"}
 			out.Acceptance = &SurfaceAcceptance{Product: id, Run: run}
 		}
 	}
@@ -257,7 +260,8 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 		}
 		if p := m.Artifact; p != nil && m.RunID != nil && p.RunID == *m.RunID && p.Generation == m.Generation &&
 			p.TaskID == b.ID && m.State != "invalidated" && m.State != "invalidating" && m.State != "resetting" {
-			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit}
+			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit,
+				ContinuationReady: m.State == "passed" && !f.Stop && m.Manifest != nil && contract.ValidOID(p.Commit)}
 			if m.Manifest != nil && contract.ValidSHA(m.Manifest.Digest) {
 				out.Acceptance = &SurfaceAcceptance{Product: p.ProductID, Run: p.RunID, Generation: m.Generation, Input: m.Manifest.Digest}
 			}

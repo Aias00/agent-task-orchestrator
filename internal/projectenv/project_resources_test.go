@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,7 +143,7 @@ func TestCollaborationDeliveryPreviewLifecycleAndRecovery(t *testing.T) {
 	changed.Declarations[0].TTLSeconds++
 	_, err = changed.Environment(ctx, target, resource, nil, ports.ResourceStart, "drift")
 	fixtureCode(t, err, ports.ErrBindingChanged)
-	_, err = n.Environment(ctx, target, resource, nil, ports.ResourceStart, "start")
+	start, err := n.Environment(ctx, target, resource, nil, ports.ResourceStart, "start")
 	fixtureRequire(t, err)
 	// A fresh adapter observes the same record and process after reattachment.
 	reopened := Node{Root: n.Root, ID: n.ID, Declarations: n.Declarations}
@@ -156,7 +157,7 @@ func TestCollaborationDeliveryPreviewLifecycleAndRecovery(t *testing.T) {
 	fixtureCode(t, err, ports.ErrNotFound)
 	view, err := reopened.Environment(ctx, target, resource, nil, ports.ResourceStart, "start")
 	fixtureRequire(t, err)
-	if view.State != "running" || view.ExpiresAt == nil {
+	if view.State != start.State || view.ExpiresAt == nil || !view.ExpiresAt.Equal(*start.ExpiresAt) {
 		t.Fatalf("unexpected replay state: %+v", view)
 	}
 	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceStart, "concurrent")
@@ -243,4 +244,113 @@ func TestCollaborationDeliveryCleanupReplayKeepsNewLaunch(t *testing.T) {
 	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "final-cleanup")
 	fixtureRequire(t, err)
 	awaitSupervisor(t, done)
+}
+
+func TestCollaborationDeliveryStartReplayAcrossLaunches(t *testing.T) {
+	n, target, resource, done := previewFixture(t, 60)
+	ctx := t.Context()
+	first, err := n.Environment(ctx, target, resource, nil, ports.ResourceStart, "lost-first-start")
+	fixtureRequire(t, err)
+	awaitPreview(t, n, target, resource)
+	_, err = n.Environment(ctx, target, resource, nil, ports.ResourceStop, "first-stop")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
+	_, err = n.Environment(ctx, target, resource, nil, ports.ResourceStart, "second-start")
+	fixtureRequire(t, err)
+	awaitPreview(t, n, target, resource)
+	_, err = n.Environment(ctx, target, resource, nil, ports.ResourceStop, "second-stop")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
+
+	reopened := Node{ID: n.ID, Root: n.Root, Declarations: n.Declarations}
+	replay, err := reopened.Environment(ctx, target, resource, nil, ports.ResourceStart, "lost-first-start")
+	fixtureRequire(t, err)
+	if replay.State != first.State || replay.ExpiresAt == nil || !replay.ExpiresAt.Equal(*first.ExpiresAt) {
+		t.Fatalf("lost start returned a different receipt: first=%+v replay=%+v", first, replay)
+	}
+	status, err := reopened.Environment(ctx, target, resource, nil, ports.ResourceStatus, "")
+	fixtureRequire(t, err)
+	if status.State != "stopped" {
+		t.Fatalf("old request launched a new supervisor: %+v", status)
+	}
+	c, err := reopened.checkout(target, resource)
+	fixtureRequire(t, err)
+	journal, err := loadRecord(c.dir)
+	fixtureRequire(t, err)
+	if journal.Launch != "second-start" || journal.Group != nil || journal.Supervisor != nil {
+		t.Fatalf("old request altered the latest launch: %+v", journal)
+	}
+	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "lost-first-start")
+	fixtureCode(t, err, ports.ErrRequestConflict)
+	revoked := resource
+	revoked.Summary.Revoked = true
+	fixtureRequire(t, reopened.CleanupResource(ctx, revoked))
+	_, err = reopened.Environment(ctx, target, resource, nil, ports.ResourceStart, "stale-authorized-start")
+	fixtureCode(t, err, ports.ErrForbidden)
+}
+
+func TestCollaborationDeliveryPreviewRejectsFailedDiagnosis(t *testing.T) {
+	n, target, resource, done := previewFixture(t, 30)
+	root := filepath.Dir(n.Root)
+	marker := filepath.Join(root, "preview-executed")
+	n.Declarations[0].Argv = []string{"/bin/sh", "-c", `printf started > "$1"`, "fixture", marker}
+	sha, err := n.Declaration(n.ID, resource.Repo.Alias, "docs")
+	fixtureRequire(t, err)
+	resource.Summary.PreviewSHA = sha
+	n.sandbox = platform.Sandboxes{} // The production diagnostic has no probe executor.
+	_, err = n.Environment(t.Context(), target, resource, nil, ports.ResourceStart, "invalid-sandbox")
+	fixtureRequire(t, err)
+	awaitSupervisor(t, done)
+	view, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceStatus, "")
+	fixtureRequire(t, err)
+	if view.State != "failed" || view.Failure != ports.ErrUnsupportedCapability {
+		t.Fatalf("preview did not retain its diagnostic failure: %+v", view)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview command ran despite the diagnostic failure: %v", err)
+	}
+	_, err = n.Content(t.Context(), target, resource, "")
+	fixtureCode(t, err, ports.ErrNotFound)
+}
+
+func TestCollaborationDeliveryLinuxNativePreview(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux bubblewrap and AppArmor are required")
+	}
+	for _, name := range []string{"bwrap", "aa-exec"} {
+		if _, err := exec.LookPath(name); err != nil {
+			t.Skipf("native Linux preview requires %s", name)
+		}
+	}
+	executable := exec.CommandContext(t.Context(), "/usr/bin/aa-exec", "-p", "ato-agent-v1", "--", "/bin/true")
+	if out, err := executable.CombinedOutput(); err != nil {
+		t.Skipf("native ATO AppArmor profile is unavailable: %s", out)
+	}
+	n, target, resource, _ := previewFixture(t, 30)
+	n.sandbox = nil
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = n.Environment(ctx, target, resource, nil, ports.ResourceCleanup, "native-fixture-cleanup")
+	}()
+	_, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceStart, "native-start")
+	fixtureRequire(t, err)
+	if content := awaitPreview(t, n, target, resource); string(content.Data) != "frozen fixture" {
+		t.Fatalf("native sandbox preview content: %q", content.Data)
+	}
+	stopped, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceStop, "native-stop")
+	fixtureRequire(t, err)
+	if stopped.State != "stopped" {
+		t.Fatalf("native stop: %+v", stopped)
+	}
+	cleaned, err := n.Environment(t.Context(), target, resource, nil, ports.ResourceCleanup, "native-cleanup")
+	fixtureRequire(t, err)
+	if cleaned.State != "cleaned" {
+		t.Fatalf("native cleanup: %+v", cleaned)
+	}
+	c, err := n.checkout(target, resource)
+	fixtureRequire(t, err)
+	if _, err := os.Lstat(c.tree.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("native cleanup left the worktree: %v", err)
+	}
 }

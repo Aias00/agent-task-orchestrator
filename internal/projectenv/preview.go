@@ -148,6 +148,17 @@ func (c checkout) stop(ctx context.Context, r *environmentRecord) error {
 	return saveRecord(c.dir, *r)
 }
 
+func (r *environmentRecord) rememberLaunch(key ports.RequestKey, action ports.ResourceAction) {
+	if key == "" {
+		return
+	}
+	if r.Launches == nil {
+		r.Launches = make(map[ports.RequestKey]environmentReceipt)
+	}
+	result := r.View
+	r.Launches[key] = environmentReceipt{Action: action, Launch: r.Launch, Result: &result}
+}
+
 func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Declaration, key ports.RequestKey) error {
 	run := filepath.Join(c.dir, "run")
 	if err := os.RemoveAll(run); err != nil {
@@ -159,6 +170,7 @@ func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Dec
 	expires := time.Now().UTC().Add(time.Duration(d.TTLSeconds) * time.Second)
 	r.Launch, r.Output = key, d.Output
 	r.View.State, r.View.ExpiresAt, r.View.Failure = "starting", &expires, ""
+	r.rememberLaunch(key, ports.ResourceStart)
 	if err := saveRecord(c.dir, *r); err != nil {
 		return err
 	}
@@ -166,6 +178,7 @@ func (n Node) start(ctx context.Context, c checkout, r *environmentRecord, d Dec
 	id, err := n.spawnPreview(ctx, plan)
 	if err != nil {
 		r.View.State, r.View.ExpiresAt, r.View.Failure = "failed", nil, ports.ErrLaunchFailed
+		r.rememberLaunch(key, ports.ResourceStart)
 		return errors.Join(err, saveRecord(c.dir, *r))
 	}
 	r.Supervisor = &id

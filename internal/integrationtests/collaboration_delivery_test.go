@@ -43,14 +43,16 @@ func (deliveryPreviewSandbox) Prepare(_ context.Context, req ports.SandboxReques
 	return ports.SandboxedExec{Exec: cmd}, nil
 }
 
-type rollbackPreviewCleanup struct{ ports.ProjectRepository }
+type rollbackPreviewWrite struct{ ports.ProjectRepository }
+type failPreviewSettlement struct{ ports.ProjectWriteTx }
 
-func (r rollbackPreviewCleanup) DispatchWrite(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
+func (failPreviewSettlement) SettleRequest(ports.PrincipalID, ports.RequestKey, ports.SHA256, ports.JSONDocument) error {
+	return errors.New("fixture lost the node effect settlement")
+}
+
+func (r rollbackPreviewWrite) DispatchWrite(ctx context.Context, fn func(ports.ProjectWriteTx) error) error {
 	return r.ProjectRepository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		if err := fn(tx); err != nil {
-			return err
-		}
-		return errors.New("fixture rolled back after node cleanup")
+		return fn(failPreviewSettlement{tx})
 	})
 }
 
@@ -214,7 +216,12 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 	if string(selected) != "frozen preview bytes" {
 		t.Fatalf("preview checkout did not restore captured selection: %q", selected)
 	}
-	rest("POST", envPath, "start-release-preview", map[string]string{"node": "local", "action": "start"})
+	start := map[string]string{"node": "local", "action": "start"}
+	repo := app.Repository
+	app.Repository = rollbackPreviewWrite{repo}
+	firstStart := call("POST", envPath, "start-release-preview", start, true)
+	app.Repository = repo
+	requireReply(t, firstStart, ports.ErrStateCorrupt)
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		result := call("GET", envPath+"/content?node=local", "", nil, true)
@@ -233,8 +240,7 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 		time.Sleep(25 * time.Millisecond)
 	}
 	cleanup := map[string]string{"node": "local", "action": "cleanup"}
-	repo := app.Repository
-	app.Repository = rollbackPreviewCleanup{repo}
+	app.Repository = rollbackPreviewWrite{repo}
 	firstCleanup := call("POST", envPath, "lost-cleanup-receipt", cleanup, true)
 	app.Repository = repo
 	requireReply(t, firstCleanup, ports.ErrStateCorrupt)
@@ -260,6 +266,11 @@ func deliveryGitAndPreview(t *testing.T, f *localFixture, app *application.Proje
 	_, err = os.Stat(filepath.Join(f.root, "environments", "worktrees", trees[0].Name()))
 	must(t, err)
 	rest("POST", envPath, "cleanup-release-preview", cleanup)
+	replayed := decode[ports.ResourceEnvironment](t, rest("POST", envPath, "start-release-preview", start))
+	latest := decode[ports.ResourceEnvironment](t, rest("GET", envPath+"?node=local", "", nil))
+	if replayed.State != "starting" || latest.State != "cleaned" {
+		t.Fatalf("replayed start changed the cleaned environment: receipt=%+v current=%+v", replayed, latest)
+	}
 	cleaned = true
 	requireReply(t, call("GET", envPath+"/content?node=local", "", nil, true), ports.ErrNotFound)
 	select {

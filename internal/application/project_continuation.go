@@ -11,6 +11,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 type continuationAuthority interface {
@@ -85,7 +86,7 @@ func (a NativeTeamTasks) ContinuationEvidence(ctx context.Context, c ports.Calle
 		if a.Queries == nil {
 			return out, api(ports.ErrUnsupportedCapability)
 		}
-		view, err := a.Queries.Status(ctx, c, ports.StatusRequest{Target: target})
+		view, err := a.Queries.Status(ctx, c, ports.StatusRequest{Target: target, Surface: true})
 		if err != nil {
 			return out, err
 		}
@@ -100,6 +101,9 @@ func (a NativeTeamTasks) ContinuationEvidence(ctx context.Context, c ports.Calle
 		if view.Task.State != "completed" || source.Generation != 0 || view.Run.Binding.RunID != source.Run ||
 			record.Get[ports.RunID](p, "run_id") != source.Run || record.Get[ports.ProductID](p, "product_id") != source.Product {
 			return out, api(ports.ErrStaleRequest)
+		}
+		if task.StandaloneProductGate(view, source.Run, source.Product) != "passed" {
+			return out, api(ports.ErrChecksRequired)
 		}
 		out.Commit = record.Get[ports.GitOID](p, "commit")
 		input := record.Get[record.Object](p, "task_input")

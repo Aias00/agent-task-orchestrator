@@ -175,21 +175,6 @@ func (a *Projects) IssueTeamAction(ctx context.Context, c ports.Caller, q ports.
 	if q.Action == "apply_repair" {
 		return a.applyIssueRepair(ctx, c, q)
 	}
-	if q.Action == "reconcile_repair" {
-		flow, err := a.ReadIssueWorkflow(ctx, c, q.Issue)
-		if err != nil {
-			return out, err
-		}
-		if flow != nil && flow.Repair != nil && flow.Repair.Standalone && flow.Repair.ApplyKey != "" {
-			r := flow.Repair
-			if r.Approver != c.Principal {
-				return out, api(ports.ErrForbidden)
-			}
-			replay := ports.IssueTeamAction{IssueMutation: ports.IssueMutation{Issue: q.Issue, Key: r.ApplyKey, Expected: r.ApplyExpected},
-				Action: "apply_repair", Reason: r.ApplyReason}
-			return a.applyIssueRepair(ctx, c, replay)
-		}
-	}
 	write := a.Repository.Write
 	if q.Action == "reconcile_repair" {
 		write = a.Repository.DispatchWrite
@@ -263,7 +248,7 @@ func (a *Projects) changeTeamWorkflow(ctx context.Context, tx ports.ProjectReadT
 		return api(ports.ErrStateCorrupt)
 	}
 	stage := template.Stages[index]
-	pending := flow.Repair != nil && !flow.Repair.Cancelled && flow.Repair.Receipt == nil && flow.Repair.Resume == nil
+	pending := flow.Repair.Pending()
 	if pending && q.Action != "cancel_repair" && q.Action != "handoff" {
 		return api(ports.ErrBusy)
 	}
@@ -444,7 +429,7 @@ func (a *Projects) applyIssueRepair(ctx context.Context, c ports.Caller, q ports
 			if link.Issue != i.ID || link.Owner != c.Principal {
 				return out, api(ports.ErrForbidden)
 			}
-			flow.Repair.ApplyKey, flow.Repair.Approver = q.Key, c.Principal
+			flow.Repair.ApplyKey, flow.Repair.Approver, flow.Repair.ApprovalOrigin = q.Key, c.Principal, c.Origin
 			flow.Repair.ApplyExpected, flow.Repair.ApplyReason = q.Expected, q.Reason
 			flow.Blocked = "repair_awaiting_receipt"
 			e.Reason, e.Repair, e.Fields = q.Reason, flow.Repair, []string{"workflow"}
@@ -526,48 +511,34 @@ func (a *Projects) resumeStandaloneRepair(ctx context.Context, c ports.Caller, q
 	if !ok {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
-	load := func(tx ports.ProjectReadTx) (ports.Issue, *ports.IssueWorkflow, error) {
+	err := a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		visible, err := a.AuthorizeIssueIn(tx, c, q.Issue, ports.IssueWrite)
-		if err != nil {
-			return ports.Issue{}, nil, err
-		}
-		flow, err := tx.Workflow(q.Issue)
-		if err != nil {
-			return visible.Issue, nil, err
-		}
-		if flow == nil || flow.Repair == nil || !flow.Repair.Standalone ||
-			flow.Repair.ApplyKey != q.Key || flow.Repair.Approver != c.Principal {
-			return visible.Issue, nil, api(ports.ErrStaleRequest)
-		}
-		return visible.Issue, flow, a.requirePrimaryTeamLink(tx, q.Issue, flow.Repair.Request.Target.TaskID)
-	}
-	err := a.Repository.Read(ctx, func(tx ports.ProjectReadTx) error {
-		_, flow, err := load(tx)
-		if err == nil {
-			out = *flow
-		}
-		return err
-	})
-	if err != nil || out.Repair.Resume != nil {
-		return out, err
-	}
-	if out.Repair.Cancelled {
-		return out, api(out.Repair.Failure)
-	}
-	result, effectErr := native.ResumeTeamRepair(ctx, c, nativeGraphKey(q.Issue, q.Key), out.Repair.Request)
-	code := dispatchErrorCode(effectErr)
-	if effectErr != nil && code != ports.ErrProductChanged && code != ports.ErrStaleRequest &&
-		code != ports.ErrStopped && code != ports.ErrNotResumable {
-		return out, effectErr
-	}
-	err = a.Repository.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
-		issue, flow, err := load(tx)
 		if err != nil {
 			return err
 		}
-		if flow.Repair.Resume != nil || flow.Repair.Cancelled {
-			out = *flow
+		issue := visible.Issue
+		flow, err := tx.Workflow(issue.ID)
+		if err != nil {
+			return err
+		}
+		if flow == nil || flow.Repair == nil || !flow.Repair.Standalone ||
+			flow.Repair.ApplyKey != q.Key || flow.Repair.Approver != c.Principal {
+			return api(ports.ErrStaleRequest)
+		}
+		out = *flow
+		if !flow.Repair.Pending() {
 			return nil
+		}
+		if err := a.requirePrimaryTeamLink(tx, issue.ID, flow.Repair.Request.Target.TaskID); err != nil {
+			return err
+		}
+		// The write fence serializes issuance with revocation and read-only
+		// reconciliation. The native ledgers retain effects on a lost commit.
+		result, effectErr := native.ResumeTeamRepair(ctx, c, nativeGraphKey(q.Issue, q.Key), flow.Repair.Request)
+		code := dispatchErrorCode(effectErr)
+		if effectErr != nil && code != ports.ErrProductChanged && code != ports.ErrStaleRequest &&
+			code != ports.ErrStopped && code != ports.ErrNotResumable {
+			return effectErr
 		}
 		event := ports.IssueEvent{Issue: issue.ID, Actor: c.Principal, At: time.Now().UTC(), Reason: q.Reason,
 			From: issue.Assignee, Fields: []string{"workflow", "stage", "assignee"}}
@@ -635,7 +606,7 @@ func (a *Projects) reconcileIssueRepair(ctx context.Context, tx ports.ProjectRea
 		return err
 	}
 	repair := flow.Repair
-	if repair == nil || repair.Cancelled || repair.Receipt != nil || repair.ApplyKey == "" {
+	if !repair.AwaitingReceipt() {
 		return api(ports.ErrNotResumable)
 	}
 	if a.TeamTasks == nil {
@@ -644,7 +615,33 @@ func (a *Projects) reconcileIssueRepair(ctx context.Context, tx ports.ProjectRea
 	if err := a.requirePrimaryTeamLink(tx, i.ID, repair.Request.Target.TaskID); err != nil {
 		return err
 	}
-	receipt, err := a.TeamTasks.GraphReceipt(ctx, c, repair.Request.Target, repair.Approver, nativeGraphKey(i.ID, repair.ApplyKey))
+	key := nativeGraphKey(i.ID, repair.ApplyKey)
+	if repair.Standalone {
+		native, ok := a.TeamTasks.(ports.StandaloneTeamRepairLookup)
+		if !ok {
+			return api(ports.ErrUnsupportedCapability)
+		}
+		actor := c
+		actor.Principal = repair.Approver
+		if repair.ApprovalOrigin != "" {
+			actor.Origin = repair.ApprovalOrigin
+		}
+		result, admitted, err := native.LookupTeamRepair(ctx, actor, key, repair.Request)
+		if err != nil {
+			return err
+		}
+		repair.StoredInput = result.InputRevision
+		if !admitted {
+			repair.Cancelled, repair.Failure, flow.Blocked = true, ports.ErrNotResumable, ""
+			return nil
+		}
+		if err := returnTeamRepair(tx, i, flow); err != nil {
+			return err
+		}
+		repair.Resume = &result
+		return nil
+	}
+	receipt, err := a.TeamTasks.GraphReceipt(ctx, c, repair.Request.Target, repair.Approver, key)
 	if err != nil {
 		return err
 	}

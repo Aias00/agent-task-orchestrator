@@ -174,42 +174,44 @@ func (a ProjectResources) CleanupResource(ctx context.Context, r ports.StoredPro
 	return err
 }
 
-func (a ProjectResources) AuthorizeAttachment(ctx context.Context, c ports.Caller, repo ports.RepoAlias) error {
-	if _, err := a.authorize(ctx, c, ports.OpRepositories, nil, nil, nil); err != nil {
-		return err
-	}
-	for id := range a.RPC.Endpoints {
-		if err := a.CheckPlacement(ctx, c, ports.OpRepositories, repo, id); err == nil {
-			return nil
-		} else if !missing(err) {
-			return err
+func (a ProjectResources) ReadAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment, source *ports.GitAttachmentSource) (out ports.GitAttachmentData, err error) {
+	var nodes []ports.NodeID
+	if source != nil {
+		nodes = []ports.NodeID{source.Node}
+	} else {
+		nodes, err = a.ResourceNodes(ctx, c, ref.Repository)
+		if err != nil {
+			return out, err
 		}
-	}
-	return contract.Error(ports.ErrNotFound, nil)
-}
-
-func (a ProjectResources) ReadAttachment(ctx context.Context, c ports.Caller, ref ports.GitAttachment) (string, error) {
-	nodes, err := a.ResourceNodes(ctx, c, ref.Repository)
-	if err != nil {
-		return "", err
 	}
 	var failure error = contract.Error(ports.ErrNotFound, nil)
 	for _, id := range nodes {
 		if err := a.CheckPlacement(ctx, c, ports.OpRepositories, ref.Repository, id); err != nil {
-			return "", err
+			if source != nil || !missing(err) {
+				return out, err
+			}
+			continue
 		}
 		node, err := a.currentNode(ctx, id)
+		if err == nil && source != nil && source.Cluster != node.Binding.Cluster {
+			err = contract.Error(ports.ErrBindingChanged, nil)
+		}
 		if err != nil {
 			failure = err
 			continue
 		}
-		data, err := callProjectRPC[string](ctx, a, node.Binding, "project_attachment", ref)
+		data, err := callProjectRPC[ports.GitAttachmentData](ctx, a, node.Binding, "project_attachment", ref)
 		if err == nil {
+			if data.Source.Node != id || data.Source.Cluster != node.Binding.Cluster ||
+				data.Source.Repository.Alias != ref.Repository || data.Source.Repository.Key == "" ||
+				source != nil && data.Source != *source {
+				return out, contract.Error(ports.ErrBindingChanged, nil)
+			}
 			return data, nil
 		}
 		failure = err
 	}
-	return "", failure
+	return out, failure
 }
 
 func (h RPCHandler) projectRepo(ctx context.Context, alias ports.RepoAlias) (ports.Repository, error) {
@@ -291,12 +293,14 @@ func (h RPCHandler) projectOperation(ctx context.Context, b ports.NodeBinding, r
 			return
 		})
 	case "project_attachment":
-		return invoke(ctx, b, req, func(ctx context.Context, _ ports.NodeBinding, ref ports.GitAttachment) (string, error) {
+		return invoke(ctx, b, req, func(ctx context.Context, b ports.NodeBinding, ref ports.GitAttachment) (out ports.GitAttachmentData, err error) {
 			repo, err := h.projectRepo(ctx, ref.Repository)
 			if err != nil {
-				return "", err
+				return out, err
 			}
-			return gitops.ReadGitAttachment(ctx, repo, ref)
+			out.Source = ports.GitAttachmentSource{Repository: repo, Cluster: b.Cluster, Node: b.Node}
+			out.Text, err = gitops.ReadGitAttachment(ctx, repo, ref)
+			return out, err
 		})
 	case "project_cleanup":
 		return invoke(ctx, b, req, func(ctx context.Context, b ports.NodeBinding, r ports.StoredProjectResource) (struct{}, error) {

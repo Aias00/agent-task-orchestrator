@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,14 +89,38 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 		Repositories: map[ports.RepoAlias]ports.Repository{"demo": f.repo}},
 		ProjectNode: preview, ResolveRepository: codec.ResolveRepository, ControllerToken: "synthetic-node-token",
 		AllowedHosts: map[string]bool{"cluster-node.invalid": true}}
+	replica := ports.NodeBinding{Cluster: controller, Node: "replica-node", Instance: "replica-instance"}
+	replicaRepoPath := filepath.Join(f.root, "replica")
+	must(t, exec.CommandContext(f.ctx, "/usr/bin/git", "init", "-q", replicaRepoPath).Run())
+	replicaRepo, err := codec.ResolveRepository(f.ctx, replicaRepoPath)
+	must(t, err)
+	replicaRepo.Alias = "demo"
+	replicaHandler := cluster.RPCHandler{Node: &cluster.Node{Binding: replica,
+		Repositories: map[ports.RepoAlias]ports.Repository{"demo": replicaRepo}},
+		ProjectNode: projectenv.Node{ID: replica.Node}, ResolveRepository: codec.ResolveRepository,
+		ControllerToken: "synthetic-node-token", AllowedHosts: map[string]bool{"replica-node.invalid": true}}
 	offline := false
+	var rpcEntered, releaseRPC chan struct{}
 	rpc := cluster.RPCClient{Cluster: controller, Endpoints: map[ports.NodeID]cluster.NodeEndpoint{
 		binding.Node: {URL: "https://cluster-node.invalid", Token: "synthetic-node-token"},
+		replica.Node: {URL: "https://replica-node.invalid", Token: "synthetic-node-token"},
 	}, HTTP: &http.Client{Transport: deliveryTransport(func(req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if req.URL.Hostname() == "replica-node.invalid" {
+			replicaHandler.ServeHTTP(w, req)
+			return w.Result(), nil
+		}
+		if rpcEntered != nil {
+			close(rpcEntered)
+			select {
+			case <-releaseRPC:
+			case <-req.Context().Done():
+			}
+			return nil, errors.New("fixture node did not answer")
+		}
 		if offline {
 			return nil, errors.New("fixture node offline")
 		}
-		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		return w.Result(), nil
 	})}}
@@ -113,7 +138,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	must(t, identities.EnrollConfigured(f.ctx, p.Name, true))
 	native := application.NativeProjectTasks{Authorizer: grants, Backend: service}
 	app := &application.Projects{Repository: collab, Tasks: native, ResourceAuth: grants, ResourceNode: remote,
-		ResolveAttachment: remote.ReadAttachment, AuthorizeAttachment: remote.AuthorizeAttachment}
+		ResolveAttachment: remote.ReadAttachment}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Projects: app, Resources: app, Authorizer: grants}}
 	h := (&atohttp.Service{Config: f.cfg, Gateway: gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()
 	localWorkspace, err := app.CreateWorkspace(f.ctx, caller, "bootstrap-workspace", "Fixture")
@@ -206,10 +231,47 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	must(t, err)
 	requireReply(t, call("GET", "/api/v1/issues/"+string(otherIssue.ID)+"/attachments/"+file.ID, "", nil), ports.ErrNotFound)
 
+	replicaAllowed := map[ports.RepoAlias]bool{"demo": true}
+	grant := grants.Principals[p.Name]
+	grant.Repositories[replica.Node] = replicaAllowed
+	authority.nodes = append(authority.nodes, ports.NodeObservation{Binding: replica, Current: true, Ready: true, Repositories: []ports.RepoAlias{"demo"}})
 	delete(allowed, "demo")
+	must(t, remote.CheckPlacement(f.ctx, caller, ports.OpRepositories, "demo", replica.Node))
+	if err := exec.CommandContext(f.ctx, "/usr/bin/git", "-C", replicaRepo.Root, "cat-file", "-e", string(commit)).Run(); err == nil {
+		t.Fatal("replica unexpectedly contains the source attachment commit")
+	}
 	requireReply(t, call("GET", attachmentPath, "", nil), ports.ErrNotFound)
 	requireReply(t, call("GET", contentPath, "", nil), ports.ErrNotFound)
 	allowed["demo"] = true
+	must(t, identities.EnrollConfigured(f.ctx, "other-member", true))
+	_, err = app.SetProjectMember(f.ctx, caller, "invite-other", ports.ProjectMembership{
+		Project: other.ID, Principal: "other-member", Active: true, Role: ports.ProjectGuest})
+	must(t, err)
+	rpcEntered, releaseRPC = make(chan struct{}), make(chan struct{})
+	waiting := make(chan error, 1)
+	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node, Task: ports.TaskTarget{TaskID: b.ID}}
+	go func() {
+		_, err := app.ResourceEnvironment(f.ctx, caller, "unresponsive-node", target, ports.ResourcePrepare)
+		waiting <- err
+	}()
+	select {
+	case <-rpcEntered:
+	case err := <-waiting:
+		t.Fatalf("node RPC returned before blocking: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("preview request did not reach the RPC")
+	}
+	writeCtx, cancelWrite := context.WithTimeout(f.ctx, 2*time.Second)
+	_, revokeErr := app.SetProjectMember(writeCtx, caller, "revoke-other", ports.ProjectMembership{
+		Project: other.ID, Principal: "other-member", Role: ports.ProjectGuest})
+	_, issueErr := app.CreateIssue(writeCtx, caller, ports.CreateIssue{Key: "create-during-rpc", Project: other.ID, Title: "Responsive project", Objective: "Continue during node outage"})
+	cancelWrite()
+	close(releaseRPC)
+	requireCode(t, <-waiting, ports.ErrNodeUnavailable)
+	rpcEntered = nil
+	must(t, revokeErr)
+	must(t, issueErr)
+	requireReply(t, action("unresponsive-node", "prepare", string(binding.Node)), "")
 	revoke := func() envelope.Result {
 		return call("POST", projectPath+"/resources/"+string(resource.ID)+"/revoke", "revoke", nil)
 	}

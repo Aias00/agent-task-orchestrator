@@ -110,7 +110,7 @@ func TestTriggerVCSNativeScheduleAndRevocation(t *testing.T) {
 	d := ports.TriggerDelivery{Source: "schedule", Version: next.Version, Occurrence: now}
 	var first atomic.Pointer[ports.TriggerReceipt]
 	var wg sync.WaitGroup
-	other := &application.Projects{Repository: open(), Tasks: taskAuthority}
+	other := &application.Projects{Repository: open(), Tasks: taskAuthority, TriggerDelegationCurrent: app.TriggerDelegationCurrent}
 	for _, client := range []*application.Projects{app, other, app, other} {
 		wg.Go(func() {
 			r, err := client.FireTrigger(f.ctx, actor, p.ID, "daily", d)

@@ -8,6 +8,17 @@ type GitAttachment struct {
 	Path       string    `json:"path,omitempty"`
 }
 
+type GitAttachmentSource struct {
+	Repository Repository
+	Cluster    ClusterID
+	Node       NodeID
+}
+
+type GitAttachmentData struct {
+	Text   string
+	Source GitAttachmentSource
+}
+
 type Attachment struct {
 	ID     string         `json:"id"`
 	Name   string         `json:"name"`

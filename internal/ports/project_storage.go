@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 3
+const ProjectSchemaVersion = 4
 
 type ProjectMode string
 
@@ -108,6 +108,7 @@ type ProjectWriteTx interface {
 	AppendEvent(IssueEvent) error
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	SettleRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	InsertResource(StoredProjectResource, []SnapshotEntry) error
 	RevokeResource(ProjectResourceID) error
 	InsertDispatch(ProjectDispatchIntent) error

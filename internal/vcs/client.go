@@ -110,7 +110,10 @@ func (c *Client) CanWrite(actor ports.PrincipalID, base string) bool {
 	return c.writeToken != "" && slices.Contains(c.Remote.Writers, actor) && slices.Contains(c.Remote.AllowedBases, base)
 }
 
-type responseError struct{ Code int }
+type responseError struct {
+	Code           int
+	CreateRejected bool
+}
 
 func (e responseError) Error() string { return fmt.Sprintf("Git platform returned HTTP %d", e.Code) }
 func Rejected(err error) bool {
@@ -120,7 +123,7 @@ func Rejected(err error) bool {
 
 func WriteDenied(err error) bool {
 	var status responseError
-	return errors.As(err, &status) && slices.Contains([]int{401, 403}, status.Code)
+	return errors.As(err, &status) && (status.CreateRejected || status.Code == 401 || status.Code == 403)
 }
 
 func (c *Client) request(ctx context.Context, method, path string, q url.Values, body any, dst any) error {
@@ -167,7 +170,15 @@ func (c *Client) request(ctx context.Context, method, path string, q url.Values,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return responseError{resp.StatusCode}
+		rejection := responseError{Code: resp.StatusCode}
+		if method == http.MethodPost && path == c.pullPath() && resp.StatusCode == http.StatusUnprocessableEntity {
+			const maxError = 32 << 10
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, maxError+1))
+			if err == nil && len(raw) <= maxError {
+				rejection.CreateRejected = c.definiteCreateValidation(raw)
+			}
+		}
+		return rejection
 	}
 	const maxBody = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
@@ -175,6 +186,27 @@ func (c *Client) request(ctx context.Context, method, path string, q url.Values,
 		return errors.New("invalid Git platform response")
 	}
 	return nil
+}
+
+// Only recognize validations that definitively prevented creation. Duplicate
+// and unrecognized errors retain the correlation lookup path.
+func (c *Client) definiteCreateValidation(raw []byte) bool {
+	if c.Remote.Provider != "github" {
+		return false
+	}
+	var details struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Resource string `json:"resource"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(raw, &details) != nil || details.Message != "Validation Failed" || len(details.Errors) != 1 {
+		return false
+	}
+	e := details.Errors[0]
+	return e.Resource == "PullRequest" && e.Code == "custom" && strings.HasPrefix(e.Message, "No commits between ")
 }
 
 func (c *Client) repoPath() string {

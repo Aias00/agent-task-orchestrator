@@ -239,6 +239,7 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	var body string
 	posts := 0
 	merged, moved, offline := false, false, false
+	reject := true
 	requests := 0
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -267,6 +268,13 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 		case "/repos/org/demo/pulls":
 			if r.Method == http.MethodPost {
 				posts++
+				if reject {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					emit(map[string]any{"message": "Validation Failed", "errors": []map[string]string{{
+						"resource": "PullRequest", "code": "custom", "message": "No commits between main and ato/work",
+					}}})
+					return
+				}
 				var request map[string]string
 				_ = json.NewDecoder(r.Body).Decode(&request)
 				body = request["body"]
@@ -309,6 +317,21 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	}}
 	_, err = f.app.CreateVCS(ctx, reader, q)
 	projectCode(t, err, ports.ErrForbidden)
+	invalid := q
+	invalid.Key = "provider-validation"
+	rejected, err := f.app.CreateVCS(ctx, operator, invalid)
+	projectMust(t, err)
+	if rejected.State != "failed" || rejected.Fact != nil {
+		t.Fatalf("confirmed validation rejection left an unresolved effect: %+v", rejected)
+	}
+	mu.Lock()
+	reject = false
+	mu.Unlock()
+	replayed, err := f.app.CreateVCS(ctx, operator, invalid)
+	projectMust(t, err)
+	if replayed.ID != rejected.ID || replayed.State != rejected.State {
+		t.Fatalf("validation replay did not retain the terminal receipt: %+v", replayed)
+	}
 	out, err := f.app.CreateVCS(ctx, operator, q)
 	projectMust(t, err)
 	if out.State != "unknown" || out.Fact != nil {
@@ -343,8 +366,8 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	merged = true
 	count := posts
 	mu.Unlock()
-	if count != 1 {
-		t.Fatalf("ambiguous POST was sent %d times", count)
+	if count != 2 {
+		t.Fatalf("expected one rejected and one ambiguous POST, got %d", count)
 	}
 	got, err = f.other.RefreshVCS(ctx, reader, out.ID)
 	projectMust(t, err)
@@ -353,7 +376,7 @@ func TestCollaborationDeliveryVCSReplayAndReconciliation(t *testing.T) {
 	}
 	rows, err := f.other.IssueVCS(ctx, reader, i.ID)
 	projectMust(t, err)
-	if len(rows) != 1 || rows[0].Fact.MergeCommit != merge {
+	if len(rows) != 2 || rows[0].Fact == nil || rows[0].Fact.MergeCommit != merge || rows[1].State != "failed" {
 		t.Fatalf("issue delivery links = %+v", rows)
 	}
 	rows, err = f.other.IssueVCS(ctx, outsider, i.ID)

@@ -118,7 +118,11 @@ func (s Service) LookupProjectResume(ctx context.Context, c ports.Caller, q port
 		c.Authority != ports.ClusterAuthority || !contract.ValidID(string(id), "task") {
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
-	intent, err := s.request(c, ports.OpResume, q.Key, &id, map[string]any{"task_id": id, "automatic": true})
+	args := map[string]any{"task_id": id, "automatic": true}
+	if q.Expected != nil {
+		args["expected_binding"] = map[string]any{"run_id": q.Expected.Run, "generation": q.Expected.Generation, "control_epoch": q.Expected.Epoch}
+	}
+	intent, err := s.request(c, ports.OpResume, q.Key, &id, args)
 	if err != nil {
 		return nil, err
 	}
@@ -142,4 +146,12 @@ func (s Service) LookupProjectResume(ctx context.Context, c ports.Caller, q port
 		return nil, err
 	}
 	return &ports.ControlReceipt{Task: publicTask(receipt.Task), Command: &receipt.Command.ID, State: ports.EffectPrepared}, nil
+}
+
+func (s Service) LookupProjectRepairResume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (*ports.ControlReceipt, error) {
+	return s.LookupProjectResume(ctx, c, q)
+}
+
+func (s Service) ProjectRepairInputs(ctx context.Context, id ports.TaskID) ([]ports.InputRecord, error) {
+	return s.Authority.ClusterInputs(ctx, id)
 }

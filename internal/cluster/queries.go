@@ -142,7 +142,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 				if q.CheckHistory && run == nil && r.Status.Run == nil {
 					out.Checks = r.Status.Checks
 				}
-				if run != nil {
+				if run != nil && r.Status.Task.State == t.Status {
 					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					if q.Surface && out.Execution.Source == "node_read" {
 						out.Execution.Explanation.State = r.Status.Execution.Explanation.State
@@ -288,7 +288,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 	if fields == nil {
 		fields = make(record.Object)
 	}
-	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product"} {
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout", "product", "reviewer_configured", "review", "review_panel", "stop_requested", "legacy_advisory_completion"} {
 		if raw := observedDocument[key]; len(raw) != 0 {
 			fields[key] = publicDocument(raw)
 		}

@@ -515,8 +515,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion
 	if row.Product != nil && row.Product.Run.Task.ID == id &&
 		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {
-		document["product"] = map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
+		product := map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
 			"commit": row.Product.Commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
+		if row.Product.InputRevision != nil && *row.Product.InputRevision >= 0 &&
+			row.Product.InputSHA256 != nil && contract.ValidSHA(*row.Product.InputSHA256) {
+			product["task_input"] = map[string]any{"revision": row.Product.InputRevision, "sha256": row.Product.InputSHA256}
+		}
+		document["product"] = product
 	}
 	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
 		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {

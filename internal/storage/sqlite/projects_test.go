@@ -221,3 +221,76 @@ func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
 		return nil
 	}))
 }
+
+func TestCollaborationDeliveryStandaloneRepairIndexUpgrade(t *testing.T) {
+	ctx, folder := t.Context(), t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
+	path := filepath.Join(folder, "tasks.db")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(MigrateProjects(ctx, path, "local"))
+	store, err := OpenProjects(ctx, path, "local", false)
+	must(err)
+	app := &application.Projects{Repository: store}
+	owner := ports.Caller{Principal: "@local", Authority: ports.LocalAuthority, Origin: ports.OriginCLI}
+	project, err := app.DefaultLocalProject(ctx, owner, []ports.RepoAlias{"demo"})
+	must(err)
+	completed, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "completed", Title: "Repaired", Objective: "Preserve the receipt"})
+	must(err)
+	pending, err := app.CreateIssue(ctx, owner, ports.CreateIssue{Project: project.ID, Key: "pending", Title: "Pending", Objective: "Preserve the approval"})
+	must(err)
+	run := ports.RunID("run-00000000000000000000000000000001")
+	must(store.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		if err := tx.PutWorkflow(completed.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{
+			Standalone: true, ApplyKey: "approved-completed", Resume: &ports.TeamRepairResume{InputRevision: 1, Run: &run},
+		}}); err != nil {
+			return err
+		}
+		return tx.PutWorkflow(pending.ID, ports.IssueWorkflow{Repair: &ports.IssueRepair{Standalone: true, ApplyKey: "approved-pending"}})
+	}))
+	must(store.Close())
+	must(maintainProjects(ctx, ProjectPath(path), false, func(tx *sql.Tx, _ int) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE collab_issue_workflow SET repair_pending=1 WHERE issue=?", completed.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE collab_meta SET version=3"); err != nil {
+			return err
+		}
+		return setVersion(ctx, tx, 3)
+	}))
+	if _, err := OpenProjects(ctx, path, "local", false); !record.Is(err, ports.ErrUnsupportedVersion) {
+		t.Fatalf("implicit v3 upgrade: %v", err)
+	}
+	must(MigrateProjects(ctx, path, "local"))
+	store, err = OpenProjects(ctx, path, "local", false)
+	must(err)
+	defer store.Close()
+	must(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		flow, err := tx.Workflow(completed.ID)
+		if err != nil {
+			return err
+		}
+		if flow == nil || flow.Repair.Resume == nil || *flow.Repair.Resume.Run != run || flow.Repair.AwaitingReceipt() {
+			t.Fatalf("lost completed receipt: %+v", flow)
+		}
+		return nil
+	}))
+	must(DrainProjects(ctx, path, "local"))
+	if err := DowngradeProjects(ctx, path, "local", false); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("a genuine pending approval must keep drain fenced: %v", err)
+	}
+	must(store.DispatchWrite(ctx, func(tx ports.ProjectWriteTx) error {
+		flow, err := tx.Workflow(pending.ID)
+		if err != nil {
+			return err
+		}
+		flow.Repair.Cancelled = true
+		return tx.PutWorkflow(pending.ID, *flow)
+	}))
+	must(DowngradeProjects(ctx, path, "local", false))
+}

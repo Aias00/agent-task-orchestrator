@@ -664,7 +664,7 @@ function taskRow(issue, item, row, member, details) {
     await openIssue(issue.id);
   };
   if (member && item.primary) {
-    if (writable && row.product?.commit && row.run_id && ["passed", "completed"].includes(row.status)) {
+    if (writable && row.product?.continuation_ready && row.run_id) {
       section.append(group("基于该产物续办", dispatchForm(issue, {
         target: { task_id: item.root_task_id, child_task_id: child || undefined },
         run_id: row.run_id, product_id: row.product.product_id, generation: row.generation ?? 0,
