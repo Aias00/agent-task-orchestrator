@@ -63,7 +63,10 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 	if err == nil {
 		owner := parent.Task.Owner == c.Principal
 		human := p.Scopes[ports.ScopeHuman] && op.Scope != ports.ScopeControl
-		if (!owner && !human) || !owner && (r.Operation == ports.OpReceiptAck || r.Operation == ports.OpReceipts) {
+		share, shared := ports.ProjectEvidence(ctx, c)
+		shared = shared && ports.PermittedProjectEvidence(r.Operation) && share.Control.Authority == ports.ClusterAuthority &&
+			share.Root == parent.Task.ID && share.Owner != "" && share.Owner == parent.Task.Owner
+		if (!owner && !human && !shared) || !owner && (r.Operation == ports.OpReceiptAck || r.Operation == ports.OpReceipts) {
 			return out, contract.Error(ports.ErrNotFound, nil)
 		}
 		for site, repo := range parent.Definition.NodeRepositories {

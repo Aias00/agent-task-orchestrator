@@ -8,6 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	atoruntime "github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
@@ -35,6 +36,9 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 	}
 	repo, err := a.repository(call, c, ports.OpSubmit, req.SpecSource)
 	if err != nil {
+		return out, err
+	}
+	if err := requireSubmissionRepository(repo, req.ExpectedRepository); err != nil {
 		return out, err
 	}
 	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
@@ -218,12 +222,25 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	if req.Foreground {
 		args["foreground"] = true
 	}
+	if req.Expected != nil {
+		args["expected_binding"] = req.Expected
+	}
 	intent, err := mutationIntent(c, ports.OpResume, req.Mutation, t, args)
 	if err != nil {
 		return out, err
 	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
+		if x := req.Expected; x != nil {
+			run, err := a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
+			if err != nil {
+				return err
+			}
+			if !record.Equal(x.Run, run) || !record.Equal(x.Generation, t.Summary.Task.Generation) ||
+				!record.Equal(x.Epoch, t.Summary.Task.ControlEpoch) {
+				return api(ports.ErrStaleRequest)
+			}
+		}
 		if t.Worktree == nil || t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input" {
 			return api(ports.ErrNotResumable)
 		}
