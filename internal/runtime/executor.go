@@ -1,0 +1,596 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+type Executor struct {
+	Rows        ports.TaskRows
+	Runs        ports.LocalRunTx
+	Control     ports.LocalControlTx
+	Material    ports.TaskMaterialTx
+	Live        ports.LiveInputTx
+	ACP         ports.ACPJournal
+	Verify      ports.VerificationTx
+	Proof       ports.ProofReader
+	Worktrees   ports.Worktrees
+	Products    ports.Products
+	Publication ports.GitFinalizationTx
+	Fence       ports.GitPublicationFence
+	Inspector   ports.ProcessInspector
+	Locks       ports.HostLocks
+	Codec       ports.ContractCodec
+	Checks      ports.HostChecks
+	Packages    ports.ReviewPackages
+	Workers     map[ports.ProviderKind]ports.WorkerAdapter
+	Reviewers   map[ports.ProviderKind]ports.ReviewAdapter
+	RuntimeRoot string
+	// StateRoot is the local database directory and owns worktree-locks/.
+	StateRoot string
+	Redact    func(string) string
+	// WorkerOptions supplies host profile arguments derived from the trusted
+	// origin and frozen selection. It cannot change the provider or transport.
+	WorkerOptions func(context.Context, ports.TaskRecord, ports.AgentSelection) ([]string, error)
+}
+
+var _ ports.RunExecutor = (*Executor)(nil)
+
+type execution struct {
+	engine               *Executor
+	prep                 ports.RunPreparation
+	task                 ports.TaskRecord
+	binding              ports.RunBinding
+	wt                   ports.Worktree
+	inputs               ports.InputSnapshot
+	agent                ports.AgentSelection
+	path                 string
+	started              time.Time
+	product              *ports.Product
+	stage                string
+	group                *ports.ProcessGroup
+	children             sync.Mutex
+	launched             bool
+	activity             sync.Mutex
+	lastActivity         time.Time
+	verificationDispatch *ports.EventRef
+	verificationUnissued bool
+}
+
+func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
+	// Control belongs to the persisted STOP and current owner. A caller
+	// disconnect or inherited deadline cannot end an admitted execution.
+	ctx = context.WithoutCancel(ctx)
+	path, err := runDirectory(e.RuntimeRoot, p.Task.ID, p.RunID)
+	if err != nil {
+		return err
+	}
+	if err = privateDirectory(path); err != nil {
+		return err
+	}
+	lockPath, err := WorktreeLockPath(e.StateRoot, p.Task.ID)
+	if err != nil {
+		return err
+	}
+	call, cancel := short(ctx)
+	lease, err := e.Locks.Acquire(call, lockPath, true)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	call, cancel = short(ctx)
+	t, err := e.Rows.Task(call, p.Task.ID)
+	if err != nil {
+		cancel()
+		return err
+	}
+	record, err := e.Rows.Run(call, p.RunID)
+	if err != nil {
+		cancel()
+		return err
+	}
+	identity, err := e.Inspector.Identify(call, os.Getpid())
+	if err != nil {
+		cancel()
+		return err
+	}
+	if t.Spec.Digest != p.Frozen.Digest || record.Binding.Task.ID != p.Task.ID || record.Kind != p.Kind || t.Worktree == nil ||
+		t.Summary.Task.Repository.Key != p.Task.Repository.Key {
+		cancel()
+		return invalid(ports.ErrBindingChanged)
+	}
+	if record.Preparation != nil && (record.Preparation.ChecksOnly != p.ChecksOnly || record.Preparation.VerificationOnly != p.VerificationOnly) {
+		cancel()
+		return invalid(ports.ErrBindingChanged)
+	}
+	if p.Kind != ports.RunHostGit {
+		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken})
+	}
+	cancel()
+	if err != nil {
+		return err
+	}
+	binding := record.Binding
+	// DAG and node bindings come from their authorized preparation. Admission
+	// alone never permits a local caller to invent a child or a final run.
+	if p.Task.Kind == ports.ChildTask || p.Task.Kind == ports.FinalTask {
+		binding.Task = p.Task
+	}
+	x := execution{engine: e, prep: p, task: t, binding: binding, wt: Worktree(*t.Worktree), agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
+		started: time.Now(), stage: "implement"}
+	if p.Kind == ports.RunHostGit {
+		if record.Executor == nil || *record.Executor != identity {
+			return invalid(ports.ErrBindingChanged)
+		}
+		return x.publish(ctx)
+	}
+	kind := "task_submitted"
+	if p.Kind == ports.RunResume {
+		kind = "task_resumed"
+	}
+	if p.Kind == ports.RunRecheck {
+		kind = "recheck_started"
+	}
+	err = x.event(ctx, kind, map[string]any{"run_id": p.RunID, "execution_policy": ports.ObserverOnly, "execution_deadline": nil,
+		"legacy_timeout_seconds": record.LegacyTimeoutSeconds, "legacy_timeout_source": t.LegacySpecTimeoutSource})
+	if err == nil {
+		err = x.drive(ctx)
+	}
+	if err == nil {
+		return nil
+	}
+	if record, readErr := x.recordState(ctx); readErr == nil {
+		if record.Stop {
+			return x.finishStop(ctx)
+		}
+		if record.State == ports.RunSettled {
+			return err
+		}
+	}
+	if x.cleanup(ctx) != nil {
+		// The retained child identity is a cleanup fence. No successful or
+		// failed product settlement is permitted while it remains unresolved.
+		_ = x.event(ctx, "worker_cleanup_blocked", map[string]any{"attempt": x.binding.Attempt})
+		return invalid(ports.ErrCleanupBlocked)
+	}
+	return x.block(ctx, codeOf(err, ports.ErrInternal), "Inspect the run evidence before deciding whether to resume.")
+}
+
+func (r *execution) stop(ctx context.Context) (bool, error) {
+	call, cancel := short(ctx)
+	defer cancel()
+	record, err := r.engine.Rows.Run(call, r.binding.RunID)
+	if err != nil {
+		return false, err
+	}
+	return record.Stop || record.State != ports.RunRunning || record.Binding.Owner != r.binding.Owner, nil
+}
+
+func (r *execution) requireRunning(ctx context.Context) error {
+	stopped, err := r.stop(ctx)
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return invalid(ports.ErrStopped)
+	}
+	return nil
+}
+
+func (r *execution) event(ctx context.Context, kind string, value any) error {
+	doc, err := document(value)
+	if err != nil {
+		return err
+	}
+	call, cancel := short(context.WithoutCancel(ctx))
+	defer cancel()
+	return r.engine.Runs.SaveProgress(call, ports.RunProgress{Run: r.binding, Event: &ports.Event{Kind: kind, Detail: doc}})
+}
+
+func (r *execution) progress(ctx context.Context, stage string) error {
+	r.stage = stage
+	doc, err := document(map[string]any{"stage_id": stage, "turn": r.binding.Attempt, "attempts": r.binding.Attempt,
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil, "elapsed_seconds": time.Since(r.started).Seconds()})
+	if err != nil {
+		return err
+	}
+	call, cancel := short(ctx)
+	defer cancel()
+	return r.engine.Runs.SaveProgress(call, ports.RunProgress{Run: r.binding, Stage: doc})
+}
+
+func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
+	return ports.ProviderHooks{
+		Exec: ports.ExecHooks{Stop: r.stop, Activity: r.touch, Started: func(g ports.ProcessGroup) error {
+			if err := r.cleanup(ctx); err != nil {
+				return err
+			}
+			r.children.Lock()
+			defer r.children.Unlock()
+			if r.group != nil || g.Leader.Birth == "" || g.PGID != g.Leader.PID {
+				return invalid(ports.ErrBindingChanged)
+			}
+			call, cancel := short(ctx)
+			defer cancel()
+			if err := r.engine.Runs.RecordChild(call, r.binding, &g.Leader); err != nil {
+				return err
+			}
+			r.group, r.launched = &g, true
+			r.verificationUnissued = false
+			return nil
+		}},
+		Event: func(ctx context.Context, e ports.ProviderEvent) error {
+			if !sameRun(r.binding, e.Run) {
+				return invalid(ports.ErrBindingChanged)
+			}
+			// Only NativeInput owns the durable offer/ack write path.
+			switch e.Kind {
+			case "native_input_offered", "native_input_ack", "native_input_rejected":
+				return invalid(ports.ErrUnsupportedCapability)
+			default:
+				r.touch()
+				return nil
+			}
+		},
+		Usage: func(ctx context.Context, sample ports.UsageSample) error {
+			if r.engine.Live == nil || !sameRun(r.binding, sample.Run) {
+				return invalid(ports.ErrBindingChanged)
+			}
+			call, cancel := short(ctx)
+			defer cancel()
+			return r.engine.Live.SaveUsage(call, r.binding, []ports.UsageSample{sample})
+		},
+	}
+}
+
+func (r *execution) touch() {
+	r.activity.Lock()
+	defer r.activity.Unlock()
+	now := time.Now()
+	if now.Sub(r.lastActivity) < 5*time.Second {
+		return
+	}
+	path := filepath.Join(r.path, "last-activity")
+	file, err := openPrivateLog(path)
+	if err != nil {
+		return
+	}
+	file.Close()
+	if os.Chtimes(path, now, now) == nil {
+		r.lastActivity = now
+	}
+}
+
+func (r *execution) cleanup(ctx context.Context) error {
+	r.children.Lock()
+	defer r.children.Unlock()
+	if r.group == nil {
+		return nil
+	}
+	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupWindow)
+	defer cancel()
+	if _, err := stopGroup(call, r.engine.Inspector, *r.group); err != nil {
+		return err
+	}
+	if err := r.engine.Runs.RecordChild(call, r.binding, nil); err != nil {
+		return err
+	}
+	r.group = nil
+	return nil
+}
+
+func (r *execution) finishStop(ctx context.Context) error {
+	disposition := ports.ProcessExited
+	if r.cleanup(ctx) != nil {
+		disposition = ports.ProcessUnknown
+	}
+	call, cancel := short(context.WithoutCancel(ctx))
+	defer cancel()
+	if disposition == ports.ProcessExited && r.verificationDispatch != nil {
+		run, err := r.engine.Rows.Run(call, r.binding.RunID)
+		exit, ok := r.engine.Verify.(ports.VerificationExitTx)
+		if err == nil && ok && run.Executor != nil {
+			err = exit.SettleVerificationExit(call, ports.VerificationExit{Run: r.binding, Dispatch: *r.verificationDispatch,
+				Executor: *run.Executor, Reason: ports.ErrStopped, Unissued: r.verificationUnissued})
+		}
+		// The ordinary STOP settlement preserves any unresolved dispatch as a blocker.
+		if err != nil && call.Err() != nil {
+			return err
+		}
+	}
+	return r.engine.Runs.SettleStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID}, disposition)
+}
+
+func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *ports.ErrorCode, next string, notice *ports.Notification) error {
+	doc, err := document(map[string]any{"stage_id": r.stage, "turn": r.binding.Attempt, "state": state, "steps": []string{},
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	if err != nil {
+		return err
+	}
+	call, cancel := short(context.WithoutCancel(ctx))
+	defer cancel()
+	t, err := r.engine.Rows.Task(call, r.binding.Task.ID)
+	if err != nil {
+		return err
+	}
+	if t.Stop {
+		return invalid(ports.ErrStopped)
+	}
+	if r.product == nil && r.task.Product != nil {
+		prior := *r.task.Product
+		// Retain the original document and its provenance. The outer
+		// settlement binding describes this run, not the historical product.
+		prior.Run = ports.RunBinding{}
+		r.product = &prior
+	}
+	var guidance *string
+	if next != "" {
+		guidance = &next
+	}
+	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
+		State: state, Reason: reason, NextStep: guidance, Stage: doc, Product: r.product, Notify: notice, Incident: r.incident(reason)}
+	if r.prep.Kind == ports.RunRecheck && state == "completed" {
+		tx, ok := r.engine.Runs.(ports.VerificationRecheckTx)
+		if !ok || outcome.Product == nil {
+			return invalid(ports.ErrUnsupportedCapability)
+		}
+		product := *outcome.Product
+		outcome.Product = &product
+		_, err = tx.SettleRecheck(call, outcome, func(ctx context.Context) error {
+			return r.observeRecheck(ctx, product)
+		})
+		return err
+	}
+	_, err = r.engine.Runs.SettleRun(call, outcome)
+	return err
+}
+
+func (r *execution) block(ctx context.Context, code ports.ErrorCode, next string) error {
+	return r.settle(ctx, "blocked", &code, next, terminalNotice(r.task, r.binding.RunID, ports.NoticeFailure, code))
+}
+
+func (r *execution) drive(ctx context.Context) error {
+	call, cancel := short(ctx)
+	wt, err := r.engine.Worktrees.Verify(call, r.wt)
+	if err != nil {
+		cancel()
+		return err
+	}
+	r.wt = wt
+	r.inputs, err = r.engine.Material.FreezeInputs(call, r.binding)
+	cancel()
+	if err != nil {
+		return err
+	}
+
+	if r.prep.Kind == ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {
+		return invalid(ports.ErrNotResumable)
+	}
+	maxAttempts := max(1, r.task.Spec.Contract.MaxAttempts)
+	maxNoProgress := 2
+	if limit := r.task.Spec.Contract.MaxNoProgress; limit != nil {
+		maxNoProgress = *limit
+	}
+	maxReviewRounds := 1
+	if r.task.Reviewer != nil {
+		maxReviewRounds = max(1, r.task.Reviewer.MaxRounds)
+	}
+	var feedback string
+	var previous []ports.Finding
+	var reviewSessions map[string]string
+	var reviewRound, failedChecks, failedExec, failedTransport, streak int
+	var signature string
+	failure := func(phase, key string) bool {
+		current := phase + ":" + key
+		if current == signature {
+			streak++
+		} else {
+			streak = 0
+		}
+		signature = current
+		return maxNoProgress > 0 && streak >= maxNoProgress
+	}
+	verificationOnly := r.prep.VerificationOnly || r.prep.Kind == ports.RunRecheck
+	for attempt := ports.Attempt(1); ; attempt++ {
+		r.binding.Attempt = attempt
+		if err = r.requireRunning(ctx); err != nil {
+			return err
+		}
+		if !verificationOnly {
+			if err = r.progress(ctx, "implement"); err != nil {
+				return err
+			}
+			w, decision, err := r.worker(ctx, feedback)
+			if err != nil {
+				return err
+			}
+			if decision.retry && failedTransport+1 < maxAttempts {
+				failedTransport++
+				if err := r.backoff(ctx, failedTransport, decision.retryAfter); err != nil {
+					return err
+				}
+				continue
+			}
+			if decision.reason != "" {
+				return r.block(ctx, decision.reason, "Inspect the worker dispatch and failure evidence.")
+			}
+			failedTransport = 0
+			switch w.Status {
+			case ports.WorkerNeedsInput:
+				return r.question(ctx, w)
+			case ports.WorkerBlocked:
+				return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
+			case ports.WorkerFailed:
+				failedExec++
+				feedback = r.text(w.Summary+"\n"+w.NextStep, 6000)
+				if failure("worker", r.failureKey(ctx, feedback)) {
+					return r.block(ctx, "REPEATED_NO_PROGRESS", "Inspect the repeated worker failure.")
+				}
+				if failedExec >= maxAttempts {
+					return r.block(ctx, "WORKER_FAILED", feedback)
+				}
+				continue
+			case ports.WorkerCompleted:
+				failedExec = 0
+			default:
+				return invalid(ports.ErrExecutionUnknown)
+			}
+		}
+		if err = r.progress(ctx, "verify"); err != nil {
+			return err
+		}
+		p, checks, err := r.check(ctx)
+		if err != nil {
+			return err
+		}
+		r.product = &p
+		if !checks.Passed {
+			failedChecks++
+			feedback = checkFeedback(checks)
+			if failure("checks", string(p.ID)+":"+feedback) {
+				return r.block(ctx, "REPEATED_NO_PROGRESS", "Inspect the repeated failed checks.")
+			}
+			if verificationOnly || failedChecks >= maxAttempts {
+				return r.block(ctx, "CHECKS_FAILED", feedback)
+			}
+			continue
+		}
+		failedChecks = 0
+		if strings.HasPrefix(signature, "checks:") {
+			signature, streak = "", 0
+		}
+		if cfg := r.task.Reviewer; cfg != nil {
+			if r.prep.ChecksOnly {
+				return r.finishChecksOnly(ctx, p)
+			}
+			reviewRound++
+			if err = r.progress(ctx, "review"); err != nil {
+				return err
+			}
+			verdict, sessions, err := r.review(ctx, p, checks, reviewRound, previous, reviewSessions)
+			if err != nil {
+				return err
+			}
+			reviewSessions = sessions
+			switch verdict.Verdict {
+			case "approve":
+			case "request_changes":
+				previous = verdict.Findings
+				raw, err := document(verdict.Findings)
+				if err != nil {
+					return err
+				}
+				if len(raw) > 24*1024 {
+					return r.block(ctx, "REVIEW_FEEDBACK_TOO_LARGE", "Inspect the retained review findings.")
+				}
+				feedback = "Reviewer requested changes:\n" + string(raw)
+				if failure("review", string(p.ID)+":"+feedback) {
+					return r.block(ctx, "REPEATED_NO_PROGRESS", "Inspect the repeated review blockers.")
+				}
+				if verificationOnly || reviewRound >= maxReviewRounds {
+					return r.block(ctx, "REVIEW_CHANGES_REQUESTED", "Inspect the retained review findings.")
+				}
+				continue
+			case "blocked":
+				return r.block(ctx, "REVIEW_BLOCKED", r.text(verdict.Summary, 2000))
+			default:
+				return invalid(ports.ErrInvalidEvidence)
+			}
+		}
+		if err = r.verifyProduct(ctx, p); err != nil {
+			return err
+		}
+		if err = r.checkRecheckCoverage(ctx, p); err != nil {
+			return err
+		}
+		if r.prep.Kind != ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {
+			reason := ports.ErrHostFinalizationPending
+			r.stage = "host_finalization"
+			if err = r.settle(ctx, "blocked", &reason, "Resume to reconcile host Git finalization.", nil); err != nil {
+				return err
+			}
+			if r.binding.Task.Kind != ports.StandaloneTask || r.binding.Task.Node != nil {
+				return nil
+			}
+			// The original owner can finalize only the existing sealed
+			// product. Product/input drift is checked again inside the fence.
+			return r.publish(ctx)
+		}
+		return r.settle(ctx, "completed", nil, "", terminalNotice(r.task, r.binding.RunID, ports.NoticeCompletion, ""))
+	}
+}
+
+func (r *execution) text(s string, limit int) string {
+	if r.engine.Redact == nil {
+		return ""
+	}
+	return bounded(r.engine.Redact(s), limit)
+}
+
+func (r *execution) failureKey(ctx context.Context, feedback string) string {
+	call, cancel := short(ctx)
+	defer cancel()
+	p, _ := r.engine.Products.Snapshot(call, r.wt)
+	return string(p.ID) + ":" + feedback
+}
+
+func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {
+	call, cancel := short(ctx)
+	defer cancel()
+	question := r.text(w.Summary, 8192)
+	if strings.TrimSpace(question) == "" {
+		if r.engine.Redact == nil {
+			return invalid(ports.ErrUnsupportedCapability)
+		}
+		return invalid(ports.ErrInvalidEvidence)
+	}
+	q, err := r.engine.Control.OpenQuestion(call, ports.Question{TaskID: r.binding.Task.ID, RunID: &r.binding.RunID,
+		Kind: "clarification", Text: question, Reason: r.text(w.Blocker, 2048)}, nil)
+	if err != nil {
+		return err
+	}
+	reason := ports.ErrorCode("NEEDS_INPUT")
+	return r.settle(ctx, "waiting_input", &reason, "Answer "+string(q.ID)+" and explicitly resume the task.", nil)
+}
+
+func (r *execution) backoff(ctx context.Context, attempt int, after time.Duration) error {
+	delay := max(after, min(30*time.Second, time.Second<<min(attempt, 5)))
+	until := time.Now().Add(delay)
+	for time.Now().Before(until) {
+		if err := r.requireRunning(ctx); err != nil {
+			return err
+		}
+		if err := wait(ctx, min(poll, time.Until(until))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Verify whether a failed settlement was superseded by a terminal outcome.
+func (r *execution) recordState(ctx context.Context) (ports.RunRecord, error) {
+	call, cancel := short(ctx)
+	defer cancel()
+	return r.engine.Rows.Run(call, r.binding.RunID)
+}
+
+func (r *execution) incident(reason *ports.ErrorCode) *ports.Incident {
+	if reason == nil {
+		return nil
+	}
+	switch *reason {
+	case ports.ErrExecutionUnknown, ports.ErrInputDeliveryUnknown, ports.ErrACPXDeliveryUnknown, ports.ErrInternal:
+		return &ports.Incident{Run: r.binding, Reason: *reason, State: ports.EffectUnknown,
+			Detail: []byte(`{"runtime_policy":"observer_only","next_action":"inspect_evidence"}`)}
+	default:
+		return nil
+	}
+}
