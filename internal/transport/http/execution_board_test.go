@@ -18,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
@@ -109,6 +110,15 @@ func boardAssets(t *testing.T) *rest.ExecutionBoardAssets {
 }
 
 func TestExecutionBoardHTTPStandalone(t *testing.T) {
+	testExecutionBoardLocal(t, false)
+}
+
+func TestBoardQuestionActionsLocal(t *testing.T) {
+	testExecutionBoardLocal(t, true)
+}
+
+func testExecutionBoardLocal(t *testing.T, questionActions bool) {
+	t.Helper()
 	root := t.TempDir()
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
@@ -128,6 +138,11 @@ func TestExecutionBoardHTTPStandalone(t *testing.T) {
 		}
 	})
 	cfg := boardConfig(ports.LocalAuthority)
+	repo := ports.Repository{Alias: "fixture", Root: filepath.Join(root, "repo"), Key: "fixture-repo"}
+	cfg.Repositories = map[ports.RepoAlias]ports.Repository{repo.Alias: repo}
+	actor := cfg.Principals["alice"]
+	actor.Repos = map[ports.RepoAlias]bool{repo.Alias: true}
+	cfg.Principals["alice"] = actor
 	if err := local.ConfigureLocal(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +252,9 @@ func TestExecutionBoardHTTPStandalone(t *testing.T) {
 		!strings.Contains(overview.String(), "["+string(firstPage.Groups[0].Root.DisplayPhase)+"]") {
 		t.Fatalf("CLI overview %d %s %s", code, &overview, &cliErrors)
 	}
+	if !questionActions {
+		return
+	}
 	question, err := local.Local.OpenQuestion(ctx, ports.Question{TaskID: first, Kind: "question", Text: "Synthetic question body"}, nil)
 	if err != nil || question.Occurrence == nil {
 		t.Fatalf("open synthetic question: %+v, %v", question, err)
@@ -265,6 +283,14 @@ func TestExecutionBoardHTTPStandalone(t *testing.T) {
 	}
 	taskPath := boardAPI + "tasks/" + string(first)
 	answer := taskPath + "/questions/" + string(question.ID) + "/answer"
+	decision := taskPath + "/decisions/" + question.Occurrence.ID
+	answerBody := fmt.Sprintf(`{"answer":"yes","occurrence_id":%q}`, question.Occurrence.ID)
+	if inbox := get(taskPath+"/inbox", alice, nil); inbox.Code != 200 || !strings.Contains(inbox.Body.String(), "Synthetic question body") {
+		t.Fatalf("targeted inbox %d %s", inbox.Code, inbox.Body)
+	}
+	if receipt := get(decision, alice, nil); receipt.Code != 404 {
+		t.Fatalf("unrecorded decision %d %s", receipt.Code, receipt.Body)
+	}
 	if res := write(answer, `{"answer":"yes"}`, boardOrigin, "fixture-answer", alice); res.Code != 404 {
 		t.Fatalf("write flag off %d %s", res.Code, res.Body)
 	}
@@ -281,16 +307,104 @@ func TestExecutionBoardHTTPStandalone(t *testing.T) {
 		{taskPath + "/inputs", `{"text":"fixture"}`, boardOrigin, "fixture-input", reader, 403},
 		{taskPath + "/inputs", `{"text":"fixture"}`, boardOrigin, "fixture-input", alice, 200},
 		{taskPath + "/accept", `{}`, boardOrigin, "fixture-manual", alice, 404},
-		{answer, fmt.Sprintf(`{"answer":"yes","occurrence_id":%q}`, question.Occurrence.ID), boardOrigin, "fixture-answer", alice, 200},
+		{answer, answerBody, boardOrigin, "", alice, 400},
+		{answer, answerBody, "https://wrong.example", "fixture-answer", alice, 403},
+		{answer, fmt.Sprintf(`{"answer":"yes","occurrence_id":%q}`, "occurrence-"+strings.Repeat("a", 64)), boardOrigin, "fixture-stale", alice, 409},
+		{answer, answerBody, boardOrigin, "fixture-answer", alice, 200},
 	} {
 		res := write(test.path, test.body, test.origin, test.key, test.cookie)
 		if res.Code != test.status {
 			t.Errorf("write %s = %d: %s", test.path, res.Code, res.Body)
 		}
 	}
-	if receipt := get(taskPath+"/decisions/"+question.Occurrence.ID, alice, nil); receipt.Code != 200 {
-		t.Fatalf("decision receipt %d %s", receipt.Code, receipt.Body)
+	readDecision := func(res *httptest.ResponseRecorder) ports.DecisionReceipt {
+		t.Helper()
+		var reply ports.Envelope[ports.DecisionReceipt]
+		if err := json.Unmarshal(res.Body.Bytes(), &reply); err != nil || res.Code != 200 || reply.Data == nil ||
+			reply.Data.State != "recorded" || reply.Data.Occurrence.ID != question.Occurrence.ID ||
+			reply.Data.Occurrence.TaskID != first || reply.Data.Actor != "alice" {
+			t.Fatalf("decision receipt %d %s", res.Code, res.Body)
+		}
+		return *reply.Data
 	}
+	recorded := readDecision(get(decision, alice, nil))
+	for _, key := range []string{"fixture-answer", "fixture-answer-replay"} {
+		res := write(answer, answerBody, boardOrigin, key, alice)
+		var reply ports.Envelope[ports.ControlReceipt]
+		var detail struct {
+			Decision ports.DecisionReceipt `json:"decision"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &reply); err != nil || res.Code != 200 || reply.Data == nil ||
+			json.Unmarshal(reply.Data.Detail, &detail) != nil || detail.Decision.ID != recorded.ID ||
+			detail.Decision.RecordedAt != recorded.RecordedAt {
+			t.Fatalf("answer replay %d %s", res.Code, res.Body)
+		}
+	}
+	for key, code := range map[string]ports.ErrorCode{"fixture-answer": ports.ErrRequestConflict, "fixture-different-answer": ports.ErrDecisionConflict} {
+		res := write(answer, strings.Replace(answerBody, "yes", "no", 1), boardOrigin, key, alice)
+		if res.Code != 409 || !strings.Contains(res.Body.String(), string(code)) {
+			t.Fatalf("different answer %d %s", res.Code, res.Body)
+		}
+	}
+	if assigned := boardPage(t, get(boardAPI+"execution-board?assigned_to_me=true", alice, nil)); assigned.AssignedCount != 0 ||
+		len(assigned.Groups) != 0 {
+		t.Fatalf("recorded question is still assigned %+v", assigned)
+	}
+	if res := write(taskPath+"/resume", `{}`, boardOrigin, "fixture-resume", reader); res.Code != 403 {
+		t.Fatalf("resume without control %d %s", res.Code, res.Body)
+	}
+	if res := write(taskPath+"/resume", `{}`, boardOrigin, "fixture-resume", alice); res.Code != 409 ||
+		!strings.Contains(res.Body.String(), string(ports.ErrNotResumable)) {
+		t.Fatalf("resume without a worktree %d %s", res.Code, res.Body)
+	}
+	t.Run("resume_selected_member", func(t *testing.T) {
+		parentDoc := fmt.Appendf(nil, `{"base_commit":%q,"repo_alias":%q,"repo_root":%q,"repo_key":%q,
+			"max_parallel":1,"order":["step"],"parent":{"worker_contract":{"objective":"Synthetic parent","acceptance":[]}},
+			"nodes":[{"id":"step","depends_on":[],"spec":{"worker_contract":{"objective":"Synthetic member","acceptance":[]}}}]}`,
+			strings.Repeat("a", 40), repo.Alias, repo.Root, repo.Key)
+		parent, err := local.Parents.CreateParent(ctx, ports.ParentAdmission{
+			Definition: ports.ParentDefinition{Document: parentDoc},
+			Request: ports.RequestIntent{Caller: ports.Caller{Principal: "alice", Authority: ports.LocalAuthority},
+				Operation: ports.OpSubmit, Key: "fixture-parent", Digest: contract.SHA256(parentDoc)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var state record.Object
+		if err := json.Unmarshal(parent.Document, &state); err != nil {
+			t.Fatal(err)
+		}
+		nodes := record.Get[map[string]record.Object](state, "nodes")
+		if err := nodes["step"].Set("state", "blocked"); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.Set("nodes", nodes); err != nil {
+			t.Fatal(err)
+		}
+		after := parent
+		after.Document, err = json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := local.Parents.SaveTransition(ctx, ports.ParentTransition{Before: parent, After: after}); err != nil {
+			t.Fatal(err)
+		}
+		member := parent.Children[0].Task.ID
+		path := boardAPI + "tasks/" + string(parent.Task.ID)
+		body := fmt.Sprintf(`{"child_task_id":%q}`, member)
+		for range 2 {
+			res := write(path+"/resume", body, boardOrigin, "fixture-member-resume", alice)
+			var reply ports.Envelope[ports.ControlReceipt]
+			if err := json.Unmarshal(res.Body.Bytes(), &reply); err != nil || res.Code != 202 || reply.Data == nil ||
+				reply.Data.State != ports.EffectApplied || reply.Data.Task.ID != member {
+				t.Fatalf("resume member %d %s", res.Code, res.Body)
+			}
+		}
+		got, err := local.Parents.Parent(ctx, parent.Task.ID)
+		if err != nil || got.Children[0].State != "pending" || got.Status != "queued" {
+			t.Fatalf("resume did not update the selected member %+v %v", got, err)
+		}
+	})
 
 	preReload := get(target, alice, nil)
 	store.Swap(cfg)
@@ -299,6 +413,29 @@ func TestExecutionBoardHTTPStandalone(t *testing.T) {
 		t.Fatalf("same payload under new policy generation %d %v", postReload.Code, postReload.Header())
 	}
 	principal := cfg.Principals["alice"]
+	nextQuestion, err := local.Local.OpenQuestion(ctx, ports.Question{TaskID: first, Kind: "clarification", Text: "Revoked synthetic question"}, nil)
+	if err != nil || nextQuestion.Occurrence == nil {
+		t.Fatalf("open question for revocation: %+v %v", nextQuestion, err)
+	}
+	authorized := get(target, alice, nil)
+	if boardPage(t, authorized).AssignedCount != 1 {
+		t.Fatalf("missing question before revocation %s", authorized.Body)
+	}
+	principal.Scopes = map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true}
+	cfg.Principals["alice"] = principal
+	store.Swap(cfg)
+	revoked := get(target, alice, map[string]string{"If-None-Match": authorized.Header().Get("ETag")})
+	if revoked.Code != 200 || boardPage(t, revoked).AssignedCount != 0 || strings.Contains(revoked.Body.String(), nextQuestion.Occurrence.ID) {
+		t.Fatalf("human grant was not removed from board %d %s", revoked.Code, revoked.Body)
+	}
+	for _, endpoint := range []string{taskPath + "/inbox", decision} {
+		if res := get(endpoint, alice, nil); res.Code != 403 {
+			t.Fatalf("revoked read %s %d %s", endpoint, res.Code, res.Body)
+		}
+	}
+	if res := write(answer, answerBody, boardOrigin, "fixture-answer", alice); res.Code != 403 {
+		t.Fatalf("revoked replay %d %s", res.Code, res.Body)
+	}
 	principal.Scopes = map[ports.Scope]bool{ports.ScopeControl: true}
 	cfg.Principals["alice"] = principal
 	store.Swap(cfg)

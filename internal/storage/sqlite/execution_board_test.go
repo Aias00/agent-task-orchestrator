@@ -385,13 +385,14 @@ func TestBoardLocalProjectionProjectsOnlyCurrentMemberObservations(t *testing.T)
 		State: ports.ObservationWitnessed, Detail: record.Document(`{"execution":"exited"}`)}, nil))
 	visible := map[ports.TaskID]ports.TaskBinding{parent.Task.ID: parent.Task, binding.ID: binding}
 	b := ExecutionBoard{Tasks: s, Parents: p, Auth: boardTestAuth{rows: visible, human: true}}
-	page := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{AssignedToMe: true})
-	if len(page.Groups) != 1 || len(page.Groups[0].Members) != 1 || page.AssignedCount != 1 {
-		t.Fatalf("missing member question %+v", page)
+	page := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{})
+	if len(page.Groups) != 1 || len(page.Groups[0].Members) != 1 || page.AssignedCount != 0 {
+		t.Fatalf("prelaunch member cannot record a decision without a run %+v", page)
 	}
 	got := page.Groups[0].Members[0]
-	if got.Generation == nil || *got.Generation != 0 || got.DisplayPhase != ports.PhaseNeedsInput || got.PhaseSince == nil || got.ActiveWorker == nil ||
-		*got.ActiveWorker || len(got.Questions) != 1 || got.Questions[0].OccurrenceID != question.Occurrence.ID {
+	if got.Generation == nil || *got.Generation != 0 || got.ActiveWorker == nil ||
+		*got.ActiveWorker || len(got.Questions) != 0 || question.Occurrence == nil ||
+		!slices.ContainsFunc(got.MissingSources, func(g ports.ActionItemGap) bool { return g.Code == "question_binding_unavailable" }) {
 		t.Fatalf("incorrect member projection %+v", got)
 	}
 	next := r2Next

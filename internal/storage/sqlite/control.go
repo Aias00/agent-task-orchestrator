@@ -216,6 +216,10 @@ func (s *Local) RecordAnswer(ctx context.Context, id ports.TaskID, req ports.Ans
 		if e != nil {
 			return e
 		}
+		if req.OccurrenceID != "" && (t.Stop || t.Summary.State == "completed" || t.Summary.State == "stopped" ||
+			t.Summary.State == "cancelled" || t.Summary.State == "awaiting_acceptance") {
+			return record.Error(ports.ErrStaleRequest)
+		}
 		if (q.Occurrence != nil || q.RunID != nil) && !record.Equal(q.RunID, t.active) {
 			return record.Error(ports.ErrStaleRequest)
 		}

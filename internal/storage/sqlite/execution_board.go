@@ -214,9 +214,6 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 	if project != nil {
 		out.Filters.Projects = append(out.Filters.Projects, *project)
 	}
-	if q.ProjectID != nil && !record.Equal(q.ProjectID, project) {
-		return group, false, nil
-	}
 	members := make(map[string]ports.ExecutionPhaseFacts, len(candidates))
 	authority := make(map[string]ports.ExecutionPhaseFacts, len(candidates))
 	for _, row := range candidates {
@@ -240,6 +237,15 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		title := []rune(f.Title)
 		f.Title = string(title[:min(len(title), 160)])
 		f.AllowedActions = []string{"inspect"}
+		if f.RawStatus == "blocked" || f.RawStatus == "stopped" || f.RawStatus == "waiting_input" {
+			canResume, err := b.boardAllowed(ctx, c, binding, ports.OpResume)
+			if err != nil {
+				return ports.ExecutionCard{}, err
+			}
+			if canResume {
+				f.AllowedActions = append(f.AllowedActions, "resume")
+			}
+		}
 		if len(f.Questions) != 0 {
 			canAnswer, err := b.boardAllowed(ctx, c, binding, ports.OpAnswer)
 			if err != nil {
@@ -336,7 +342,8 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		group.Summary.Passed, group.Summary.ChildCount = execution.ExecutionChildProgress(p.Definition, all)
 	}
 	out.MissingSources = append(out.MissingSources, group.MissingSources...)
-	return group, group.Summary.MatchedCount > 0 && (q.RootTaskID == nil || *q.RootTaskID == root.binding.ID), nil
+	return group, group.Summary.MatchedCount > 0 && (q.RootTaskID == nil || *q.RootTaskID == root.binding.ID) &&
+		(q.ProjectID == nil || record.Equal(q.ProjectID, project)), nil
 }
 
 func boardDependencies(f *ports.ExecutionPhaseFacts, d ports.ChildDefinition, authority, visible map[string]ports.ExecutionPhaseFacts) {

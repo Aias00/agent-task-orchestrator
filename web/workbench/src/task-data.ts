@@ -130,9 +130,17 @@ interface UsagePage {
 
 interface InboxData {
    task_id: string;
+   next_cursor?: number | null;
    requests?: {
-      request_id: string; task_id: string; question: string; occurrence?: { occurrence_id: string; run_id?: string };
+      request_id: string; task_id: string; question: string;
+      occurrence?: { occurrence_id: string; kind: string; task_id: string; question_id: string; run_id?: string; generation?: number };
    }[];
+}
+
+export interface CurrentQuestion {
+   id: string;
+   occurrenceId: string;
+   text: string;
 }
 
 export interface TaskDetail {
@@ -147,7 +155,7 @@ export interface TaskDetail {
    checks?: HostCheck;
    registeredReceipt?: RegisteredReceipt;
    timeline?: Timeline;
-   questions?: { id: string; text: string }[];
+   questions?: CurrentQuestion[];
    unavailable: string[];
 }
 
@@ -200,6 +208,29 @@ function matchesCurrent(card: Card, run?: string | null, generation?: number | n
    return Boolean(run) && run === card.run_id && (generation ?? null) === (card.generation ?? null);
 }
 
+async function readQuestions(data: WorkbenchData, target: Target, card: Card, signal: AbortSignal) {
+   const pending = new Map(card.questions?.filter((ref) => ref.occurrence_id)
+      .map((ref) => [ref.question_id, ref.occurrence_id!]));
+   const questions: CurrentQuestion[] = [];
+   let cursor = 0;
+   while (pending.size) {
+      const page = await data.readTaskData<InboxData>(target, '/inbox', { limit: '100', cursor: String(cursor) }, signal);
+      for (const row of page.requests ?? []) {
+         const o = row.occurrence;
+         if (o?.kind === 'answer' && row.task_id === target.task_id && o.task_id === target.task_id &&
+             o.question_id === row.request_id && (o.run_id ?? null) === (card.run_id ?? null) &&
+             (o.generation ?? null) === (card.generation ?? null) && pending.get(row.request_id) === o.occurrence_id) {
+            pending.delete(row.request_id);
+            questions.push({ id: row.request_id, text: row.question, occurrenceId: o.occurrence_id });
+         }
+      }
+      if (page.next_cursor == null) break;
+      if (!Number.isSafeInteger(page.next_cursor) || page.next_cursor <= cursor) throw new Error('问题分页无效。');
+      cursor = page.next_cursor;
+   }
+   return questions;
+}
+
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false): Promise<TaskDetail> {
    const unavailable: string[] = [];
    const result = await optional(data.readBoard(
@@ -242,13 +273,13 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const inspectManifest = member && (!selectedRun || selectedRun === run);
    const inspectRun = !preview && card.kind !== 'parent' && Boolean(selectedRun);
    const selectedCurrent = Boolean(selectedRun && selectedRun === run);
-   const readQuestions = (!target.run_id || selectedCurrent) && canAppearInInbox(card);
-   const [manifest, usage, check, timeline, inbox] = await Promise.all([
+   const inspectQuestions = (!target.run_id || selectedCurrent) && canAppearInInbox(card);
+   const [manifest, usage, check, timeline, questions] = await Promise.all([
       inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), '交接证据', unavailable) : undefined,
       inspectRun ? optional(readUsage(data, target, signal), 'Token 用量', unavailable) : undefined,
       selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), '宿主检查', unavailable) : undefined,
       inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'Trace', unavailable) : undefined,
-      readQuestions ? optional(data.readTaskData<InboxData>(target, '/inbox', { limit: '20' }, signal), '问题详情', unavailable) : undefined,
+      inspectQuestions ? optional(readQuestions(data, target, card, signal), '问题详情', unavailable) : undefined,
    ]);
    const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
    const receipt = pins?.registered_receipt;
@@ -262,11 +293,6 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    }
    if (run && !runs.has(run)) runs.set(run, { run_id: run });
    if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
-
-   const questions = inbox?.requests?.filter((row) => row.task_id === target.task_id &&
-      (row.occurrence?.run_id ?? null) === (selectedRun ?? null) && card.questions?.some((ref) =>
-         ref.question_id === row.request_id && ref.occurrence_id === row.occurrence?.occurrence_id))
-      .map((row) => ({ id: row.request_id, text: row.question }));
 
    return {
       card, selectedRun, runs: [...runs.values()], usage: usage?.runs?.find((row) => row.run_id === selectedRun),

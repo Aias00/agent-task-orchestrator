@@ -37,13 +37,27 @@ export function readRoute(url: URL, base: string): Route {
       if (value) filters[key] = value;
    }
    const current = section === 'tasks' ? url.searchParams.get('from') : section;
+   const occurrence = url.searchParams.get('occurrence_id');
+   const task = url.searchParams.get('task_id');
+   if ((url.pathname === base || url.pathname === base.slice(0, -1)) && task) {
+      return {
+         view: occurrence ? 'inbox' : 'board', filters: occurrence ? { ...filters, assigned_to_me: true } : filters,
+         target: {
+            root_task_id: url.searchParams.get('root_task_id') || task, task_id: task,
+            ...(occurrence ? { occurrence_id: occurrence } : {}),
+         },
+      };
+   }
    const view = current === 'projects' || current === 'standalone' || current === 'inbox' ? current : 'board';
    if (view === 'inbox' || url.searchParams.get('assigned_to_me') === 'true') filters.assigned_to_me = true;
    if (section === 'tasks' && root && !extra) {
       try {
          const root_task_id = decodeURIComponent(root);
          const run = url.searchParams.get('run');
-         const target = { root_task_id, task_id: child ? decodeURIComponent(child) : root_task_id, run_id: run || undefined };
+         const target = {
+            root_task_id, task_id: child ? decodeURIComponent(child) : root_task_id, run_id: run || undefined,
+            ...(occurrence ? { occurrence_id: occurrence } : {}),
+         };
          return { view, filters, target };
       } catch {
          return { view, filters };
@@ -69,6 +83,7 @@ export function routeHref(base: string, { view, filters, target }: Route) {
       path = base + 'tasks/' + encodeURIComponent(target.root_task_id);
       if (target.task_id !== target.root_task_id) path += '/' + encodeURIComponent(target.task_id);
       if (target.run_id) params.set('run', target.run_id);
+      if (target.occurrence_id) params.set('occurrence_id', target.occurrence_id);
       if (view !== 'board') params.set('from', view);
    }
    const query = params.toString();

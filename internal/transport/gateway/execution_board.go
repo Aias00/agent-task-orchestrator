@@ -7,7 +7,20 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
+
+type boardRequestKey struct{}
+
+// CallBoard keeps the personal workbench's targeted question reads separate
+// from the aggregate inbox and acceptance receipts on the original surfaces.
+func (g *Gateway) CallBoard(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
+	return g.Call(context.WithValue(ctx, boardRequestKey{}, true), caller, op, args)
+}
+
+func boardRequest(ctx context.Context) bool {
+	return ctx.Value(boardRequestKey{}) == true
+}
 
 func (g *Gateway) statusOverview(ctx context.Context, caller ports.Caller, view ports.StatusView, id ports.TaskID) (any, error) {
 	group, err := g.Backend.ExecutionBoard.Group(ctx, caller, id)

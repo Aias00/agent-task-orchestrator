@@ -36,6 +36,15 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	grant := grants.Principals[caller.Principal]
+	if principal, ok := auth.PrincipalFromContext(ctx); ok {
+		// Apply the current HTTP principal's scopes before counting or paging.
+		grant.Scopes = maps.Clone(grant.Scopes)
+		for scope := range grant.Scopes {
+			if !principal.Scopes[scope] {
+				delete(grant.Scopes, scope)
+			}
+		}
+	}
 	if q.Limit < 0 || q.MemberLimit < 0 || q.RootTaskID == nil && q.MemberCursor != "" ||
 		q.RootTaskID != nil && (q.Cursor != "" || !contract.ValidID(string(*q.RootTaskID), "task")) ||
 		len(q.Search) > 512 {
@@ -207,6 +216,9 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 		if group.Summary.WaitingOn == nil && boardWaiting(card.DisplayPhase) {
 			group.Summary.WaitingOn = &ports.ExecutionGroupWait{TaskID: card.TaskID, Phase: card.DisplayPhase,
 				Responsible: card.Responsible, Reason: card.Reason}
+		}
+		if f.query.AssignedToMe && !matched {
+			group.FinalAcceptance = nil
 		}
 	}
 	if root <= after || (!rootMatch && !finalMatch && len(members) == 0 && f.query.RootTaskID == nil) ||

@@ -8,4 +8,5 @@ import './theme.css';
 const { origin } = window.location;
 const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]')?.content;
 const { base, api } = mountPaths(origin, import.meta.url, meta('ato-board-base'), meta('ato-api-base'));
-createRoot(document.getElementById('root')!).render(<Workbench base={base} data={api ? createHTTPData(api) : undefined} />);
+createRoot(document.getElementById('root')!).render(<Workbench base={base} actions={meta('ato-board-actions') === 'true'}
+   data={api ? createHTTPData(api) : undefined} />);

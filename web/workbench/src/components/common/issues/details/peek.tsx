@@ -39,7 +39,7 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
                {loading && <p role="status" className="text-xs">正在读取交接证据…</p>}
                {error && <p role="status" className="text-xs">{error}</p>}
                {detail && <>
-                  <DetailNotices detail={detail} />
+                  <DetailNotices detail={detail} preview />
                   {card.kind !== 'parent' && <>
                      <Handoffs detail={detail} linkFor={linkFor} />
                      {detail.selectedRun && <CheckEvidence detail={detail} />}

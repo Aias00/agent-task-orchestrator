@@ -25,6 +25,7 @@ export interface Target {
    root_task_id: string;
    task_id: string;
    run_id?: string | null;
+   occurrence_id?: string;
 }
 
 export interface Gap {

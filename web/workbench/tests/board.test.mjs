@@ -139,7 +139,8 @@ function mockRead(overrides = {}) {
       trace: timeline,
       inbox: { task_id: root, requests: [
          { task_id: child, request_id: question.question_id, question: 'current question',
-            occurrence: { run_id: run, occurrence_id: question.occurrence_id } },
+            occurrence: { kind: 'answer', task_id: child, question_id: question.question_id, run_id: run, generation: 2,
+               occurrence_id: question.occurrence_id } },
          { task_id: child, request_id: question.question_id, question: 'stale question',
             occurrence: { run_id: oldRun, occurrence_id: 'old-instance' } },
       ] },
@@ -173,7 +174,7 @@ test('targeted member reads keep planned inputs, authorized pins, usage and chec
    assert.equal(detail.executionHandoff.dispatch_event_id, 10);
    assert.equal(detail.registeredReceipt.receipt_id, 'receipt-parent');
    assert.equal(detail.checks.result.diagnostics[0].code, 'CHECK_FAILED');
-   assert.deepEqual(detail.questions, [{ id: question.question_id, text: 'current question' }]);
+   assert.deepEqual(detail.questions, [{ id: question.question_id, occurrenceId: question.occurrence_id, text: 'current question' }]);
    assert.equal(detail.timeline.events[0].evidence_ref.event_id, detail.checks.result.event_id);
    assert.equal(calls.find(({ key }) => key === 'status').url.searchParams.get('child_task_id'), child);
    assert.equal(calls.find(({ key }) => key === 'board').url.searchParams.get('search'), child);
@@ -218,4 +219,50 @@ test('parent preview consumes the cached board projection without fanning out to
    assert.equal(detail.card.title, root);
    assert.equal(detail.card.kind, 'parent');
    assert.deepEqual(calls.map(({ key }) => key), ['board']);
+});
+
+test('notification query links under a mount open the precise task, member and occurrence', () => {
+   const url = new URL(base.slice(0, -1), origin);
+   url.search = new URLSearchParams({ root_task_id: root, task_id: child, occurrence_id: question.occurrence_id });
+   const route = readRoute(url, base);
+   assert.equal(route.view, 'inbox');
+   assert.equal(route.filters.assigned_to_me, true);
+   assert.deepEqual(route.target, { root_task_id: root, task_id: child, occurrence_id: question.occurrence_id });
+   assert.equal(readRoute(new URL(routeHref(base, route), origin), base).target.occurrence_id, question.occurrence_id);
+   url.searchParams.delete('root_task_id');
+   assert.equal(readRoute(url, base).target.root_task_id, child);
+});
+
+test('answer and resume use scoped idempotent writes and the exact question receipt', async () => {
+   const calls = [];
+   const ref = { id: question.question_id, occurrenceId: question.occurrence_id };
+   const receipt = { version: 1, receipt_id: 'decision-fixture', state: 'recorded', occurrence: {
+      task_id: child, occurrence_id: ref.occurrenceId, question_id: ref.id, kind: 'answer',
+   } };
+   const prepared = { Task: { ID: child }, State: 'prepared' };
+   const replies = [
+      envelope(prepared), envelope(receipt),
+      envelope({ ...prepared, State: 'applied', Detail: { decision: receipt } }),
+      envelope(prepared),
+      envelope({ ...receipt, occurrence: { ...receipt.occurrence, task_id: 'other' } }),
+      Response.json({ error: { code: 'DECISION_CONFLICT' } }, { status: 409 }),
+   ];
+   const data = createHTTPData(api, async (path, request) => {
+      calls.push({ url: new URL(path, origin), request });
+      return replies.shift();
+   });
+   assert.equal(await data.answer(target, ref, 'yes', 'answer-key', signal), undefined);
+   assert.deepEqual(await data.readDecision(target, ref, signal), receipt);
+   assert.deepEqual(await data.answer(target, ref, 'yes', 'answer-key', signal), receipt);
+   assert.equal((await data.resume(target, 'resume-key', signal)).State, 'prepared');
+   await assert.rejects(data.readDecision(target, ref, signal), /其他问题/);
+   await assert.rejects(data.answer(target, ref, 'no', 'conflict-key', signal), { status: 409, code: 'DECISION_CONFLICT' });
+   assert.equal(calls[0].url.pathname, api + 'tasks/' + root + '/questions/' + ref.id + '/answer');
+   assert.equal(calls[0].request.headers.get('Idempotency-Key'), 'answer-key');
+   assert.equal(calls[0].request.body, calls[2].request.body);
+   assert.deepEqual(JSON.parse(calls[0].request.body), { child_task_id: child, answer: 'yes', occurrence_id: ref.occurrenceId });
+   assert.equal(calls[1].url.pathname, api + 'tasks/' + root + '/decisions/' + ref.occurrenceId);
+   assert.equal(calls[1].url.searchParams.get('child_task_id'), child);
+   assert.equal(calls[3].request.headers.get('Idempotency-Key'), 'resume-key');
+   assert.deepEqual(JSON.parse(calls[3].request.body), { child_task_id: child });
 });

@@ -9,8 +9,8 @@ interface State {
    error?: string;
 }
 
-export function useTask(data: WorkbenchData | undefined, target: Target | undefined, refreshVersion: number, preview: boolean) {
-   const key = target && JSON.stringify([target.root_task_id, target.task_id, target.run_id, refreshVersion]);
+export function useTask(data: WorkbenchData | undefined, target: Target | undefined, refreshVersion: number, preview: boolean, sequence?: number) {
+   const key = target && JSON.stringify([target.root_task_id, target.task_id, target.run_id, target.occurrence_id, refreshVersion, sequence]);
    const [state, setState] = useState<State>({});
    useEffect(() => {
       if (!data || !target) return;

@@ -28,6 +28,12 @@ node --test web/workbench/tests/board.test.mjs
 
 [`src/task-data.ts`](src/task-data.ts) 按需读取授权目标的状态、输入清单、宿主检查、版本化 Trace 和运行用量。成员请求带 `child_task_id`，运行深链保留筛选和 run。当前问题正文需要与看板摘要的发生实例关联。交接显示计划边、上游登记产物和下游输入绑定。缺少时间或证据的老记录显示为未知或不可用。日志区域使用受限的结构化检查诊断与事件引用。执行卡的阶段由 Go 快照推进。
 
+## 个人待办与答复
+
+“待我处理”和角标使用控制端保存的授权摘要，统计当前可答复的普通问题。打开任务后，工作台用本人会话读取该目标的问题正文。飞书通知的 `task_id`、可选 `root_task_id` 和 `occurrence_id` 定位到任务中的问题。
+
+启用 `execution_board_actions` 后，有 `human` 权限的会话可提交绑定实例的答复。集群接收请求时显示“已提交”，查到决定回执并用原请求键确认答复结果后显示“已落账”。实例冲突时刷新目标和问题。恢复使用 `control` 权限与独立请求键，提交后按实际运行状态刷新。人工验收仍通过原工作台或 CLI 办理。
+
 ## 浏览器 smoke
 
 使用本机已安装的 Playwright Chromium，从仓库根目录运行。将 `ATO_BOARD_PLAYWRIGHT` 指向 Playwright 的 ESM 入口。如浏览器安装在用户缓存中，设置 `PLAYWRIGHT_BROWSERS_PATH` 为其绝对路径。
@@ -38,4 +44,4 @@ PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
   sh scripts/run_go_tests.sh -run '^TestExecutionBoardBrowser$' -v
 ```
 
-测试使用临时 SQLite 数据、临时 HOME 和回环网络上的 Go HTTP 服务，加载仓库发布包，并校验真实登录、父泳道、列表、键盘 Peek、ETag 刷新、深链、运行证据及会话撤销。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。
+测试使用临时 SQLite 数据、临时 HOME 和回环网络上的 Go HTTP 服务，加载仓库发布包，并校验真实登录、父泳道、列表、键盘 Peek、ETag 刷新、运行证据、通知深链答复及会话撤销。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。

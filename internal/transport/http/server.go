@@ -347,7 +347,16 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	case ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
 		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
 	}
-	res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, s.Gateway.Call(ctx, caller, rt.Operation, args))
+	call := s.Gateway.Call
+	if board {
+		call = s.Gateway.CallBoard
+	}
+	res := call(ctx, caller, rt.Operation, args)
+	if res.OK && board && (rt.Operation == ports.OpInbox || rt.Operation == ports.OpDecisionReceipt) &&
+		s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
+		res = envelope.Fail(ports.ErrStaleRequest, "", nil)
+	}
+	res = ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, res)
 	if rt.Operation == ports.OpExecutionBoard && res.OK {
 		status := s.writeExecutionBoard(w, r, caller, args, res, sequence)
 		s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, "")

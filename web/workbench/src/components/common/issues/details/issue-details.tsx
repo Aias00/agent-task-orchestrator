@@ -98,13 +98,13 @@ export function Handoffs({ detail, linkFor }: { detail: TaskDetail; linkFor: (ta
    );
 }
 
-export function DetailNotices({ detail }: { detail: TaskDetail }) {
+export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview?: boolean }) {
    return <>
       {!!detail.unavailable.length && <p role="status" className="text-xs">不可用 {detail.unavailable.join('、')}</p>}
       {!!detail.card.missing_sources?.length && <ul className="text-xs break-all text-muted-foreground" aria-label="观测缺口">
          {detail.card.missing_sources.map((gap, index) => <li key={index}>{gapText(gap)}</li>)}
       </ul>}
-      {!!detail.questions?.length && <section className="space-y-2">
+      {preview && !!detail.questions?.length && <section className="space-y-2">
          <h3 className="text-sm font-medium">当前问题</h3>
          {detail.questions.map(({ id, text }) => <p key={id} className="whitespace-pre-wrap break-words text-sm">{text}</p>)}
       </section>}

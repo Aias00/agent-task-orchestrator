@@ -47,6 +47,7 @@ func TestExecutionBoardBrowser(t *testing.T) {
 
 	repo := ports.Repository{Alias: "fixture", Root: filepath.Join(root, "fixture"), Key: "fixture-repo"}
 	cfg := boardConfig(ports.LocalAuthority)
+	cfg.ExecutionBoardActions = true
 	cfg.Repositories = map[ports.RepoAlias]ports.Repository{repo.Alias: repo}
 	alice := cfg.Principals["alice"]
 	alice.Repos = map[ports.RepoAlias]bool{repo.Alias: true}
@@ -68,6 +69,16 @@ func TestExecutionBoardBrowser(t *testing.T) {
 	taskID := ports.TaskID("task-00000000000000000000000000000001")
 	runID := ports.RunID("run-00000000000000000000000000000001")
 	seedBrowserRun(t, layout.TasksDB, local, taskID, runID, base)
+	questionTask := ports.TaskID("task-00000000000000000000000000000002")
+	spec := json.RawMessage(`{"worker_contract":{"objective":"Synthetic question task","acceptance":[]}}`)
+	_, err = local.Local.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
+		Summary: ports.TaskSummary{Task: ports.TaskBinding{ID: questionTask, Kind: ports.StandaloneTask,
+			Repository: contract.WorkspaceRepository(local.App.WorkspaceDir, "alice", questionTask)}},
+		Spec: ports.FrozenSpec{Document: spec, Base: base, Digest: contract.SHA256(spec)},
+	}})
+	must(err)
+	question, err := local.Local.OpenQuestion(ctx, ports.Question{TaskID: questionTask, Kind: "clarification", Text: "Please answer the synthetic question."}, nil)
+	must(err)
 
 	webRoot, err := filepath.Abs("../../../web/workbench")
 	must(err)
@@ -88,7 +99,8 @@ func TestExecutionBoardBrowser(t *testing.T) {
 	defer cancel()
 	script := filepath.Join(webRoot, "tests", "browser-smoke.mjs")
 	cmd := exec.CommandContext(cmdCtx, "node", script, playwright, origin+boardMount+"/",
-		alice.Token, string(parent.Task.ID), string(parent.Children[1].Task.ID), string(taskID), string(runID))
+		alice.Token, string(parent.Task.ID), string(parent.Children[1].Task.ID), string(taskID), string(runID),
+		string(questionTask), question.Occurrence.ID)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("browser smoke: %v\n%s", err, out)

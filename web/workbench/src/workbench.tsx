@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FolderKanban } from 'lucide-react';
 import { gapText, sameTask, visibleGroups, type Card, type Filters, type Target } from './board-model';
 import { isAccessDenied, type WorkbenchData } from './board-data';
@@ -6,6 +6,7 @@ import { readRoute, routeHref, type Route, type View } from './board-routes';
 import { Board } from './components/common/issues/board';
 import IssueDetails from './components/common/issues/details/issue-details';
 import { Peek } from './components/common/issues/details/peek';
+import { TaskActions } from './components/common/issues/details/task-actions';
 import Header from './components/layout/headers/issues/header';
 import MainLayout from './components/layout/main-layout';
 import { AppSidebar } from './components/layout/sidebar/app-sidebar';
@@ -21,7 +22,7 @@ function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
 }
 
-export function Workbench({ base, data }: { base: string; data?: WorkbenchData }) {
+export function Workbench({ base, data, actions }: { base: string; data?: WorkbenchData; actions: boolean }) {
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
    const [selection, setSelection] = useState<Target>();
@@ -40,8 +41,8 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
       ? { ...page, groups: page.groups.map((lane) => lane.root_task_id === member.root ? memberLane : lane) } : page;
    const groups = visibleGroups(activePage, view);
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
-   const peek = useTask(data, selectedCard ? selection : undefined, refreshVersion, true);
-   const task = useTask(data, target, refreshVersion, false);
+   const peek = useTask(data, selectedCard ? selection : undefined, refreshVersion, true, page?.snapshot_sequence);
+   const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence);
    const heading = target ? '任务详情' : titles[view];
 
    useEffect(() => {
@@ -68,6 +69,10 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
    }
 
    function openPeek(card: Card, trigger: HTMLButtonElement) {
+      if (view === 'inbox') {
+         navigate({ view, filters, target: { root_task_id: card.root_task_id, task_id: card.task_id } }, false);
+         return;
+      }
       peekTrigger.current = trigger;
       setSelection(card);
    }
@@ -117,14 +122,14 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
       setMember(updated.length ? { root, trail: updated } : undefined);
    }
 
-   function onDenied(error: unknown) {
+   const onDenied = useCallback((error: unknown) => {
       if (isAccessDenied(error) && error instanceof Error) setDenied(error.message);
-   }
+   }, []);
 
-   function refresh() {
+   const refresh = useCallback(() => {
       setDenied('');
-      setRefreshVersion(refreshVersion + 1);
-   }
+      setRefreshVersion((version) => version + 1);
+   }, []);
 
    const detail = !denied && !accessDenied ? task.detail : undefined;
    const projects = page?.filters?.projects ?? [];
@@ -152,6 +157,10 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
             {target ? (
                <>
                   {(denied || task.error) && <Status>{denied || task.error}</Status>}
+                  {data && !denied && !accessDenied && <div className="mx-auto w-full max-w-3xl px-4 pt-4 sm:px-8">
+                     <TaskActions key={JSON.stringify(target)} detail={detail} actions={actions} target={target}
+                        data={data} refresh={refresh} onDenied={onDenied} />
+                  </div>}
                   {detail && data ? <IssueDetails key={JSON.stringify([target, refreshVersion])} detail={detail} data={data}
                      target={target} linkFor={linkFor} onDenied={onDenied} />
                      : (task.loading || loading) ? <Status>正在读取任务详情…</Status>
