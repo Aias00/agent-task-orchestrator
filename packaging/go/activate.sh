@@ -186,6 +186,24 @@ uses_launcher() {
     done <<< "$1"
     return 1
 }
+# A single absolute script operand can be reviewed without parsing shell
+# semantics. Require the same idle job record and script bytes at discovery.
+reviewed_shell_job() {
+    local record=$1 target=$2 program=$3 args=$4 script origin script_hash fingerprint
+    [[ $program == /bin/sh && ${args%%$'\n'*} == "$program" && $args == *$'\n'* ]] || return 1
+    script=${args#*$'\n'}
+    origin=$(agent_field "$record" path)
+    [[ $origin == /* && $script == /* && ! $script =~ [[:cntrl:]] &&
+        -f $script && ! -L $script && $(agent_field "$record" state) == 'not running' &&
+        -z $(agent_field "$record" pid) ]] || return 1
+    script_hash=$(/usr/bin/shasum -a 256 < "$script") || return 1
+    fingerprint=$(printf '%s\n%s\n%s\n' "$target" "$script_hash" "$record" | /usr/bin/shasum -a 256) || return 1
+    fingerprint=${fingerprint%% *}
+    if [[ ${ATO_UPGRADE_REVIEWED_SHELL_SHA256:-} == "$fingerprint" ]]; then return 0; fi
+    printf 'ATO upgrade: review launchctl print %s and script %s before retrying with ATO_UPGRADE_REVIEWED_SHELL_SHA256=%s\n' \
+        "$target" "$script" "$fingerprint" >&2
+    return 1
+}
 # 0: a known launcher, 1: unrelated, 2: executable location unresolved.
 loaded_launcher() {
     local program args arg workdir
@@ -208,9 +226,10 @@ loaded_launcher() {
     fi
     case $agent_command_path in
         */ato_macos_volume_gate.sh|*/env|*/sh|*/bash|*/zsh)
-            # Arguments can identify an exact launcher. Other shell command
-            # strings and nested wrappers cannot be attributed without execution.
+            # Positive launcher evidence takes precedence over operator review.
+            if same_launcher "$agent_command_path" || pinned_only "$agent_command_path"; then return 0; fi
             uses_launcher "$args" && return 0
+            if [[ $program == "$agent_command_path" ]] && reviewed_shell_job "$1" "$2" "$program" "$args"; then return 1; fi
             return 2 ;;
     esac
     case $agent_command_path in
@@ -263,7 +282,7 @@ inspect_agent_origin() {
                 continue
             fi
         fi
-        if loaded_launcher "$record"; then
+        if loaded_launcher "$record" "$domain/$label"; then
             if [[ $origin == /* && ( $origin == "$file" || $origin -ef $file ) ]]; then
                 if [[ -z $declared_label ]]; then
                     die "loaded $label uses this launcher but $file has no usable label; restore its plist before upgrading"
@@ -350,7 +369,7 @@ add_agent() {
         die "cannot query $domain/$label; verify the login domain and loaded jobs"
     fi
     if (( ! explicit && ! relevant )); then
-        if loaded_launcher "$record"; then
+        if loaded_launcher "$record" "$domain/$label"; then
             die "loaded $label uses this launcher but $file has changed; reconcile it before upgrading"
         elif [[ $? == 2 ]]; then
             die "cannot establish whether loaded $label uses this launcher; reconcile it before upgrading"

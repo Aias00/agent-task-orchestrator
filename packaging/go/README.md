@@ -48,6 +48,8 @@ bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$
 
 默认检查当前用户的 `~/Library/LaunchAgents` 和当前 systemd 用户管理器中的活动 unit。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加核验对象。切换器核对默认 HOME、服务配置和加载状态中的 `ATO_HOME`。macOS 支持直接启动和带字面量环境赋值的 `/usr/bin/env`；对原来运行的持续型 job，至多观察约十秒，要求同一 PID 与启动时间连续稳定约两秒。原来已加载的按需 job 可以恢复到等待。Linux 对直接运行的 unit 还核对现有主进程的可执行文件和环境。遇到持有同一启动路径的另一实例、固定发行路径或无法核实的包装脚本、`EnvironmentFile` 和执行环境覆盖时，先独立排空、卸载这些服务，再按已核实配置切换。系统级服务、其他账号、容器和集群按[运行手册](../../docs/go/operator/go-release.md)停写与切换。
 
+对于仅以 `/bin/sh /绝对路径/脚本` 启动的空闲 LaunchAgent，安装器可能在报错时给出 `ATO_UPGRADE_REVIEWED_SHELL_SHA256`。先用 `launchctl print gui/$(id -u)/任务标签` 核对已加载配置，并检查脚本与其依赖，确认该任务不会使用待升级的启动器。随后仅为本次安装命令设置报错给出的变量和值。指纹绑定已加载记录与脚本内容，其中任一变化都需重新核对。无法确认时，先按上文排空、卸载任务。该方式仍执行实例运行状态和未解决工作检查。
+
 Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总线不可用时，先恢复查询能力。独立核实当前账号没有运行或待自动重启的服务使用这些启动路径后，可以传 `--no-services` 记录这项确认。查询成功时切换器仍检查已发现的服务。没有旧启动文件、状态或显式服务的首次安装可在无总线环境进行。
 
 源码安装可加 `--skills-dir DIR`。切换器在关闭准入前暂存控制器的 templates 和 scripts，升级时清理旧包的 SKILL.md 和 references，保留其他用户文件。目标与源是同一目录时沿用该目录。

@@ -96,8 +96,18 @@ case $1 in
 getenv)
     case $2 in HOME) echo "$HOME";; ATO_HOME) [[ ! -f $CASE/domain-state ]] || cat "$CASE/domain-state";; esac ;;
 print)
+    if [[ $2 == */org.aias.mac-dev-data ]]; then
+        if [[ -f $CASE/volume-record ]]; then cat "$CASE/volume-record"; exit 0; fi
+        echo 'Could not find service "org.aias.mac-dev-data" in domain' >&2
+        exit 113
+    fi
+    if [[ $2 == gui/*/* && $2 != */test.ato ]]; then
+        echo 'Could not find specified service' >&2
+        exit 113
+    fi
     if [[ $2 != */test.ato ]]; then
         printf 'gui = {\n\tservices = {\n'
+        if [[ -f $CASE/volume-record ]]; then printf '\t\t- 0 org.aias.mac-dev-data\n'; fi
         if [[ -f $CASE/agent ]]; then
             pid=-
             if [[ -f $CASE/agent-pid ]]; then pid=$(cat "$CASE/agent-pid"); fi
@@ -353,6 +363,72 @@ new_case launchd-default-mismatch Darwin
 agent true
 expect_fail activate
 untouched
+for discovery in label origin; do
+    new_case "launchd-volume-$discovery" Darwin
+    volume_plist=$HOME/Library/LaunchAgents/volume.plist
+    volume_script="$CASE/MacDevData scripts/MacDevData/mount.sh"
+    mkdir -p "${volume_script%/*}" "$CASE/volume-tools"
+    for utility in mount grep diskutil plutil hdiutil; do
+        printf '#!/bin/sh\ntouch "$CASE/volume-executed"\nexit 1\n' > "$CASE/volume-tools/$utility"
+        chmod +x "$CASE/volume-tools/$utility"
+    done
+    cat > "$volume_script" <<SH
+#!/bin/sh
+if ! "$CASE/volume-tools/mount" | "$CASE/volume-tools/grep" -q '/Volumes/MacDevData'; then
+    "$CASE/volume-tools/diskutil" list
+    "$CASE/volume-tools/plutil" -lint "$CASE/volume.plist"
+    "$CASE/volume-tools/hdiutil" attach "$CASE/Mac Dev Data.dmg"
+fi
+SH
+    label=org.aias.mac-dev-data
+    if [[ $discovery == origin ]]; then label=org.aias.renamed; fi
+    jq -n --arg label "$label" --arg script "$volume_script" \
+        '{Label:$label,ProgramArguments:["/bin/sh",$script]}' > "$volume_plist"
+    printf 'gui/org.aias.mac-dev-data = {\n\tpath = %s\n\tprogram = /bin/sh\n\targuments = {\n\t\t/bin/sh\n\t\t%s\n\t}\n\tstate = not running\n}\n' \
+        "$volume_plist" "$volume_script" > "$CASE/volume-record"
+    expect_fail activate 2>"$CASE/error"
+    case $discovery in
+        label) grep -Fq 'cannot establish whether loaded org.aias.mac-dev-data uses this launcher' "$CASE/error" ;;
+        origin) grep -Fq 'belongs to a loaded ATO LaunchAgent' "$CASE/error" ;;
+    esac
+    untouched
+    review=$(sed -n 's/.*ATO_UPGRADE_REVIEWED_SHELL_SHA256=//p' "$CASE/error")
+    [[ $review =~ ^[0-9a-f]{64}$ ]]
+    export ATO_UPGRADE_REVIEWED_SHELL_SHA256=$review
+    cp "$volume_script" "$CASE/script-original"
+    printf '\nexec "%s" serve\n' "$CASE/bin/ato" >> "$volume_script"
+    expect_fail activate
+    untouched
+    cp "$CASE/script-original" "$volume_script"
+    cp "$CASE/volume-record" "$CASE/record-original"
+    sed 's/state = not running/state = running/' "$CASE/record-original" > "$CASE/volume-record"
+    expect_fail activate
+    untouched
+    cp "$CASE/record-original" "$CASE/volume-record"
+    for launcher in "$CASE/bin/ato" "$root/old/ato" "$CASE/release-alias"; do
+        ln -sf "$root/old/ato" "$CASE/release-alias"
+        printf 'gui/org.aias.mac-dev-data = {\n\tpath = %s\n\tprogram = /bin/sh\n\targuments = {\n\t\t/bin/sh\n\t\t%s\n\t}\n\tstate = not running\n}\n' \
+            "$volume_plist" "$launcher" > "$CASE/volume-record"
+        expect_fail activate 2>"$CASE/error"
+        grep -Fq 'uses this launcher but' "$CASE/error"
+        untouched
+    done
+    printf 'gui/org.aias.mac-dev-data = {\n\tpath = %s\n\tprogram = /bin/sh\n\targuments = {\n\t\t/bin/sh\n\t\t-c\n\t\texec ato serve\n\t}\n\tstate = not running\n}\n' \
+        "$volume_plist" > "$CASE/volume-record"
+    expect_fail activate 2>"$CASE/error"
+    if grep -Fq 'ATO_UPGRADE_REVIEWED_SHELL_SHA256=' "$CASE/error"; then exit 1; fi
+    untouched
+    cp "$CASE/record-original" "$CASE/volume-record"
+    touch "$FIXTURE_STATE/unresolved"
+    expect_fail activate
+    untouched
+    rm "$FIXTURE_STATE/unresolved"
+    activate
+    pair new
+    [[ ! -e $CASE/service-log && ! -e $CASE/volume-executed ]]
+    clean
+    unset ATO_UPGRADE_REVIEWED_SHELL_SHA256
+done
 new_case launchd-wrapper-mismatch Darwin
 agent true "$ATO_HOME" "$CASE/other"
 expect_fail activate --launch-agent "$plist"
