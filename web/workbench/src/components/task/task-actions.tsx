@@ -191,7 +191,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
       {conflict && <p role="alert" className="rounded border border-amber-500/50 p-2 text-sm">{t('reviewConflict')}</p>}
       {conflict && typeof receipt === 'object' && <p role="status" className="text-sm">{t('answerConflictReceipt', { receipt: receipt.id })}</p>}
       {conflict && receipt === 'checking' && <p role="status" className="text-sm">{t('checkingQuestionReceipt')}</p>}
-      {conflict && receipt === 'unavailable' && <Button type="button" size="xs" variant="outline" onClick={() => {
+      {conflict && receipt === 'unavailable' && <Button disabled={!ready} type="button" size="xs" variant="outline" onClick={() => {
          setReceipt('checking');
          refresh();
       }}>{t('retryReceiptLookup')}</Button>}
@@ -202,7 +202,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied, re
             retain(question);
             setText(event.target.value);
          }} required readOnly={!current || typeof receipt === 'object'}
-            disabled={busy} maxLength={8192} className="w-full rounded border bg-background p-2 text-sm" />
+            disabled={busy || !ready} maxLength={8192} className="w-full rounded border bg-background p-2 text-sm" />
          {current && <Button size="xs" disabled={busy || !canConfirm || !valid}>{t(conflict ? 'confirmAgain' : current.resumeBinding ? 'continueReview' : 'submitAnswer')}</Button>}
       </>}
       {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy || !canRetry}>{t('retryRequest')}</Button>}
@@ -300,12 +300,14 @@ function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 't
    return <p role="status" className="text-sm">{t(message)}</p>;
 }
 
-export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJumpToInput, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; canControl?: boolean; canAnswer?: boolean; ready: boolean; onJumpToInput?: () => void }) {
+export function TaskActions({ detail, actions, canControl, canAnswer, answerVersion, ready, onJumpToInput, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean; canControl?: boolean; canAnswer?: boolean; answerVersion?: number; ready: boolean; onJumpToInput?: () => void }) {
    const { t, formatNotice } = useLocale();
    const controlAllowed = canControl ?? actions;
    const answerAllowed = canAnswer ?? actions;
-   const [retained, setRetained] = useState<QuestionRef[]>([]);
-   const questions = detail?.questions ?? [];
+   const [drafts, setDrafts] = useState<{ version?: number; refs: QuestionRef[] }>();
+   const retained = answerAllowed && drafts?.version === answerVersion ? drafts?.refs ?? [] : [];
+   useEffect(() => { if (!answerAllowed) setDrafts(undefined); }, [answerAllowed]);
+   const questions = answerAllowed ? detail?.questions ?? [] : [];
    const selected = props.target.occurrence_id;
    const known = new Map(retained.map((ref) => [ref.occurrenceId, ref]));
    for (const question of questions) if (!known.has(question.occurrenceId)) known.set(question.occurrenceId, question);
@@ -314,7 +316,7 @@ export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJ
    useEffect(() => {
       if (reveal) focus.current?.focus();
    }, [reveal, selected]);
-   const oldLink = detail && selected && !known.has(selected);
+   const oldLink = answerAllowed && detail && selected && !known.has(selected);
    const [stopState, setStopState] = useState<'busy' | 'done' | 'error'>();
    const [stopError, setStopError] = useState<Notice>();
    const stopKey = useRef('');
@@ -357,7 +359,10 @@ export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJ
          {controlAllowed && <Resume {...props} detail={detail} ready={ready} />}
          {canAddInput && <Button size="xs" variant="outline" onClick={() => {
             onJumpToInput?.();
-            requestAnimationFrame(() => document.getElementById('input-' + props.target.task_id)?.focus());
+            const id = 'input-' + props.target.task_id;
+            const input = document.getElementById(id);
+            if (input) input.focus();
+            else requestAnimationFrame(() => document.getElementById(id)?.focus());
          }}>
             {t('supplementalInput')}
          </Button>}
@@ -372,12 +377,15 @@ export function TaskActions({ detail, actions, canControl, canAnswer, ready, onJ
             ? Boolean(current.resumeBinding)
             : card.allowed_actions?.includes('resume') && !card.questions?.some((ref) => ref.occurrence_id !== question.occurrenceId));
          const focused = selected === question.occurrenceId;
-         return <div key={question.occurrenceId} ref={focused ? focus : undefined} tabIndex={focused ? -1 : undefined}
+         return <div key={JSON.stringify([question.occurrenceId, answerVersion])} ref={focused ? focus : undefined} tabIndex={focused ? -1 : undefined}
             className={focused ? 'rounded border p-3' : undefined}>
-            {answerAllowed ? <Answer {...props} question={question} current={current} ready={ready} canResumeReview={Boolean(canResumeReview)}
-               retain={({ id, occurrenceId, runId, generation }) => setRetained((prior) => prior.some((q) => q.occurrenceId === occurrenceId)
-                  ? prior : [...prior, { id, occurrenceId, runId, generation }])} />
-               : <p className="whitespace-pre-wrap break-words text-sm">{current?.text}</p>}
+            <Answer {...props} question={question} current={current} ready={ready} canResumeReview={Boolean(canResumeReview)}
+               retain={({ id, occurrenceId, runId, generation }) => setDrafts((prior) => {
+                  const refs = prior?.version === answerVersion ? prior?.refs ?? [] : [];
+                  return refs.some((q) => q.occurrenceId === occurrenceId) ? prior : {
+                     version: answerVersion, refs: [...refs, { id, occurrenceId, runId, generation }],
+                  };
+               })} />
          </div>;
       })}
    </section>;

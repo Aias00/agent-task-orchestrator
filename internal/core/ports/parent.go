@@ -97,6 +97,8 @@ type ChildSnapshot struct {
 }
 
 type ParentSnapshot struct {
+	// Mirror marks a worker's retained controller snapshot, including its members.
+	Mirror     bool                          `json:"-"`
 	Graph      []GraphRevision               `json:"-"`
 	Activity   *ParentActivitySummary        `json:"-"`
 	CreatedAt  *time.Time                    `json:"-"`

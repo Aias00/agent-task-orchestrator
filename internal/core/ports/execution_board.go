@@ -321,6 +321,7 @@ type ExecutionBoardInsights struct {
 }
 
 type ExecutionBoardSnapshot struct {
+	ViewDigest     SHA256
 	Sequence       Revision
 	Groups         []ExecutionBoardGroupSnapshot
 	NextCursor     *string
@@ -331,6 +332,7 @@ type ExecutionBoardSnapshot struct {
 }
 
 type ExecutionBoardPage struct {
+	ViewDigest     SHA256                  `json:"authority_view,omitempty"`
 	Sequence       Revision                `json:"snapshot_sequence"`
 	Groups         []ExecutionBoardGroup   `json:"groups"`
 	NextCursor     *string                 `json:"next_cursor"`

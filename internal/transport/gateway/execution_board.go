@@ -3,9 +3,9 @@ package gateway
 import (
 	"context"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -16,6 +16,8 @@ type boardRequestKey struct{}
 // CallBoard keeps the personal workbench's targeted question reads separate
 // from the aggregate inbox and acceptance receipts on the original surfaces.
 func (g *Gateway) CallBoard(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
+	p, _ := auth.PrincipalFromContext(ctx)
+	ctx = auth.WithBoardAccess(ctx, p.BoardAccess())
 	return g.Call(context.WithValue(ctx, boardRequestKey{}, true), caller, op, args)
 }
 

@@ -40,6 +40,7 @@ interface GitHubSyncResult {
 }
 
 export interface BoardCapabilities {
+   task_sources?: string[];
    can_act: boolean;
    can_submit: boolean;
    can_control: boolean;
@@ -47,6 +48,7 @@ export interface BoardCapabilities {
 }
 
 export interface BoardQuery {
+   source?: string;
    cursor?: string;
    root?: string;
    memberCursor?: string;
@@ -54,6 +56,7 @@ export interface BoardQuery {
 }
 
 interface WireGroup {
+   task_source?: string;
    project_id: string | null;
    root: Card;
    root_matched?: boolean;
@@ -92,8 +95,33 @@ export class BoardRequestError extends WorkbenchError {
    }
 }
 
-export function isAccessDenied(error: unknown) {
+export function isAccessDenied(error: unknown): error is BoardRequestError {
    return error instanceof BoardRequestError && [401, 403, 404].includes(error.status);
+}
+
+// The aggregate, member continuations and details have independent polling
+// clocks but share the same session. Retire their validators and in-flight
+// requests synchronously, before a delayed success or 304 can publish.
+// Null names the native authority when the registry has no local alias.
+type Revoke = (error: BoardRequestError, source?: string | null) => void;
+const readers = new WeakMap<WorkbenchData, Set<Revoke>>();
+
+export function boardAccessAffected(data: WorkbenchData, source: string | undefined, owner?: string | null) {
+   const local = data.localTaskSource?.() ?? null;
+   return owner === undefined || source === 'all' || (source ?? local) === (owner ?? local);
+}
+
+export function watchBoardAccess(data: WorkbenchData, revoke: Revoke) {
+   let active = readers.get(data);
+   if (!active) readers.set(data, active = new Set());
+   active.add(revoke);
+   return () => { active.delete(revoke); };
+}
+
+export function invalidateBoardAccess(data: WorkbenchData, error: unknown, source?: string) {
+   if (!isAccessDenied(error)) return;
+   const owner = error.status === 401 || source === 'all' ? undefined : source ?? null;
+   for (const revoke of readers.get(data) ?? []) revoke(error, owner);
 }
 
 const issueConflictCodes = new Set([
@@ -196,6 +224,10 @@ export function normalizeBoard(wire: WirePage): BoardPage {
    }
    const options = (ids: string[] | null) => (ids ?? []).map((id) => ({ id, label: id }));
    return {
+      ...(wire.sources && {
+         sources: wire.sources, source_errors: wire.source_errors, node_sources: wire.node_sources,
+         partial: wire.partial, view_digest: wire.view_digest,
+      }),
       snapshot_sequence: wire.snapshot_sequence,
       assigned_count: wire.assigned_count,
       next_cursor: wire.next_cursor,
@@ -208,15 +240,22 @@ export function normalizeBoard(wire: WirePage): BoardPage {
          nodes: options(wire.filters.nodes),
       },
       groups: wire.groups.map((group) => {
-         const card = (source: Card) => ({
-            ...source,
-            title: source.title || source.child_key || source.task_id,
-            project_id: group.project_id,
-         });
+         const card = (source: Card) => {
+            const id = group.root.task_source;
+            if (group.task_source && group.task_source !== id || source.task_source && source.task_source !== id ||
+                source.task_ref && source.task_ref !== id + ':' + source.task_id ||
+                source.root_task_ref && source.root_task_ref !== id + ':' + group.root.task_id) throw new WorkbenchError('wrongTask');
+            return {
+               ...source, ...(id && { task_source: id, task_ref: id + ':' + source.task_id }),
+               title: source.title || source.child_key || source.task_id,
+               project_id: group.project_id,
+            };
+         };
          const root = card(group.root);
          const parent = root.kind === 'parent';
          const members = group.final_acceptance ? [...group.members, group.final_acceptance] : group.members;
          return {
+            ...(root.task_source && { task_source: root.task_source, root_task_ref: root.task_ref }),
             root_task_id: root.task_id, title: root.title, root, kind: parent ? 'parent' : 'standalone',
             root_matched: group.root_matched ?? true,
             cards: parent ? members.map(card) : [root],
@@ -227,13 +266,64 @@ export function normalizeBoard(wire: WirePage): BoardPage {
    };
 }
 
+// A digest identifies a view, not its position in the refresh order.
+// The hook admits only the latest request before comparing view sequences.
 export function preferBoardPage(previous: BoardPage | undefined, incoming: BoardPage) {
-   return !previous || incoming.snapshot_sequence >= previous.snapshot_sequence;
+   return !previous || previous.view_digest !== incoming.view_digest || incoming.snapshot_sequence >= previous.snapshot_sequence;
 }
 
 type TaskReadPath = '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
 
-export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
+export function createHTTPData(apiBase: string, transport: typeof fetch = fetch, session?: string, onSessionEnd?: () => void) {
+   // A page is bound to one authenticated login, including background receipt
+   // reads and retries. Never adopt another login from a later response.
+   const lifetime = new AbortController();
+   async function request(url: string, init: RequestInit & { headers: Headers; signal: AbortSignal }) {
+      if (!session) return transport(url, init);
+      const header = 'ATO-Board-Session';
+      if (lifetime.signal.aborted) throw new BoardRequestError(401);
+      init.headers.set(header, session);
+      const signal = AbortSignal.any([init.signal, lifetime.signal]);
+      const result = await transport(url, { ...init, signal });
+      const actual = result.headers.get(header);
+      if (result.status === 401 || (actual !== null || result.ok || result.status === 304) && actual !== session) {
+         lifetime.abort();
+         onSessionEnd?.();
+         throw new BoardRequestError(401);
+      }
+      signal.throwIfAborted();
+      return result;
+   }
+   // Keep the authority on every detail request, including independent
+   // activity refreshes and child links. Native IDs remain receipt bindings.
+   let localSource: string | undefined;
+   let canAnswer: boolean | undefined;
+   let capabilityRequest = 0;
+   let appliedCapabilities = 0;
+   const capabilityListeners = new Set<(caps: BoardCapabilities) => void>();
+   let decisionAccess = new AbortController();
+   function publishCapabilities(caps: BoardCapabilities, version: number, signal: AbortSignal) {
+      if (signal.aborted || version < appliedCapabilities) return;
+      appliedCapabilities = version;
+      if (caps.can_answer) {
+         if (decisionAccess.signal.aborted) decisionAccess = new AbortController();
+      } else {
+         decisionAccess.abort();
+      }
+      localSource = caps.task_sources?.[0];
+      canAnswer = caps.can_answer;
+      for (const listener of capabilityListeners) listener(caps);
+   }
+   function decisionSignal(signal: AbortSignal) {
+      if (lifetime.signal.aborted) throw new BoardRequestError(401);
+      if (decisionAccess.signal.aborted) throw new BoardRequestError(403);
+      return AbortSignal.any([signal, decisionAccess.signal]);
+   }
+   function readSelectors(target: Target, query: Record<string, string> = {}) {
+      const params = new URLSearchParams({ ...query, ...childSelector(target) });
+      if (target.task_source) params.set('source', target.task_source);
+      return params;
+   }
    const taskPath = (target: Target) => 'tasks/' + encodeURIComponent(target.root_task_id);
    const childSelector = (target: Target): Record<string, string> =>
       target.task_id !== target.root_task_id ? { child_task_id: target.task_id } : {};
@@ -254,7 +344,16 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
       }));
    }
 
+   function requireNative(target: Target) {
+      if (target.task_source && target.task_source !== localSource) throw new WorkbenchError('wrongTask');
+   }
+
+   function verifyAuthority(value: { task_source?: string }, target: Target) {
+      if (value.task_source !== target.task_source) throw new WorkbenchError('wrongTask');
+   }
+
    async function control(target: Target, path: string, body: object, key: string, signal: AbortSignal) {
+      requireNative(target);
       const receipt = await post<ControlReceipt>(taskPath(target) + path, { ...childSelector(target), ...body }, signal, key);
       if (receipt.Task?.ID !== target.task_id || !['prepared', 'applied'].includes(receipt.State)) {
          throw new WorkbenchError('invalidControlResult');
@@ -262,13 +361,14 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
       return receipt;
    }
 
-   async function readTaskData<T extends { task_id?: string }>(
+   async function readTaskData<T extends { task_id?: string; task_source?: string }>(
       target: Target, path: TaskReadPath,
       query: Record<string, string>, signal: AbortSignal,
    ): Promise<T> {
-      const params = new URLSearchParams({ ...query, ...childSelector(target) });
+      const params = readSelectors(target, query);
       const response = await get(taskPath(target) + path, params, new Headers({ Accept: 'application/json' }), signal);
       const data = await unwrap<T>(response);
+      verifyAuthority(data, target);
       if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new WorkbenchError('wrongTask');
       return data;
    }
@@ -281,6 +381,12 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    }
 
    return {
+      sessionBound: Boolean(session),
+      localTaskSource: () => localSource,
+      watchCapabilities(listener: (caps: BoardCapabilities) => void) {
+         capabilityListeners.add(listener);
+         return () => { capabilityListeners.delete(listener); };
+      },
       async readBrief(expand: boolean, signal: AbortSignal) {
          const brief = await readProjection<Brief>('brief', expand ? { expand: 'true' } : {}, signal);
          if (!Array.isArray(brief.tasks)) throw new WorkbenchError('projectionUnavailable');
@@ -314,11 +420,26 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          }
          return event;
       },
+      canReadQuestions(target: Target) {
+         return canAnswer ?? !target.task_source;
+      },
       async readCapabilities(signal: AbortSignal) {
-         return unwrap<BoardCapabilities>(await get('board/capabilities', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
+         const version = ++capabilityRequest;
+         try {
+            const caps = await unwrap<BoardCapabilities>(await get('board/capabilities', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
+            if (typeof caps.can_answer === 'boolean') publishCapabilities(caps, version, signal);
+            return caps;
+         } catch (error) {
+            if (isAccessDenied(error) && error.status !== 404) {
+               publishCapabilities({ can_act: false, can_control: false, can_answer: false, can_submit: false }, version, signal);
+            }
+            throw error;
+         }
       },
       async readBoard(filters: Filters, query: BoardQuery, etag: string | undefined, signal: AbortSignal): Promise<BoardResult> {
          const params = filterParams(filters);
+         const authority = query.source ?? filters.board_source;
+         if (authority) params.set('source', authority);
          if (query.cursor) params.set('cursor', query.cursor);
          if (query.root) params.set('root_task_id', query.root);
          if (query.memberCursor) params.set('member_cursor', query.memberCursor);
@@ -327,13 +448,25 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          if (etag) headers.set('If-None-Match', etag);
          const result = await get('execution-board', params, headers, signal);
          if (result.status === 304 && etag) return { notModified: true };
-         return { page: normalizeBoard(await unwrap<WirePage>(result)), etag: result.headers.get('ETag') ?? undefined };
+         const page = normalizeBoard(await unwrap<WirePage>(result));
+         // An older native reader may return a full page for a targeted
+         // read. Select only the requested root before projecting its members.
+         if (query.root && page.groups.length) {
+            page.groups = page.groups.filter(lane => lane.root_task_id === query.root);
+            if (!page.groups.length) throw new WorkbenchError('wrongTask');
+         }
+         if (page.groups.some(lane => (authority === 'all' ? !lane.task_source : lane.task_source !== authority) ||
+            lane.cards.some(card => card.task_source !== lane.task_source || card.root_task_id !== lane.root_task_id))) {
+            throw new WorkbenchError('wrongTask');
+         }
+         return { page, etag: result.headers.get('ETag') ?? undefined };
       },
       readTaskData,
       async readInputReceipts(target: Target, signal: AbortSignal, cursor?: number) {
-         const params = new URLSearchParams({ details: 'true', ...childSelector(target) });
+         const params = readSelectors(target, { details: 'true' });
          if (cursor != null) params.set('cursor', String(cursor));
-         const result = await unwrap<InputReceiptSurface>(await get(taskPath(target) + '/surface', params, new Headers({ Accept: 'application/json' }), signal));
+         const result = await unwrap<InputReceiptSurface & { task_source?: string }>(await get(taskPath(target) + '/surface', params, new Headers({ Accept: 'application/json' }), signal));
+         verifyAuthority(result, target);
          if (result.task?.task_id !== target.task_id) throw new WorkbenchError('wrongTask');
          return result;
       },
@@ -341,16 +474,21 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return unwrap<NodeInventory>(await get('nodes', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
       },
       activityStream(target: Target) {
-         const query = new URLSearchParams(childSelector(target)).toString();
+         const params = readSelectors(target);
+         if (session) params.set('board_session', session);
+         const query = params.toString();
          return apiBase + taskPath(target) + '/activity/stream' + (query ? '?' + query : '');
       },
       async readActivity(target: Target, after: string, signal: AbortSignal) {
-         const params = new URLSearchParams(childSelector(target));
+         const params = readSelectors(target);
          if (after) params.set('after_cursor', after);
-         return unwrap<ActivityPage>(await get(taskPath(target) + '/activity', params, new Headers({ Accept: 'application/json' }), signal));
+         const result = await unwrap<ActivityPage>(await get(taskPath(target) + '/activity', params, new Headers({ Accept: 'application/json' }), signal));
+         verifyAuthority(result, target);
+         if (target.task_source && result.task_id !== target.task_id) throw new WorkbenchError('wrongTask');
+         return result;
       },
       taskReadHref(target: Target, path: TaskReadPath, query: Record<string, string> = {}) {
-         const params = new URLSearchParams({ ...query, ...childSelector(target) }).toString();
+         const params = readSelectors(target, query).toString();
          return apiBase + taskPath(target) + path + (params ? '?' + params : '');
       },
       async readViews(project: string, signal: AbortSignal, cursor?: string) {
@@ -380,6 +518,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return readTaskData<InputPage>(target, '/inputs', { limit: '20', ...(cursor != null && { cursor: String(cursor) }) }, signal);
       },
       async addInput(target: Target, body: { text?: string; withdraw_input_id?: string; supersedes_input_id?: string }, key: string, signal: AbortSignal) {
+         requireNative(target);
          const record = await post<{ TaskID: string; ID: string; Revision: number }>(
             taskPath(target) + '/inputs', { ...childSelector(target), ...body }, signal, key);
          if (record.TaskID !== target.task_id || !record.ID || !Number.isSafeInteger(record.Revision) || record.Revision < 1) {
@@ -392,8 +531,10 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
             { section: 'usage', limit: '20', ...(cursor != null && { cursor: String(cursor) }) }, signal);
       },
       async answer(target: Target, question: QuestionRef, answer: string, key: string, signal: AbortSignal) {
+         signal = decisionSignal(signal);
          const receipt = await control(target, '/questions/' + encodeURIComponent(question.id) + '/answer',
             { answer, occurrence_id: question.occurrenceId }, key, signal);
+         signal.throwIfAborted();
          if (receipt.State === 'prepared') return undefined;
          if (!receipt.Detail?.decision) throw new WorkbenchError('missingDecision');
          return {
@@ -402,9 +543,13 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          };
       },
       async readDecision(target: Target, question: DecisionLookup, signal: AbortSignal) {
+         requireNative(target);
+         signal = decisionSignal(signal);
          const response = await get(taskPath(target) + '/decisions/' + encodeURIComponent(question.occurrenceId),
             new URLSearchParams(childSelector(target)), new Headers({ Accept: 'application/json' }), signal);
-         return checkReceipt(await unwrap<DecisionReceipt>(response), target, question);
+         const receipt = await unwrap<DecisionReceipt>(response);
+         signal.throwIfAborted();
+         return checkReceipt(receipt, target, question);
       },
       repositories(signal: AbortSignal) {
          return get('repositories', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal)
@@ -417,7 +562,8 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return control(target, '/stop', {}, key, signal);
       },
       resume(target: Target, key: string, signal: AbortSignal, binding?: { run_id: string; generation: number | null; control_epoch: number | null }) {
-         return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key, signal);
+         return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key,
+            binding ? decisionSignal(signal) : signal);
       },
       async readGitHubBoard(year: number, date: string, repo: string, signal: AbortSignal) {
          const params = new URLSearchParams({ year: String(year), date });

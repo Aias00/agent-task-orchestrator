@@ -45,8 +45,8 @@ export function IssueGridList({ issues, onPeek, actionLink, parentSummaries, sel
       <div data-board-card-stack={selected ? '' : undefined} className="relative h-full min-h-0 flex-1 space-y-2 overflow-y-auto bg-zinc-50/50 p-2 dark:bg-zinc-900/50">
          {issues.map((card) => {
             const action = actionLink(card);
-            return <div key={card.task_id}>
-               <IssueGrid card={card} onPeek={onPeek} display={display} summary={parentSummaries?.get(card.task_id)} selected={selected?.has(card.task_id)} />
+            return <div key={card.task_ref ?? card.task_id}>
+               <IssueGrid card={card} onPeek={onPeek} display={display} summary={parentSummaries?.get(card.task_ref ?? card.task_id)} selected={selected?.has(card.task_ref ?? card.task_id)} />
                {action && <a href={action.href} className="inline-block px-2 py-1 text-xs underline underline-offset-2">{action.label}</a>}
             </div>;
          })}

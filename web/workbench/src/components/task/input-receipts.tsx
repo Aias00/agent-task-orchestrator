@@ -56,7 +56,7 @@ export function InputReceiptHistory({ data, target, run, generation, current, ac
    const [open, setOpen] = useState(false);
    const [trail, setTrail] = useState<number[]>([]);
    const cursor = trail.at(-1);
-   const request = JSON.stringify([target.root_task_id, target.task_id, run, generation, current, revision, refreshVersion, snapshotSequence, cursor]);
+   const request = JSON.stringify([target.task_source, target.root_task_id, target.task_id, run, generation, current, revision, refreshVersion, snapshotSequence, cursor]);
    const [result, setResult] = useState<{ data: WorkbenchData; request: string; page?: InputReceiptSurface; error?: MessageKey }>();
    useEffect(() => {
       if (!open || !active) return;

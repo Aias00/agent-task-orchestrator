@@ -29,3 +29,16 @@ func TestFilterEnvironmentDropsInheritedClusterCredentialCopies(t *testing.T) {
 		t.Errorf("filtered provider environment = %v, want %v", got, want)
 	}
 }
+
+func TestSourcesFileIsolation(t *testing.T) {
+	const file = "/fixture/operator/sources.json"
+	env := []string{"ALIAS=" + file, "ARG=--registry=" + file, "ATO_SOURCES_FILE=" + file, "KEEP=fixture"}
+	for name, filtered := range map[string][]string{
+		"executor":                        ControllerEnvironment(env, nil),
+		"worker, review and verification": Environment(env, nil, nil),
+	} {
+		if !slices.Equal(filtered, []string{"KEEP=fixture"}) {
+			t.Errorf("%s retained source registry or alias", name)
+		}
+	}
+}

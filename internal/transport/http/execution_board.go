@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
 	"mime"
 	"net/http"
@@ -16,11 +17,12 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
+const boardSessionHeader = "ATO-Board-Session"
 const boardPath = workbenchPath + "/board"
 const workbenchAPIPath = workbenchPath + "/api/v1/"
 const boardCSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-var executionBoardRoute = catalog.Route{Method: http.MethodGet, Path: "/api/v1/execution-board", Operation: ports.OpExecutionBoard}
+var executionBoardRoute = catalog.ExecutionBoardRoute
 
 func boardTaskOperation(op ports.Operation, actions bool) bool {
 	switch op {
@@ -35,11 +37,39 @@ func boardTaskOperation(op ports.Operation, actions bool) bool {
 	return false
 }
 
+// This page identifier is not a credential. Only the authenticated Cookie
+// establishes the principal. A previous page cannot act as a later login.
+func (s browserSession) boardBinding() string {
+	return string(contract.SHA256([]byte("ato-board-session-v1:" + s.Nonce)))
+}
+
+func (s browserSession) bindBoardRequest(w http.ResponseWriter, r *http.Request) bool {
+	binding := s.boardBinding()
+	expected := r.Header.Values(boardSessionHeader)
+	// EventSource cannot set custom headers. Consume its optional binding
+	// before validating the ordinary activity arguments.
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/activity/stream") {
+		q := r.URL.Query()
+		if q.Has("board_session") {
+			expected = append(expected, q["board_session"]...)
+			q.Del("board_session")
+			r.URL.RawQuery = q.Encode()
+		}
+	}
+	if len(expected) > 0 && (len(expected) != 1 || expected[0] != binding) {
+		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+		return false
+	}
+	w.Header().Set(boardSessionHeader, binding)
+	return true
+}
+
 type boardCapabilities struct {
-	Actions bool `json:"can_act"`
-	Submit  bool `json:"can_submit"`
-	Control bool `json:"can_control"`
-	Answer  bool `json:"can_answer"`
+	Sources []string `json:"task_sources,omitempty"`
+	Actions bool     `json:"can_act"`
+	Submit  bool     `json:"can_submit"`
+	Control bool     `json:"can_control"`
+	Answer  bool     `json:"can_answer"`
 }
 
 func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) boardCapabilities {
@@ -48,7 +78,14 @@ func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) board
 	}
 	control := available(ports.OpResume) || available(ports.OpStop) || available(ports.OpInputAdd)
 	answer := available(ports.OpAnswer)
-	return boardCapabilities{Actions: control || answer, Control: control, Answer: answer,
+	var ids []string
+	if registry := p.TaskSources; registry != nil {
+		ids = append(ids, registry.Local)
+		for _, cluster := range registry.Clusters {
+			ids = append(ids, cluster.ID)
+		}
+	}
+	return boardCapabilities{Sources: ids, Actions: control || answer, Control: control, Answer: answer,
 		Submit: available(ports.OpSubmit) && p.HasScope(ports.OpRepositories)}
 }
 
@@ -133,13 +170,13 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := struct {
-		Mount, API, Entry, Message string
-		Preload, CSS               []string
+		Mount, API, Entry, Message, Session string
+		Preload, CSS                        []string
 		boardCapabilities
 		ReadViews, SaveViews bool
 		Validate, Cluster    bool
 	}{
-		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, boardCapabilities: b.boardCapabilities(cfg, p), Cluster: b.service.Cluster,
+		Session: session.boardBinding(), Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, boardCapabilities: b.boardCapabilities(cfg, p), Cluster: b.service.Cluster,
 		ReadViews: b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ViewList),
 		SaveViews: b.service.Gateway.Backend.Workbench != nil && p.HasScope(catalog.ViewSave),
 		Validate:  cfg.ExecutionBoardActions && p.HasScope(ports.OpValidate) && b.service.Ops[ports.OpValidate].Operation != "",
@@ -190,16 +227,19 @@ func (s *Service) nextBoardSequence() ports.Revision {
 }
 
 func (s *Service) writeExecutionBoard(w http.ResponseWriter, r *http.Request, caller ports.Caller, args map[string]any, res envelope.Result, sequence ports.Revision) int {
-	query, err := validate.ExecutionBoardQuery(args)
-	var page ports.ExecutionBoardPage
-	if err != nil || json.Unmarshal(res.Data, &page) != nil {
+	var page map[string]json.RawMessage
+	if json.Unmarshal(res.Data, &page) != nil || page == nil {
 		write(w, envelope.Fail(ports.ErrInternal, "", nil))
 		return http.StatusInternalServerError
 	}
 	cfg := s.requestConfig(r.Context())
-	page.Sequence = 0
+	delete(page, "snapshot_sequence")
 	payload, _ := json.Marshal(page)
-	identity, _ := json.Marshal([]any{caller.Authority, caller.Principal, cfg.Generation(), query, contract.SHA256(payload)})
+	selectors := any(args)
+	if query, err := validate.ExecutionBoardQuery(args); err == nil {
+		selectors = query
+	}
+	identity, _ := json.Marshal([]any{caller.Authority, caller.Principal, cfg.Generation(), selectors, contract.SHA256(payload)})
 	etag := `"` + string(contract.SHA256(identity)) + `"`
 	// A policy published during the read invalidates the in-flight response.
 	if s.currentConfig().Generation() != cfg.Generation() {
@@ -208,7 +248,15 @@ func (s *Service) writeExecutionBoard(w http.ResponseWriter, r *http.Request, ca
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
+	partial := len(page["source_errors"]) > 2 && !bytes.Equal(page["source_errors"], []byte("null"))
+	if partial {
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	for _, header := range r.Header.Values("If-None-Match") {
+		if partial {
+			break
+		}
 		for token := range strings.SplitSeq(header, ",") {
 			token = strings.TrimSpace(token)
 			if strings.TrimPrefix(token, "W/") == etag {
@@ -217,7 +265,7 @@ func (s *Service) writeExecutionBoard(w http.ResponseWriter, r *http.Request, ca
 			}
 		}
 	}
-	page.Sequence = sequence
+	page["snapshot_sequence"], _ = json.Marshal(sequence)
 	res.Data, _ = json.Marshal(page)
 	envelope.WriteHTTP(w, res, http.StatusOK)
 	return http.StatusOK

@@ -105,7 +105,9 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
       data: WorkbenchData; request: string; inventory?: NodeInventory; error?: MessageKey;
    }>();
    const selected = node.trim();
-   const request = JSON.stringify([refreshVersion, snapshotSequence]);
+   // Recheck visibility before showing another node's evidence. The board
+   // snapshot can stay the same while the operator's node grants change.
+   const request = JSON.stringify([selected, refreshVersion, snapshotSequence]);
    const needsInventory = cluster && Boolean(selected);
    useEffect(() => {
       if (!needsInventory) return;

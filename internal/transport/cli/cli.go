@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -50,7 +50,19 @@ func RunReadOnly(ctx context.Context, opts Options, argv []string) (int, bool) {
 		if isStatusSince(argv[1:]) {
 			return runTaskRead(ctx, opts.withDefaults(), argv[0], argv[1:]), true
 		}
-		return 0, false
+		// Explicit stdio principal selection still uses ConfigureLocal.
+		if slices.ContainsFunc(argv[1:], func(arg string) bool {
+			key, _, _ := strings.Cut(arg, "=")
+			return key == "-config" || key == "--config"
+		}) {
+			return 0, false
+		}
+		fallthrough
+	case "list", "inbox":
+		if os.Getenv(sourcesEnv) == "" {
+			return 0, false
+		}
+		return runTaskCommand(ctx, opts.withDefaults(), argv), true
 	case "wait":
 		return waitFlags(ctx, opts.withDefaults(), argv[1:]), true
 	case "trace":
@@ -132,6 +144,14 @@ func (o Options) withDefaults() Options {
 func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(argv[0], flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
+	var selected, node string
+	registry := os.Getenv(sourcesEnv)
+	if registry != "" && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
+		fs.StringVar(&selected, "source", "", "configured task source ID")
+		if argv[0] != "status" {
+			fs.StringVar(&node, "node", "", "filter controller tasks or action items by execution node")
+		}
+	}
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
 	var text, consumer, receipt, parentID, occurrence, evidence, artifactID string
 	var offset int64
@@ -246,6 +266,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		}
 	}
 	args := map[string]any{}
+	if flags["node"] {
+		if op != ports.OpList && !aggregate {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		args["node"] = node
+	}
 	if historyView != ports.HistoryDefault {
 		args["history_view"] = string(historyView)
 	}
@@ -334,6 +360,12 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.FromError(err))
 		}
 		args["request_id"] = key
+	}
+	if flags["source"] && (selected == "" || flags["config"]) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Select a configured task source.", nil))
+	}
+	if registry != "" && !flags["config"] && (op == ports.OpList || op == ports.OpStatus || op == ports.OpActionItems || op == ports.OpInbox) {
+		return querySources(ctx, opts, registry, selected, op, args, overview)
 	}
 	caller := auth.LocalCaller()
 	if statusConfig != "" {
@@ -659,7 +691,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	}
 	defer closeHost()
 	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Dispatch)()
-	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
+	if err := mcpbridge.RunStdio(auth.WithConfig(ctx, cfg), opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0

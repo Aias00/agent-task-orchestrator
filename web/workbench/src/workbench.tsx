@@ -3,7 +3,7 @@ import { useLocale } from '@/i18n/locale-provider';
 import { lazy, Suspense, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
 import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './model/board-model';
-import { isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
+import { boardAccessAffected, invalidateBoardAccess, isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
 import { insightsPanelID } from './model/board-insights';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
 import { ObservationGaps } from './components/board/observation-gaps';
@@ -40,12 +40,16 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const { t, formatNotice, formatNumber } = useLocale();
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
-   const [selection, setSelection] = useState<Pick<Target, 'root_task_id' | 'task_id'>>();
-   const [member, setMember] = useState<{ root: string; trail: string[] }>();
+   const [selection, setSelection] = useState<Pick<Target, 'task_source' | 'root_task_id' | 'task_id'>>();
+   const [member, setMember] = useState<{ root: string; source?: string; trail: string[] }>();
    const [refreshVersion, setRefreshVersion] = useState(0);
    const [viewVersion, setViewVersion] = useState(0);
    const [searchSignal, setSearchSignal] = useState(0);
-   const [liveCaps, setLiveCaps] = useState<BoardCapabilities>();
+   const [capabilityState, setCapabilityState] = useState<{
+      data: WorkbenchData; caps: BoardCapabilities; answerVersion: number; controlVersion: number;
+   }>();
+   const liveCapabilities = capabilityState?.data === data ? capabilityState : undefined;
+   const liveCaps = liveCapabilities?.caps;
    const [detailSection, setDetailSection] = useState<DetailSection>('all');
    const [denied, setDenied] = useState<Notice>();
    const [insightsOpen, setInsightsOpen] = useState(false);
@@ -73,47 +77,67 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       return routeHref(base, { view, filters: { ...filters, sort } });
    }, [base, browserDisplay.sort]);
    const browseHref = browseLink(route);
+   const nativeActions = (source?: string) => !source || source === liveCaps?.task_sources?.[0];
    const effectiveActions = liveCaps?.can_act ?? actions;
    const effectiveControl = liveCaps?.can_control ?? canControl ?? actions;
    const effectiveAnswer = liveCaps?.can_answer ?? canAnswer ?? actions;
    const effectiveSubmit = liveCaps?.can_submit ?? Boolean(submit);
 
+   // Older single-authority mounts supply the initial permissions in HTML.
+   // A bound page or a qualified link also needs the current source registry.
+   const needsRegistry = Boolean(data?.sessionBound || filters.board_source || target?.task_source);
+   const detailChecksCapabilities = Boolean(target && (data?.sessionBound || target.task_source));
+   useEffect(() => data?.watchCapabilities?.(caps => {
+      setCapabilityState(previous => {
+         const prior = previous?.data === data ? previous : undefined;
+         const lostAnswerAccess = !caps.can_answer && prior?.caps.can_answer !== false;
+         const lostControlAccess = caps.can_control === false && prior?.caps.can_control !== false;
+         // Retire the previous editors even if React batches revocation
+         // and subsequent re-authorization in the same render.
+         return {
+            data, caps, answerVersion: (prior?.answerVersion ?? 0) + Number(lostAnswerAccess),
+            controlVersion: (prior?.controlVersion ?? 0) + Number(lostControlAccess),
+         };
+      });
+   }), [data]);
    useEffect(() => {
-      if (!data?.readCapabilities || refreshVersion === 0) return;
+      if (!data?.readCapabilities || detailChecksCapabilities || (!needsRegistry && refreshVersion === 0)) return;
       const controller = new AbortController();
-      void data.readCapabilities(controller.signal).then((caps) => {
-         if (!controller.signal.aborted) setLiveCaps(caps);
-      }, () => { /* keep previous capability snapshot on transient read failure */ });
+      void data.readCapabilities(controller.signal).catch((error) => {
+         if (!controller.signal.aborted && isAccessDenied(error) && error.status !== 404) {
+            invalidateBoardAccess(data, error, 'all');
+         }
+      });
       return () => controller.abort();
-   }, [data, refreshVersion]);
+   }, [data, refreshVersion, needsRegistry, detailChecksCapabilities]);
 
-   const targetKey = target ? JSON.stringify([target.root_task_id, target.task_id]) : '';
+   const targetKey = target ? JSON.stringify([target.task_source, target.root_task_id, target.task_id]) : '';
    useEffect(() => {
       setDetailSection('all');
    }, [targetKey]);
 
    const boardPaused = Boolean(target) || view === 'github';
-   const { page, loading, error, accessDenied, stale } = useBoard(data, filters, {
-      cursor: cursors.at(-1), standaloneOnly: view === 'standalone' && Boolean(temporalSort),
+   const { page, loading, error, accessDenied, accessOwner, stale } = useBoard(data, filters, {
+      source: filters.board_source, cursor: cursors.at(-1), standaloneOnly: view === 'standalone' && Boolean(temporalSort),
    }, refreshVersion, viewVersion, boardPaused);
-   const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
+   const memberActive = member && page?.groups.some((lane) => lane.task_source === member.source && lane.root_task_id === member.root);
    const continued = useBoard(memberActive ? data : undefined, filters,
-      { root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion, 0, boardPaused);
-   const memberLane = continued.page?.groups.find((lane) => lane.root_task_id === member?.root);
+      { source: member?.source, root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion, 0, boardPaused);
+   const memberLane = continued.page?.groups.find((lane) => lane.task_source === member?.source && lane.root_task_id === member?.root);
    const activePage = page && memberActive && memberLane
-      ? { ...page, groups: page.groups.map((lane) => lane.root_task_id === member.root ? memberLane : lane) } : page;
+      ? { ...page, groups: page.groups.map((lane) => lane.task_source === member.source && lane.root_task_id === member.root ? memberLane : lane) } : page;
    const groups = visibleGroups(activePage, view);
    const inbox = view === 'inbox';
-   const inboxTaskIDs = inbox ? new Set(groups.flatMap(({ cards }) => cards.map(({ task_id }) => task_id))) : undefined;
-   const gaps = (page?.missing_sources ?? []).filter(({ task_id }) => !inboxTaskIDs || inboxTaskIDs.has(task_id));
-   const gapKey = (gap: Gap) => JSON.stringify([gap.source, gap.task_id, gap.code, gap.observed_at]);
+   const inboxTaskIDs = inbox ? new Set(groups.flatMap(({ cards }) => cards.map(card => card.task_ref ?? card.task_id))) : undefined;
+   const gaps = (page?.missing_sources ?? []).filter(gap => !inboxTaskIDs || inboxTaskIDs.has(gap.task_ref ?? gap.task_id));
+   const gapKey = (gap: Gap) => JSON.stringify([gap.task_source, gap.source, gap.task_id, gap.code, gap.observed_at]);
    const knownGaps = new Set(gaps.map(gapKey));
    for (const lane of groups) {
       const cards = !inbox && lane.kind === 'parent' && lane.root_matched ? [lane.root, ...lane.cards] : lane.cards;
       for (const card of cards) {
          if (card.display_phase !== 'unknown') continue;
          const missing = card.missing_sources?.length ? card.missing_sources : [{
-            task_id: card.task_id, source: 'execution_phase', code: 'phase_unavailable', observed_at: card.last_observed_at,
+            task_source: card.task_source, task_id: card.task_id, source: 'execution_phase', code: 'phase_unavailable', observed_at: card.last_observed_at,
          }];
          for (const gap of missing) {
             const key = gapKey(gap);
@@ -123,16 +147,21 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       }
    }
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
-   const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence, temporalSort);
-   const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
+   const peekSequence = selectedCard && memberLane?.cards.includes(selectedCard)
+      ? continued.page?.snapshot_sequence : page?.snapshot_sequence;
+   const peek = useTask(data, selectedCard, refreshVersion, true, peekSequence, temporalSort);
+   const targetDenied = data && target && (accessDenied && boardAccessAffected(data, target.task_source, accessOwner) ||
+      page?.source_errors?.some(issue => boardAccessAffected(data, target.task_source, issue.task_source) &&
+         ['AUTH_REQUIRED', 'FORBIDDEN'].includes(issue.code)));
+   const task = useTask(data, targetDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
    const projects = page?.filters?.projects ?? [];
    const projectStats = useMemo(() => {
       const counts = new Map<string, { total: number; active: number; blocked: number }>();
       const seen = new Set<string>();
       for (const lane of page?.groups ?? []) {
          for (const card of [lane.root, ...lane.cards]) {
-            if (!card.project_id || seen.has(card.task_id)) continue;
-            seen.add(card.task_id);
+            if (!card.project_id || seen.has(card.task_ref ?? card.task_id)) continue;
+            seen.add(card.task_ref ?? card.task_id);
             const stat = counts.get(card.project_id) ?? { total: 0, active: 0, blocked: 0 };
             stat.total += 1;
             if (card.display_phase === 'running' || card.display_phase === 'verifying' || card.display_phase === 'awaiting_parent_receipt' || card.display_phase === 'reconciling') stat.active += 1;
@@ -198,10 +227,10 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    function openPeek(card: Card, trigger: HTMLButtonElement) {
       peekTrigger.current = trigger;
       if (view === 'inbox') {
-         navigate({ view, filters, target: { root_task_id: card.root_task_id, task_id: card.task_id } }, false);
+         navigate({ view, filters, target: { task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id } }, false);
          return;
       }
-      setSelection({ root_task_id: card.root_task_id, task_id: card.task_id });
+      setSelection({ task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id });
    }
 
    function navigate(next: Route, resetPage = true) {
@@ -233,13 +262,13 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
 
    function originalTaskHref(card: Card) {
       const mount = '/workbench/board/';
-      if (base.endsWith(mount)) {
+      if (nativeActions(card.task_source) && base.endsWith(mount)) {
          return base.slice(0, -mount.length) + '/tasks/' + encodeURIComponent(card.task_id);
       }
    }
 
    function actionLink(card: Card) {
-      if (effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
+      if (nativeActions(card.task_source) && effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
    }
 
    function showGaps(gaps: Gap[], lanes: Lane[]) {
@@ -248,7 +277,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }
 
    function onView(next: View) {
-      const targetRoute: Route = { view: next, filters: { ...(next === 'inbox' && { assigned_to_me: true }), sort: temporalSort } };
+      const targetRoute: Route = { view: next, filters: {
+         board_source: filters.board_source, ...(next === 'inbox' && { assigned_to_me: true }), sort: temporalSort,
+      } };
       if (next === view || (view !== 'github' && next !== 'github')) {
          navigate(targetRoute);
          return;
@@ -291,15 +322,17 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       setSelection(undefined);
    }
 
-   function paginateMembers(root: string, next?: string) {
-      const trail = member?.root === root ? member.trail : [];
+   function paginateMembers(lane: Lane, next?: string) {
+      const { root_task_id: root, task_source: source } = lane;
+      const trail = member?.root === root && member.source === source ? member.trail : [];
       const updated = next ? [...trail, next] : trail.slice(0, -1);
-      setMember(updated.length ? { root, trail: updated } : undefined);
+      setMember(updated.length ? { root, source, trail: updated } : undefined);
    }
 
    const onDenied = useCallback((error: unknown) => {
+      if (data) invalidateBoardAccess(data, error, target?.task_source);
       if (isAccessDenied(error)) setDenied(errorNotice(error, 'signInRequired'));
-   }, []);
+   }, [data, target?.task_source]);
 
    const refresh = useCallback(() => {
       setDenied(undefined);
@@ -341,9 +374,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       );
    }
 
-   const detailError = denied || task.error || error;
-   const detail = !denied && !accessDenied ? task.detail : undefined;
-   const briefData = denied || accessDenied ? undefined : data;
+   const detailError = denied || task.error || (!accessDenied || targetDenied ? error : undefined);
+   const detail = !denied && !targetDenied ? task.detail : undefined;
+   const briefData = denied || (target ? targetDenied : accessDenied) || !nativeActions(target?.task_source) ? undefined : data;
    const displayContent = data && readViews && (filters.project_id
       ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
          canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
@@ -387,10 +420,21 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
             </Header>}>
             <div className={target ? 'hidden' : 'flex h-full min-h-0 min-w-0'}>
                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  {Boolean(liveCaps?.task_sources?.length) && <div className="flex items-center gap-2 border-b px-4 py-2 text-xs">
+                     <label htmlFor="board-source">{t('taskSource')}</label>
+                     <select id="board-source" value={filters.board_source ?? liveCaps?.task_sources?.[0] ?? ''} className="max-w-56 bg-background"
+                        onChange={e => onFilter({ ...filters, board_source: e.target.value || undefined, node: undefined, project_id: undefined })}>
+                        <option value="all">{t('allTaskSources')}</option>
+                        {liveCaps?.task_sources?.filter(Boolean).map(id => <option key={id} value={id}>{id}</option>)}
+                     </select>
+                  </div>}
+                  {!!page?.source_errors?.length && <div role="status" className="border-b px-4 py-2 text-xs">
+                     {page.source_errors.map(issue => <p key={issue.task_source}>{issue.task_source} · {issue.code}</p>)}
+                  </div>}
                   {!data && <Status>{t('boardNotConfigured')}</Status>}
                   {stale || memberActive && continued.stale ? <div className="flex items-center gap-2 px-4 py-2 text-sm" role="status">
                      {t('taskSortChanged')}<Button size="xs" variant="outline" onClick={() => paginate([])}>{t('restartTaskPages')}</Button>
-                  </div> : error && <Status>{formatNotice(error)}{page && t('staleBoard')}</Status>}
+                  </div> : error && !(target && accessDenied) && <Status>{formatNotice(error)}{page && t('staleBoard')}</Status>}
                   {!!gaps.length && activePage && (
                      <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
                   )}
@@ -400,7 +444,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                         {projects.map((project) => {
                            const stat = projectStats.get(project.id);
                            return <li key={project.id}>
-                              <a href={routeHref(base, { view: 'board', filters: { project_id: project.id, sort: temporalSort } })}
+                              <a aria-label={project.label}
+                                 href={routeHref(base, { view: 'board', filters: { board_source: filters.board_source, project_id: project.id, sort: temporalSort } })}
                                  className="flex flex-col gap-2 rounded-lg border bg-card p-4 transition-colors hover:border-foreground/30 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring">
                                  <span className="flex items-center gap-2 text-sm font-semibold">
                                     <FolderKanban aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -422,7 +467,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                         expandPassedTasks={() => changeDisplay(collection, { hide_passed: false })}
                         selectedPhase={filters.display_phase} inbox={inbox} onPeek={openPeek}
                         onMembers={paginateMembers} memberPage={memberActive && member ? {
-                           root: member.root, loading: continued.loading, error: continued.error,
+                           root: member.root, source: member.source, loading: continued.loading, error: continued.error,
                         } : undefined} />}
                   {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
                      <nav aria-label={t('taskPagination')} className="flex shrink-0 gap-2 border-t px-4 py-2">
@@ -439,7 +484,11 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   close={closeInsights} restoreFocus={restoreInsightsFocus} /></Suspense>}
             </div>
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
-               target={target} linkFor={linkFor} onDenied={onDenied} actions={effectiveControl} refresh={refresh}
+               actionKey={!denied && !targetDenied ? task.actionKey : undefined}
+               parent={task.parent}
+               inputReady={Boolean(detail) && !task.loading && !task.error}
+               controlVersion={liveCapabilities?.controlVersion}
+               target={target} linkFor={linkFor} onDenied={onDenied} actions={nativeActions(target.task_source) && effectiveControl} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
                section={detailSection} onSection={setDetailSection}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
@@ -448,9 +497,10 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                      : !data ? <Status>{t('boardNotConfigured')}</Status>
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
-               {data && !denied && !accessDenied && <TaskActions
-                  key={JSON.stringify([detail?.card.run_id, detail?.card.generation])} detail={detail}
+               {data && nativeActions(target.task_source) && !denied && !targetDenied && <TaskActions
+                  key={task.actionKey} detail={detail}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
+                  answerVersion={liveCapabilities?.answerVersion}
                   ready={Boolean(detail) && !task.loading && !task.error}
                   onJumpToInput={() => setDetailSection('overview')}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
