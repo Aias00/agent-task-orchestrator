@@ -1,0 +1,15 @@
+- insert:
+    - id: mcp-ato
+      name: '@deepseek-ai/dsh-mcp-client'
+      inject: [credentials]
+      config:
+        serverName: ato
+        transport: stdio
+        command: /absolute/path/to/ato
+        args: [mcp, --stdio, --config, /absolute/path/to/server-stdio.json]
+        cwd: /absolute/path/to/local-ato-service
+        expandTemplates: true
+        env:
+          ATO_HOME: /absolute/path/to/local-ato-service/ato-home
+          CODEX_HOME: /absolute/path/to/local-ato-service/codex-home
+          ATO_SERVER_TOKEN_BOT: '${credential:ATO_CONTROLLER_TOKEN}'

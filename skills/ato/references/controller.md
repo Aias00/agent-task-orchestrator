@@ -79,6 +79,8 @@ task_id = receipt/error task ID when known
 Use the controller's existing durable task store or a private file written and
 flushed before sending; do not store this under a tracked repository or workers'
 readable prompts. Record response and task ID before considering another action.
+For DSH, the [private SQLite helper workflow](dsh-controller.md#persist-the-intent-before-a-write)
+provides prepare, receipt recording and recovery commands.
 After controller restart load the saved record, never regenerate its key. If the
 record was lost, reconcile with the host; matching a list entry by title is not
 proof that a submission did or did not happen.

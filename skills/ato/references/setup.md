@@ -53,6 +53,7 @@ transport tokens and copies as well as inherited native origin bindings.
 | Controller | Recipe | Evidence / remaining qualification |
 | --- | --- | --- |
 | Codex CLI | Merge ONE of `codex-stdio.toml` / `codex-http.toml` into the approved config.toml | Codex CLI 0.171.0 actual stdio and loopback HTTP qualified; exact replay, one real worker and synthetic lifecycle; mutation approval route required |
+| DeepSeek Harness | [Dedicated profile patches and intent recovery](dsh-controller.md) | DSH 0.2.2-rc.2 source checked at `e8f7b93a34`; native connection and replay qualification pending |
 | Cursor agent | Merge ONE of `cursor-stdio.json` / `cursor-http.json` into the approved `.cursor/mcp.json` | Official docs and installed `cursor-agent mcp --help`; native connection untested |
 | AGY / Antigravity | Manual setup below, no guessed secret interpolation | Official fields + installed CLI help; credential injection and native connection pending |
 | Grok Bot at x.ai/bot | Manual capability checklist below | Product-specific docs confirm custom MCP context; exact ATO-compatible client schema/auth and connection pending |
