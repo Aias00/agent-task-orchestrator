@@ -12,7 +12,7 @@ Select a worker with `worker_contract.agent.kind`. Reviewers always execute in r
 | `agy` | Reviewer | Seatbelt | Bubblewrap + AppArmor |
 | `codex_acpx` | Reviewer | ACP launcher | ACP launcher |
 
-Run `ato agent doctor` to verify CLI discovery and sandbox enforcement by mode. See [DSH worker setup](dsh-worker.md), [ACP reviewer setup](acpx-reviewer.md), and [Ubuntu setup](ubuntu.md).
+Run `ato agent doctor` to verify CLI discovery and sandbox enforcement by mode. See [DSH worker setup](zh/dsh-worker.md), [ACP reviewer setup](acpx-reviewer.md), and [Ubuntu setup](ubuntu.md).
 
 ## Verified DSH and Codex
 

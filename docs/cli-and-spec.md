@@ -19,7 +19,7 @@
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
-| `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](host-validation-handoff.md#登记前台接管结案) |
+| `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](zh/host-validation-handoff.md#登记前台接管结案) |
 | `ato project validate --repo PATH --spec FILE` | Preview the normalized spec digest, declared validation scopes, and the parent evidence plan |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
 | `ato project remote-delivery intent TASK_ID refs/heads/BRANCH` | Record an accepted local standalone product and its delivery target. [Remote delivery receipts](go/remote-delivery.md) |
@@ -138,7 +138,7 @@ A standalone spec can authorize a host commit by setting
 `worker_contract.commit_on_completion` to `true`. The default is `false`.
 Validation reports the effective option. For enabled tasks, status and trace
 report the verified product, source run and publication receipt. See
-[host Git finalization](host-git-finalization.md).
+[host Git finalization](zh/host-git-finalization.md).
 
 Omit legacy timeout metadata on new runs. Inspect historical values in `ato status TASK_ID --check-history`. [Observer execution policy](observer-execution-policy.md)
 
@@ -222,7 +222,7 @@ changes while those commands run, the receipt is retained with
 The latest recorded `checks` round can describe an earlier run or product.
 Use `criterion_evidence` to confirm which receipts apply to the current product
 and frozen criteria. Review the execution-host diagnostic when a check could
-not start. [Worker handoff and host validation](host-validation-handoff.md)
+not start. [Worker handoff and host validation](zh/host-validation-handoff.md)
 
 `verification_ledger` reports the policy, the most recent recorded disposition,
 and per-fingerprint evidence and counters. Each disposition records the

@@ -83,6 +83,7 @@ select_payload() {
     if [[ $target_os == linux ]]; then
         payload+=(ato-agent-v1 ato-bwrap-v1)
     fi
+    payload+=(skills.tar)
 }
 
 write_manifest() {

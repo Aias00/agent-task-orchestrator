@@ -5064,7 +5064,7 @@
     "blocked": "No case passed. See fixture prerequisites or the pending assertion.",
     "failed": "An executed case failed or did not produce a named test result."
   },
-  "validation_runner": "docs/go/operation-validation.md",
+  "validation_runner": "docs/zh/go/operation-validation.md",
   "validation_execution": {
     "platform": "darwin/arm64",
     "go": "1.27.4",

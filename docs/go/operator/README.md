@@ -21,7 +21,7 @@ For ingress references, task and run history, and remote node evidence, see the 
 
 Ordinary standalone tasks use a private workspace. A standalone service can omit
 repository configuration for principals with `task_workspaces` or delegated
-workspace access. [Ordinary tasks and task artifacts](../task-workspaces.md)
+workspace access. [Ordinary tasks and task artifacts](../../zh/go/task-workspaces.md)
 
 ## Cluster controller
 
@@ -30,12 +30,12 @@ Local mode uses SQLite. Cluster mode adds a shared PostgreSQL authority, indepen
 Launchers are `ato cluster init`, `ato cluster serve`, `ato cluster mcp`, `ato cluster scheduler`, and `ato node serve`. `ato cluster submit --node NODE --repo ALIAS --spec FILE --request-id KEY --config FILE` requires a full fixed base commit. PostgreSQL schema migrations from v5 through v8 require an explicit drain and quiescence before DDL. Default loopback ports are in [colocated HTTP](../../colocated-http.md). Deployment templates are in [examples/cluster](../../../examples/cluster/README.md).
 
 1. Configure the cluster ID, PostgreSQL DSN environment alias, principals, grants and nodes in the controller config. `ato cluster serve --config <file>` mounts the cluster gateway. `ato cluster scheduler --config <file>` drives the configured standalone and parent authorities.
-2. Submit Recheck, Cleanup, Ask, and SetReviewer through the controller for cluster tasks. The controller checks the caller's grant and queues the command for the pinned node. [Cluster maintenance](../delivery.md#集群维护入口)
-3. Before a protocol transition, see the [release and rollback guide](go-release.md).
+2. Submit Recheck, Cleanup, Ask, and SetReviewer through the controller for cluster tasks. The controller checks the caller's grant and queues the command for the pinned node. [Cluster maintenance](../../zh/go/delivery.md#集群维护入口)
+3. Before a protocol transition, see the [release and rollback guide](../../zh/go/operator/go-release.md).
 
 ## Execution node
 
-`ato node serve --config <file>` mounts typed `POST /node/v2/rpc`. The file names the node, cluster, PostgreSQL DSN and controller token environment aliases, capacity, and repository grants. Upgrade the Go controller and every execution node in the same maintenance window. Pause intake, drain or reconcile in-flight work, upgrade all roles, then verify a fresh v2 heartbeat for every pinned node instance before resuming scheduling. The execution listener serves Node v2 only. Keep historical task and node journal state through the cutover. [Upgrade steps](go-release.md)
+`ato node serve --config <file>` mounts typed `POST /node/v2/rpc`. The file names the node, cluster, PostgreSQL DSN and controller token environment aliases, capacity, and repository grants. Upgrade the Go controller and every execution node in the same maintenance window. Pause intake, drain or reconcile in-flight work, upgrade all roles, then verify a fresh v2 heartbeat for every pinned node instance before resuming scheduling. The execution listener serves Node v2 only. Keep historical task and node journal state through the cutover. [Upgrade steps](../../zh/go/operator/go-release.md)
 
 ## Human, recover, and unknown
 
@@ -47,7 +47,7 @@ Launchers are `ato cluster init`, `ato cluster serve`, `ato cluster mcp`, `ato c
 | Dependency wait | Inspect `progress.blocked_by` | UP-01 explanation only; does not bypass DAG. |
 | STOP | `ato stop <task-id>` | Durable request; observer_only shutdown has no hard wall-clock. |
 
-Start with `ato inbox --aggregate` locally or `ato cluster inbox --aggregate --config FILE` on the controller. Copy the occurrence ID into the authorized answer or acceptance, read back the decision receipt, then refresh the list. Use the run ID to open a versioned trace and follow its environment reference. [Action items](../action-items.md) · [Decision receipts](../decision-receipts.md) · [Run timeline](../run-timeline.md) · [Run environment](../run-environment.md)
+Start with `ato inbox --aggregate` locally or `ato cluster inbox --aggregate --config FILE` on the controller. Copy the occurrence ID into the authorized answer or acceptance, read back the decision receipt, then refresh the list. Use the run ID to open a versioned trace and follow its environment reference. [Action items](../../zh/go/action-items.md) · [Decision receipts](../../zh/go/decision-receipts.md) · [Run timeline](../run-timeline.md) · [Run environment](../../zh/go/run-environment.md)
 
 ## Worktree archive
 

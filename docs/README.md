@@ -1,59 +1,17 @@
-# agent-task-orchestrator 文档索引
+# agent-task-orchestrator documentation
 
-[安装与快速开始](../README.md)提供当前 Go 版本的安装步骤和运行入口。运行及验收以相应版本的接口、源码和隔离夹具为准。
+[中文文档](zh/README.md)
 
-发行说明、集成报告、审查记录和参考设计在[历史文档](history/README.md)。
-
-## 运行与部署
-
-- [CLI 与任务规范](cli-and-spec.md)
-- [父子任务合同](parent-child-tasks.md)
-- [Worker 交付与宿主验收](host-validation-handoff.md)
-- [宿主 Git 收尾](host-git-finalization.md)
-- [远端交付回执](go/remote-delivery.md)
-- [运行可靠性](runtime-reliability.md)
-- [Observer 执行策略](observer-execution-policy.md)
-- [Go 操作手册](go/operator/README.md)
-- [Go 发行、升级与回滚](go/operator/go-release.md)
-- [服务部署](deployment-hardening.md)
-- [配置热加载](config-reload.md)
-- [同机 HTTP 监听](colocated-http.md)
-- [HTTP 观测](observability.md)
-- [MCP 和 HTTP API](mcp-api.md)
-- [MCP 控制器接入](mcp-controller.md)
-- [节点权威代理](node-authority-proxy.md)
-- [Ubuntu 沙箱](ubuntu.md)
-- [macOS guest 测试](macos-guest-test.md)
-- [DSH worker](dsh-worker.md)
-- [ACP reviewer](acpx-reviewer.md)
-- [Workers 与 reviewers](workers.md)
-
-## 项目协作与工作台
-
-- [执行工作台](go/execution-workbench.md)
-- [工作台部署](workbench-self-hosting.md)
-- [普通任务与项目协作](go/task-workspaces.md)
-- [任务协作](task-collaboration.md)
-- [任务表面](task-surface.md)
-- [外部调度、交付与历史记录](trigger-vcs.md)
-- [Multica 协作交付](multica-collaboration-delivery.md)
-- [事项工作台](issue-workbench.md)
-- [飞书接入](feishu-webhook.md)
-- [看板通知](go/board-notifications.md)
-- [团队工作流](go/team-workflow.md)
-- [项目核心](go/project-core.md)
-- [项目资源](go/project-resources.md)
-
-## 执行证据
-
-- [交付边界](go/delivery.md)
-- [待办](go/action-items.md)
-- [决定回执](go/decision-receipts.md)
-- [Run 时间线](go/run-timeline.md)
-- [Run 环境](go/run-environment.md)
-- [父任务进度](go/parent-progress-and-validation.md)
-- [操作矩阵](go/operation-matrix.json)与[复验入口](go/operation-validation.md)
-
-## 开发
-
-- [开发与测试](development.md)
+- [Installation and quick start](../README.md)
+- [CLI and task specifications](cli-and-spec.md)
+- [Parent and child tasks](parent-child-tasks.md)
+- [Runtime reliability](runtime-reliability.md)
+- [Observer execution policy](observer-execution-policy.md)
+- [Worker and reviewer configuration](workers.md)
+- [REST and MCP deployment](mcp-api.md)
+- [MCP controller setup](mcp-controller.md)
+- [Node authority proxy](node-authority-proxy.md)
+- [Ubuntu deployment](ubuntu.md)
+- [Operator guide](go/operator/README.md)
+- [Development and testing](development.md)
+- [Release notes and archived engineering records](releases/README.md)

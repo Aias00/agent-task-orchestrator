@@ -197,4 +197,4 @@ declaration for the stopped run and captures the stored material revision
 and frozen spec digest at closure. The task status and workbench identify
 the operator receipt with the declared delivery commit. Product checks,
 acceptance and native input acknowledgements retain the evidence from their
-original producers. See [operator handoff](host-validation-handoff.md).
+original producers. See [operator handoff](zh/host-validation-handoff.md).

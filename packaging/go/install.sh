@@ -25,6 +25,10 @@ cgo=0
 [[ $target_os != darwin ]] || cgo=1
 toolchain=$RELEASE_GO_VERSION
 select_payload
+# Earlier release bundles did not carry a skills archive.
+if [[ ! -e $bundle/skills.tar && ! -L $bundle/skills.tar ]]; then
+    unset 'payload[${#payload[@]}-1]'
+fi
 check_path "$bundle"
 shift "$shift_count"
 prepare_destination "$prefix"

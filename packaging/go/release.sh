@@ -87,6 +87,7 @@ if [[ $target_os == linux ]]; then
         cp "internal/platform/apparmor/$name" "$stage/payload/$name"
     done
 fi
+git -C "$repo" --no-replace-objects archive --format=tar "$commit" -- skills/ato > "$stage/payload/skills.tar"
 write_manifest "$stage/payload" > "$stage/payload/MANIFEST"
 manifest_sha=$(sha256 "$stage/payload/MANIFEST")
 cd "${destination%/*}"

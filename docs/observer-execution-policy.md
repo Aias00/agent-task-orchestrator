@@ -177,4 +177,4 @@ requires fresh observations before the duration can qualify again. After an
 alert, a gap alone preserves that quiet occurrence. Observed activity or a
 stage change can end it and allow one reminder for a later quiet period in
 the same run. Watchdog records `EXECUTION_STALLED`. For a bound destination
-select `stalled` in the [notification route](go/board-notifications.md).
+select `stalled` in the [notification route](zh/go/board-notifications.md).

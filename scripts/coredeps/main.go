@@ -14,9 +14,21 @@ import (
 	"strings"
 )
 
+var corePackages = []string{
+	"internal/task", "internal/parent", "internal/runtime", "internal/verification", "internal/gitops",
+}
+
+var guardedPackages = append([]string{
+	"internal/cluster", "internal/storage/sqlite", "internal/storage/postgres", "internal/contract",
+}, corePackages...)
+
 // Each exception covers one existing file and import pair. The two query
 // entries preserve the status and evidence projections from cluster/queries.go.
 var legacyImports = map[string][]string{
+	// Move the shared credential naming and classification rules into a leaf
+	// package before removing these two exceptions.
+	"internal/contract/results.go":                      {"internal/credential"},
+	"internal/contract/worker_blocker.go":               {"internal/credential"},
 	"internal/cluster/acceptance_sources.go":            {"internal/presentation"},
 	"internal/cluster/action_items.go":                  {"internal/transport/auth"},
 	"internal/cluster/execution_board.go":               {"internal/presentation", "internal/presentation/execution", "internal/transport/auth"},
@@ -46,7 +58,7 @@ func main() {
 
 func checkImports(root, module string) error {
 	var problems []error
-	for _, dir := range []string{"internal/cluster", "internal/storage/sqlite", "internal/storage/postgres"} {
+	for _, dir := range guardedPackages {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -85,7 +97,7 @@ func checkFile(path, rel, module string) error {
 			return err
 		}
 		local, ok := strings.CutPrefix(importPath, module+"/")
-		if !ok || !restrictedImport(local) {
+		if !ok || !restrictedImport(rel, local) {
 			continue
 		}
 		if !slices.Contains(legacyImports[rel], local) {
@@ -95,8 +107,20 @@ func checkFile(path, rel, module string) error {
 	return errors.Join(problems...)
 }
 
-func restrictedImport(path string) bool {
-	for _, layer := range []string{"internal/presentation", "internal/transport"} {
+func restrictedImport(source, dependency string) bool {
+	if inLayers(dependency, "internal/presentation", "internal/transport") {
+		return true
+	}
+	if inLayers(source, "internal/contract") {
+		return inLayers(dependency, corePackages...) ||
+			inLayers(dependency, "internal/credential", "internal/application", "internal/cluster",
+				"internal/storage", "internal/provider", "internal/observer", "internal/webhook", "internal/chatbot")
+	}
+	return inLayers(source, corePackages...) && inLayers(dependency, "internal/webhook", "internal/chatbot")
+}
+
+func inLayers(path string, layers ...string) bool {
+	for _, layer := range layers {
 		if path == layer || strings.HasPrefix(path, layer+"/") {
 			return true
 		}

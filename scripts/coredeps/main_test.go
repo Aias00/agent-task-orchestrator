@@ -10,6 +10,7 @@ import (
 func TestCheckImportsAllowsLegacyAndTestImports(t *testing.T) {
 	const module = "example.org/ato"
 	root := fixture(t, map[string]string{
+		"internal/contract/results.go":         `import "example.org/ato/internal/credential"`,
 		"internal/cluster/queries.go":          "import p `example.org/ato/internal/presentation`",
 		"internal/cluster/query_evidence.go":   "import . \"example.org/ato/internal/presentation\"",
 		"internal/storage/sqlite/runs_test.go": "import _ \"example.org/ato/internal/transport/auth\"",
@@ -36,6 +37,11 @@ func TestCheckImportsRejectsNewProductionEdges(t *testing.T) {
 		{"internal/cluster/queries.go", `import _ "example.org/ato/internal/presentation/execution"`, "internal/presentation/execution"},
 		{"internal/storage/sqlite/query_linux.go", "import (\n_ `example.org/ato/internal/transport/auth`\n)", "internal/transport/auth"},
 		{"internal/storage/postgres/sub/query.go", `import _ "example.org/ato/internal/\x74ransport"`, "internal/transport"},
+		{"internal/runtime/chat.go", `import "example.org/ato/internal/chatbot/adapter"`, "internal/chatbot/adapter"},
+		{"internal/gitops/hook.go", `import "example.org/ato/internal/webhook"`, "internal/webhook"},
+		{"internal/task/http.go", `import "example.org/ato/internal/transport/http"`, "internal/transport/http"},
+		{"internal/contract/runtime.go", `import "example.org/ato/internal/runtime"`, "internal/runtime"},
+		{"internal/contract/another.go", `import "example.org/ato/internal/credential"`, "internal/credential"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			err := checkImports(fixture(t, map[string]string{test.path: test.source}), module)
@@ -50,7 +56,7 @@ func TestCheckImportsRejectsNewProductionEdges(t *testing.T) {
 func fixture(t *testing.T, sources map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, dir := range []string{"internal/storage/sqlite", "internal/storage/postgres", "internal/cluster"} {
+	for _, dir := range guardedPackages {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}

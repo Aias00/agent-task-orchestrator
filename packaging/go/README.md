@@ -22,7 +22,7 @@ packaging/go/release.sh "$VERSION" "$SOURCE_REPO" "$SOURCE_COMMIT" "$TARGET" "$N
 
 `SOURCE_REPO` 是可信 Git 工作树的绝对规范根路径。发行器从完整的 40 位提交 SHA 导出编译输入，忽略工作树未提交内容，将显式发布版本注入 Go 入口和宿主运行时声明，生成一个新发行目录。发布者负责记录获准的版本、提交和目标对应关系并公布清单 SHA256。脚本输出 SHA256，发布渠道的真实性须另行保证。
 
-发行目录包含两个二进制、项目许可、`THIRD-PARTY-NOTICES.txt`、`MANIFEST`，以及 Linux 的两份 AppArmor profile 源文件。声明文件覆盖目标平台上两个二进制的模块依赖并集及 Circle 工作台的许可。`ato-go` 嵌入所选提交的 Circle 发布目录，支持直接启用同源工作台。打包与部署可使用已构建的静态包。SQLite/PG SQL 与 Node bridge/path guard 已嵌入二进制。Linux profile 由操作员按部署要求配置。发布者可将目录封装用于传输，安装器读取放在可信目录里的固定文件集合。Go CLI 仍按能力需要 Git、provider CLI、Node、沙箱工具和用户自定义验收命令。签名、公证、依赖许可完整性审阅和实机资格须在正式发行前完成。 [工作台灰度与回退](../../docs/go/operator/go-release.md#执行工作台灰度与回退)
+发行目录包含两个二进制、项目许可、`THIRD-PARTY-NOTICES.txt`、`MANIFEST`，以及 Linux 的两份 AppArmor profile 源文件。声明文件覆盖目标平台上两个二进制的模块依赖并集及 Circle 工作台的许可。`ato-go` 嵌入所选提交的 Circle 发布目录，支持直接启用同源工作台。打包与部署可使用已构建的静态包。SQLite/PG SQL 与 Node bridge/path guard 已嵌入二进制。Linux profile 由操作员按部署要求配置。发布者可将目录封装用于传输，安装器读取放在可信目录里的固定文件集合。Go CLI 仍按能力需要 Git、provider CLI、Node、沙箱工具和用户自定义验收命令。签名、公证、依赖许可完整性审阅和实机资格须在正式发行前完成。 [工作台灰度与回退](../../docs/zh/go/operator/go-release.md#执行工作台灰度与回退)
 
 ## 安装与升级二进制
 
@@ -34,11 +34,11 @@ packaging/go/install.sh "$VERSION" "$TRUSTED_MANIFEST_SHA256" "$BUNDLE" "$NEW_PR
 
 使用调用者拥有的现存私有目录作为新前缀的父目录，例如 `$HOME/.local/ato-go`。路径使用绝对规范路径，允许 ASCII 字母、数字、空格及 `_ . - /`。祖先必须是真实目录，归 root 或当前用户所有，且禁止组和其他用户写入。以受信任的用户和 ACL 配置维护这些目录。`NEW_PREFIX` 必须尚不存在。发行器和安装器在父目录中使用共享锁 `.ato-go-publish.lock` 串行化同一父目录下的并发发布（兼容大小写不敏感文件系统如 macOS APFS），安装器先在同父目录内校验全部文件并将两个二进制设为 `0755`，再以一次目录重命名发布完整前缀。操作期间由脚本独占新前缀。若中断后留下 `.ato-go-stage.*` 或 `.ato-go-publish.lock`，先确认发布进程已退出，再清理残留或改用新的前缀。仅含 `ato-go` 的旧包继续使用其发行版本对应的安装器。
 
-通过 `"$NEW_PREFIX/ato-go"` 直接调用主命令，通过 `"$NEW_PREFIX/ato-webhook" serve --config FILE` 启动消息网关。独立前缀可保留多个 Go 发行版本。系统命令、PATH、服务、AppArmor 配置和数据库均由独立操作处理。参见 [部署加固](../../docs/deployment-hardening.md) 和 [升级与回滚](../../docs/go/operator/go-release.md)。
+通过 `"$NEW_PREFIX/ato-go"` 直接调用主命令，通过 `"$NEW_PREFIX/ato-webhook" serve --config FILE` 启动消息网关。独立前缀可保留多个 Go 发行版本。系统命令、PATH、服务、AppArmor 配置和数据库均由独立操作处理。参见 [部署加固](../../docs/zh/deployment-hardening.md) 和 [升级与回滚](../../docs/zh/go/operator/go-release.md)。
 
 ### 切换正在使用的本机安装
 
-从最新 main 的源码目录运行 `sh ./install.sh` 即可升级本机 Go 版。安装器会编译并切换 CLI 和 Webhook，恢复升级前的任务准入状态。已有安装需要 Bash、jq、可执行的旧 CLI 和正确的 `HOME`、`ATO_HOME`。在二进制安装器的四个参数后追加 `--activate "$HOME/.local/bin"` 可同时切换稳定启动路径。单独调用已核验前缀内的切换器也可以重试：
+在仓库根目录运行 `sh ./install.sh` 会下载、验证并切换最新稳定发行包。使用 `--version X.Y.Z` 固定版本，或用 `--from-source` 本地编译。安装器会恢复升级前的任务准入状态。已有安装需要 Bash、jq、可执行的旧 CLI 和正确的 `HOME`、`ATO_HOME`。在二进制安装器的四个参数后追加 `--activate "$HOME/.local/bin"` 可同时切换稳定启动路径。单独调用已核验前缀内的切换器也可以重试：
 
 ```sh
 bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$HOME/.local/bin"
@@ -60,7 +60,7 @@ sh ./install.sh --closeout "$CLOSEOUT_FILE" --closeout-sha256 "$CLOSEOUT_SHA256"
 
 macOS 会检查当前账号的 LaunchAgent。已确认属于同一实例的 job 如果固定到当前旧发行文件，安装器会把它改为稳定的 `ato` 或 `ato-webhook` 入口。对于可识别的字面量 `exec` 包装脚本，只给该 job 写入专用副本。无关的 shell job 会跳过。原先应常驻的服务会重试启动，并核对进程及监听端口或 Unix socket；按需 job 可以回到等待状态。若 macOS 拒绝服务进程访问仓库卷，仍须由用户在系统中授权。
 
-Linux 会检查当前 systemd 用户管理器的活动 unit，核对直接启动的可执行文件和环境。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加检查。多个实例共享启动路径、影响 ATO 的动态脚本以及 systemd 的 `EnvironmentFile` 或执行环境覆盖需要先明确实际归属。系统级服务、其他账号、容器和集群按运行手册切换。 [升级与回滚](../../docs/go/operator/go-release.md)
+Linux 会检查当前 systemd 用户管理器的活动 unit，核对直接启动的可执行文件和环境。可用 `--launch-agent /绝对路径/job.plist` 或 `--user-unit name.service` 追加检查。多个实例共享启动路径、影响 ATO 的动态脚本以及 systemd 的 `EnvironmentFile` 或执行环境覆盖需要先明确实际归属。系统级服务、其他账号、容器和集群按运行手册切换。 [升级与回滚](../../docs/zh/go/operator/go-release.md)
 
 Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总线不可用时，先恢复查询能力。独立核实当前账号没有运行或待自动重启的服务使用这些启动路径后，可以传 `--no-services` 记录这项确认。查询成功时切换器仍检查已发现的服务。没有旧启动文件、状态或显式服务的首次安装可在无总线环境进行。
 
@@ -72,7 +72,7 @@ Linux 有旧启动文件或状态时会主动查询 systemd 用户总线。总�
 
 v2.5.0 的历史 GitHub Release 没有 Go 二进制资产，GitHub 生成的源代码归档可用于审计旧版本。直接执行该标签的 `install.sh` 并带 `--editable`、`--venv-dir` 或 `--server` 会进入旧 Python 安装器。它会改写 venv、Python 包和启动文件，其路径没有 Go 切换器的排空、停服和回滚。历史标签的默认 Go 路径也随标签固定。传 `ATO_INSTALL_REF=v2.5.0` 会选用该标签的构建和切换代码。
 
-受维护的 Go 源码入口会拒绝这些旧参数。先用原部署的绝对命令路径识别是 Python 启动脚本还是 Go 二进制，盘点原服务、venv、状态目录和启动配置。已有兼容 Go 库的 v2.5.0 用户可使用受维护分支或新标签的安装入口，在同一 `ATO_HOME` 执行上面的切换。Python 用户先按[停写、备份和 schema 迁移步骤](../../docs/go/operator/go-release.md#停写与接管顺序)用旧 owner 排空并停服，保留原 venv、两套启动定义和一致性备份。将新版 Go 安装到独立前缀，使用副本验证兼容与显式迁移，再切换服务定义并按原准入状态恢复。旧实现接管前需要确认其能解释当前数据。
+受维护的 Go 源码入口会拒绝这些旧参数。先用原部署的绝对命令路径识别是 Python 启动脚本还是 Go 二进制，盘点原服务、venv、状态目录和启动配置。已有兼容 Go 库的 v2.5.0 用户可使用受维护分支或新标签的安装入口，在同一 `ATO_HOME` 执行上面的切换。Python 用户先按[停写、备份和 schema 迁移步骤](../../docs/zh/go/operator/go-release.md#停写与接管顺序)用旧 owner 排空并停服，保留原 venv、两套启动定义和一致性备份。将新版 Go 安装到独立前缀，使用副本验证兼容与显式迁移，再切换服务定义并按原准入状态恢复。旧实现接管前需要确认其能解释当前数据。
 
 ## 维护者发布未来版本
 
@@ -84,7 +84,7 @@ SOURCE=$(git rev-parse "$TAG^{commit}")
 gh workflow run release-go.yml --ref "$TAG" -f source_commit="$SOURCE"
 ```
 
-每个构建 job 核对事件 ref、事件 SHA、实际 checkout 和标签解析，然后从同一提交导出源码。macOS job 使用 Apple Silicon 原生 cgo，Linux 在 amd64 runner 上构建两种架构。全部三个 job 成功后，发布 job 重新核对清单、目标、提交、版本、许可文件和每个文件的 SHA256。每个目标的 `ato-go-VERSION-OS-ARCH.tar.gz` 包含两个可执行文件、切换脚本、清单和许可，Linux 包还包含 AppArmor profile。发布记录有三份归档、`SHA256SUMS` 和 `MANIFEST-SHA256SUMS`。RC 标签对应预发行版。
+每个构建 job 核对事件 ref、事件 SHA、实际 checkout 和标签解析，然后从同一提交导出源码。macOS job 使用 Apple Silicon 原生 cgo，Linux 在 amd64 runner 上构建两种架构。全部三个 job 成功后，发布 job 重新核对清单、目标、提交、版本、许可文件和每个文件的 SHA256。每个目标的 `ato-go-VERSION-OS-ARCH.tar.gz` 包含两个可执行文件、切换脚本、清单、许可和 `skills.tar`，Linux 包还包含 AppArmor profile。发布记录有三份归档、`SHA256SUMS` 和 `MANIFEST-SHA256SUMS`。RC 标签对应预发行版。
 
 发布先创建有标签与提交标记的草稿，只上传缺少的文件。五项资产全部由 GitHub 返回并通过摘要核对后，工作流再次确认远端标签指向原提交，再发布草稿。已有资产与预期 byte-for-byte 一致时可重用，已有完整发行重跑成功。构建或校验失败时，修复后重跑同一次工作流。上传中断时优先重跑失败的发布 job，沿用原构建产物。草稿包含冲突资产、已公开发行缺资产或标签已变化时，发布 job 会报错，须由维护者核对原草稿和运行记录。历史发行与历史标签保留原样。
 
