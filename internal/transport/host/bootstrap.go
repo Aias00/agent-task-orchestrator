@@ -28,6 +28,8 @@ type Services struct {
 	Local        *sqlite.Local
 	Requests     *sqlite.Requests
 	Parents      *sqlite.Parents
+	ProjectStore *sqlite.ProjectStore
+	Projects     *application.Projects
 	ParentEngine *parent.Engine
 	Executor     *runtime.Executor
 	App          *application.Local
@@ -129,6 +131,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Codec:      codec,
 		Projector:  proj,
 	}
+	if err := services.openProjects(ctx); err != nil {
+		return nil, errors.Join(err, services.Close())
+	}
 	return services, nil
 }
 
@@ -174,8 +179,11 @@ func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (han
 
 func (s *Services) Close() error {
 	var err error
+	if s.ProjectStore != nil {
+		err = s.ProjectStore.Close()
+	}
 	if s.Parents != nil {
-		err = s.Parents.Close()
+		err = errors.Join(err, s.Parents.Close())
 	}
 	if s.Requests != nil {
 		err = errors.Join(err, s.Requests.Close())
@@ -200,9 +208,14 @@ func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	s.App.Authorization = trust
 	s.Queries.Auth, s.Queries.Repos = trust, cfg.Repositories
 	s.Gateway.Backend.Authorizer = trust
+	s.Gateway.Backend.Pricing = cfg.InsightPricing
+	s.configureProjects(cfg)
 	s.stripLauncherCredentials(cfg.CredentialNames)
 	return nil
 }
+
+// ProtectCredentials removes integration secrets from the execution environment.
+func (s *Services) ProtectCredentials(names []string) { s.stripLauncherCredentials(names) }
 
 func (s *Services) stripLauncherCredentials(configured []string) {
 	launcher := s.App.Launcher.(*runtime.Launcher)

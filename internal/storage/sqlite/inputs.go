@@ -60,6 +60,18 @@ func (s *Local) AppendInput(ctx context.Context, b ports.TaskBinding, actor port
 			return e
 		}
 		r, created, e := record.AppendInput(s.codec, inputRecords(rows), b.ID, actor, origin, req, func() error {
+			if p := req.ExpectedProduct; p != nil {
+				if b.Kind != ports.StandaloneTask || t.Product == nil || t.active == nil ||
+					t.Product.ID != p.ProductID || t.Product.Run.RunID != p.RunID || *t.active != p.RunID {
+					return record.Error(ports.ErrProductChanged)
+				}
+				if t.Stop {
+					return record.Error(ports.ErrStopped)
+				}
+				if t.Summary.State != "blocked" {
+					return record.Error(ports.ErrNotResumable)
+				}
+			}
 			if t.Summary.State == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
 			}

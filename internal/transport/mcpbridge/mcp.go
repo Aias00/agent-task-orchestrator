@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -44,14 +45,15 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
-	for op, meta := range catalog.LocalOperations {
-		if meta.MCPTool == "" || !principal.HasScope(op) {
+	for op, meta := range catalog.Operations(gw.Backend.Projects != nil) {
+		if meta.MCPTool == "" || !principal.HasScope(op) || catalog.WorkbenchOperation(op) && gw.Backend.Projects == nil && !catalog.IsResourceOperation(op) ||
+			catalog.IsResourceOperation(op) && gw.Backend.Resources == nil {
 			continue
 		}
 		tool := &mcpsdk.Tool{
 			Name:        meta.MCPTool,
 			Description: meta.Description,
-			InputSchema: &jsonschema.Schema{Type: "object"},
+			InputSchema: operationSchema(op),
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
 				DestructiveHint: &meta.Mutation,
@@ -78,6 +80,69 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		})
 	}
 	return srv
+}
+
+var collaborationToolFields = map[ports.Operation]string{
+	catalog.TeamResources:          "project_id kind name revision",
+	catalog.TeamResourceSave:       "project_id kind name expected_revision body request_id",
+	catalog.TeamAgentPreview:       "project_id agent repo",
+	catalog.TeamWorkflowGet:        "issue_id",
+	catalog.TeamWorkflowAction:     "issue_id action expected_revision template to reason target product_id repair request_id",
+	catalog.TeamTaskFacts:          "issue_id target",
+	catalog.OpTriggerList:          "project_id cursor",
+	catalog.OpTriggerPut:           "project_id expected_version rule run_as request_id",
+	catalog.OpTriggerGet:           "project_id rule_id version",
+	catalog.OpTriggerFire:          "project_id rule_id delivery request_id",
+	catalog.OpTriggerReceipts:      "project_id rule_id",
+	catalog.OpVCSCreate:            "subject title body request_id",
+	catalog.OpVCSBind:              "subject number request_id",
+	catalog.OpVCSRefresh:           "receipt_id",
+	catalog.OpVCSReconcile:         "receipt_id",
+	catalog.OpVCSTimeline:          "issue_id",
+	catalog.OpWakeupInbox:          "",
+	catalog.OpTaskVCS:              "task_id",
+	ports.OpProjectResourceNodes:   "project_id repo",
+	ports.OpProjectResourceList:    "project_id cursor limit",
+	ports.OpProjectResourceCapture: "project_id repo paths nodes preview request_id",
+	ports.OpProjectResourceRevoke:  "project_id resource_id request_id",
+	ports.OpProjectResourceStatus:  "project_id resource_id task_id child_task_id node",
+	ports.OpProjectResourceAction:  "project_id resource_id task_id child_task_id node action request_id",
+	ports.OpProjectResourceContent: "project_id resource_id task_id child_task_id node path",
+}
+
+func operationSchema(op ports.Operation) *jsonschema.Schema {
+	schema := &jsonschema.Schema{Type: "object"}
+	fields, ok := catalog.WorkbenchFields[op]
+	if !ok {
+		fields, ok = collaborationToolFields[op]
+		if !ok {
+			return schema
+		}
+	}
+	schema.Properties = map[string]*jsonschema.Schema{}
+	for _, field := range strings.Fields(fields) {
+		kind := "string"
+		switch field {
+		case "items", "mentions", "attachments", "repositories", "selected", "agents", "paths", "nodes":
+			kind = "array"
+		case "active", "primary", "share", "dispatch", "include_snoozed":
+			kind = "boolean"
+		case "revision", "expected_revision", "limit", "expected_version", "version", "number":
+			kind = "integer"
+		case "arguments", "patch", "draft", "template", "view", "spec", "plan", "continuation", "target", "repair", "rule", "delivery", "subject":
+			kind = "object"
+		case "agent":
+			if op == catalog.TeamAgentPreview {
+				kind = "object"
+			}
+		case "body":
+			if op == catalog.TeamResourceSave {
+				kind = "object"
+			}
+		}
+		schema.Properties[field] = &jsonschema.Schema{Type: kind}
+	}
+	return schema
 }
 
 func mustMarshal(v any) []byte {

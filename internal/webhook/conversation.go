@@ -44,8 +44,30 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 	if err != nil || r.key == "" {
 		return false, err
 	}
-	if !w.cfg.allows(r.message, r.repo) {
+	allowed := w.cfg.allows(r.message, r.repo)
+	route, _ := w.cfg.messageRoute(r.message)
+	if allowed && r.outcome == "status_surface" && !route.taskIDs[r.taskID] {
+		matches, err := w.store.bindings(ctx, control{message: r.message, repo: r.repo}, r.taskID, true)
+		if err != nil {
+			return false, err
+		}
+		allowed = len(matches) == 1 && matches[0].accepted()
+	}
+	if !allowed {
 		return true, w.store.finishReply(ctx, r, pending, "skipped", "")
+	}
+	if r.outcome == "status_surface" {
+		if w.cfg.taskWebURL == "" {
+			return true, w.store.finishReply(ctx, r, pending, "skipped", "")
+		}
+		text, ok := w.ato.taskSurface(ctx, r.taskID, r.repo, w.cfg.taskWebURL)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if !ok {
+			text = taskUnavailable
+		}
+		r.text = text
 	}
 	if err := w.store.reserveReply(ctx, r); err != nil {
 		return false, err
@@ -81,7 +103,9 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 		if err != nil {
 			return err
 		}
-		if len(matches) != 1 || !matches[0].accepted() || len(parent) > 1 ||
+		route, _ := w.cfg.messageRoute(c.message)
+		grantedStatus := c.kind == statusCommand && w.cfg.taskWebURL != "" && route.taskIDs[id]
+		if len(matches) > 1 || (!grantedStatus && (len(matches) != 1 || !matches[0].accepted())) || len(parent) > 1 ||
 			(len(parent) == 1 && (!parent[0].accepted() || parent[0].taskID != id)) {
 			return finish(unresolved(c))
 		}
@@ -131,6 +155,26 @@ func (w *conversationWorker) handle(ctx context.Context, c control) error {
 	}
 	if c.kind == invalidCommand {
 		return finish(controlResult{rejected, "invalid_command", commandHelp})
+	}
+	if c.kind == statusCommand && w.cfg.taskWebURL != "" {
+		matches, err := w.store.bindings(ctx, c, c.taskID, true)
+		if err != nil {
+			return err
+		}
+		route, _ := w.cfg.messageRoute(c.message)
+		if !route.taskIDs[c.taskID] && (len(matches) != 1 || !matches[0].accepted()) {
+			return finish(unresolved(c))
+		}
+		return finish(controlResult{"done", "status_surface", ""})
+	}
+	if c.kind == inputCommand {
+		matches, err := w.store.bindings(ctx, c, c.taskID, true)
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 || !matches[0].accepted() {
+			return finish(unresolved(c))
+		}
 	}
 	status, ok := w.ato.taskStatus(ctx, c.taskID, c.repo)
 	if ctx.Err() != nil {

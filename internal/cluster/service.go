@@ -72,6 +72,9 @@ func (s Service) healthNode(ctx context.Context, caller ports.Caller, op ports.O
 	if node.Error != nil {
 		return node, contract.Error(*node.Error, nil)
 	}
+	if want := source.ExpectedNodeInstances[id]; want != "" && node.Binding.Instance != want {
+		return node, contract.Error(ports.ErrBindingChanged, nil)
+	}
 	if !node.Ready || !node.Current || node.Capacity <= 0 {
 		return node, contract.Error(ports.ErrNodeUnavailable, nil)
 	}
@@ -192,10 +195,8 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	for _, value := range s.ProtectedValues {
-		if value != "" && documentHas(q.RawSpec, value) {
-			return out, contract.Error(ports.ErrInvalidSpec, nil)
-		}
+	if err := s.checkSubmissionDocument(q.RawSpec); err != nil {
+		return out, err
 	}
 	args := map[string]any{"repo": q.RepoAlias, "spec": q.RawSpec}
 	if q.Node != nil {
@@ -258,6 +259,15 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 		return out, err
 	}
 	return submission(r), nil
+}
+
+func (s Service) checkSubmissionDocument(raw ports.JSONDocument) error {
+	for _, value := range s.ProtectedValues {
+		if value != "" && documentHas(raw, value) {
+			return contract.Error(ports.ErrInvalidSpec, nil)
+		}
+	}
+	return nil
 }
 
 func documentHas(raw ports.JSONDocument, secret string) bool {
@@ -346,11 +356,6 @@ func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Oper
 		if op == ports.OpResolve {
 			return out, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
 		}
-		if op == ports.OpAccept {
-			if _, found := args["product_id"]; found {
-				return out, contract.Error(ports.ErrUsage, &b.ID)
-			}
-		}
 		r, err = s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: kind, Task: b})
 	}
 	if err != nil {
@@ -367,8 +372,14 @@ func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeReque
 		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
 	}
 	args := map[string]any{}
+	if q.Automatic {
+		args["automatic"] = true
+	}
 	if q.LegacyTimeoutSeconds != nil {
 		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
+	}
+	if q.Expected != nil {
+		args["expected_binding"] = map[string]any{"run_id": q.Expected.Run, "generation": q.Expected.Generation, "control_epoch": q.Expected.Epoch}
 	}
 	return s.control(ctx, c, ports.OpResume, q.Mutation, args)
 }
@@ -379,6 +390,9 @@ func (s Service) Recover(ctx context.Context, c ports.Caller, q ports.RecoverReq
 	return s.control(ctx, c, ports.OpRecover, q.Mutation, map[string]any{"run_id": q.RunID, "recovery_token": q.RecoveryToken, "evidence_sha256": q.EvidenceSHA256})
 }
 func (s Service) Accept(ctx context.Context, c ports.Caller, q ports.AcceptRequest) (ports.ControlReceipt, error) {
+	if q.Binding != nil && (!contract.ValidProduct(q.Binding.ProductID) || !contract.ValidID(string(q.Binding.RunID), "run")) {
+		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
+	}
 	args := map[string]any{"evidence": string(q.Note)}
 	if q.Binding != nil {
 		args["product_id"], args["run_id"], args["generation"], args["input_sha256"] = q.Binding.ProductID, q.Binding.RunID, q.Binding.Generation, q.Binding.InputSHA256
@@ -397,7 +411,14 @@ func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddR
 	if err != nil {
 		return ports.InputRecord{}, err
 	}
-	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, map[string]any{"task_id": b.ID, "input": payload})
+	args := map[string]any{"task_id": b.ID, "input": payload}
+	if q.ExpectedProduct != nil {
+		if p != nil {
+			return ports.InputRecord{}, contract.Error(ports.ErrUsage, nil)
+		}
+		args["expected_product"] = map[string]any{"product_id": q.ExpectedProduct.ProductID, "run_id": q.ExpectedProduct.RunID}
+	}
+	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, args)
 	if err != nil {
 		return ports.InputRecord{}, err
 	}
