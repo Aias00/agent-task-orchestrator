@@ -391,6 +391,19 @@ Inspect `stage` and `criterion_evidence` in `ato status TASK_ID` to see which fa
 
 Set `worker_contract.verification_policy` to `fingerprint_v1` to limit automatic rework for the same verification failure across resumes. For `VERIFICATION_ENVIRONMENT`, restore the missing prerequisite on the execution host and recheck the retained candidate.
 
+## Expected file access
+
+Each worker contract can declare up to 128 entries each in
+`expected_write_paths` and `expected_read_paths`. Use repository-relative POSIX
+paths. A trailing slash selects a directory subtree, so `src/api/` covers
+`src/api/router.go` and excludes `src/apiary/`. Omission leaves the set unknown.
+An empty array declares an empty set. The host rejects null, absolute paths,
+parent traversal and Git metadata components. It sorts and deduplicates
+normalized paths before freezing each contract independently.
+
+These declarations describe intended access for overlap analysis. Sandbox
+permissions, guardrails and dependency order still govern execution.
+
 ## Worker validation scope
 
 Set the optional `worker_contract.validation_scope` to `focused` for a set of
