@@ -11,7 +11,7 @@ import (
 const (
 	LocalSchemaVersion     = 6
 	ParentSchemaVersion    = 3
-	PGSchemaVersion        = 5
+	PGSchemaVersion        = 6
 	NodeWireVersion        = 1
 	RuntimeHandoverVersion = 1
 	EnvelopeVersion        = 1
