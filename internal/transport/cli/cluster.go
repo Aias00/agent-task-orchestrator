@@ -28,11 +28,16 @@ import (
 )
 
 func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Service, cluster.Scheduler, error) {
+	return startController(ctx, cfg, true)
+}
+func startController(ctx context.Context, cfg controllerConfig, initialize bool) (cluster.Service, cluster.Scheduler, error) {
 	if _, err := cfg.Store.Health(ctx, ports.Caller{}); err != nil {
 		return cluster.Service{}, cluster.Scheduler{}, err
 	}
-	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
-		return cluster.Service{}, cluster.Scheduler{}, err
+	if initialize {
+		if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
+			return cluster.Service{}, cluster.Scheduler{}, err
+		}
 	}
 	owner, err := contract.NewID("controller")
 	if err != nil {
@@ -99,8 +104,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	projectOperation := catalog.WorkbenchOperation(op)
-	var overview bool
+	var overview, diagnosis bool
 	if op == ports.OpStatus {
+		fs.BoolVar(&diagnosis, "diagnosis", false, "Read stall diagnosis and takeover brief")
 		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
 	}
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" {
@@ -154,6 +160,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	if diagnosis {
+		if overview || args["section"] != nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		op = ports.OpEvidence
+		args["section"] = string(ports.EvidenceStallDiagnosis)
+	}
 	if action == "serve" {
 		if err := validateServeUnixFlags(fs); err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -194,7 +207,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		report, err := cfg.Store.Configure(ctx, ports.SHA256(*expected), *confirm)
 		return emitValue(opts, report, err)
 	}
-	service, scheduler, err := bootstrapController(ctx, cfg)
+	diagnosticRead := op == ports.OpEvidence && args["section"] == string(ports.EvidenceStallDiagnosis)
+	service, scheduler, err := startController(ctx, cfg, !diagnosticRead)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
@@ -205,15 +219,17 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
 	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.Store)
-	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
-	if err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
-	if projects != nil {
-		bindProjectBackend(gw, projects)
-	}
-	if store != nil {
-		wireProjectConfigReload(projects, store)
+	if !diagnosticRead {
+		projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if projects != nil {
+			bindProjectBackend(gw, projects)
+		}
+		if store != nil {
+			wireProjectConfigReload(projects, store)
+		}
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
@@ -224,7 +240,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		defer startProjectDispatch(ctx, opts, gw.Backend.Dispatch)()
-		if err = mcpbridge.RunStdio(ctx, gw, principal, true); err != nil && ctx.Err() == nil {
+		if err = mcpbridge.RunStdio(auth.WithConfig(ctx, cfg.Auth), gw, principal, true); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
@@ -258,15 +274,17 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 		return emit(opts, lifecycle(ctx, gw, caller, query, internal))
 	}
+	var argsErr error
+	if projectOperation {
+		args, argsErr = workbenchJSON(*jsonArgs)
+	}
+	ctx = ingress.WithEvidenceSection(ctx, op, args["section"])
 	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
 		return emitTaskStatus(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res), overview, true)
 	}
-	if projectOperation {
-		args, err = workbenchJSON(*jsonArgs)
-		if err != nil {
-			return finish(envelope.FromError(err))
-		}
+	if argsErr != nil {
+		return finish(envelope.FromError(argsErr))
 	}
 	if path, ok := args["spec"].(string); ok && !projectOperation {
 		info, err := os.Stat(path)
