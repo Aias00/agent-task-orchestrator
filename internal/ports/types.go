@@ -71,6 +71,8 @@ type Caller struct {
 	Principal PrincipalID
 	Origin    Origin
 	Authority Authority
+	// DSHSession is assigned by the MCP transport from an operator registration.
+	DSHSession DSHSessionID `json:"-"`
 }
 
 type Repository struct {

@@ -161,6 +161,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		return out, nil
 	}
 	out.Task = parentSummary(*p)
+	out.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, s.Authority, c, p.Task.ID, s.ParentNoticePolicy)
+	if err != nil {
+		return out, err
+	}
 	cmds, err := s.Authority.ParentCommandHistory(ctx, p.Task.ID, q.Commands)
 	if err != nil {
 		return out, err

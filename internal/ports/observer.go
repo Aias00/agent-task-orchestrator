@@ -2,12 +2,18 @@ package ports
 
 import (
 	"context"
+	"regexp"
 	"time"
 )
 
 type NoticeKind string
 type NoticeState string
 type NoticeID string
+type DSHSessionID string
+
+var dshSessionID = regexp.MustCompile(`^session-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func (id DSHSessionID) Valid() bool { return dshSessionID.MatchString(string(id)) }
 
 const (
 	NoticeCompletion    NoticeKind = "completion"
@@ -17,6 +23,7 @@ const (
 	NoticeParent        NoticeKind = "parent_task_completion"
 	NoticeParentBlocked NoticeKind = "parent_task_blocked"
 	NoticeParentInput   NoticeKind = "parent_task_waiting_input"
+	NoticeParentUnknown NoticeKind = "parent_task_execution_unknown"
 
 	NoticePending     NoticeState = "pending"
 	NoticeClaimed     NoticeState = "claimed"
@@ -25,7 +32,22 @@ const (
 	NoticeMuted       NoticeState = "muted"
 	NoticeCancelled   NoticeState = "cancelled"
 	NoticeUnsupported NoticeState = "unsupported"
+	NoticeAvailable   NoticeState = "available" // Durable, read-only controller inbox.
 )
+
+type ParentExceptionNotice struct {
+	ID         NoticeID    `json:"id"`
+	Kind       NoticeKind  `json:"kind"`
+	State      NoticeState `json:"state"`
+	Epoch      Epoch       `json:"control_epoch"`
+	Member     string      `json:"child_key,omitempty"`
+	MemberID   TaskID      `json:"child_task_id,omitempty"`
+	Generation *Generation `json:"generation,omitempty"`
+	RunID      *RunID      `json:"run_id,omitempty"`
+	Current    bool        `json:"current"`
+	Body       string      `json:"message,omitempty"`
+	Repository Repository  `json:"-"`
+}
 
 type Notification struct {
 	ID         NoticeID
@@ -71,7 +93,7 @@ type QueueReceipt struct {
 	MessageID string
 }
 
-// Outbox owns only execution-host SQLite delivery. Begin commits unknown
+// Outbox handles push delivery on an execution host or parent authority. Begin commits unknown
 // before the sender call, and Finish compares the full original binding.
 type Outbox interface {
 	Pending(context.Context) ([]Notification, error)

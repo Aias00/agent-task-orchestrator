@@ -27,13 +27,14 @@ type ParentIndex interface {
 }
 
 type Service struct {
-	Authority       ServiceAuthority
-	Auth            ports.Authorizer
-	NodesRPC        ports.NodeRPC
-	RPCTimeout      time.Duration
-	Index           ParentIndex
-	ProtectedValues []string
-	Origin          func(context.Context, ports.Caller) (ports.SubmissionOrigin, error)
+	Authority          ServiceAuthority
+	Auth               ports.Authorizer
+	NodesRPC           ports.NodeRPC
+	RPCTimeout         time.Duration
+	Index              ParentIndex
+	ProtectedValues    []string
+	Origin             func(context.Context, ports.Caller) (ports.SubmissionOrigin, error)
+	ParentNoticePolicy func(context.Context, ports.Repository) (ports.NotificationPolicy, error)
 }
 
 var _ ports.TaskCommands = Service{}
@@ -234,12 +235,9 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 		return out, err
 	}
 	if isParent {
-		origin := ports.SubmissionOrigin{Kind: string(caller.Origin)}
-		if s.Origin != nil {
-			origin, err = s.Origin(ctx, caller)
-			if err != nil {
-				return out, err
-			}
+		origin, err := parent.SubmissionOrigin(ctx, caller, s.Origin)
+		if err != nil {
+			return out, err
 		}
 		p, err := s.Authority.CreateParent(ctx, ports.ParentAdmission{Definition: *v.Parent, Request: intent, Origin: origin})
 		if err != nil {

@@ -264,18 +264,19 @@ type TaskSummary struct {
 }
 
 type StatusView struct {
-	Task            TaskSummary
-	Run             *RunRecord
-	Commands        Page[CommandRecord]
-	ParentCommands  *Page[ParentCommand]
-	Execution       ExecutionView
-	Checks          []CheckReceipt
-	Criteria        []CriterionEvidence
-	Review          *ReviewReceipt
-	Parent          *ParentSnapshot
-	NodeObservation *NodeObservation
-	Document        JSONDocument            // Compatible fields supplied by the projections.
-	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
+	Task                 TaskSummary
+	Run                  *RunRecord
+	Commands             Page[CommandRecord]
+	ParentCommands       *Page[ParentCommand]
+	Execution            ExecutionView
+	Checks               []CheckReceipt
+	Criteria             []CriterionEvidence
+	Review               *ReviewReceipt
+	Parent               *ParentSnapshot
+	NodeObservation      *NodeObservation
+	Document             JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
+	ParentExceptionInbox []ParentExceptionNotice `json:"-"`
 }
 
 type WorkflowRunObservation struct {
