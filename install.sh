@@ -6,11 +6,35 @@ die() {
     exit 1
 }
 
+local_signing_needed() {
+    [ "$(uname -s)" = Darwin ] || return 1
+    record=$bin_dir/.ato-macos-local-sign
+    [ -n "$local_sign" ] || [ -e "$record" ] || [ -L "$record" ] || {
+        for name in ato ato-webhook; do
+            if [ -f "$bin_dir/$name" ] &&
+                codesign --display --verbose=2 "$bin_dir/$name" 2>&1 |
+                    grep -Fxq "Identifier=io.github.aias00.$name"; then return 0; fi
+        done
+        return 1
+    }
+}
+
+supports_local_signing() {
+    [ -f "$1" ] && bash "$1" --supports-macos-local-sign >/dev/null 2>&1
+}
+
+require_local_signing() {
+    if local_signing_needed && ! supports_local_signing "$1"; then
+        die 'selected installer predates macOS local signing. Use a current checkout and its offline installer or activate.sh with the verified older binaries.'
+    fi
+}
+
 source_install() {
     command -v git >/dev/null 2>&1 || { echo 'ATO requires Git.' >&2; exit 1; }
     if [ -z "${ATO_INSTALL_REF:-}" ] && [ "$(basename -- "$0")" = install.sh ] && [ -f "$0" ]; then
         local_src=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
         if [ -r "$local_src/packaging/go/install-source.sh" ]; then
+            require_local_signing "$local_src/packaging/go/activate.sh"
             exec bash "$local_src/packaging/go/install-source.sh" "$@"
         fi
     fi
@@ -24,6 +48,7 @@ source_install() {
         echo 'Selected ref has no Go installer. See packaging/go/README.md for migration from the historical Python installer.' >&2
         exit 2
     }
+    require_local_signing "$checkout/packaging/go/activate.sh"
     bash "$checkout/packaging/go/install-source.sh" "$@"
 }
 
@@ -72,6 +97,7 @@ from_source=${ATO_INSTALL_REF:+yes}
 version=
 bin_dir=$HOME/.local/bin
 skills_dir=
+local_sign=
 remaining=$#
 while [ "$remaining" -gt 0 ]; do
     option=$1
@@ -79,7 +105,7 @@ while [ "$remaining" -gt 0 ]; do
     remaining=$((remaining - 1))
     case "$option" in
         --help|-h)
-            echo 'Usage: sh install.sh [--version X.Y.Z | --from-source] [--bin-dir DIR] [--skills-dir DIR] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256]'
+            echo 'Usage: sh install.sh [--version X.Y.Z | --from-source] [--bin-dir DIR] [--skills-dir DIR] [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256]'
             exit 0 ;;
         --from-source) from_source=yes ;;
         --version|--bin-dir|--skills-dir|--launch-agent|--user-unit|--closeout|--closeout-sha256)
@@ -94,11 +120,14 @@ while [ "$remaining" -gt 0 ]; do
                 *) set -- "$@" "$option" "$value" ;;
             esac ;;
         --no-services) set -- "$@" "$option" ;;
+        --macos-local-sign) local_sign=yes; set -- "$@" "$option" ;;
         --editable|--venv-dir|--server|--venv-dir=*)
             die 'Python install mode is unavailable. See packaging/go/README.md for v2.5.0 migration.' ;;
         *) die "unknown argument: $option" ;;
     esac
 done
+
+[ -z "$local_sign" ] || [ "$(uname -s)" = Darwin ] || die '--macos-local-sign requires macOS'
 
 if [ "$from_source" = yes ]; then
     [ -z "$version" ] || die 'use ATO_INSTALL_REF to select a source ref'
@@ -173,4 +202,12 @@ if [ -n "$skills_dir" ]; then
     set -- --skills-source "$stage/skills/skills/ato" --skills-dir "$skills_dir" "$@"
 fi
 mkdir -p "$bin_dir"
-bash "$stage/activate.sh" "$stage/ato-go" "$stage/ato-webhook" "$bin_dir" "$@"
+activator=$stage/activate.sh
+if local_signing_needed && ! supports_local_signing "$activator"; then
+    if [ "$(basename -- "$0")" = install.sh ] && [ -f "$0" ]; then
+        local_src=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+        activator=$local_src/packaging/go/activate.sh
+    fi
+    require_local_signing "$activator"
+fi
+bash "$activator" "$stage/ato-go" "$stage/ato-webhook" "$bin_dir" "$@"

@@ -4,15 +4,28 @@ set -eo pipefail
 export LC_ALL=C
 umask 077
 die() { printf 'ATO upgrade: %s\n' "$*" >&2; exit 1; }
-[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
+signed_launcher_present() {
+    local dir=$1 name report
+    for name in ato ato-webhook; do
+        [[ -f $dir/$name ]] || continue
+        report=$(codesign --display --verbose=2 "$dir/$name" 2>&1) || continue
+        if grep -Fxq "Identifier=io.github.aias00.$name" <<< "$report"; then return 0; fi
+    done
+    return 1
+}
+if [[ $# == 1 && $1 == --supports-macos-local-sign ]]; then exit 0; fi
+if [[ $# == 2 && $1 == --has-macos-local-sign ]]; then
+    [[ -e $2/.ato-macos-local-sign || -L $2/.ato-macos-local-sign ]] || signed_launcher_present "$2"
+    exit "$?"
+fi
+[[ $# -ge 3 ]] || die 'usage: activate.sh NEW_ATO NEW_WEBHOOK BIN_DIR [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
 candidate=$1
 webhook=$2
 bindir=$3
 shift 3
 [[ -n $bindir && -x $candidate && -x $webhook ]] || die 'candidate executables are missing'
-version=$("$candidate" --version)
-[[ $version == 'ato '* ]] || die 'candidate version could not be verified'
 mkdir -p "$bindir"
+requested_bindir=$bindir
 bindir=$(cd -P "$bindir" && pwd)
 cli=$bindir/ato
 hook=$bindir/ato-webhook
@@ -45,6 +58,7 @@ requested_units=()
 skill_source=
 skills_dir=
 no_services=0
+local_sign=0
 closeout=
 closeout_sha=
 saved_review=0
@@ -177,6 +191,141 @@ pinned_only() {
     [[ $real == "$pinned_cli" || $real == "$pinned_hook" ]]
 }
 remember() { printf '%s\n' "$*" >> "$lock/actions"; }
+
+# Bind the certificate to this launcher directory and keep its key in the
+# user's existing keychain. Both hashes refer to the leaf certificate DER.
+sign_record=$bindir/.ato-macos-local-sign
+sha256_bytes() {
+    local digest
+    digest=$(shasum -a 256 < "$1") || return 1
+    printf '%s\n' "${digest%% *}"
+}
+sha1_bytes() {
+    local digest
+    digest=$(shasum -a 1 < "$1") || return 1
+    printf '%s\n' "${digest%% *}"
+}
+signing_path() {
+    local path=$1 kind=$2 info owner mode links acl
+    [[ ! -L $path ]] || return 1
+    if [[ $kind == directory ]]; then [[ -d $path ]] || return 1
+    else [[ -f $path && -O $path ]] || return 1; fi
+    info=$(stat -f '%u %Mp%Lp %l' "$path") || return 1
+    read -r owner mode links <<< "$info"
+    [[ $mode =~ ^[0-7]{3,4}$ ]] || return 1
+    if [[ $kind == directory ]]; then
+        [[ $owner == 0 || $owner == "$EUID" ]] || return 1
+        # A root-owned sticky temporary directory protects its owned children.
+        (( (8#$mode & 022) == 0 || (owner == 0 && (8#$mode & 01000)) )) || return 1
+    else
+        [[ $links == 1 ]] && (( (8#$mode & 077) == 0 )) || return 1
+    fi
+    acl=$(ls -lde "$path") || return 1
+    ! grep -Eq '^[[:space:]]*[0-9]+: .* allow([[:space:]]|$)' <<< "$acl"
+}
+signing_directory() {
+    local path=$1
+    while [[ -n $path ]]; do
+        signing_path "$path" directory || return 1
+        path=${path%/*}
+    done
+}
+check_keychain() {
+    [[ $keychain == "$sign_home/"* && $keychain != *$'\r'* && $keychain != *$'\n'* ]] &&
+        [[ $(cd -P "${keychain%/*}" && pwd) == "${keychain%/*}" ]] &&
+        signing_directory "${keychain%/*}" && signing_path "$keychain" file ||
+        die 'local signing keychain is missing or unsafe; restore the original private keychain'
+}
+read_signing_identity() {
+    local format extra
+    signing_path "$sign_record" file || die 'unsafe local signing record; restore the original private record'
+    {
+        IFS= read -r format && IFS= read -r sign_sha1 && IFS= read -r sign_sha256 &&
+            IFS= read -r keychain && ! IFS= read -r extra && [[ -z $extra ]]
+    } < "$sign_record" || die 'damaged local signing record; restore it from backup'
+    [[ $format == ato-macos-local-sign-1 && $sign_sha1 =~ ^[0-9a-f]{40}$ && $sign_sha256 =~ ^[0-9a-f]{64}$ ]] ||
+        die 'invalid local signing record; restore it from backup'
+    # Bash read skips NUL bytes. Require the exact record format on disk.
+    cmp -s "$sign_record" <(printf '%s\n' "$format" "$sign_sha1" "$sign_sha256" "$keychain") ||
+        die 'invalid local signing record; restore it from backup'
+    check_keychain
+}
+create_signing_identity() {
+    keychain=$(security default-keychain -d user) || die 'cannot find the user default keychain'
+    keychain=$(sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' <<< "$keychain")
+    check_keychain
+    cat > "$lock/signing.cnf" <<'OPENSSL'
+[req]
+distinguished_name = dn
+x509_extensions = code_signing
+prompt = no
+[dn]
+CN = ATO Local Code Signing
+[code_signing]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+subjectKeyIdentifier = hash
+OPENSSL
+    # The key is transient inside the 0700 upgrade lock. Import it with
+    # an app-specific ACL, then remove the PEM before handover.
+    openssl req -new -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 -config "$lock/signing.cnf" \
+        -keyout "$lock/identity.pem" -out "$lock/cert.pem" || die 'cannot generate local signing identity'
+    openssl x509 -in "$lock/cert.pem" -outform DER -out "$lock/cert.der" || die 'cannot encode local signing certificate'
+    sign_sha1=$(sha1_bytes "$lock/cert.der")
+    sign_sha256=$(sha256_bytes "$lock/cert.der")
+    [[ $sign_sha1 =~ ^[0-9a-f]{40}$ && $sign_sha256 =~ ^[0-9a-f]{64}$ ]] ||
+        die 'cannot fingerprint local signing certificate'
+    cat "$lock/cert.pem" >> "$lock/identity.pem"
+    security import "$lock/identity.pem" -k "$keychain" -t agg -f pemseq -x -T /usr/bin/codesign ||
+        die 'cannot import the local signing identity; check the user keychain'
+    rm -f "$lock/identity.pem"
+    printf '%s\n' ato-macos-local-sign-1 "$sign_sha1" "$sign_sha256" "$keychain" > "$lock/sign-record"
+    mv -f "$lock/sign-record" "$sign_record"
+}
+sign_launcher() {
+    local name=$1 path=$lock/new-$1 identifier="io.github.aias00.$1" requirement
+    requirement="identifier \"$identifier\" and certificate leaf = H\"$sign_sha1\""
+    codesign --force --sign "$sign_sha1" --keychain "$keychain" --identifier "$identifier" \
+        --requirements "=designated => $requirement" --timestamp=none "$path" ||
+        die "cannot sign $name with the pinned local identity; check the original keychain and codesign access"
+    codesign --verify --strict --test-requirement "$requirement" "$path" &&
+        codesign --display --extract-certificates="$lock/$name-cert-" "$path" &&
+        [[ $(sha256_bytes "$lock/$name-cert-0") == "$sign_sha256" ]] ||
+        die "strict local signature verification failed for $name"
+}
+prepare_local_signing() {
+    if [[ -e $sign_record || -L $sign_record ]]; then
+        local_sign=1
+    elif signed_launcher_present "$bindir"; then
+        # An installed signature can still identify an enrolled directory
+        # after the record has been lost. Do not enroll a replacement key.
+        die 'local signing record is missing; restore it from backup'
+    fi
+    (( local_sign )) || return 0
+    (( EUID != 0 )) || die 'use local signing as the owning user without sudo'
+    [[ -O $bindir && ! -L ${requested_bindir%/} ]] && signing_directory "$bindir" ||
+        die 'local signing requires a secure, user-owned launcher directory'
+    sign_home=$(cd -P "$HOME" && pwd) || die 'cannot resolve the user home for local signing'
+    [[ -f $candidate && ! -L $candidate && -f $webhook && ! -L $webhook ]] &&
+        cmp -s "$candidate" "$lock/new-ato" && cmp -s "$webhook" "$lock/new-ato-webhook" ||
+        die 'staged launchers must match regular, non-symlink candidates before signing'
+    if [[ -e $sign_record || -L $sign_record ]]; then read_signing_identity
+    else create_signing_identity; fi
+    sign_launcher ato
+    sign_launcher ato-webhook
+    signed_cli=$(sha256_bytes "$lock/new-ato")
+    signed_hook=$(sha256_bytes "$lock/new-ato-webhook")
+    candidate=$lock/new-ato
+}
+installed_pair_matches() {
+    if (( local_sign )); then
+        [[ -f $cli && ! -L $cli && -f $hook && ! -L $hook &&
+            $(sha256_bytes "$cli") == "$signed_cli" && $(sha256_bytes "$hook") == "$signed_hook" ]]
+    else
+        cmp -s "$candidate" "$cli" && cmp -s "$webhook" "$hook"
+    fi
+}
 
 # launchctl distinguishes an absent job from an unsuccessful query in general.
 agent_record() {
@@ -799,7 +948,7 @@ restore_skill() {
 # Service setup and admission changes can be retried without replaying work.
 finish_migrated_runtime() {
     local n id state snapshot unavailable=0
-    cmp -s "$candidate" "$cli" && cmp -s "$webhook" "$hook" || return 1
+    installed_pair_matches || return 1
     snapshot=$(runtime "$cli") && state=$(admission <<< "$snapshot") || return 1
     if [[ $state == draining ]]; then check_idle "$snapshot" || return 1
     elif (( !restore_admission || !opening )); then return 1; fi
@@ -903,6 +1052,7 @@ locked=1
 
 while (($#)); do
     if [[ $1 == --no-services ]]; then no_services=1; shift; continue; fi
+    if [[ $1 == --macos-local-sign ]]; then local_sign=1; shift; continue; fi
     (($# >= 2)) && [[ -n $2 ]] || die "missing argument to $1"
     case $1 in
         --closeout) closeout=$2 ;;
@@ -916,6 +1066,7 @@ while (($#)); do
     shift 2
 done
 [[ $os == Darwin || $os == Linux ]] || die "unsupported service host: $os"
+[[ $os == Darwin || $local_sign == 0 ]] || die '--macos-local-sign requires macOS'
 [[ $os == Darwin || ${#requested_agents[@]} == 0 ]] || die '--launch-agent requires macOS'
 [[ $os == Linux || ${#requested_units[@]} == 0 ]] || die '--user-unit requires Linux'
 (( ! no_services || (${#requested_agents[@]} == 0 && ${#requested_units[@]} == 0) )) ||
@@ -924,6 +1075,8 @@ done
     die 'skill source and destination must be specified together'
 [[ ( -z $closeout && -z $closeout_sha ) || ( -n $closeout && $closeout_sha =~ ^[0-9a-f]{64}$ ) ]] ||
     die 'supply both --closeout FILE and --closeout-sha256 SHA256'
+version=$("$candidate" --version) || die 'candidate version could not be verified'
+[[ $version == 'ato '* ]] || die 'candidate version could not be verified'
 state_home=$(state_path "$HOME" "${ATO_HOME:-}") || die 'set ATO_HOME to the absolute instance directory'
 review_record=$state_home/upgrade-closeout.json
 if [[ -z $closeout && -f $review_record && ! -L $review_record && -O $review_record ]]; then
@@ -1006,6 +1159,10 @@ for name in ato ato-webhook; do
 done
 install -m 0755 "$candidate" "$lock/new-ato"
 install -m 0755 "$webhook" "$lock/new-ato-webhook"
+if [[ $os == Darwin ]]; then prepare_local_signing; fi
+if (( local_sign )); then
+    [[ $("$candidate" --version) == "$version" ]] || die 'signed candidate version could not be verified'
+fi
 
 if [[ -n $skills_dir ]]; then
     skill_source=$(cd -P "$skill_source" && pwd) || die 'cannot resolve skill source'
@@ -1097,8 +1254,9 @@ for name in ato ato-webhook; do
     remember "replacing $name"
     mv -f "$lock/new-$name" "$bindir/$name"
 done
-[[ $("$cli" --version) == "$version" ]] && cmp -s "$candidate" "$cli" && cmp -s "$webhook" "$hook" ||
+installed_pair_matches && [[ $("$cli" --version) == "$version" ]] ||
     die 'installed launchers differ from the candidates'
+if (( local_sign )); then candidate=$cli; fi
 if (( skill_locked )); then
     skill_touched=1
     remember 'replacing skill'

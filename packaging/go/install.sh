@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+packaging=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+source "$packaging/common.sh"
 
-[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...]'
+[[ $# -ge 4 ]] || die 'usage: install.sh VERSION MANIFEST_SHA256 BUNDLE_DIR NEW_PREFIX [--activate BIN_DIR [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...]'
 prefix=$4
 activate_dir=
 if (( $# > 4 )); then
@@ -29,8 +30,15 @@ select_payload
 if [[ ! -e $bundle/skills.tar && ! -L $bundle/skills.tar ]]; then
     unset 'payload[${#payload[@]}-1]'
 fi
-check_path "$bundle"
 shift "$shift_count"
+local_sign=0
+for option in "$@"; do
+    if [[ $option == --macos-local-sign ]]; then
+        [[ $target_os == darwin ]] || die '--macos-local-sign requires macOS'
+        local_sign=1
+    fi
+done
+check_path "$bundle"
 prepare_destination "$prefix"
 mkdir "$stage/payload"
 
@@ -56,5 +64,14 @@ fi
 publish
 printf 'Installed: %s/ato-go\nInstalled: %s/ato-webhook\n' "$destination" "$destination"
 if [[ -n $activate_dir ]]; then
-    bash "$destination/activate.sh" "$destination/ato-go" "$destination/ato-webhook" "$activate_dir" "$@"
+    activator=$destination/activate.sh
+    # The current trusted offline installer can activate binaries from older
+    # verified bundles while keeping their manifest and payload intact.
+    if [[ $target_os == darwin ]] &&
+        { (( local_sign )) || bash "$packaging/activate.sh" --has-macos-local-sign "$activate_dir"; }; then
+        if ! bash "$activator" --supports-macos-local-sign >/dev/null 2>&1; then
+            activator=$packaging/activate.sh
+        fi
+    fi
+    bash "$activator" "$destination/ato-go" "$destination/ato-webhook" "$activate_dir" "$@"
 fi

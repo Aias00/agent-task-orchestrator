@@ -44,6 +44,8 @@ packaging/go/install.sh "$VERSION" "$TRUSTED_MANIFEST_SHA256" "$BUNDLE" "$NEW_PR
 bash "$NEW_PREFIX/activate.sh" "$NEW_PREFIX/ato-go" "$NEW_PREFIX/ato-webhook" "$HOME/.local/bin"
 ```
 
+macOS 用户可以保持固定启动路径和本机签名身份。首次安装或切换时加 `--macos-local-sign`，后续在同一个启动目录直接运行普通升级。旧版本回退使用当前切换器和经核验的旧二进制。[本机签名与恢复](macos-local-sign.md#中文)
+
 已有实例由安装器预检、排空并核对运行状态。安装器会在预检前检查当前用户的 SQLite 库及其 WAL、SHM 文件，自动收紧备份恢复时多出的组或其他用户权限。单机任务库 schema 7 会先在隔离副本上演练迁移，停写后在最终备份上再次演练，然后升级到 schema 8。停写时的原库备份位于 `$ATO_HOME/upgrade-backups/schema7.*/source`。节点与集群按各自的维护流程交接。
 
 已有人工逐项核实的历史未决事项时，首次使用以下参数交给安装器。安装器会保存清单路径和经独立核对的摘要。后续普通升级会对当前事实重新校验摘要并逐项比对；新出现的未决事项仍须核实。

@@ -90,6 +90,8 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 
 ## macOS 登录恢复
 
+用户级安装可显式启用本机自签名。回退时使用当前激活器为已核验的旧二进制复用原签名身份，并先确认旧版可安全接管当前数据。[本机签名、首次授权与恢复](../../../../packaging/go/macos-local-sign.md#中文)
+
 对系统卷上的 LaunchAgent 填写绝对的可执行文件、工作目录、日志路径、`ATO_HOME` 和 `CODEX_HOME`，并沿用服务账号的私有凭据注入。采用 [launchd 部署说明](../../deployment-hardening.md) 的角色对应服务定义。
 
 如果状态位于外置卷，登录服务须等到预期卷和实际状态库存在才启动。可将 [卷启动检查脚本](../../../../scripts/ato_macos_volume_gate.sh) 安装在登录时已可访问的系统卷上，并在目标卷根建立包含约定非秘密标记的 `.ato-volume-id`。以下参数可用作 LaunchAgent 的前台命令。

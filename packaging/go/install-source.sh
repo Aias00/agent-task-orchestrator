@@ -5,15 +5,17 @@ src=$(cd "$(dirname "$0")/../.." && pwd -P)
 bin_dir=$HOME/.local/bin
 skills_dir=
 services=()
+local_sign=0
 while (($#)); do
     case $1 in
         --help|-h)
-            echo 'Usage: install.sh [--bin-dir DIR] [--skills-dir DIR] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
+            echo 'Usage: install-source.sh [--bin-dir DIR] [--skills-dir DIR] [--macos-local-sign] [--launch-agent PLIST | --user-unit UNIT | --no-services] [--closeout FILE --closeout-sha256 SHA256] ...'
             exit 0 ;;
         --editable|--venv-dir|--server|--venv-dir=*)
             echo 'This Go installer has no Python install mode. See packaging/go/README.md for the v2.5.0 migration procedure.' >&2
             exit 2 ;;
         --no-services) services+=("$1"); shift ;;
+        --macos-local-sign) local_sign=1; services+=("$1"); shift ;;
         --bin-dir|--skills-dir|--launch-agent|--user-unit|--closeout|--closeout-sha256)
             [[ $# -ge 2 && -n $2 ]] || { echo "Missing value for $1" >&2; exit 2; }
             case $1 in
@@ -25,6 +27,10 @@ while (($#)); do
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+if (( local_sign )) && [[ $(uname -s) != Darwin ]]; then
+    echo 'ATO installer: --macos-local-sign requires macOS' >&2
+    exit 2
+fi
 mkdir -p "$bin_dir"
 stage=$(mktemp -d "$bin_dir/.ato-build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

@@ -90,7 +90,11 @@ done
 
 cat > "$root/shims/uname" <<'SH'
 #!/usr/bin/env bash
-if [[ $1 == -s ]]; then echo "$TEST_OS"; else exec "$REAL_UNAME" "$@"; fi
+case $1 in
+    -s) echo "$TEST_OS" ;;
+    -m) if [[ $TEST_OS == Darwin ]]; then echo arm64; else echo x86_64; fi ;;
+    *) exec "$REAL_UNAME" "$@" ;;
+esac
 SH
 cat > "$root/shims/systemctl" <<'SH'
 #!/usr/bin/env bash
@@ -230,6 +234,7 @@ if [[ ${FAULT:-} == "$boundary-before" ]]; then
 fi
 if [[ ${FAULT:-} == skill-fail && $boundary == skill-new ]]; then exit 1; fi
 "$REAL_MV" "$@"
+if [[ ${FAULT:-} == signed-bytes && $boundary == webhook ]]; then echo '# damaged' >> "${@: -1}"; fi
 if [[ ${FAULT:-} == "$boundary-after" ]]; then touch "$CASE/fault-hit"; kill -TERM "$PPID"; fi
 SH
 cat > "$root/shims/cp" <<'SH'
@@ -246,6 +251,7 @@ cp "$UPGRADE_ROOT/new/ato" "$5/ato"
 cp "$UPGRADE_ROOT/new/ato-webhook" "$5/ato-webhook"
 SH
 chmod +x "$root/shims/"*
+source "$base/tests/macos-local-sign.sh"
 
 new_case() {
     export CASE=$root/$1 TEST_OS=$2
@@ -272,8 +278,8 @@ pair() {
 }
 clean() { [[ ! -e $CASE/bin/.ato-upgrade.lock && ! -e $CASE/skills/.ato-skill-upgrade.lock ]]; }
 untouched() {
-    pair old
-    [[ ! -e $FIXTURE_STATE/drain && ! -e $CASE/service-log ]]
+    pair old || return 1
+    [[ ! -e $FIXTURE_STATE/drain && ! -e $CASE/service-log ]] || return 1
     if [[ -f $FIXTURE_STATE/log ]]; then
         ! grep -Eq 'system (drain|observer-stop)' "$FIXTURE_STATE/log" || exit 1
     fi
@@ -659,4 +665,5 @@ source_install --skills-dir "$CASE/skills"
 pair new
 [[ -L $CASE/skills/ato ]]
 clean
+test_local_signing
 printf 'Synthetic upgrade cases passed.\n'
