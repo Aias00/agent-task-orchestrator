@@ -4,6 +4,10 @@ Circle 基线采用 [ln-dev7/circle b0ba7dd](https://github.com/ln-dev7/circle/t
 
 「显示」面板沿用 Circle 的 `components/layout/headers/display-options.tsx` 层级。工具栏和面板共用列表／看板布局。执行任务、已选项目、独立任务和待我处理各自记住浏览器设置，待我处理默认为列表，其他任务集合默认为连续看板。打开个人保存视图时会应用其布局、分组、排序、已通过项可见性和卡片属性。可按项目或责任方对当前页分组和排序，也可按标题或最近观测排序。项目／责任方分组和排序、子任务可见性，以及运行 ID 和最近观测字段的显隐保存在当前浏览器。项目个人视图支持无分组、父任务分组，以及服务端顺序、标题和最近观测排序。「重置显示」恢复当前集合的显示默认值并保留筛选。
 
+「显示」左侧的柱状图按钮打开「洞察」。面板沿用 Circle 的布局，按执行阶段展示柱状图与明细表，用责任方分色。点击柱或阶段行会应用阶段筛选。再次点击当前阶段或选择「清除阶段筛选」可清除。其他筛选保留，浏览器后退和前进会恢复相应筛选。窄屏使用可关闭的右侧浮层。 [Circle Insights](https://github.com/ln-dev7/circle/blob/b0ba7ddcc3d0f4c16092236ca6a01b56c0614810/components/common/issues/insights-panel.tsx)
+
+洞察覆盖当前集合和服务端筛选下的全部分页。统计包括符合筛选的父任务、子任务和最终验收任务，按任务 ID 去重。每页卡片数仍取决于分页和显示设置。独立任务仅含无项目归属的独立任务。待我处理仅统计具有当前可答复问题的任务，每个任务计一次。可见但阶段无法确定的任务计入「观测缺口」。前端未识别的新阶段计入「其他阶段」，未知责任方计入「未知」。旧接口缺少洞察时显示不可用，空结果显示零。
+
 详情移植了 `components/common/issues/details/{issue-details,activity-feed,issue-properties-panel,content-blocks}.tsx` 的正文、活动流和属性栏。主栏展示运行交接、Trace、检查与回执，属性来自当前任务快照。窄屏将属性放到正文下方。Peek 的属性、证据和详情链接随当前卡片更新。无 run 参数的详情随任务更新运行证据。通过「查看原任务页」可访问由 ATO 按权限提供的原有操作。主题及 Circle MIT 声明随静态包交付。
 
 右上角可切换 English 和简体中文。工作台优先使用浏览器中保存的界面语言，其次使用浏览器语言，默认回退到英文。切换语言保留当前页面、筛选和任务内容。ATO 标识的独立源文件为 [ato-logo.svg](ato-logo.svg)。工作台在构建时内联同一份 SVG。
@@ -44,7 +48,7 @@ npm --prefix web/workbench test
 
 使用本机已安装的 Playwright Chromium，从仓库根目录运行。将 `ATO_BOARD_PLAYWRIGHT` 指向 Playwright 的 ESM 入口。如浏览器安装在用户缓存中，设置 `PLAYWRIGHT_BROWSERS_PATH` 为其绝对路径。
 
-`npm --prefix web/workbench test` 在设置 `ATO_BOARD_PLAYWRIGHT` 时也运行打包界面的显示面板测试。该测试拦截合成的只读和个人视图响应，在浏览器中校验布局、分组、刷新、重置与历史导航。
+`npm --prefix web/workbench test` 在设置 `ATO_BOARD_PLAYWRIGHT` 时也运行打包界面的显示和洞察面板测试。测试使用合成接口响应，在浏览器中校验布局、分组、历史导航、跨页统计、阶段筛选及窄屏键盘操作。
 
 ```sh
 ATO_BOARD_PLAYWRIGHT=/path/to/playwright-core/index.mjs \

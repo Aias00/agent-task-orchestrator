@@ -274,6 +274,20 @@ type ExecutionBoardFilters struct {
 	Nodes       []NodeID               `json:"nodes"`
 }
 
+type ExecutionInsightsBucket struct {
+	DisplayPhase DisplayPhase         `json:"display_phase"`
+	Responsible  ExecutionResponsible `json:"responsible"`
+	Count        int                  `json:"count"`
+}
+
+// ExecutionBoardInsights counts distinct matching tasks before either cursor is
+// applied. Standalone and Inbox are subsets matching the workbench collections.
+type ExecutionBoardInsights struct {
+	Matching   []ExecutionInsightsBucket `json:"matching"`
+	Standalone []ExecutionInsightsBucket `json:"standalone"`
+	Inbox      []ExecutionInsightsBucket `json:"inbox"`
+}
+
 type ExecutionBoardSnapshot struct {
 	Sequence       Revision
 	Groups         []ExecutionBoardGroupSnapshot
@@ -281,15 +295,17 @@ type ExecutionBoardSnapshot struct {
 	AssignedCount  int // Confirmed visible answerable questions across the authorized view.
 	Filters        ExecutionBoardFilters
 	MissingSources []ActionItemGap
+	Insights       *ExecutionBoardInsights
 }
 
 type ExecutionBoardPage struct {
-	Sequence       Revision              `json:"snapshot_sequence"`
-	Groups         []ExecutionBoardGroup `json:"groups"`
-	NextCursor     *string               `json:"next_cursor"`
-	AssignedCount  int                   `json:"assigned_count"`
-	Filters        ExecutionBoardFilters `json:"filters"`
-	MissingSources []ActionItemGap       `json:"missing_sources"`
+	Sequence       Revision                `json:"snapshot_sequence"`
+	Groups         []ExecutionBoardGroup   `json:"groups"`
+	NextCursor     *string                 `json:"next_cursor"`
+	AssignedCount  int                     `json:"assigned_count"`
+	Filters        ExecutionBoardFilters   `json:"filters"`
+	MissingSources []ActionItemGap         `json:"missing_sources"`
+	Insights       *ExecutionBoardInsights `json:"insights,omitempty"`
 }
 
 // ExecutionBoardReader reads a bounded, stable root page from persisted

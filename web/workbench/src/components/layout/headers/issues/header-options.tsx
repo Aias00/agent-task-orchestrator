@@ -5,12 +5,13 @@ import type { DisplayCollection } from '@/display-preferences';
 import { DisplayOptions, LayoutShortcuts } from './display-options';
 import { Filter } from './filter';
 
-export default function HeaderOptions({ filters, options, onFilter, collection, displayContent, utility }: {
+export default function HeaderOptions({ filters, options, onFilter, collection, displayContent, insightsControl, utility }: {
    filters: Filters;
    options?: BoardPage['filters'];
    onFilter: (filters: Filters) => void;
    collection: DisplayCollection;
    displayContent?: React.ReactNode;
+   insightsControl?: React.ReactNode;
    utility?: React.ReactNode;
 }) {
    const { t } = useLocale();
@@ -37,6 +38,7 @@ export default function HeaderOptions({ filters, options, onFilter, collection, 
          <div className="flex items-center gap-1.5">
             {utility}
             <LayoutShortcuts collection={collection} />
+            {insightsControl}
             <DisplayOptions collection={collection} phaseFiltered={Boolean(filters.display_phase)}>{displayContent}</DisplayOptions>
          </div>
       </div>

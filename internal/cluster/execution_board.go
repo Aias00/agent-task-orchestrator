@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
@@ -137,6 +138,7 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 		group.Members = group.Members[start:end]
 	}
 	out.Groups, out.AssignedCount, out.MissingSources = groups, len(filter.questions), filter.gaps
+	out.Insights = filter.insights.Result()
 	out.Filters = ports.ExecutionBoardFilters{
 		Projects: slices.Sorted(maps.Keys(filter.projects)), Phases: slices.Sorted(maps.Keys(filter.phases)),
 		Responsible: slices.Sorted(maps.Keys(filter.responsible)), Nodes: slices.Sorted(maps.Keys(filter.nodes)),
@@ -160,6 +162,7 @@ func boardLimit(limit int) int {
 
 type boardFilter struct {
 	query       ports.ExecutionBoardQuery
+	insights    execution.BoardInsights
 	projects    map[ports.ProjectID]bool
 	phases      map[ports.DisplayPhase]bool
 	responsible map[ports.ExecutionResponsible]bool
@@ -188,12 +191,21 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 	if group.ProjectID != nil {
 		f.projects[*group.ProjectID] = true
 	}
+	groupInScope := (f.query.ProjectID == nil || record.Equal(f.query.ProjectID, group.ProjectID)) &&
+		(f.query.RootTaskID == nil || root == *f.query.RootTaskID)
+	match := func(facts ports.ExecutionPhaseFacts) (ports.ExecutionCard, bool) {
+		card, matched := f.match(root, facts)
+		if matched && groupInScope {
+			f.insights.Add(group.ProjectID, card)
+		}
+		return card, matched
+	}
 	before := len(f.gaps)
-	_, rootMatch := f.match(root, group.Root)
+	_, rootMatch := match(group.Root)
 	group.RootMatched = rootMatch
 	members := group.Members[:0]
 	for _, facts := range group.Members {
-		card, matches := f.match(root, facts)
+		card, matches := match(facts)
 		if matches {
 			members = append(members, facts)
 		}
@@ -208,7 +220,7 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 	}
 	finalMatch := false
 	if group.FinalAcceptance != nil {
-		card, matched := f.match(root, *group.FinalAcceptance)
+		card, matched := match(*group.FinalAcceptance)
 		finalMatch = matched
 		if matched {
 			group.Summary.MatchedCount++
@@ -222,8 +234,7 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 		}
 	}
 	if root <= after || (!rootMatch && !finalMatch && len(members) == 0 && f.query.RootTaskID == nil) ||
-		f.query.ProjectID != nil && !record.Equal(f.query.ProjectID, group.ProjectID) ||
-		f.query.RootTaskID != nil && root != *f.query.RootTaskID {
+		!groupInScope {
 		return groups
 	}
 	group.Members = members
