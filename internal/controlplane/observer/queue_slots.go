@@ -17,17 +17,20 @@ type queueSlotSender interface {
 // Begin do not use a slot, so a current notice can still be delivered this pass.
 type queueSlots map[string]bool
 
-func (slots queueSlots) acquire(ctx context.Context, sender ports.NoticeSender, target string) (release func(), ready bool, err error) {
+func (slots queueSlots) acquire(ctx context.Context, sender ports.NoticeSender, target string) (release func(), reachability ports.ControllerReachability, err error) {
 	gate, ok := sender.(queueSlotSender)
 	if !ok {
-		return func() {}, true, nil
+		return func() {}, ports.ControllerUnknown, nil
 	}
 	lease, err := gate.AcquireQueueSlot(ctx, target)
 	if err != nil || lease == nil {
 		slots[strings.ToLower(target)] = true
-		return nil, false, err
+		if err != nil {
+			return nil, ports.ControllerProbeUnavailable, err
+		}
+		return nil, ports.ControllerQueueOccupied, nil
 	}
-	return func() { _ = lease.Release() }, true, nil
+	return func() { _ = lease.Release() }, ports.ControllerCanAttempt, nil
 }
 
 func (slots queueSlots) attempted(sender ports.NoticeSender, target string) {

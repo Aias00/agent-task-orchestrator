@@ -43,8 +43,7 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 		if !ok {
 			return nil
 		}
-		if n.Attempt == "" && (n.Notice.Kind == ports.NoticeParentFollowUp ||
-			n.Notice.Kind == ports.NoticeParentBlocked && p.ResumeLaunchFailures(n.Member, n.RunID) > 0) {
+		if n.NeedsFollowThrough(ctx) || n.Attempt == "" && n.Notice.Kind == ports.NoticeParentBlocked && p.ResumeLaunchFailures(n.Member, n.RunID) > 0 {
 			if err := s.checkLocalFollowThrough(ctx, &p); err != nil {
 				return err
 			}

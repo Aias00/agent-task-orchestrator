@@ -30,6 +30,12 @@ func localFollowThroughKeyPrefix(t taskRow, f ports.NoticeFollowThrough) string 
 }
 
 func (s *Local) followThrough(ctx context.Context, tx *sql.Tx, t taskRow, now time.Time) (*ports.NoticeFollowThrough, error) {
+	return s.followThroughForNotice(ctx, tx, t, now, "")
+}
+
+// An initial alert must be the actual delivery selected for this occurrence.
+// A matching task alone could identify a replacement run or a later incident.
+func (s *Local) followThroughForNotice(ctx context.Context, tx *sql.Tx, t taskRow, now time.Time, initial ports.NoticeID) (*ports.NoticeFollowThrough, error) {
 	if !standaloneFollowThrough(t) {
 		return nil, nil
 	}
@@ -118,8 +124,8 @@ func (s *Local) followThrough(ctx context.Context, tx *sql.Tx, t taskRow, now ti
 	default:
 		return nil, nil
 	}
-	intervention, err := readIntervention(ctx, tx, t, nil, now)
-	if err != nil {
+	intervention, selected, err := readInterventionReceipt(ctx, tx, t, nil, now)
+	if err != nil || initial != "" && (selected != initial || f.Reason == "ANSWER_RECORDED") {
 		return nil, err
 	}
 	if intervention != nil && len(intervention.Deliveries) != 0 && f.Reason != "ANSWER_RECORDED" {
@@ -358,7 +364,7 @@ func retainedStall(ctx context.Context, tx *sql.Tx, t taskRow) (*ports.NoticeFol
 	return &f, bindFollowThrough(ctx, tx, t, &f, "", f.WatchdogAlert)
 }
 
-func (s *Local) followThroughCurrent(ctx context.Context, tx *sql.Tx, n noticeRow, now time.Time, claim ports.NoticeClaim) (current, due bool, err error) {
+func (s *Local) followThroughCurrent(ctx context.Context, tx *sql.Tx, n *noticeRow, now time.Time, claim ports.NoticeClaim) (current, due bool, err error) {
 	t, err := s.task(ctx, tx, n.TaskID)
 	if err != nil {
 		return false, false, err
@@ -383,5 +389,9 @@ func (s *Local) followThroughCurrent(ctx context.Context, tx *sql.Tx, n noticeRo
 	if interval == 0 && claim.Mode == "" {
 		interval = time.Nanosecond
 	}
-	return true, record.FollowThroughReminder(*f, now, interval) == phase, nil
+	due = record.FollowThroughReminder(*f, now, interval) == phase
+	if due && claim.ControllerWakeup {
+		n.delivery.Wakeup = record.ControllerWakeup(*f, n.Kind)
+	}
+	return true, due, nil
 }

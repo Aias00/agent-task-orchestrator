@@ -467,7 +467,7 @@ func (cfg settings) noticePolicy() ports.NotificationPolicy {
 	if json.Unmarshal(cfg.CompletionHours, &hours) == nil && hours > 0 && hours <= math.MaxInt64/int64(time.Hour) {
 		completionTTL = time.Duration(hours) * time.Hour
 	}
-	return ports.NotificationPolicy{Mode: mode, ModeSource: source,
+	return ports.NotificationPolicy{Mode: mode, ModeSource: source, ControllerWakeup: cfg.ControllerWakeup,
 		Enabled: cfg.Notifications == nil || *cfg.Notifications, ProgressInterval: interval,
 		StallInterval: time.Duration(stall) * time.Minute, CompletionTTL: completionTTL}
 }
