@@ -1,0 +1,275 @@
+package contract
+
+import (
+	"math"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+var workerKinds = []string{"codex", "claude", "cursor", "pi", "dsh"}
+var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
+var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
+var workerFields = []string{"objective", "scope", "authorization", "acceptance"}
+var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion"}
+
+func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
+	var out ports.AgentSelection
+	raw, _ := value.(object)
+	kinds, option := workerKinds, "transport"
+	if reviewer {
+		kinds, option = reviewerKinds, "effort"
+	}
+	bad := Error(invalidSpec, nil)
+	if !hasFields(raw, []string{"kind"}, []string{"model", option}) {
+		return out, nil, bad
+	}
+	kind, _ := raw["kind"].(string)
+	if !slices.Contains(kinds, kind) {
+		return out, nil, bad
+	}
+	out.Kind = ports.ProviderKind(kind)
+	doc := object{"kind": kind}
+	if raw["model"] != nil {
+		model, ok := raw["model"].(string)
+		if !ok || len(model) > 256 || !modelRE.MatchString(model) {
+			return out, nil, bad
+		}
+		out.Model, doc["model"] = &model, model
+	}
+	if reviewer {
+		if raw["effort"] != nil {
+			effort, _ := raw["effort"].(string)
+			if !slices.Contains(efforts, effort) {
+				return out, nil, bad
+			}
+			out.Effort, doc["effort"] = &effort, effort
+		}
+	} else if transport, exists := raw["transport"]; exists {
+		if out.Kind != ports.ProviderCodex || transport != string(ports.WorkerAppServer) {
+			return out, nil, bad
+		}
+		out.Transport, doc["transport"] = ports.WorkerAppServer, transport
+	} else {
+		out.Transport = ports.WorkerBatch
+	}
+	return out, doc, nil
+}
+
+func legacyTimeout(raw, doc object) (*int64, error) {
+	value, exists := raw["timeout_seconds"]
+	if !exists {
+		return nil, nil
+	}
+	n, ok := inRange(value, 0, math.MaxInt64)
+	if !ok {
+		return nil, ErrorDetail(invalidSpec, nil, "Deprecated timeout_seconds must be a nonnegative 64-bit integer.")
+	}
+	doc["timeout_seconds"] = n
+	return &n, nil
+}
+
+// EffectiveWorker applies the legacy model fallback without modifying the
+// frozen document. A populated agent.model takes precedence.
+func EffectiveWorker(worker ports.WorkerContract) ports.AgentSelection {
+	agent := worker.Agent
+	if agent.Model == nil {
+		agent.Model = worker.LegacyModel
+	}
+	return agent
+}
+
+func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, error) {
+	var out ports.WorkerContract
+	raw, _ := value.(object)
+	bad := Error(invalidSpec, nil)
+	if !hasFields(raw, workerFields, workerOptional) {
+		return out, nil, bad
+	}
+	doc := object{}
+	scopeLimit := 16384
+	if stored {
+		// DAG children prepend the frozen parent objective and scope.
+		scopeLimit += 32768 + 16384 + len("Parent objective: \nParent scope: \nChild scope: ")
+	}
+	limits := []int{32768, scopeLimit, 16384}
+	fields := []*string{&out.Objective, &out.Scope, &out.Authorization}
+	for i, key := range workerFields[:3] {
+		s, ok := boundedText(raw[key], limits[i])
+		if !ok {
+			return out, nil, bad
+		}
+		*fields[i], doc[key] = s, s
+	}
+	agent := raw["agent"]
+	if agent == nil {
+		agent = object{"kind": "codex"}
+	}
+	selection, agentDoc, err := normalizeAgent(agent, false)
+	if err != nil {
+		return out, nil, err
+	}
+	out.Agent, doc["agent"] = selection, agentDoc
+	if raw["model"] != nil {
+		model, ok := raw["model"].(string)
+		if !ok || len(model) > 256 || !modelRE.MatchString(model) {
+			return out, nil, bad
+		}
+		out.LegacyModel, doc["model"] = &model, model
+	}
+	if v, exists := raw["commit_on_completion"]; exists {
+		flag, ok := v.(bool)
+		if !ok {
+			return out, nil, bad
+		}
+		out.CommitOnCompletion, doc["commit_on_completion"] = flag, flag
+	}
+	sandbox, _ := fallback(raw, "sandbox", "workspace-write").(string)
+	if sandbox != string(ports.SandboxReadOnly) && sandbox != string(ports.SandboxWorkspaceWrite) {
+		return out, nil, bad
+	}
+	out.Sandbox.Mode, doc["sandbox"] = ports.SandboxMode(sandbox), sandbox
+	if raw["permissions"] != nil {
+		perms, _ := raw["permissions"].(object)
+		if !hasFields(perms, nil, []string{"network_access", "writable_roots"}) {
+			return out, nil, bad
+		}
+		policy := object{}
+		if v, exists := perms["network_access"]; exists {
+			flag, ok := v.(bool)
+			if !ok {
+				return out, nil, bad
+			}
+			out.Sandbox.NetworkAccess, policy["network_access"] = &flag, flag
+		}
+		if v, exists := perms["writable_roots"]; exists {
+			roots, ok := textList(v, MaxSpecBytes, filepath.IsAbs, false)
+			if !ok {
+				return out, nil, bad
+			}
+			out.Sandbox.WritableRoots, policy["writable_roots"] = roots, roots
+		}
+		doc["permissions"] = policy
+	}
+	attempts, ok := inRange(fallback(raw, "max_attempts", 3), 1, 10)
+	if !ok {
+		return out, nil, bad
+	}
+	out.MaxAttempts, doc["max_attempts"] = int(attempts), attempts
+	if v, exists := raw["max_no_progress_rounds"]; exists {
+		limit, ok := inRange(v, 1, 10)
+		if !ok {
+			return out, nil, bad
+		}
+		n := int(limit)
+		out.MaxNoProgress, doc["max_no_progress_rounds"] = &n, n
+	}
+	out.LegacyTimeoutSeconds, err = legacyTimeout(raw, doc)
+	if err != nil {
+		return out, nil, err
+	}
+	criteria, criteriaDoc, err := normalizeCriteria(raw["acceptance"])
+	if err != nil {
+		return out, nil, err
+	}
+	out.Acceptance, doc["acceptance"] = criteria, criteriaDoc
+	return out, doc, nil
+}
+
+func normalizeCriteria(value any) ([]ports.Criterion, []object, error) {
+	bad := Error(invalidSpec, nil)
+	raw, ok := value.([]any)
+	if !ok || len(raw) == 0 || len(raw) > 64 {
+		return nil, nil, bad
+	}
+	criteria := make([]ports.Criterion, 0, len(raw))
+	docs := make([]object, 0, len(raw))
+	seen := make(map[string]bool)
+	for _, item := range raw {
+		entry, _ := item.(object)
+		if !hasFields(entry, []string{"id", "kind", "description"}, []string{"checks"}) {
+			return nil, nil, bad
+		}
+		id, _ := entry["id"].(string)
+		kind, _ := entry["kind"].(string)
+		desc, ok := boundedText(entry["description"], 4096)
+		if !ok || !ValidToken(id) || seen[id] {
+			return nil, nil, bad
+		}
+		seen[id] = true
+		criterion := ports.Criterion{ID: id, Kind: ports.CriterionKind(kind), Description: desc}
+		switch criterion.Kind {
+		case ports.CommandCriterion:
+			checks, ok := entry["checks"].([]any)
+			if !ok || len(checks) == 0 || len(checks) > 32 {
+				return nil, nil, bad
+			}
+			for _, check := range checks {
+				argv, ok := textList(check, 128, func(s string) bool { return s != "" && !strings.ContainsRune(s, 0) }, false)
+				if !ok || len(argv) == 0 {
+					return nil, nil, bad
+				}
+				criterion.Checks = append(criterion.Checks, argv)
+			}
+		case ports.ManualCriterion:
+			if isTrue(entry["checks"]) {
+				return nil, nil, bad
+			}
+		default:
+			return nil, nil, bad
+		}
+		criteria = append(criteria, criterion)
+		docs = append(docs, criterionObject(criterion))
+	}
+	return criteria, docs, nil
+}
+
+func criterionObject(c ports.Criterion) object {
+	doc := object{"id": c.ID, "kind": c.Kind, "description": c.Description}
+	if c.Kind == ports.CommandCriterion {
+		doc["checks"] = c.Checks
+	}
+	return doc
+}
+
+func CriteriaDocument(criteria []ports.Criterion) (ports.JSONDocument, error) {
+	docs := make([]object, 0, len(criteria))
+	for _, c := range criteria {
+		docs = append(docs, criterionObject(c))
+	}
+	return Encode(docs)
+}
+
+func normalizeGuardrails(value any) (ports.Guardrails, object, error) {
+	out := ports.Guardrails{}
+	doc := object{}
+	raw, _ := value.(object)
+	keys := []string{"protected_paths", "forbid_delete_paths"}
+	bad := Error(invalidSpec, nil)
+	if !hasFields(raw, nil, keys) {
+		return out, nil, bad
+	}
+	for i, field := range []*[]string{&out.ProtectedPaths, &out.ForbidDeletePaths} {
+		key := keys[i]
+		paths, ok := textList(fallback(raw, key, []any{}), 128, func(s string) bool {
+			return strings.IndexFunc(s, func(r rune) bool { return r < 32 || r == 127 }) < 0
+		}, false)
+		if !ok {
+			return out, nil, bad
+		}
+		for j, path := range paths {
+			rel, ok := relativePath(strings.TrimSuffix(path, "/"))
+			if !ok || slices.Contains(strings.Split(rel, "/"), ".git") ||
+				rel == ".codex/tasks" || strings.HasPrefix(rel, ".codex/tasks/") || slices.Contains(paths[:j], rel) {
+				return out, nil, bad
+			}
+			paths[j] = rel
+		}
+		slices.Sort(paths)
+		*field, doc[key] = paths, paths
+	}
+	return out, doc, nil
+}
