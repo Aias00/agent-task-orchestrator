@@ -33,6 +33,7 @@ type settings struct {
 	CompletionHours   json.RawMessage              `json:"completion_notification_ttl_hours"`
 	SampleSeconds     int                          `json:"observer_sample_seconds"`
 	Notifications     *bool                        `json:"notifications_enabled"`
+	ControllerWakeup  bool                         `json:"controller_wakeup"`
 	MutedRepos        []json.RawMessage            `json:"muted_repos"`
 	QueueBin          string                       `json:"codex_queue_bin"`
 	DSH               *provider.DSHConfig          `json:"dsh_worker"`

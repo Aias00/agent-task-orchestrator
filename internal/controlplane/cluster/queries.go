@@ -219,7 +219,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 			ch.Observation = &out
 			return presentation.MemberSurfaceView(*p, *ch), nil
 		}
-		return out, nil
+		out.FollowThrough, err = parent.ReadMemberFollowThrough(ctx, s.Authority, c, *p, *ch)
+		return out, err
 	}
 	out.Task = parentSummary(*p)
 	out.SummaryParent = p

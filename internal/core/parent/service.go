@@ -86,6 +86,20 @@ func ReadFollowThrough(ctx context.Context, authority ports.ParentAuthority, c p
 	}), nil
 }
 
+// ReadMemberFollowThrough keeps member inspection on the parent handling
+// authority. Target has already authorized the selected member. Never inherit
+// a sibling's row or the checkpoint of an earlier run of this member.
+func ReadMemberFollowThrough(ctx context.Context, authority ports.ParentAuthority, c ports.Caller, p ports.ParentSnapshot, member ports.ChildSnapshot) ([]ports.NoticeFollowThrough, error) {
+	rows, err := ReadFollowThrough(ctx, authority, c, p)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(f ports.NoticeFollowThrough) bool {
+		return f.TaskID != member.Task.ID || !ports.Equal(f.ParentID, &p.Task.ID) ||
+			!ports.Equal(f.Generation, &member.Generation) || !ports.Equal(f.RunID, member.RunID) || !ports.Equal(f.Epoch, &p.Epoch)
+	}), nil
+}
+
 func (s Service) Target(ctx context.Context, caller ports.Caller, op ports.Operation, target ports.TaskTarget, section string) (ports.ParentSnapshot, *ports.ChildSnapshot, error) {
 	var empty ports.ParentSnapshot
 	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: caller, Operation: op, Task: &target})

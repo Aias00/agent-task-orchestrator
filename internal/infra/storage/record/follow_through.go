@@ -66,6 +66,12 @@ func AdvanceFollowThrough(f *ports.NoticeFollowThrough, r ports.FollowThroughRec
 		return false, Error(ports.ErrStaleRequest)
 	}
 	switch r.Action {
+	case ports.FollowRead:
+		if f.ReadAt != nil {
+			return false, nil
+		}
+		// Reading is independent of handling and its reminder clock.
+		f.ReadAt = &now
 	case ports.FollowTakeover:
 		if f.ClaimedAt != nil {
 			return false, nil
@@ -89,6 +95,7 @@ func ApplyFollowThroughReceipt(f *ports.NoticeFollowThrough, receipt ports.Notic
 	if FollowThroughPhase(*f) == "" || receipt.State == ports.FollowResolved {
 		return
 	}
+	f.ReadAt = receipt.ReadAt
 	f.ClaimedAt, f.ProgressAt = receipt.ClaimedAt, receipt.ProgressAt
 	if f.State == ports.FollowPending && f.ClaimedAt != nil {
 		f.State = ports.FollowClaimed
@@ -132,6 +139,9 @@ func FollowThroughMessage(f ports.NoticeFollowThrough, phase string) string {
 
 func NoticeDelivery(n ports.Notification, destination string) ports.InterventionDelivery {
 	d := ports.InterventionDelivery{Destination: destination, State: n.State, At: &n.UpdatedAt}
+	if n.State == ports.NoticePending && n.Reason != nil && *n.Reason == ports.QueueOccupied {
+		d.Reason = ports.QueueOccupied
+	}
 	if n.State == ports.NoticeSent && (n.ReceiptID == nil || *n.ReceiptID == "") {
 		d.State = ports.NoticeUnknown
 	}

@@ -22,8 +22,14 @@ func (d deploymentDecisions) service(ctx context.Context, c ports.Caller, op por
 	if !auth.PolicyCurrent(ctx) {
 		return empty, contract.Error(ports.ErrStaleRequest, nil)
 	}
-	s := d.host.requestSession()
+	// The enrolled CLI reader has no worker runtime. Its local owner
+	// needs only the pinned inventory and policy for this decision.
+	s := d.host
 	if c != auth.LocalCaller() {
+		if s.Runtime == nil {
+			return empty, contract.Error(ports.ErrForbidden, nil)
+		}
+		s = s.requestSession()
 		if _, err := s.Queries.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op}); err != nil {
 			return empty, err
 		}
@@ -74,16 +80,17 @@ func (d deploymentDecisions) ReadExecutionBoard(ctx context.Context, c ports.Cal
 	return service.ReadExecutionBoard(ctx, c, q)
 }
 
+// Only trusted host admissions create a private origin route. Network
+// operators always use the configured, currently approved destinations.
+func desktopOrigin(c ports.Caller, r ports.NotificationRoute) bool {
+	local := auth.LocalCaller()
+	return c == local && r.Owner == local.Principal && r.Channel == ports.ChannelCodex &&
+		r.Root == r.Task && r.ID == contract.SubmissionRouteID(r.Task)
+}
+
 func (s *Services) configureDeploymentDecisions() {
 	s.Controller.Projects = s.ProjectStore
 	access := deploymentDecisions{host: s}
-	local := auth.LocalCaller()
-	// Only trusted host admissions create a private origin route. Network
-	// operators always use the configured, currently approved destinations.
-	origin := func(c ports.Caller, r ports.NotificationRoute) bool {
-		return c == local && r.Owner == local.Principal && r.Channel == ports.ChannelCodex &&
-			r.Root == r.Task && r.ID == contract.SubmissionRouteID(r.Task)
-	}
 	decide := auth.NotificationDecisionGrant(access)
 	read := auth.NotificationOperatorGrant(access)
 	board := application.ExecutionBoard{Reader: access}
@@ -96,10 +103,10 @@ func (s *Services) configureDeploymentDecisions() {
 	s.Gateway.Backend.Notification = application.BoardNotifications{
 		Store: s.Controller.BoardNotifications(), Board: board,
 		AuthorizeTarget: func(ctx context.Context, c ports.Caller, r ports.NotificationRoute) bool {
-			return origin(c, r) || auth.AuthorizeNotificationTarget(ctx, c, r)
+			return desktopOrigin(c, r) || auth.AuthorizeNotificationTarget(ctx, c, r)
 		},
 		CanDecide: func(ctx context.Context, c ports.Caller, r ports.NotificationRoute, id ports.TaskID, op ports.Operation) bool {
-			if !origin(c, r) {
+			if !desktopOrigin(c, r) {
 				return decide(ctx, c, r, id, op)
 			}
 			_, err := access.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: op, Task: &ports.TaskTarget{TaskID: id}})
@@ -107,7 +114,7 @@ func (s *Services) configureDeploymentDecisions() {
 		},
 		QuestionActor: auth.NotificationQuestionActor,
 		CanReadRoute: func(ctx context.Context, c ports.Caller, r ports.NotificationRoute) bool {
-			return origin(c, r) || read(ctx, c, r)
+			return desktopOrigin(c, r) || read(ctx, c, r)
 		},
 		PolicyCurrent:          auth.NotificationPolicyCurrent,
 		OriginCompletionPolicy: s.Layout.originCompletionPolicy(access),

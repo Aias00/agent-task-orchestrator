@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
@@ -36,6 +37,12 @@ func (a Adapter) CodexQueueEmpty(ctx context.Context, req ports.ExecRequest, tar
 	}
 	result, err := s.rpc(ctx, "thread/queue/list", map[string]any{"threadId": target, "limit": 1}, false)
 	if err != nil {
+		// Only JSON-RPC method-not-found is evidence of missing support.
+		// Timeouts, protocol failures and other rejections remain unknown.
+		var failure rpcError
+		if errors.As(err, &failure) && failure.code == -32601 {
+			return false, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
 		return false, err
 	}
 	items := field[[]json.RawMessage](result, "data")

@@ -43,6 +43,7 @@ local default. [Node setup and grants](sqlite-controller.md)
 | `ato nodes`, `ato run --node NODE --repo @ALIAS --spec FILE` | List authorized sites or select one for this submission. [Placement and recovery](sqlite-controller.md#ordinary-task-commands) |
 | `ato brief [--repo .] [--expand]` | Read the prioritized local task brief. [Task brief](task-brief.md) |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
+| `ato status TASK_ID [--child-task-id ID] --controller-wake` | Add a read-only diagnostic for the original controller to full status. Run on the owning host with a native ID. [Controller evidence](notification-modes.md#controller-wake-hints-and-reconnect) |
 | `ato status TASK_ID --since EVENT_ID [--limit N]` | Replay local task changes after a sequence cursor. [Task brief](task-brief.md#follow-one-task) |
 | `ato evidence EVENT_ID [--task-id TASK_ID]` | Open one local runtime or workflow event. [Task brief](task-brief.md#open-the-evidence-behind-a-change) |
 | `ato watch TASK_ID [--interval 1s] [--json]` | Follow worker activity, checks and review rounds. Use `--json` for one event per output line. |
@@ -50,6 +51,8 @@ local default. [Node setup and grants](sqlite-controller.md)
 | `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` |
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
 | `ato inbox --aggregate [--parent-task-id ID] [--cursor CURSOR] [--limit N]` | Read authorized action items and observation gaps. [Multiple sources](unified-sources.md) |
+| `ato inbox --aggregate --controller [--parent-task-id ID [--consumer KEY]] [--limit N]` | Read all current pages and optionally replay one parent's receipt history from its saved position. [Reconnect](task-collaboration.md#controller-reconnect) |
+| `ato receipt-ack TASK_ID --follow-through read\|claim\|diagnose --occurrence-id OCCURRENCE --request-id KEY` | Record one explicit owner receipt on a parent, or on a standalone task held by the trusted legacy local task ledger. Enrolled desktop and configured cluster authorities support these receipts for parents. [Handling steps and authority](notification-modes.md#controller-follow-through) |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
 | `ato project close-foreground TASK_ID --run-id RUN_ID --operator NAME --delivery-repo REPO --commit OID --static-review EVIDENCE --product-tests RESULT` | Record an operator's external delivery for a stopped local standalone task. [Go CLI procedure](zh/host-validation-handoff.md#登记前台接管结案) |
@@ -71,7 +74,7 @@ local default. [Node setup and grants](sqlite-controller.md)
 | `ato agent reviewer TASK_ID --kind KIND [--reviewer-id ID] [--model M] [--effort E]` | Select or change task reviewer |
 | `ato agent ask TASK_ID --kind K --question Q --reason R` | Open a human question in `ato inbox` |
 | `ato system status` | Inspect v2 runtime, Observer heartbeat, and notification counts |
-| `ato system notification-policy [--repo PATH]` | Inspect global notification and repo mute policy |
+| `ato system notification-policy [--repo PATH]` | Inspect global notification and repository mute policy on a local desktop or legacy task store |
 | `ato system notification-policy --task-id TASK_ID [--mute-failures \| --unmute-failures]` | Inspect or change failure muting for one local task |
 | `ato system observer-start` / `observer-stop` | Start or stop the background Observer/Watchdog daemon |
 

@@ -44,6 +44,13 @@ func openDecision(ctx context.Context, tx *sql.Tx, id ports.TaskID, run *ports.R
 	return topic, ids, nil
 }
 
+// A host-check ASK can leave a run blocked while its action_policy question
+// is still open. Check every bound question before replacing the original text.
+func memberQuestionOpen(ctx context.Context, tx *sql.Tx, child ports.ChildSnapshot) (bool, error) {
+	_, ids, err := openDecision(ctx, tx, child.Task.ID, child.RunID, "", false)
+	return len(ids) != 0, err
+}
+
 // SampleParentException enqueues only a currently actionable local member.
 // The parent transaction excludes STOP and generation changes until the
 // independent task database commits the notification.
@@ -117,6 +124,7 @@ func (s LocalOutbox) SampleParentException(ctx context.Context, id ports.TaskID)
 }
 
 type parentExceptionSignal struct {
+	hostCheck         *ports.HostCheckGuidance
 	key, legacy, body string
 	category          ports.NoticeCategory
 	// Legacy keys carried a task revision. Lease transitions can change
@@ -193,7 +201,8 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 		if err != nil {
 			return signal, err
 		}
-		if g := task.HostCheckTaskGuidance(handoff.HostCheckHandoff, row.TaskRecord, child.RunID); g != nil && g.Phase != "" {
+		signal.hostCheck = task.HostCheckTaskGuidance(handoff.HostCheckHandoff, row.TaskRecord, child.RunID)
+		if g := signal.hostCheck; g != nil && g.Phase != "" {
 			guidance = g
 			if len(handoff.Leases) > 0 {
 				lease := handoff.Leases[len(handoff.Leases)-1]

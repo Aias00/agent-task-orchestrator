@@ -131,9 +131,15 @@ func controllerArgs(argv []string) ([]string, bool) {
 
 // Qualified historical controller invocations keep their original policy.
 // Without a file, only task verbs are aliases of this enrolled deployment.
-func runDeploymentAlias(ctx context.Context, opts Options, op ports.Operation, args map[string]any, argv []string, overview, internal bool) int {
+func runDeploymentAlias(ctx context.Context, opts Options, op ports.Operation, args map[string]any, argv []string, overview, internal, controller, wakePreflight bool) int {
 	if _, ok := catalog.LocalOperations[op]; !ok || opts.Gateway.Backend.OpenTasks == nil && !host.LayoutFromEnv().Embedded() || internal {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if controller {
+		return localControllerInbox(ctx, opts, "", "", args)
+	}
+	if wakePreflight {
+		return localControllerWake(ctx, opts, args)
 	}
 	if opts.Host == nil {
 		s, err := host.Bootstrap(ctx)
@@ -218,14 +224,16 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.StringVar(&ingressID, "ingress", "", "")
 		fs.StringVar(&source, "source", "", "")
 	}
-	aggregate := false
+	var aggregate, controller bool
 	if action == "inbox" {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+		controllerInboxFlagSet(fs, &controller)
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	projectOperation := catalog.WorkbenchOperation(op)
-	var overview, diagnosis bool
+	var overview, diagnosis, wakePreflight bool
 	if op == ports.OpStatus {
+		fs.BoolVar(&wakePreflight, "controller-wake", false, "sample the original controller route on this host")
 		fs.BoolVar(&diagnosis, "diagnosis", false, "Read stall diagnosis and takeover brief")
 		fs.BoolVar(&overview, "overview", false, "Show a compact execution overview")
 	}
@@ -297,6 +305,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	if wakePreflight && (diagnosis || overview) {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
 	if diagnosis {
 		if overview || args["section"] != nil {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -312,6 +323,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if op == ports.OpCleanup || op == ports.OpWorkerVersionUpgrade {
 		args["confirm"] = *confirm
 	}
+	if controller && !aggregate {
+		return emit(opts, envelope.Fail(ports.ErrUsage, "Use inbox --aggregate --controller.", nil))
+	}
 	if aggregate {
 		op = ports.OpActionItems
 	}
@@ -324,7 +338,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if visitedFlag(fs, "confirm") && op != ports.OpCleanup {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
-		return runDeploymentAlias(ctx, opts, op, args, argv[1:], overview, internal)
+		return runDeploymentAlias(ctx, opts, op, args, argv[1:], overview, internal, controller, wakePreflight)
 	}
 	cfg, err := loadController(ctx, config)
 	if err != nil {
@@ -365,8 +379,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		}
 	}
 	issuePreview := op == catalog.IssueTaskRead && args["section"] == string(ports.EvidenceMergePreview)
-	diagnosticRead := action == "successor" && fs.Arg(0) != "create" || issuePreview || op == ports.OpEvidence && (args["section"] == string(ports.EvidenceStallDiagnosis) || args["section"] == string(ports.EvidenceMergePreview))
-	service, scheduler, err := startController(ctx, cfg, !diagnosticRead)
+	diagnosticRead := wakePreflight || action == "successor" && fs.Arg(0) != "create" || issuePreview || op == ports.OpEvidence && (args["section"] == string(ports.EvidenceStallDiagnosis) || args["section"] == string(ports.EvidenceMergePreview))
+	service, scheduler, err := startController(ctx, cfg, !diagnosticRead && !controller)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
@@ -383,8 +397,22 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		service.CurrentProtectedValues = func() []string { return store.Current().ProtectedTokens() }
 	}
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
-	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, cfg.ingress())
-	if !diagnosticRead || issuePreview {
+	var journal ports.IngressStore
+	if !wakePreflight {
+		journal = cfg.ingress()
+	}
+	gw := host.NewClusterGateway(service, cfg.Auth.InsightPricing, journal)
+	if wakePreflight {
+		// Fence the full response against policy changes during node or queue I/O.
+		gw.Backend.CheckTaskSession = func(ctx context.Context) error {
+			if cfg.Local != nil {
+				return cfg.Local.CheckSession(ctx)
+			}
+			_, err := cfg.Store.Health(ctx, ports.Caller{})
+			return err
+		}
+	}
+	if !controller && (!diagnosticRead || issuePreview) {
 		projects, err := openClusterProjects(ctx, cfg, service, scheduler, false, issuePreview)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -417,6 +445,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	ctx = auth.WithPrincipal(auth.WithConfig(ctx, cfg.Auth), principal)
+	if controller {
+		if !principal.HasScope(op) || args["consumer"] != nil && !principal.HasScope(ports.OpReceipts) {
+			return emit(opts, envelope.Fail(ports.ErrForbidden, "", nil))
+		}
+		opts.Gateway = gw
+		return controllerInbox(ctx, opts, caller, args, "")
+	}
 	if action == "successor" {
 		req, err := readSuccessorRequest(fs.Arg(1))
 		if err != nil {
@@ -506,6 +541,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 				args[key] = json.Number(value)
 			}
 		}
+	}
+	if wakePreflight {
+		opts.Gateway = gw
+		return finish(controllerWakeStatus(ctx, opts, caller, args))
 	}
 	return finish(gw.Call(ctx, caller, op, args))
 }

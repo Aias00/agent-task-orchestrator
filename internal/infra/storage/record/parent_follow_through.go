@@ -27,16 +27,18 @@ type ParentFollowThroughSampler interface {
 
 type parentFollowThrough struct {
 	ports.NoticeFollowThrough
-	member string
-	kind   ports.NoticeKind
+	member     string
+	kind       ports.NoticeKind
+	deliveryID ports.NoticeID
 }
 
 // FollowThroughFacts overlays the member ledger on its scheduler checkpoint.
 // These reads are transaction-local and are not written into the checkpoint.
 type FollowThroughFacts struct {
-	Decision  *FollowThroughDecision
-	HostCheck *ports.HostCheckGuidance
-	Delivery  *ports.InterventionDelivery
+	Decision     *FollowThroughDecision
+	HostCheck    *ports.HostCheckGuidance
+	Delivery     *ports.InterventionDelivery
+	OpenQuestion bool
 }
 
 type FollowThroughDecision struct {
@@ -143,7 +145,7 @@ func (p Parent) followThrough(now time.Time) []parentFollowThrough {
 				(p.noticeCurrent(n, now) || p.retainsDecisionDelivery(n, c, now)) &&
 				(f.Delivery == nil || f.Delivery.At == nil || n.Notice.UpdatedAt.After(*f.Delivery.At)) {
 				d := NoticeDelivery(n.Notice, p.followThroughDestination(n.Notice.Origin.Kind))
-				f.Delivery = &d
+				f.Delivery, f.deliveryID = &d, n.Notice.ID
 			}
 		}
 		rows = append(rows, f)

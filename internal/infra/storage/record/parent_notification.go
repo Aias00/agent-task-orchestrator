@@ -34,6 +34,7 @@ type ParentNotification struct {
 	Expires        time.Time
 	Attempt        string
 	Started        time.Time
+	Wakeup         string          `json:",omitempty"`
 	Decision       string          `json:",omitempty"`
 	Signal         ports.SHA256    `json:",omitempty"`
 	answered       bool            // Transaction-local overlay. Never rewrite the scheduler observation.
@@ -649,6 +650,9 @@ func (n ParentNotification) binding() ports.SHA256 {
 	if n.Notice.RelatedKind != "" {
 		fields = append(fields, n.Notice.RelatedKind)
 	}
+	if n.Wakeup != "" {
+		fields = append(fields, n.Wakeup)
+	}
 	raw, _ := json.Marshal(fields)
 	return Digest(raw)
 }
@@ -951,6 +955,9 @@ func (n ParentNotification) claimed(c ports.NoticeClaim, now time.Time) bool {
 
 func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.ParentNoticeWitness) (out *ports.NoticeAttempt, err error) {
 	n := c.Notice
+	if c.ControllerWakeup {
+		ctx = context.WithValue(ctx, wakeupFenceKey{}, n.ID)
+	}
 	err = o.Store.WithParentNotice(ctx, n.TaskID, n.ID, true, func(p *Parent, allowed bool, now time.Time) (bool, error) {
 		row, ok := p.Notifications[n.ID]
 		if !ok || !row.claimed(c, now) {
@@ -961,19 +968,27 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 			p.Notifications[n.ID] = row
 			return true, nil
 		}
+		var wakeup string
+		canWake := c.ControllerWakeup && !p.FollowThroughFacts[row.MemberID].OpenQuestion
 		if row.Notice.Kind == ports.NoticeParentFollowUp {
 			interval := c.StallInterval
 			if interval == 0 && c.Mode == "" {
 				interval = row.FollowInterval
 			}
-			if current := p.currentFollowThroughNotice(row, now); current == nil ||
-				FollowThroughReminder(*current, now, interval) != row.FollowPhase {
+			current := p.currentFollowThroughNotice(row, now)
+			if current == nil || FollowThroughReminder(*current, now, interval) != row.FollowPhase {
 				// Delivery can start a later clock while the reminder is queued.
 				// Release the claim without consuming the occurrence's key.
 				row.setState(ports.NoticePending, now)
 				p.Notifications[n.ID] = row
 				return true, nil
 			}
+			if canWake {
+				wakeup = ControllerWakeup(*current, row.Notice.Kind)
+			}
+		} else if canWake && (row.Signal != "" || row.RepairReason != "") {
+			// Historical exceptions without incident evidence retain their text.
+			wakeup = p.MemberWakeup(row.Notice.Kind, row.MemberID, row.RunID, row.Generation, row.Notice.ID, now)
 		}
 		attempt, err := ID("delivery")
 		if err != nil {
@@ -992,9 +1007,9 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 			row.Progress = nil
 		}
 		row.setState(ports.NoticeUnknown, now)
-		row.Attempt, row.Started = attempt, now
+		row.Attempt, row.Started, row.Wakeup = attempt, now, wakeup
 		p.Notifications[n.ID] = row
-		out = &ports.NoticeAttempt{Notice: row.Notice, AttemptID: attempt, Binding: row.binding(), StartedAt: now}
+		out = &ports.NoticeAttempt{Notice: DispatchNotice(row.Notice, wakeup), AttemptID: attempt, Binding: row.binding(), StartedAt: now}
 		return true, nil
 	})
 	return
@@ -1010,7 +1025,7 @@ func (o ParentOutbox) Finish(ctx context.Context, a ports.NoticeAttempt, r ports
 		row, ok := p.Notifications[n.ID]
 		if !ok || row.Attempt == "" || row.Attempt != a.AttemptID ||
 			row.Notice.Origin.Kind != "codex" || row.Notice.Target == nil || *row.Notice.Target != r.Target ||
-			row.binding() != a.Binding || !row.Started.Equal(a.StartedAt) {
+			row.binding() != a.Binding || !row.Started.Equal(a.StartedAt) || (row.Wakeup != "" && row.Wakeup != n.Body) {
 			return false, nil
 		}
 		message := strings.ToLower(r.MessageID)
