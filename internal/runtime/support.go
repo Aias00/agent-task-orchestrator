@@ -1,0 +1,128 @@
+// Package runtime drives one admitted execution. Storage owns the run and
+// product fences. Adapters own their native protocols and process streams.
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+const (
+	shortCall     = 5 * time.Second
+	cleanupWindow = 8 * time.Second
+	poll          = 100 * time.Millisecond
+)
+
+func short(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, shortCall)
+}
+
+func codeOf(err error, fallback ports.ErrorCode) ports.ErrorCode {
+	var api *ports.APIError
+	if errors.As(err, &api) && api.Code != "" {
+		return api.Code
+	}
+	return fallback
+}
+
+func invalid(code ports.ErrorCode) error {
+	api := contract.Error(code, nil)
+	// Runtime states also use existing stage/failure codes outside the
+	// transport error registry. Preserve those inside settlement evidence.
+	api.Code = code
+	return api
+}
+
+func wait(ctx context.Context, delay time.Duration) error {
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func sameRun(a, b ports.RunBinding) bool {
+	return a.Task.ID == b.Task.ID && a.Task.Repository.Key == b.Task.Repository.Key &&
+		a.RunID == b.RunID && a.Attempt == b.Attempt && a.Owner != "" && a.Owner == b.Owner &&
+		equal(a.OwnerEpoch, b.OwnerEpoch) && equal(a.Task.Generation, b.Task.Generation) &&
+		equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && equal(a.Task.Node, b.Task.Node)
+}
+
+func equal[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func terminalNotice(t ports.TaskRecord, run ports.RunID, kind ports.NoticeKind, reason ports.ErrorCode) *ports.Notification {
+	state := ports.NoticeUnsupported
+	if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
+		state = ports.NoticePending
+	}
+	id := string(t.Summary.Task.ID)
+	body := "ATO 任务 " + id + " 已完成。请用 ato status 查看产物和检查结果。"
+	if kind == ports.NoticeFailure {
+		body = "ATO 任务 " + id + " 已阻塞 (" + string(reason) + ")。请用 ato status 查看详情。"
+	}
+	return &ports.Notification{
+		TaskID: t.Summary.Task.ID, Kind: kind, DedupeKey: string(kind) + ":" + id + ":" + string(run),
+		Target: t.Origin.SessionID, Body: body, Origin: t.Origin, Repository: t.Summary.Task.Repository, State: state,
+	}
+}
+
+func readEvents(ctx context.Context, rows ports.TaskRows, task ports.TaskID, visit func(ports.Event)) error {
+	var cursor ports.EventID
+	for {
+		call, cancel := short(ctx)
+		page, err := rows.Events(call, task, &cursor, 200)
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, event := range page {
+			if event.Ref.ID <= cursor {
+				return invalid(ports.ErrStateCorrupt)
+			}
+			cursor = event.Ref.ID
+			visit(event)
+		}
+		if len(page) < 200 {
+			return nil
+		}
+	}
+}
+
+func document(value any) (ports.JSONDocument, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return contract.Encode(json.RawMessage(raw))
+}
+
+// Worktree maps the storage ref form to the platform's branch name contract.
+func Worktree(w ports.Worktree) ports.Worktree {
+	w.Ref = strings.TrimPrefix(w.Ref, "refs/heads/")
+	return w
+}
+
+// WorktreeLockPath returns the existing local worktree lease path.
+func WorktreeLockPath(root string, id ports.TaskID) (string, error) {
+	if !filepath.IsAbs(root) || !contract.ValidID(string(id), "task") {
+		return "", invalid(ports.ErrInvalidID)
+	}
+	dir := filepath.Join(root, "worktree-locks")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, string(id)), nil
+}
