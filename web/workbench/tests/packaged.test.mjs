@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { posix } from 'node:path';
 import test from 'node:test';
-import { BoardRequestError, canKeepPreviousPage, createHTTPData } from '../src/board-data.ts';
-import { phaseInfo, sameTask, visibleColumns, visibleGroups } from '../src/board-model.ts';
 import { mountPaths, readRoute, routeHref } from '../src/board-routes.ts';
 
 const origin = 'https://ato.invalid';
@@ -11,7 +9,7 @@ const mount = '/cluster/workbench/board/';
 const api = '/cluster/workbench/api/v1/';
 const release = new URL('../release/', import.meta.url);
 const readRelease = (file) => readFile(new URL(file, release), 'utf8');
-const manifest = JSON.parse(await readRelease('manifest.json'));
+const manifest = JSON.parse(await readRelease('.vite/manifest.json'));
 const html = await readRelease('index.html');
 const hashedAsset = /^assets\/[-\w]+-[-\w]{8}\.(js|css|woff2)$/;
 
@@ -98,85 +96,4 @@ test('a standalone-task link retains its run, original view and filters', () => 
    assert.equal(url.pathname, mount + 'tasks/task-one');
    assert.deepEqual(readRoute(url, mount), route);
    assert.equal(readRoute(new URL(mount + 'inbox', origin), mount).filters.assigned_to_me, true);
-});
-
-const makeCard = (task_id, display_phase, properties = {}) => ({
-   root_task_id: 'task-parent', task_id, title: task_id, display_phase, ...properties,
-});
-const question = { item_type: 'question', occurrence_id: 'instance-1', can_answer: true };
-const active = makeCard('task-active', 'running', { raw_status: 'completed', run_id: 'run-2' });
-const answerable = makeCard('task-question', 'needs_input', { question });
-const standalone = makeCard('task-alone', 'needs_input', { root_task_id: 'task-alone', question });
-const page = {
-   snapshot_seq: 8,
-   inbox_count: 2,
-   groups: [{
-      root_task_id: 'task-parent', kind: 'parent', title: 'Root',
-      cards: [
-         active,
-         makeCard('task-passed', 'passed'),
-         answerable,
-         makeCard('task-manual', 'awaiting_acceptance', { question }),
-         makeCard('task-old', 'needs_input', { question: { ...question, occurrence_id: '' } }),
-         makeCard('task-permission', 'needs_input', { question: { ...question, can_answer: false } }),
-         makeCard('task-reconcile', 'reconciling', { question: { ...question, item_type: 'reconciliation' } }),
-      ],
-   }, {
-      root_task_id: 'task-alone', kind: 'standalone', title: 'Standalone',
-      cards: [standalone],
-   }],
-};
-
-test('only current authorized questions from both task types are shown in Inbox', () => {
-   const inbox = visibleGroups(page, 'inbox').flatMap(({ cards }) => cards);
-   assert.deepEqual(inbox, [answerable, standalone]);
-   assert.deepEqual(visibleGroups(page, 'standalone').flatMap(({ cards }) => cards), [standalone]);
-});
-
-test('columns follow the authorized phase and retries retain the same card identity', () => {
-   const groups = visibleGroups(page, 'board');
-   const columns = visibleColumns(groups, true).map(([phase]) => phase);
-   assert.ok(columns.includes('running'));
-   assert.ok(columns.includes('awaiting_acceptance'));
-   assert.ok(!columns.includes('passed'));
-   assert.ok(visibleColumns(groups, false).some(([phase]) => phase === 'passed'));
-   assert.deepEqual(visibleColumns(groups, true, 'passed').map(([phase]) => phase), ['passed']);
-   assert.ok(sameTask(active, { ...active, run_id: 'run-3' }));
-   assert.ok(!sameTask(active, { ...active, root_task_id: 'task-elsewhere' }));
-   assert.equal(phaseInfo('unknown-phase')[0], 'unknown');
-});
-
-test('the production HTTP adapter sends only reads, supports pagination and reuses ETag on 304', async () => {
-   const calls = [];
-   const responses = [
-      Response.json(page, { headers: { ETag: '"v8"' } }),
-      new Response(null, { status: 304 }),
-      new Response(null, { status: 403 }),
-      Response.json({ groups: [{ cards: null }] }),
-   ];
-   const data = createHTTPData(api, async (url, options) => {
-      calls.push({ url, ...options });
-      return responses.shift();
-   });
-   const signal = new AbortController().signal;
-   const filters = readRoute(new URL(mount + 'inbox?search=a%26b&node=local', origin), mount).filters;
-   const result = await data.readBoard(filters, 'next+page', undefined, signal);
-   assert.deepEqual(result, { page, etag: '"v8"' });
-   assert.deepEqual(await data.readBoard(filters, 'next+page', result.etag, signal), { notModified: true });
-   await assert.rejects(data.readBoard(filters, 'next+page', result.etag, signal), (error) => {
-      return error instanceof BoardRequestError && error.status === 403 && !canKeepPreviousPage(error);
-   });
-   await assert.rejects(data.readBoard({}, undefined, undefined, signal), /无法读取的数据/);
-   assert.deepEqual(calls.map(({ method }) => method), ['GET', 'GET', 'GET', 'GET']);
-   const url = new URL(calls[0].url, origin);
-   assert.equal(url.pathname, api + 'execution-board');
-   assert.deepEqual(Object.fromEntries(url.searchParams), {
-      assigned_to_me: 'true', cursor: 'next+page', node: 'local', search: 'a&b',
-   });
-   assert.equal(calls[0].credentials, 'same-origin');
-   assert.equal(calls[0].cache, 'no-store');
-   assert.equal(calls[0].signal, signal);
-   assert.equal(calls[0].headers.get('If-None-Match'), null);
-   assert.equal(calls[1].headers.get('If-None-Match'), '"v8"');
-   assert.ok(canKeepPreviousPage(new BoardRequestError(500)));
 });

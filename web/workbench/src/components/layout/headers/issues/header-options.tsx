@@ -1,12 +1,10 @@
 import { LayoutGrid, LayoutList, SlidersHorizontal } from 'lucide-react';
-import { phases, type BoardPage, type Filters } from '@/board-model';
+import { type BoardPage, type Filters } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useDisplay } from '@/display-store';
 import { Filter } from './filter';
-
-const phaseOptions = phases.map(([id, label]) => ({ id, label }));
 
 export default function HeaderOptions({ filters, options, onFilter, showLayout }: {
    filters: Filters;
@@ -21,7 +19,7 @@ export default function HeaderOptions({ filters, options, onFilter, showLayout }
          <div className="flex flex-wrap gap-1.5">
             <Filter label="全部项目" value={filters.project_id} options={options?.projects ?? []}
                onChange={(project_id) => onFilter({ ...filters, project_id })} />
-            <Filter label="全部阶段" value={filters.display_phase} options={phaseOptions}
+            <Filter label="全部阶段" value={filters.display_phase} options={options?.phases ?? []}
                onChange={(display_phase) => onFilter({ ...filters, display_phase })} />
             {(!!options?.responsible?.length || filters.responsible) &&
                <Filter label="全部责任方" value={filters.responsible} options={options?.responsible ?? []}

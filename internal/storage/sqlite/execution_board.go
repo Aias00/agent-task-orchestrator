@@ -347,8 +347,14 @@ func boardDependencies(f *ports.ExecutionPhaseFacts, d ports.ChildDefinition, au
 		if !passed {
 			f.DependenciesReady, f.DependenciesPending = false, true
 		}
-		if _, allowed := visible[edge]; allowed && !passed {
-			f.WaitingFor = append(f.WaitingFor, ports.ExecutionDependency{UpstreamTaskID: upstream.TaskID, UpstreamKey: edge})
+		if _, allowed := visible[edge]; allowed {
+			dependency := ports.ExecutionDependency{UpstreamTaskID: upstream.TaskID, UpstreamKey: edge}
+			if passed {
+				dependency.Product = upstream.ParentCheckpoint.Passed
+			} else {
+				f.WaitingFor = append(f.WaitingFor, dependency)
+			}
+			f.Dependencies = append(f.Dependencies, dependency)
 		}
 	}
 }

@@ -1,18 +1,24 @@
 import { ArrowUpRight } from 'lucide-react';
-import type { Card } from '@/board-model';
+import type { TaskDetail } from '@/task-data';
+import type { Card, Target } from '@/board-model';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
-import { CardProperties, CopyLink } from './issue-details';
+import { CheckEvidence } from './run-evidence';
+import { CardProperties, CopyLink, DetailNotices, Handoffs } from './issue-details';
 
-export function Peek({ card, href, close, restoreFocus }: {
+export function Peek({ card, href, detail, error, loading, linkFor, close, restoreFocus }: {
    card: Card;
    href: string;
+   detail?: TaskDetail;
+   error?: string;
+   loading: boolean;
+   linkFor: (target: Target) => string;
    close: () => void;
    restoreFocus: (event: Event) => void;
 }) {
    return (
       <Sheet open onOpenChange={(open) => { if (!open) close(); }}>
-         <SheetContent className="workbench-peek w-full sm:max-w-md overflow-auto" onCloseAutoFocus={restoreFocus}>
+         <SheetContent className="workbench-peek w-full sm:max-w-md overflow-auto text-sm" onCloseAutoFocus={restoreFocus}>
             <SheetHeader className="pr-12">
                <SheetTitle asChild>
                   <h2>
@@ -30,6 +36,15 @@ export function Peek({ card, href, close, restoreFocus }: {
                </div>
                {card.next_step && <p className="text-sm">{card.next_step}</p>}
                <CardProperties card={card} />
+               {loading && <p role="status" className="text-xs">正在读取交接证据…</p>}
+               {error && <p role="status" className="text-xs">{error}</p>}
+               {detail && <>
+                  <DetailNotices detail={detail} />
+                  {card.kind !== 'parent' && <>
+                     <Handoffs detail={detail} linkFor={linkFor} />
+                     {detail.selectedRun && <CheckEvidence detail={detail} />}
+                  </>}
+               </>}
             </div>
          </SheetContent>
       </Sheet>

@@ -176,6 +176,7 @@ func TestExecutionBoardHTTPStandalone(t *testing.T) {
 		}
 	}
 	if page.Code != 200 || page.Header().Get("Cache-Control") != "no-store" ||
+		page.Header().Get("Referrer-Policy") != "same-origin" ||
 		!strings.Contains(page.Header().Get("Content-Security-Policy"), "base-uri 'none'; frame-ancestors 'none'") ||
 		!strings.Contains(page.Header().Get("Content-Security-Policy"), "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'") ||
 		strings.Contains(page.Body.String(), "detail-1234AbCd.js") {

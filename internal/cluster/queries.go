@@ -795,6 +795,9 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	}
 	if p != nil && ch != nil && (section == "" || section == "manifest" || section == "spec") {
 		member := *ch
+		if section != string(ports.EvidenceSpec) {
+			member = parent.VisibleMemberManifest(ctx, s.Auth, c, *p, member)
+		}
 		member.Task = publicTask(b)
 		view, err := presentation.New().MemberEvidence(p, member, ports.EvidenceSection(section))
 		view.Document = publicDocument(view.Document)

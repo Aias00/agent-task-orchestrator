@@ -9,7 +9,7 @@ export default defineConfig({
    resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
    build: {
       outDir: 'release',
-      manifest: 'manifest.json',
+      manifest: true,
       cssCodeSplit: false,
       assetsInlineLimit: 0,
       license: { fileName: 'THIRD-PARTY.md' },

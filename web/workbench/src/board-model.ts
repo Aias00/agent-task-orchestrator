@@ -11,6 +11,7 @@ export const phases = [
    ['stopping', '收尾中', 'text-orange-500'],
    ['stopped', '已停止', 'text-slate-500'],
    ['passed', '已通过', 'text-emerald-500'],
+   ['notifying', '交付通知中', 'text-violet-500'],
    ['unknown', '观测缺口', 'text-slate-500'],
 ] as const;
 
@@ -23,40 +24,82 @@ export function phaseInfo(phase: string) {
 export interface Target {
    root_task_id: string;
    task_id: string;
-   run_id?: string;
+   run_id?: string | null;
+}
+
+export interface Gap {
+   source: string;
+   code: string;
+   task_id: string;
+   observed_at?: string | null;
+}
+
+export interface ProductBinding {
+   task_id: string;
+   run_id: string | null;
+   generation: number | null;
+   product_id: string;
+}
+
+export interface Dependency {
+   upstream_task_id?: string;
+   upstream_key?: string;
+   expected_product?: string;
+   criterion_id?: string;
+   reason?: string;
+   product?: ProductBinding;
 }
 
 export interface Card extends Target {
+   kind: 'standalone' | 'parent' | 'child' | 'final';
    title: string;
+   child_key?: string;
    display_phase: DisplayPhase;
    raw_status?: string;
-   project_id?: string;
-   project_name?: string;
-   generation?: number;
+   raw_reason?: string;
+   review?: string;
+   project_id?: string | null;
+   generation?: number | null;
    product_id?: string;
    responsible?: string;
-   node?: string;
+   node?: string | null;
    phase_since?: string | null;
    last_observed_at?: string | null;
+   checks_passed_at?: string | null;
+   active_worker?: boolean | null;
+   activity?: string;
    next_step?: string;
-   reason_code?: string;
-   allowed_actions?: string[];
-   question?: { item_type: string; occurrence_id: string; can_answer: boolean };
+   reason?: string;
+   assigned_to_me?: boolean;
+   allowed_actions?: string[] | null;
+   questions?: { question_id: string; occurrence_id?: string }[];
+   dependencies?: Dependency[];
+   waiting_for?: Dependency[];
+   reconciliation?: { reason?: string; affected_dependencies?: Dependency[]; product?: ProductBinding };
+   missing_sources?: Gap[] | null;
+}
+
+export interface LaneSummary {
+   passed: number;
+   child_count: number;
+   matched_count: number;
+   total_count: number;
+   max_parallel: number;
+   active_workers: number | null;
+   observed_members: number;
+   execution_count: number;
+   waiting_on?: { task_id?: string; display_phase: DisplayPhase; responsible: string; reason?: string };
 }
 
 export interface Lane {
    root_task_id: string;
    title: string;
    kind: 'parent' | 'standalone';
+   root: Card;
    cards: Card[];
-   parent_status?: string;
-   passed_count?: number;
-   total_count?: number;
-   matched_count?: number;
-   parallel_limit?: number;
-   active_count?: number | null;
-   waiting_for?: string[];
-   missing_sources?: string[];
+   summary: LaneSummary;
+   next_member_cursor?: string | null;
+   missing_sources?: Gap[] | null;
 }
 
 export interface Option {
@@ -75,48 +118,21 @@ export interface Filters {
 
 export interface BoardPage {
    groups: Lane[];
-   next_cursor?: string;
-   snapshot_seq?: number;
-   inbox_count?: number | null;
-   missing_sources?: string[];
-   filters?: { projects?: Option[]; responsible?: Option[]; nodes?: Option[] };
-}
-
-export interface Dependency {
-   task_id: string;
-   title?: string;
-   expected?: string;
-   criterion_id?: string;
-   product_id?: string;
-   receipt?: string;
-   waiting?: boolean;
-}
-
-export interface RunEvidence {
-   id: string;
-   status?: string;
-   started_at?: string;
-   checks?: string[];
-   receipts?: string[];
-   errors?: string[];
-   logs?: string[];
-   tokens?: number | null;
-   product_id?: string;
-   trace?: string[];
-}
-
-export interface TaskDetail {
-   card: Card;
-   description?: string;
-   dependencies?: Dependency[];
-   runs?: RunEvidence[];
+   next_cursor: string | null;
+   snapshot_sequence: number;
+   assigned_count: number;
+   missing_sources: Gap[];
+   filters: { projects: Option[]; phases: Option[]; responsible: Option[]; nodes: Option[] };
 }
 
 export function canAppearInInbox(card: Card) {
-   return card.display_phase !== 'awaiting_acceptance' &&
-      card.question?.item_type === 'question' &&
-      Boolean(card.question.occurrence_id) &&
-      card.question.can_answer === true;
+   return card.display_phase !== 'awaiting_acceptance' && card.assigned_to_me === true &&
+      card.allowed_actions?.includes('answer') === true &&
+      card.questions?.some((ref) => Boolean(ref.occurrence_id)) === true;
+}
+
+export function gapText({ source, task_id, code, observed_at }: Gap) {
+   return [source, task_id, code, observed_at].filter(Boolean).join(' · ');
 }
 
 export function visibleGroups(page: BoardPage | undefined, view: string) {

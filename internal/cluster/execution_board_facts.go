@@ -206,6 +206,7 @@ func (v boardView) dependencies(f *ports.ExecutionPhaseFacts, def ports.ChildDef
 					passed.RunID != nil && d.RunID == *passed.RunID && passed.Generation != nil && d.Generation == *passed.Generation
 			})
 		}
+		f.Dependencies = append(f.Dependencies, edge)
 		if !satisfied {
 			f.WaitingFor = append(f.WaitingFor, edge)
 			f.DependenciesPending = true

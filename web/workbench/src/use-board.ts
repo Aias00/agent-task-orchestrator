@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { canKeepPreviousPage, type WorkbenchData } from './board-data';
+import { canKeepPreviousPage, isAccessDenied, preferBoardPage, type BoardQuery, type WorkbenchData } from './board-data';
 import type { BoardPage, Filters } from './board-model';
 import { filterParams } from './board-routes';
 
@@ -8,55 +8,55 @@ interface BoardState {
    page?: BoardPage;
    loading: boolean;
    error?: string;
+   accessDenied?: boolean;
 }
 
-export function useBoard(data: WorkbenchData | undefined, filters: Filters, cursor?: string) {
-   const key = filterParams(filters).toString() + '\n' + (cursor ?? '');
+export function useBoard(data: WorkbenchData | undefined, filters: Filters, query: BoardQuery, refreshVersion: number) {
+   const key = JSON.stringify([filterParams(filters).toString(), query.cursor, query.root, query.memberCursor]);
    const [current, setCurrent] = useState<BoardState>({ key, loading: Boolean(data) });
+   // Preserve the validator when the operator refreshes the same authorized query.
+   const [cache] = useState<{ key?: string; page?: BoardPage; etag?: string }>(() => ({}));
 
    useEffect(() => {
       if (!data) return;
-      const signal = new AbortController();
+      const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout>;
-      let etag: string | undefined;
-      let previous: BoardPage | undefined;
+      if (cache.key !== key) {
+         cache.key = key;
+         cache.page = undefined;
+         cache.etag = undefined;
+      }
 
       async function refresh() {
          try {
-            const result = await data!.readBoard(filters, cursor, etag, signal.signal);
-            if (signal.signal.aborted) return;
-            if ('page' in result) {
-               const oldSeq = previous?.snapshot_seq;
-               const newSeq = result.page.snapshot_seq;
-               if (oldSeq == null || newSeq == null || newSeq >= oldSeq) {
-                  previous = result.page;
-                  etag = result.etag;
-               }
+            const result = await data!.readBoard(filters, query, cache.etag, controller.signal);
+            if (controller.signal.aborted) return;
+            if ('page' in result && preferBoardPage(cache.page, result.page)) {
+               cache.page = result.page;
+               cache.etag = result.etag;
             }
-            setCurrent({ key, page: previous, loading: false });
+            setCurrent({ key, page: cache.page, loading: false });
          } catch (caught) {
-            if (signal.signal.aborted) return;
+            if (controller.signal.aborted) return;
             if (!canKeepPreviousPage(caught)) {
-               previous = undefined;
-               etag = undefined;
+               cache.page = undefined;
+               cache.etag = undefined;
             }
             setCurrent({
-               key,
-               page: previous,
-               loading: false,
+               key, page: cache.page, loading: false, accessDenied: isAccessDenied(caught),
                error: caught instanceof Error ? caught.message : '暂时无法读取执行工作台。',
             });
          } finally {
-            if (!signal.signal.aborted) timer = setTimeout(refresh, 15_000);
+            if (!controller.signal.aborted) timer = setTimeout(refresh, 15_000);
          }
       }
 
       void refresh();
       return () => {
-         signal.abort();
+         controller.abort();
          clearTimeout(timer);
       };
-   }, [data, key]); // The key contains every request argument.
+   }, [data, key, refreshVersion, cache]); // The key contains every query argument.
 
    return current.key === key ? current : { key, loading: Boolean(data) };
 }

@@ -108,3 +108,35 @@ func receiptEvidence(locator, node Object, detail *ports.ParentReceiptDetail) *p
 	}
 	return evidence
 }
+
+// RegisteredProductReceipt finds a passed receipt for the member's current
+// artifact. The caller has already authorized the member evidence read.
+func RegisteredProductReceipt(parent ports.ParentSnapshot, child ports.ChildSnapshot) *ports.ParentReceiptDetail {
+	artifact := child.Artifact
+	if child.State != "passed" || child.RunID == nil || artifact == nil ||
+		artifact.TaskID != child.Task.ID || artifact.RunID != *child.RunID || artifact.Generation != child.Generation {
+		return nil
+	}
+	state := Get[Object](Object{"parent": parent.Document}, "parent")
+	p := Parent{ParentSnapshot: parent, State: state, Nodes: Get[map[string]Object](state, "nodes")}
+	outbox, err := p.outbox()
+	if err != nil {
+		return nil
+	}
+	for i := len(outbox.Events) - 1; i >= 0; i-- {
+		event := Get[Object](Object{"event": outbox.Events[i]}, "event")
+		kind := Get[string](event, "type")
+		if kind != "passed" && kind != "final_acceptance_passed" ||
+			Get[ports.TaskID](event, "child_id") != child.Task.ID ||
+			!Equal(receiptField[ports.RunID](event, "run_id"), child.RunID) ||
+			!Equal(receiptField[ports.Generation](event, "generation"), &child.Generation) ||
+			Get[ports.ProductID](event, "product_id") != artifact.ProductID {
+			continue
+		}
+		detail, err := p.receiptDetail(outbox, Get[string](event, "receipt_id"), 0)
+		if err == nil && detail.CurrentRun && detail.ProductID != nil {
+			return detail
+		}
+	}
+	return nil
+}

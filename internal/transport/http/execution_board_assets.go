@@ -123,11 +123,13 @@ func (a *ExecutionBoardAssets) serve(w http.ResponseWriter, r *http.Request, fil
 	if boardAssetHash.MatchString(path.Base(file)) {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
-	http.ServeContent(w, r, file, info.ModTime(), content)
+	// Serve through Read and Seek so sandboxed hosts do not need the
+	// platform's file-to-socket sendfile operation.
+	http.ServeContent(w, r, file, info.ModTime(), struct{ io.ReadSeeker }{content})
 }
 
 var boardPage = template.Must(template.New("execution-board").Parse(`<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ATO 执行工作台</title>
 {{if .Entry}}
 <meta name="ato-board-base" content="{{.Mount}}"><meta name="ato-api-base" content="{{.API}}">

@@ -1,7 +1,7 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FolderKanban } from 'lucide-react';
-import { sameTask, visibleGroups, type Card, type Filters, type Target, type TaskDetail } from './board-model';
-import { type WorkbenchData } from './board-data';
+import { gapText, sameTask, visibleGroups, type Card, type Filters, type Target } from './board-model';
+import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, type Route, type View } from './board-routes';
 import { Board } from './components/common/issues/board';
 import IssueDetails from './components/common/issues/details/issue-details';
@@ -11,28 +11,11 @@ import MainLayout from './components/layout/main-layout';
 import { AppSidebar } from './components/layout/sidebar/app-sidebar';
 import { Button } from './components/ui/button';
 import { useBoard } from './use-board';
+import { useTask } from './use-task';
 
 const titles: Record<View, string> = {
    board: '执行任务', projects: '项目', standalone: '独立任务', inbox: '待我处理',
 };
-
-function useTask(data: WorkbenchData | undefined, target: Target | undefined): {
-   detail?: TaskDetail; error?: string; loading?: boolean;
-} {
-   const [state, setState] = useState<{ target?: Target; detail?: TaskDetail; error?: string }>({});
-   useEffect(() => {
-      if (!data?.readTask || !target) return;
-      const abort = new AbortController();
-      data.readTask(target, abort.signal).then((detail) => {
-         if (!abort.signal.aborted) setState({ target, detail });
-      }, (error) => {
-         if (!abort.signal.aborted) setState({ target, error: error instanceof Error ? error.message : '暂时无法读取任务详情。' });
-      });
-      return () => abort.abort();
-   }, [data, target]);
-
-   return state.target === target ? state : { loading: Boolean(data?.readTask && target) };
-}
 
 function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
@@ -42,16 +25,23 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
    const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
    const [selection, setSelection] = useState<Target>();
+   const [member, setMember] = useState<{ root: string; trail: string[] }>();
+   const [refreshVersion, setRefreshVersion] = useState(0);
+   const [denied, setDenied] = useState('');
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
    const { view, filters, target } = route;
-   const { page, loading, error } = useBoard(data, filters, cursors.at(-1));
-   const task = useTask(data, target);
-   const groups = visibleGroups(page, view);
-   const cards = page?.groups.flatMap(({ cards }) => cards) ?? [];
-   const match = (key: Target) => cards.find((card) => sameTask(key, card));
-   const peek = selection && match(selection);
-   const card = target && match(target);
+   const { page, loading, error, accessDenied } = useBoard(data, filters, { cursor: cursors.at(-1) }, refreshVersion);
+   const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
+   const continued = useBoard(memberActive ? data : undefined, filters,
+      { root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion);
+   const memberLane = continued.page?.groups.find((lane) => lane.root_task_id === member?.root);
+   const activePage = page && memberActive && memberLane
+      ? { ...page, groups: page.groups.map((lane) => lane.root_task_id === member.root ? memberLane : lane) } : page;
+   const groups = visibleGroups(activePage, view);
+   const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
+   const peek = useTask(data, selectedCard ? selection : undefined, refreshVersion, true);
+   const task = useTask(data, target, refreshVersion, false);
    const heading = target ? '任务详情' : titles[view];
 
    useEffect(() => {
@@ -62,7 +52,9 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
       const readLocation = () => {
          setRoute(readRoute(new URL(location.href), base));
          setCursors([]);
+         setMember(undefined);
          setSelection(undefined);
+         setDenied('');
       };
       window.addEventListener('popstate', readLocation);
       return () => window.removeEventListener('popstate', readLocation);
@@ -84,7 +76,11 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
       const href = routeHref(base, next);
       if (href !== location.pathname + location.search) history.pushState(null, '', href);
       setRoute(next);
-      if (resetPage) setCursors([]);
+      if (resetPage) {
+         setCursors([]);
+         setMember(undefined);
+      }
+      setDenied('');
       setSelection(undefined);
    }
 
@@ -93,7 +89,8 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
       const anchor = (event.target as Element).closest('a[href]');
       if (!(anchor instanceof HTMLAnchorElement) || anchor.target || anchor.origin !== location.origin || !anchor.pathname.startsWith(base)) return;
       event.preventDefault();
-      navigate(readRoute(new URL(anchor.href), base), false);
+      const next = readRoute(new URL(anchor.href), base);
+      navigate(next, !target && !selection && !next.target);
    }
 
    function linkFor(task: Target) {
@@ -108,13 +105,34 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
       navigate({ view, filters: next });
    }
 
-   const detail = task.detail ?? (card && { card });
+   function paginate(next: string[]) {
+      setCursors(next);
+      setMember(undefined);
+      setSelection(undefined);
+   }
+
+   function paginateMembers(root: string, next?: string) {
+      const trail = member?.root === root ? member.trail : [];
+      const updated = next ? [...trail, next] : trail.slice(0, -1);
+      setMember(updated.length ? { root, trail: updated } : undefined);
+   }
+
+   function onDenied(error: unknown) {
+      if (isAccessDenied(error) && error instanceof Error) setDenied(error.message);
+   }
+
+   function refresh() {
+      setDenied('');
+      setRefreshVersion(refreshVersion + 1);
+   }
+
+   const detail = !denied && !accessDenied ? task.detail : undefined;
    const projects = page?.filters?.projects ?? [];
 
    return (
       <div className="contents" onClick={clickLink}>
-         <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.inbox_count} />}
-            header={<Header title={heading} filters={filters} options={page?.filters} onFilter={onFilter} showLayout={view !== 'projects' && view !== 'inbox'}>
+         <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
+            header={<Header title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh} showLayout={view !== 'projects' && view !== 'inbox'}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
                      <a href={routeHref(base, { view, filters })}><ArrowLeft className="size-3.5" />返回{titles[view]}</a>
@@ -124,14 +142,20 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
             {!data && <Status>当前页面未配置执行看板接口。</Status>}
             {error && <Status>{error}{page && ' 正在显示上次成功读取的看板。'}</Status>}
             {!!page?.missing_sources?.length && (
-               <p role="status" className="border-b px-4 py-2 text-xs text-amber-700 dark:text-amber-300">观测缺口 {page.missing_sources.join('、')}</p>
+               <details className="border-b px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
+                  <summary>观测缺口 {page.missing_sources.length}</summary>
+                  <ul className="mt-1 break-all">
+                     {page.missing_sources.map((gap, index) => <li key={index}>{gapText(gap)}</li>)}
+                  </ul>
+               </details>
             )}
             {target ? (
                <>
-                  {task.error && <Status>{task.error}</Status>}
-                  {detail ? <IssueDetails detail={detail} target={target} linkFor={linkFor} />
+                  {(denied || task.error) && <Status>{denied || task.error}</Status>}
+                  {detail && data ? <IssueDetails key={JSON.stringify([target, refreshVersion])} detail={detail} data={data}
+                     target={target} linkFor={linkFor} onDenied={onDenied} />
                      : (task.loading || loading) ? <Status>正在读取任务详情…</Status>
-                     : data && !task.error && !error && <Status>当前可见数据中没有该任务。</Status>}
+                     : data && !task.error && !error && !denied && <Status>当前可见数据中没有该任务。</Status>}
                </>
             ) : (
                <>
@@ -150,20 +174,24 @@ export function Workbench({ base, data }: { base: string; data?: WorkbenchData }
                      </ul> : <Status>暂无授权可见的项目。</Status>
                   )}
                   {page && view !== 'projects' && (
-                     groups.length ? <Board groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek} />
+                     groups.length ? <Board groups={groups} selectedPhase={filters.display_phase} inbox={view === 'inbox'} onPeek={openPeek}
+                        onMembers={paginateMembers} memberPage={memberActive && member ? {
+                           root: member.root, loading: continued.loading, error: continued.error,
+                        } : undefined} />
                         : <Status>{view === 'inbox' ? '暂无当前可答复的问题。' : '暂无符合条件的任务。'}</Status>
                   )}
                   {view !== 'projects' && (cursors.length > 0 || page?.next_cursor) && (
                      <nav aria-label="任务分页" className="px-4 py-3 flex gap-2">
                         <Button size="xs" variant="outline" disabled={loading || !cursors.length}
-                           onClick={() => setCursors(cursors.slice(0, -1))}>上一页</Button>
+                           onClick={() => paginate(cursors.slice(0, -1))}>上一页</Button>
                         <Button size="xs" variant="outline" disabled={loading || !page?.next_cursor}
-                           onClick={() => { if (page?.next_cursor) setCursors([...cursors, page.next_cursor]); }}>下一页</Button>
+                           onClick={() => { if (page?.next_cursor) paginate([...cursors, page.next_cursor]); }}>下一页</Button>
                      </nav>
                   )}
                </>
             )}
-            {peek && <Peek card={peek} href={linkFor(peek)} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
+            {selection && selectedCard && <Peek card={selectedCard} detail={peek.detail} error={peek.error}
+               loading={peek.loading} href={linkFor(selection)} linkFor={linkFor} close={() => setSelection(undefined)} restoreFocus={restoreFocus} />}
          </MainLayout>
       </div>
    );

@@ -40,6 +40,10 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Security-Policy", boardCSP)
+	// Browsers serialize the Origin of a same-origin form POST as null when
+	// the page uses no-referrer. Keep external referrers suppressed while
+	// allowing the login form to satisfy the existing strict Origin check.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Add("Vary", "Cookie")
 	relative := strings.TrimPrefix(r.URL.Path, boardPath+"/")
 	asset := strings.HasPrefix(relative, "assets/")
