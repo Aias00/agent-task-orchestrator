@@ -25,6 +25,9 @@ func (s *Store) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCommand,
 		if err != nil {
 			return err
 		}
+		if err := s.checkTaskCommand(ctx, tx, t, cmd); err != nil {
+			return err
+		}
 		if cmd.Kind == ports.CommandLand {
 			if cmd.State != ports.CommandUnknown || cmd.Version != l.Version || t.Version != l.Version {
 				return record.Error(ports.ErrStaleRequest)

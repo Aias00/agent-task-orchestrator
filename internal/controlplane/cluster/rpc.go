@@ -286,6 +286,9 @@ type NodeEndpoint struct {
 }
 
 type RPCClient struct {
+	// Local is the enrolled in-process node. Its ID is never eligible for
+	// network fallback, including after an instance change.
+	Local     *Node
 	Cluster   ports.ClusterID
 	Endpoints map[ports.NodeID]NodeEndpoint
 	HTTP      *http.Client
@@ -296,6 +299,30 @@ var _ MemberCommandReconciler = RPCClient{}
 
 func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name string, args any) (T, error) {
 	var out T
+	if c.Local != nil && b.Node == c.Local.Binding.Node {
+		if c.Cluster == "" || b.Cluster != c.Cluster {
+			return out, contract.Error(ports.ErrNodeIdentityMismatch, nil)
+		}
+		initial := name == "health" || name == "validate" || name == "workflow_validate"
+		if err := c.Local.verifyBinding(b, initial); err != nil {
+			return out, err
+		}
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return out, err
+		}
+		// Reuse the operation decoder and binding checks without opening a
+		// listener. Local results retain the native execution evidence.
+		data, err := (RPCHandler{Node: c.Local}).dispatch(ctx, b, rpcRequest{Operation: name, Arguments: raw})
+		if data == nil {
+			return out, err
+		}
+		value, ok := data.(T)
+		if !ok {
+			return out, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		return value, err
+	}
 	endpoint, ok := c.Endpoints[b.Node]
 	if !ok || c.Cluster == "" || c.Cluster != b.Cluster || endpoint.Token == "" || b.Node == "" {
 		return out, contract.Error(ports.ErrNodeUnavailable, nil)

@@ -6,6 +6,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
+	"slices"
 )
 
 // BoardSettledExitActivity carries a run settlement witness in the existing
@@ -46,6 +47,19 @@ func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts
 	f.RawReason = executionReason(p.Document, "reason")
 	f.StopRequested = p.Stop
 	f.StopSettled = terminalExecutionStop(p.Status)
+	// The aggregate checkpoint uses waiting_input for both human gates.
+	// Only a current, verified member artifact can indicate acceptance.
+	if p.Status == "waiting_input" && !p.Stop {
+		for _, member := range append(slices.Clone(p.Children), p.Final) {
+			if member.State == "awaiting_acceptance" && member.Artifact != nil && member.RunID != nil &&
+				member.Artifact.RunID == *member.RunID && member.Artifact.Generation == member.Generation {
+				f.ManualPending = &ports.ExecutionProductBinding{
+					ExecutionBinding: ports.ExecutionBinding{TaskID: member.Task.ID, RunID: member.RunID, Generation: &member.Generation},
+					ProductID:        member.Artifact.ProductID}
+				break
+			}
+		}
+	}
 	if p.Status == "blocked" && !p.Stop && f.RawReason != "" {
 		// Engine.complete takes the first error in frozen checkpoint order.
 		// Select before filtering, then require the bound card to be visible.

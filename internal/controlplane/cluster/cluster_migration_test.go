@@ -15,8 +15,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
@@ -267,8 +267,11 @@ func (r clusterApplyRuntime) InspectStandalone(context.Context, ports.ClusterTas
 	return r.inspect(), nil
 }
 
-func (r clusterApplyRuntime) ApplyStandalone(_ context.Context, _ ports.ClusterTask, _ ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
-	return r.effect(before)
+func (r clusterApplyRuntime) ApplyStandalone(_ context.Context, _ ports.ClusterTask, _ ports.CommandRecord, admit *StandaloneAdmission) (ports.JSONDocument, error) {
+	if admit == nil {
+		return r.effect(nil)
+	}
+	return r.effect(admit.Launch)
 }
 
 func TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch(t *testing.T) {

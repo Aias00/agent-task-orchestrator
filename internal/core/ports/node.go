@@ -121,10 +121,13 @@ type ClusterTask struct {
 
 type ClusterAdmission struct {
 	BusinessOrigin string
-	Request        RequestIntent
-	Kind           CommandKind
-	Task           TaskBinding
-	Frozen         *ClusterTask // Only populated for a new submission.
+	// A verified submission channel is controller-private. It must never be
+	// serialized into a launch command, execution mirror or public receipt.
+	SubmissionTarget *string `json:"-"`
+	Request          RequestIntent
+	Kind             CommandKind
+	Task             TaskBinding
+	Frozen           *ClusterTask // Only populated for a new submission.
 }
 
 type ParentControlAdmission struct {
@@ -147,6 +150,9 @@ type LeaseCommand struct {
 	Command CommandID
 	Node    NodeBinding
 	Version int64
+	// Prepare requests a fresh effect. Journal lookup and reconciliation
+	// use the ordinary lease fence even after execution rights are revoked.
+	Prepare bool `json:"prepare,omitempty"`
 }
 
 type ClusterSettlement struct {
@@ -177,6 +183,9 @@ type ClusterAuthorityTx interface {
 }
 
 type ParentFence struct {
+	// Effect identifies the executing user command for a new member write.
+	// Evidence reads, STOP and journal reconciliation never issue that write.
+	Effect       CommandID `json:",omitempty"`
 	ParentID     TaskID
 	ChildName    string
 	Owner        OwnerID
@@ -369,4 +378,15 @@ type ClusterGitFence interface {
 
 type ParentLeaseAuthority interface {
 	AcquireParentLease(context.Context, TaskID, bool) (FileLease, error)
+}
+
+// ControllerAuthority is the durable task authority for all execution sites.
+// A deployment supplies one implementation for standalone and workflow writes.
+// NodeJournal records executor effects and cannot admit business tasks.
+type ControllerAuthority interface {
+	AdmitLand(context.Context, TaskBinding, RequestIntent) (AdmissionReceipt, error)
+	ClusterAuthorityTx
+	ClusterParentTx
+	ParentAuthority
+	ServiceHealth
 }

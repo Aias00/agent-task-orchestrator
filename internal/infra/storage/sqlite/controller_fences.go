@@ -3,9 +3,32 @@ package sqlite
 import (
 	"context"
 	"encoding/json"
+
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
+
+func (s *Controller) requireCommandGrant(tx controllerTx, actor ports.PrincipalID, kind ports.CommandKind, node ports.NodeID, repo ports.RepoAlias) error {
+	if s.embedded != "" {
+		return s.requireSiteCommand(tx, actor, node, repo, kind)
+	}
+	if err := record.PolicyPrincipal(tx.policy, actor).CheckCommand(kind); err != nil {
+		return err
+	}
+	return s.requireWorkflowGrant(tx, actor, node, repo)
+}
+
+func (s *Controller) checkTaskCommand(tx controllerTx, t ports.ClusterTask, cmd ports.CommandRecord) error {
+	if cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandLand {
+		if err := s.requireTaskExecution(tx, t); err != nil {
+			return err
+		}
+	}
+	if record.RequiresDecisionGrant(cmd.Kind) {
+		return s.requireCommandGrant(tx, cmd.Principal, cmd.Kind, t.Placement.Node.Node, t.Placement.Repo)
+	}
+	return nil
+}
 
 func verifyMaintenanceNode(cmd ports.CommandRecord, node ports.NodeBinding) error {
 	if !cmd.Kind.StandaloneMaintenance() {
@@ -62,10 +85,12 @@ func (s *Controller) WithTaskCommandFence(ctx context.Context, l ports.LeaseComm
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {
 			return e
 		}
-		// Unknown effects survive a newer STOP. The node may inspect the
-		// original journal identity, but launch still requires current inputs
-		// and the exact control version in WithTaskCommandInputs.
-		if c.State == ports.CommandUnknown && t.Desired == "stop" && c.Version < t.Version && (c.Kind.LaunchesStandalone() || c.Kind == ports.CommandRecover || c.Kind == ports.CommandStop) {
+		if l.Prepare {
+			if e = s.checkTaskCommand(tx, t.ClusterTask, c); e != nil {
+				return e
+			}
+		}
+		if record.NeedsStopReconciliation(t.ClusterTask, c) {
 			return fn(ctx, t.ClusterTask, c)
 		}
 		switch c.Kind {
@@ -93,6 +118,9 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 		}
 		cmd, err := tx.command(t.Task.ID, l.Command)
 		if err != nil {
+			return err
+		}
+		if err := s.checkTaskCommand(tx, t.ClusterTask, cmd); err != nil {
 			return err
 		}
 		if cmd.Kind == ports.CommandLand {

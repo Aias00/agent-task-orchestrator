@@ -65,11 +65,12 @@ func (s browserSession) bindBoardRequest(w http.ResponseWriter, r *http.Request)
 }
 
 type boardCapabilities struct {
-	Sources []string `json:"task_sources,omitempty"`
-	Actions bool     `json:"can_act"`
-	Submit  bool     `json:"can_submit"`
-	Control bool     `json:"can_control"`
-	Answer  bool     `json:"can_answer"`
+	DefaultNode ports.NodeID `json:"default_node,omitempty"`
+	Sources     []string     `json:"task_sources,omitempty"`
+	Actions     bool         `json:"can_act"`
+	Submit      bool         `json:"can_submit"`
+	Control     bool         `json:"can_control"`
+	Answer      bool         `json:"can_answer"`
 }
 
 func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) boardCapabilities {
@@ -85,8 +86,12 @@ func (b *taskBrowser) boardCapabilities(cfg auth.Config, p auth.Principal) board
 			ids = append(ids, cluster.ID)
 		}
 	}
-	return boardCapabilities{Sources: ids, Actions: control || answer, Control: control, Answer: answer,
+	caps := boardCapabilities{Sources: ids, Actions: control || answer, Control: control, Answer: answer,
 		Submit: available(ports.OpSubmit) && p.HasScope(ports.OpRepositories)}
+	if caps.Submit {
+		caps.DefaultNode = b.service.Gateway.Backend.DefaultNode
+	}
+	return caps
 }
 
 func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {

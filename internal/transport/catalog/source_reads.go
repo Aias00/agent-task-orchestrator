@@ -6,27 +6,39 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
+// ExecutionBoardSchema describes the native selectors and, for historical
+// registries only, the optional authority selector.
+func ExecutionBoardSchema(registry bool) json.RawMessage {
+	props := map[string]any{}
+	for _, key := range []string{"node", "project_id", "display_phase", "responsible", "search", "sort", "cursor", "root_task_id", "member_cursor"} {
+		props[key] = map[string]any{"type": "string"}
+	}
+	for _, key := range []string{"assigned_to_me", "standalone_only"} {
+		props[key] = map[string]any{"type": "boolean"}
+	}
+	for _, key := range []string{"limit", "member_limit"} {
+		props[key] = map[string]any{"type": "integer", "minimum": 1}
+	}
+	if registry {
+		props["source"] = map[string]any{"type": "string", "description": "Select one configured task authority or all. Omit for native reads."}
+		props["root_task_id"] = map[string]any{"type": "string", "description": "Native task ID or source:task-id."}
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "object", "properties": props, "additionalProperties": false})
+	return raw
+}
+
 // SourceSchema adds selectors only for enrolled callers. Native schemas
 // continue to validate the arguments after the source has been resolved.
 func SourceSchema(op ports.Operation, raw json.RawMessage) json.RawMessage {
 	if !SourceRead(op) && !SourceControl(op) && op != ports.OpNodes {
 		return raw
 	}
+	if op == ports.OpExecutionBoard {
+		return ExecutionBoardSchema(true)
+	}
 	type object = map[string]any
 	var schema object
-	if op == ports.OpExecutionBoard {
-		props := object{}
-		for _, key := range []string{"node", "project_id", "display_phase", "responsible", "search", "sort", "cursor", "root_task_id", "member_cursor"} {
-			props[key] = object{"type": "string"}
-		}
-		for _, key := range []string{"assigned_to_me", "standalone_only"} {
-			props[key] = object{"type": "boolean"}
-		}
-		for _, key := range []string{"limit", "member_limit"} {
-			props[key] = object{"type": "integer", "minimum": 1}
-		}
-		schema = object{"type": "object", "properties": props, "additionalProperties": false}
-	} else if json.Unmarshal(raw, &schema) != nil {
+	if json.Unmarshal(raw, &schema) != nil {
 		return raw
 	}
 	props, ok := schema["properties"].(object)

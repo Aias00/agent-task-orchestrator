@@ -28,6 +28,7 @@ func occupies(state string) bool {
 }
 
 type checkpoint struct {
+	command     ports.CommandID
 	snapshot    ports.ParentSnapshot
 	state       record.Object
 	nodes       map[string]record.Object
@@ -162,7 +163,7 @@ func (c *checkpoint) save(ctx context.Context, authority ports.ParentAuthority, 
 		after.Stop = false
 		after.Epoch++
 	}
-	if err = authority.SaveTransition(ctx, ports.ParentTransition{Before: c.snapshot, After: after, Lease: c.lease, GraphChange: c.graphChange}); err != nil {
+	if err = authority.SaveTransition(ctx, ports.ParentTransition{Command: c.command, Before: c.snapshot, After: after, Lease: c.lease, GraphChange: c.graphChange}); err != nil {
 		return err
 	}
 	current, err := authority.Parent(ctx, c.snapshot.Task.ID)

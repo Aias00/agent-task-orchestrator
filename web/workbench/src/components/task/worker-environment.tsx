@@ -97,8 +97,9 @@ function WorkerRow({ row, name, stale }: { row: WorkerDiagnostic; name: MessageK
    </details>;
 }
 
-export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVersion, snapshotSequence, taskRun }: {
+export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVersion, snapshotSequence, taskRun, placement }: {
    data: WorkbenchData; node: string; repo: string; cluster?: boolean; refreshVersion: number; snapshotSequence?: number; taskRun?: { task: string; run: string };
+   placement?: NodeInventory;
 }) {
    const { t, formatTime } = useLocale();
    const [response, setResponse] = useState<{
@@ -108,7 +109,7 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
    // Recheck visibility before showing another node's evidence. The board
    // snapshot can stay the same while the operator's node grants change.
    const request = JSON.stringify([selected, refreshVersion, snapshotSequence, taskRun?.task, taskRun?.run]);
-   const needsInventory = cluster && Boolean(selected);
+   const needsInventory = cluster && Boolean(selected) && !placement;
    const source = selected.includes(':') ? selected.split(':', 1)[0] : undefined;
    useEffect(() => {
       if (!needsInventory) return;
@@ -121,7 +122,8 @@ export function WorkerEnvironment({ data, node, repo, cluster = true, refreshVer
       });
       return () => controller.abort();
    }, [data, needsInventory, request, source]);
-   const current = response?.data === data && response.request === request ? response : undefined;
+   const current = placement ? { inventory: placement, error: undefined }
+      : response?.data === data && response.request === request ? response : undefined;
    const record = current?.inventory?.nodes?.find(({ node_id, node_ref }) => (node_ref ?? node_id) === selected);
    const stale = record?.current === false;
    const heartbeat = evidenceTime(record?.heartbeat_at);

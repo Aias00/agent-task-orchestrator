@@ -191,7 +191,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
       });
    }
 
-   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion,
+   const session = { ready: ready && show('evidence'), cluster, control: actions, answer: canAnswer, revision: refreshVersion, snapshotSequence,
       original: originalTaskHref, occurrence: target.occurrence_id,
       showInputs: () => showEvidence('overview', 'receipts-' + target.task_id) };
    return (

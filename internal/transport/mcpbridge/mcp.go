@@ -77,7 +77,13 @@ func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport s
 	})
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
 	cluster = cluster || principal.Authority == ports.ClusterAuthority
-	descriptions, err := describeOperations(cluster, true)
+	var descriptions []contract.OperationDescription
+	var err error
+	if gw.Backend.OpenTasks != nil {
+		descriptions, err = contract.DeploymentOperations(true)
+	} else {
+		descriptions, err = describeOperations(cluster, true)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load MCP operation schemas: %w", err)
 	}
@@ -92,11 +98,11 @@ func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport s
 	allowedTools := make(map[string]ports.Operation)
 	hasResources := gw.ProjectResourceBackend() != nil
 	operations := catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil)
-	if principal.TaskSources != nil && board {
+	if board {
 		meta := operations[ports.OpExecutionBoard]
 		meta.MCPTool = "ato_execution_board"
 		operations[ports.OpExecutionBoard] = meta
-		schemas[ports.OpExecutionBoard] = catalog.SourceSchema(ports.OpExecutionBoard, nil)
+		schemas[ports.OpExecutionBoard] = catalog.ExecutionBoardSchema(principal.TaskSources != nil)
 	}
 	for op, meta := range operations {
 		_, workbench := catalog.WorkbenchFields[op]
@@ -162,7 +168,11 @@ func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport s
 						_ = extend(time.Now().Add(timeout + 10*time.Second))
 					}
 				}
-				return toolResult(gw.Call(ctx, caller, operation, args)), nil
+				result := gw.Call(ctx, caller, operation, args)
+				if !gw.ResponseCurrent(ctx) {
+					result = envelope.Fail(ports.ErrStaleRequest, "", nil)
+				}
+				return toolResult(result), nil
 			}
 			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)
 			return toolResult(ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.FromError(err))), nil
