@@ -1,0 +1,20 @@
+{
+  "capabilities": {
+    "version": 1,
+    "declared": [
+      {"name": "worker", "provider": "codex", "tier": "declared", "supported": true}
+    ],
+    "diagnosed": [
+      {"name": "worker", "provider": "codex", "tier": "diagnosed", "installed": true}
+    ],
+    "witnesses": [
+      {
+        "version": 1,
+        "node_id": "node-a",
+        "adapter": "codex",
+        "state": "verified_for_binding",
+        "ops": {"trace_page": "supported", "steer": "unknown", "tool_lifecycle_v1": "unsupported"}
+      }
+    ]
+  }
+}
