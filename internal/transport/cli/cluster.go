@@ -40,6 +40,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
 	expected := fs.String("expected-policy-sha256", "", "")
+	aggregate := false
+	if action == "inbox" {
+		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
+	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
 	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
@@ -48,9 +52,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	args := map[string]any{}
 	for _, name := range []string{"repo", "spec", "node", "task_id", "child_task_id", "parent_task_id", "cursor", "limit",
-		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "consumer", "receipt_id", "mode", "text",
+		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "occurrence_id", "consumer", "receipt_id", "mode", "text",
 		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset",
-		"kind", "question", "reason", "continuation", "purpose_ref", "model", "effort", "evidence"} {
+		"kind", "question", "reason", "continuation", "purpose_ref", "model", "effort", "evidence",
+		"trace_version", "event_id", "page_cursor", "source_instance"} {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
@@ -65,6 +70,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	if op == ports.OpCleanup {
 		args["confirm"] = *confirm
+	}
+	if aggregate {
+		op = ports.OpActionItems
 	}
 	cfg, err := loadController(ctx, *config)
 	if err != nil {

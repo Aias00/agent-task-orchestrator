@@ -377,6 +377,14 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		}
 		delete(args, "task_id")
 		delete(args, "request_id")
+		if a.Kind == ports.CommandAnswer || a.Kind == ports.CommandAccept {
+			args["_decision_origin"], _ = json.Marshal(a.Request.Caller.Origin)
+		}
+		if a.Kind == ports.CommandAccept {
+			if e = s.bindStandaloneDecision(ctx, tx, t, args); e != nil {
+				return empty, nil, e
+			}
+		}
 		if maintenance {
 			args["_instance_id"], _ = json.Marshal(t.Placement.Node.Instance)
 			if a.Kind == ports.CommandRecheck {

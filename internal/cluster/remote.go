@@ -175,7 +175,14 @@ func (r RemoteBackend) Evidence(ctx context.Context, ex ports.ChildExecution, re
 		return ports.NodeEvidence{}, err
 	}
 	defer cancel()
-	return r.Nodes.ChildEvidence(c, node, ex.Control, request)
+	data, err := r.Nodes.ChildEvidence(c, node, ex.Control, request)
+	if err == nil {
+		filterRunEnvironment(&data, node, ex.Child.Task.ID, &ex.Child.Generation, environmentRun(request, ex.Child.RunID))
+	}
+	if offlineTimeline(err, request) {
+		return timelineUnavailable(ctx, r.Inventory.NodeInventory, ex.Child.Task, node, request), nil
+	}
+	return data, err
 }
 
 func (r RemoteBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) (ports.DependencyProduct, error) {

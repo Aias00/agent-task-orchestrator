@@ -97,10 +97,6 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume})
 }
 
-func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequest) (ports.ControlReceipt, error) {
-	return a.control(ctx, c, ports.OpAccept, req.Mutation, parent.Control{Kind: ports.CommandAccept, Acceptance: req.Binding, Note: req.Note})
-}
-
 func (a *ParentCommands) Resolve(ctx context.Context, c ports.Caller, req ports.ResolveRequest) (ports.ControlReceipt, error) {
 	return a.control(ctx, c, ports.OpResolve, req.Mutation, parent.Control{Kind: ports.CommandResolve, Resolution: req.Commit})
 }

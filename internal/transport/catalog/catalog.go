@@ -34,8 +34,10 @@ var LocalRoutes = []Route{
 	{"GET", "/api/v1/tasks/{task_id}/receipts", ports.OpReceipts},
 	{"POST", "/api/v1/tasks/{task_id}/receipts/ack", ports.OpReceiptAck},
 	{"GET", "/api/v1/tasks/{task_id}/inbox", ports.OpInbox},
+	{"GET", "/api/v1/action-items", ports.OpActionItems},
 	{"POST", "/api/v1/tasks/{task_id}/questions/{question_id}/answer", ports.OpAnswer},
 	{"POST", "/api/v1/tasks/{task_id}/accept", ports.OpAccept},
+	{"GET", "/api/v1/tasks/{task_id}/decisions/{occurrence_id}", ports.OpDecisionReceipt},
 	{"POST", "/api/v1/tasks/{task_id}/resolve", ports.OpResolve},
 	{"GET", "/api/v1/tasks/{task_id}/evidence", ports.OpEvidence},
 }
@@ -84,6 +86,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpReceipts:      {ports.OpReceipts, ports.ScopeRead, "Read a parent receipt page.", false, "ato_receipts"},
 	ports.OpReceiptAck:    {ports.OpReceiptAck, ports.ScopeControl, "Acknowledge processing through a receipt cursor.", true, "ato_receipt_ack"},
 	ports.OpInbox:         {ports.OpInbox, ports.ScopeRead, "Read open human questions for one allowed task.", false, "ato_inbox"},
+	ports.OpActionItems:   {ports.OpActionItems, ports.ScopeRead, "Page authorized human questions, manual acceptance, and reconciliation.", false, "ato_action_items"},
 	ports.OpAnswer:        {ports.OpAnswer, ports.ScopeHuman, "Record an explicit human answer.", true, "ato_answer"},
 	ports.OpAccept:        {ports.OpAccept, ports.ScopeHuman, "Record human acceptance.", true, "ato_accept"},
 	ports.OpResolve:       {ports.OpResolve, ports.ScopeControl, "Record the exact resolved integration commit.", true, "ato_resolve"},
@@ -92,6 +95,8 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpArtifact:      {ports.OpArtifact, ports.ScopeRead, "Read artifact manifest for a cluster task.", false, "ato_artifact"},
 	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a cluster task.", false, "ato_artifact_read"},
 	ports.OpBinding:       {ports.OpBinding, ports.ScopeRead, "Read agent binding witnessed for a task.", false, "ato_binding"},
+
+	ports.OpDecisionReceipt: {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
 }
 
 // Mutations lists operations with durable idempotency keys on the network.

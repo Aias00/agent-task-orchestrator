@@ -145,6 +145,11 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			}
 			p.Epoch++
 		}
+		if a.Kind == ports.CommandAnswer || a.Kind == ports.CommandAccept {
+			if e = args.Set("_decision_origin", a.Request.Caller.Origin); e != nil {
+				return e
+			}
+		}
 		if e = args.Set("_control_epoch", p.Epoch); e != nil {
 			return e
 		}

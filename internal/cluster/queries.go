@@ -114,7 +114,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		for i := range out.Commands.Items {
 			out.Commands.Items[i].Payload = nil
-			out.Commands.Items[i].Result = publicDocument(out.Commands.Items[i].Result)
+			out.Commands.Items[i].Result = commandResult(out.Commands.Items[i].Result, q.IncludeRecovery)
 		}
 		out.Execution.Policy = ports.ObserverOnly
 		out.Execution.Current = false
@@ -123,8 +123,12 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.Source = "cluster_snapshot"
 		out.Document = publicDocument(out.Document)
 		document := record.Get[record.Object](record.Object{"task": out.Document}, "task")
-		snapshot := record.Get[record.Object](document, "execution")
-		run := record.Get[*ports.RunID](snapshot, "run_id")
+		if occurrence := record.Get[*ports.DecisionOccurrence](document, "acceptance_occurrence"); occurrence != nil {
+			occurrence.TaskID = b.ID
+			out.AcceptanceOccurrence = occurrence
+		}
+		out.Execution.Environment = nil
+		run := snapshotRunID(t)
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
 		if t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
 			backend := RemoteBackend{Timeout: s.RPCTimeout}
@@ -140,6 +144,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 					out.Checks = r.Status.Checks
 				}
 				if run != nil {
+					filterRunEnvironment(&r, t.Placement.Node, t.Placement.LocalTaskID, nil, run)
 					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 					if q.IncludeRecovery {
 						mergeNodeRecovery(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
@@ -151,6 +156,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	if ch != nil {
 		out.Task = childSummary(*ch, *p)
+		out.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
 		out.Execution = ports.ExecutionView{Policy: ports.ObserverOnly, Source: "parent_checkpoint", At: &p.Updated, Activity: ports.ObservationUnknown, Inputs: ch.Input}
 		if d, err := definition(*p, ch.Task.ChildName); err == nil {
 			out.Criteria = unavailableCriteria(d.Spec, "source_unavailable")
@@ -171,7 +177,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	for i := range cmds.Items {
 		cmds.Items[i].Arguments = nil
-		cmds.Items[i].Result = publicDocument(cmds.Items[i].Result)
+		cmds.Items[i].Result = commandResult(cmds.Items[i].Result, q.IncludeRecovery)
 	}
 	out.ParentCommands = &cmds
 	statuses := make([]map[string]any, 0, len(p.Children))
@@ -248,6 +254,7 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 		inputs.Pending = inputs.Covered == nil || *inputs.Covered < inputs.Stored
 	}
 	out.Execution.Inputs = inputs
+	out.Execution.Environment = observed.Execution.Environment
 	if proof := observed.Execution.Handoff; proof != nil &&
 		proof.Binding.RunID == run && proof.Binding.Task.ID == local &&
 		proof.Binding.Attempt == binding.Attempt && record.Equal(proof.Binding.Task.Generation, generation) {
@@ -316,8 +323,13 @@ func explainMember(p ports.ParentSnapshot, ch ports.ChildSnapshot, summary ports
 
 func memberDocument(p ports.ParentSnapshot, ch ports.ChildSnapshot) map[string]any {
 	node, _ := site(p, ch.Task.ChildName, false)
-	return map[string]any{"task_id": ch.Task.ID, "parent_task_id": p.Task.ID, "child_key": ch.Task.ChildName, "role": ch.Task.Kind,
+	out := map[string]any{"task_id": ch.Task.ID, "parent_task_id": p.Task.ID, "child_key": ch.Task.ChildName, "role": ch.Task.Kind,
 		"state": ch.State, "generation": ch.Generation, "run_id": ch.RunID, "reason": childSummary(ch, p).Blocker, "execution_node_id": node}
+	if o := task.PendingMemberDecision(p.Stop, ch); o != nil {
+		raw, _ := json.Marshal(o)
+		out["acceptance_occurrence"] = json.RawMessage(raw)
+	}
+	return out
 }
 
 func (s Service) RuntimeStatus(ctx context.Context, c ports.Caller) (ports.RuntimeReport, error) {
@@ -478,7 +490,26 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return ports.NodeEvidence{}, err
 	}
 	defer cancel()
-	return s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	timeline := r.TimelineOptions() != nil
+	if timeline || r.Evidence != nil && r.Evidence.RunEnvironment != nil {
+		if row.Task.Repository != b.Repository || b.Node != nil && row.Placement.Node != *b.Node {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		if timeline && row.Placement.Node.Instance == "" {
+			target := row.Task
+			target.Node = &row.Placement.Node
+			r.TimelineTask = &target
+			return unobservedTimeline(r)
+		}
+	}
+	data, err := s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	if offlineTimeline(err, r) {
+		return timelineUnavailable(ctx, s.Authority.NodeInventory, b, row.Placement.Node, r), nil
+	}
+	if err == nil {
+		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, environmentRun(r, snapshotRunID(row)))
+	}
+	return data, err
 }
 
 func bindEvidence(r ports.NodeEvidenceRequest) ports.NodeEvidenceRequest {
@@ -537,12 +568,22 @@ func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest
 	if err != nil {
 		return ports.TraceView{}, err
 	}
-	data, err := s.readBound(ctx, binding, parent, child, ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q})
+	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q}
+	if q.Timeline != nil {
+		nodeReq.TimelinePrincipal = c.Principal
+	}
+	data, err := s.readBound(ctx, binding, parent, child, nodeReq)
 	if err != nil {
 		return ports.TraceView{}, err
 	}
 	if data.Trace == nil {
 		return ports.TraceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Timeline != nil {
+		if err := verifyRunTimeline(data.Trace.Timeline, binding); err != nil {
+			return ports.TraceView{}, err
+		}
+		return *data.Trace, nil
 	}
 	data.Trace.TaskID = binding.ID
 	for i := range data.Trace.Events {
@@ -573,7 +614,13 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	if q.Timeline != nil && section != string(ports.EvidenceTrace) {
+		return ports.EvidenceView{}, contract.Error(ports.ErrUsage, nil)
+	}
 	if p != nil && ch == nil {
+		if q.RunEnvironment != nil {
+			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &b.ID)
+		}
 		switch section {
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
@@ -591,12 +638,35 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}
-	data, err := s.readBound(ctx, b, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q}
+	if q.Timeline != nil {
+		nodeReq.TimelinePrincipal = c.Principal
+	}
+	data, err := s.readBound(ctx, b, p, ch, nodeReq)
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Timeline != nil {
+		if data.Evidence.Section != ports.EvidenceTrace {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		if err := verifyRunTimeline(data.Evidence.Timeline, b); err != nil {
+			return ports.EvidenceView{}, err
+		}
+		data.Evidence.Target = publicTask(b)
+		return *data.Evidence, nil
+	}
+	if q.RunEnvironment != nil {
+		if data.Evidence.Section != ports.EvidenceExecution || data.Evidence.Environment == nil ||
+			data.Evidence.Environment.Evidence.RunID != q.RunEnvironment.RunID {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		data.Evidence.Target = publicTask(b)
+		data.Evidence.Document, _ = contract.Encode(map[string]any{"run_id": q.RunEnvironment.RunID})
+		return *data.Evidence, nil
 	}
 	if section == string(ports.EvidenceExecution) && ch != nil {
 		if data.Evidence.Section != ports.EvidenceExecution {
@@ -683,6 +753,11 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 		data.Inbox.InboxTask = &binding.ID
 		for i := range data.Inbox.Items {
 			data.Inbox.Items[i].TaskID = binding.ID
+			if o := data.Inbox.Items[i].Occurrence; o != nil {
+				public := *o
+				public.TaskID = binding.ID
+				data.Inbox.Items[i].Occurrence = &public
+			}
 		}
 		return *data.Inbox, nil
 	}

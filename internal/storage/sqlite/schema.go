@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -29,17 +30,19 @@ const legacyNoticeTrigger = `CREATE TRIGGER IF NOT EXISTS notifications_legacy_i
 
 type Local struct {
 	*database
-	codec     ports.ContractCodec
-	instance  ports.InstanceID
-	inspector ports.ProcessInspector
+	codec        ports.ContractCodec
+	instance     ports.InstanceID
+	inspector    ports.ProcessInspector
+	timelineFile os.FileInfo
 }
 
 func OpenLocal(ctx context.Context, path string, codec ports.ContractCodec, instance ports.InstanceID, readonly bool, inspector ...ports.ProcessInspector) (*Local, error) {
+	info, _ := os.Stat(path)
 	db, err := open(ctx, path, ports.LocalSchemaVersion, ports.ErrLocalSchemaMismatch, readonly)
 	if err != nil {
 		return nil, err
 	}
-	s := &Local{database: db, codec: codec, instance: instance}
+	s := &Local{database: db, codec: codec, instance: instance, timelineFile: info}
 	if len(inspector) > 0 {
 		s.inspector = inspector[0]
 	}

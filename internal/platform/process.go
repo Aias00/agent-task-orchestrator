@@ -147,10 +147,10 @@ func (Inspector) Members(ctx context.Context, group int) ([]ports.ProcessIdentit
 // StopOwnedGroup safely stops an externally recorded group. A kernel-bound
 // identity is used for each member because the original Wait owner may be gone.
 func (p Inspector) StopOwnedGroup(ctx context.Context, group ports.ProcessGroup, grace time.Duration) (ports.ProcessDisposition, error) {
-	return p.stopGroup(ctx, group, grace, false)
+	return p.stopGroup(ctx, group, grace, false, nil)
 }
 
-func (p Inspector) stopGroup(ctx context.Context, group ports.ProcessGroup, grace time.Duration, waitOwned bool) (ports.ProcessDisposition, error) {
+func (p Inspector) stopGroup(ctx context.Context, group ports.ProcessGroup, grace time.Duration, waitOwned bool, reused *bool) (ports.ProcessDisposition, error) {
 	if group.PGID <= 1 || group.Leader.PID != group.PGID || group.Leader.Birth == "" || group.PGID == unix.Getpgrp() {
 		return ports.ProcessUnknown, ErrProcessUnknown
 	}
@@ -165,6 +165,9 @@ func (p Inspector) stopGroup(ctx context.Context, group ports.ProcessGroup, grac
 		leader, err := p.Inspect(ctx, group.Leader)
 		if err != nil {
 			return nil, false, err
+		}
+		if reused != nil && leader.Disposition == ports.ProcessOther {
+			*reused = true
 		}
 		var anchor ports.ProcessIdentity
 		if matches(leader) {

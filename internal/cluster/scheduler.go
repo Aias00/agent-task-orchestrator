@@ -99,7 +99,7 @@ func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.Clu
 	out, err := s.Nodes.Apply(c, t.Placement.Node, ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: t.Placement.Node, Version: cmd.Version})
 	cancel()
 	if err != nil {
-		if cmd.Kind.StandaloneMaintenance() {
+		if cmd.Kind.StandaloneMaintenance() || cmd.Kind == ports.CommandAnswer || cmd.Kind == ports.CommandAccept {
 			pending, readErr := s.Authority.PendingCommand(ctx, l.TaskID)
 			if readErr != nil {
 				return readErr

@@ -30,6 +30,22 @@ func ActivityAt(root string, task ports.TaskID, run ports.RunID) *time.Time {
 // provider call. The presentation layer applies its own scope/redaction rules.
 func ReadExecutionEvidence(ctx context.Context, rows ports.TaskRows, material ports.TaskMaterialTx,
 	task ports.TaskRecord, run ports.RunRecord) (ports.InputProgress, *ports.Handoff, error) {
+	return readExecutionEvidence(ctx, rows, material, task, run, nil)
+}
+
+// ReadExecutionView includes the run environment from the same event scan.
+func ReadExecutionView(ctx context.Context, rows ports.TaskRows, material ports.TaskMaterialTx,
+	task ports.TaskRecord, run ports.RunRecord) (ports.InputProgress, *ports.Handoff, *ports.RunEnvironment, error) {
+	environment := newEnvironment(task, run)
+	inputs, handoff, err := readExecutionEvidence(ctx, rows, material, task, run, environment)
+	if err != nil {
+		return inputs, handoff, nil, err
+	}
+	return inputs, handoff, environment.finish(run), nil
+}
+
+func readExecutionEvidence(ctx context.Context, rows ports.TaskRows, material ports.TaskMaterialTx,
+	task ports.TaskRecord, run ports.RunRecord, environment *environmentEvidence) (ports.InputProgress, *ports.Handoff, error) {
 	var progress ports.InputProgress
 	call, cancel := short(ctx)
 	inputs, err := material.StoredInputs(call, task.Summary.Task.ID)
@@ -48,6 +64,9 @@ func ReadExecutionEvidence(ctx context.Context, rows ports.TaskRows, material po
 	err = readEvents(ctx, rows, task.Summary.Task.ID, func(e ports.Event) {
 		if evidenceErr != nil || e.Ref.RunID == nil || *e.Ref.RunID != run.Binding.RunID {
 			return
+		}
+		if environment != nil {
+			environment.observe(e)
 		}
 		switch e.Kind {
 		case "task_input_snapshot", "task_input_offer", "native_input_ack":
