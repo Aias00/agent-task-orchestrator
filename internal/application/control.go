@@ -128,11 +128,20 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 	if other != nil {
 		return other.Answer(ctx, c, req)
 	}
-	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, t, map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
+	return a.recordAnswer(call, c, req, t.Summary.Task, nil, nil)
+}
+
+type answerFence func(context.Context, func(context.Context) error) error
+
+func (a *Local) recordAnswer(call context.Context, c ports.Caller, req ports.AnswerRequest, binding ports.TaskBinding,
+	run *ports.RunID, fence answerFence) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	intent, err := mutationIntent(c, ports.OpAnswer, req.Mutation, ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}},
+		map[string]any{"question_id": req.QuestionID, "answer": req.Answer})
 	if err != nil {
 		return out, err
 	}
-	id := t.Summary.Task.ID
+	id := binding.ID
 	preflight := func(ctx context.Context) error {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
 		if err != nil {
@@ -145,17 +154,28 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 			if q.Answer == nil || *q.Answer != req.Answer {
 				return api(ports.ErrDecisionConflict)
 			}
-		} else if q.State != "open" {
+		} else if q.State != "open" || fence != nil && !record.Equal(q.RunID, run) {
 			return api(ports.ErrStaleRequest)
 		}
 		return nil
 	}
 	effect := func(ctx context.Context) (ports.ControlReceipt, error) {
-		q, err := a.Control.RecordAnswer(ctx, id, req)
+		var q ports.Question
+		write := func(ctx context.Context) error {
+			var err error
+			q, err = a.Control.RecordAnswer(ctx, id, req)
+			return err
+		}
+		var err error
+		if fence == nil {
+			err = write(ctx)
+		} else {
+			err = fence(ctx, write)
+		}
 		if err != nil {
 			return out, err
 		}
-		return answered(t.Summary.Task, q)
+		return answered(binding, q)
 	}
 	return perform(call, a, intent, preflight, effect, func(ctx context.Context, _ ports.RequestRecord) (ports.ControlReceipt, error) {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
@@ -165,12 +185,12 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 		if q.TaskID != id || q.State != "answered" || q.Answer == nil || *q.Answer != req.Answer {
 			return out, api(ports.ErrRequestUnresolved)
 		}
-		retained, err := answered(t.Summary.Task, q)
+		retained, err := answered(binding, q)
 		if err != nil {
 			return retained, err
 		}
 		return retain(ctx, a, *intent, retained)
-	}, decodeControl(t.Summary.Task))
+	}, decodeControl(binding))
 }
 
 func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
