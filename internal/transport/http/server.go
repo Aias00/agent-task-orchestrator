@@ -384,7 +384,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if res.OK && board && s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
 		switch rt.Operation {
 		case ports.OpInbox, ports.OpDecisionReceipt, ports.OpStatus, ports.OpEvidence, ports.OpInputList, catalog.ViewList, ports.OpValidate,
-			ports.OpActivity, ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems, catalog.TaskDeliveryFacts:
+			ports.OpActivity, ports.OpTrace, ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpNodes, ports.OpTaskSurface, catalog.TaskDeliveryFacts:
 			res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 		}
 	}

@@ -140,6 +140,9 @@ export interface InputProgress {
    native_ack_revision?: number;
    consumed_revision?: number;
    covered_revision?: number;
+   native_delivery_state?: string;
+   delivery_mode?: string;
+   pending?: boolean;
 }
 
 export interface VerificationDisposition {

@@ -4,6 +4,7 @@ import { type BoardPage, type Card, type Filters, type Gap, type Target } from '
 import { filterParams } from './board-routes.ts';
 import { normalizeInsights } from './board-insights.ts';
 import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
+import type { InputReceiptSurface, NodeInventory } from './worker-evidence.ts';
 
 export type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
 
@@ -250,6 +251,16 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return { page: normalizeBoard(await unwrap<WirePage>(result)), etag: result.headers.get('ETag') ?? undefined };
       },
       readTaskData,
+      async readInputReceipts(target: Target, signal: AbortSignal, cursor?: number) {
+         const params = new URLSearchParams({ details: 'true', ...childSelector(target) });
+         if (cursor != null) params.set('cursor', String(cursor));
+         const result = await unwrap<InputReceiptSurface>(await get(taskPath(target) + '/surface', params, new Headers({ Accept: 'application/json' }), signal));
+         if (result.task?.task_id !== target.task_id) throw new WorkbenchError('wrongTask');
+         return result;
+      },
+      async readWorkerNodes(signal: AbortSignal) {
+         return unwrap<NodeInventory>(await get('nodes', new URLSearchParams(), new Headers({ Accept: 'application/json' }), signal));
+      },
       activityStream(target: Target) {
          const query = new URLSearchParams(childSelector(target)).toString();
          return apiBase + taskPath(target) + '/activity/stream' + (query ? '?' + query : '');

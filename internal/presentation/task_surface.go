@@ -166,6 +166,43 @@ type TaskInputReceipt struct {
 	CurrentRun bool              `json:"current_run"`
 }
 
+// BoardInputReceiptFields publishes run bindings and receipt evidence for the
+// input history panel. The stored input list and task questions have their own
+// authorized board reads.
+func BoardInputReceiptFields(surface TaskSurface) map[string]any {
+	row := surface.Task
+	binding := map[string]any{"task_id": row.ID, "run_id": row.Run, "generation": row.Generation}
+	if inputs := row.Inputs; inputs != nil {
+		values := map[string]any{"stored_revision": inputs.Stored}
+		if coverage := inputs.Covered; coverage != nil && contract.ValidProduct(coverage.Product) &&
+			contract.ValidID(string(coverage.Run), "run") {
+			values["coverage"] = coverage
+		}
+		binding["inputs"] = values
+	}
+	out := map[string]any{"task": binding}
+	if details := surface.Details; details != nil {
+		receipts := make([]TaskInputReceipt, 0, len(details.Receipts))
+		for _, receipt := range details.Receipts {
+			if !contract.ValidID(string(receipt.Run), "run") || receipt.Stage == "covered" && !contract.ValidProduct(receipt.Product) {
+				continue
+			}
+			receipt.Input = ""
+			if receipt.Stage != "covered" {
+				receipt.Product = ""
+			}
+			if receipt.Recipient != string(ports.ProcessWorker) && receipt.Recipient != string(ports.ProcessReviewer) {
+				receipt.Recipient = ""
+			}
+			receipts = append(receipts, receipt)
+		}
+		out["details"] = map[string]any{
+			"input_receipts": receipts, "next_cursor": details.NextCursor, "history_unavailable": details.HistoryIssue,
+		}
+	}
+	return out
+}
+
 func MemberSurfaceView(p ports.ParentSnapshot, member ports.ChildSnapshot) ports.StatusView {
 	b := member.Task
 	b.ParentID, b.Generation, b.ControlEpoch = &p.Task.ID, &member.Generation, &p.Epoch

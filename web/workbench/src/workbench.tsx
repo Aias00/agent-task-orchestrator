@@ -254,11 +254,12 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
                utility={data && (submit || validate && view !== 'inbox') && <>
-                  {submit && <CreateTask data={data} cluster={!!cluster} onCreated={(id) => {
+                  {submit && <CreateTask data={data} cluster={!!cluster} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={(id) => {
                      refresh();
                      navigate({ view: 'board', filters: {}, target: { root_task_id: id, task_id: id } });
                   }} />}
-                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} />}
+                  {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster}
+                     refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} />}
                </>}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
                   <Button size="xs" variant="ghost" asChild>
@@ -313,7 +314,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate,
             </div>
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={actions} refresh={refresh}
-               sort={temporalSort} refreshVersion={refreshVersion}
+               sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
                   detailError ? <Status>{formatNotice(detailError)}</Status>
                      : task.loading || loading ? <Status>{t('loadingTask')}</Status>

@@ -63,6 +63,40 @@ DSH requires explicit CLI and Node paths, a compatible package fingerprint, a
 configured model and credential, and a verified sandbox mode. See
 [DSH worker setup](zh/dsh-worker.md).
 
+## Worker evidence in the execution workbench
+
+In a cluster, open **Worker environment** in **Create task** or **Dispatch
+preflight** and enter the execution node. The view reads the saved node
+inventory using the caller's grants. The heartbeat time shows when the node
+was seen. Each diagnostic has its own source, observation time and expiration.
+An executable may match its provider and protocol while CLI authentication
+remains unknown. Repository and worktree access are separate disk checks.
+The selected version may come from the installation layout. A measured CLI
+version and a run's protocol receipt are separate observations.
+
+| Worker protocol | Environment evidence | Activity in a run | Additional input |
+| --- | --- | --- | --- |
+| Codex `batch` | Batch identity and protocol preflight, with optional CLI version | Tool events from the outer JSON stream. Extra turn boundaries can leave partial coverage. | Stored revisions await a later selection. A dispatch receipt can show the revision provided. |
+| Codex `app_server` | App-server preflight, with native initialization evidence when recorded | Bound turn items, with associated native sub-agent tokens when the protocol supplies them | With an existing grant, a bound turn can receive an offer. Provider acknowledgement, explicit rejection and unknown delivery have distinct evidence. |
+| Claude `batch` | CLI identity and protocol preflight, with optional CLI version | Existing process, output time and task evidence | Live steering unsupported. A later run can select saved input. |
+| Cursor `batch` | CLI identity and protocol preflight, with optional versioned installation label. CLI and desktop authentication are independent. | Existing process, output time and task evidence | Live steering unsupported. A later run can select saved input. |
+| Pi `batch` | CLI identity and protocol preflight, with optional CLI version | Existing process, output time and task evidence | Live steering unsupported. A later run can select saved input. |
+| DSH `headless_ndjson` | Required CLI package `0.2.2-rc.2` and Node.js minimum `24.9.0`, with measured versions and sandbox evidence when available | Existing process, output time and task evidence | Live steering unsupported. A later run can select saved input. |
+
+**Worker activity evidence** shows the last recorded watchdog sample for the
+selected run when available. The Trace shows tool categories, call tokens and
+associated native sub-agent tokens. **Input receipt history** shows the recorded
+revision and attempt for each receipt in the selected run. Product coverage
+receipts come from verified settlement. The retained product can also carry
+its own input revision. A save confirms storage, and provider
+acknowledgement confirms acceptance of the steer request. Older nodes and
+disconnected sources can leave evidence unavailable or incomplete. Local
+execution has no saved cluster inventory. [Worker diagnostics](worker-diagnostics.md)
+[Worker activity](worker-activity.md) [Native input receipts](task-collaboration.md#native-codex-input-receipts)
+
+The [Workbench test notes](../web/workbench/README.md#worker-证据浏览器验收)
+document the packaged Chromium tests and which vendor behavior they simulate.
+
 ## Verified DSH and Codex
 
 Verified bidirectional DSH ↔ Codex runs on macOS (DSH `0.2.2-rc.2`):

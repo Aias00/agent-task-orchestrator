@@ -274,7 +274,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
 	case ports.OpTaskSurface:
-		return g.taskSurface(ctx, caller, args)
+		surface, err := g.taskSurface(ctx, caller, args)
+		if err != nil || !boardRequest(ctx) {
+			return surface, err
+		}
+		return presentation.BoardInputReceiptFields(surface), nil
 	case ports.OpDiff:
 		return g.queryDiff(ctx, caller, args)
 	case ports.OpTrace:
@@ -298,6 +302,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		nodes, err := g.Backend.Queries.Nodes(ctx, caller)
 		if err != nil {
 			return nil, err
+		}
+		if boardRequest(ctx) {
+			return presentation.BoardWorkerNodes(nodes), nil
 		}
 		return g.presentNodes(nodes), nil
 	case ports.OpBinding:

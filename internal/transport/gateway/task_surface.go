@@ -25,7 +25,7 @@ func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map
 	details := args["details"] == true
 	var inbox *ports.Page[ports.Question]
 	_, shared := ports.ProjectEvidence(ctx, caller)
-	if !shared && (details || view.Task.State == "waiting_input" || view.Task.State == "stopped" ||
+	if !boardRequest(ctx) && !shared && (details || view.Task.State == "waiting_input" || view.Task.State == "stopped" ||
 		view.Parent != nil && (slices.ContainsFunc(view.Parent.Children, waitsForQuestion) || waitsForQuestion(view.Parent.Final))) {
 		if err := g.surfaceAuthority(ctx, caller, ports.OpInbox, target); err == nil {
 			limit := 100

@@ -18,6 +18,30 @@ type workerReceiptView struct {
 	Event           ports.EventID              `json:"event_id"`
 }
 
+// BoardWorkerNodes projects the saved node evidence used in dispatch forms.
+func BoardWorkerNodes(nodes []ports.NodeObservation) map[string]any {
+	now := time.Now()
+	rows := make([]map[string]any, 0, len(nodes))
+	for _, node := range nodes {
+		rows = append(rows, workerNodeFields(node, now))
+	}
+	return map[string]any{"nodes": rows}
+}
+
+func workerNodeFields(node ports.NodeObservation, now time.Time) map[string]any {
+	row := map[string]any{"node_id": string(node.Binding.Node), "current": node.Current, "ready": node.Ready}
+	if node.Heartbeat != nil {
+		row["heartbeat_at"] = node.Heartbeat.Unix()
+	}
+	if node.ObservedAt != nil {
+		row["observed_at"] = node.ObservedAt.Unix()
+	}
+	if diagnostics := nodeWorkerDiagnostics(node, now); len(diagnostics) != 0 {
+		row["worker_diagnostics"] = diagnostics
+	}
+	return row
+}
+
 func diagnosticFactAt(f ports.WorkerDiagnosticFact, now time.Time, current bool) ports.WorkerDiagnosticFact {
 	f = contract.WorkerFactAt(f, now)
 	if !current && f.ObservedAt != nil {

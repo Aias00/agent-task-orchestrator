@@ -4,6 +4,7 @@ import { currentIntervention, hasAnswerableQuestion, sameTask, type Card, type D
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
 import { readStandaloneDelivery, type StandaloneDelivery } from './standalone-delivery.ts';
+import type { WorkerActivityFact, WorkerActivityObservation } from './worker-evidence.ts';
 
 interface RunRef {
    run_id: string;
@@ -50,6 +51,7 @@ interface StatusData {
    run_history?: RunRef[];
    execution_evidence?: { run_id: string; handoff?: ExecutionHandoff };
    input?: InputProgress;
+   watchdog?: { observation?: WorkerActivityObservation };
    verification_ledger?: VerificationLedger;
    intervention_notice?: InterventionNotice;
 }
@@ -147,6 +149,7 @@ export interface TraceEvent {
    run_id: string;
    created_at: number;
    evidence_ref: EventRef;
+   worker_activity?: WorkerActivityFact;
 }
 
 export interface Timeline {
@@ -210,6 +213,7 @@ export interface TaskDetail {
    timeline?: Timeline;
    questions?: CurrentQuestion[];
    inputProgress?: InputProgress;
+   workerObservation?: WorkerActivityObservation;
    verification?: VerificationDisposition;
    delivery?: StandaloneDelivery;
    parentLane?: Lane;
@@ -420,6 +424,8 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       executionHandoff: selectedCurrent && status.execution_evidence?.run_id === selectedRun
          ? status.execution_evidence?.handoff : undefined,
       inputProgress: status.input,
+      workerObservation: selectedCurrent && status.watchdog?.observation?.worker_activity?.run_id === selectedRun
+         ? status.watchdog?.observation : undefined,
       verification: verificationForRun(status.verification_ledger, selectedRun),
    };
 }

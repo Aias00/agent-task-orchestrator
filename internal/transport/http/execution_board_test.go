@@ -180,6 +180,20 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 	}
 	alice := boardLogin(t, handler, deep, cfg.Principals["alice"].Token)
 	reader := boardLogin(t, handler, boardMount, cfg.Principals["reader"].Token)
+	surface := func(id ports.TaskID) string {
+		return boardAPI + "tasks/" + string(id) + "/surface?details=true&cursor=0"
+	}
+	if res := get(surface(first), reader, nil); res.Code != http.StatusOK ||
+		!strings.Contains(res.Body.String(), `"input_receipts":[]`) ||
+		strings.Contains(res.Body.String(), `"stored_inputs"`) || strings.Contains(res.Body.String(), `"owner"`) {
+		t.Fatalf("read-only board input receipt surface %d %s", res.Code, res.Body)
+	}
+	if res := get(surface(first), nil, nil); res.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous board input receipt surface %d %s", res.Code, res.Body)
+	}
+	if res := get(surface(hidden), reader, nil); res.Code != http.StatusForbidden && res.Code != http.StatusNotFound {
+		t.Fatalf("restricted board input receipt surface %d %s", res.Code, res.Body)
+	}
 	page := get(deep, alice, map[string]string{"Sec-Fetch-Mode": "navigate"})
 	for _, want := range []string{
 		`content="/local/workbench/board/"`, `content="/local/workbench/api/v1/"`, `name="ato-board-actions" content="false"`,
@@ -491,8 +505,13 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 type boardClusterAuthority struct {
 	*postgres.Store
 	view     ports.ClusterBoardAuthorityView
+	nodes    []ports.NodeObservation
 	calls    int
 	readHook func()
+}
+
+func (a *boardClusterAuthority) NodeInventory(context.Context) ([]ports.NodeObservation, error) {
+	return a.nodes, nil
 }
 
 func (a *boardClusterAuthority) ClusterBoardAuthority(_ context.Context, _ ports.ClusterBoardReadScope) (ports.ClusterBoardAuthorityView, error) {
@@ -520,6 +539,17 @@ func TestExecutionBoardHTTPCluster(t *testing.T) {
 		},
 		Projects: map[ports.TaskID]ports.ProjectID{root: project},
 	}}
+	now := time.Now().UTC()
+	authority.nodes = []ports.NodeObservation{{
+		Binding: node, Current: true, Ready: true, Heartbeat: &now,
+		Repositories: []ports.RepoAlias{"allowed", "restricted"},
+		RepositoryStates: []ports.RepositoryState{
+			{Alias: "allowed", ObservedAt: now}, {Alias: "restricted", ObservedAt: now},
+		},
+		Capabilities: ports.DoctorReport{WorkerDiagnostics: []ports.WorkerDiagnostic{
+			{Provider: ports.ProviderCodex, Protocol: "batch", Selection: "selected"},
+		}},
+	}}
 	grants := map[ports.PrincipalID]cluster.PrincipalGrant{
 		"alice": {Scopes: cfg.Principals["alice"].Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{node.Node: {"allowed": true}}},
 	}
@@ -532,6 +562,15 @@ func TestExecutionBoardHTTPCluster(t *testing.T) {
 		Cluster: true, BasePath: "/local", Ops: catalog.ServerOperations(ports.ClusterAuthority, false),
 		ExecutionBoardAssets: boardAssets(t)}).NewHandler()
 	cookie := boardLogin(t, handler, boardMount, cfg.Principals["alice"].Token)
+	nodes := boardRequest(handler, http.MethodGet, boardAPI+"nodes", "", cookie, nil)
+	if body := nodes.Body.String(); nodes.Code != http.StatusOK ||
+		!strings.Contains(body, `"worker_diagnostics"`) || !strings.Contains(body, `"alias":"allowed"`) ||
+		strings.Contains(body, "restricted") || strings.Contains(body, `"capabilities"`) || strings.Contains(body, `"repository_states"`) {
+		t.Fatalf("authorized board node inventory %d %s", nodes.Code, body)
+	}
+	if res := boardRequest(handler, http.MethodGet, boardAPI+"nodes", "", nil, nil); res.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous board node inventory %d %s", res.Code, res.Body)
+	}
 	target := boardAPI + "execution-board?project_id=" + string(project)
 	res := boardRequest(handler, http.MethodGet, target, "", cookie, nil)
 	page := boardPage(t, res)

@@ -10,22 +10,11 @@ import (
 
 // NodeObservation projects UP-08 capability declaration/diagnostic/witness for a node row.
 func (p *Projector) NodeObservation(node ports.NodeObservation) map[string]any {
-	now := time.Now()
-	out := map[string]any{
-		"node_id":      string(node.Binding.Node),
-		"cluster_id":   string(node.Binding.Cluster),
-		"ready":        node.Ready,
-		"current":      node.Current,
-		"state":        string(node.State),
-		"capacity":     node.Capacity,
-		"reservations": node.Reservations,
-	}
-	if node.Heartbeat != nil {
-		out["heartbeat_at"] = node.Heartbeat.Unix()
-	}
-	if node.ObservedAt != nil {
-		out["observed_at"] = node.ObservedAt.Unix()
-	}
+	out := workerNodeFields(node, time.Now())
+	out["cluster_id"] = string(node.Binding.Cluster)
+	out["state"] = string(node.State)
+	out["capacity"] = node.Capacity
+	out["reservations"] = node.Reservations
 	if node.Error != nil {
 		out["error"] = string(*node.Error)
 	}
@@ -47,9 +36,6 @@ func (p *Projector) NodeObservation(node ports.NodeObservation) map[string]any {
 		out["repository_states"] = states
 	}
 	out["capabilities"] = p.CapabilityBundle(node.Binding, node.Capabilities)
-	if diagnostics := nodeWorkerDiagnostics(node, now); len(diagnostics) != 0 {
-		out["worker_diagnostics"] = diagnostics
-	}
 	return out
 }
 

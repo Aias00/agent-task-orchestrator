@@ -59,3 +59,25 @@ PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
 测试使用临时 SQLite 数据、临时 HOME、回环网络上的 Go HTTP 服务及内置发布包。浏览器校验默认列栈、圈选、筛选零态、分页、父任务泳道、列表依赖摘要、窄屏横滚、宽屏双栏、Peek 的焦点与运行切换、原任务页的操作者及只读权限、通知深链答复和会话撤销。设置 `ATO_BOARD_SCREENSHOTS_DIR` 可把默认看板、圈选和宽屏双栏详情的 PNG 写到指定目录。Darwin smoke 以 Chromium 单进程模式启动，继承 worker 沙箱。
 
 宿主可通过 `go test -count=1 ./internal/integrationtests -run '^TestExecutionWorkbenchFlow' -v` 核验实际 `ato serve`、静态包、SQLite 权威数据、父调度器和宿主执行器。夹具使用合成 worker 和临时 Git 仓库。带上同样的 Playwright 环境变量时，另核对真实浏览器渲染的 13/15 泳道和等待登记的成员深链。
+
+## Worker 证据浏览器验收
+
+在「新建任务」或「派发预检」中输入集群执行节点，展开「执行环境」查看已授权的心跳和诊断。版本选择、CLI 登录、仓库与工作树磁盘访问分别沿用节点记录的来源和时间。此处读取已保存的节点清单，请求为 GET。
+
+任务详情的「执行器活动证据」显示当前运行的最近监控采样，Trace 使用既有分页和续读游标。按任务和运行切换时重新绑定证据。旧节点、缺字段或权限拒绝时显示未知或不可用。断连后保留同一来源的历史 Trace，并显示观测缺口。
+
+「输入修订」首先显示保存的修订号。已有运行的「输入回执记录」按所选运行展示选取、准备、派发提供、厂商确认、拒绝和产物覆盖的可用证据。回执缺少轮次时显示未知。批处理未选取的新修订可处于待后续运行选用状态。原生投递结果未知单独显示。回执读取沿用现有任务授权和游标。
+
+从仓库根目录使用已安装的 Playwright 和浏览器缓存运行下面的命令。构建离线使用 `npm ci --offline --ignore-scripts --no-audit --no-fund` 和 `npm run build`，产物位于 `web/workbench/release/`。
+
+```sh
+ATO_BOARD_PLAYWRIGHT=/path/to/playwright/index.mjs \
+PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
+  node --test web/workbench/tests/worker-experience.test.mjs
+```
+
+实测环境为 macOS 27.0 arm64、workspace-write worker 沙箱、Node.js 24.22.1、Playwright 1.65.0 和 Chromium 158.0.8127.18。Chromium 以 Darwin 单进程模式渲染实际发布包。请求由浏览器路由拦截，节点、厂商版本、工具、运行和输入回执使用合成响应。覆盖 390 px 窄屏、键盘与中英文、旧节点、权限拒绝、脱敏、Trace 断线续读、跨运行及跨任务导航、以及保存与回执的区别。缺少 Playwright 配置时浏览器用例跳过，发布验收要求运行这些用例且跳过数为零。
+
+Go HTTP 与 MCP 竞态测试也在同一沙箱运行，包含使用临时 SQLite 和回环 HTTP 的现有 Chromium smoke。监听前执行了 worker 环境回环预检，结果为 `ok: true`，退出码为 0。
+
+本次浏览器验收未覆盖真实厂商登录、模型或配额、实际 CLI 版本与磁盘探测、线上集群、多宿主协议传输，以及 Linux 沙箱。厂商和协议行为及既有 DSH 实测记录见 [Workers and reviewers](../../docs/workers.md#worker-evidence-in-the-execution-workbench)。独立宿主可使用相同合成夹具复验。

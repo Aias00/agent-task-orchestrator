@@ -2,6 +2,7 @@ import { executionStatus } from '@/execution-labels';
 import { useLocale } from '@/locale-provider';
 import { CircleDot, ClipboardCheck, Play, Send } from 'lucide-react';
 import type { Timeline, TraceEvent } from '@/task-data';
+import { WorkerEvent } from './worker-activity';
 
 function EventRow({ event }: { event: TraceEvent }) {
    const { formatTime } = useLocale();
@@ -18,6 +19,8 @@ function EventRow({ event }: { event: TraceEvent }) {
             {event.evidence_ref.source_instance && <span className="font-medium text-foreground/90">{event.evidence_ref.source_instance} </span>}
             {event.kind} · Trace #{event.evidence_ref.event_id}
             <span className="ml-1.5 inline-block text-xs">· <time dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()}>{formatTime(event.created_at)}</time></span>
+            {event.kind === 'worker_protocol_activity' && event.id === event.evidence_ref.event_id &&
+               <WorkerEvent fact={event.worker_activity} event={event.id} references={false} />}
          </span>
       </li>
    );
