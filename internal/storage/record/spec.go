@@ -24,20 +24,21 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 		BaseTree ports.GitOID `json:"base_tree"`
 		Version  int          `json:"schema_version"`
 		Worker   struct {
-			Objective       string
-			Scope           string
-			Authorization   string
-			Agent           agentWire
-			Model           *string
-			Sandbox         ports.SandboxMode
-			QuotaRecovery   bool                  `json:"quota_recovery"`
-			MaxAttempts     int                   `json:"max_attempts"`
-			MaxNoProgress   *int                  `json:"max_no_progress_rounds"`
-			Timeout         *int64                `json:"timeout_seconds"`
-			Commit          bool                  `json:"commit_on_completion"`
-			ValidationScope ports.ValidationScope `json:"validation_scope"`
-			Acceptance      []ports.Criterion
-			Permissions     struct {
+			Objective          string
+			Scope              string
+			Authorization      string
+			Agent              agentWire
+			Model              *string
+			Sandbox            ports.SandboxMode
+			QuotaRecovery      bool                  `json:"quota_recovery"`
+			MaxAttempts        int                   `json:"max_attempts"`
+			MaxNoProgress      *int                  `json:"max_no_progress_rounds"`
+			Timeout            *int64                `json:"timeout_seconds"`
+			Commit             bool                  `json:"commit_on_completion"`
+			ValidationScope    ports.ValidationScope `json:"validation_scope"`
+			VerificationPolicy json.RawMessage       `json:"verification_policy"`
+			Acceptance         []ports.Criterion
+			Permissions        struct {
 				Network *bool    `json:"network_access"`
 				Roots   []string `json:"writable_roots"`
 			}
@@ -68,6 +69,12 @@ func Frozen(codec ports.ContractCodec, repo ports.Repository, base ports.GitOID,
 			NetworkAccess: w.Worker.Permissions.Network, WritableRoots: w.Worker.Permissions.Roots},
 		ValidationScope: w.Worker.ValidationScope, Acceptance: w.Worker.Acceptance, CommitOnCompletion: w.Worker.Commit, MaxAttempts: w.Worker.MaxAttempts,
 		MaxNoProgress: w.Worker.MaxNoProgress, LegacyTimeoutSeconds: w.Worker.Timeout}
+	if len(w.Worker.VerificationPolicy) != 0 {
+		if err := json.Unmarshal(w.Worker.VerificationPolicy, &out.Contract.VerificationPolicy); err != nil ||
+			(out.Contract.VerificationPolicy != ports.VerificationObserveV1 && out.Contract.VerificationPolicy != ports.VerificationFingerprintV1) {
+			return out, Error(ports.ErrStateCorrupt)
+		}
+	}
 	if out.Contract.Agent.Transport == "" {
 		out.Contract.Agent.Transport = ports.WorkerBatch
 	}

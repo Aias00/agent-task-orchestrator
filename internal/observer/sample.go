@@ -408,9 +408,11 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			d.FailureCategory = "review_rework"
 		case "CHECKS_FAILED", "GUARDRAIL_VIOLATION":
 			d.FailureCategory = "verification_repair"
+		case string(ports.ErrVerificationEnvironment):
+			d.FailureCategory = "verification_environment"
 		}
 		switch d.FailureCategory {
-		case "execution_failure", "repeated_no_progress", "review_rework", "verification_repair":
+		case "execution_failure", "repeated_no_progress", "review_rework", "verification_repair", "verification_environment":
 		default:
 			d.FailureCategory = "blocked"
 		}

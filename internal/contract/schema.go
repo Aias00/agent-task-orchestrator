@@ -85,7 +85,8 @@ func specProperties() object {
 		"permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),
 		"max_attempts": defaultRule(intRule(1, 10), 3), "max_no_progress_rounds": defaultRule(intRule(1, 10), 2),
 		"quota_recovery": booleanRule, "validation_scope": choice(string(ports.ValidationFocused), string(ports.ValidationFull)),
-		"timeout_seconds": legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
+		"verification_policy": choice(string(ports.VerificationObserveV1), string(ports.VerificationFingerprintV1)),
+		"timeout_seconds":     legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
 	pathRule := stringRule(1, 1024, relativePathPattern)
 	guardPath := stringRule(1, 1025, relativePathPattern[:len(relativePathPattern)-1]+"/?$")
 	guardPaths := combine(defaultRule(arrayRule(guardPath, 0, 128), []string{}), object{"uniqueItems": true})

@@ -341,8 +341,17 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunRecheck:
-		if !t.present || hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+		if !t.present {
 			return out, record.Error(ports.ErrNotResumable)
+		}
+		if hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+			d, err := pendingVerificationEnvironment(ctx, tx, t)
+			if err != nil {
+				return out, err
+			}
+			if d == nil || (p.ChecksOnly && t.Reviewer != nil) {
+				return out, record.Error(ports.ErrNotResumable)
+			}
 		}
 	case ports.RunHostGit:
 		h, e := receiptFromProduct(t.Product)
@@ -842,9 +851,18 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 		o.Product = t.Product
 	}
 	if o.Reason != nil && *o.Reason == ports.ErrHostFinalizationPending {
-		if o.State != "blocked" || o.Product == nil || o.Notify != nil || r.Kind == ports.RunRecheck ||
+		if o.State != "blocked" || o.Product == nil || o.Notify != nil ||
 			t.HostGit != nil && t.HostGit.State == ports.EffectApplied {
 			return r, record.Error(ports.ErrInvalidEvidence)
+		}
+		if r.Kind == ports.RunRecheck {
+			bound, err := boundVerificationRecheck(ctx, tx, o.Run, o.Product.ID)
+			if err != nil {
+				return r, err
+			}
+			if !bound {
+				return r, record.Error(ports.ErrInvalidEvidence)
+			}
 		}
 		cfg, e := s.publicationEvidence(ctx, tx, t, *o.Product, o.Run.RunID)
 		if e != nil {

@@ -135,6 +135,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 		}
 	}
 	changed := product.ID != *req.Snapshot || product.Base != wt.Base
+	probed := false
 	for _, criterion := range row.Spec.Contract.Acceptance {
 		if criterion.Kind != ports.CommandCriterion {
 			continue
@@ -146,32 +147,16 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			receipt.Proof.Binding.ProductID = nil
 		}
 		for _, args := range criterion.Checks {
-			if err := checkStop(ctx, id, req.Hooks); err != nil {
+			argv := slices.Clone(args)
+			process := ports.ExecRequest{Role: ports.ProcessCheck, Argv: argv,
+				Directory: wt.Path, Env: env, NewSession: true, MaxOutputBytes: 8 << 20}
+			result, err := c.invoke(ctx, id, process, req.Hooks)
+			if err != nil {
 				return out, err
 			}
-			argv := slices.Clone(args)
-			result, err := c.Exec.Run(ctx, ports.ExecRequest{Role: ports.ProcessCheck, Argv: argv,
-				Directory: wt.Path, Env: env, NewSession: true, MaxOutputBytes: 8 << 20}, req.Hooks)
-			if stopErr := checkStop(ctx, id, req.Hooks); stopErr != nil {
-				return out, stopErr
-			}
-			var api *ports.APIError
-			if result.Code == ports.ErrStopped || errors.As(err, &api) && api.Code == ports.ErrStopped {
-				return out, contract.Error(ports.ErrStopped, &id)
-			}
-			if errors.Is(err, platform.ErrProcessUnknown) || result.Cleanup == ports.ProcessUnknown ||
-				err == nil && result.Cleanup != ports.ProcessExited && result.Cleanup != ports.ProcessAbsent {
-				return out, contract.Error(ports.ErrCleanupBlocked, &id)
-			}
-			code, exit := result.Code, -1
-			if result.ExitCode != nil {
-				exit = *result.ExitCode
-			}
+			code, exit := checkExit(result)
 			combined := append(slices.Clone(result.Stdout), result.Stderr...)
-			if code == "" || code == platform.OK && exit != 0 {
-				code = platform.ProcessError
-			}
-			if len(combined) == 0 && err != nil {
+			if len(combined) == 0 && result.ExitCode == nil {
 				combined = []byte("[check invocation failed]")
 			}
 			passed := code == platform.OK && exit == 0
@@ -188,6 +173,34 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 			if !passed {
 				receipt.State = "failed"
 				receipt.Diagnostic = &ports.CheckDiagnostic{CommandIndex: len(receipt.Invocations), Code: code, ExitCode: exit}
+				if contract.CheckImplementationExit(code, exit) {
+					contract.IdentifyCheckFailure(receipt.Diagnostic, string(provider.Redact(combined, secrets)), wt.Path, checkTempDir(env))
+				} else if row.Spec.Contract.VerificationPolicy == ports.VerificationFingerprintV1 && !probed && !changed &&
+					!ports.IsCheckEnvironmentCode(code) {
+					probed = true
+					process.MaxOutputBytes = 8192
+					probe, err := c.invoke(ctx, id, process, req.Hooks)
+					if err != nil {
+						return out, err
+					}
+					probeCode, probeExit := checkExit(probe)
+					relation := "changed"
+					switch {
+					case probeCode == platform.OK && probeExit == 0:
+						relation = "passed"
+					case probeCode == code && probeExit == exit:
+						relation = "reproduced_exit"
+					}
+					receipt.Diagnostic.Probe = &ports.CheckFailureProbe{Code: probeCode, ExitCode: probe.ExitCode, Result: relation}
+					product, err = c.Products.Snapshot(ctx, wt)
+					if err != nil {
+						return out, err
+					}
+					if product.ID != *req.Snapshot || product.Base != wt.Base {
+						receipt.Proof.Binding.ProductID = nil
+						changed = true
+					}
+				}
 				out.Passed = false
 				break
 			}
@@ -233,6 +246,45 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out port
 		}
 	}
 	return out, nil
+}
+
+func (c Checks) invoke(ctx context.Context, id ports.TaskID, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
+	if err := checkStop(ctx, id, hooks); err != nil {
+		return ports.ProcessResult{}, err
+	}
+	result, err := c.Exec.Run(ctx, req, hooks)
+	if stopErr := checkStop(ctx, id, hooks); stopErr != nil {
+		return result, stopErr
+	}
+	var api *ports.APIError
+	if result.Code == ports.ErrStopped || errors.As(err, &api) && api.Code == ports.ErrStopped {
+		return result, contract.Error(ports.ErrStopped, &id)
+	}
+	if errors.Is(err, platform.ErrProcessUnknown) || result.Cleanup == ports.ProcessUnknown ||
+		err == nil && result.Cleanup != ports.ProcessExited && result.Cleanup != ports.ProcessAbsent {
+		return result, contract.Error(ports.ErrCleanupBlocked, &id)
+	}
+	return result, nil
+}
+
+func checkExit(result ports.ProcessResult) (ports.ErrorCode, int) {
+	code, exit := result.Code, -1
+	if result.ExitCode != nil {
+		exit = *result.ExitCode
+	}
+	if code == "" || code == platform.OK && exit != 0 {
+		code = platform.ProcessError
+	}
+	return code, exit
+}
+
+func checkTempDir(env []string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(env[i], "TMPDIR="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 func checkStop(ctx context.Context, task ports.TaskID, hooks ports.ExecHooks) error {

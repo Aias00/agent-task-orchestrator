@@ -258,6 +258,7 @@ type WorkerContract struct {
 	QuotaRecovery        bool
 	Sandbox              SandboxPolicy
 	ValidationScope      ValidationScope // Empty when omitted from the frozen spec.
+	VerificationPolicy   VerificationPolicy
 	Acceptance           []Criterion
 	CommitOnCompletion   bool
 	MaxAttempts          int
