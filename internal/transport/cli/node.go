@@ -22,6 +22,7 @@ import (
 
 type nodeFile struct {
 	listenerPolicy
+	AutoFetch     cluster.AutoFetchPolicy    `json:"auto_fetch,omitzero"`
 	Cluster       ports.ClusterID            `json:"cluster_id"`
 	Node          ports.NodeID               `json:"node_id"`
 	DSNEnv        string                     `json:"dsn_env,omitempty"`
@@ -76,6 +77,9 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		repo.Alias = alias
 		boundary.Repositories[alias] = repo
 	}
+	if err := file.AutoFetch.Validate(boundary.Repositories); err != nil {
+		return out, err
+	}
 	boundary.CredentialNames = []string{file.TokenEnv}
 	boundary.Principals = map[ports.PrincipalID]auth.Principal{"controller": {Name: "controller", Token: token, Authority: ports.ClusterAuthority}}
 	if file.ControllerURL != "" {
@@ -85,7 +89,7 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		if err != nil {
 			return out, err
 		}
-		return host.NodeConfig{Backend: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary}, nil
+		return host.NodeConfig{Backend: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch}, nil
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -95,7 +99,7 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 	authority := &postgres.Store{
 		Pool: pool, Cluster: file.Cluster, Codec: codec, NodeTokenSHA: contract.SHA256([]byte(token)),
 	}
-	return host.NodeConfig{Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary}, nil
+	return host.NodeConfig{Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch}, nil
 }
 
 func runNode(ctx context.Context, opts Options, argv []string) int {

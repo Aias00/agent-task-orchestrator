@@ -21,20 +21,30 @@ type Placement struct {
 	Reserved    bool
 }
 
+type RepositoryState struct {
+	Alias            RepoAlias `json:"alias"`
+	HeadCommit       GitOID    `json:"head_commit,omitempty"`
+	RemoteHeadCommit GitOID    `json:"remote_head_commit,omitempty"`
+	AutoFetchEnabled bool      `json:"auto_fetch_enabled"`
+	ObservedAt       time.Time `json:"observed_at"`
+	Error            ErrorCode `json:"error,omitempty"`
+}
+
 type NodeObservation struct {
-	Binding      NodeBinding
-	Ready        bool
-	Heartbeat    *time.Time
-	ObservedAt   *time.Time
-	Current      bool
-	State        Observation
-	Error        *ErrorCode
-	Capacity     int
-	Reservations int
-	Repositories []RepoAlias
-	Runtime      *RuntimeInstance
-	Capabilities DoctorReport
-	Board        []BoardObservation `json:",omitempty"`
+	Binding          NodeBinding
+	Ready            bool
+	Heartbeat        *time.Time
+	ObservedAt       *time.Time
+	Current          bool
+	State            Observation
+	Error            *ErrorCode
+	Capacity         int
+	Reservations     int
+	Repositories     []RepoAlias
+	RepositoryStates []RepositoryState `json:"repository_states,omitempty"`
+	Runtime          *RuntimeInstance
+	Capabilities     DoctorReport
+	Board            []BoardObservation `json:",omitempty"`
 }
 
 type CommandKind string

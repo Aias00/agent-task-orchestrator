@@ -103,3 +103,19 @@ func TestPublicStatusUsesAuthorityAndSanitizedStage(t *testing.T) {
 		t.Fatalf("status redaction: %s (%v)", data, err)
 	}
 }
+
+func TestNodeRepositoryStatesPublicFields(t *testing.T) {
+	p := New()
+	node := ports.NodeObservation{}
+	if _, ok := p.NodeObservation(node)["repository_states"]; ok {
+		t.Fatal("legacy node advertises Git observations")
+	}
+	now := time.Unix(100, 0)
+	node.RepositoryStates = []ports.RepositoryState{{Alias: "demo", HeadCommit: "head", RemoteHeadCommit: "remote", AutoFetchEnabled: true, ObservedAt: now},
+		{Alias: "empty", ObservedAt: now, Error: ports.ErrBaseCommitUnavailable}}
+	want := []map[string]any{{"alias": "demo", "head_commit": "head", "remote_head_commit": "remote", "auto_fetch_enabled": true, "observed_at": now.Unix()},
+		{"alias": "empty", "observed_at": now.Unix(), "auto_fetch_enabled": false, "error": string(ports.ErrBaseCommitUnavailable)}}
+	if got := p.NodeObservation(node)["repository_states"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("repository_states = %#v", got)
+	}
+}

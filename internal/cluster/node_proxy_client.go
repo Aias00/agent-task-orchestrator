@@ -209,6 +209,10 @@ func (c *NodeProxyClient) sendHeartbeat(ctx context.Context, op string, heartbea
 		}
 	}
 	_, err := callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	if record.Is(err, ports.ErrInvalidJSON) && len(observation.RepositoryStates) > 0 {
+		observation.RepositoryStates = nil
+		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	}
 	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
 		return sample.Stall != nil
 	}) {

@@ -27,6 +27,7 @@ const maxRPCBytes = 8 << 20
 
 // Baseline v2 nodes ignore this request header, and baseline controllers
 // strictly decode the response. Expand the typed evidence only on opt-in.
+const repositoryStatesHeader = "Ato-Node-Repository-States"
 const nodeEvidenceHeader = "Ato-Node-Evidence"
 const workerDetailsV1 = "worker-details-v1"
 const nodeCapabilitiesHeader = "Ato-Node-Capabilities"
@@ -193,6 +194,10 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			evidence.Status = &status
 		}
 		data = nodeEvidenceForWire(evidence, r.Header.Get(nodeEvidenceHeader) == workerDetailsV1)
+	}
+	if v, ok := data.(ports.NodeObservation); ok && r.Header.Get(repositoryStatesHeader) != "1" {
+		v.RepositoryStates = nil
+		data = v
 	}
 	if !extendedChecks {
 		data = baselineHostCheckData(data)
@@ -517,6 +522,9 @@ func callRPC[T any](c RPCClient, ctx context.Context, b ports.NodeBinding, name 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+endpoint.Token)
 	req.Header.Set(nodeCapabilitiesHeader, hostCheckV1)
+	if name == "health" {
+		req.Header.Set(repositoryStatesHeader, "1")
+	}
 	if name == "evidence" || name == "workflow_evidence" {
 		req.Header.Set(nodeEvidenceHeader, workerDetailsV1)
 	}

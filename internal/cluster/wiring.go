@@ -12,6 +12,7 @@ import (
 )
 
 type NodeDependencies struct {
+	AutoFetch AutoFetchPolicy
 	Authority NodeAuthority
 	Parents   ParentNodeAuthority
 	Mirror    ParentMirror
@@ -39,6 +40,9 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 		d.Codec == nil || d.Observe == nil || len(d.Repositories) == 0 {
 		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 	}
+	if err := d.AutoFetch.Validate(d.Repositories); err != nil {
+		return nil, err
+	}
 	binding, err := d.Journal.BindNode(ctx, cluster, id)
 	if err != nil {
 		return nil, err
@@ -48,7 +52,7 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 	}
 	runtime := LocalNodeRuntime{Store: d.Tasks, Journal: d.Journal, LegacyArtifactsDir: d.LegacyArtifactsDir, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
 	local := parent.LocalBackend{Store: d.Tasks, Git: d.Git, Launcher: d.Launcher, Runtime: d.Host, Live: d.Host.SyncMemberLive}
-	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories,
+	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories, AutoFetch: d.AutoFetch,
 		Observation: func(c context.Context) (ports.NodeObservation, error) {
 			v, err := d.Observe(c, binding)
 			if err != nil {

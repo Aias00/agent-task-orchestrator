@@ -26,6 +26,23 @@ func (p *Projector) NodeObservation(node ports.NodeObservation) map[string]any {
 	if node.Error != nil {
 		out["error"] = string(*node.Error)
 	}
+	if len(node.RepositoryStates) > 0 {
+		states := make([]map[string]any, 0, len(node.RepositoryStates))
+		for _, s := range node.RepositoryStates {
+			row := map[string]any{"alias": string(s.Alias), "auto_fetch_enabled": s.AutoFetchEnabled, "observed_at": s.ObservedAt.Unix()}
+			if s.HeadCommit != "" {
+				row["head_commit"] = string(s.HeadCommit)
+			}
+			if s.RemoteHeadCommit != "" {
+				row["remote_head_commit"] = string(s.RemoteHeadCommit)
+			}
+			if s.Error != "" {
+				row["error"] = string(s.Error)
+			}
+			states = append(states, row)
+		}
+		out["repository_states"] = states
+	}
 	out["capabilities"] = p.CapabilityBundle(node.Binding, node.Capabilities)
 	return out
 }

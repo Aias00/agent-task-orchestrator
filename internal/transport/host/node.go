@@ -19,6 +19,7 @@ import (
 )
 
 type NodeConfig struct {
+	AutoFetch cluster.AutoFetchPolicy
 	ID        ports.NodeID
 	Token     string
 	Capacity  int
@@ -105,6 +106,13 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	slices.Sort(aliases)
 	observation := func(b ports.NodeBinding) cluster.NodeObserver {
 		return cluster.NodeObserver{Binding: b, Aliases: aliases, Capacity: c.Capacity, Witnesses: s.Local,
+			RepositoryStates: func(ctx context.Context) []ports.RepositoryState {
+				states := make([]ports.RepositoryState, 0, len(aliases))
+				for _, alias := range aliases {
+					states = append(states, c.AutoFetch.ObserveRepository(ctx, c.Boundary.Repositories[alias]))
+				}
+				return states
+			},
 			Runtime: func(ctx context.Context) (ports.RuntimeInstance, error) {
 				now := time.Now().UTC()
 				v := ports.RuntimeInstance{Binding: &b, Process: &process, ObservedAt: &now,
@@ -133,7 +141,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		LegacyArtifactsDir: filepath.Join(filepath.Dir(layout.NodeJournalDB), "artifacts"),
 		Bundles: cluster.Bundles{Directory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "bundles"),
 			LegacyDirectory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "workflow-bundles"), Locks: platform.Locks{}},
-		Codec: codec, Repositories: c.Boundary.Repositories,
+		Codec: codec, Repositories: c.Boundary.Repositories, AutoFetch: c.AutoFetch,
 		Observe: func(ctx context.Context, b ports.NodeBinding) (ports.NodeObservation, error) {
 			return observation(b).Observe(ctx)
 		},

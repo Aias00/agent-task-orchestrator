@@ -220,3 +220,26 @@ func TestNodeV2EvidenceResponseCompatibility(t *testing.T) {
 type nodeEvidenceTransport func(*http.Request) (*http.Response, error)
 
 func (f nodeEvidenceTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestHealthRPCRepositoryStates(t *testing.T) {
+	b := ports.NodeBinding{Cluster: "fixture", Node: "node", Instance: "live"}
+	node := &Node{Binding: b, Observation: func(context.Context) (ports.NodeObservation, error) {
+		return ports.NodeObservation{Binding: b, RepositoryStates: []ports.RepositoryState{{Alias: "fixture", AutoFetchEnabled: true}}}, nil
+	}}
+	h := RPCHandler{Node: node, ControllerToken: "fixture", AllowedHosts: map[string]bool{"node.invalid": true}}
+	for _, legacy := range []bool{false, true} {
+		c := RPCClient{Cluster: b.Cluster, Endpoints: map[ports.NodeID]NodeEndpoint{b.Node: {URL: "https://node.invalid", Token: h.ControllerToken}},
+			HTTP: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if legacy {
+					r.Header.Del(repositoryStatesHeader)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				return w.Result(), nil
+			})}}
+		obs, err := c.Health(t.Context(), b)
+		if err != nil || legacy && obs.RepositoryStates != nil || !legacy && (len(obs.RepositoryStates) != 1 || obs.RepositoryStates[0].Alias != "fixture") {
+			t.Fatalf("legacy=%v health %+v %v", legacy, obs, err)
+		}
+	}
+}

@@ -24,12 +24,13 @@ type CapabilityStore interface {
 }
 
 type NodeObserver struct {
-	Binding      ports.NodeBinding
-	Aliases      []ports.RepoAlias
-	Capacity     int
-	Runtime      func(context.Context) (ports.RuntimeInstance, error)
-	Capabilities func(context.Context) (ports.DoctorReport, error)
-	Witnesses    CapabilityStore
+	RepositoryStates func(context.Context) []ports.RepositoryState
+	Binding          ports.NodeBinding
+	Aliases          []ports.RepoAlias
+	Capacity         int
+	Runtime          func(context.Context) (ports.RuntimeInstance, error)
+	Capabilities     func(context.Context) (ports.DoctorReport, error)
+	Witnesses        CapabilityStore
 }
 
 func (o NodeObserver) Observe(ctx context.Context) (ports.NodeObservation, error) {
@@ -58,6 +59,9 @@ func (o NodeObserver) Observe(ctx context.Context) (ports.NodeObservation, error
 		}
 	}
 	v.Capabilities = record.PublicCapabilities(report, o.Binding)
+	if o.RepositoryStates != nil {
+		v.RepositoryStates = o.RepositoryStates(ctx)
+	}
 	now := time.Now().UTC()
 	v.ObservedAt, v.Runtime, v.Current = &now, &r, r.Current
 	v.Ready = r.Current && r.State == ports.ObservationWitnessed

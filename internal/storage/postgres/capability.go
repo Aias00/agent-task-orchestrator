@@ -13,11 +13,12 @@ import (
 const nodeProtocol = 2
 
 type nodeCapabilityDocument struct {
-	Protocol int             `json:"protocol"`
-	Report   json.RawMessage `json:"ato_capability_witness_v1"`
-	At       *time.Time      `json:"ato_observed_at"`
-	Ready    *bool           `json:"ato_runtime_ready"`
-	Runtime  *struct {
+	RepositoryStates []ports.RepositoryState `json:"ato_repository_states"`
+	Protocol         int                     `json:"protocol"`
+	Report           json.RawMessage         `json:"ato_capability_witness_v1"`
+	At               *time.Time              `json:"ato_observed_at"`
+	Ready            *bool                   `json:"ato_runtime_ready"`
+	Runtime          *struct {
 		Role     string `json:"role"`
 		Version  string `json:"version"`
 		Schema   int    `json:"schema_version"`
@@ -35,6 +36,9 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 	var d nodeCapabilityDocument
 	if len(raw) != 0 && json.Unmarshal(raw, &d) != nil {
 		return record.Error(ports.ErrStateCorrupt)
+	}
+	if d.Protocol == nodeProtocol {
+		o.RepositoryStates = d.RepositoryStates
 	}
 	if d.At != nil && d.Protocol != 1 {
 		o.ObservedAt = d.At

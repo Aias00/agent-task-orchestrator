@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
@@ -100,13 +101,24 @@ func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObserv
 	if o.ObservedAt == nil || o.ObservedAt.IsZero() {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
+	seen := map[ports.RepoAlias]bool{}
+	for _, state := range o.RepositoryStates {
+		if seen[state.Alias] || !slices.Contains(o.Repositories, state.Alias) ||
+			state.HeadCommit != "" && !contract.ValidOID(state.HeadCommit) ||
+			state.RemoteHeadCommit != "" && !contract.ValidOID(state.RemoteHeadCommit) ||
+			state.Error != "" && state.Error != ports.ErrBaseCommitUnavailable && state.Error != ports.ErrInvalidRepo ||
+			state.ObservedAt.IsZero() || state.ObservedAt.After(*o.ObservedAt) {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		seen[state.Alias] = true
+	}
 	for _, w := range o.Capabilities.Witnesses {
 		if !record.BoundCapability(w, o.Binding) || !slices.Contains(o.Repositories, w.Binding.Task.Repository.Alias) || w.At.After(*o.ObservedAt) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 	}
 	object := map[string]any{"protocol": nodeProtocol, "ato_capability_witness_v1": record.PublicCapabilities(o.Capabilities, o.Binding),
-		"ato_runtime_ready": nil, "runtime": nil}
+		"ato_repository_states": o.RepositoryStates, "ato_runtime_ready": nil, "runtime": nil}
 	if o.Runtime != nil {
 		if o.Runtime.Binding == nil || *o.Runtime.Binding != o.Binding {
 			return record.Error(ports.ErrBindingChanged)

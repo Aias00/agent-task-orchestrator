@@ -37,6 +37,13 @@ func (s Service) Nodes(ctx context.Context, c ports.Caller) ([]ports.NodeObserva
 			continue
 		}
 		n.Repositories = repos
+		var states []ports.RepositoryState
+		for _, state := range n.RepositoryStates {
+			if slices.Contains(repos, state.Alias) {
+				states = append(states, state)
+			}
+		}
+		n.RepositoryStates = states
 		witnesses := []ports.CapabilityWitness{}
 		for _, w := range n.Capabilities.Witnesses {
 			if !n.Current || !n.Ready || !record.BoundCapability(w, n.Binding) ||

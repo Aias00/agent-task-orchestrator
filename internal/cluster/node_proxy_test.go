@@ -410,7 +410,7 @@ func TestNodeProxyHeartbeatPreservesLegacyControllerCompatibility(t *testing.T) 
 	for _, tc := range []struct {
 		name     string
 		attempts int
-	}{{"current controller", 1}, {"without diff gap", 2}, {"without worker starts", 3}} {
+	}{{"current controller", 1}, {"without repository states", 2}, {"without diff gap", 3}, {"without worker starts", 4}} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			client := &NodeProxyClient{
@@ -421,8 +421,9 @@ func TestNodeProxyHeartbeatPreservesLegacyControllerCompatibility(t *testing.T) 
 					if err != nil {
 						return nil, err
 					}
-					if bytes.Contains(raw, []byte(`"diff_unavailable_at":`)) != (calls == 1) ||
-						bytes.Contains(raw, []byte(`"worker_starts":2`)) != (calls <= 2) ||
+					if bytes.Contains(raw, []byte(`"repository_states":`)) != (calls == 1) ||
+						bytes.Contains(raw, []byte(`"diff_unavailable_at":`)) != (calls <= 2) ||
+						bytes.Contains(raw, []byte(`"worker_starts":2`)) != (calls <= 3) ||
 						!bytes.Contains(raw, []byte(`"activity":"quiet"`)) || !bytes.Contains(raw, []byte(`"execution_count":1`)) {
 						t.Fatalf("heartbeat %d has unexpected fields: %s", calls, raw)
 					}
@@ -438,7 +439,7 @@ func TestNodeProxyHeartbeatPreservesLegacyControllerCompatibility(t *testing.T) 
 				})},
 			}
 			now := time.Now().UTC()
-			observation := ports.NodeObservation{Binding: proxyNodeA, Board: []ports.BoardObservation{
+			observation := ports.NodeObservation{Binding: proxyNodeA, RepositoryStates: []ports.RepositoryState{{Alias: "fixture"}}, Board: []ports.BoardObservation{
 				{ExecutionCount: 1, WorkerStarts: new(2), Activity: "quiet", DiffUnavailableAt: &now},
 			}}
 			if err := client.RecordNodeHeartbeat(t.Context(), observation); err != nil || calls != tc.attempts ||

@@ -42,6 +42,9 @@ type StandaloneRuntime interface {
 }
 
 type Node struct {
+	AutoFetch  AutoFetchPolicy
+	fetchLocks sync.Map // Repository key to a single fetch slot.
+
 	Binding           ports.NodeBinding
 	Authority         NodeAuthority
 	Journal           ports.NodeJournal
@@ -88,7 +91,7 @@ func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source p
 		return out, err
 	}
 	request := ports.SpecNormalization{Source: source, Repository: repo}
-	p, err := n.Codec.NormalizeTask(ctx, request)
+	p, err := normalizeWithFetch(ctx, n, request, n.Codec.NormalizeTask)
 	if err != nil {
 		return out, err
 	}
@@ -123,7 +126,7 @@ func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, so
 		return out, err
 	}
 	source.Node = &n.Binding.Node
-	out.Definition, err = n.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: source, Repository: repo})
+	out.Definition, err = normalizeWithFetch(ctx, n, ports.SpecNormalization{Source: source, Repository: repo}, n.Codec.NormalizeParent)
 	if err != nil {
 		return out, err
 	}

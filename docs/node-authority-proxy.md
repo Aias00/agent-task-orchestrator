@@ -68,6 +68,51 @@ existing journal incarnation to the controller and sends subsequent heartbeats
 through the same proxy. In this mode the node opens no PostgreSQL pool and
 requires no PostgreSQL credential or route to the database.
 
+## Repository auto-fetch and Git state
+
+For either node authority mode, add an optional `auto_fetch` object to the node
+configuration to let validation retrieve a missing fixed base commit.
+
+```json
+{
+  "auto_fetch": {
+    "enabled": true,
+    "repositories": ["example"],
+    "remote": "origin",
+    "timeout_seconds": 30
+  }
+}
+```
+
+Fetching is disabled by default. Each listed alias must appear once in the
+node's top-level `repositories` mapping. An omitted or empty list permits no
+fetches. `remote` defaults to `origin` and names a Git remote configured in
+each participating repository. Use a single name beginning with a letter or
+digit and containing letters, digits, dots, underscores, or hyphens.
+`timeout_seconds` defaults to 30 and accepts
+integers from 5 through 120. A shorter caller or RPC deadline takes precedence.
+
+For standalone and parent validation, the node first checks the requested
+commit locally. If it is missing from an eligible repository, the node fetches
+the full object ID noninteractively. If the server declines the direct fetch,
+the node tries its advertised branch tips. Fetches for one repository share a
+lock and a waiting request rechecks its commit after acquiring the lock.
+The timeout includes waiting and fallback. Both fetch paths download objects
+without updating branches, tags, remote-tracking refs, the index or the working
+tree. The node retries validation once after a successful fetch. A base that
+is still unavailable returns `BASE_COMMIT_UNAVAILABLE`.
+
+`ato cluster nodes`, `GET /api/v1/nodes`, and MCP `ato_nodes` expose the
+optional `repository_states` array from the latest heartbeat. Each entry
+contains the authorized `alias`, effective `auto_fetch_enabled` flag, and
+`observed_at` in Unix seconds. `head_commit` identifies the local checkout.
+`remote_head_commit` identifies the locally cached
+`refs/remotes/<remote>/HEAD`, which can lag the remote. Sampling reads only
+local Git metadata. Unavailable commits are omitted, and `error` contains a
+public error code if the repository or either ref could not be read.
+These rows contain only alias-based repository identifiers. Older nodes can omit the
+array, and a repository observation error does not change node readiness.
+
 ## Security and fence sessions
 
 Every request carries a bearer token and cluster/node binding. A token

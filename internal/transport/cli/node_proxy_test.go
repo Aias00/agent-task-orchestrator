@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -177,5 +178,56 @@ func TestClusterServeHandlerMountsNodeAuthorityProxy(t *testing.T) {
 	h.ServeHTTP(w, req)
 	if w.Code != nethttp.StatusTeapot || apiHits != 1 {
 		t.Fatalf("api passthrough: code=%d hits=%d", w.Code, apiHits)
+	}
+}
+
+func TestLoadNodeAutoFetchPolicy(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	t.Setenv("ATO_CLUSTER_FIXTURE_TOKEN", strings.Repeat("x", 32))
+	repo := filepath.Join(root, "repo")
+	if err := exec.Command("git", "init", "-q", repo).Run(); err != nil {
+		t.Fatal(err)
+	}
+	file := map[string]any{"cluster_id": "fixture", "node_id": "node", "token_env": "ATO_CLUSTER_FIXTURE_TOKEN", "capacity": 1,
+		"allowed_hosts": []string{"localhost"}, "controller_url": "https://controller.example.invalid", "repositories": map[string]string{"demo": repo}}
+	for _, tc := range []struct {
+		policy string
+		valid  bool
+	}{
+		{`{"enabled":true,"repositories":["demo"]}`, true},
+		{`{"enabled":true,"repositories":["demo"],"remote":"upstream","timeout_seconds":5}`, true},
+		{`{"enabled":false,"timeout_seconds":120}`, true},
+		{`{"repositories":["unknown"]}`, false}, {`{"repositories":["demo","demo"]}`, false},
+		{`{"remote":"file:///tmp"}`, false}, {`{"remote":"--upload-pack"}`, false}, {`{"remote":"../repo"}`, false},
+		{`{"timeout_seconds":0}`, false}, {`{"timeout_seconds":4}`, false}, {`{"timeout_seconds":121}`, false},
+		{`{"remote_url":"origin"}`, false},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			file["auto_fetch"] = json.RawMessage(tc.policy)
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "node.json")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadNode(t.Context(), path)
+			if (err == nil) != tc.valid {
+				t.Fatalf("unexpected config error %v", err)
+			}
+			if err == nil {
+				defer cfg.NodeAuthority().Close()
+				var want cluster.AutoFetchPolicy
+				if err := json.Unmarshal([]byte(tc.policy), &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(cfg.AutoFetch, want) {
+					t.Fatalf("loaded %+v, want %+v", cfg.AutoFetch, want)
+				}
+			}
+		})
 	}
 }
