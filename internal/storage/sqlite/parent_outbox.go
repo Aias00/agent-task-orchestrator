@@ -48,17 +48,37 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 	})
 }
 
-func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		p, err := s.parent(ctx, tx, id)
+func (s *Parents) SampleParentProgress(ctx context.Context, id ports.TaskID, interval time.Duration, readers ...ports.ParentActivityReader) error {
+	read := func(tx *sql.Tx) (p record.Parent, created time.Time, err error) {
+		p, err = s.parent(ctx, tx, id)
 		if err != nil || p.Mirror || p.Backend != "local" || p.Status != "running" {
+			return
+		}
+		var seconds float64
+		err = tx.QueryRowContext(ctx, "SELECT created_at FROM workflows WHERE id=?", id).Scan(&seconds)
+		return p, record.Time(seconds), err
+	}
+	var samples []ports.MemberActivity
+	if len(readers) > 0 && readers[0] != nil {
+		var p record.Parent
+		var created time.Time
+		if err := s.read(ctx, func(tx *sql.Tx) (err error) {
+			p, created, err = read(tx)
+			return err
+		}); err != nil {
 			return err
 		}
-		var created float64
-		if err := tx.QueryRowContext(ctx, "SELECT created_at FROM workflows WHERE id=?", id).Scan(&created); err != nil {
+		if created.IsZero() || !p.ProgressDue(created, time.Now().UTC(), interval) {
+			return nil
+		}
+		samples = readers[0](ctx, p.ParentSnapshot)
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		p, created, err := read(tx)
+		if err != nil || created.IsZero() {
 			return err
 		}
-		if !p.CaptureProgress(record.Time(created), time.Now().UTC(), interval) {
+		if !p.CaptureProgress(created, time.Now().UTC(), interval, samples...) {
 			return nil
 		}
 		return saveParentOutbox(ctx, tx, &p)

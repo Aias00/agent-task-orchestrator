@@ -240,7 +240,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		if *parentNotices {
 			run := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
-			})
+			}, service.ParentActivity)
 			release, err := cfg.Store.AcquireParentObserver(ctx)
 			if err != nil {
 				return emit(opts, envelope.FromError(err))

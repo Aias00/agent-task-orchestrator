@@ -202,6 +202,9 @@ type ExecHooks struct {
 	Started  func(ProcessGroup) error // Persist child identity before any gated dispatch.
 	Activity func()
 	Stop     func(context.Context) (bool, error)
+	// GoTestActivity receives structured stdout from direct host Go checks
+	// that explicitly request test JSON.
+	GoTestActivity func(ProcessIdentity, GoTestActivity)
 }
 
 type ProcessResult struct {

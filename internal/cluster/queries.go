@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/parentactivity"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -98,6 +100,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		return out, err
 	}
 	if q.Overview && p != nil && ch == nil {
+		activity := parentactivity.Summary(*p, s.parentActivity(ctx, *p, c), time.Now().UTC())
+		p.Activity = &activity
 		return ports.StatusView{Task: parentSummary(*p), Parent: p}, nil
 	}
 	_, recoveryErr := s.authorize(ctx, c, ports.OpRecover, &q.Target, nil, nil)
@@ -182,6 +186,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		return out, nil
 	}
 	out.Task = parentSummary(*p)
+	activity := parentactivity.Summary(*p, s.parentActivity(ctx, *p, c), time.Now().UTC())
+	out.ParentActivity = &activity
 	out.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, s.Authority, c, p.Task.ID, s.ParentNoticePolicy)
 	if err != nil {
 		return out, err

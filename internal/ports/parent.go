@@ -68,7 +68,8 @@ type ChildSnapshot struct {
 }
 
 type ParentSnapshot struct {
-	Graph      []GraphRevision `json:"-"`
+	Graph      []GraphRevision        `json:"-"`
+	Activity   *ParentActivitySummary `json:"-"`
 	Task       TaskBinding
 	Definition ParentDefinition
 	Children   []ChildSnapshot
