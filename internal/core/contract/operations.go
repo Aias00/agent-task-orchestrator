@@ -234,6 +234,10 @@ func buildOperations(cluster bool) []operation {
 			object{"node": aliasRule, "remote": stringRule(1, 2048, ""), "request_id": keyRule}, "node", "remote", "request_id"))
 	}
 	return append(entries,
+		op(ports.OpGithubPREvidence, ports.ScopeRead, false, "Read cached GitHub PR evidence. MCP refresh=true requires control and request_id.",
+			object{"repo": aliasRule, "number": intRule(1, math.MaxInt32), "refresh": booleanRule, "request_id": keyRule}, "repo", "number"),
+		op(ports.OpGithubPRRefresh, ports.ScopeControl, true, "Refresh one visible GitHub PR with refresh=true and read access.",
+			object{"repo": aliasRule, "number": intRule(1, math.MaxInt32), "refresh": booleanRule, "request_id": keyRule}, "repo", "number", "refresh", "request_id"),
 		op(ports.OpGithubBoard, ports.ScopeRead, false, "Read the authorized GitHub dashboard snapshot.",
 			object{"year": intRule(2008, 2100), "date": stringRule(10, 10, pattern(`\d{4}-\d{2}-\d{2}`)), "repo": aliasRule}),
 		op(ports.OpGithubSync, ports.ScopeControl, true, "Synchronize cached GitHub dashboard data for tracked repositories.",

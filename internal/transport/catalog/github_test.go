@@ -6,6 +6,8 @@ import "github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 
 func TestGitHubOperationsCatalog(t *testing.T) {
 	scopes := map[ports.Operation]ports.Scope{
+		ports.OpGithubPREvidence: ports.ScopeRead,
+		ports.OpGithubPRRefresh:  ports.ScopeControl,
 		ports.OpGithubBoard:      ports.ScopeRead,
 		ports.OpGithubSync:       ports.ScopeControl,
 		ports.OpGithubRepoAdd:    ports.ScopeControl,
@@ -16,6 +18,8 @@ func TestGitHubOperationsCatalog(t *testing.T) {
 	cluster := ServerOperations(ports.ClusterAuthority, false)
 	routes := RoutesFor(local)
 	wantRoutes := map[ports.Operation]Route{
+		ports.OpGithubPREvidence: {"GET", "/api/v1/github/pr-evidence", ports.OpGithubPREvidence},
+		ports.OpGithubPRRefresh:  {"POST", "/api/v1/github/pr-evidence", ports.OpGithubPRRefresh},
 		ports.OpGithubBoard:      {"GET", "/api/v1/github/board", ports.OpGithubBoard},
 		ports.OpGithubSync:       {"POST", "/api/v1/github/sync", ports.OpGithubSync},
 		ports.OpGithubRepoAdd:    {"POST", "/api/v1/github/repositories", ports.OpGithubRepoAdd},
@@ -27,7 +31,7 @@ func TestGitHubOperationsCatalog(t *testing.T) {
 		if !ok || meta.Scope != scope || meta.MCPTool != "ato_"+string(op) {
 			t.Errorf("%s metadata = %+v, want scope %s with MCP tool", op, meta, scope)
 		}
-		if wantMutation := op != ports.OpGithubBoard; meta.Mutation != wantMutation {
+		if wantMutation := op != ports.OpGithubBoard && op != ports.OpGithubPREvidence; meta.Mutation != wantMutation {
 			t.Errorf("%s mutation = %v, want %v", op, meta.Mutation, wantMutation)
 		}
 		if _, ok := local[op]; !ok {

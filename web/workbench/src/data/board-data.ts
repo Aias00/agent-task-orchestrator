@@ -14,7 +14,30 @@ export interface GitHubRepo {
    color_tag: string; enabled: boolean; last_synced_at: string; open_prs: number; open_issues: number;
 }
 export interface GitHubBinding { repo: string; full_name: string }
+export interface GitHubEvidence {
+   evidence_version: number; head_sha: string; evidence_complete: boolean; evidence_incomplete_reason: string; evidence_synced_at: string;
+   review_status: string; check_status: string; review_decision: string; rollup_state: string;
+   stale_pending_rereview: boolean; changes_requested: boolean; history_complete: boolean; history_incomplete_reason: string;
+}
+export interface PRReview {
+   review_id: string; author: string; state: string; commit_sha: string; submitted_at: string;
+   is_dismissed: boolean; effective: boolean; stale: boolean; conflicting_state?: string; sample_head_sha: string;
+}
+export interface PRCheck {
+   kind: string; check_id: string; source_id: string; workflow_id: string; run_id: string; run_attempt: number | null; is_latest: boolean | null;
+   commit_sha: string; name: string; status: string; conclusion: string; result: string; conflicting_state?: string;
+   started_at: string; completed_at: string; execution_evidence: string; evidence_ref: string; details_url: string;
+}
+export interface PRDetail extends GitHubEvidence {
+   internal_partial?: boolean;
+   repo_full_name: string; number: number; reviews: PRReview[]; previous_reviews: PRReview[]; checks: PRCheck[]; history: PRCheck[];
+   internal: {
+      task_id: string; state: string; blocker?: string; run_id?: string; publication_run_id?: string; review_run_id?: string; product_id?: string; review_round?: number; verdict?: string;
+      commit?: string; comparison: string; accepted: boolean; host_checks: { criterion: string; state: string }[];
+   }[];
+}
 export interface GitHubItem {
+   evidence?: GitHubEvidence;
    id: string; repo_full_name: string; item_type: string; number: number; title: string; state: string;
    is_draft: boolean; author: string; labels: string[]; url: string; created_at: string; updated_at: string;
 }
@@ -424,6 +447,13 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          const params = new URLSearchParams({ year: String(year), date });
          if (repo) params.set('repo', repo);
          return unwrap<GitHubBoard>(await get('github/board', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      async readPREvidence(repo: string, number: number, signal: AbortSignal) {
+         const params = new URLSearchParams({ repo, number: String(number) });
+         return unwrap<PRDetail>(await get('github/pr-evidence', params, new Headers({ Accept: 'application/json' }), signal));
+      },
+      refreshPREvidence(repo: string, number: number, key: string, signal: AbortSignal) {
+         return post<PRDetail>('github/pr-evidence', { repo, number, refresh: true }, signal, key);
       },
       githubSync(repo: string, key: string, signal: AbortSignal) {
          return post<GitHubSyncResult>('github/sync', repo ? { repo } : {}, signal, key);

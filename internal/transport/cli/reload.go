@@ -63,6 +63,8 @@ func reloadStandalone(ctx context.Context, path string, initial auth.Config, lau
 	// name or secret value (whether env-backed or file-backed) remains in the
 	// scrubbed launch environment.
 	if !maps.Equal(initial.Repositories, next.Repositories) || !reflect.DeepEqual(initial.InsightPricing, next.InsightPricing) ||
+		initial.GitHub.WebhookPort != next.GitHub.WebhookPort || initial.GitHub.WebhookPrincipal != next.GitHub.WebhookPrincipal ||
+		initial.Principals[initial.GitHub.WebhookPrincipal].Token != next.Principals[next.GitHub.WebhookPrincipal].Token ||
 		initial.GitHub.Token != next.GitHub.Token || !maps.Equal(initial.GitHub.Bindings, next.GitHub.Bindings) ||
 		initial.StdioPrincipal != next.StdioPrincipal || hasLocalMaintenance(initial) != hasLocalMaintenance(next) {
 		return auth.Config{}, contract.Error(ports.ErrBindingChanged, nil)

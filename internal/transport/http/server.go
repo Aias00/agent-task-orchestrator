@@ -295,7 +295,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		timeout = workerTimeout + 5*time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
-	if rt.Operation == ports.OpGithubSync {
+	if rt.Operation == ports.OpGithubSync || rt.Operation == ports.OpGithubPRRefresh {
 		timeout = 90 * time.Second
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
 	}
@@ -309,7 +309,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		sequence = s.nextBoardSequence()
 	}
 	switch rt.Operation {
-	case ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
+	case ports.OpGithubPREvidence, ports.OpGithubPRRefresh, ports.OpStatus, ports.OpFeishuAccess, ports.OpBoardNotificationRead, ports.OpBoardNotificationRoute, ports.OpBoardNotificationSend:
 		ctx = auth.WithNotificationConfig(ctx, s.currentConfig)
 	}
 	call := s.Gateway.Call

@@ -17,8 +17,13 @@ import (
 
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
+	// A conditional MCP refresh must enter the control operation before ingress and authorization.
+	if op == ports.OpGithubPREvidence && caller.Origin == ports.OriginMCP && args["refresh"] == true {
+		op = ports.OpGithubPRRefresh
+	}
 	ctx = ingress.WithEvidenceSection(ctx, op, args["section"])
-	if (op == ports.OpEvidence || op == catalog.IssueTaskRead) && args["section"] == string(ports.EvidenceStallDiagnosis) {
+	diagnosis := (op == ports.OpEvidence || op == catalog.IssueTaskRead) && args["section"] == string(ports.EvidenceStallDiagnosis)
+	if op == ports.OpGithubPREvidence || op == ports.OpGithubPRRefresh || diagnosis {
 		defer func() {
 			if result.OK && !auth.PolicyCurrent(ctx) {
 				result = envelope.Fail(ports.ErrForbidden, "", nil)
@@ -191,7 +196,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return nil, missing("TaskQueries")
 	}
 	switch op {
-	case ports.OpGithubBoard, ports.OpGithubSync, ports.OpGithubRepoAdd, ports.OpGithubRepoUpdate, ports.OpGithubRepoRemove:
+	case ports.OpGithubPREvidence, ports.OpGithubPRRefresh, ports.OpGithubBoard, ports.OpGithubSync, ports.OpGithubRepoAdd, ports.OpGithubRepoUpdate, ports.OpGithubRepoRemove:
 		return g.github(ctx, caller, op, args)
 	}
 	switch op {

@@ -420,9 +420,10 @@ func (s *Services) configureGitHub(cfg auth.Config) error {
 	}
 	s.GitHub = svc
 	s.Gateway.Backend.GitHub = application.GitHub{
-		Service: svc,
-		Local:   s.App,
-		Repos:   s.Queries.repositoriesFor,
+		Service:         svc,
+		ProjectEvidence: s.Queries.githubProjection(cfg),
+		Local:           s.App,
+		Repos:           s.Queries.repositoriesFor,
 	}
 	return nil
 }

@@ -55,6 +55,14 @@ func arguments(op ports.Operation, args map[string]any, surface contract.Argumen
 
 func checkCombinations(op ports.Operation, args map[string]any) error {
 	switch op {
+	case ports.OpGithubPREvidence:
+		if args["refresh"] == true || args["request_id"] != nil {
+			return usage()
+		}
+	case ports.OpGithubPRRefresh:
+		if args["refresh"] != true {
+			return usage()
+		}
 	case ports.OpWorkerVersions:
 		if args["refresh"] == true && args["node"] == nil {
 			return usage()

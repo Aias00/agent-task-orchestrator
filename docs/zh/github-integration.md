@@ -45,16 +45,32 @@ ATO 服务持有一个 GitHub 令牌，并在服务配置中把 GitHub 仓库绑
 | 操作 | REST | scope | 作用 |
 | --- | --- | --- | --- |
 | `github_board` | `GET /api/v1/github/board` | `read` | 读取授权范围内的看板快照，可用 `year`、`date`、`repo`（ATO 别名）过滤。 |
+| `github_pr_evidence` | `GET /api/v1/github/pr-evidence?repo=demo&number=42` | `read` | 读取已跟踪 PR 的缓存采样。 |
+| `github_pr_evidence_refresh` | `POST /api/v1/github/pr-evidence` | `read` + `control` | 携带幂等键和 `{"repo":"demo","number":42,"refresh":true}` 刷新指定 PR。 |
 | `github_sync` | `POST /api/v1/github/sync` | `control` | 同步一个或全部已跟踪仓库的 GitHub 缓存数据。 |
 | `github_repo_add` | `POST /api/v1/github/repositories` | `control` | 开始跟踪一个已绑定的仓库，并记录可选的颜色标签。 |
 | `github_repo_update` | `POST /api/v1/github/repositories/{repo}/update` | `control` | 修改已跟踪仓库的启用状态或颜色标签。 |
 | `github_repo_remove` | `POST /api/v1/github/repositories/{repo}/remove` | `control` | 取消跟踪并删除该仓库的看板缓存行。 |
 
-相同操作同时以 MCP 工具提供（`ato_github_board`、`ato_github_sync`、`ato_github_repo_add`、`ato_github_repo_update`、`ato_github_repo_remove`），并在工作台 API 的 `/workbench/api/v1/github/...` 下提供。`github_board` 返回已跟踪仓库及其同步状态、跟踪的 Pull Request 与 Issue、Projects v2 条目，以及所请求年份和日期的活动热力图与日报。
+相同操作同时以 MCP 工具提供（`ato_github_board`、`ato_github_pr_evidence`、`ato_github_pr_evidence_refresh`、`ato_github_sync`、`ato_github_repo_add`、`ato_github_repo_update`、`ato_github_repo_remove`），并在工作台 API 的 `/workbench/api/v1/github/...` 下提供。`github_board` 返回已跟踪仓库及其同步状态、跟踪的 Pull Request 与 Issue、Projects v2 条目，以及所请求年份和日期的活动热力图与日报。
 
 `github_sync` 分页获取 Pull Request、Issue、当年 1 月 1 日零时（UTC）以来的提交、Projects v2 及其卡片。每个仓库的所有分页读取成功后才更新该仓库的快照。Projects 单独保存快照。任一页读取失败时，ATO 会保留对应的上一次快照并报告失败。
 
 重试同一次写操作时，沿用原请求 ID 即可取回已记录的结果。发起新操作（包括重新同步）时请使用新的 ID。参数或相关仓库绑定发生变化后复用旧 ID 会返回 `REQUEST_CONFLICT`。如果把别名改绑到另一个 GitHub 仓库，看板会隐藏旧仓库并停止同步它。需要重新添加新绑定才能开始跟踪。
+
+### PR 证据与 ATO 内部验收
+
+在跟踪项中展开 **PR 证据**。看板及详情 GET 均读取 GitHub 本地缓存。提供已配置的仓库别名和正整数 PR 编号。GET 拒绝 `refresh=true`。执行“刷新此 PR”时，POST 需携带 `Idempotency-Key`，工作台还需启用操作权限。调用 MCP 的 `ato_github_pr_evidence` 时，显式传入 `refresh: true` 和 `request_id` 可执行同一次受控刷新。独立控制工具 `ato_github_pr_evidence_refresh` 也要求这两个字段。重放时核对刷新回执，再按当前权限读取证据。新采样使用新请求键。
+
+详情包含采样的 `head_sha`、`evidence_synced_at`、GitHub 原始审阅与汇总结论、判定后的审阅与 CI、旧采样及已观测历史。证据不完整时两项摘要返回未知，保留已见阻塞与旧意见。取消阶段需要步骤或明确未执行的证明，只有时间戳时显示未知。无法确认尝试顺序时并列展示。历史覆盖 `history_complete` 独立标注。刷新更新 GitHub 派生缓存和请求回执。分支保护及 ATO 任务状态由各自的权威系统判定。
+
+可选对照使用同机接收器。在服务配置中把 `github.webhook_port` 设为接收器的回环监听端口，`github.webhook_principal` 设为该接收器读取任务状态使用的现有 ATO 主体。变更绑定后重启服务。宿主使用该主体的令牌向固定回环管理端点读取 `GET /manage/github/associations?repo=demo&full_name=acme%2Fdemo&pr=42`（最近 200 条匹配），逐条核对当前调用者的任务状态权限及实际仓库绑定。未配置、无关联、不可见均返回空的 `internal` 列表。只有已完成且验收产物绑定完整提交 OID，才能与样本 head 对齐或判定偏离。只有产物标识、分支、树或补丁时显示不可比（`incomparable`）。
+
+内部验收要求适用的宿主检查全部通过、必需审阅获有效批准，且人工标准已有绑定当前任务、运行、产物和基线的验收决定。旧版检查失败的完成记录仍显示阻塞。样本未能确认 head 时提交不可比。有可见任务但关联截断或读取中断时，`internal_partial` 标识内部缺口。
+
+定向刷新仅支持跟踪中的开放 PR。目标已移除或关闭时，同键重放保留原错误，恢复后使用新键采样。连接中断时，已写入缓存的失败样本可通过重放读取。存储结果不明时保留未决请求。
+
+详情读取或定向刷新返回 401 时，工作台清除已展开的证据，等待用户重试。返回 403 或 404 时，工作台清除详情并重新读取可见仓库。控制操作被拒绝时还会隐藏刷新按钮。重新展开可见的 PR 即可读取当前授权下的任务证据。失权前发出的请求即使稍后成功，工作台也会丢弃其响应。
 
 ## 存储
 

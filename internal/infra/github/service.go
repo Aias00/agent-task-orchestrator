@@ -60,10 +60,9 @@ func (s *Service) RefreshPREvidence(ctx context.Context, visible, controlled []s
 	if err := s.store.publishOne(writeCtx, base, e); err != nil {
 		return PREvidence{}, err
 	}
-	if ctx.Err() != nil {
-		return PREvidence{}, ctx.Err()
-	}
-	return s.PREvidence(ctx, visible, repo, number)
+	// Preserve the terminal cache receipt when the caller disconnected.
+	// Read back the winning sample with its retained history.
+	return s.PREvidence(writeCtx, visible, repo, number)
 }
 
 // Config configures the GitHub dashboard service.

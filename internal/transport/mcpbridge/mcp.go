@@ -102,15 +102,16 @@ func buildServer(gw *gateway.Gateway, principal auth.Principal, transport string
 			denied[meta.MCPTool] = op
 			continue
 		}
+		openWorld := meta.Mutation || op == ports.OpGithubPREvidence
 		tool := &mcpsdk.Tool{
 			Name:         meta.MCPTool,
 			Description:  meta.Description,
 			OutputSchema: json.RawMessage(`{"type":"object"}`),
 			Annotations: &mcpsdk.ToolAnnotations{
-				ReadOnlyHint:    !meta.Mutation,
+				ReadOnlyHint:    !meta.Mutation && op != ports.OpGithubPREvidence,
 				DestructiveHint: &meta.Mutation,
-				IdempotentHint:  !meta.Mutation,
-				OpenWorldHint:   &meta.Mutation,
+				IdempotentHint:  !meta.Mutation && op != ports.OpGithubPREvidence,
+				OpenWorldHint:   &openWorld,
 			},
 		}
 		var input *jsonschema.Resolved

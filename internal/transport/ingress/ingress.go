@@ -22,9 +22,12 @@ type transportContext struct{}
 type startedContext struct{}
 type observationalContext struct{}
 
-// WithEvidenceSection keeps diagnosis requests out of the ingress journal,
+// WithEvidenceSection keeps cached PR reads and diagnosis requests out of the ingress journal,
 // including when an issue read forwards the query to another gateway call.
 func WithEvidenceSection(ctx context.Context, op ports.Operation, section any) context.Context {
+	if op == ports.OpGithubPREvidence {
+		return context.WithValue(ctx, observationalContext{}, true)
+	}
 	name, ok := section.(string)
 	if ok && name == string(ports.EvidenceStallDiagnosis) && (op == ports.OpEvidence || op == catalog.IssueTaskRead) {
 		return context.WithValue(ctx, observationalContext{}, true)
