@@ -52,13 +52,17 @@ func TestProviderMigrationCodexSocketScope(t *testing.T) {
 		dirs    []string
 		grant   bool
 	}{
-		{"opted_in", ports.SandboxWorkspaceWrite, nil, []string{}, true},
+		{"non_darwin_denial", ports.SandboxWorkspaceWrite, nil, []string{}, true},
 		{"absent", ports.SandboxWorkspaceWrite, nil, nil, false},
 		{"read_only", ports.SandboxReadOnly, nil, []string{}, false},
 		{"explicit_offline", ports.SandboxWorkspaceWrite, &off, []string{}, false},
 		{"explicit_online", ports.SandboxWorkspaceWrite, &on, []string{}, false},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		name := test.name
+		if test.grant && runtime.GOOS == "darwin" {
+			name = "darwin_grant"
+		}
+		t.Run(name, func(t *testing.T) {
 			g, err := CodexWorkerSockets(work, out, ports.SandboxPolicy{Mode: test.mode, NetworkAccess: test.network}, test.dirs)
 			if err != nil {
 				t.Fatal(err)

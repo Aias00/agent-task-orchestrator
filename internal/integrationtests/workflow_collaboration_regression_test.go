@@ -104,10 +104,12 @@ func TestWorkflowCompletedInputRejectionAndRESTDiscovery(t *testing.T) {
 	response := httptest.NewRecorder()
 	h.ServeHTTP(response, request(f.ctx, "GET", "/api/v1/openapi.json", "", ""))
 	api := decode[struct {
-		Paths map[string]map[string]map[string]string
+		Paths map[string]map[string]struct {
+			OperationID string `json:"operationId"`
+		}
 	}](t, decode[envelope.Result](t, response.Body.Bytes()).Data)
 	for suffix, operation := range map[string]ports.Operation{"/inputs": ports.OpInputAdd, "/receipts/ack": ports.OpReceiptAck} {
-		if got := api.Paths["/api/v1/tasks/{task_id}"+suffix]["post"]["operationId"]; got != string(operation) {
+		if got := api.Paths["/api/v1/tasks/{task_id}"+suffix]["post"].OperationID; got != string(operation) {
 			t.Fatalf("OpenAPI POST %s operationId = %q, want %q", suffix, got, operation)
 		}
 	}

@@ -72,10 +72,10 @@ type runtimePeerDelivery struct {
 }
 
 func (d *runtimePeerDelivery) Offer(ctx context.Context, run ports.RunBinding, turn ports.NativeTurn) (*ports.LiveInputOffer, error) {
-	d.calls++
-	if d.calls > 1 {
+	if d.calls != 0 {
 		return nil, nil
 	}
+	d.calls++
 	return d.steerFixture.Offer(ctx, run, turn)
 }
 

@@ -8,6 +8,70 @@
     "reason": "STOP against a mismatched birth identity of a real isolated child group returns unknown and leaves the actual process alive."
   },
   {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_host_configuration_rejects_relative_and_worktree_paths",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationACPXHostPath"
+    ],
+    "reason": "RunReview with the Go host configuration rejects an executable-relative launcher, an absolute worktree launcher, and an external symlink resolving into the worktree. No bridge is configured to execute."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_joint_two_acp_members_use_independent_sessions_and_same_round",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationACPReview/joint"
+    ],
+    "reason": "Two fresh ACPX reviewers run through the real Go adapter, independent checks and SQLite journal with an offline bridge. Both members approve in round 1, with distinct request, turn and session bindings. Both groups and native scratch directories settle."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_mutation_blocks_ato_verdict_even_after_normal_response",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationACPReview/mutation"
+    ],
+    "reason": "A synthetic peer writes a worktree file after its fenced prompt and returns a correlated finished approval. The real mutation tripwire blocks the task, publishes no verdict and retains independently verified process cleanup."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_normal_review_records_before_send_and_keeps_ato_checks",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationACPReview/normal"
+    ],
+    "reason": "The synthetic bridge reads the committed SQLite dispatch when it receives an ACK, then supplies a correlated response. Initial run and full recheck approve through independent host checks and leave no private native directories. The launch and response bindings match, and the journal stores a session hash."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_spec_rejects_worker_kind_and_nonfresh_reviewer",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationWorkerAndReviewerSpec"
+    ],
+    "reason": "Normal Go task normalization rejects codex_acpx as a worker and rejects require_resume on an ACPX reviewer, before any bridge setup."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_stop_after_bridge_and_run_owner_exit_sweeps_verified_orphan",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationACPOrphanCleanup"
+    ],
+    "reason": "A durable synthetic ACPX prompt is left unresolved after the owner and bridge identities exit. STOP uses the original launcher birth and group to reap the witnessed orphan. Cleanup becomes verified while delivery remains unknown and no cancellation receipt is invented. The test simulates identity transitions and uses no real ACPX peer."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_stop_can_acknowledge_cancel_and_separately_verify_exit",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationACPReview/cancel"
+    ],
+    "reason": "A concurrent recheck is refused while the synthetic ACPX bridge holds the prompt. Task STOP gets a correlated cancellation receipt, separately verifies both groups and clears native scratch. The run becomes stopped with no tracked child."
+  },
+  {
+    "python_id": "test_acpx_reviewer_integration.AcpxReviewerSyntheticTests.test_stop_during_recheck_settles_that_run",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationACPReview/recheck_stop"
+    ],
+    "reason": "After a successful initial ACPX review, the full verification-only recheck opens a second prompt. STOP acknowledges the cancellation and settles that exact recheck run with verified cleanup and no active child."
+  },
+  {
     "python_id": "test_adapter_boilerplate.AdapterBoilerplateTests.test_cursor_keeps_its_distinct_leakage_retention",
     "status": "added-go",
     "targets": [
@@ -16,12 +80,87 @@
     "reason": "A synthetic credential in a successful-looking Cursor terminal causes SECRET_IN_WORKER_OUTPUT and complete suppression of both retained streams."
   },
   {
+    "python_id": "test_adapter_boilerplate.AdapterBoilerplateTests.test_review_runtime_keeps_private_redaction_and_readonly_argv",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationReviewStreamsAndReadOnly",
+      "internal/platform::TestProviderMigrationProviderSandboxPolicies"
+    ],
+    "reason": "Each of Codex, Claude and AGY receives read-only launch policy at the provider boundary. The timed-out member review returns TIMEOUT and writes 0600 redacted stdout.log and stderr.log under its private invocation directory."
+  },
+  {
+    "python_id": "test_adapter_boilerplate.AdapterBoilerplateTests.test_successful_workers_keep_vendor_envelope_parsing_and_default_sandbox",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/codex/completed",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/claude/completed",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/pi/completed",
+      "internal/platform::TestProviderMigrationProviderSandboxPolicies"
+    ],
+    "reason": "Runs synthetic Codex output-file/thread, Claude structured terminal and Pi assistant/agent-end envelopes through RunWorker. All produce their expected summaries and exit code, keep stdout and private TMPDIR, and use workspace-write as the default policy."
+  },
+  {
     "python_id": "test_adapter_boilerplate.AdapterBoilerplateTests.test_worker_stream_redaction_preserves_other_bytes",
     "status": "added-go",
     "targets": [
       "internal/provider::TestWorkerOutputRedactionPreservesBinaryData"
     ],
     "reason": "The batch worker writes redacted stdout and stderr while retaining the original non-UTF8 bytes, NUL, CR, and LF delimiters."
+  },
+  {
+    "python_id": "test_adapter_boilerplate.AdapterBoilerplateTests.test_workers_retain_streams_before_reporting_timeout_auth_or_protocol_failure",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/codex/timeout",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/codex/stop",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/codex/auth",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/codex/invalid",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/claude/timeout",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/claude/stop",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/claude/auth",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/claude/invalid",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/pi/timeout",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/pi/stop",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/pi/auth",
+      "internal/provider::TestProviderMigrationBatchStreamsAndVendorTerminal/pi/invalid"
+    ],
+    "reason": "Codex, Claude and Pi each retain the exact bytes of both streams, including a non-UTF-8 byte, before returning STOP, deadline, auth or invalid-protocol outcome, with raw exit and private runtime evidence."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_cli_exposes_all_cluster_operations_and_node_selection",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestClusterCLISelectsNodeAndCommandPage",
+      "internal/integrationtests::TestClusterQueryPaginatesCommandsAndForwardsReviewSelectors"
+    ],
+    "reason": "Cluster submit accepts explicit node, repository, inline-spec file and request key; cluster status accepts command cursor and limit, normalizes them to the typed command page, and rejects out-of-range values. The local status boundary rejects these cluster-only fields."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_cluster_parent_cli_and_shared_timeout_schema",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestClusterCLISelectsNodeAndCommandPage",
+      "internal/integrationtests::TestClusterRESTAndMCPDiscoverFixedPlacement"
+    ],
+    "reason": "Parent submit accepts the CLI shape without a node flag and the retired workflow CLI labels are rejected. Authenticated OpenAPI and MCP discovery require parent placement per role, keep timeout optional, expose the acceptance run binding and declare answer's path parameters and idempotency header. Local schema omits child placement. The answer tool is available with human scope and absent with control-only scope."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_cluster_schema_requires_node_and_fixed_commit_without_changing_local",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestClusterRESTAndMCPDiscoverFixedPlacement",
+      "internal/cluster::TestClusterParentValidationOnlyReturnsAliasBindings"
+    ],
+    "reason": "Both authenticated discovery entrances advertise an explicit node for standalone cluster submission and a full hexadecimal commit selector. Local submit discovery has no node. A standalone preview without a node is rejected before RPC and a traversal-shaped artifact identifier cannot dispatch a read. The Go fixed-commit schema accepts both supported Git object formats, SHA-1 and SHA-256."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_controller_needs_no_local_repository_or_sqlite",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestClusterControllerLoadsWithoutLocalState",
+      "internal/provider::TestTransportCredentialAliasesExcluded"
+    ],
+    "reason": "A controller loads aliases and authenticates a synthetic principal with zero pool connections and absent ATO/Codex state directories. The pinned policy exposes none of the configured raw values. The provider filter also removes configured credential names, equal-value aliases, origin and DSH variables while retaining ordinary environment."
   },
   {
     "python_id": "test_cluster_contract.ClusterContractTests.test_durable_journal_survives_restart_and_refuses_digest_reuse",
@@ -46,6 +185,14 @@
       "internal/storage/sqlite::TestNodeAuthorityKeepsIdentityAndRejectsRegressingFences/host_task_lock"
     ],
     "reason": "An independently opened node journal receives BUSY when attempting to lock the same task while the first journal holds its task lease."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_node_config_accepts_optional_boundary_limits_and_freezes_maps",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestClusterNodeBoundaryLoadsAndOwnsConfiguration"
+    ],
+    "reason": "Load the real node configuration with a temporary Git repository, an explicit allowed origin and a 2,048-byte limit. Go keeps configuration in internal typed maps with separately owned loads rather than exposing Python-style immutable mapping objects. Mutating one load cannot affect another."
   },
   {
     "python_id": "test_cluster_contract.ClusterContractTests.test_node_home_cannot_silently_switch_cluster_or_node_identity",
@@ -80,6 +227,25 @@
     "reason": "Both token roles reject short, overlong, whitespace and non-ASCII values. Duplicate node/principal/cross-role values and a principal token namespace for a node are refused."
   },
   {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_transport_refuses_redirects_wrong_identity_and_unregistered_urls",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterRPCRefusesRedirectAndUnregisteredIdentity",
+      "internal/transport/cli::TestClusterControllerLoadsWithoutLocalState"
+    ],
+    "reason": "A synthetic node receives the expected authenticated RPC, a temporary redirect is never followed, the foreign node identity is rejected, and an unregistered URL-shaped node ID sends no request. The CLI controller constructs the pinned transport without a proxy callback."
+  },
+  {
+    "python_id": "test_cluster_contract.ClusterContractTests.test_worker_environment_removes_database_credentials_and_session",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestClusterWorkerDropsDatabaseCredentialsAndSession/default",
+      "internal/provider::TestClusterWorkerDropsDatabaseCredentialsAndSession/configured",
+      "internal/transport/host::TestWorkflowLauncherDropsAliasesBeforeWorkerChild"
+    ],
+    "reason": "The workflow provider boundary resolved the earlier choice between default and configuration-only filtering. Both the launcher and the provider strip host database credentials by default. A synthetic Pi worker launch checks all four libpq names and their exact-value aliases with and without explicit configuration, drops the Claude session, and retains KEEP."
+  },
+  {
     "python_id": "test_code_slimming.LauncherTests.test_entrypoints_import_without_optional_dependencies",
     "status": "python-only",
     "targets": [
@@ -102,6 +268,81 @@
       "test_code_slimming.LauncherTests.test_logging_keeps_cluster_only_psycopg_suppression"
     ],
     "reason": "Checks Python logging handlers and propagation policy for Python SDKs, with psycopg log suppression specific to the Python cluster launcher."
+  },
+  {
+    "python_id": "test_code_slimming.ProjectionTests.test_authentication_compares_every_digest_even_after_a_match",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/auth::TestServiceBearerComparesEveryDigest"
+    ],
+    "reason": "A valid and invalid bearer each visit the full configured SHA-256 digest set. The public authenticator returns the matching principal or AUTH_REQUIRED."
+  },
+  {
+    "python_id": "test_code_slimming.ProjectionTests.test_server_config_rejects_bad_boundaries_and_duplicate_tokens",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceConfigRejectsListenerBoundaries"
+    ],
+    "reason": "LoadServerConfig accepts a synthetic configuration, rejects empty or uppercase hosts, malformed/type-invalid or credentialed origins, boolean/out-of-range body caps and two principals sharing a secret."
+  },
+  {
+    "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_codex_session_lookup_config_extraction_and_queue_receipt",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/host::TestCodexWorkerHostSettings",
+      "internal/observer::TestQueueReceipt"
+    ],
+    "reason": "A temporary synthetic SQLite thread row resolves the expected rollout; inheritance takes the most recent verified model and effort, drops sandbox policy, and is bypassed by an explicit model. The Go queue transport fixture accepts the exact receipt with a matching thread and rejects spoofed, mismatched and nonzero responses."
+  },
+  {
+    "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_p0_3_codex_worker_preserves_workspace_write_and_approval_defaults",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCodexFrozenFlags",
+      "internal/provider::TestCodexBatchUsesFrozenRoleAndFlags"
+    ],
+    "reason": "Runs the real Codex batch builder with frozen workspace-write/read-only modes. It retains model selection, forces never-approve, honors explicit offline policy and the empty writable roots in workspace-write, and refuses inherited bypass flags. Existing coverage checks default argv, host-model and explicit-model precedence."
+  },
+  {
+    "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_run_bounded_subprocess_handles_large_stdout_stderr_without_pipe_deadlock",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationSimultaneousLargeProcessStreams"
+    ],
+    "reason": "A shell fixture writes 256 KiB independently to both output pipes while consuming 256 KiB of stdin. The production Go executor returns both exact byte streams and proves cleanup before the deadline. Go has one concurrent pipe implementation."
+  },
+  {
+    "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_sandbox_profiles_secrets_and_doctor",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationProviderSandboxPolicies",
+      "internal/provider::TestWorkerOutputRedactionPreservesBinaryData",
+      "internal/provider::TestProviderMigrationCursorExecutableAndDoctor"
+    ],
+    "reason": "Asserts generated Seatbelt rules for private worker writes, protected Git and read-only worktree. Existing byte-retention tests exercise actual credential detection and replacement. Doctor declarations give Codex/Claude/AGY/ACPX review roles, Pi worker and no acp_pi worker."
+  },
+  {
+    "python_id": "test_codex_and_adapters.CodexAndAdaptersTests.test_socket_policy_is_scoped_to_an_opted_in_workspace_worker",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationCodexSocketScope/darwin_grant",
+      "internal/platform::TestProviderMigrationCodexSocketScope/absent",
+      "internal/platform::TestProviderMigrationCodexSocketScope/read_only",
+      "internal/platform::TestProviderMigrationCodexSocketScope/explicit_offline",
+      "internal/platform::TestProviderMigrationCodexSocketScope/explicit_online"
+    ],
+    "reason": "An explicit empty setting enables the macOS local-only proxy, checks worktree/temp socket scope and short socket length, and proves removal. Missing opt-in, read-only and both explicit network policies are excluded.",
+    "platforms": [
+      "darwin"
+    ]
+  },
+  {
+    "python_id": "test_controller_bundle.ControllerBundleTests.test_call_examples_match_manifest_and_validate_inline_spec",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestClusterControllerBundleExamplesAndInlineValidation"
+    ],
+    "reason": "The shipped JSON examples cover the actual shared local operation manifest and pass its argument checks. Both parent and standalone validate through authenticated MCP against an isolated Git baseline without launching a worker or creating task records. Standalone validate and submit share the same spec after removing the request key, and the public preview shows the opt-in commit policy and no timeout/deadline."
   },
   {
     "python_id": "test_controller_bundle.ControllerBundleTests.test_client_templates_parse_and_keep_credentials_as_references",
@@ -128,6 +369,14 @@
     "reason": "Checks that setuptools data-files packages every skill resource at its relative wheel path and that the packaged Markdown references resolve."
   },
   {
+    "python_id": "test_core_and_store.CoreAndStoreTests.test_admission_retries_after_sqlite_busy_timeout",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestRuntimeSQLiteBusyRetriesACPReceipt"
+    ],
+    "reason": "A second SQLite connection holds BEGIN IMMEDIATE past the receipt writer busy timeout. Once the lock is released the operation reaches its ordinary missing-request outcome (Go returns NOT_FOUND for a missing ACP intent), with no ACP rows inserted."
+  },
+  {
     "python_id": "test_core_and_store.CoreAndStoreTests.test_new_canonical_spec_and_legacy_frozen_digest",
     "status": "existing-go",
     "targets": [
@@ -138,6 +387,31 @@
     "reason": "The current and historical normalization modes check canonical bytes and hashes, timeout source/deadline previews, and replay of the stored legacy digest without implicit upgrades."
   },
   {
+    "python_id": "test_core_and_store.CoreAndStoreTests.test_process_identity_probe_exited_and_stop_group",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestRuntimeProcessIdentityAndUnreapedExit"
+    ],
+    "reason": "Identifies the current process and rejects a mismatched birth, observes a real child as exited while still unreaped, and stops and reaps an identified isolated sleeping group."
+  },
+  {
+    "python_id": "test_core_and_store.CoreAndStoreTests.test_schema_probe_uses_only_readonly_connection_and_rejects_future_version",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestRuntimeSQLiteReadonlyProbeAndFutureSchema"
+    ],
+    "reason": "A real writer holds BEGIN IMMEDIATE while the read-only store opens and reads. The probe has no writer and its reader rejects writes. Both Go open modes reject the future version with LOCAL_SCHEMA_MISMATCH and preserve user_version."
+  },
+  {
+    "python_id": "test_core_and_store.CoreAndStoreTests.test_spec_normalization_guardrails_reviewer_and_errors",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeCLISpecGuardrailAndReviewerNormalization",
+      "internal/contract::TestNormalizeSpecGolden"
+    ],
+    "reason": "The local CLI resolves a real repository and its frozen README reviewer design document, reports a spec digest, and returns exit 2 with UNSUPPORTED_VERSION or INVALID_SPEC for a future version or traversal guardrail. The golden test compares canonical guardrail and reviewer data."
+  },
+  {
     "python_id": "test_core_and_store.CoreAndStoreTests.test_submission_origin_agy_takes_precedence_over_ambient_codex_thread",
     "status": "added-go",
     "targets": [
@@ -146,12 +420,157 @@
     "reason": "Explicit and inferred AGY origins ignore an otherwise verified Codex fixture thread. Codex binds the fixture session only when selected, and an empty environment selects CLI."
   },
   {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_failed_current_check_and_check_that_edits_product",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryChecksCannotApproveTransientDrift"
+    ],
+    "reason": "实际 SQLite 检查回执分别验证退出码 7 导致当前证据失败、退出码 0 写入产品导致 PRODUCT_CHANGED，以及后续命令恢复字节仍不能让先前回执证明当前快照。"
+  },
+  {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_large_direct_files_leave_other_patches_available",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryReviewPackageFallback/direct-files"
+    ],
+    "reason": "临时 Git 仓库同时提供超过 1 MiB 的 assume-unchanged 跟踪文件和未跟踪文件。reviewer 包标识两个直接读取缺口，仍包含正常跟踪与未跟踪文件的补丁。"
+  },
+  {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_legacy_receipts_are_readable_without_claiming_current_results",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryLegacyReadKeepsUnboundRowsHistorical",
+      "internal/integrationtests::TestRetryLegacyAdvisoryRowsUpgradeWithoutGrantingCompletion"
+    ],
+    "reason": "合成 SQLite 旧列及缺绑定行经过显式维护升级和正常读取。历史通过回执可查询，当前条件保留 unbound_receipt，旧审核不会变成 current 或添上两项评估。"
+  },
+  {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_oversize_package_names_scope_and_read_only_fallback",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryReviewPackageFallback/inline-budget"
+    ],
+    "reason": "160 KiB 文件触发内联预算，外部符号链接只提供路径及 symlink 缺口。完整的路径范围和只读回退命令仍进入 reviewer 提示，补丁及外部宿主路径未进入。"
+  },
+  {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_real_reviewer_adapter_gets_cumulative_package_and_persists_two_conclusions",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryCumulativePackageThroughCodexAdapter"
+    ],
+    "reason": "真实 Go Codex reviewer 适配器经合成进程边界核对 read-only argv、输出 schema、冻结 base/产品 ID、累积已提交及隐藏改动、未跟踪文件、二进制及脱敏。SQLite 历史和状态保存相同的两项评估，人工条件仍待确认。"
+  },
+  {
+    "python_id": "test_criterion_evidence_and_review_package.CriterionAndPackageTests.test_worker_model_precedence_in_actual_launch",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/host::TestRetryWorkerModelPrecedenceReachesCLI"
+    ],
+    "reason": "本地合成 Codex CLI 实际收集 argv。覆盖任务字段及旧 model 字段优先、宿主缺省其次、已验证合成控制会话最后，并校验 workspace-write、never 与冻结的离线策略。"
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_blind_exchange_durable_progress_and_paged_evidence",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsBlindExchangeHistoryAndScope"
+    ],
+    "reason": "SQLite and local Git exercise blind initials, frozen peer evidence, session isolation, live progress, public event fields, response/revised verdict links, cursor totals and redaction. CLI and REST return the same first page. Legacy reviewer timeout remains metadata under Observer-only execution."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_disagreement_preserves_peer_final_blocker",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsCrossNeedsEvidenceAndDisagreement/blocked"
+    ],
+    "reason": "All four turns execute. Peer disagreement cannot erase the revised blocker. The task settles REVIEW_BLOCKED with two saved responses, one finding and one worker turn."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_host_git_uses_content_bound_panel_approval_after_publication",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsPublishedCrossApprovalRecheck"
+    ],
+    "reason": "A real temporary Git publication uses the bound cross-review group. Checks-only recheck keeps the byte-identical retained publication receipt and usable approval without another worker or reviewer."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_malformed_missing_stop_and_mutation_fail_closed",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsCrossMalformedResponseFailsClosed"
+    ],
+    "reason": "Duplicate, omitted and invented peer IDs, blank rationale and an invalid replacement verdict retry only the failing response. STOP uses a synthetic witnessed child exit. Mutation and STOP suppress retries and approval. History retains both initials and the first response. Checks-only cannot reuse the incomplete group."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_missing_durable_receipt_invalidates_store_and_workflow_approval",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsChecksOnlyAndWorkflowApprovalShareEvidence/cross"
+    ],
+    "reason": "A completed cross-review group works through checks-only and the local child product gate. A malformed or deleted SQLite response revokes usable approval and denies the workflow product. A later checks-only run refuses the invalid group. Direct settlement cannot bypass the verification fence."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_native_adapter_schema_parsing_and_session_checks_through_offline_mocks",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestPanelsNativeReviewSchemasAndSessionBinding"
+    ],
+    "reason": "Stubbed native exec checks effective Codex read-only flags, AGY read-only sandbox request, schema files for both turns, stripped conversation environment, parsing, nested extra fields and mismatched resumed sessions. Go Observer-only execution has no provider timeout. The fixture is independent of installed CLIs and the host sandbox engine."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_needs_evidence_retains_original_blocker_and_reruns_all_turns_on_repair",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsCrossNeedsEvidenceAndDisagreement/repair"
+    ],
+    "reason": "An initial blocker marked needs_evidence survives its author's withdrawal. Both the initial blocker and distinct revised finding reach worker repair. Both initials and both responses run again on a changed product and produce a new approved group."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_opt_in_preserves_old_digests_and_revalidates_member_kind_edits",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewerCrossOptInAndConfigurationEdit"
+    ],
+    "reason": "Omitting cross_review or setting false leaves the eight-member frozen document and digest equal. Invalid pairings, numeric opt-in and single config fail validation. Reversed AGY/Codex order is accepted, while CLI replacement with a same-kind pair preserves the recorded revision/configuration."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_panel_fingerprints_run_without_store_writer_lock",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsFingerprintsRunOutsideWriter"
+    ],
+    "reason": "Real Git product and mutation observations each acquire a separate SQLite writer to write a synthetic marker. The four observations and final panel witness complete and approve."
+  },
+  {
     "python_id": "test_cross_review.CrossReviewTests.test_require_resume_fails_when_initial_receipt_has_no_session",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestReviewExecutorRequireResumeSkipsResponseWithoutSession"
     ],
     "reason": "Both initial turns run, but the executor rejects a missing required session before launching a response turn."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_response_context_over_limit_refuses_before_launch",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsCrossPromptCapacity"
+    ],
+    "reason": "Two initials each retain nine bounded findings. Combined response context exceeds the cap and stops before either response adapter runs, with REVIEW_PROMPT_TOO_LARGE and two durable initials."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_resume_after_interruption_starts_all_four_turns_in_a_new_run",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsInterruptedReviewRequiresRecoveryAndRestartsAllTurns/cross"
+    ],
+    "reason": "Synthetic interruption after one cross response leaves incomplete history. STOP preserves EXECUTION_UNKNOWN and resume is fenced pending operator reconciliation. A separate resume starts all four turns in a fresh run without prior sessions and retains both groups."
+  },
+  {
+    "python_id": "test_cross_review.CrossReviewTests.test_schema_three_migration_preserves_reviews_and_unknown_acp_fence",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestPanelsHistoricalReviewUpgrade/cross-review"
+    ],
+    "reason": "Synthetic schema-3 WAL journal is explicitly drained and upgraded twice. Preserves a panel member's finding, the legacy review, unresolved ACP fields and blocker. Checks foreign keys and that no response receipts were invented."
   },
   {
     "python_id": "test_cursor_adapter.CursorTests.test_auth_provider_and_sandbox_failures",
@@ -178,12 +597,142 @@
     "reason": "Rejects malformed/oversize/duplicate/incorrect fields, invalid terminal and tool-only streams, errors following valid results, and a valid result with nonzero exit."
   },
   {
+    "python_id": "test_cursor_adapter.CursorTests.test_malformed_json_and_nonzero_exit_preserve_unknown_without_replay",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationCursorTaskOutcomes/malformed",
+      "internal/integrationtests::TestProviderMigrationCursorTaskOutcomes/nonzero"
+    ],
+    "reason": "Normal Cursor runner with malformed stdout or a valid final and nonzero exit is allowed one launch only, supplies no retry feedback, records EXECUTION_UNKNOWN, runs no checks and rejects explicit resume."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_model_validation_worker_registration_and_origin",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationWorkerAndReviewerSpec",
+      "internal/provider::TestProviderMigrationCursorExecutableAndDoctor"
+    ],
+    "reason": "Go normalization accepts constrained model tags and option suffixes, checks the 256-character bound, rejects the Python invalid corpus and excludes Cursor from reviewer roles. Capability declarations and actual worker setup route Cursor, and local submission origin suppresses ambient Codex and AGY identities."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_needs_input_inbox_answer_resume_with_real_cursor_runner",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationCursorTaskOutcomes/answer",
+      "internal/integrationtests::TestProviderMigrationWorkerAndReviewerSpec"
+    ],
+    "reason": "The production Cursor adapter and run ledger settle needs_input, expose the exact question through inbox, reject premature resume, persist an answer and use a second launch with that answer in the prompt. Confirmed acceptance and the answer file match the synthetic request; provider env drops ambient session identities."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_resolution_precedence_never_generic_agent_and_doctor",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCursorExecutableAndDoctor"
+    ],
+    "reason": "Tests ATO override before legacy override, PATH before managed CLI, rejects editor and generic agent, and treats an invalid explicit binary as authoritative. A synthetic version command feeds the worker-only diagnostic; batch has no native steer."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_sandbox_profiles_sensitive_exclusions_and_readonly",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCursorWorkspaceAndPiModes/cursor/read-only",
+      "internal/provider::TestProviderMigrationCursorWorkspaceAndPiModes/cursor/workspace-write",
+      "internal/platform::TestProviderMigrationProviderSandboxPolicies",
+      "internal/platform::TestSeatbeltGeneratedExpressionProtectsSensitiveComponents"
+    ],
+    "reason": "Cursor workspace argv and read-only plan argv are tested at the normal adapter boundary. Generated Seatbelt rules permit only worktree/private runtime/narrow Cursor home writes, protect sensitive names at root and deeper, and deny networking for explicit offline read-only. Fixture probes do not claim real host enforcement."
+  },
+  {
     "python_id": "test_cursor_adapter.CursorTests.test_secret_output_is_suppressed_and_secret_argv_is_not_launched",
     "status": "added-go",
     "targets": [
       "internal/provider::TestCursorCredentialSuppression"
     ],
     "reason": "Worker suppresses both retained streams for plaintext, escaped, and stderr credentials; a model argument containing a credential is rejected before any sandbox dispatch."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_stop_and_timeout_terminate_entire_process_group",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCursorProcessGroup"
+    ],
+    "reason": "The Cursor adapter owns a synthetic process and sleeping descendant in one real process group. An observed STOP and a separate deadline give distinct outcomes, and the group inspector witnesses no members after either cleanup."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_unavailable_executable_sandbox_and_launch_race",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCursorPreflightFailures"
+    ],
+    "reason": "RunWorker blocks an unavailable executable, absent outer sandbox, vanished executable at launch, and unsupported mode. The fixture tracks zero provider executions for preflight blocks and an attempted launch only for the injected race. Go private invocation folders can remain as diagnostic artifacts."
+  },
+  {
+    "python_id": "test_cursor_adapter.CursorTests.test_workspace_argv_origin_cleanup_schema_and_stdin_secrets",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCursorWorkspaceAndPiModes/cursor/workspace-write",
+      "internal/platform::TestProviderMigrationProviderSandboxPolicies"
+    ],
+    "reason": "Captures Cursor workspace/model/native sandbox flags, trust/force, working directory, filtered controller args and cross-vendor origin variables. The output schema and synthetic credential-bearing prompt travel on stdin and diagnostic streams stay private. Complementary Seatbelt generation asserts narrow outer policy."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_dispatch_and_static_worker_schema",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationWorkerAndReviewerSpec",
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/default",
+      "internal/provider::TestProviderMigrationDSHStream/long",
+      "internal/transport/host::TestCodexWorkerHostSettings/absent"
+    ],
+    "reason": "Static schema and frozen task normalization register DSH; RunWorker dispatches its synthetic headless argv with the DSH-specific sandbox. Host WorkerOptions drops controller model and effort when the submitted origin is Codex and the selected worker is DSH."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_doctor_and_cluster_admit_only_verified_modes_and_registered_models",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/default",
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/registered",
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/unregistered",
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/unverified",
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/offline",
+      "internal/transport/node::TestV1HealthReportsLocalDSHFactsAndUnavailableModes"
+    ],
+    "reason": "Passive doctor skips version execution; active local DSH facts use an isolated fake installation fingerprint and never invoke a provider. Node-style placement and dispatch admit the default or registered model in the accepted mode, and reject unknown aliases, unverified mode and offline policy before launch. Protocol 1 emits the observed modes."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_mixed_workflow_admits_each_worker_at_its_own_site",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationMixedPlacement",
+      "internal/provider::TestProviderMigrationDSHDoctorAndDispatch/default"
+    ],
+    "reason": "Normal cluster parent validation freezes a two-node DSH/Codex workflow. Each synthetic node validates its own child against local facts and rejects that child when its worker is unavailable. Provider-side admission is covered separately against a synthetic installed DSH fingerprint."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_only_full_final_result_used_and_metadata_present",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationDSHStream/long",
+      "internal/provider::TestProviderMigrationDSHStream/blocked",
+      "internal/provider::TestProviderMigrationDSHStream/needs_input",
+      "internal/provider::TestProviderMigrationDSHStream/fence",
+      "internal/provider::TestProviderMigrationDSHStream/duplicate_key",
+      "internal/provider::TestProviderMigrationDSHStream/blank_summary",
+      "internal/provider::TestProviderMigrationDSHStream/extra_property",
+      "internal/provider::TestProviderMigrationDSHStream/credential"
+    ],
+    "reason": "Real headless stream handling returns completed, blocked and needs_input payloads only from the correlated final, retains model/provider/version/session/terminal metadata and rejects fenced, duplicate-key, empty, extra-field and credential-bearing payloads. Normalized worker fields carry the final result without duplicating it in metadata. Asserted sandbox argv, scoped env, disabled overlay tools and private staging cleanup."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_process_outcomes_override_a_valid_final",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationDSHStream/nonzero",
+      "internal/provider::TestProviderMigrationDSHStream/stop",
+      "internal/provider::TestProviderMigrationDSHStream/deadline",
+      "internal/provider::TestProviderMigrationDSHStream/cleanup_unknown"
+    ],
+    "reason": "A valid final cannot override a nonzero exit, STOP, a deadline or unverified cleanup. Each case enters the same streaming worker code with a synthetic process, retaining private staging on an unknown cleanup receipt and removing it on witnessed settlement."
   },
   {
     "python_id": "test_dsh_worker.DshWorkerTests.test_provider_secret_is_removed_from_check_and_other_worker_environment",
@@ -194,6 +743,36 @@
     "reason": "Exercises the shared child environment builder: a DSH key and its equal-value alias are excluded, while unrelated entries survive."
   },
   {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_rejects_spoof_and_invalid_streams",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationDSHStream/spoof",
+      "internal/provider::TestProviderMigrationDSHStream/mismatch",
+      "internal/provider::TestProviderMigrationDSHStream/duplicate",
+      "internal/provider::TestProviderMigrationDSHStream/partial",
+      "internal/provider::TestProviderMigrationDSHStream/large_line",
+      "internal/provider::TestProviderMigrationDSHStream/after"
+    ],
+    "reason": "Runs headless synthetic streams with tool-result spoofing, mismatched session, duplicate terminal, partial and oversized frames, and an event after final. Each receives the matching DSH protocol error."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_stop_and_timeout_clear_tracked_child",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationDSHStream/stop",
+      "internal/provider::TestProviderMigrationDSHStream/deadline"
+    ],
+    "reason": "DSH registers the actual synthetic child group before reading the stream; STOP and deadline override its otherwise valid final. The host inspector verifies the group is gone and the private invocation is removed."
+  },
+  {
+    "python_id": "test_dsh_worker.DshWorkerTests.test_stream_drains_over_eight_mib_of_stdout_and_stderr",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationDSHStream/long"
+    ],
+    "reason": "A headless shell fixture sends 600 nonterminal rows of 16 KiB each while simultaneously writing over 8 MiB to stderr. Production stdio drains both streams to the correlated final without deadlock or truncating the accepted result. DSH's Go protocol reader discards its diagnostic stderr rather than persisting a tail."
+  },
+  {
     "python_id": "test_dsh_worker.DshWorkerTests.test_versions_reject_old_cli_or_mixed_headless",
     "status": "added-go",
     "targets": [
@@ -202,12 +781,224 @@
     "reason": "Synthetic version probes preserve the observed CLI/headless versions and decline to generate a compatibility fingerprint for either mismatch."
   },
   {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_background_entry_ignores_persisted_legacy_timeout",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeCLILegacyTimeoutReceiptsAndBackground/legacy_background"
+    ],
+    "reason": "Starts real gated background resumes following a historical initial receipt with NULL timeout columns and a frozen 600-second default. Status reconstructs legacy provenance, observes the background override and fallback, and each worker receives the same frozen prompt and observer-only execution policy with no deadline."
+  },
+  {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_checks_failed_and_repair_loop",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeChecksRepairAndExhaustion"
+    ],
+    "reason": "The first failing host check prompts a second worker attempt and the current receipt passes after repair. An exhausted variant retains the failure and CHECKS_FAILED without dispatching the configured reviewer."
+  },
+  {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_full_cli_lifecycle_validate_run_diff_recheck_accept_cleanup",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeCLILifecycle",
+      "internal/integrationtests::TestRuntimeCleanupKeepsCallerBudgetForRemoval"
+    ],
+    "reason": "Runs the real CLI against temporary Git and SQLite with a synthetic Codex worker. Validation and submission bind the same digest, the host check passes, AGY notification is unsupported, list/diff/trace see the result, checks-only recheck leaves completion, manual acceptance is recorded and confirmed cleanup removes the checkout. A second regression checks that the removal effect keeps the caller deadline and cancellation."
+  },
+  {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_invalid_resume_timeouts_are_usage_errors_without_mutation",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestRuntimeResumeTimeoutRejectsInvalidArguments",
+      "internal/integrationtests::TestRuntimeInvalidResumeLeavesLedgerUntouched"
+    ],
+    "reason": "Rejects malformed, signed, Unicode, overflowing, repeated and missing CLI operands with exit 2 before the gateway. Invalid typed API and REST inputs return USAGE and leave tasks, runs and events empty."
+  },
+  {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_legacy_timeout_receipts_are_metadata_on_resumed_runs",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeCLILegacyTimeoutReceiptsAndBackground",
+      "internal/contract::TestNormalizedTaskTimeoutSources"
+    ],
+    "reason": "Tests omitted and explicit spec defaults plus overrides 3600, 0 and 86400. Real CLI status and run-bound trace evidence record provenance with no deadline. Resume reuses the original document, worktree, base, branch and ordered Unicode argv after the on-disk spec changes. Contract fixtures cover reviewer timeout metadata."
+  },
+  {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_stop_and_resume_and_guardrail_block",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeCLIGuardrailStopResume"
+    ],
+    "reason": "A synthetic worker edits a protected file, yielding GUARDRAIL_VIOLATION. CLI STOP settles the task, and resume restores the protected file and completes with the frozen spec and original worktree."
+  },
+  {
+    "python_id": "test_execution_and_cli.ExecutionAndCLITests.test_system_commands_agent_commands_and_background_run_stop",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeBackgroundGroups/worker"
+    ],
+    "reason": "Checks compatibility version, notification policy and Codex doctor output. Starts a real detached synthetic worker, waits for registered process identity, opens a clarification request, then verifies STOP, EXECUTION_UNKNOWN, a recovery token, cleared child ownership and dead group members."
+  },
+  {
+    "python_id": "test_guest_test.GuestTestCLI.test_exits_cleanly_after_command_error_and_does_not_replay_transport_error",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationGuestTransport/command_error",
+      "internal/platform::TestProviderMigrationGuestTransport/transport_error"
+    ],
+    "reason": "Synthetic pinned transport runs the production guest script locally, preserves exit 37 and stderr, and removes the guest temp tree. A simulated SSH 255 is returned with retry guidance after exactly one probe and one run and no local execution."
+  },
+  {
+    "python_id": "test_guest_test.GuestTestCLI.test_incomplete_source_does_not_start_the_command",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationGuestTransport/incomplete_source"
+    ],
+    "reason": "In-flight archive writer failure is injected after the SSH probe and before command.sh. The production guest shell and Go executor are used via offline transport. A usage diagnostic is returned, the partial directory is cleaned and the command leaves no marker."
+  },
+  {
+    "python_id": "test_guest_test.GuestTestCLI.test_no_guest_and_invalid_pin_fail_without_transport_or_fallback",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestProviderMigrationGuestCLIPreflight",
+      "internal/platform::TestProviderMigrationGuestTransport/no_guest",
+      "internal/platform::TestProviderMigrationGuestTransport/bad_pin"
+    ],
+    "reason": "CLI returns usage exit 2 and the configuration/pin diagnostic with no DB or host command. The offline transport fixture independently asserts zero SSH calls even when Git/transport would otherwise be callable."
+  },
+  {
+    "python_id": "test_guest_test.GuestTestCLI.test_normal_task_entry_advertises_configured_guest_in_workspace_write",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestProviderMigrationGuestPrompt"
+    ],
+    "reason": "Normal task execution emits guest guidance in the frozen/hash-bound prompt only when configured and workspace-write permits networking. Absent configuration, explicit offline and read-only omit it. Tests do not call SSH or widen permissions."
+  },
+  {
+    "python_id": "test_guest_test.GuestTestCLI.test_requires_git_root_and_both_guest_identity_checks",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationGuestTransport/subdir",
+      "internal/platform::TestProviderMigrationGuestTransport/wrong_os",
+      "internal/platform::TestProviderMigrationGuestTransport/wrong_model"
+    ],
+    "reason": "The Git subdirectory is rejected before any transport. A synthetic Linux OS or physical Mac model is rejected by the actual guest shell identity gates with only one probe. No command runs. SSH is replaced by a local offline transport."
+  },
+  {
+    "python_id": "test_guest_test.GuestTestCLI.test_snapshots_current_linked_worktree_and_executes_literal_argv",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestProviderMigrationGuestTransport/snapshot",
+      "internal/platform::TestGuestArchiveExcludesRepositoryAndHostAliases"
+    ],
+    "reason": "Uses a real isolated linked worktree, archives current over staged bytes, excludes ignored (including global), deleted, Git metadata and escaping links, and preserves internal links and executable mode. The guest shell receives literal argv with empty strings, spaces, shell characters, newlines and Unicode. It cannot persist changes in the host tree. Existing direct archive fixture covers nested Git, hardlinks and submodules."
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_cas_failure_does_not_reset_concurrent_branch",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitCASPreservesCompetingRef",
+      "internal/integrationtests::TestC13GitCASAndRESTDiff"
+    ],
+    "reason": "候选持久化后推进临时分支，再运行真实 Git CAS 路径。宿主保存 HOST_GIT_CONFLICT，拒绝覆盖竞争提交。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_guardrail_sees_raw_executable_mode_even_when_git_filemode_is_disabled",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitRejectsRawModeChange"
+    ],
+    "reason": "真实 Git 仓库禁用 core.filemode，仅修改已跟踪保护文件的执行位。guardrail 在检查与发布前阻断，分支留在冻结 base。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_no_free_text_inference_and_no_default_prompt_promise",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitRequiresExplicitOptIn"
+    ],
+    "reason": "授权文本包含提交要求时分别冻结缺失与 false 两种字段。验证 worker 权限仍为 workspace-write、提示无宿主发布承诺、分支和回执均无发布。"
+  },
+  {
     "python_id": "test_host_git_finalization.HostGitTests.test_opt_in_is_frozen_and_workflow_roles_reject_it",
     "status": "added-go",
     "targets": [
       "internal/contract::TestHostGitOptInIsFrozenAndStandaloneOnly"
     ],
     "reason": "The default preserves the canonical digest without the flag, both explicit booleans freeze and change the digest, string/number/null are rejected, and explicit opt-in is rejected for both workflow roles."
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_recovery_rejects_a_mismatched_check_receipt",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitRejectsMismatchedCheckOnRecovery"
+    ],
+    "reason": "宿主准备失败后篡改合成 SQLite 检查回执的 product_id。恢复返回 CHECKS_REQUIRED，Git ref 未移动，worker 只启动一次。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_ref_published_before_receipt_crash_does_not_repeat_worker_or_commit",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitRecoversLostSettlementWithoutNewEffects",
+      "internal/storage/sqlite::TestR2PublicationAndRecheckPreserveOriginalGitReceipt"
+    ],
+    "reason": "在临时 Git ref CAS 生效、SQLite 最终回执提交前注入丢失。恢复读取已持久化候选，仅核对原 ref，保留原产品并只写一次完成回执，未重新准备候选或启动 worker。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_stop_or_lost_run_owner_cannot_publish",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitFencesStopAndOwnerLoss"
+    ],
+    "reason": "从宿主准备边界分别落入 STOP 与 run owner 变化。真实 SQLite 发布写入栅栏阻止两种情况进入 CAS，仓库 ref 未变。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_true_worker_failure_uses_normal_resume",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitWorkerBlockResumesNormally"
+    ],
+    "reason": "worker 阻断时没有宿主发布回执。正常 resume 启动 worker，随后空改动验收留在原 commit。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_unverified_child_cleanup_prevents_publication",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitCleanupUncertaintyFencesPublication"
+    ],
+    "reason": "合成子进程身份没有可证实的清理。执行入口返回 CLEANUP_BLOCKED 且保留 child 标识用于核验。无独立检查、候选或 ref 更新。"
+  },
+  {
+    "python_id": "test_host_git_finalization.HostGitTests.test_workspace_write_delivers_only_files_and_host_preserves_evidence",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryHostGitWorkspaceWritesAndRetainsEvidence",
+      "internal/gitops::TestRawProductBinaryModePathAndCAS"
+    ],
+    "reason": "worker 使用 workspace-write，在链接 Git 元数据只读时交付文件。真实 Git 宿主验证二进制、执行位、链接、删除和排除目录，保留 index、原始 review 与待人工条件。人工接收和 cleanup 保留原 commit 与回执。"
+  },
+  {
+    "python_id": "test_joint_review.JointACPTests.test_old_acp_unique_key_migration_is_lossless_and_idempotent",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestPanelsHistoricalReviewUpgrade/acp-key"
+    ],
+    "reason": "The drained synthetic legacy ACP uniqueness constraint is explicitly upgraded twice. Compares historical fields including unknown delivery and cleanup, checks foreign keys, and inserts two distinct member requests in the original run and round."
+  },
+  {
+    "python_id": "test_joint_review.JointACPTests.test_two_acp_members_share_real_round_but_not_requests",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsACPRequestsShareRoundAndUnknownDeliveryFences/unknown=false"
+    ],
+    "reason": "Two synthetic ACP member launches go through the Go journal with distinct request and launch IDs at real round one. The panel completes and the scoped status shows the second member. No external ACP bridge is started."
+  },
+  {
+    "python_id": "test_joint_review.JointACPTests.test_unknown_acp_outcome_blocks_next_member_resume_and_edit",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsACPRequestsShareRoundAndUnknownDeliveryFences/unknown=true"
+    ],
+    "reason": "A synthetic ACP receipt with unknown delivery and verified cleanup aborts before the second member. The normal app resume and CLI member edit retain ACPX_DELIVERY_UNKNOWN and no panel verdict is published."
   },
   {
     "python_id": "test_joint_review.JointAggregationTests.test_all_1024_findings_survive_and_ids_are_stable",
@@ -266,6 +1057,187 @@
     "reason": "The bound panel records both independent reviewers after one blocks, retains the block, and avoids a worker repair."
   },
   {
+    "python_id": "test_joint_review.JointExecutionTests.test_checks_only_and_parent_product_gate_share_approval_requirements",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsChecksOnlyAndWorkflowApprovalShareEvidence/single",
+      "internal/integrationtests::TestPanelsChecksOnlyAndWorkflowApprovalShareEvidence/ordinary"
+    ],
+    "reason": "Checks-only reuses an approval from a different completed run. Both the Go workflow product gate and later recheck reject an invalidated single run or a panel with a deleted member."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_crash_history_not_approved_and_resume_restarts_all_members",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsInterruptedReviewRequiresRecoveryAndRestartsAllTurns/ordinary"
+    ],
+    "reason": "Simulated owner death after one saved turn leaves incomplete public history and no approval. STOP and resume preserve uncertainty until the operator records evidence. Fresh resume runs both members without their old sessions."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_errors_stop_next_member_and_preserve_partial_evidence",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/TIMEOUT",
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/INVALID_PROTOCOL",
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/ACPX_DELIVERY_UNKNOWN",
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/CLEANUP_BLOCKED"
+    ],
+    "reason": "All four failure conditions stop before the third reviewer, keep the first member's receipt, and publish neither an aggregate nor a verdict for the failing or skipped member."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_format_retry_is_member_local_and_session_collision_blocks",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsRepairSessionAndLocalFormatRetry/format-and-collision"
+    ],
+    "reason": "An invalid initial review gets member-local feedback and a distinct runtime directory. A shared native session on the next member blocks with SESSION_MISMATCH while fresh-only requests omit resume IDs."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_frozen_design_documents_and_public_redaction",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsFrozenDesignAndPublicRedaction"
+    ],
+    "reason": "Real Git-frozen README evidence reaches both reviewers. A CLI member finding page preserves the receipt while scrubbing synthetic runtime paths, a bearer token and the member's private session."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_large_feedback_pauses_without_loss_or_second_worker",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsLargeFeedbackRetainsAllPagedFindings"
+    ],
+    "reason": "A two-member panel emits 256 distinct bounded findings. Excess combined feedback blocks the task with one worker. REST pages of seven preserve every durable ID exactly once."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_mutation_and_stop_revoke_approval",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/MUTATION_VIOLATION",
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/STOPPED"
+    ],
+    "reason": "Mutation with unvalidated result or a STOP with witnessed reviewer exit blocks approval before any later member and keeps the failing member's verdict private."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_owner_fence_and_config_edit_during_review",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewEditRevisionAndOwnerFences/owner"
+    ],
+    "reason": "A real CLI edit is BUSY under the live review lease. After synthetic PID birth identity drift, the stale owner cannot settle a review, publish approval or launch another member."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_partial_recheck_cannot_reuse_prior_approved_group",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsInterruptedReviewRequiresRecoveryAndRestartsAllTurns/recheck"
+    ],
+    "reason": "Crash after one approval of a newer full recheck makes the latest group incomplete. The old approved group stays historical. Checks-only is fenced until reconciliation and then blocks with REVIEW_REQUIRED without running a reviewer."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_recheck_checks_only_config_product_and_completed_run_gates",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsRecheckRejectsStaleConfigurationProductAndRun"
+    ],
+    "reason": "Initial checks-only succeeds. Unqualified member edits fail and valid edits revoke approval. Fresh review runs both members. A failed source run and a separately changed checkout each stop later approval reuse."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_revision_fences_edit_and_revalidates_full_member_configuration",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewEditRevisionAndOwnerFences/revision"
+    ],
+    "reason": "A stale task revision returns BUSY in SQLite. A CLI member edit with an invalid ACP model returns INVALID_SPEC and leaves the frozen panel configuration intact."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_rework_runs_entire_panel_and_keeps_round_session_identity",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsRepairSessionAndLocalFormatRetry/repair"
+    ],
+    "reason": "Both members run again after worker repair, with their own session and shared/private checklist binding. Prior findings are blind in round one, available during repair and in round two. Four distinct runtime directories and both review groups are retained."
+  },
+  {
+    "python_id": "test_joint_review.JointExecutionTests.test_stop_between_members_prevents_next_launch",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewFailureStopAndMutation/stop-between"
+    ],
+    "reason": "STOP is inserted after saving the first receipt. The task stops with one member invocation, remaining members not_run and a null aggregate verdict."
+  },
+  {
+    "python_id": "test_joint_review_service.JointServiceTests.test_cross_review_discovery_and_service_pair_validation",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewDiscoveryAndSpecAdmission"
+    ],
+    "reason": "Public REST OpenAPI and MCP tools/list advertise boolean opt-in, the paired AGY/Codex constraint and review section names. Transport validation accepts a missing legacy member timeout and rejects a same-kind cross pair before task/worktree creation or launch."
+  },
+  {
+    "python_id": "test_joint_review_service.JointServiceTests.test_group_lookup_cannot_cross_tasks_and_legacy_remains_readable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestReviewServiceLegacyFindingsAndGroupTaskFence"
+    ],
+    "reason": "A group reference for another task returns NOT_FOUND. Legacy results preserve exact total, the review ID and linked finding evidence without publishing the retained session ID."
+  },
+  {
+    "python_id": "test_joint_review_service.JointServiceTests.test_history_uses_same_read_scope_repo_binding_and_integer_bounds",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestReviewHistoryTransportScopeAndBounds"
+    ],
+    "reason": "Both authenticated transports require read scope and the bound repository. Verify the OpenAPI route, empty history array and rejection of invalid limits, signed cursor overflow, unsupported section/reference combinations and invalid member IDs."
+  },
+  {
+    "python_id": "test_joint_review_service.JointServiceTests.test_nested_member_schema_and_invalid_legacy_values",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsReviewDiscoveryAndSpecAdmission"
+    ],
+    "reason": "REST and MCP publish the nested member bounds and allowed fields for validate/submit. Both member positions reject null, boolean, negative, string and lexical floating timeout values through the actual MCP boundary without worktree or launcher effects."
+  },
+  {
+    "python_id": "test_joint_review_service.JointServiceTests.test_optional_member_metadata_and_panel_replay",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestReviewServicePanelSubmissionReplayAndTimeoutMetadata"
+    ],
+    "reason": "REST submit and MCP replay preserve the full authorized receipt and create one worktree/launch. Preview distinguishes unspecified from spec timeout provenance. A new intent starts a separate task."
+  },
+  {
+    "python_id": "test_joint_review_service.JointServiceTests.test_scoped_cross_review_receipts_on_service",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsBlindExchangeHistoryAndScope"
+    ],
+    "reason": "The real executor persists response receipts. Authenticated REST and MCP retrieve the same member's response and correct peer finding, and a reader scoped to another repository receives NOT_FOUND from both paths."
+  },
+  {
+    "python_id": "test_mcp_spec.MCPAdmissionTests.test_completed_replay_collision_reauthorization",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceCompletedSubmitReplay"
+    ],
+    "reason": "An omitted timeout validates without an implicit deadline. REST submission then MCP replay after reopening the ledger returns the same receipt with Git normalization disabled. Explicit timeout conflicts, repository grant revocation denies lookup, alias rebinding conflicts and the frozen task, effect counts and request rows stay stable."
+  },
+  {
+    "python_id": "test_mcp_spec.MCPAdmissionTests.test_dsh_validate_rejects_offline_network_policy",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPValidationBeforeEffects/offline_dsh"
+    ],
+    "reason": "MCP tools/call rejects an explicitly offline DSH worker with UNSUPPORTED_CAPABILITY without creating a task, worktree or request entry or reaching the launcher; synthetic Git resolution is the only external boundary."
+  },
+  {
+    "python_id": "test_mcp_spec.MCPAdmissionTests.test_explicit_submit_stop_resume_uses_frozen_spec_without_override",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPStopResumeFrozenTimeout"
+    ],
+    "reason": "MCP submits and then stops and resumes twice. Per-run timeout and provenance show override 300 then frozen 120 in status run_history, execution deadlines stay null, the frozen document and digest are unchanged, and REST replay retains each receipt without relaunch."
+  },
+  {
     "python_id": "test_mcp_spec.MCPAdmissionTests.test_invalid_legacy_values_never_reserve_or_spawn",
     "status": "added-go",
     "targets": [
@@ -274,12 +1246,44 @@
     "reason": "MCP validate and submit reject invalid worker and reviewer timeout types/ranges, keep diagnostic output free of synthetic credentials, and leave the journal, tasks, worktrees and launch counts untouched. Reusing the key for a valid submission creates one checkout and one run."
   },
   {
+    "python_id": "test_mcp_spec.MCPAdmissionTests.test_legacy_unresolved_replay_keeps_reserved_task_and_digest",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceUnresolvedSubmitReplay"
+    ],
+    "reason": "A fixture fails at the first worktree creation before any task exists. MCP reports unresolved with the reserved task ID and a public diagnostic; the reopened journal replays without Git normalization or another worktree, keeps its task ID and digest, and conflicts on a changed timeout."
+  },
+  {
+    "python_id": "test_mcp_spec.MCPAdmissionTests.test_optional_choices_manual_acceptance_and_full_inline_fields",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPValidationEffectiveSettings/manual_defaults_and_full_inline"
+    ],
+    "reason": "MCP validates manual acceptance without checks and default agent/sandbox, then explicit settings for each non-DSH worker, including reviewer, permissions, model fallback input, worktree and guardrails. The effective worker and reviewer timeout provenance are public and validation leaves no durable effect."
+  },
+  {
     "python_id": "test_mcp_spec.MCPAdmissionTests.test_other_required_fields_and_inline_security_still_apply",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestMCPInlineAdmissionBeforeEffects/required_fields_and_authority"
     ],
     "reason": "Individually removes each of the four worker contract fields, then submits an absolute repo and a writable root. MCP gateway errors preserve an empty request journal, task table and zero checkout/launch counts."
+  },
+  {
+    "python_id": "test_mcp_spec.MCPAdmissionTests.test_validate_effective_settings_boundaries_optional_reviewer_and_no_effect",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPValidationEffectiveSettings/explicit_timeouts"
+    ],
+    "reason": "Real MCP validates worker timeouts 0, 7201 and 86400 with absent and explicit reviewers, public effective worker/sandbox and timeout provenance, null deadline, alias only and no source mutation, journal, task, worktree or launch."
+  },
+  {
+    "python_id": "test_mcp_spec.SchemaTests.test_complete_nested_schema_and_legacy_metadata",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceNestedRequestSchema"
+    ],
+    "reason": "Authenticated tools/list and OpenAPI expose standalone and parent/child schema constraints. Assertions cover exact required/optional fields, enums, manual/command limits, deny-extra roots, commit defaults, guardrails, reviewer, equal deprecated timeout metadata with no default, and optional resume timeout."
   },
   {
     "python_id": "test_native_codex_evidence.NativeEvidenceTests.test_approval_failure_is_not_success",
@@ -346,6 +1350,30 @@
     "reason": "The Python qualification script refuses a validation manifest that omits hashes for its required native evidence files."
   },
   {
+    "python_id": "test_notification_delivery.NotificationDeliveryTests.test_changed_payload_or_origin_rejects_begin_and_late_receipts",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestObserverNoticeBindingRejectsChanges"
+    ],
+    "reason": "Mutating the claimed body, target, or task origin rejects Begin. Restoring the original binding allows Begin. Mutating the same field afterward rejects the receipt through a reopened SQLite store and preserves the unknown attempt without a receipt."
+  },
+  {
+    "python_id": "test_notification_delivery.NotificationDeliveryTests.test_competing_claims_and_conflicting_receipts_settle_only_one_attempt",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestObserverCompetingClaimsAndReceipts"
+    ],
+    "reason": "Two connections race for one claim and later race with different receipt IDs. Only one candidate wins each race. Expiry rotates the claim, stale or foreign receipts and invalid dispositions fail, and a case-normalized replay of the winning receipt leaves the row unchanged."
+  },
+  {
+    "python_id": "test_notification_delivery.NotificationDeliveryTests.test_each_kind_recovers_expired_claim_and_keeps_begun_attempt_unknown_after_restart",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestObserverExpiredClaimsRecoverAcrossRestarts"
+    ],
+    "reason": "Completion, failure, question, watchdog and parent completion each keep the unexpired claim private, reject an expired Begin, recover on a fresh Observer over reopened SQLite, and invoke the synthetic sender once after the durable unknown transition. A further restart neither sends nor claims the unknown row."
+  },
+  {
     "python_id": "test_notification_delivery.NotificationDeliveryTests.test_each_kind_settles_valid_queue_receipt_and_leaves_unconfirmed_send_unknown",
     "status": "added-go",
     "targets": [
@@ -361,6 +1389,15 @@
       "internal/integrationtests::TestC09OutboxEffectFaultMatrix/parent_task_completion/success"
     ],
     "reason": "For each of the five baseline notice kinds the synthetic queue is called once. The valid uppercase receipt is stored in normalized form, while an unrecognized response leaves an unknown attempt without a receipt or a resend candidate after reopen."
+  },
+  {
+    "python_id": "test_notification_delivery.NotificationDeliveryTests.test_explicit_upgrade_and_rollback_quarantine_legacy_and_keep_started_history",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestObserverSchemaQuarantineAndAttemptHistory",
+      "internal/integrationtests::TestC11CLIUpgradeRetainsNotificationHistory"
+    ],
+    "reason": "On a synthetic schema-5 database without delivery_json, CLI migration is explicit and fenced by drain and the Observer lock. Pending, claimed and late legacy writes are quarantined. Sent and unknown evidence survives, rollback fences a late Finish and preserves the started attempt, and re-upgrade leaves no notices eligible for replay."
   },
   {
     "python_id": "test_notification_delivery.NotificationDeliveryTests.test_parent_stop_committed_during_product_observation_prevents_begin",
@@ -402,12 +1439,173 @@
     "reason": "An unconfirmed send makes a synthetic watchdog notice unknown. The persisted alert projects unknown after reopen and keeps that state when the sampler submits a later observation with stale pending delivery state."
   },
   {
+    "python_id": "test_observer_and_watchdog.ObserverAndWatchdogTests.test_child_tasks_are_sampled_and_retired_workflows_are_excluded",
+    "status": "added-go",
+    "targets": [
+      "internal/observer::TestObserverSamplesChildAndSkipsRetiredWorkflow"
+    ],
+    "reason": "The production sampler reads and saves the active child in the same inventory pass that skips the retired workflow before reading its runs."
+  },
+  {
+    "python_id": "test_observer_and_watchdog.ObserverAndWatchdogTests.test_observer_daemon_start_status_and_stop",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestObserverDaemonStartStatusStop"
+    ],
+    "reason": "A real CLI subprocess starts the Observer against explicitly initialized private SQLite databases. Separate status and stop commands verify the published PID and process birth, teardown, and a distinct identity on restart. The private CODEX_HOME has no session records."
+  },
+  {
+    "python_id": "test_observer_and_watchdog.ObserverAndWatchdogTests.test_one_parent_observation_error_does_not_block_next_notice",
+    "status": "added-go",
+    "targets": [
+      "internal/observer::TestObserverParentReadFailureReleasesClaimAndContinues"
+    ],
+    "reason": "The Go dispatch loop releases the parent claim to pending after a synthetic authority observation error. Only the next standalone row is begun and sent, and its receipt settles that row in the same pass."
+  },
+  {
+    "python_id": "test_observer_and_watchdog.ObserverAndWatchdogTests.test_p0_2_observer_dispatches_watchdog_and_completion_without_blocking",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestObserverDispatchesCompletionAndWatchdogWithPublicRedaction",
+      "cmd/ato::TestObserverDaemonStartStatusStop"
+    ],
+    "reason": "Completion and watchdog share a synthetic target and both settle without a pending row. A subsequent ambiguous watchdog send stays unknown, while REST exposes a fixed reason and hides target, body and queue receipt. The daemon then reads a real synthetic settings file and records a muted watchdog for that repository before contacting a target or recording a receipt."
+  },
+  {
+    "python_id": "test_observer_and_watchdog.ObserverAndWatchdogTests.test_sampler_collects_real_task_and_caches_settled_terminal_tasks",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestObserverSamplesSQLiteAndCachesSettledTask"
+    ],
+    "reason": "The live Go sampler reads a synthetic settled task and run through SQLite, persists its observation, and skips deep reads on later ticks. The production DTO still projects settled with no sample error one hour later."
+  },
+  {
+    "python_id": "test_observer_and_watchdog.ObserverAndWatchdogTests.test_watchdog_reduce_sample_alerts_diff_error_and_baseline",
+    "status": "added-go",
+    "targets": [
+      "internal/observer::TestObserverDiffErrorRetryAlertAndHistoricalBaseline",
+      "internal/observer::TestAlertReductionPreservesHistory"
+    ],
+    "reason": "A synthetic diff failure preserves the sample and the immediate retry alert. Execution uncertainty alerts only on the second sample. A historical blocked task emits one baseline-only alert and no notice. Also checks the baseline disposition and prior alert identity across repeated evidence."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ExecutionPolicyTests.test_acpx_review_receipt_wait_after_dispatch_has_no_wall_clock_limit",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestObserverACPReviewWaitsPastOldDeadlines"
+    ],
+    "reason": "A fake bridge drives the real Go exchange after acknowledged dispatch across virtual times 601, 3601, 7201 and 86401 seconds. The start frame omits timeout_ms, activity bursts are accepted, and the correlated receipt is recorded once before done."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ExecutionPolicyTests.test_both_subprocess_input_modes_can_exceed_old_deadlines_and_stop",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestObserverSubprocessExecutionOutlivesLegacyDurations",
+      "internal/platform::TestObserverSubprocessPromptModesAndStop"
+    ],
+    "reason": "A synthetic executor verifies that argv and stdin paths receive no execution deadline and can complete or honor STOP at 86401 virtual seconds. Real local shell fixtures separately exercise both input modes, repeated STOP polls, process registration, normal exit and group cleanup on STOP without a provider."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ExecutionPolicyTests.test_native_late_ack_and_correlated_terminal_have_no_execution_deadline",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestObserverNativeTurnDeadlinePolicy/late-terminal",
+      "internal/provider::TestAppServerTerminalBeforeReply"
+    ],
+    "reason": "The real app-server adapter receives the turn acknowledgement at 7201 virtual seconds, ignores a foreign-thread terminal, then consumes a correlated terminal and structured final at 86401 seconds. The preexisting fixture also checks correlated terminal arrival before the start reply."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ExecutionPolicyTests.test_native_stop_keeps_a_short_interrupt_deadline",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestObserverNativeTurnDeadlinePolicy/confirmed-stop",
+      "internal/provider::TestObserverNativeTurnDeadlinePolicy/unconfirmed-stop"
+    ],
+    "reason": "A synthetic app-server gets one correlated interrupt after STOP on a turn already older than two hours. A terminal within the three-second stop window returns STOPPED. A silent peer exhausts that window and leaves terminal evidence unverified."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ObservationPolicyTests.test_confirmed_owner_loss_retains_uncertainty_and_deduplication",
+    "status": "added-go",
+    "targets": [
+      "internal/observer::TestObserverOwnerLossStaysUnknownAcrossRestart",
+      "internal/integrationtests::TestC09OutboxEffectFaultMatrix/watchdog/send"
+    ],
+    "reason": "Consecutive absent-owner samples produce one execution-unverified alert. Restart retains the alert and unknown notice without duplicating it. The public observation says exited but leaves execution unverified and the run unchanged. The SQLite fault matrix independently checks durable unknown delivery and stale-sample projection."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ObservationPolicyTests.test_observer_stop_and_restart_only_qualify_current_samples",
+    "status": "added-go",
+    "targets": [
+      "internal/presentation::TestObserverStopAndRestartQualifyOnlyCurrentSamples",
+      "cmd/ato::TestObserverDaemonStartStatusStop"
+    ],
+    "reason": "The local projection qualifies the running Observer's sample, preserves it as last_sample when stopped, rejects currentness across a distinct Observer start, and qualifies a new sample only after its instance matches. The CLI test exercises the host process lifecycle."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ObservationPolicyTests.test_quiet_ticks_and_restart_leave_execution_alone",
+    "status": "added-go",
+    "targets": [
+      "internal/observer::TestObserverQuietDayAndRestartAreReadOnly",
+      "internal/integrationtests::TestC06RequestAndObserverHaveSeparateLifetimes"
+    ],
+    "reason": "A day of virtual quiet ticks adds observed time without alerting or stopping the run, duplicate timestamps do not write, and a restarted Observer recognizes new output as progress. The independent SQLite/REST lifetime test preserves the live run after request cancellation and Observer stop."
+  },
+  {
     "python_id": "test_observer_execution_policy.ObservationPolicyTests.test_unknown_watchdog_send_is_not_repeated_after_restart",
     "status": "existing-go",
     "targets": [
       "internal/integrationtests::TestC09OutboxEffectFaultMatrix/watchdog/send"
     ],
     "reason": "An unconfirmed queue send leaves a watchdog notice unknown after exactly one invocation; reopening the SQLite store finds no dispatchable notification."
+  },
+  {
+    "python_id": "test_observer_execution_policy.ObservationPolicyTests.test_verification_owner_loss_uses_existing_unknown_dispatch_gate",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestObserverUnfinishedVerificationFencesNextRun"
+    ],
+    "reason": "The real OpenCheckDispatch transaction writes one bound open event. A synthetic loss before settlement leaves no check receipt across reopen. Even after marking the dead run settled, the idleness and next-run gates retain EXECUTION_UNKNOWN and preserve the single run."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_adapter_errors_preserve_details_session_and_redact",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestRuntimeReviewAdapterKeepsFieldDetailAndSession"
+    ],
+    "reason": "Runs all three review adapters with valid transport envelopes and malformed receipts. Invalid lines return a field-specific diagnostic and preserve a valid session, malformed outputs produce safe detail, and the synthetic credential is absent."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_atomic_startup_cannot_resurrect_stopped_or_settled_runs",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeAtomicStartupFences",
+      "internal/integrationtests::TestC05LaunchIntentCrashWindows"
+    ],
+    "reason": "Tests wrong PID and birth, single executable claim, rejection after STOP and active-run replacement, and preserved historical run ownership and outcome. Launch-intent fixtures also prove repeated observation does not grant a second execution claim."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_background_parent_does_not_overwrite_fast_exit",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeBackgroundGroups/fast"
+    ],
+    "reason": "A real detached fixture settles quickly. Late launcher registration with the original token and process identity is rejected, keeping the settled completed run."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_exhausted_review_records_actionable_detail",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeReviewRetryTripwiresAndExhaustedDetail/exhausted"
+    ],
+    "reason": "After three format failures in one review round, persists INVALID_PROTOCOL and a review_failed event with the redacted field-level diagnostic. The current status exposes the same actionable next step."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_format_repairs_do_not_consume_worker_attempts_or_review_rounds",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeReviewFormatRepair"
+    ],
+    "reason": "A format failure precedes both requested changes and eventual approval. Exactly two worker attempts and two settled review rounds cover all four reviewer invocations."
   },
   {
     "python_id": "test_p0_regressions.IsolatedRegressionTests.test_guardrails_see_files_beyond_public_limit",
@@ -427,12 +1625,44 @@
     "reason": "Host verification uses the actual process executor to invoke an absent tool and persists a failed receipt with an invocation diagnostic. The same error after gate spawn preserves unknown cleanup."
   },
   {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_retention_preserves_real_submodule",
+    "status": "added-go",
+    "targets": [
+      "internal/gitops::TestRuntimeRetainsInitializedAndMissingGitlink"
+    ],
+    "reason": "Uses a local file-only submodule, modifies the task product, and checks that the retained commit records the exact gitlink both with and without the submodule checkout on disk."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_review_override_tripwire_stop_and_redaction_survive_retries",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeReviewRetryTripwiresAndExhaustedDetail"
+    ],
+    "reason": "The task override checklist feeds the review package. A mutation with malformed protocol blocks after one review invocation; persisted STOP before review prevents dispatch; failure feedback and retained guidance scrub the synthetic secret."
+  },
+  {
+    "python_id": "test_p0_regressions.IsolatedRegressionTests.test_review_retries_format_without_reimplementing_product",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeReviewFormatRepair"
+    ],
+    "reason": "Format retries keep the same worktree, product, round and execution hooks, carry the prior validation detail, and reuse the failure session only in resume_if_supported. Corrected request_changes and approve both settle."
+  },
+  {
     "python_id": "test_p0_regressions.PathGuardRegressionTests.test_symlink_dotdot_case_sensitive_names_and_internal_links",
     "status": "added-go",
     "targets": [
       "internal/provider::TestEmbeddedPiGuardResolvesSymlinksBeforeParentSegments"
     ],
     "reason": "Executes the embedded production Pi guard under Node against a private directory containing relative, absolute, looping and out-of-root symlinks. Checks dot-dot order, case-insensitive reserved names, allowed internal paths, and rejection under read-only policy."
+  },
+  {
+    "python_id": "test_p0_regressions.ReceiptValidationTests.test_schema_constraints_and_validator_details",
+    "status": "added-go",
+    "targets": [
+      "internal/contract::TestRuntimeReviewSchemaAndFieldDiagnostics"
+    ],
+    "reason": "Checks schema enums, finding token and line patterns, length bounds, individual invalid field paths, duplicate IDs, verdict rules, list item paths and Unicode character-count limits."
   },
   {
     "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_install_sh_syntax_decoy_defense_and_editable_install",
@@ -457,6 +1687,16 @@
       "internal/provider::TestPiEmbeddedPathGuard"
     ],
     "reason": "Executes the Go-distributed Pi guard with Node and checks workspace-relative and absolute reads, read-only writes, protected names, case folding, and parent traversal."
+  },
+  {
+    "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_pi_sandbox_tools_read_only_vs_workspace_write",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestProviderMigrationCursorWorkspaceAndPiModes/pi/read-only",
+      "internal/provider::TestProviderMigrationCursorWorkspaceAndPiModes/pi/workspace-write",
+      "internal/platform::TestProviderMigrationProviderSandboxPolicies"
+    ],
+    "reason": "The ordinary Pi worker path chooses read/grep/find/ls versus those tools plus edit/write, sets the mode for the embedded guard, and hands the matching policy to the outer sandbox. Generated worktree write-denial and workspace grants are asserted separately."
   },
   {
     "python_id": "test_pi_and_install.PiWorkerAndInstallTests.test_pi_worker_auth_blocked",
@@ -523,6 +1763,35 @@
     "reason": "The retained Python check_ipc.py helper, also embedded by Go's Darwin PostgreSQL fixture, rechecks creator identity before removal and withholds ipcrm if that witness changes."
   },
   {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_background_stop_kills_worker_reviewer_and_check_groups",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeBackgroundGroups/worker",
+      "cmd/ato::TestRuntimeBackgroundGroups/reviewer",
+      "cmd/ato::TestRuntimeBackgroundGroups/check"
+    ],
+    "reason": "Each synthetic stage runs as a registered separate child group with a TERM-resistant descendant. Real CLI STOP cleans both identities and clears child evidence only after cleanup. Worker termination remains EXECUTION_UNKNOWN with recovery and verification stops settle STOPPED."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_cleanup_failure_keeps_record_and_fails_closed",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeChildReleasedOnlyAfterCleanupProof/unverified",
+      "internal/integrationtests::TestC07StopPreservesUnprovenCleanup"
+    ],
+    "reason": "Injected group cleanup failure returns CLEANUP_BLOCKED and leaves the durable child identity and unsettled run. The STOP-side test separately asserts that a failed inspection does not signal an unverified group."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_exit_probe_and_cleanup_precede_release_of_child_record",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeChildReleasedOnlyAfterCleanupProof/clean",
+      "internal/platform::TestRuntimeProcessIdentityAndUnreapedExit",
+      "internal/platform::TestWaitSweepsUnreapedLeaderGroup"
+    ],
+    "reason": "Tests registration, inspection and cleanup ordering against the durable registry. Platform fixtures show the exit probe leaves the zombie unreaped, and sweep real descendants before releasing the owning process."
+  },
+  {
     "python_id": "test_process_regressions.SubprocessRegressions.test_large_stdin_consumed_ignored_exited_and_timed_out",
     "status": "added-go",
     "targets": [
@@ -534,12 +1803,28 @@
     "reason": "Exercises consuming, ignoring and exiting early with 256 KiB stdin, plus a context deadline. Checks exit/timeout, registration and absence of surviving process-group members."
   },
   {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_mixed_panel_stops_live_executor_after_closed_acpx_member",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeStopRechecksChildAndPreservesRecheckOwner/closed_acp"
+    ],
+    "reason": "Seeds a closed and verified ACP receipt in a mixed panel. STOP addresses the live executor identity only and settles the run, with no attempt to stop the finished ACP member."
+  },
+  {
     "python_id": "test_process_regressions.SubprocessRegressions.test_normal_exit_sweeps_lingering_descendants",
     "status": "existing-go",
     "targets": [
       "internal/platform::TestWaitSweepsUnreapedLeaderGroup"
     ],
     "reason": "An isolated leader exits normally with a live TERM-resistant descendant. Go confirms normal exit, preserved stdout, and an empty process group after cleanup."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_sigterm_gracefully_cleans_child_group",
+    "status": "added-go",
+    "targets": [
+      "cmd/ato::TestRuntimeBackgroundGroups/sigterm"
+    ],
+    "reason": "Delivers SIGTERM to the real detached executor after the batch worker and descendant register. The executor records STOP, cleans the separate group and preserves execution uncertainty and recovery evidence."
   },
   {
     "python_id": "test_process_regressions.SubprocessRegressions.test_stop_callback_exception_and_interrupt_always_cleanup",
@@ -551,12 +1836,152 @@
     "reason": "Injects an error from the STOP callback after launch and separately interrupts a live process via context expiry. Both paths verify that the registered process group has no members; the injected cause remains observable."
   },
   {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_stop_pid_group_fails_closed_without_process_evidence",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestRuntimeGroupSurvivorsNeedIdentityEvidence/reaped_leader",
+      "internal/platform::TestReusedGroupIdentityIsNeverSignaled",
+      "internal/integrationtests::TestC07StopPreservesUnprovenCleanup"
+    ],
+    "reason": "An unwitnessed survivor group and a reused leader birth cannot be signaled. An injected inspection permission failure yields a blocked task without calling the group-signaling port."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_stop_preserves_recheck_owner_after_cooperative_settlement",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeStopRechecksChildAndPreservesRecheckOwner/settled"
+    ],
+    "reason": "A simulated recheck owner settles during the cooperative wait. STOP re-reads the settled run and never signals that executor."
+  },
+  {
+    "python_id": "test_process_regressions.SubprocessRegressions.test_stop_rechecks_late_child_and_fails_closed",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeStopRechecksChildAndPreservesRecheckOwner/late",
+      "internal/integrationtests::TestRuntimeStopRechecksChildAndPreservesRecheckOwner/unproven"
+    ],
+    "reason": "Injects a child change during executor shutdown. The original child, executor and newly read child are addressed in order. An unprovable cleanup leaves the original child recorded and reports an unknown effect."
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_changed_failure_tree_resets_consecutive_streak",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailureTracks/changed-failure-tree"
+    ],
+    "reason": "第 3 次工作树内容变化使相同 worker 故障的连续计数重置。第 5 次才暂停，修复提示核对变化后的当轮无旧重复告警。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_cli_reviewer_default",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryCLIReviewerDefault"
+    ],
+    "reason": "经真实本地 CLI 添加默认 Codex reviewer，CLI 回执和 SQLite 配置都绑定 10 轮上限。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_configured_no_progress_limit_one_pauses_on_first_repeat",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailureTracks/first-repeat"
+    ],
+    "reason": "配置 max_no_progress_rounds 为 1，重复执行故障在第 2 次落盘暂停，持久计数和上限均为 1。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_execution_failures_use_independent_cap",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailureTracks/execution-cap",
+      "internal/observer::TestRetryWatchdogClassifiesFailureTracks"
+    ],
+    "reason": "三个不同执行失败达到独立 cap，阶段与 review 计数保持区分，真实 Observer 分类函数核对重试告警和 execution_failure。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_five_progressing_reworks_complete_beyond_worker_attempt_cap",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryReviewAndVerificationBudgets/five-reworks"
+    ],
+    "reason": "六次 worker/check/reviewer 通过实际任务执行，五次不同 blocker 未耗尽两次 worker 失败预算。每轮仍携带冻结检查及之前的 findings，最终完成且阶段保留 5 次 rework。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_identical_checks_pause_with_product_before_repair_cap",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailureTracks/identical-checks"
+    ],
+    "reason": "相同产品上的独立检查失败，在 4 次预算前第 3 轮暂停，保留产品，消耗验证预算，执行失败计数仍为零。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_identical_execution_failures_pause",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailureTracks/identical-execution"
+    ],
+    "reason": "无产品变化的相同 worker 故障在第 3 轮暂停，持久阶段记录 execution_failure，并且当轮提示携带重复告警。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_identical_guardrails_pause",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailureTracks/identical-guardrails"
+    ],
+    "reason": "同一个保护文件的重复改动触发 guardrail 连续暂停。无 worker 执行故障或检查回执，未封存违规产品。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_resolving_one_blocker_resets_review_streak",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryReviewAndVerificationBudgets/blocker-resolved"
+    ],
+    "reason": "reviewer 先重复 A/B，再移除 A 并重复 B，逐轮检查 streak 0/0/1/0/1。最终完成时进度为 true，重复告警与事项清空。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_review_and_execution_budgets_are_independent_when_interleaved",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryReviewAndVerificationBudgets/interleaved-failures"
+    ],
+    "reason": "三轮 reviewer 请求修复夹在三次不同 worker 失败之间。执行 cap 在第 6 次 worker 落盘，两个计数均为 3。"
+  },
+  {
     "python_id": "test_retry_tracks.RetryTracksTests.test_spec_limits_and_optional_hash_compatibility",
     "status": "added-go",
     "targets": [
       "internal/contract::TestReviewAndNoProgressLimitsBindOnlyExplicitFields"
     ],
     "reason": "For review rounds and no-progress limits, exercises both inclusive boundaries, wrong JSON types and out-of-range values. Omitted no-progress limit stays absent; explicit limits alter the digest."
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_unresolved_review_blockers_warn_then_pause_despite_tree_changes",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryPersistentReviewBlockersAcrossProductChanges"
+    ],
+    "reason": "工作树、finding ID、标题大小写和空白变更时按路径、类别、规范标题匹配。新增 blocker 不消除旧 blocker。第三轮暂停，核对 worker 告警、规范化事项、已保留产品、settled run 和持久通知。"
+  },
+  {
+    "python_id": "test_retry_tracks.RetryTracksTests.test_verification_budget_resets_after_passing_before_each_review",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryReviewAndVerificationBudgets/verification-reset"
+    ],
+    "reason": "两次验证失败预算下交替失败/通过独立检查，三个 review 轮各自见到已重置的验证计数，六次 worker 后完成。"
+  },
+  {
+    "python_id": "test_retry_tracks.WatchdogTrackTests.test_classification_and_legacy_fallback",
+    "status": "added-go",
+    "targets": [
+      "internal/observer::TestRetryWatchdogClassifiesFailureTracks"
+    ],
+    "reason": "直接执行 Observer 的 collect/reduceAlerts，覆盖旧 worker step 次数回退、健康 review、检查修复、不同 blocked 原因和已完成/STOP 不发执行重试告警。"
+  },
+  {
+    "python_id": "test_retry_tracks.WatchdogTrackTests.test_settled_terminal_public_status_ignores_age_but_requires_matching_clean_sample",
+    "status": "added-go",
+    "targets": [
+      "internal/presentation::TestRetryTerminalWatchdogNeedsMatchingCleanSample"
+    ],
+    "reason": "公开 watchdog 投影逐项核对匹配的新旧 terminal 采样、采样错误、revision 或 terminal 状态不匹配、活动告警和待发送告警。"
   },
   {
     "python_id": "test_reviewer_and_inbox.ReviewerAndInboxTests.test_reviewer_mutation_tripwire_blocks_dirty_reviewer",
@@ -573,6 +1998,79 @@
       "internal/integrationtests::TestReviewExecutorRepairAndApprove"
     ],
     "reason": "Real isolated checkout and SQLite run execute two worker/Claude reviewer rounds, pass prior findings into rework and publish a completed run with a durable final Claude approval."
+  },
+  {
+    "python_id": "test_reviewer_and_inbox.ReviewerAndInboxTests.test_worker_needs_input_inbox_answer_and_resume",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestPanelsWorkerQuestionAnswerAndResume"
+    ],
+    "reason": "A synthetic worker pauses with a real durable question. CLI inbox and answer work by request ID, reject premature resume and a conflicting answer, pass the retained answer to the resumed worker, and expose the updated Codex reviewer binding."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_drain_survives_reopening_state_and_preserves_stop_and_run_claim",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeDrainReopensAndBlocksAdmissionButKeepsStop",
+      "internal/integrationtests::TestC18ReportingVersionPreservesHistoricalOwner"
+    ],
+    "reason": "Reloads drain and the original run owner from a new SQLite connection, rejects wrong or duplicate claims and new admission, allows STOP and then reopens admission. Historical owner evidence remains distinct from the reporting runtime."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_native_peer_late_rejected_and_unknown_ack_are_distinct",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/late",
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/reject",
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/ack_unknown"
+    ],
+    "reason": "Runs the shared Python stdio peer against the production Go adapter, with no offer after an early terminal and distinct rejected and unknown receipts. The fixture requires Python 3 and local process introspection."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_native_peer_refuses_unsafe_policy_and_disconnect_is_unknown",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/unsafe",
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/unsupported",
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/disconnect",
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/interrupt",
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/interrupt_unknown"
+    ],
+    "reason": "The shared Python stdio peer verifies that unsafe sandbox and unsupported RPC fail before proven execution, stream loss and unconfirmed interrupt preserve uncertainty, and confirmed interrupt records terminal STOPPED. All started peers are cleaned up. Requires Python 3 and local process introspection."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_native_peer_terminal_steer_and_duplicate_usage",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestRuntimeAppServerSyntheticPeer/steer",
+      "internal/integrationtests::TestMixedCumulativeAndDeltaUsageWithRetries"
+    ],
+    "reason": "The shared Python peer emits duplicate cumulative usage, acknowledges one bound steer, and supplies terminal completion. The adapter produces a stable usage event identity and the storage regression verifies deduplication. The peer requires Python 3 and local process introspection."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_node_grants_bind_live_input_to_epoch_and_delivery_is_single_offer",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeLiveGrantReplacementFencesOldOffer",
+      "internal/integrationtests::TestC08NativeAckDoesNotCoverInput"
+    ],
+    "reason": "A local SQLite node grant binds the offer to an epoch. Replacing the epoch invalidates the old offer, an in-flight offer blocks replay, and an ACK clears uncertainty without increasing coverage."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_retry_handoff_and_retry_after_stop",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeTransientRetryAndStopDuringBackoff"
+    ],
+    "reason": "A witnessed pre-execution rate limit records an incident and retries after backoff with the frozen handoff and authorization. A persisted STOP during the same backoff prevents the second dispatch."
+  },
+  {
+    "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_stream_loss_is_unknown_until_bound_human_evidence",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRuntimeUnknownRequiresBoundRecoveryBeforeResume"
+    ],
+    "reason": "Submitted stream loss makes one dispatch and records uncertainty without exposing a synthetic secret. Resume fails until recovery matches the retained token and active run, and replay returns the same evidence receipt. A later explicit resume consumes the bound evidence digest in its handoff."
   },
   {
     "python_id": "test_runtime_reliability.RuntimeReliabilityTests.test_usage_deduplication_and_unknown_cost",
@@ -599,6 +2097,14 @@
     "reason": "An independent connection observes the unresolved reservation during the effect, rejects a duplicate with REQUEST_UNRESOLVED, and retrieves the committed result after reopen without executing the effect again."
   },
   {
+    "python_id": "test_server_service.JournalTests.test_crash_is_unresolved_after_restart_and_principals_have_independent_keys",
+    "status": "added-go",
+    "targets": [
+      "internal/application::TestServiceJournalIndependentConnections/interrupted_intent_is_principal_scoped"
+    ],
+    "reason": "Failure after durable reservation leaves the known task unresolved through an independent SQLite connection and a fresh request intent, never repeating its callback; another principal can complete the same key independently."
+  },
+  {
     "python_id": "test_server_service.JournalTests.test_wal_prepare_allows_independent_writer_and_rechecks_duplicate",
     "status": "added-go",
     "targets": [
@@ -617,6 +2123,14 @@
     "reason": "A real repository-backed config rejects missing token and mixed human/control scopes. Bearer authentication accepts only the matching fixture principal and omits invalid credentials from errors."
   },
   {
+    "python_id": "test_server_service.ServiceTests.test_cached_submit_does_not_revalidate_head_and_alias_changes_conflict",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceCompletedSubmitReplay"
+    ],
+    "reason": "Reopened REST/MCP submission journal replays the original receipt while all Git normalization calls are forbidden; mapping the same alias to a different canonical repository returns IDEMPOTENCY_CONFLICT and launches only once."
+  },
+  {
     "python_id": "test_server_service.ServiceTests.test_duplicate_credentials_roots_and_missing_stdio_credentials_fail_closed",
     "status": "added-go",
     "targets": [
@@ -625,6 +2139,48 @@
       "internal/transport/cli::TestServiceIdentityConfiguration/duplicate_repo_root"
     ],
     "reason": "Loads the real config with two principals and an explicit stdio identity, then independently rejects duplicate token values, a missing stdio credential, and two aliases bound to one Git root."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_human_answer_is_explicit_and_never_resumes_or_accepts",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceExplicitAnswerAndReusableKey"
+    ],
+    "reason": "A control principal is forbidden, human MCP answer replays via REST, scope revocation immediately forbids replay, and SQLite shows one durable question_answered event, empty inbox, waiting_input, no acceptance and no run."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_inline_validation_rejects_paths_unknown_fields_and_extra_writable_roots",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPValidationBeforeEffects/public_arguments",
+      "internal/integrationtests::TestServiceMCPValidationEffectiveSettings/explicit_timeouts"
+    ],
+    "reason": "MCP tools/call rejects absolute and traversing spec repo paths, unknown spec fields, forbidden writable roots, missing submit key, and boolean resume timeout before journal/task/worktree/launch effects. The success case returns only the configured repository alias."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_invalid_submission_does_not_consume_key_and_replay_rechecks_authority",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceCompletedSubmitReplay"
+    ],
+    "reason": "A real REST invalid spec leaves zero entries, worktrees and launches; reusing its key succeeds. Revoking repository and control grants prevents replay and leaves a single journal row, task and launch."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_keyless_foreground_submission_injects_runners_without_opening_the_journal",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceKeylessForegroundUsesInjectedRunners"
+    ],
+    "reason": "The real local run --foreground command uses isolated Git and injected worker/reviewer adapters for one settled run. With no journal port, it still succeeds without reservation or background process creation."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_mcp_submission_has_neutral_origin_and_scrubs_all_bindings",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPSubmissionNeutralOrigin",
+      "internal/transport/host::TestServiceNetworkLaunchEnvironment"
+    ],
+    "reason": "An authenticated MCP submit persists origin mcp with no native session despite ambient bindings. ConfigureLocal prepares the launch environment without token names, exact or embedded token copies, service-only variables and native identity bindings, keeping a benign fixture variable."
   },
   {
     "python_id": "test_server_service.ServiceTests.test_missing_optional_dependencies_and_stdio_errors_are_actionable",
@@ -643,12 +2199,115 @@
     "reason": "MCP repository and task listings include only the principal’s repository. A foreign task stays undisclosed through read and control operations, mismatched and unauthorized answers leave its question open, a relative alias is rejected, and the original run remains unstopped."
   },
   {
+    "python_id": "test_server_service.ServiceTests.test_resume_uses_existing_engine_with_timeout_and_scrubbed_environment",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceMCPStopResumeFrozenTimeout",
+      "internal/transport/host::TestServiceNetworkLaunchEnvironment",
+      "internal/integrationtests::TestServiceMCPValidationBeforeEffects/public_arguments"
+    ],
+    "reason": "MCP resume reaches the shared run preparation/launcher once using the explicit timeout. REST returns the same persisted receipt. Eager service launch configuration strips ambient origins and transport credentials, and public foreground input is rejected before mutation."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_shared_stop_keeps_cli_and_api_intents_separate_after_lost_result",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceSharedStopLostReceipt"
+    ],
+    "reason": "Two principals using the same key reach the real STOP transaction independently. Fault injection after the API effect leaves its row unresolved and the CLI row complete. Reopen, retry via CLI/MCP, conflicting task and forbidden repository checks prove no repeated STOP dispatch. Go coalesces a redundant stop_requested event after the durable STOP bit is set."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_standalone_answer_rejections_leave_key_reusable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceExplicitAnswerAndReusableKey"
+    ],
+    "reason": "Actual CLI and REST reject an opposite answer, cancelled question and blank answer twice without writing the journal or changing events, then use the same key to replay the authorized answer successfully."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_standalone_resume_and_stop_rejections_leave_key_reusable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceResumeAndStopReusableKey"
+    ],
+    "reason": "CLI and REST reject ineligible settled resume, busy launching resume and missing-task STOP without writes, then use the same key for valid STOP and resume in their respective principal scopes."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_submit_is_background_neutral_and_replay_shared_with_mcp",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceCompletedSubmitReplay",
+      "internal/transport/host::TestServiceNetworkLaunchEnvironment"
+    ],
+    "reason": "REST queues a neutral api-origin task without waiting for execution. Its one launch/result replays identically via MCP; changed arguments, repository bindings and operations conflict. The journal has mode 0600 and excludes the bearer in both DB and WAL. Service launcher configuration scrubs credential and origin bindings while retaining CLI origin detection."
+  },
+  {
+    "python_id": "test_server_service.ServiceTests.test_trace_keyset_paging_is_task_scoped_and_keeps_legacy_shape",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestServiceTaskTraceCompatibility"
+    ],
+    "reason": "Native CLI, REST and MCP trace/evidence agree on the 200 recent events and keyset pages of interleaved fixtures, including exact terminal and MaxInt64 pages, omitted legacy cursor, invalid argument errors without writes, and denial for the hidden repository."
+  },
+  {
     "python_id": "test_server_service.ServiceTests.test_worker_environment_removes_renamed_copies",
     "status": "existing-go",
     "targets": [
       "internal/integrationtests::TestC17ProviderPolicyAndPreExecFailure"
     ],
     "reason": "The registered transport secret and a renamed copy of the same value are supplied to the actual Codex adapter. The capturing executor checks that neither value reaches the child environment."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_acpx_emits_dispatch_receipt_when_result_or_stream_rejects",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestClusterACPXRejectionRetainsDispatchReceipt"
+    ],
+    "reason": "Run the embedded Go ACPX bridge under Node.js with a fake runtime that rejects either the turn promise or event stream. Acknowledge launch and dispatch, then require the correlated finished receipt before cleanup and ACPX_REVIEW_FAILED. Requires Node.js, exercised locally with an entirely synthetic runtime and no provider."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_agy_reports_argument_limit_before_or_during_linux_launch",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestClusterAGYPromptLimitBeforeAndDuringLaunch",
+      "internal/platform::TestClusterArgumentLimitLeavesNoProcess"
+    ],
+    "reason": "An over-limit multi-byte prompt prevents the AGY executor from being called. A smaller prompt with injected E2BIG from the outer sandbox runner is classified as REVIEW_PROMPT_TOO_LARGE. A separate real synthetic argv launch checks E2BIG leaves no process and never runs the started hook."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_linux_translates_aliased_roots_and_removes_launch_files",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestClusterLinuxSandboxTranslatesAliasesAndRemovesLaunchFiles"
+    ],
+    "reason": "Linux-only synthetic wrapper preparation translates an alias for the worktree and runtime, including Pi session, temporary directory, Jiti cache and Git pointer. It checks /tmp and /proc mount arguments and requires the actual wrapper cleanup path to remove launch files after a witnessed unstarted E2BIG. This checks command construction and cleanup without launching bubblewrap/AppArmor.",
+    "platforms": [
+      "linux"
+    ]
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_linux_writable_root_may_itself_be_a_mount",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestClusterWritableRootMayBeAMount"
+    ],
+    "reason": "Feed mountinfo into the production writable-source mount predicate. An exact root mount and similarly named sibling pass; an escaped child mount under the root is rejected. This fixture needs no privileges or real mounts."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_native_paths_cannot_overlap_protected_roots_on_either_host",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestClusterNativePathsRejectProtectedRootsBeforeSandboxSetup"
+    ],
+    "reason": "The common sandbox preflight rejects Pi paths overlapping the worktree, runtime, resolved Git metadata, other provider state, ATO state and Codex home before backend-specific setup. A dedicated Pi directory remains admissible; this exercises the common Linux/macOS guard on Darwin."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_package_gap_markers_fit_the_render_budget",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestClusterReviewPackageFitsByteBudgetAndScrubsPriorEvidence"
+    ],
+    "reason": "Real Git evidence with multibyte paths and an oversized inline patch is passed to Packages.PrepareReview. The final byte length stays below the production review prompt limit and both the omitted-file and omitted-patch markers are retained."
   },
   {
     "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_post_exit_pipe_drain_reads_past_32_chunks",
@@ -659,6 +2318,31 @@
     "reason": "The production pipe drain sees an already-exited bounded stream through seven-byte reads, retaining the complete 768-byte prefix and JSON verdict suffix through EOF."
   },
   {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_review_env_and_worker_errors_scrub_origin_and_secrets",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestClusterReviewEnvironmentAndWorkerDiagnostics"
+    ],
+    "reason": "AGY single-review and member-review invocations strip origin keys and retain LANG. Synthetic Codex, Claude and Pi failures verify escaped configured secrets and generic token shapes are scrubbed from retained stderr, public blockers use safe structured error codes, and executable unavailability is handled before launch."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_review_prompt_scrubs_all_peer_sections_and_preserves_api_paths",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestClusterReviewPackageFitsByteBudgetAndScrubsPriorEvidence",
+      "internal/verification::TestClusterPeerAndRetryPromptsRedactPrivateEvidence"
+    ],
+    "reason": "Actual package preparation redacts prior finding host paths and configured secrets while preserving public API route examples. Cross-review inserts redacted frozen own/peer receipts, and an injected format retry redacts the secret and file URI before they reach the reviewer prompt."
+  },
+  {
+    "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_seatbelt_claude_tmp_rejects_symlink_and_wrong_owner",
+    "status": "added-go",
+    "targets": [
+      "internal/platform::TestClusterClaudeTemporaryDirectoryRequiresOwnerAndNoSymlink"
+    ],
+    "reason": "The lstat gate used before granting Claude a writable Seatbelt temporary directory rejects a symlink to an owned directory and a directory compared against a different UID. A real directory owned by the current UID passes. No privileged chown or provider process."
+  },
+  {
     "python_id": "test_stage0_batch2_security.Batch2SecurityTests.test_seatbelt_sensitive_ere_and_readonly",
     "status": "added-go",
     "targets": [
@@ -667,12 +2351,102 @@
     "reason": "Extracts the actual generated Seatbelt expression, evaluates it with POSIX ERE against sensitive components in mixed-case nested paths under a metacharacter-containing root, checks two negative controls and the explicit read-only write denial."
   },
   {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_already_published_bundle_skips_chunks",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterTransferSkipsLocalAndPublishedBytes"
+    ],
+    "reason": "Transfer of a pinned final integration bundle across nodes sends exactly a target status RPC when the target already published the requested identity. Unimplemented chunk, upload and publish calls fail the fixture if unexpectedly reached."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_apply_releases_authority_during_effect_and_snapshot",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch/stop_effects"
+    ],
+    "reason": "The node admits a valid STOP under the host journal lock. An active-authority sentinel forbids local inspections and STOP effect within the authority transactions, and the test requires two fence calls, a final acknowledged receipt and one settlement."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_bare_prerequisite_is_invalid_and_failed_publish_cleans_partial",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterBundleInvalidPrerequisiteClearsPartial"
+    ],
+    "reason": "An archive with a valid staged size and digest and a malformed bare prerequisite reaches the real publication path. It is rejected as INVALID_EVIDENCE, its staged incoming data is removed, and there is no published marker."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_controller_removes_remote_fields_from_manifest_and_spec",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterParentEvidencePreservesAuthorizationAndPartialInbox",
+      "internal/presentation::TestMemberEvidenceKeepsPublicBindingAndOmitsBundleInternals"
+    ],
+    "reason": "Read manifest and spec through the controller's current parent evidence operation. Private repository paths, nested checkout information and bundle internals are absent while the logical repository alias and member binding remain available."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_corrupt_partial_is_replaced_and_valid_bundle_publishes",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterBundleRestartsCorruptPartialAndPublishes"
+    ],
+    "reason": "Export a real isolated Git product, stage a corrupt retained .partial and replace it with the first verified chunk. A repeated matching chunk is idempotent. The archive publishes with the exact expected commit and tree, deletes the partial and remains available at both ends after canonicalizing a JSONB-style manifest."
+  },
+  {
     "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_pack_expansion_budget_checks_delta_result_before_git",
     "status": "existing-go",
     "targets": [
       "internal/cluster::TestBundleRejectsDeltaExpansionBeforeGit"
     ],
     "reason": "The pack-size verifier rejects a delta whose declared object result is over the limit with ARTIFACT_TOO_LARGE. It also accepts an ordinary object within the limit."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_patch_chunks_reuse_verified_file_and_detect_replacement",
+    "status": "added-go",
+    "targets": [
+      "internal/gitops::TestClusterArtifactRechecksSameInodeAndLength"
+    ],
+    "reason": "Go validates the complete bounded content on every read instead of trusting the inode/timestamp witness. The test checks both chunk boundaries and digest, then overwrites the tail in the same inode at the same length and restores the previous mtime. The reader fails closed without serving bytes. The artifact fixture uses the worker's external GOTMPDIR. The Python test passes with the default APFS temporary root, but explicitly rerunning it on the HFS+ checkout reproduced 'TaskError not raised' at tests/test_stage0_batch3_cluster_workflows.py:311. The Python file witness remains unchanged."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_prepared_standalone_launch_observes_new_stop",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterApplyReleasesAuthorityDuringWorkAndChecksStopBeforeLaunch/stop_before_prepared_launch"
+    ],
+    "reason": "Inject a new STOP and control version at the fresh prepared-launch authority check. The old request returns STOPPED, no run is bound or issued and no success settlement is written. The Go pre-admission journal reservation is retained as intent only."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_same_node_transfer_has_no_rpcs",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterTransferSkipsLocalAndPublishedBytes"
+    ],
+    "reason": "Same-site transfer of a valid integration binding returns without accessing node inventory or issuing a bundle RPC. The fixture leaves unexpected RPCs unwired."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_validation_reports_alias_without_remote_bindings",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterParentValidationOnlyReturnsAliasBindings"
+    ],
+    "reason": "A controller validates a real frozen local fixture on its bound synthetic node and returns one entry keyed by node, containing only the repo alias. Normalized parent data, checkout root and Git key stay private."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.NodeAndTransferRegressions.test_workflow_rpc_releases_authority_for_reads_and_fences_after_writes",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterWorkflowQueryAndStopFenceAroundHostEffect"
+    ],
+    "reason": "Typed node workflow query reads the host without a write transaction. STOP performs a write fence, runs the host effect after release, then refuses success when the original parent lease is lost before the post-effect check."
+  },
+  {
+    "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_busy_and_stop_propagation_error_remain_retryable",
+    "status": "added-go",
+    "targets": [
+      "internal/cluster::TestClusterParentBusyResumeRetainsUnknownCommand",
+      "internal/integrationtests::TestClusterParentStopNodeErrorsRemainRetryable"
+    ],
+    "reason": "A BUSY resume checkpoint write leaves the parent command unknown with its original fault. Node-unavailable and forbidden STOP propagation leave STOP active and the member unknown, then repeat the node operation and settle only after local absence is witnessed."
   },
   {
     "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_completed_workflow_background_tick_never_reconciles",
@@ -691,12 +2465,78 @@
     "reason": "A reserved task has a pending launch and reconciliation returns BUSY. The Go scheduler reads the pending command to detect STOP, issues no Apply, reports only BUSY under the original owner and epoch, and releases the lease."
   },
   {
+    "python_id": "test_stage0_batch3_cluster_workflows.SchedulerRegressions.test_workflow_claim_filters_idle_rows_and_takes_short_lock",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/postgres::TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock"
+    ],
+    "reason": "The isolated PostgreSQL fixture exercises ClaimParent with completed/stopped/blocked/waiting rows, an actively locked candidate, an outstanding STOP and an unknown pending command. It requires SKIP LOCKED behavior, a committed owner/epoch lease, and a successful competing NOWAIT row lock after claim.",
+    "layer": "postgres"
+  },
+  {
+    "python_id": "test_task_collaboration.ExecutionMaterialTests.test_append_to_unknown_or_stopped_does_not_resolve_execution",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowStandaloneInputDoesNotSettleUnknownOrStoppedRun"
+    ],
+    "reason": "Appending to an unclaimed run preserves launching and cannot introduce another run. Appending again after explicit STOP advances the input revision while preserving STOP, the settled disposition and the active run binding."
+  },
+  {
+    "python_id": "test_task_collaboration.ExecutionMaterialTests.test_dag_transition_and_receipt_commit_or_rollback_together",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestWorkflowUnknownTransitionAndReceiptCommitTogether"
+    ],
+    "reason": "An independent SQLite fault aborts the parent DAG checkpoint and its execution_unknown receipt. Committing twice yields one child-bound receipt with the same cursor and ID."
+  },
+  {
+    "python_id": "test_task_collaboration.ExecutionMaterialTests.test_final_manual_material_preserves_human_gate_and_is_not_broadcast",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowFinalMaterialPreservesManualGate"
+    ],
+    "reason": "Input addressed only to the final member is selected as revision one without a worker offer. The parent remains waiting for explicit final acceptance, and upstream input remains empty."
+  },
+  {
+    "python_id": "test_task_collaboration.ExecutionMaterialTests.test_late_child_input_blocks_descendants_and_resume_changes_generation",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowLateChildInputFencesDescendants"
+    ],
+    "reason": "A late append after the child produced a candidate prevents the dependency join, emits INPUT_PENDING, and leaves room for an independent worker. Resume keeps the member identity, freezes the material in a replacement prompt, increments child/join/final generations and preserves the old receipt as historical."
+  },
+  {
     "python_id": "test_task_collaboration.ExecutionMaterialTests.test_native_outbox_claim_is_recoverable_before_send_but_unknown_is_not",
     "status": "added-go",
     "targets": [
       "internal/storage/sqlite::TestDeliveryAfterBeginLossAndReceiptCAS/completion"
     ],
     "reason": "A synthetic completion claim expires and is replaced. The old claim cannot begin, the new one begins, and after reopen the unknown effect is absent from Pending and cannot be claimed again."
+  },
+  {
+    "python_id": "test_task_collaboration.ExecutionMaterialTests.test_running_append_is_pending_and_resume_freezes_a_new_revision",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowStandaloneResumeFreezesPendingInput"
+    ],
+    "reason": "A worker adds material during its initial invocation. The initial prompt and preserved revision zero exclude it, settlement reports INPUT_PENDING, and the resumed worker sees revision one with an adapter preparation record, coverage and no native acknowledgment."
+  },
+  {
+    "python_id": "test_task_collaboration.MaterialServiceTests.test_bound_append_and_idempotency_across_transports",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowBoundInputAcrossTransports"
+    ],
+    "reason": "A REST append retains the submitted path and exact commit. MCP replays the row and rejects a changed payload. The fixture checks scope, hidden repository, unsafe reference shapes, configured token rejection, a single input, unchanged spec and no run."
+  },
+  {
+    "python_id": "test_task_collaboration.MaterialServiceTests.test_discovery_and_completed_rejection",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowCompletedInputRejectionAndRESTDiscovery",
+      "internal/transport/mcpbridge::TestWorkflowLocalMCPDiscovery/input_materials"
+    ],
+    "reason": "A fresh material request on a completed task returns INPUT_TASK_COMPLETED and stores no input. REST advertises input-add and receipt-ack routes and MCP tools/list describes materials."
   },
   {
     "python_id": "test_task_collaboration.MaterialServiceTests.test_journal_recovers_if_process_loses_committed_input_reply",
@@ -707,12 +2547,72 @@
     "reason": "The synthetic interruption occurs after SQLite appends revision one and before the outer request receipt commits. REST reports REQUEST_UNRESOLVED, the same key recovers the committed ID, revision and digest, and listing exposes exactly one material record."
   },
   {
+    "python_id": "test_task_collaboration.StatusEvidenceTests.test_protocol_with_auth_words_and_actual_auth_failure_are_distinct",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestWorkflowReviewAuthRequiresProtocolWitness",
+      "internal/storage/sqlite::TestAuthenticationEvidenceRequiresLatestWitnessForRequestedRun"
+    ],
+    "reason": "A synthetic successful but malformed Claude terminal carrying auth words remains INVALID_PROTOCOL. A failing authentication diagnostic carries the stderr witness. Status retains evidence time and disabled reviewer state, categorizes errors and refuses to infer authentication from an unwitnessed code."
+  },
+  {
     "python_id": "test_unix_listener.ColocatedApacheExampleTests.test_route_boundaries_and_loopback_host_policy",
     "status": "added-go",
     "targets": [
       "internal/transport/cli::TestColocatedApacheRoutesAndHostPolicy"
     ],
     "reason": "Checks the shipped example’s one loopback listener, restricted Host and proxy flags; evaluates ordered node, cluster and catch-all routes including first-match boundaries, capture suffixes and Unix socket targets."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_all_serve_commands_accept_uds_and_reject_explicit_tcp_options",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceUnixFlagsBeforeBootstrap"
+    ],
+    "reason": "RunStandalone dispatches standalone, controller and node across the UDS/TCP/TLS option matrix. Valid UDS alone reaches reading a deliberately missing config, matching the Python parser boundary without contacting a database. Explicit host, port, empty cert or key each return exit 2 and USAGE before filesystem setup."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_cleanup_preserves_replaced_entry",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceUnixCleanupPreservesReplacement",
+      "internal/platform::TestUnixListenerClosePreservesReplacement"
+    ],
+    "reason": "The CLI serveRole is wired to the inode-owned listener. After a localhost HTTP exchange over AF_UNIX, replacing the pathname with a file preserves its bytes on shutdown. The platform test also exercises its Close implementation. Post-fix live checks require a host that permits AF_UNIX bind and skip on worker EPERM/EACCES."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_foreign_and_recorded_live_sockets_are_preserved",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceUnixStaleSocketOwnership",
+      "internal/platform::TestServiceUnixRecordedLiveSocketAfterLease"
+    ],
+    "reason": "A bound foreign socket is BUSY both before and after listen and keeps the inode. A matching recorded listener kept alive after releasing its path lease stays BUSY and accepts the liveness probe. Live checks require a host that permits AF_UNIX bind and skip on worker EPERM/EACCES."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_path_requires_normalized_absolute_filesystem_address",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceUnixFlagsBeforeBootstrap",
+      "internal/platform::TestUnixListenerRejectsNonCanonicalAddress"
+    ],
+    "reason": "All public serve argument paths and the platform listener reject explicit empty/relative/root paths, duplicate separators, dot/traversal, trailing slash, NUL and overlong multibyte names with USAGE."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_reclaims_only_recorded_stale_socket",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceUnixStaleSocketOwnership"
+    ],
+    "reason": "A foreign closed socket is BUSY and keeps the original inode. A child process exits with its genuine recorded socket still present; CLI serveRole then reclaims it, responds over AF_UNIX and removes its own pathname. This requires a host that permits AF_UNIX bind and skips on worker EPERM/EACCES."
+  },
+  {
+    "python_id": "test_unix_listener.UnixListenerTests.test_unsafe_directories_entries_and_lock_are_preserved",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/cli::TestServiceUnixPreservesUnsafeEntries"
+    ],
+    "reason": "CLI serveRole rejects a directory symlink, modes 0755/0770, socket symlink/regular entry and symlink/hard-link lock. Assertions retain entry identity and target contents without opening an AF_UNIX socket."
   },
   {
     "python_id": "test_unix_listener.UnixListenerTests.test_uvicorn_receives_open_socket_and_failure_cleans_up",
@@ -731,12 +2631,82 @@
     "reason": "Checks the Python Uvicorn signal wrapper replays SIGTERM to the previous Python signal handler after the socket path is removed."
   },
   {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_checks_only_requires_review_for_the_exact_product_and_config",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryChecksOnlyRequiresExactApproval"
+    ],
+    "reason": "真实 SQLite 和 Git 执行先证实缺审核时不能完成、完整审核后可复用、失败检查不会替换产品、恢复后仍可完成，改动产品或真实更换 reviewer 配置均要求重新审核。"
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_checks_that_edit_protected_path_block_execution_and_recheck",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryChecksWritingProtectedPathStopBothRuns"
+    ],
+    "reason": "在初次执行和 recheck 中由宿主检查写入保护路径。两轮分别阻断为 GUARDRAIL_VIOLATION 并留下两条 guardrail 事件，recheck 未启动 worker。"
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_codex_failure_notices_use_existing_policy_without_duplicate_watchdog_notices",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFailingRunsEmitOneCodexNoticeEach",
+      "internal/observer::TestRetryWatchdogDoesNotDuplicateCodexFailureNotices",
+      "internal/observer::TestDeliveryGatesAndRestart/failure",
+      "internal/observer::TestDeliveryGatesAndRestart/muted_repo",
+      "internal/integrationtests::TestC09OutboxEffectFaultMatrix"
+    ],
+    "reason": "合成 Codex origin 的初次、recheck、resume 三次失败各写一个不同 run 的通知。Observer 对每个 run 重复采样均不另排同类提醒，复用真实 outbox/发送确认及 repo mute 断言。"
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_exception_settles_non_panel_recheck",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryRecheckExceptionSettlesOwnedRun"
+    ],
+    "reason": "在已认领 recheck 的工作树校验层注入类型化产品漂移、通用 I/O 错误和 PathError。SQLite 落盘 blocked、settled 和对应错误，未启动 worker。"
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_frozen_check_rounds_failed_recheck_and_recovery",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryFrozenCheckRoundsAndRecovery",
+      "internal/integrationtests::TestC12HostChecksRecordExecutionWithoutApprovingDrift"
+    ],
+    "reason": "两个冻结 criterion 经初次两次检查、失败复验和恢复复验，核对 argv/Unicode、run/attempt、状态、退出码、检查事件顺序和回执差异。失败保持旧产品，仅显式复验更新检查绑定。"
+  },
+  {
     "python_id": "test_verification_settlement.VerificationSettlementTests.test_guardrail_violation_blocks_both_paths_before_checks_or_product",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestReviewGuardrailsPrecedeHostChecksOnRunAndRecheck"
     ],
     "reason": "Protected worker edit blocks initial run and checks-only worker-free recheck before independent command execution; neither creates product or check receipts."
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_historical_worker_timeout_streak_survives_recheck_and_unlimited_resume",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryLegacyWorkerTimeoutStreakSurvivesVerification"
+    ],
+    "reason": "合成持久化旧 TIMEOUT 行写入两个不同来源。失败 recheck 不算 worker 超时；重开只读状态仍见累计记录，后续不限时 resume 结束 streak 并保留所有历史和冻结 spec。"
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_legacy_rows_remain_readable_and_recoverable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryLegacyAdvisoryRowsUpgradeWithoutGrantingCompletion",
+      "internal/storage/sqlite::TestLegacyCheckDiagnosticPreservesMissingNullAndReceipt"
+    ],
+    "reason": "构建实际缺失列的 v2 SQLite 夹具并排空后显式升级两次。保留旧 run/check/review/notice 及人审历史，从 public status 屏蔽旧保护证据和私有检查输出，拒绝接收/cleanup，checks-only 不复用旧审核，完整 recheck 后恢复。"
+  },
+  {
+    "python_id": "test_verification_settlement.VerificationSettlementTests.test_run_and_recheck_keep_guardrails_checks_receipts_product_order",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestRetryVerificationGuardsPrecedeChecksAndCompletion"
+    ],
+    "reason": "首次执行和 checks-only recheck 都先收集并验证 guardrail，再运行独立检查和保存回执。重复提交同一回执可幂等重放，改写同一 attempt 被拒绝。两次产品各指向当前 run 并绑定真实收据 digest。"
   },
   {
     "python_id": "test_verification_settlement.VerificationSettlementTests.test_stop_during_checks_prevents_receipts_and_product_in_both_paths",
@@ -763,12 +2733,118 @@
     "reason": "Injects STOP immediately before the attempted WORKER_BLOCKED SQLite settlement, then asserts stopped task, settled/stopped run and empty notice history."
   },
   {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_accept_rejections_leave_key_reusable_and_replay_skips_preparation",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceAcceptPreparationAndReplay"
+    ],
+    "reason": "Oversized multibyte evidence, a changed product and STOP all reject before reserving the key. Explicitly bound approval on the same key succeeds and replays with preparation unavailable. Later disagreement is rejected and an identical decision can be repeated."
+  },
+  {
     "python_id": "test_workflow_service.WorkflowServiceTests.test_controller_cannot_approve_and_human_cannot_control",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestParentControlAndHumanScopesAreIndependent"
     ],
     "reason": "Through the REST gateway the read/control principal cannot approve and the read/human principal cannot STOP. Human status is allowed, but an unverified product is rejected and the parent checkpoint is unchanged."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_lease_collision_precedes_journal_and_brief_contention_succeeds",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceLeaseContentionPrecedesJournal"
+    ],
+    "reason": "A contender holds the real parent file lease until BUSY. Reusing the same request key after a brief second contention applies resume when the contender releases."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_legacy_parent_history_remains_non_dispatchable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceLegacyParentHistoryDoesNotDispatch"
+    ],
+    "reason": "A stopped legacy workflow ID is rejected as INVALID_ID and its member is marked LEGACY_TASK_STATE. Public listing and active scheduling omit it, and the original SQLite membership survives."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_paging_after_authority_filters_and_parent_membership_are_stable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceListsAuthorizedMembersInStablePages"
+    ],
+    "reason": "REST applies repository visibility before one-item pages, returns visible IDs in stable order, filters to parent and final membership, and projects the join's frozen dependency task ID."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_parent_stop_rechecks_selection_and_grants_before_replay",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceStopRevalidatesTargetAndGrants"
+    ],
+    "reason": "Using a child selector cannot reserve the parent's STOP key. The accepted parent STOP persists its epoch and replays with the engine unavailable. Revoking the repository grant returns NOT_FOUND with no receipt or epoch change."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_parent_submit_recovers_created_receipt_and_conflicts_with_single",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceRecoversLostParentSubmit"
+    ],
+    "reason": "A fault immediately after creating the durable parent returns REQUEST_UNRESOLVED. Same-key retry recovers that parent without preparation, and attempting standalone submission with the same key fails without adding a task."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_remote_and_expanded_permissions_are_rejected_before_dispatch",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots/remote",
+      "internal/integrationtests::TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots/writable_roots"
+    ],
+    "reason": "Local submission rejects remote child placement and expanded child writable roots before prepared worker dispatch, with no parent or standalone admission."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_reserved_child_id_cannot_be_adopted_from_a_standalone_row",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestWorkflowAdmissionRejectsReservedStandaloneID"
+    ],
+    "reason": "A deterministic test-only ID collides with a preexisting standalone row. Parent creation fails with TASK_ID_COLLISION, saving neither the parent nor a member index and leaving standalone provenance untouched."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_resolve_checks_worktree_and_ancestry_before_admission",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowConflictedMergeRequiresBoundResolution"
+    ],
+    "reason": "The conflict resolver refuses the wrong HEAD, unfinished merge, dirty checkout, non-ancestral commit and detached branch. A valid resolution on the bound clean branch is applied and is the exact commit retained in the downstream manifest."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_resume_rejection_checks_open_questions_and_explicit_node_state",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceResumeChecksQuestionsAndState"
+    ],
+    "reason": "Service resume rejects pending, running and explicitly conflicted nodes and refuses an open current-run question. A controller cannot answer it. The human answer is durable and idempotent, and the same resume key then queues the bound child retry."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_schema_discovery_has_no_required_timeouts_or_remote_placement",
+    "status": "added-go",
+    "targets": [
+      "internal/transport/mcpbridge::TestWorkflowLocalMCPDiscovery/parent_submit",
+      "internal/integrationtests::TestWorkflowCompletedInputRejectionAndRESTDiscovery"
+    ],
+    "reason": "MCP exposes a parent submission variant with optional worker and child timeouts, no local remote placement and no human accept tool for a controller. The REST surface uses task routes and no separate workflow resources."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_submit_replays_durably_across_transports",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceSubmissionReplayAcrossTransports"
+    ],
+    "reason": "With an independent reopened SQLite parent handle, REST submission and a stateless MCP tool replay return the same parent and frozen child identities. A changed max_parallel conflicts, leaving one parent."
+  },
+  {
+    "python_id": "test_workflow_service.WorkflowServiceTests.test_validate_has_no_worker_side_effects",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceValidationPreviewHasNoEffects"
+    ],
+    "reason": "MCP-origin validation returns a valid local parent preview. A negative child timeout fails submission before worker preflight, and neither call creates parent/task rows or worktrees."
   },
   {
     "python_id": "test_workflows.WorkflowBoundaryTests.test_ambiguous_parent_notification_delivery_is_not_retried",
@@ -780,12 +2856,76 @@
     "reason": "An already claimed local parent completion reaches the synthetic queue once before the finish receipt is lost, and the reopened ledger has no resend candidate. Repeated observer polling of an authority-owned parent notice also keeps its lost reply unknown after one send."
   },
   {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_cli_round_trip_and_frozen_child_controls",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowCLIParentRoundTripAndMemberTrace"
+    ],
+    "reason": "The local CLI validates and runs a parent spec from disk. A direct child STOP returns PARENT_TASK_CONTROL identifying the parent and parent-plus-child manifest evidence identifies the selected member."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_completed_upstream_retry_rebuilds_subtree_without_changing_task_ids",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowRebuildCompletedUpstream"
+    ],
+    "reason": "Resuming a completed upstream replaces its, the join's and the final's run and checkout while retaining the public task IDs, previous checkout history and independent sibling run. The join reads the updated bytes and the parent completes."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_conflict_evidence_recovers_from_git_before_journal_write",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowRestartsFromGitConflictBeforeDAGSave"
+    ],
+    "reason": "A fault after the conflicting Git merge but before DAG persistence restarts from the preparing checkpoint. The scheduler recovers exact MERGE_HEAD, prior HEAD and path evidence without launching the dependent."
+  },
+  {
     "python_id": "test_workflows.WorkflowBoundaryTests.test_crash_after_preparation_before_run_creation_is_reconciled",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestParentAdmissionRecoversWithoutDuplicateRuns/before_run_creation"
     ],
     "reason": "A synthetic failure after child materialization leaves two durable task rows and no runs. Later ticks preserve their task IDs and checkouts and admit exactly one run per original child."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_explicit_network_policy_rejects_adapters_that_cannot_enforce_it",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots/unsupported_network"
+    ],
+    "reason": "Explicit network access on a local Codex read-only child fails with UNSUPPORTED_CAPABILITY before executor admission or any task rows."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_final_panel_mutation_tripwire_cannot_be_approved",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowFinalPanelBindsIntegratedProduct/mutates"
+    ],
+    "reason": "A final reviewer writes to its verification checkout and still returns approval. The bound run reports MUTATION_VIOLATION, no approved group or final artifact exists, and the parent cannot complete."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_final_panel_uses_integrated_diff_and_requires_all_members",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowFinalPanelBindsIntegratedProduct/approved"
+    ],
+    "reason": "The actual final panel invokes two distinct reviewers on one integrated checkout with both child changes in the prompt. Only the joined two-member verdict allows final artifact publication. No provider is contacted."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_generation_crash_before_task_replacement_can_resume_same_intent",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowReplacementSurvivesPreparationFailure"
+    ],
+    "reason": "An interrupted replacement before materializing its new task row preserves generation and manifest intent. A restarted scheduler launches one replacement with the original child task ID and a different run."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_parent_stop_is_observed_inside_the_executor",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowExecutorHonorsParentStop/inside_worker"
+    ],
+    "reason": "A provider fixture queues parent STOP while executing. The runtime stop hook observes it, and the task settles stopped without independent checks, another launch or a product."
   },
   {
     "python_id": "test_workflows.WorkflowBoundaryTests.test_snapshot_oid_is_stable_across_crash_before_manifest_save",
@@ -804,12 +2944,29 @@
     "reason": "STOP commits an advanced epoch. Both a stale checkpoint write and a stale resume are refused; the reread still shows the committed stop flag, epoch and unchanged checkpoint."
   },
   {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_stop_race_at_runner_claim_never_calls_executor",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowRunnerCannotClaimStoppedMember"
+    ],
+    "reason": "The actual SQLite runner claim loses to a durable STOP on the admitted member and no provider can run. The stopped launch retains its identity and phase."
+  },
+  {
     "python_id": "test_workflows.WorkflowBoundaryTests.test_submit_error_after_run_creation_does_not_release_capacity",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestParentAdmissionRecoversWithoutDuplicateRuns/after_run_creation"
     ],
     "reason": "Losing the launch reply after preparing the durable run leaves the affected child unknown. It still holds its slot alongside the other admitted child and a third root remains pending across ticks."
+  },
+  {
+    "python_id": "test_workflows.WorkflowBoundaryTests.test_worker_environment_removes_controller_credentials",
+    "status": "added-go",
+    "targets": [
+      "internal/provider::TestWorkflowWorkerEnvironmentDropsControllerCredentials",
+      "internal/transport/host::TestWorkflowLauncherDropsAliasesBeforeWorkerChild"
+    ],
+    "reason": "The provider and the detached launcher scrub synthetic controller token names, embedded copies, libpq secret fields and cluster secrets while retaining an unrelated model/host setting. Worker launch also omits the native origin ID."
   },
   {
     "python_id": "test_workflows.WorkflowBoundaryTests.test_workflow_lease_excludes_another_scheduler",
@@ -820,12 +2977,103 @@
     "reason": "A separate SQLite authority handle attempts to tick a leased parent and receives BUSY. The parent checkpoint stays identical and neither the child nor final task is materialized."
   },
   {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_answer_before_tick_works_after_backward_clock_shift_without_write_lock",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowServiceResumeChecksQuestionsAndState"
+    ],
+    "reason": "A run-bound question can be answered before the next scheduler observation despite a backward timestamp, while an independent writer holds the parent database. Only a human principal applies the answer and reopening the checkpoint leaves resume possible."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_daemon_stops_inside_page_and_ticks_without_status",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowDriverStopsWithinPage",
+      "internal/integrationtests::TestWorkflowDriverDoesNotSaveUnchangedRunningCheckpoint"
+    ],
+    "reason": "Cancelling inside a page prevents entering another parent's lease. Normal background reconciliation queries both running children without writing an unchanged checkpoint or preparing a public status response."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_failed_generation_integration_without_base_never_queries_old_task",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowFailedIntegrationDoesNotObserveOldRun"
+    ],
+    "reason": "A replacement generation with incomplete integration and no input base remains blocked with no run. No query reaches a stale execution backend or adopts an earlier task's run."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_invalid_snapshot_blocks_and_can_rebuild_a_completed_run",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowInvalidSnapshotRequiresRebuild"
+    ],
+    "reason": "A verified child with invalid export evidence blocks its downstream with no artifact. STOP followed by explicit resume rebuilds the completed execution with the same member identity and a distinct run."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_resume_child_rejects_invalidating_sibling",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowResumeRejectsInvalidatingSibling"
+    ],
+    "reason": "Local child resume returns NOT_RESUMABLE when a different child is invalidating and leaves the DAG document and epoch unchanged."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_root_integration_and_fatal_git_errors",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowRootIntegrationAndFatalGitFailure"
+    ],
+    "reason": "Root integration uses the frozen base with no integration checkout. A real Git dependency merge blocked by a synthetic index lock reports LAUNCH_FAILED without conflict evidence or downstream dispatch."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_runner_polls_only_the_stop_bit",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowExecutorHonorsParentStop/inside_worker",
+      "internal/storage/sqlite::TestWorkflowParentStopPollingUsesOnlyIndexedBit"
+    ],
+    "reason": "The executor's external child stop hook observes parent STOP. The SQLite STOP bit has an indexed read path that survives malformed contract provenance and can run during an uncommitted writer, with NOT_FOUND on a missing parent."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_settled_read_and_background_tick_do_not_rehash_pinned_products",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowSettledReadsAndTicksSkipTerminalBackend",
+      "internal/integrationtests::TestWorkflowCompletedTickHasNoEffects"
+    ],
+    "reason": "A real completed isolated Git workflow answers member trace and inbox without using the worker backend. The terminal scheduler path emits no writes/effects even without a backend. Explicit recheck has separate coverage."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_stop_continues_to_siblings_when_a_node_is_unreachable",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowStopContinuesPastUnreachableChild"
+    ],
+    "reason": "A synthetic child backend returns NODE_UNAVAILABLE when stopping one active child. The scheduler continues to the next sibling, settles it and keeps parent STOP outstanding for the unreachable child."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStabilityTests.test_subtree_epoch_race_rolls_back_reset_and_keeps_new_stop",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowSubtreeEpochRaceKeepsStop"
+    ],
+    "reason": "A competing STOP between planning and persisting a subtree reset increments the epoch. The stale resume fails with BUSY, rolls back every generation change and preserves STOP."
+  },
+  {
     "python_id": "test_workflows.WorkflowStoreTests.test_active_list_selects_status_and_outstanding_stop_intents",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestWorkflowActivePagesKeepOutstandingStop"
     ],
     "reason": "Six persisted parent states exercise active-only filtering, pending STOP on a blocked vs stopped parent, and stable cursor continuation after the previous page becomes inactive."
+  },
+  {
+    "python_id": "test_workflows.WorkflowStoreTests.test_initialized_store_reads_during_writer_without_ddl_json_scan_or_stop_rehash",
+    "status": "added-go",
+    "targets": [
+      "internal/storage/sqlite::TestWorkflowParentStopPollingUsesOnlyIndexedBit"
+    ],
+    "reason": "A freshly reopened read-only SQLite handle traverses the membership index during an independent writer, rejects writes, and uses an indexed STOP-bit query independent of workflow document validation."
   },
   {
     "python_id": "test_workflows.WorkflowStoreTests.test_v1_layout_is_rejected_without_rewriting_history",
@@ -901,6 +3149,14 @@
     "reason": "The same nine malformed topology, retry metadata and privilege variants reach REST parent submit. Each is rejected during spec validation, before worker preflight, and leaves no parent row, child row or worktree creation."
   },
   {
+    "python_id": "test_workflows.WorkflowTests.test_local_cli_pages_child_and_final_trace_with_parent_selectors",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowCLIParentRoundTripAndMemberTrace"
+    ],
+    "reason": "CLI trace and evidence trace agree on event IDs, bound member, parent and child key, next cursor and limit by direct member, parent/member selector, and parent-to-final default selector."
+  },
+  {
     "python_id": "test_workflows.WorkflowTests.test_manual_gates_on_child_and_final_are_bound_to_product",
     "status": "added-go",
     "targets": [
@@ -925,12 +3181,30 @@
     "reason": "The first launch response is lost after durable run creation. The scheduler keeps exactly two original member IDs and one run per member over repeated ticks, and the parent request journal resolves the original key while rejecting a different digest."
   },
   {
+    "python_id": "test_workflows.WorkflowTests.test_stop_intent_during_admission_prevents_provider",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowExecutorHonorsParentStop/before_worker",
+      "internal/storage/sqlite::TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError"
+    ],
+    "reason": "The local launch fence serializes STOP with an in-flight admission callback. STOP is observed before the admitted executor invokes a provider, and the next dependent stays pending with no provider or checks."
+  },
+  {
     "python_id": "test_workflows.WorkflowTests.test_three_branches_join_exact_products_and_final_diff",
     "status": "added-go",
     "targets": [
       "internal/integrationtests::TestParentJoinsExactBranchProductsAndFinalDiff"
     ],
     "reason": "With two slots, only two of three roots launch initially. The join pins the exact run, generation, product, commit and tree from each passed root and reads their bytes. Independent final verification completes against the original parent base, the source checkout stays at its original HEAD and repeated ticks retain exactly one completion notice."
+  },
+  {
+    "python_id": "test_workflows.WorkflowTests.test_uncertain_launch_holds_capacity_until_explicit_stop",
+    "status": "added-go",
+    "targets": [
+      "internal/integrationtests::TestWorkflowLaunchRetriesRequirePositiveEvidence",
+      "internal/integrationtests::TestParentAdmissionRecoversWithoutDuplicateRuns/after_run_creation"
+    ],
+    "reason": "A lost launch response consumes capacity and prevents resubmission after reopen. A bare prepared response still cannot resolve it, while explicit STOP plus a settled binding makes the same task eligible for a new run."
   },
   {
     "python_id": "test_worktree_diff_guardrails.WorktreeDiffGuardrailsTests.test_fingerprint_tracks_index_changes_without_file_changes",

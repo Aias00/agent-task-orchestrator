@@ -183,14 +183,17 @@ func (p retryPublicationFault) PublishRefCAS(ctx context.Context, c ports.GitCan
 func TestRetryHostGitCASPreservesCompetingRef(t *testing.T) {
 	r := newReviewRegression(t, nil, nil, retryOptIn)
 	git := fixtureGit(t, r.localFixture)
-	var foreign string
+	base := string(r.prep.Frozen.Base)
+	tree := string(git(r.repo.Root, "rev-parse", base+"^{tree}"))
+	foreign := string(git(r.repo.Root, "commit-tree", tree, "-p", base, "-m", "concurrent commit"))
 	r.engine.Products = retryPublicationFault{Products: r.engine.Products, beforeCAS: func(c ports.GitCandidate) {
-		tree := string(git(r.repo.Root, "rev-parse", string(c.Expected)+"^{tree}"))
-		foreign = string(git(r.repo.Root, "commit-tree", tree, "-p", string(c.Expected), "-m", "concurrent commit"))
-		git(r.repo.Root, "update-ref", c.Ref, foreign, string(c.Expected))
+		if string(c.Expected) != base {
+			t.Fatalf("publication expected %s, want %s", c.Expected, base)
+		}
+		git(r.repo.Root, "update-ref", c.Ref, foreign, base)
 	}}
 	row := r.run(t, "blocked", ports.ErrHostGitConflict)
-	if foreign == "" || string(git(r.repo.Root, "rev-parse", row.Worktree.Ref)) != foreign || row.HostGit == nil ||
+	if string(git(r.repo.Root, "rev-parse", row.Worktree.Ref)) != foreign || row.HostGit == nil ||
 		row.HostGit.Reason == nil || *row.HostGit.Reason != ports.ErrHostGitConflict {
 		t.Fatalf("conflicting update was overwritten or lost: %+v", row.HostGit)
 	}

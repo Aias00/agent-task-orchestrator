@@ -68,7 +68,8 @@ Install the Go toolchain declared in [go.mod](go.mod), Git, and Python 3.12.
 Run the native Go suites with `sh scripts/run_go_tests.sh`. Set
 `ATO_INTEGRATION_GIT=1` to include the Git integration fixtures that CI enables
 on macOS and Ubuntu. The runner creates disposable ATO and Codex homes and
-keeps the build paths from `go env`.
+keeps the build paths from `go env`. Its package timeout is 45 minutes and
+can be set with `-timeout`.
 
 Run `python3.12 scripts/run_tests.py` for the full offline Python compatibility
 suite. Add `--wheel` with the wheel build dependencies installed, or `--server`
@@ -83,18 +84,43 @@ integration layer, and `python3.12 scripts/run_cluster_tests.py` with the
 fixture. The Go storage package also runs its database fixtures when
 `initdb` and `pg_ctl` are present.
 
-The [regression audit](testdata/compat/python-go-regressions.json) uses the IDs
-from `python3.12 scripts/run_tests.py --list`.
-To validate the audit, save `ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -json`
-output to a task-local log and pass that path to
-`python3.12 scripts/check_regression_map.py`. The verifier requires a row for
-each baseline ID and a passing Go event for each cited `package::Test/subtest`. The
-Tests workflow also exposes this check through the `regression_audit` input
-when run manually. It combines the passing tests from the macOS and Ubuntu
-jobs so a platform-specific test counts on the platform that ran it.
-The map is still being populated, so the strict check
-currently reports unmapped IDs. Push and pull-request jobs run both the native
-Go and full Python compatibility suites.
+The regression audit tracks the 415 frozen IDs from
+`python3.12 scripts/run_tests.py --list`. It lists Go test targets for 358 IDs,
+using existing tests for 8 and added or expanded tests for 350. Another 23
+remain in the Python suite. See the [regression map](testdata/compat/python-go-regressions.json).
+The other 34 IDs have an open authorization or public contract choice. Their
+observed Python and Go behaviors and evidence are in the
+[decision register](testdata/compat/python-go-decisions.json).
+
+On macOS or Ubuntu, capture a fresh native run and check its events
+using the platform name reported by Go.
+
+```sh
+platform=$(go env GOOS)
+ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -json > "go-${platform}.jsonl" &&
+  python3.12 -B scripts/check_regression_map.py "${platform}=go-${platform}.jsonl"
+```
+
+The Tests workflow checks the macOS and Ubuntu native runs on each push and
+pull request and adds the platform counts to its job summary. Enable
+`regression_audit` when dispatching the workflow to include the isolated
+Ubuntu PostgreSQL fixture. Each Go row requires every cited `package::Test/subtest`
+to run and pass in completed packages on the applicable platform and layer.
+The verifier reports verified and pending counts for each platform and layer.
+It flags any missing passing event on a supplied run and rejects cached,
+incomplete, or failed streams. The
+macOS socket grant and Linux wrapper assertions each count only on their
+applicable platform. The Linux wrapper test uses synthetic launch arguments.
+The real bubblewrap/AppArmor tests continue to run in the Ubuntu Python job.
+
+To audit the PostgreSQL row locally, add the server tools to `PATH` and
+capture the disposable database fixture separately. Pass its fresh log
+alongside the native log with `--postgres-results "${platform}=go-postgres.jsonl"`.
+
+```sh
+sh scripts/run_go_tests.sh -json \
+  -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' > go-postgres.jsonl
+```
 
 ## Installation
 
