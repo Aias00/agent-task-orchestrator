@@ -114,7 +114,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		}
 		for i := range out.Commands.Items {
 			out.Commands.Items[i].Payload = nil
-			out.Commands.Items[i].Result = publicDocument(out.Commands.Items[i].Result)
+			out.Commands.Items[i].Result = commandResult(out.Commands.Items[i].Result, q.IncludeRecovery)
 		}
 		out.Execution.Policy = ports.ObserverOnly
 		out.Execution.Current = false
@@ -123,6 +123,10 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.Source = "cluster_snapshot"
 		out.Document = publicDocument(out.Document)
 		document := record.Get[record.Object](record.Object{"task": out.Document}, "task")
+		if occurrence := record.Get[*ports.DecisionOccurrence](document, "acceptance_occurrence"); occurrence != nil {
+			occurrence.TaskID = b.ID
+			out.AcceptanceOccurrence = occurrence
+		}
 		snapshot := record.Get[record.Object](document, "execution")
 		run := record.Get[*ports.RunID](snapshot, "run_id")
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
@@ -151,6 +155,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	if ch != nil {
 		out.Task = childSummary(*ch, *p)
+		out.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
 		out.Execution = ports.ExecutionView{Policy: ports.ObserverOnly, Source: "parent_checkpoint", At: &p.Updated, Activity: ports.ObservationUnknown, Inputs: ch.Input}
 		if d, err := definition(*p, ch.Task.ChildName); err == nil {
 			out.Criteria = unavailableCriteria(d.Spec, "source_unavailable")
@@ -171,7 +176,7 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	}
 	for i := range cmds.Items {
 		cmds.Items[i].Arguments = nil
-		cmds.Items[i].Result = publicDocument(cmds.Items[i].Result)
+		cmds.Items[i].Result = commandResult(cmds.Items[i].Result, q.IncludeRecovery)
 	}
 	out.ParentCommands = &cmds
 	statuses := make([]map[string]any, 0, len(p.Children))
@@ -316,8 +321,13 @@ func explainMember(p ports.ParentSnapshot, ch ports.ChildSnapshot, summary ports
 
 func memberDocument(p ports.ParentSnapshot, ch ports.ChildSnapshot) map[string]any {
 	node, _ := site(p, ch.Task.ChildName, false)
-	return map[string]any{"task_id": ch.Task.ID, "parent_task_id": p.Task.ID, "child_key": ch.Task.ChildName, "role": ch.Task.Kind,
+	out := map[string]any{"task_id": ch.Task.ID, "parent_task_id": p.Task.ID, "child_key": ch.Task.ChildName, "role": ch.Task.Kind,
 		"state": ch.State, "generation": ch.Generation, "run_id": ch.RunID, "reason": childSummary(ch, p).Blocker, "execution_node_id": node}
+	if o := task.PendingMemberDecision(p.Stop, ch); o != nil {
+		raw, _ := json.Marshal(o)
+		out["acceptance_occurrence"] = json.RawMessage(raw)
+	}
+	return out
 }
 
 func (s Service) RuntimeStatus(ctx context.Context, c ports.Caller) (ports.RuntimeReport, error) {
@@ -683,6 +693,11 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 		data.Inbox.InboxTask = &binding.ID
 		for i := range data.Inbox.Items {
 			data.Inbox.Items[i].TaskID = binding.ID
+			if o := data.Inbox.Items[i].Occurrence; o != nil {
+				public := *o
+				public.TaskID = binding.ID
+				data.Inbox.Items[i].Occurrence = &public
+			}
 		}
 		return *data.Inbox, nil
 	}

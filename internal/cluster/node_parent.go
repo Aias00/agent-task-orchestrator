@@ -794,7 +794,7 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 	if err != nil {
 		return out, err
 	}
-	if out.Task.ID != ex.Child.Task.ID || !equal(out.RunID, f.RunID) ||
+	if out.Task.ID != ex.Child.Task.ID || !matchesMemberControlRun(out, f, kind, cmd.Arguments) ||
 		(out.State != ports.EffectApplied && out.State != ports.EffectRejected && out.State != ports.EffectNotIssued) {
 		return out, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
 	}

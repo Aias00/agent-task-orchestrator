@@ -2,6 +2,7 @@ package presentation
 
 import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 // ParentSnapshot projects parent/final collaboration receipts with shared progress binding.
@@ -52,6 +53,7 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 		view.Document = observed.Document
 		runtime.Document = publicObject(observed.Document)["runtime_evidence"]
 	}
+	view.AcceptanceOccurrence = task.PendingMemberDecision(parent.Stop, c)
 	out := p.Status(view)
 	out["run_id"], out["parent_status"] = nullableRunID(c.RunID), parent.Status
 	out["stop_requested"] = parent.Stop

@@ -37,6 +37,7 @@ var LocalRoutes = []Route{
 	{"GET", "/api/v1/action-items", ports.OpActionItems},
 	{"POST", "/api/v1/tasks/{task_id}/questions/{question_id}/answer", ports.OpAnswer},
 	{"POST", "/api/v1/tasks/{task_id}/accept", ports.OpAccept},
+	{"GET", "/api/v1/tasks/{task_id}/decisions/{occurrence_id}", ports.OpDecisionReceipt},
 	{"POST", "/api/v1/tasks/{task_id}/resolve", ports.OpResolve},
 	{"GET", "/api/v1/tasks/{task_id}/evidence", ports.OpEvidence},
 }
@@ -94,6 +95,8 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpArtifact:      {ports.OpArtifact, ports.ScopeRead, "Read artifact manifest for a cluster task.", false, "ato_artifact"},
 	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a cluster task.", false, "ato_artifact_read"},
 	ports.OpBinding:       {ports.OpBinding, ports.ScopeRead, "Read agent binding witnessed for a task.", false, "ato_binding"},
+
+	ports.OpDecisionReceipt: {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
 }
 
 // Mutations lists operations with durable idempotency keys on the network.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 func intentFor(c ports.Caller, op ports.Operation, key *ports.RequestKey, args map[string]any, repo *ports.Repository,
@@ -113,6 +114,9 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 	}
 	out, err := effect(ctx)
 	if err != nil {
+		if (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
+			return out, err
+		}
 		return out, api(ports.ErrRequestUnresolved)
 	}
 	return retain(ctx, a, *i, out)

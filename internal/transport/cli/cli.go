@@ -58,7 +58,7 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runNode(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
-	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
+	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "decision-receipt", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
 		return runProject(ctx, opts, argv[1:])
@@ -87,7 +87,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(argv[0], flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
-	var text, consumer, receipt, parentID string
+	var text, consumer, receipt, parentID, occurrence, evidence string
 	var timeout int64
 	var generation int64
 	var foreground, checkHistory bool
@@ -107,6 +107,8 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&requestID, "request-id", "", "")
 	fs.StringVar(&questionID, "question-id", "", "")
 	fs.StringVar(&answer, "answer", "", "")
+	fs.StringVar(&occurrence, "occurrence-id", "", "")
+	fs.StringVar(&evidence, "evidence", "", "")
 	fs.StringVar(&text, "text", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "")
@@ -180,7 +182,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if commit != "" {
 		args["commit"] = commit
 	}
-	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest} {
+	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest, "occurrence_id": occurrence, "evidence": evidence} {
 		if value != "" {
 			args[key] = value
 		}
@@ -226,7 +228,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 
 func mapCommand(name string) ports.Operation {
 	switch name {
-	case "input-add", "input-list", "receipt-ack":
+	case "input-add", "input-list", "receipt-ack", "decision-receipt":
 		return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 	case "run":
 		return ports.OpSubmit

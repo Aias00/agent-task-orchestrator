@@ -3,6 +3,7 @@ package host
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -251,16 +252,18 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
 					return ports.StatusView{}, err
 				}
-				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}}, nil
+				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
+					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch)}, nil
 			}
 			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
 				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {
 				ch.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
 				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated},
-					Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
+					AcceptanceOccurrence: task.PendingMemberDecision(p.Stop, *ch), Execution: ports.ExecutionView{Activity: ports.ObservationUnknown, Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
 			}
 			view, err := q.status(ctx, req, row, active)
 			view.Task.Task = ch.Task
+			view.AcceptanceOccurrence = task.PendingMemberDecision(p.Stop, *ch)
 			view.Task.Task.Repository = q.publicRepository(ctx, c, ch.Task.Repository)
 			return view, err
 		}
@@ -498,6 +501,15 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {
 		document["product"] = map[string]any{"product_id": row.Product.ID, "run_id": row.Product.Run.RunID,
 			"commit": row.Product.Commit, "tree": row.Product.Tree, "checks_sha256": row.Product.ChecksSHA256}
+	}
+	if row.Summary.Task.Kind == ports.StandaloneTask {
+		if o := task.ProductDecision(row, runID(run)); o != nil {
+			raw, err := json.Marshal(o)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			document["acceptance_occurrence"] = json.RawMessage(raw)
+		}
 	}
 	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
 		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {
@@ -909,7 +921,7 @@ func (q *LocalQueries) inbox(ctx context.Context, target ports.TaskID, members [
 	open := "open"
 	items := []ports.Question{}
 	for _, member := range members {
-		if member.RunID == nil {
+		if member.RunID == nil && member.Task.ParentID != nil {
 			continue
 		}
 		rows, err := q.Store.Questions(ctx, &member.Task.ID, &open)

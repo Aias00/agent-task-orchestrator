@@ -240,6 +240,8 @@ type NodeEvidenceRequest struct {
 	Evidence       *EvidenceRequest
 	Artifact       *ArtifactReadRequest
 	LegacyWorkflow bool `json:"-"`
+
+	DecisionOccurrence string `json:",omitempty"`
 }
 
 type NodeEvidence struct {
@@ -251,6 +253,8 @@ type NodeEvidence struct {
 	Evidence *EvidenceView
 	Artifact *ArtifactManifest
 	Chunk    *ArtifactChunk
+
+	Decision *DecisionReceipt `json:",omitempty"`
 }
 
 type BundleBinding struct {
