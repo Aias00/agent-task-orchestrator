@@ -429,7 +429,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if !stdio {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	cfg, err := LoadServerConfig(ctx, configPath)
+	cfg, err := LoadStdioServerConfig(ctx, configPath)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
