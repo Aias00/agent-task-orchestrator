@@ -15,7 +15,7 @@ func settledMaintenanceError(err error) (ports.JSONDocument, error) {
 	switch code := errorCode(err); code {
 	case ports.ErrNotFound, ports.ErrUsage, ports.ErrInvalidSpec, ports.ErrNotResumable, ports.ErrCleanupBlocked,
 		ports.ErrBusy, ports.ErrStopped, ports.ErrRuntimeDraining, ports.ErrUnsupportedCapability,
-		ports.ErrProductChanged, ports.ErrHostGitConflict:
+		ports.ErrProductChanged, ports.ErrHostGitConflict, ports.ErrChecksRequired, ports.ErrGuardrailViolation, ports.ErrHostPushFailed:
 		return failureReceipt(code)
 	default:
 		return nil, err

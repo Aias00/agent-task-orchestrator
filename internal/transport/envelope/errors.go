@@ -23,7 +23,7 @@ func exitClass(code ports.ErrorCode) int {
 		ports.ErrBindingChanged, ports.ErrDecisionConflict, ports.ErrProductChanged,
 		ports.ErrGuardrailViolation, ports.ErrInputPending, ports.ErrInputTaskCompleted,
 		ports.ErrInputRebuildRequired, ports.ErrInputLimit, ports.ErrChecksRequired,
-		ports.ErrHostFinalizationPending, ports.ErrHostGitScopeUnsupported, ports.ErrHostGitConflict,
+		ports.ErrHostFinalizationPending, ports.ErrHostGitScopeUnsupported, ports.ErrHostGitConflict, ports.ErrHostPushFailed,
 		ports.ErrHostGitFailed, ports.ErrLaunchFailed, ports.ErrCleanupBlocked,
 		ports.ErrACPXDeliveryUnknown, ports.ErrRequestConflict, ports.ErrRequestUnresolved:
 		return 4

@@ -35,6 +35,10 @@ func ancestor(ctx context.Context, root string, before, after ports.GitOID) (boo
 	return code == 0, err
 }
 
+func workflowProductRef(checkout ports.TaskID, product ports.ProductID) string {
+	return "refs/ato/workflow-products/" + string(checkout) + "/" + string(product)
+}
+
 // RetainWorkflowProduct uses the caller's freshly verified worktree product.
 // The DAG supplies the pin from its current run and generation checkpoint.
 func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktree, product ports.Product, pinned *ports.DependencyProduct, legacy bool) (ports.Product, error) {
@@ -50,7 +54,7 @@ func (r *Repository) RetainWorkflowProduct(ctx context.Context, wt ports.Worktre
 		// Python used the logical ID even for generation-scoped checkouts.
 		checkout = pinned.TaskID
 	}
-	ref := "refs/ato/workflow-products/" + string(checkout) + "/" + string(product.ID)
+	ref := workflowProductRef(checkout, product.ID)
 	if pinned != nil {
 		if pinned.TaskID != wt.Task.ID || pinned.RunID != product.Run.RunID || pinned.ProductID != product.ID ||
 			!taskPattern.MatchString(string(checkout)) || !oidPattern.MatchString(string(pinned.Commit)) || !oidPattern.MatchString(string(pinned.Tree)) {

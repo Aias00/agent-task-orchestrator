@@ -25,6 +25,15 @@ func (h *RuntimeHost) applyMaintenance(ctx context.Context, b ports.TaskBinding,
 	}
 	row.Summary.Task = b
 	switch kind {
+	case ports.CommandLand:
+		var args struct {
+			Push bool        `json:"push"`
+			Run  ports.RunID `json:"_run_id"`
+		}
+		if json.Unmarshal(raw, &args) != nil || !contract.ValidID(string(args.Run), "run") {
+			return out, contract.Error(ports.ErrUsage, &b.ID)
+		}
+		return h.App.LandStandalone(ctx, row, args.Push, &args.Run)
 	case ports.CommandCleanup:
 		var args struct {
 			Confirm bool `json:"confirm"`

@@ -165,10 +165,6 @@ func (c Codec) NormalizeParent(ctx context.Context, request ports.SpecNormalizat
 	if parent.Contract.CommitOnCompletion {
 		return ports.ParentDefinition{}, Error(ports.ErrHostGitScopeUnsupported, nil)
 	}
-	if len(parent.Contract.Sandbox.WritableRoots) != 0 {
-		return ports.ParentDefinition{}, Error(ports.ErrForbidden, nil)
-	}
-	parent.Contract.Sandbox.WritableRoots = []string{}
 	parent.Contract.MaxAttempts = 1
 	if err := rewriteWorker(&parent, true); err != nil {
 		return ports.ParentDefinition{}, err
@@ -246,12 +242,11 @@ func inheritWorker(parent ports.WorkerContract, child *ports.WorkerContract) err
 	if child.CommitOnCompletion {
 		return Error(ports.ErrHostGitScopeUnsupported, nil)
 	}
-	if child.Authorization != parent.Authorization || len(child.Sandbox.WritableRoots) != 0 ||
+	if child.Authorization != parent.Authorization ||
 		parent.Sandbox.Mode == ports.SandboxReadOnly && child.Sandbox.Mode != ports.SandboxReadOnly ||
 		isEnabled(child.Sandbox.NetworkAccess) && !isEnabled(parent.Sandbox.NetworkAccess) {
 		return Error(ports.ErrForbidden, nil)
 	}
-	child.Sandbox.WritableRoots = []string{}
 	if child.Sandbox.NetworkAccess == nil {
 		child.Sandbox.NetworkAccess = parent.Sandbox.NetworkAccess
 	}
@@ -275,7 +270,7 @@ func rewriteWorker(spec *ports.FrozenSpec, parent bool) error {
 	} else {
 		worker["scope"] = spec.Contract.Scope
 	}
-	perms := object{"writable_roots": []string{}}
+	perms := object{"writable_roots": spec.Contract.Sandbox.WritableRoots}
 	if spec.Contract.Sandbox.NetworkAccess != nil {
 		perms["network_access"] = *spec.Contract.Sandbox.NetworkAccess
 	}

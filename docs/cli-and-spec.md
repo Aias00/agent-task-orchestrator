@@ -26,6 +26,7 @@
 | `ato project remote-delivery reconcile TASK_ID refs/heads/BRANCH REQUEST_ID` | Observe configured origin and record whether the accepted source is in the target branch history |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
 | `ato project reviews TASK_ID [--group-id N] [--member-id ID] [--section NAME] [--cursor N] [--limit N]` | Paginated group/member evidence; see joint-review history below |
+| `ato project land TASK_ID [--push]` | Land a completed standalone product on local `main` and optionally push it to `origin` |
 | `ato project recheck TASK_ID [--checks-only]` | Re-run frozen host checks (and reviewer unless `--checks-only`) |
 | `ato project cleanup PARENT_ID [--confirm]` | Preview parent-owned worktrees, or archive and remove eligible worktrees after confirmation |
 | `ato project cleanup TASK_ID --confirm` | Retain the standalone task product and remove its worktree |
@@ -134,10 +135,47 @@ throughout those directories. For suites that hard-code macOS `/tmp`, use
 An explicit task `permissions.network_access` takes precedence. Remove the
 setting to restore the default. This uses Codex CLI 0.171.0 proxy configuration.
 
+Git-backed tasks accept up to 16 absolute directory paths in
+`worker_contract.permissions.writable_roots`. The default is an empty list.
+Use normalized paths without control characters. The filesystem root is invalid.
+Parent and child contracts retain their own lists. Outer workspace-write workers
+use the authorized directories directly on macOS. On Linux, each directory is
+mounted at `/run/ato/writable/N`, in list order starting at zero, and
+`ATO_WRITABLE_ROOT_N` names its mount. Linux hosts need the updated
+`ato-agent-v1` AppArmor profile for these mounts.
+
 A standalone spec can authorize a host commit by setting
 `worker_contract.commit_on_completion` to `true`. The default is `false`.
-Validation reports the effective option. For enabled tasks, status and trace
-report the verified product, source run and publication receipt. See
+After verification, the host commits the product to `refs/heads/ato/<task_id>`
+and lands it on local `main`. If `main` is absent, the host uses the branch
+checked out in the primary repository. An empty product diff creates no commit.
+If the target has advanced, the host merges the verified changes into a linear
+commit on its current tip. The host checks that commit against the frozen path
+guardrails, including paths renamed on the target. A merge conflict or overlapping
+uncommitted changes in the primary checkout block landing and preserve the task branch. The host
+updates a checked-out target's index and files and preserves unrelated edits.
+If the host stops before checkout synchronization, recovery preserves overlapping
+local edits, including deleted files. If synchronization stops partway through,
+retry checks the affected files against the old and landed trees and finishes
+the same commit. A later task targeting that checkout can retry once the prior
+task finishes synchronizing. The host records the landing protocol in its
+task artifacts before updating the target. This also covers a candidate prepared
+by an older host and landed after upgrade. Recheck requires the original landing
+record for these publications. Tasks completed by a pre-upgrade host use their
+original task ref for recheck.
+Set `worker_contract.push_on_completion` to `true` with `commit_on_completion: true`
+to push the landed branch to the execution host's validated `origin`. Push defaults
+to `false`. The host uses an ordinary fast-forward push. If the remote rejects
+it, the local landing is retained and host finalization records `HOST_PUSH_FAILED`.
+
+For an already completed standalone task, run `ato project land TASK_ID` or
+`ato project land TASK_ID --push`. The operator command requires an existing
+`main`. The cluster interface is `ato cluster land --config CONFIG --task-id TASK_ID [--push]`
+or `POST /api/v1/tasks/{task_id}/land` with an idempotency key and optional
+boolean `push`. It requires `maintain` and the task's repository and node grant.
+The controller queues the command for the execution node and binds it to the verified run.
+
+Status and trace report the verified product, source run and task branch receipt. See
 [host Git finalization](zh/host-git-finalization.md).
 
 Omit legacy timeout metadata on new runs. Inspect historical values in `ato status TASK_ID --check-history`. [Observer execution policy](observer-execution-policy.md)

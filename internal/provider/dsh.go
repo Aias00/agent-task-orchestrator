@@ -346,9 +346,9 @@ func (s *dshStream) receive(row object) {
 }
 
 func (a Adapter) runDSH(ctx context.Context, req ports.WorkerRequest) (ports.WorkerResult, error) {
-	if req.Sandbox.NetworkAccess != nil && !*req.Sandbox.NetworkAccess || len(req.Sandbox.WritableRoots) != 0 ||
+	if req.Sandbox.NetworkAccess != nil && !*req.Sandbox.NetworkAccess ||
 		a.Sandbox == nil || a.Exec == nil || a.Inspector == nil {
-		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "DSH requires network access, fixed writable roots and the host sandbox.", nil), nil
+		return workerFailure(ports.WorkerBlocked, ports.ErrUnsupportedCapability, "DSH requires network access and the host sandbox.", nil), nil
 	}
 	work, err := filepath.EvalSymlinks(req.Worktree)
 	if err != nil {

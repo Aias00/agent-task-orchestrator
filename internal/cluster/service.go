@@ -14,6 +14,7 @@ import (
 )
 
 type ServiceAuthority interface {
+	AdmitLand(context.Context, ports.TaskBinding, ports.RequestIntent) (ports.AdmissionReceipt, error)
 	ports.ClusterAuthorityTx
 	ports.ClusterParentTx
 	ports.ParentAuthority
@@ -486,7 +487,11 @@ func (s Service) admitControl(ctx context.Context, caller ports.Caller, op ports
 				return out, contract.Error(ports.ErrUsage, &b.ID)
 			}
 		}
-		r, err = s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: kind, Task: b})
+		if kind == ports.CommandLand {
+			r, err = s.Authority.AdmitLand(ctx, b, intent)
+		} else {
+			r, err = s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: kind, Task: b})
+		}
 	}
 	if err != nil {
 		return out, err

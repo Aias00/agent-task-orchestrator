@@ -596,6 +596,13 @@ func maintenanceArguments(op ports.Operation, args map[string]any) error {
 	}
 	allowed := map[string]bool{"task_id": true, "request_id": true}
 	switch op {
+	case ports.OpLand:
+		allowed["push"] = true
+		if value, exists := args["push"]; exists {
+			if _, ok := value.(bool); !ok {
+				return usage()
+			}
+		}
 	case ports.OpRecheck:
 		allowed["checks_only"] = true
 		if v, ok := args["checks_only"]; ok && v != true && v != false {

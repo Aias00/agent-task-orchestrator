@@ -2,6 +2,7 @@ package gitops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -77,6 +78,14 @@ func commitTree(ctx context.Context, wt string, env []string, tree, parent ports
 	return ports.GitOID(commit), err
 }
 
+// The receipt persists the candidate OID. Binding the publication protocol to
+// that immutable object survives a restore that omits the private landing refs.
+const landingTrailer = "ATO-Publication: primary-branch-v1"
+
+func completionMessage(task ports.TaskID, run ports.RunID, product ports.ProductID) string {
+	return fmt.Sprintf("Complete ATO task %s\n\nVerified run: %s\nProduct: %s", task, run, product)
+}
+
 func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c ports.GitCandidate) (ports.GitCandidate, error) {
 	spec, err := r.policy(ctx, wt)
 	if err != nil {
@@ -120,7 +129,7 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	}
 	commit := wt.Base
 	if !maps.Equal(written.baseline, written.entries) {
-		msg := fmt.Sprintf("Complete ATO task %s\n\nVerified run: %s\nProduct: %s", taskID(wt.Task), c.Run.RunID, c.Product.ID)
+		msg := completionMessage(taskID(wt.Task), c.Run.RunID, c.Product.ID) + "\n" + landingTrailer
 		commit, err = commitTree(ctx, wt.Path, written.env, tree, wt.Base, msg, true)
 		if err != nil {
 			return c, err
@@ -150,6 +159,9 @@ func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports
 	if !spec.Contract.CommitOnCompletion || wt.Task.Kind != ports.StandaloneTask {
 		return wt, spec, failure(ports.ErrHostGitScopeUnsupported, "host finalization was not enabled for this standalone task")
 	}
+	if spec.Repo.Root != wt.Task.Repository.Root {
+		return wt, spec, failure(ports.ErrBindingChanged, "primary checkout differs from the frozen repository")
+	}
 	fields, err := gitText(ctx, wt.Path, nil, "rev-list", "--parents", "-n", "1", string(c.Commit))
 	parts := strings.Fields(fields)
 	if err != nil || len(parts) < 1 || parts[0] != string(c.Commit) || c.Commit != c.Expected && (len(parts) != 2 || parts[1] != string(c.Expected)) {
@@ -162,11 +174,31 @@ func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports
 	return wt, spec, nil
 }
 
+// Legacy completed receipts identify the verified task commit. Pending and
+// blocked receipts still need the full automatic landing during recovery.
+func completedTaskReceipt(c ports.GitCandidate) bool {
+	var product struct {
+		Receipt struct {
+			State   string          `json:"state"`
+			Product ports.ProductID `json:"product_id"`
+			Commit  ports.GitOID    `json:"commit"`
+			Run     ports.RunID     `json:"run_id"`
+			Branch  string          `json:"branch"`
+		} `json:"host_finalization"`
+	}
+	if json.Unmarshal(c.Product.Document, &product) != nil {
+		return false
+	}
+	r := product.Receipt
+	return r.State == "completed" && r.Commit == c.Commit && r.Product == c.Product.ID &&
+		r.Run == c.Run.RunID && "refs/heads/"+r.Branch == c.Ref
+}
+
 func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
 	pub := ports.GitPublication{Candidate: c, State: ports.EffectUnknown}
 	// Cleanup can retire the checkout after a known publication. Reconciliation
 	// still requires the original checkout binding until settlement.
-	wt, _, err := r.candidate(ctx, c)
+	wt, spec, err := r.candidate(ctx, c)
 	if err != nil {
 		return pub, err
 	}
@@ -177,6 +209,31 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 	pub.RefHead = &head
 	switch head {
 	case c.Commit:
+		if c.Commit != c.Expected {
+			target, err := r.readLanding(ctx, wt, c, false)
+			if err != nil {
+				return pub, err
+			}
+			if !target.landed || !target.witnessed || target.pending != "" {
+				pub.State = ports.EffectPrepared
+				return pub, nil
+			}
+		}
+		if spec.PushEnabled() {
+			pub.Landing, err = r.PushReceipt(c)
+			if err != nil {
+				return pub, err
+			}
+			if pub.Landing == nil {
+				pub.State = ports.EffectPrepared
+				return pub, nil
+			}
+			if pub.Landing.Push == "failed" {
+				code := ports.ErrHostPushFailed
+				pub.State, pub.Reason = ports.EffectRejected, &code
+				return pub, failure(code, "the publication push failed")
+			}
+		}
 		pub.State = ports.EffectApplied
 	case c.Expected:
 		pub.State = ports.EffectPrepared
@@ -238,13 +295,14 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 	if head != c.Commit {
 		_, err = git(ctx, wt.Path, nil, nil, "update-ref", "--no-deref", c.Ref, string(c.Commit), string(c.Expected))
 		if err != nil {
-			observed, readErr := r.ReconcileRef(ctx, c)
-			if observed.State == ports.EffectApplied || observed.State == ports.EffectRejected {
-				if observed.State == ports.EffectRejected {
-					return observed, readErr
-				}
-			} else {
+			current, readErr := r.branchHead(ctx, wt)
+			if readErr != nil || current == c.Expected {
 				return pub, errors.Join(failure(ports.ErrHostGitFailed, "unable to witness the ref update"), readErr)
+			}
+			if current != c.Commit {
+				code := ports.ErrHostGitConflict
+				pub.RefHead, pub.State, pub.Reason = &current, ports.EffectRejected, &code
+				return pub, failure(code, "task branch moved outside the publication intent")
 			}
 		}
 	}
@@ -264,6 +322,39 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 	}
 	if err = check(ctx); err != nil {
 		return pub, err
+	}
+	if c.Commit != c.Expected {
+		if !completedTaskReceipt(c) {
+			if err := r.recordLandingProtocol(wt, c); err != nil {
+				return pub, err
+			}
+		}
+		if err := r.landProduct(ctx, wt, c, spec.Guardrails, false, check); err != nil {
+			var api *ports.APIError
+			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation) {
+				pub.State, pub.Reason = ports.EffectRejected, &api.Code
+			}
+			return pub, err
+		}
+		if err := check(ctx); err != nil {
+			return pub, err
+		}
+	}
+	if spec.PushEnabled() {
+		receipt, err := r.landingReceipt(ctx, wt, c, false, true)
+		pub.Landing = &receipt
+		if receipt.Push != "" && ctx.Err() == nil {
+			if saveErr := r.savePushReceipt(c, receipt); saveErr != nil {
+				return pub, saveErr
+			}
+		}
+		if err != nil {
+			if ctx.Err() == nil && receipt.Push == "failed" {
+				code := ports.ErrHostPushFailed
+				pub.State, pub.Reason = ports.EffectRejected, &code
+			}
+			return pub, err
+		}
 	}
 	pub.State = ports.EffectApplied
 	return pub, nil

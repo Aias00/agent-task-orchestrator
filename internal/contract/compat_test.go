@@ -454,8 +454,8 @@ func TestOperationAndReceiptBoundaries(t *testing.T) {
 }
 
 func TestClusterParentPlacementAssembly(t *testing.T) {
-	worker := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","acceptance":[{"id":"proof","kind":"manual","description":"Inspect fixture"}]}`)
-	child := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","validation_scope":"focused","acceptance":[{"id":"proof","kind":"command","description":"Check fixture","checks":[["fixture-check","--literal=$X"]]}]}`)
+	worker := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","permissions":{"writable_roots":["/fixture/shared"]},"acceptance":[{"id":"proof","kind":"manual","description":"Inspect fixture"}]}`)
+	child := ports.JSONDocument(`{"objective":"fixture","scope":"fixture","authorization":"Read fixture","permissions":{"writable_roots":["/fixture/child"]},"validation_scope":"focused","acceptance":[{"id":"proof","kind":"command","description":"Check fixture","checks":[["fixture-check","--literal=$X"]]}]}`)
 	raw, err := Encode(object{"schema_version": 1, "repo": "demo", "base_ref": fixtureBase, "max_parallel": 2, "worker_contract": worker,
 		"integration_node_id": "integration", "final_node_id": "integration",
 		"children": []object{{"child_key": "generate", "depends_on": []string{}, "worker_contract": child, "execution_node_id": "worker"}}})
@@ -508,6 +508,9 @@ func TestClusterParentPlacementAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkValidationPreview(t, childPreview, ports.ValidationFocused, ports.JSONDocument(`[{"checks":[["fixture-check","--literal=$X"]],"description":"Check fixture","id":"proof","kind":"command"}]`))
+	if !slices.Equal(reloaded.Spec.Contract.Sandbox.WritableRoots, []string{"/fixture/shared"}) || !slices.Equal(reloaded.Children[0].Spec.Contract.Sandbox.WritableRoots, []string{"/fixture/child"}) {
+		t.Fatal("frozen cluster parent or child lost writable roots")
+	}
 	if reloaded.Spec.Contract.ValidationScope != "" || reloaded.Children[0].Spec.Contract.ValidationScope != ports.ValidationFocused {
 		t.Fatal("cluster reload lost or inherited a validation scope")
 	}
@@ -589,5 +592,58 @@ func TestDistributedTaskSpecExamples(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestWritableRootsSubmissionSchema(t *testing.T) {
+	field := func(rule object, name string) object { return rule["properties"].(object)[name].(object) }
+	check := func(task object, limit int) {
+		t.Helper()
+		roots := field(field(field(task, "worker_contract"), "permissions"), "writable_roots")
+		if roots["minItems"] != 0 || roots["maxItems"] != limit {
+			t.Fatalf("writable_roots bounds = %v..%v, want 0..%d", roots["minItems"], roots["maxItems"], limit)
+		}
+	}
+	for _, cluster := range []bool{false, true} {
+		variants := submissionSchema(cluster)["oneOf"].([]object)
+		check(variants[0], 16)
+		check(variants[1], 16)
+		check(field(variants[1], "children")["items"].(object), 16)
+		if !cluster {
+			check(variants[2], 0) // The repo-less workspace contract remains isolated.
+		}
+	}
+}
+
+func TestPushOnCompletionAndWritableRoots(t *testing.T) {
+	codec, repo := fixtureCodec(t)
+	raw, err := parseObject(fixture(t, "core", "spec-input.json"), ports.ErrInvalidJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := raw["worker_contract"].(object)
+	normalize := func() (ports.FrozenSpec, error) {
+		data, err := Encode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return codec.NormalizeTask(t.Context(), ports.SpecNormalization{Repository: repo, Source: ports.SpecSource{RepoAlias: repo.Alias, RawSpec: data}})
+	}
+	for _, root := range []string{"/", "relative", "/a/../b", "/a\x00b", "/a\nb", "/a\u0085b"} {
+		worker["permissions"] = object{"writable_roots": []string{root}}
+		if _, err := normalize(); err == nil {
+			t.Fatalf("accepted root %q", root)
+		}
+	}
+	worker["permissions"] = object{"writable_roots": []string{"/fixture/shared"}}
+	worker["commit_on_completion"] = false
+	worker["push_on_completion"] = true
+	if _, err := normalize(); err == nil {
+		t.Fatal("accepted push without commit")
+	}
+	worker["commit_on_completion"] = true
+	spec, err := normalize()
+	if err != nil || !spec.Contract.PushOnCompletion || !slices.Equal(spec.Contract.Sandbox.WritableRoots, []string{"/fixture/shared"}) {
+		t.Fatalf("delivery settings lost: %v", err)
 	}
 }

@@ -101,6 +101,12 @@ type ResolveRequest struct {
 	Commit GitOID
 }
 
+type LandRequest struct {
+	TaskID TaskID
+	Push   bool
+	Key    *RequestKey
+}
+
 type RecheckRequest struct {
 	TaskID     TaskID
 	ChecksOnly bool
@@ -170,6 +176,7 @@ type TaskCommands interface {
 	Resolve(context.Context, Caller, ResolveRequest) (ControlReceipt, error)
 	InputAdd(context.Context, Caller, InputAddRequest) (InputRecord, error)
 	ReceiptAck(context.Context, Caller, ReceiptAckRequest) (ConsumerPosition, error)
+	Land(context.Context, Caller, LandRequest) (ControlReceipt, error)
 	Recheck(context.Context, Caller, RecheckRequest) (ControlReceipt, error)
 	Cleanup(context.Context, Caller, CleanupRequest) (ControlReceipt, error)
 	Ask(context.Context, Caller, AskRequest) (Question, error)
@@ -505,6 +512,7 @@ const (
 	OpNodes         Operation = "nodes"
 	OpArtifact      Operation = "artifact"
 	OpArtifactRead  Operation = "artifact_read"
+	OpLand          Operation = "land"
 	OpRecheck       Operation = "recheck"
 	OpCleanup       Operation = "cleanup"
 	OpAsk           Operation = "ask"

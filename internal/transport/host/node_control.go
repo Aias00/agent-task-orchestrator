@@ -20,7 +20,7 @@ func nodeControlOperation(kind ports.CommandKind) ports.Operation {
 		return ports.OpRecover
 	case ports.CommandAccept:
 		return ports.OpAccept
-	case ports.CommandAsk, ports.CommandCleanup, ports.CommandSetReviewer:
+	case ports.CommandLand, ports.CommandAsk, ports.CommandCleanup, ports.CommandSetReviewer:
 		return ports.Operation(kind)
 	default:
 		return ""

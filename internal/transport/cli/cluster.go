@@ -110,6 +110,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
+	if op == ports.OpLand {
+		fs.BoolFunc("push", "Push the landed branch to origin", func(v string) error { push, err := strconv.ParseBool(v); args["push"] = push; return err })
+	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
 		*parentNotices && action != "scheduler" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -328,6 +331,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	if !principal.HasScope(op) {
 		return finish(envelope.Fail(ports.ErrForbidden, "", nil))
+	}
+	if op == ports.OpLand && args["request_id"] == nil {
+		key, err := contract.NewID("request")
+		if err != nil {
+			return finish(envelope.FromError(err))
+		}
+		args["request_id"] = key
 	}
 	service.Origin = host.SubmissionOrigin
 	gw.Backend.Commands = service

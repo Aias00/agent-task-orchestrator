@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -55,8 +56,8 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		return invalid(ports.ErrUnsupportedCapability)
 	}
 	call, cancel := short(ctx)
-	defer cancel()
 	t, err := r.engine.Rows.Task(call, r.binding.Task.ID)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -75,13 +76,29 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 	}
 	c := publicationCandidate(r.binding, r.wt, *t.HostGit)
 	if c.Commit == "" {
-		c, err = r.engine.Products.PrepareCommit(call, Worktree(r.wt), c)
+		// A host-only retry owns publication, while the product still identifies
+		// the run that verified the bytes used to prepare the commit.
+		verified := c
+		if t.Product.Run.RunID != "" {
+			verified.Run.RunID = t.Product.Run.RunID
+			verified.Product.Run = verified.Run
+		}
+		prepare, cancelPrepare := context.WithTimeout(ctx, 30*time.Second)
+		c, err = r.engine.Products.PrepareCommit(prepare, Worktree(r.wt), verified)
+		cancelPrepare()
+		c.Run, c.Product.Run = r.binding, r.binding
 		if err != nil {
 			return err
 		}
 	} else if c.Expected == "" {
 		c.Expected = c.Product.Base
 	}
+	timeout := 30 * time.Second
+	if t.Spec.PushEnabled() {
+		timeout = 90 * time.Second
+	}
+	call, cancel = context.WithTimeout(ctx, timeout)
+	defer cancel()
 	open, err := r.engine.Publication.OpenPublication(call, c, snap)
 	if err != nil {
 		return err
@@ -103,6 +120,10 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 			pub, err = r.engine.Products.PublishRefCAS(ctx, c)
 		} else {
 			pub, err = r.engine.Products.ReconcileRef(ctx, c)
+			// A witnessed task CAS can precede the primary branch CAS or checkout sync.
+			if err == nil && pub.State == ports.EffectPrepared && pub.RefHead != nil && *pub.RefHead == c.Commit {
+				pub, err = r.engine.Products.PublishRefCAS(ctx, c)
+			}
 			if err == nil && pub.State == ports.EffectApplied {
 				err = r.observeProduct(ctx, c.Product)
 			}

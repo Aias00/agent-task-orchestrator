@@ -130,7 +130,7 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			}
 			fields := worker.object(t, "properties")
 			fields.keys(t, "objective", "scope", "authorization", "acceptance", "agent", "model", "sandbox",
-				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion",
+				"permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "push_on_completion",
 				"validation_scope", "verification_policy", "quota_recovery")
 			fields.object(t, "validation_scope").expects(t, "enum", `["focused","full"]`)
 			fields.object(t, "agent").object(t, "properties").object(t, "kind").expects(t, "enum", `["codex","claude","cursor","pi","dsh"]`)
@@ -139,7 +139,8 @@ func TestServiceNestedRequestSchema(t *testing.T) {
 			sandbox.expects(t, "default", `"workspace-write"`)
 			fields.object(t, "commit_on_completion").expects(t, "default", "false")
 			fields.object(t, "commit_on_completion").expects(t, "type", `"boolean"`)
-			fields.object(t, "permissions").object(t, "properties").object(t, "writable_roots").expects(t, "maxItems", "0")
+			fields.object(t, "permissions").object(t, "properties").object(t, "writable_roots").expects(t, "maxItems", "16")
+			fields.object(t, "push_on_completion").expects(t, "default", "false")
 			accept := fields.object(t, "acceptance")
 			accept.expects(t, "minItems", "1")
 			accept.expects(t, "maxItems", "64")
@@ -236,7 +237,7 @@ func TestServiceMCPValidationBeforeEffects(t *testing.T) {
 		}
 		s := spec()
 		s["worker_contract"].(map[string]any)["permissions"] = map[string]any{"writable_roots": []string{f.root}}
-		requireReply(t, validate(s), ports.ErrForbidden)
+		requireReply(t, validate(s), "")
 		requireReply(t, serviceMCPCall(t, f, "submit", map[string]any{"repo": "demo", "spec": spec()}), ports.ErrUsage)
 		requireReply(t, serviceMCPCall(t, f, "submit", map[string]any{"repo": "demo", "spec": spec(), "request_id": "never", "foreground": true}), ports.ErrUsage)
 		requireReply(t, serviceMCPCall(t, f, "resume", map[string]any{"task_id": taskOne, "request_id": "never", "timeout_seconds": true}), ports.ErrUsage)

@@ -295,3 +295,55 @@ func TestClusterInputAmendmentFencesLeasedTask(t *testing.T) {
 		t.Fatalf("bad retained input history: %+v, %v", rows, err)
 	}
 }
+
+func TestLandCommandAdmission(t *testing.T) {
+	s, ctx := testAuthority(t)
+	a := fixtureAdmission("seed", "task-00000000000000000000000000000001")
+	seed, err := s.AdmitCommand(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := seed.Task
+	intent := ports.RequestIntent{TaskID: &b.ID, Operation: ports.OpLand, Key: "land", Caller: a.Request.Caller, Digest: "land-digest",
+		Arguments: []byte(`{"task_id":"task-00000000000000000000000000000001","push":true}`)}
+	if _, err := s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrChecksRequired) {
+		t.Fatalf("unverified task: %v", err)
+	}
+	if _, err = s.Pool.Exec(ctx, "UPDATE ato_cluster.commands SET state='acknowledged' WHERE command_id=$1", seed.Command.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET status='completed',reserved=false,
+		snapshot='{"status":"completed","execution":{"state":"idle","verified":true,"run_id":"run-00000000000000000000000000000001"}}' WHERE task_id=$1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.AdmitLand(ctx, b, intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Command.Kind != ports.CommandLand || r.Command.State != ports.CommandPending || verifyMaintenanceNode(r.Command, *b.Node) != nil {
+		t.Fatalf("unbound land command: %+v", r.Command)
+	}
+	payload, err := record.Decode[record.Object](string(r.Command.Payload))
+	if err != nil || !record.Get[bool](payload, "push") || record.Get[string](payload, "_run_id") != "run-00000000000000000000000000000001" {
+		t.Fatalf("wrong landing payload: %s", r.Command.Payload)
+	}
+	replay, err := s.AdmitLand(ctx, b, intent)
+	if err != nil || !replay.Replay || replay.Command.ID != r.Command.ID {
+		t.Fatalf("replayed land: %+v, %v", replay, err)
+	}
+	lease, err := s.ClaimTask(ctx, "land-owner", time.Minute)
+	if err != nil || lease == nil {
+		t.Fatalf("claim landing: %v, %v", lease, err)
+	}
+	r.Command.State = ports.CommandUnknown
+	if err := s.SettleCommand(ctx, ports.ClusterSettlement{Lease: *lease, Command: &r.Command}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appendFixtureInput(ctx, s, b, "late-input"); !record.Is(err, ports.ErrBusy) {
+		t.Fatalf("input changed during landing: %v", err)
+	}
+	intent.Digest = "different"
+	if _, err := s.AdmitLand(ctx, b, intent); !record.Is(err, ports.ErrRequestConflict) {
+		t.Fatalf("changed request: %v", err)
+	}
+}

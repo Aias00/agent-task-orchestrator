@@ -67,6 +67,7 @@ var errorDescriptions = map[ports.ErrorCode]errorDescription{
 	ports.ErrHostFinalizationPending:     {4, "The verified product is waiting for host Git finalization."},
 	ports.ErrHostGitScopeUnsupported:     {4, "Host Git finalization is available for standalone tasks only."},
 	ports.ErrHostGitConflict:             {4, "The task ref differs from the frozen base and the verified candidate."},
+	ports.ErrHostPushFailed:              {4, "The target branch landed locally. The push to origin was unsuccessful."},
 	ports.ErrHostGitFailed:               {4, "Host Git finalization could not publish the verified product."},
 	ports.ErrProviderExecutableMismatch:  {4, "The executable belongs to a different provider."},
 	ports.ErrProviderProbeFailed:         {4, "The provider executable probe failed."},

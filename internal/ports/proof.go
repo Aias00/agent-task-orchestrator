@@ -495,7 +495,14 @@ type GitCandidate struct {
 	Commit   GitOID
 }
 
+type LandingReceipt struct {
+	Target string `json:"target_ref"`
+	Head   GitOID `json:"target_commit"`
+	Push   string `json:"push,omitempty"`
+}
+
 type GitPublication struct {
+	Landing   *LandingReceipt `json:",omitempty"`
 	Candidate GitCandidate
 	State     EffectState
 	RefHead   *GitOID

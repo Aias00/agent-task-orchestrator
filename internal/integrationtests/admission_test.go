@@ -168,8 +168,8 @@ func TestInvalidParentSpecHasNoAdmissionEffects(t *testing.T) {
 		{"expanded_network", func(_, first, _ obj) {
 			first["worker_contract"].(obj)["permissions"] = obj{"network_access": true}
 		}},
-		{"parent_writable_root", func(spec, _, _ obj) {
-			spec["worker_contract"].(obj)["permissions"] = obj{"writable_roots": []string{f.root}}
+		{"relative_parent_writable_root", func(spec, _, _ obj) {
+			spec["worker_contract"].(obj)["permissions"] = obj{"writable_roots": []string{"relative"}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -379,7 +379,7 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 			return nil, err
 		}
 		return controlEnvelope(t, out)
-	case ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
+	case ports.CommandLand, ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
 		if _, err := r.localTask(ctx, t); err != nil {
 			if missing(err) {
 				return failureReceipt(ports.ErrNotFound)
@@ -468,7 +468,7 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		}
 		data, err := controlEnvelope(t, *receipt)
 		return receipt.State, nil, data, err
-	case ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
+	case ports.CommandLand, ports.CommandCleanup, ports.CommandAsk, ports.CommandSetReviewer:
 		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID)
 		if err != nil || receipt == nil {
 			return ports.EffectUnknown, nil, nil, err

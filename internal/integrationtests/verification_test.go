@@ -16,6 +16,9 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/verification"
 )
 
@@ -253,5 +256,46 @@ func TestC13GitCASAndRESTDiff(t *testing.T) {
 	_, _ = r.PublishRefCAS(f.ctx, candidate)
 	if head := string(git(f.repo.Root, "rev-parse", candidate.Ref)); head != foreign {
 		t.Fatalf("stale CAS moved foreign ref to %s", head)
+	}
+}
+
+func TestLandCompletedStandaloneCLI(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires ATO_INTEGRATION_GIT=1")
+	}
+	f := newLocal(t)
+	git := fixtureGit(t, f)
+	bare := filepath.Join(f.root, "origin.git")
+	git(f.root, "init", "--bare", "--template=", bare)
+	git(f.root, "init", "-b", "main", "--template=", f.repo.Root)
+	git(f.repo.Root, "remote", "add", "origin", "file://"+bare)
+	git(f.repo.Root, "commit", "--allow-empty", "-m", "base")
+	base := ports.GitOID(git(f.repo.Root, "rev-parse", "HEAD"))
+	doc := json.RawMessage(`{"schema_version":1,"worker_contract":{"acceptance":[]}}`)
+	spec := ports.FrozenSpec{Repo: f.repo, Base: base, Document: doc, Digest: contract.SHA256(doc)}
+	repo := &gitops.Repository{WorktreesDir: filepath.Join(f.root, "worktrees"), ArtifactsDir: filepath.Join(f.root, "artifacts"), FrozenSpec: func(context.Context, ports.TaskBinding) (ports.FrozenSpec, error) { return spec, nil }}
+	binding := ports.TaskBinding{ID: taskOne, Kind: ports.StandaloneTask, Repository: f.repo}
+	wt, err := repo.Create(f.ctx, binding, spec)
+	must(t, err)
+	_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Spec: spec, Worktree: &wt}, Run: &ports.RunPreparation{Task: binding, RunID: runOne, Kind: ports.RunInitial, Frozen: spec}})
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(wt.Path, "verified"), []byte("operator landing\n"), 0600))
+	product, err := repo.Snapshot(f.ctx, wt)
+	must(t, err)
+	raw, err := json.Marshal(map[string]any{"product_id": product.ID, "run_id": runOne, "base": base})
+	must(t, err)
+	fixtureSQL(t, f, "UPDATE tasks SET status='completed',product_json=? WHERE id=?", string(raw), taskOne)
+	fixtureSQL(t, f, "UPDATE runs SET phase='settled',outcome='completed',settled_at=created_at WHERE id=?", runOne)
+	f.app.Worktrees, f.app.Products, f.app.Locks = repo, repo, platform.Locks{}
+	var out bytes.Buffer
+	opts := cli.Options{Gateway: f.gw, Host: &host.Services{App: f.app}, Out: &out, Err: &out}
+	code := cli.Run(f.ctx, opts, []string{"project", "land", string(taskOne), "--push"})
+	if code != 0 {
+		t.Fatal(out.String())
+	}
+	receipt := decode[envelope.Result](t, out.Bytes())
+	requireReply(t, receipt, "")
+	if !bytes.Equal(git(f.repo.Root, "rev-parse", "main"), git(bare, "rev-parse", "main")) || string(git(bare, "show", "main:verified")) != "operator landing" {
+		t.Fatal("landed product differs from remote main")
 	}
 }

@@ -66,7 +66,7 @@ func TestMCPInlineAdmissionBeforeEffects(t *testing.T) {
 		requireReply(t, call(ports.OpSubmit, s), ports.ErrInvalidRepo)
 		s = readSpec()
 		s["worker_contract"].(map[string]any)["permissions"] = map[string]any{"writable_roots": []any{f.root}}
-		requireReply(t, call(ports.OpSubmit, s), ports.ErrForbidden)
+		requireReply(t, call(ports.OpValidate, s), "")
 		assertClean(t)
 	})
 	t.Run("invalid_timeout_keeps_key_reusable", func(t *testing.T) {

@@ -314,7 +314,7 @@ func (l *Launcher) observeLaunch(ctx context.Context, p ports.RunPreparation, r 
 		if r.State == ports.RunSettled && r.Outcome != nil {
 			if *r.Outcome == "completed" && r.Reason == nil {
 				state = ports.EffectApplied
-			} else if *r.Outcome == "blocked" && r.Reason != nil && *r.Reason == ports.ErrHostGitConflict {
+			} else if *r.Outcome == "blocked" && r.Reason != nil && (*r.Reason == ports.ErrHostGitConflict || *r.Reason == ports.ErrHostPushFailed) {
 				state = ports.EffectRejected
 			}
 		}

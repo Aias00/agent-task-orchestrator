@@ -594,3 +594,12 @@ func TestVerifyRepositoryValidAndBindingMismatch(t *testing.T) {
 		t.Fatalf("expected ErrBindingChanged, got %T %v", err, err)
 	}
 }
+
+func TestGitLimitReportsExitAtExactLimit(t *testing.T) {
+	// --quiet emits zero bytes for a missing ref and exits with status 1.
+	_, wt, _ := syntheticRepository(t, false)
+	_, code, err := gitLimit(t.Context(), wt.Path, nil, nil, 0, "rev-parse", "--quiet", "--verify", "refs/heads/absent")
+	if err == nil || code != 1 {
+		t.Fatalf("exit code %d, error %v", code, err)
+	}
+}

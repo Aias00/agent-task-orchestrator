@@ -23,9 +23,7 @@ func codexConfig(req ports.WorkerRequest) map[string]any {
 		if req.Sandbox.NetworkAccess != nil {
 			opts["sandbox_workspace_write.network_access"] = *req.Sandbox.NetworkAccess
 		}
-		if req.Sandbox.WritableRoots != nil {
-			opts["sandbox_workspace_write.writable_roots"] = req.Sandbox.WritableRoots
-		}
+		opts["sandbox_workspace_write.writable_roots"] = append([]string{}, req.Sandbox.WritableRoots...)
 	}
 	if req.Agent.Model == nil {
 		for i := 1; i < len(req.ControllerArgs); i++ {

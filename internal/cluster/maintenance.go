@@ -53,6 +53,10 @@ func maintenanceFailure(c ports.CommandRecord) error {
 	return contract.Error(r.Error.Code, &c.TaskID)
 }
 
+func (s Service) Land(ctx context.Context, c ports.Caller, q ports.LandRequest) (ports.ControlReceipt, error) {
+	return s.maintenance(ctx, c, ports.OpLand, maintenanceMutation(q.TaskID, q.Key), map[string]any{"push": q.Push})
+}
+
 func (s Service) Recheck(ctx context.Context, c ports.Caller, q ports.RecheckRequest) (ports.ControlReceipt, error) {
 	return s.maintenance(ctx, c, ports.OpRecheck, maintenanceMutation(q.TaskID, q.Key), map[string]any{"checks_only": q.ChecksOnly})
 }

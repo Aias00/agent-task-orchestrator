@@ -565,6 +565,7 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 		scope     ports.Scope
 		body      string
 	}{
+		{ports.OpLand, "land", ports.ScopeMaintain, `{"push":true}`},
 		{ports.OpRecheck, "recheck", ports.ScopeMaintain, `{"checks_only":true}`},
 		{ports.OpCleanup, "cleanup", ports.ScopeMaintain, `{"confirm":true}`},
 		{ports.OpAsk, "ask", ports.ScopeControl, `{"kind":"confirm","question":"Proceed?"}`},
@@ -591,6 +592,8 @@ func TestOperationMatrixClusterAuthority(t *testing.T) {
 			caller := ports.Caller{Authority: ports.ClusterAuthority, Principal: "reader", Origin: ports.OriginREST}
 			var err error
 			switch tc.operation {
+			case ports.OpLand:
+				_, err = typed.Land(f.ctx, caller, ports.LandRequest{TaskID: taskOne, Push: true})
 			case ports.OpRecheck:
 				_, err = typed.Recheck(f.ctx, caller, ports.RecheckRequest{TaskID: taskOne})
 			case ports.OpCleanup:

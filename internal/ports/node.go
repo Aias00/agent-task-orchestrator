@@ -57,6 +57,7 @@ const (
 	CommandAccept      CommandKind = "accept"
 	CommandRecover     CommandKind = "recover"
 	CommandResolve     CommandKind = "resolve"
+	CommandLand        CommandKind = "land"
 	CommandRecheck     CommandKind = "recheck"
 	CommandCleanup     CommandKind = "cleanup"
 	CommandAsk         CommandKind = "ask"
@@ -65,7 +66,7 @@ const (
 
 func (k CommandKind) StandaloneMaintenance() bool {
 	switch k {
-	case CommandRecheck, CommandCleanup, CommandAsk, CommandSetReviewer:
+	case CommandLand, CommandRecheck, CommandCleanup, CommandAsk, CommandSetReviewer:
 		return true
 	default:
 		return false

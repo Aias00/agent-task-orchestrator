@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -100,9 +101,23 @@ func ReadOnlyGit(ctx context.Context, root string, suppressFilters bool, limit i
 }
 
 func gitLimit(ctx context.Context, root string, env []string, input []byte, limit int64, args ...string) ([]byte, int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	var cancel context.CancelFunc
+	if _, ok := ctx.Deadline(); ok {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+	}
 	defer cancel()
 	cmd := gitCommand(ctx, root, env, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
+		if errors.Is(err, unix.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = 2 * time.Second
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
@@ -119,7 +134,7 @@ func gitLimit(ctx context.Context, root string, env []string, input []byte, limi
 		return out.buf.Bytes(), 0, nil
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && out.buf.Len() != int(limit) {
+	if errors.As(err, &exit) {
 		return out.buf.Bytes(), exit.ExitCode(), err
 	}
 	return out.buf.Bytes(), -1, err

@@ -43,6 +43,7 @@ type checkTransferManifest struct {
 	Plan   ports.HostCheckPlan
 	Lease  ports.HostCheckLease
 	Commit bool
+	Push   bool `json:",omitempty"`
 	Links  []string
 }
 

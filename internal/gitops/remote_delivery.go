@@ -27,24 +27,33 @@ var (
 // Passing the literal URL to Git in an isolated repository bypasses URL rewrites,
 // remote-specific commands, worktree config and inherited Git configuration.
 func RemoteDeliveryOrigin(ctx context.Context, repo ports.Repository) (ports.SHA256, ports.RemoteDeliveryProbe, error) {
-	bad := contract.Error(ports.ErrInvalidRepo, nil)
+	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
+	if err != nil {
+		return "", nil, err
+	}
 	dir := string(repo.Key)
-	if !filepath.IsAbs(dir) || !filepath.IsAbs(repo.Root) {
-		return "", nil, bad
-	}
-	raw, _, err := gitLimit(ctx, repo.Root, nil, nil, 8192, "config", "--file", filepath.Join(dir, "config"),
-		"--no-includes", "--null", "--get-all", "remote.origin.url")
-	if err != nil || strings.Count(string(raw), "\x00") != 1 {
-		return "", nil, bad
-	}
-	address, protocol := deliveryAddress(repo.Root, strings.TrimSuffix(string(raw), "\x00"))
-	if protocol == "" {
-		return "", nil, bad
-	}
 	fingerprint := contract.SHA256([]byte(dir + "\x00" + repo.Root + "\x00" + protocol + "\x00" + address))
 	return fingerprint, func(ctx context.Context, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
 		return observeRemoteDelivery(ctx, filepath.Join(dir, "objects"), address, protocol, source, ref)
 	}, nil
+}
+
+func remoteDeliveryEndpoint(ctx context.Context, repo ports.Repository) (string, string, error) {
+	bad := contract.Error(ports.ErrInvalidRepo, nil)
+	dir := string(repo.Key)
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(repo.Root) {
+		return "", "", bad
+	}
+	raw, _, err := gitLimit(ctx, repo.Root, nil, nil, 8192, "config", "--file", filepath.Join(dir, "config"),
+		"--no-includes", "--null", "--get-all", "remote.origin.url")
+	if err != nil || strings.Count(string(raw), "\x00") != 1 {
+		return "", "", bad
+	}
+	address, protocol := deliveryAddress(repo.Root, strings.TrimSuffix(string(raw), "\x00"))
+	if protocol == "" {
+		return "", "", bad
+	}
+	return address, protocol, nil
 }
 
 func deliveryAddress(root, address string) (string, string) {
@@ -52,7 +61,7 @@ func deliveryAddress(root, address string) (string, string) {
 		strings.ContainsAny(address, "\\") || strings.ContainsFunc(address, unicode.IsControl) {
 		return "", ""
 	}
-	if deliverySCP.MatchString(address) {
+	if !strings.Contains(address, "://") && deliverySCP.MatchString(address) {
 		return address, "ssh"
 	}
 	if !strings.Contains(address, "://") {
@@ -107,13 +116,7 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 	if _, err := git(ctx, root, nil, nil, "init", "--bare", "--template=", "--object-format="+format, "."); err != nil {
 		return result
 	}
-	env := append(slices.Clone(gitEnvironment), "GIT_ALLOW_PROTOCOL="+protocol)
-	if protocol == "ssh" {
-		env = append(env, "GIT_SSH_COMMAND=/usr/bin/ssh -F /dev/null -oBatchMode=yes -oStrictHostKeyChecking=yes", "GIT_SSH_VARIANT=ssh")
-		if socket := os.Getenv("SSH_AUTH_SOCK"); socket != "" {
-			env = append(env, "SSH_AUTH_SOCK="+socket)
-		}
-	}
+	env := deliveryEnvironment(protocol)
 	settings := []string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	seen, code, err := gitLimit(ctx, root, env, nil, 1024, append(settings, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
 	result.At = time.Now().UTC()
@@ -194,4 +197,15 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 		result.State = "proof_unavailable"
 	}
 	return result
+}
+
+func deliveryEnvironment(protocol string) []string {
+	env := append(slices.Clone(gitEnvironment), "GIT_ALLOW_PROTOCOL="+protocol)
+	if protocol == "ssh" {
+		env = append(env, "GIT_SSH_COMMAND=/usr/bin/ssh -F /dev/null -oBatchMode=yes -oStrictHostKeyChecking=yes", "GIT_SSH_VARIANT=ssh")
+		if socket := os.Getenv("SSH_AUTH_SOCK"); socket != "" {
+			env = append(env, "SSH_AUTH_SOCK="+socket)
+		}
+	}
+	return env
 }

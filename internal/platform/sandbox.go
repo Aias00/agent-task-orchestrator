@@ -86,7 +86,7 @@ func sandboxFailure(message string) error {
 
 func (s Sandboxes) Diagnose(ctx context.Context, req ports.SandboxRequest) (ports.CapabilityDiagnostic, error) {
 	backend := outerBackend()
-	supported := backend != "none" && outerSupported(req) && len(req.Policy.WritableRoots) == 0
+	supported := backend != "none" && outerSupported(req) && (len(req.Policy.WritableRoots) == 0 || req.Role == ports.ProcessWorker && req.Policy.Mode == ports.SandboxWorkspaceWrite)
 	path := seatbelt
 	installed := executableFile(seatbelt)
 	if backend == "bubblewrap-apparmor" {
@@ -262,6 +262,15 @@ func (s Sandboxes) Prepare(ctx context.Context, req ports.SandboxRequest, cmd po
 	if err != nil {
 		return out, err
 	}
+	for _, root := range req.Policy.WritableRoots {
+		if err := validateNative(root, home, "", protected); err != nil {
+			return out, err
+		}
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			return out, sandboxFailure("additional writable root is unavailable")
+		}
+	}
 	cmd.Argv = append([]string(nil), cmd.Argv...)
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
@@ -297,12 +306,12 @@ func (s Sandboxes) Prepare(ctx context.Context, req ports.SandboxRequest, cmd po
 	for _, path := range native {
 		roots = append(roots, path.source)
 	}
-	policy := seatbeltRules(work, run, req.Policy.Mode, roots, networkAllowed(req.Policy))
+	policy := seatbeltRules(work, run, req.Policy.Mode, roots, networkAllowed(req.Policy), req.Policy.WritableRoots...)
 	if req.Role == ports.ProcessPreview {
 		policy += previewReadRules(work, run, cmd.Argv[0])
 	}
 	if req.Provider == ports.ProviderDSH {
-		restriction, err := dshReadRules(cmd, work, run, home)
+		restriction, err := dshReadRules(cmd, work, run, home, req.Policy.WritableRoots...)
 		if err != nil {
 			return out, err
 		}
@@ -566,7 +575,7 @@ func smallFile(path string, limit int64) ([]byte, error) {
 	return readSmall(file, limit)
 }
 
-func seatbeltRules(work, run string, mode ports.SandboxMode, native []string, network bool) string {
+func seatbeltRules(work, run string, mode ports.SandboxMode, native []string, network bool, writableRoots ...string) string {
 	rules := []string{"(version 1)", "(allow default)", "(deny file-write*)",
 		fmt.Sprintf(`(allow file-write* (literal "/dev/null") (subpath %s))`, quote(run))}
 	for _, path := range native {
@@ -575,24 +584,31 @@ func seatbeltRules(work, run string, mode ports.SandboxMode, native []string, ne
 	if mode == ports.SandboxReadOnly {
 		rules = append(rules, "(deny file-write* (subpath "+quote(work)+"))")
 	} else {
-		names := make([]string, 0, len(sensitiveComponents))
-		conditions := []string{"(subpath " + quote(work) + ")"}
-		for _, name := range sensitiveComponents {
-			conditions = append(conditions, "(require-not (subpath "+quote(filepath.Join(work, name))+"))")
-			literal := ere(strings.TrimSuffix(name, "*"))
-			if strings.HasSuffix(name, "*") {
-				literal += "[^/]*"
-			}
-			names = append(names, literal)
+		rules = append(rules, seatbeltWritableRoot(work))
+		for _, root := range writableRoots {
+			rules = append(rules, seatbeltWritableRoot(root))
 		}
-		pattern := "^" + ere(work) + "/([^/]+/)*(" + strings.Join(names, "|") + ")(/|$)"
-		conditions = append(conditions, "(require-not (regex "+quote(pattern)+"))")
-		rules = append(rules, "(allow file-write* (require-all "+strings.Join(conditions, " ")+"))")
 	}
 	if !network {
 		rules = append(rules, "(deny network*)")
 	}
 	return strings.Join(rules, "\n") + "\n"
+}
+
+func seatbeltWritableRoot(root string) string {
+	names := make([]string, 0, len(sensitiveComponents))
+	conditions := []string{"(subpath " + quote(root) + ")"}
+	for _, name := range sensitiveComponents {
+		conditions = append(conditions, "(require-not (subpath "+quote(filepath.Join(root, name))+"))")
+		literal := ere(strings.TrimSuffix(name, "*"))
+		if strings.HasSuffix(name, "*") {
+			literal += "[^/]*"
+		}
+		names = append(names, literal)
+	}
+	pattern := "^" + ere(root) + "/([^/]+/)*(" + strings.Join(names, "|") + ")(/|$)"
+	conditions = append(conditions, "(require-not (regex "+quote(pattern)+"))")
+	return "(allow file-write* (require-all " + strings.Join(conditions, " ") + "))\n"
 }
 
 // Preview commands have no provider home or repository metadata grants.
@@ -626,7 +642,7 @@ func ere(s string) string {
 	return out.String()
 }
 
-func dshReadRules(cmd ports.ExecRequest, work, run, home string) (string, error) {
+func dshReadRules(cmd ports.ExecRequest, work, run, home string, roots ...string) (string, error) {
 	if len(cmd.Argv) < 2 {
 		return "", sandboxFailure("DSH package entry is required")
 	}
@@ -654,7 +670,7 @@ func dshReadRules(cmd ports.ExecRequest, work, run, home string) (string, error)
 		deny = append(deny, "(subpath "+quote(path)+")")
 	}
 	allow := []string{}
-	for _, path := range []string{work, run, pkg} {
+	for _, path := range append([]string{work, run, pkg}, roots...) {
 		allow = append(allow, "(subpath "+quote(path)+")")
 	}
 	for _, path := range []string{cmd.Argv[0], cmd.Argv[patch], envValue(cmd.Env, "NODE_EXTRA_CA_CERTS")} {

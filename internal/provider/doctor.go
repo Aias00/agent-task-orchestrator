@@ -291,7 +291,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 		if worker.Kind == ports.ProviderDSH {
 			protocol = "headless_ndjson"
 			policy := spec.Contract.Sandbox
-			if policy.NetworkAccess != nil && !*policy.NetworkAccess || len(policy.WritableRoots) != 0 {
+			if policy.NetworkAccess != nil && !*policy.NetworkAccess {
 				return contract.Error(ports.ErrUnsupportedCapability, nil)
 			}
 			facts, err := a.dshCapabilities(ctx)

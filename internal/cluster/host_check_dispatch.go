@@ -260,7 +260,7 @@ type hostCheckTarget struct {
 
 func (m checkTransferManifest) matches(t hostCheckTarget) error {
 	if m.Key.Task != t.Task || m.Key.Run != t.Run || m.Repo != t.Spec.Repo.Alias ||
-		m.Commit != t.Spec.Contract.CommitOnCompletion || !slices.Equal(m.Links, t.Spec.SharedEnvironmentLinks) ||
+		m.Commit != t.Spec.Contract.CommitOnCompletion || m.Push != t.Spec.PushEnabled() || !slices.Equal(m.Links, t.Spec.SharedEnvironmentLinks) ||
 		!record.Equal(m.Plan.Generation, t.Generation) || !record.Equal(m.Plan.ControlEpoch, t.ControlEpoch) ||
 		task.ValidateHostCheckPlan(m.Plan, t.Spec) != nil || task.ValidateMarkedHostChecks(m.Plan, t.Spec) != nil {
 		return contract.Error(ports.ErrBindingChanged, &t.Task)

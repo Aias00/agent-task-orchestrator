@@ -316,8 +316,8 @@ func TestWorkflowServiceRejectsRemotePlacementAndExpandedRoots(t *testing.T) {
 	}{
 		{"remote", func(_, child map[string]any) { child["execution_node_id"] = "isolated" }, ports.ErrInvalidSpec},
 		{"writable_roots", func(_, child map[string]any) {
-			child["worker_contract"].(map[string]any)["permissions"] = map[string]any{"writable_roots": []string{f.root}}
-		}, ports.ErrForbidden},
+			child["worker_contract"].(map[string]any)["permissions"] = map[string]any{"writable_roots": []string{"/"}}
+		}, ports.ErrInvalidSpec},
 		{"unsupported_network", func(spec, child map[string]any) {
 			spec["worker_contract"].(map[string]any)["permissions"] = map[string]any{"network_access": true}
 			worker := child["worker_contract"].(map[string]any)

@@ -58,6 +58,7 @@ var LocalRoutes = []Route{
 // ClusterRoutes extend the local surface for shared control planes.
 var ClusterRoutes = []Route{
 	{"GET", "/api/v1/nodes", ports.OpNodes},
+	{"POST", "/api/v1/tasks/{task_id}/land", ports.OpLand},
 	{"POST", "/api/v1/tasks/{task_id}/recheck", ports.OpRecheck},
 	{"POST", "/api/v1/tasks/{task_id}/cleanup", ports.OpCleanup},
 	{"POST", "/api/v1/tasks/{task_id}/ask", ports.OpAsk},
@@ -75,6 +76,7 @@ type OperationMeta struct {
 
 // LocalOperations is the v2.4.0 local+cluster task surface from docs/go/operation-matrix.json.
 var LocalOperations = map[ports.Operation]OperationMeta{
+	ports.OpLand:          {ports.OpLand, ports.ScopeMaintain, "Land a completed standalone product on the execution host.", true, ""},
 	ports.OpRecheck:       {ports.OpRecheck, ports.ScopeMaintain, "Recheck a retained verification run.", true, ""},
 	ports.OpCleanup:       {ports.OpCleanup, ports.ScopeMaintain, "Remove an eligible worktree.", true, ""},
 	ports.OpAsk:           {ports.OpAsk, ports.ScopeControl, "Record a human question.", true, ""},
@@ -123,6 +125,7 @@ func init() {
 
 // Mutations lists operations with durable idempotency keys on the network.
 var Mutations = map[ports.Operation]bool{
+	ports.OpLand:         true,
 	ports.OpRecheck:      true,
 	ports.OpCleanup:      true,
 	ports.OpAsk:          true,

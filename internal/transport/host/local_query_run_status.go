@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -337,6 +338,36 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	document["execution_uncertainty"] = uncertainty
 	document["spec_sha256"] = row.Spec.Digest
 	document["reviewer_configured"] = row.Reviewer != nil
+	pushEnabled := row.Spec.PushEnabled()
+	document["push_on_completion"] = pushEnabled
+	if h := row.HostGit; pushEnabled && h != nil {
+		state, push := "pending", "pending"
+		switch h.State {
+		case ports.EffectApplied:
+			state, push = "completed", "pushed"
+		case ports.EffectRejected:
+			state, push = "blocked", "not_attempted"
+			if h.Reason != nil && *h.Reason == ports.ErrHostPushFailed {
+				push = "failed"
+			}
+		}
+		finalization := map[string]any{
+			"state": state, "push": push, "error_code": h.Reason, "run_id": h.Candidate.Run.RunID,
+			"product_id": h.Candidate.Product.ID, "commit": h.RefHead, "candidate_commit": h.Candidate.Commit,
+			"branch": strings.TrimPrefix(h.Candidate.Ref, "refs/heads/"),
+		}
+		if q.Git != nil && h.Candidate.Commit != "" {
+			receipt, err := q.Git.PushReceipt(h.Candidate)
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			if receipt != nil {
+				finalization["push"] = receipt.Push
+				finalization["target_ref"], finalization["target_commit"] = receipt.Target, receipt.Head
+			}
+		}
+		document["host_finalization"] = finalization
+	}
 	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion
 	if row.Product != nil && row.Product.Run.Task.ID == id &&
 		record.Equal(row.Product.Run.Task.Generation, row.Summary.Task.Generation) {

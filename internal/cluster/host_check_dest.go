@@ -252,7 +252,7 @@ func (s *NodeHostChecks) run(ctx context.Context, repo ports.Repository, t check
 	// The receiver has no source paths. All paths and repository objects used
 	// for checkout come from the destination's registered repository.
 	spec := ports.FrozenSpec{Base: t.Plan.Candidate.Base, Digest: t.Plan.Spec, SharedEnvironmentLinks: t.Links,
-		Contract: ports.WorkerContract{CommitOnCompletion: t.Commit}}
+		Contract: ports.WorkerContract{CommitOnCompletion: t.Commit, PushOnCompletion: t.Push}}
 	git, private, err := gitops.NewCheckCandidateRepository(ctx, dir, repo, spec)
 	if err != nil {
 		return out, err

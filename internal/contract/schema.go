@@ -2,6 +2,7 @@ package contract
 
 import "github.com/Aias00/agent-task-orchestrator/internal/ports"
 
+const writableRootPattern = `^(?:/(?!\.{1,2}(?:/|$))[^/\u0000-\u001f\u007f-\u009f]+)+$`
 const nonblankPattern = `^(?=[\s\S]*\S)[^\u0000]+$`
 const relativePathPattern = `^(?![/\\-])(?!.*\\)(?!\.{1,2}(?:/|$))(?!.*\/\.{1,2}(?:/|$))[^\u0000/]+(?:/[^\u0000/]+)*$`
 
@@ -52,7 +53,9 @@ func submissionSchema(cluster bool) object {
 	})})
 	required := taskRequired
 	if !cluster {
-		workspace := object{"schema_version": fields["schema_version"], "worker_contract": dagWorker,
+		workspaceWorker := dagWorker["properties"].(object)
+		permissions := nullable(schema(object{"network_access": booleanRule, "writable_roots": arrayRule(object{"type": "string"}, 0, 0)}))
+		workspace := object{"schema_version": fields["schema_version"], "worker_contract": combine(dagWorker, object{"properties": combine(workspaceWorker, object{"permissions": permissions})}),
 			"reviewer": fields["reviewer"], "guardrails": fields["guardrails"], "materials": arrayRule(boundedRule(8192), 0, 8)}
 		variants = append(variants, schema(workspace, "schema_version", "worker_contract"))
 		props["materials"] = workspace["materials"]
@@ -81,15 +84,18 @@ func specProperties() object {
 		"else": object{"properties": object{"checks": falsy}}}}
 	model := nullable(stringRule(1, 256, pattern(modelPattern)))
 	agent := schema(object{"kind": choice(workerKinds...), "model": model, "transport": object{"type": "string", "const": "app_server"}}, "kind")
-	perms := nullable(schema(object{"network_access": booleanRule, "writable_roots": arrayRule(object{"type": "string"}, 0, 0)}))
+	perms := nullable(schema(object{"network_access": booleanRule,
+		"writable_roots": arrayRule(object{"type": "string", "pattern": writableRootPattern}, 0, 16)}))
 	worker := schema(object{"objective": boundedRule(32768), "scope": boundedRule(16384), "authorization": boundedRule(16384),
 		"acceptance": arrayRule(criterion, 1, 64), "agent": defaultRule(nullable(agent), object{"kind": "codex"}),
 		"model": model, "sandbox": defaultRule(choice("workspace-write", "read-only"), "workspace-write"),
-		"permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),
+		"push_on_completion": defaultRule(booleanRule, false), "permissions": perms, "commit_on_completion": defaultRule(booleanRule, false),
 		"max_attempts": defaultRule(intRule(1, 10), 3), "max_no_progress_rounds": defaultRule(intRule(1, 10), 2),
 		"quota_recovery": booleanRule, "validation_scope": choice(string(ports.ValidationFocused), string(ports.ValidationFull)),
 		"verification_policy": choice(string(ports.VerificationObserveV1), string(ports.VerificationFingerprintV1)),
 		"timeout_seconds":     legacyTimeoutRule, "memory": object{"deprecated": true}}, workerFields...)
+	worker["allOf"] = []object{{"if": object{"required": []string{"push_on_completion"}, "properties": object{"push_on_completion": object{"const": true}}},
+		"then": object{"required": []string{"commit_on_completion"}, "properties": object{"commit_on_completion": object{"const": true}}}}}
 	pathRule := stringRule(1, 1024, relativePathPattern)
 	guardPath := stringRule(1, 1025, relativePathPattern[:len(relativePathPattern)-1]+"/?$")
 	guardPaths := combine(defaultRule(arrayRule(guardPath, 0, 128), []string{}), object{"uniqueItems": true})

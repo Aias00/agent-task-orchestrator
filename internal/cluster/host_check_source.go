@@ -306,7 +306,7 @@ func (s *NodeHostChecks) prepare(ctx context.Context, b ports.TaskBinding, h por
 	}
 	key.Site, key.Plan, key.Lease = site, h.PlanSHA, lease.Event.ID
 	transfer := &checkTransfer{checkTransferManifest: checkTransferManifest{Key: key, Repo: b.Repository.Alias, Open: *h.Open, Plan: *h.Plan, Lease: lease,
-		Commit: row.Spec.Contract.CommitOnCompletion, Links: row.Spec.SharedEnvironmentLinks}, Bytes: bytes}
+		Commit: row.Spec.Contract.CommitOnCompletion, Push: row.Spec.PushEnabled(), Links: row.Spec.SharedEnvironmentLinks}, Bytes: bytes}
 	transfer.Hash, err = transfer.digest()
 	return hostCheckResponse{State: ports.HostHandoffClaimed, Key: key, Transfer: transfer}, err
 }

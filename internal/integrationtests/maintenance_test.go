@@ -16,6 +16,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
@@ -365,7 +366,7 @@ func TestPGClusterMaintenancePublicEntrypoints(t *testing.T) {
 	tick()
 
 	list := maintenanceMCP(t, handler, ctx, principals["reader"].Token, "tools/list", nil)
-	for _, tool := range []string{"ato_ask", "ato_recheck", "ato_cleanup", "ato_set_reviewer"} {
+	for _, tool := range []string{"ato_land", "ato_ask", "ato_recheck", "ato_cleanup", "ato_set_reviewer"} {
 		if bytes.Contains(list, []byte(`"`+tool+`"`)) {
 			t.Fatalf("read-only MCP advertised %s", tool)
 		}
@@ -531,5 +532,44 @@ func TestStandaloneRESTCleanupWithRealWorktree(t *testing.T) {
 	}
 	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("worktree still present: %v", err)
+	}
+}
+
+func TestLandOnBoundExecutionNode(t *testing.T) {
+	f := newMaintenanceNode(t)
+	clusterTask := f.task()
+	binding := clusterTask.Task
+	git := fixtureGit(t, f.localFixture)
+	git(f.repo.Root, "branch", "-M", "main")
+	remote := filepath.Join(f.root, "remote.git")
+	git(f.root, "init", "--bare", "--template=", remote)
+	git(f.repo.Root, "remote", "add", "origin", "file://"+remote)
+	wt, err := f.app.Worktrees.Create(f.ctx, binding, f.spec)
+	must(t, err)
+	_, err = f.store.CreateTask(f.ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding}, Worktree: &wt, Spec: f.spec, Origin: ports.SubmissionOrigin{Kind: "cluster"}}, Run: &ports.RunPreparation{Task: binding, RunID: runOne, Kind: ports.RunInitial, Frozen: f.spec}})
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(wt.Path, "verified"), []byte("node product"), 0600))
+	product, err := f.app.Products.Snapshot(f.ctx, wt)
+	must(t, err)
+	raw, err := json.Marshal(map[string]any{"product_id": product.ID, "base": f.spec.Base, "run_id": runOne})
+	must(t, err)
+	fixtureSQL(t, f.localFixture, "UPDATE tasks SET status='completed', product_json=? WHERE id=?", string(raw), binding.ID)
+	fixtureSQL(t, f.localFixture, "UPDATE runs SET phase='settled', outcome='completed',settled_at=created_at WHERE id=?", runOne)
+	f.app.Locks = platform.Locks{}
+	id, err := contract.NewID("command")
+	must(t, err)
+	payload, err := json.Marshal(map[string]any{"push": true, "_instance_id": clusterTask.Placement.Node.Instance, "_run_id": runOne})
+	must(t, err)
+	digest, err := contract.ClusterCommandDigest(binding.ID, string(ports.CommandLand), clusterTask.Version, payload)
+	must(t, err)
+	cmd := ports.CommandRecord{ID: ports.CommandID(id), TaskID: binding.ID, Principal: "fixture", Kind: ports.CommandLand, Version: clusterTask.Version, Payload: payload, Digest: digest, State: ports.CommandUnknown}
+	f.node.Authority = &maintenanceNodeAuthority{task: clusterTask, command: cmd, journal: f.node.Journal}
+	req := ports.LeaseCommand{Lease: ports.TaskLease{TaskID: binding.ID, Owner: "fixture", Epoch: 1}, Command: cmd.ID, Node: f.node.Binding, Version: cmd.Version}
+	f.replay = true
+	result, err := f.rpc.Apply(f.ctx, f.node.Binding, req)
+	must(t, err)
+	requireReply(t, decode[envelope.Result](t, result.Result), "")
+	if f.replay || !bytes.Equal(git(f.repo.Root, "rev-parse", "main"), git(remote, "rev-parse", "main")) || string(git(remote, "show", "main:verified")) != "node product" {
+		t.Fatal("execution node did not land, push and replay the same receipt")
 	}
 }

@@ -174,6 +174,7 @@ func sourceReferenceSchema() object {
 func operationSet(cluster bool) []operation {
 	entries := slices.Clone(networkOperations)
 	if cluster {
+		entries = append(entries, op(ports.OpLand, ports.ScopeMaintain, true, "Land a verified standalone product on the execution host.", object{"task_id": taskIDRule, "request_id": keyRule, "push": booleanRule}, "task_id", "request_id"))
 		entries = append(entries, op(ports.OpNodes, ports.ScopeRead, false, "List execution nodes available to this principal.", nil))
 	}
 	return append(entries,

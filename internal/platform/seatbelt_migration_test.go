@@ -41,3 +41,27 @@ func TestSeatbeltGeneratedExpressionProtectsSensitiveComponents(t *testing.T) {
 		t.Fatal("read-only workspace was not denied writes")
 	}
 }
+
+func TestAdditionalWritableRootRules(t *testing.T) {
+	roots := []string{"/fixture/one", "/fixture/two"}
+	rules := seatbeltRules("/fixture/work", "/fixture/runtime", ports.SandboxWorkspaceWrite, nil, false, roots...)
+	args, err := linuxPrefix("/fixture/work", "/fixture/runtime", "/fixture/home", "/fixture/gate", ports.SandboxWorkspaceWrite, "", nil, nil, "", false, false, false, roots...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, root := range roots {
+		if !strings.Contains(rules, `(allow file-write* (require-all (subpath "`+root+`")`) {
+			t.Errorf("missing Seatbelt grant for %s", root)
+		}
+		bound := false
+		for j := 0; j+2 < len(args); j++ {
+			if args[j] == "--bind" && args[j+1] == root && args[j+2] == linuxWritableRoot(i) {
+				bound = true
+				break
+			}
+		}
+		if !bound {
+			t.Errorf("missing bubblewrap mount for %s", root)
+		}
+	}
+}

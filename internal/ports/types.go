@@ -214,6 +214,7 @@ const (
 	ErrHostFinalizationPending     ErrorCode = "HOST_FINALIZATION_PENDING"
 	ErrHostGitScopeUnsupported     ErrorCode = "HOST_GIT_SCOPE_UNSUPPORTED"
 	ErrHostGitConflict             ErrorCode = "HOST_GIT_CONFLICT"
+	ErrHostPushFailed              ErrorCode = "HOST_PUSH_FAILED"
 	ErrHostGitFailed               ErrorCode = "HOST_GIT_FAILED"
 	ErrProviderExecutableMismatch  ErrorCode = "PROVIDER_EXECUTABLE_MISMATCH"
 	ErrProviderProbeFailed         ErrorCode = "PROVIDER_PROBE_FAILED"
@@ -258,6 +259,23 @@ type FrozenSpec struct {
 	Legacy                 bool
 }
 
+// PushEnabled also reads the normalized document when a stored task was
+// reconstructed by a reader that only knows the original worker fields.
+func (s FrozenSpec) PushEnabled() bool {
+	if !s.Contract.CommitOnCompletion {
+		return false
+	}
+	if s.Contract.PushOnCompletion {
+		return true
+	}
+	var doc struct {
+		Worker struct {
+			Push bool `json:"push_on_completion"`
+		} `json:"worker_contract"`
+	}
+	return json.Unmarshal(s.Document, &doc) == nil && doc.Worker.Push
+}
+
 type WorkerContract struct {
 	Objective            string
 	Scope                string
@@ -270,6 +288,7 @@ type WorkerContract struct {
 	VerificationPolicy   VerificationPolicy
 	Acceptance           []Criterion
 	CommitOnCompletion   bool
+	PushOnCompletion     bool
 	MaxAttempts          int
 	MaxNoProgress        *int
 	LegacyTimeoutSeconds *int64

@@ -426,11 +426,13 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				Commit:   ports.GitOID(args["commit"].(string)),
 			})
 		})
-	case ports.OpRecheck, ports.OpCleanup, ports.OpAsk, ports.OpSetReviewer:
+	case ports.OpLand, ports.OpRecheck, ports.OpCleanup, ports.OpAsk, ports.OpSetReviewer:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			m := mutationFromArgs(args)
 			id := m.Target.TaskID
 			switch op {
+			case ports.OpLand:
+				return c.Land(ctx, caller, ports.LandRequest{TaskID: id, Key: m.Key, Push: args["push"] == true})
 			case ports.OpRecheck:
 				checksOnly, _ := args["checks_only"].(bool)
 				return c.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, Key: m.Key, ChecksOnly: checksOnly})

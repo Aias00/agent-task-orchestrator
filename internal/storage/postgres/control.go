@@ -15,6 +15,87 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// AdmitLand pins the target node and the verified run before queuing the
+// command. Replays return the original receipt even after the task changes.
+func (s *Store) AdmitLand(ctx context.Context, binding ports.TaskBinding, intent ports.RequestIntent) (ports.AdmissionReceipt, error) {
+	var out ports.AdmissionReceipt
+	var args struct {
+		Task ports.TaskID `json:"task_id"`
+		Push bool         `json:"push"`
+	}
+	if intent.Operation != ports.OpLand || intent.TaskID == nil || *intent.TaskID != binding.ID ||
+		json.Unmarshal(intent.Arguments, &args) != nil || args.Task != binding.ID {
+		return out, record.Error(ports.ErrUsage)
+	}
+	err := s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		if err := s.requestLock(ctx, tx, intent); err != nil {
+			return err
+		}
+		prior, err := s.request(ctx, tx, intent)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			out, err = s.replay(ctx, tx, intent, prior)
+			return err
+		}
+		t, err := s.task(ctx, tx, binding.ID, true)
+		if err != nil {
+			return err
+		}
+		if binding.Node == nil || *binding.Node != t.Placement.Node || binding.Repository != t.Task.Repository || t.Placement.Node.Instance == "" {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		var snapshot observed
+		if t.Desired == "stop" || t.Status != "completed" || t.Placement.Reserved ||
+			json.Unmarshal(t.snapshot, &snapshot) != nil || snapshot.Status != "completed" || snapshot.Execution.Stop ||
+			snapshot.Execution.State != "idle" || !snapshot.Execution.Verified || snapshot.Execution.Run == nil {
+			return record.Error(ports.ErrChecksRequired)
+		}
+		p, err := pending(ctx, tx, binding.ID)
+		if err != nil {
+			return err
+		}
+		if p != nil {
+			return record.Error(ports.ErrBusy)
+		}
+		payload, err := s.canonical(map[string]any{"push": args.Push, "_instance_id": t.Placement.Node.Instance, "_run_id": *snapshot.Execution.Run})
+		if err != nil {
+			return err
+		}
+		canonical, err := s.canonical(map[string]any{"task_id": binding.ID, "kind": ports.CommandLand, "version": t.Version, "payload": json.RawMessage(payload)})
+		if err != nil {
+			return err
+		}
+		id, err := record.ID("command")
+		if err != nil {
+			return err
+		}
+		cmd, err := scanCommand(tx.QueryRow(ctx, `INSERT INTO ato_cluster.commands(command_id,task_id,kind,principal,version,payload,digest)
+			VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) RETURNING `+commandFields, id, binding.ID, ports.CommandLand, intent.Caller.Principal, t.Version, string(payload), record.Digest(canonical)))
+		if err != nil {
+			return err
+		}
+		result, err := record.JSON(map[string]any{"task_id": binding.ID, "command_id": cmd.ID, "operation": cmd.Kind, "role": "standalone",
+			"backend": "cluster", "cluster_id": s.Cluster, "node_id": t.Placement.Node.Node, "local_task_id": t.Placement.LocalTaskID, "dispatch": "pending"})
+		if err != nil {
+			return err
+		}
+		if err := s.saveRequest(ctx, tx, intent, result); err != nil {
+			return err
+		}
+		if err := s.bindIngress(ctx, tx, t.Task, &cmd.ID); err != nil {
+			return err
+		}
+		out = ports.AdmissionReceipt{Task: t.Task, Command: cmd, Data: record.Document(result)}
+		return nil
+	})
+	if err != nil {
+		return ports.AdmissionReceipt{}, err
+	}
+	return out, nil
+}
+
 func (s *Store) ClaimTask(ctx context.Context, owner ports.OwnerID, duration time.Duration) (out *ports.TaskLease, err error) {
 	if owner == "" || duration <= 0 {
 		return nil, record.Error(ports.ErrUsage)
@@ -105,6 +186,12 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 			}
 			if c.TaskID != t.Task.ID || c.Version != prior.Version || c.Kind != prior.Kind || c.Digest != prior.Digest {
 				return record.Error(ports.ErrBindingChanged)
+			}
+			// STOP or a later control version can supersede a queued landing.
+			// Preserve unknown commands, which may already have a host effect.
+			if prior.Kind == ports.CommandLand && prior.State == ports.CommandPending && prior.Version != t.Version {
+				_, err := tx.Exec(ctx, "UPDATE ato_cluster.commands SET state='superseded' WHERE command_id=$1", c.ID)
+				return err
 			}
 			commandPayload = prior.Payload
 			switch c.State {
@@ -360,6 +447,18 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 			}
 			if t.Status == "completed" {
 				return record.Error(ports.ErrInputTaskCompleted)
+			}
+			// Dispatch can temporarily replace "completed" with "dispatch_unknown".
+			// Keep the verified input prefix pinned until landing settles.
+			if t.Status == "dispatch_unknown" || t.Status == "reconciling" {
+				var landing bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.commands WHERE task_id=$1
+					AND kind='land' AND state IN ('pending','dispatch_unknown'))`, b.ID).Scan(&landing); err != nil {
+					return err
+				}
+				if landing {
+					return record.Error(ports.ErrBusy)
+				}
 			}
 			if req.Withdraws != "" {
 				var neverClaimed bool

@@ -4011,7 +4011,11 @@
           "git.publish"
         ],
         "cases": {
-          "go:./internal/runtime#TestR2LocalPublicationObservesPriorCandidateWithoutCAS": "Go does not repeat CAS after prior candidate ref witnessed."
+          "go:./internal/runtime#TestR2LocalPublicationObservesPriorCandidateWithoutCAS": "Go does not repeat CAS after prior candidate ref witnessed.",
+          "go:./internal/gitops#TestPushOnCompletion": "Check automatic landing and its recorded push to a bare origin, including rejection of a non-fast-forward update.",
+          "go:./internal/integrationtests#TestLandCompletedStandaloneCLI": "With ATO_INTEGRATION_GIT=1, compare local main and bare origin after project land --push.",
+          "go:./internal/integrationtests#TestLandOnBoundExecutionNode": "With ATO_INTEGRATION_GIT=1, check the execution node lands and pushes a verified product and replays the command receipt.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/land": "Check cluster route discovery and maintain-scope enforcement."
         },
         "pending": "Run host temporary PG publication under lease, with controller/node restart and current input coverage."
       },
@@ -4019,8 +4023,25 @@
       "go_source": [
         "internal/gitops/worktree.go",
         "internal/gitops/product.go",
-        "internal/gitops/publication.go"
-      ]
+        "internal/gitops/publication.go",
+        "internal/transport/cli/local_control.go",
+        "internal/cluster/maintenance.go",
+        "internal/application/land.go",
+        "internal/gitops/landing_delivery.go"
+      ],
+      "operator_operation": {
+        "operation": "cli.project.land",
+        "surface": {
+          "cli": "ato project land",
+          "cluster_cli": "ato cluster land",
+          "rest": "POST /api/v1/tasks/{task_id}/land",
+          "mcp": "ato_land"
+        },
+        "go_target": "internal/ports.TaskCommands.Land",
+        "permission": "Trusted local OS operator or cluster principal with maintain scope and a grant for the target node and repository.",
+        "effect": "Land a completed standalone product on local main and optionally push that branch to origin.",
+        "authority": "local, cluster"
+      }
     },
     {
       "operation": "platform.process",
@@ -4080,7 +4101,8 @@
           "platform.sandbox"
         ],
         "cases": {
-          "go:./internal/platform#TestSeatbeltSensitivePathAndExplicitNetworkRules": "Go profile protects sensitive aliases and enforces explicit network policy."
+          "go:./internal/platform#TestSeatbeltSensitivePathAndExplicitNetworkRules": "Go profile protects sensitive aliases and enforces explicit network policy.",
+          "go:./internal/platform#TestAdditionalWritableRootRules": "Verify the explicit writable directories in the Seatbelt profile and bubblewrap mounts."
         },
         "pending": "Exercise actual Darwin Seatbelt and Linux AppArmor/bwrap on their respective opt-in verification hosts using synthetic workers."
       },
@@ -4250,14 +4272,16 @@
           "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go_pg:./internal/storage/postgres#TestAdmissionFaultRollsBackPlacementAndCommand": "Go injected request failure rolls back all placement/command writes."
+          "go_pg:./internal/storage/postgres#TestAdmissionFaultRollsBackPlacementAndCommand": "Go injected request failure rolls back all placement/command writes.",
+          "go_pg:./internal/storage/postgres#TestLandCommandAdmission": "Verify the completed run and node binding, idempotent replay and conflicting requests."
         },
         "pending": "Run both temporary PG fixtures on a host permitting Unix sockets."
       },
       "binding": "request and enqueue, capacity and desired state",
       "go_source": [
         "internal/storage/postgres/authority.go",
-        "internal/cluster/scheduler.go"
+        "internal/cluster/scheduler.go",
+        "internal/storage/postgres/control.go"
       ]
     },
     {

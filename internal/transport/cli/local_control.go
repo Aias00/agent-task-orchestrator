@@ -59,8 +59,8 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	store := opts.Gateway.Backend.Ingress
 	action := argv[0]
 	var attempt *ports.IngressAttempt
-	if action == "recheck" {
-		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.OpRecheck)
+	if action == "recheck" || action == "land" {
+		ctx, attempt = ingress.Start(ctx, store, caller, ingress.CLI, ports.Operation(action))
 	}
 	finish := func(res envelope.Result) int {
 		return emit(opts, ingress.Finish(ctx, store, attempt, res))
@@ -72,6 +72,9 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	option := "checks-only"
+	if action == "land" {
+		option = "push"
+	}
 	if action == "cleanup" {
 		option = "confirm"
 	}
@@ -89,8 +92,14 @@ func runProjectControl(ctx context.Context, opts Options, argv []string) int {
 	if ingress.Unavailable(ctx) {
 		return finish(envelope.Fail(ports.ErrBusy, "", nil))
 	}
-	if action == "recheck" {
-		value, err := opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: *yes})
+	if action == "recheck" || action == "land" {
+		var value ports.ControlReceipt
+		var err error
+		if action == "land" {
+			value, err = opts.Host.App.Land(ctx, caller, ports.LandRequest{TaskID: id, Push: *yes})
+		} else {
+			value, err = opts.Host.App.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, ChecksOnly: *yes})
+		}
 		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
 		if err != nil {
 			return finish(envelope.FromError(err))

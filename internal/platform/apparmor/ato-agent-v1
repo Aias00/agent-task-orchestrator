@@ -14,6 +14,8 @@ profile ato-agent-v1 {
   /tmp{/,/**} rwk,
   @{ato_root}/workspace{/,/**} rwk,
   deny @{ato_root}/workspace/{,**/}@{ato_sensitive}{,/,/**} wk,
+  @{ato_root}/writable/[0-9]*{/,/**} rwk,
+  deny @{ato_root}/writable/[0-9]*/{,**/}@{ato_sensitive}{,/,/**} wk,
   @{ato_root}/runtime{/,/**} rwk,
   @{ato_root}/home/{.claude,.cursor,.gemini/antigravity-cli}{/,/**} rwk,
   @{ato_root}/home/*claude.json* rwk,

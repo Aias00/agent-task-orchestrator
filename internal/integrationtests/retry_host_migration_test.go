@@ -111,6 +111,109 @@ func TestRetryPublishedContentChecksOnlyRecheck(t *testing.T) {
 	}
 }
 
+// legacyTaskPublisher models the pre-auto-landing host effect. The real
+// settlement path persists the completed receipt used by the later recheck.
+type legacyTaskPublisher struct {
+	ports.Products
+	git func(string, ...string) []byte
+}
+
+func (p legacyTaskPublisher) PrepareCommit(ctx context.Context, wt ports.Worktree, c ports.GitCandidate) (ports.GitCandidate, error) {
+	c, err := p.Products.PrepareCommit(ctx, wt, c)
+	if err != nil || c.Commit == c.Expected {
+		return c, err
+	}
+	msg := "Complete ATO task " + string(wt.Task.ID) + "\n\nVerified run: " + string(c.Run.RunID) + "\nProduct: " + string(c.Product.ID)
+	c.Commit = ports.GitOID(p.git(wt.Path, "commit-tree", string(c.Tree), "-p", string(c.Expected), "-m", msg))
+	return c, nil
+}
+
+func (p legacyTaskPublisher) PublishRefCAS(_ context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
+	p.git(c.Run.Task.Repository.Root, "update-ref", "--no-deref", c.Ref, string(c.Commit), string(c.Expected))
+	return ports.GitPublication{Candidate: c, State: ports.EffectApplied, RefHead: &c.Commit}, nil
+}
+
+func TestRetryRecheckLegacyTaskPublication(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires ATO_INTEGRATION_GIT=1")
+	}
+	r := newReviewRegression(t, nil, nil, retryOptIn)
+	git := fixtureGit(t, r.localFixture)
+	git(r.repo.Root, "branch", "-M", "main")
+	products := r.engine.Products
+	r.engine.Products = legacyTaskPublisher{Products: products, git: git}
+	initial := r.run(t, "completed", "")
+	c := initial.HostGit.Candidate
+	if c.Commit == c.Expected || initial.HostGit.State != ports.EffectApplied || string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) {
+		t.Fatal("expected a completed task-ref publication with a changed product")
+	}
+
+	r.engine.Products = products
+	r.prep.ChecksOnly = true
+	r.prepareRecheck(t)
+	row := r.run(t, "completed", "")
+	oldReceipt := decode[map[string]json.RawMessage](t, initial.Product.Document)["host_finalization"]
+	newReceipt := decode[map[string]json.RawMessage](t, row.Product.Document)["host_finalization"]
+	if !bytes.Equal(newReceipt, oldReceipt) || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) ||
+		string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) || len(git(r.repo.Root, "for-each-ref", "refs/ato/landed")) != 0 {
+		t.Fatal("recheck changed the legacy receipt or publication")
+	}
+}
+
+func TestRetryUpgradeWitnessedLegacyCandidate(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires ATO_INTEGRATION_GIT=1")
+	}
+	r := newReviewRegression(t, nil, nil, retryOptIn)
+	git := fixtureGit(t, r.localFixture)
+	git(r.repo.Root, "branch", "-M", "main")
+	products := r.engine.Products
+	r.engine.Products = retryPublicationFault{
+		Products: legacyTaskPublisher{Products: products, git: git},
+		afterCAS: func(ports.GitPublication) error { return errors.New("lost legacy settlement") },
+	}
+	requireCode(t, r.engine.Execute(r.ctx, r.prep), ports.ErrStateCorrupt)
+	pending, err := r.store.Task(r.ctx, taskOne)
+	must(t, err)
+	c := pending.HostGit.Candidate
+	if pending.HostGit.State != ports.EffectUnknown || string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) ||
+		string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) {
+		t.Fatal("expected only the legacy task branch CAS to have completed")
+	}
+	r.engine.Products = products
+	retryPrepareKind(t, r, ports.RunHostGit)
+	landed := r.run(t, "completed", "")
+	if landed.HostGit.Candidate.Commit != c.Commit || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Commit) {
+		t.Fatal("upgraded host did not land the original candidate")
+	}
+	git(r.repo.Root, "update-ref", "-d", "refs/ato/landed/"+string(c.Commit)+"/refs/heads/main", string(c.Commit))
+	git(r.repo.Root, "reset", "--hard", string(c.Expected))
+	r.prep.ChecksOnly = true
+	r.prepareRecheck(t)
+	r.run(t, "blocked", ports.ErrHostGitConflict)
+}
+
+func TestRetryRecheckMissingPrimaryLanding(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires ATO_INTEGRATION_GIT=1")
+	}
+	r := newReviewRegression(t, nil, nil, retryOptIn)
+	git := fixtureGit(t, r.localFixture)
+	git(r.repo.Root, "branch", "-M", "main")
+	initial := r.run(t, "completed", "")
+	c := initial.HostGit.Candidate
+	ref := "refs/ato/landed/" + string(c.Commit) + "/refs/heads/main"
+	git(r.repo.Root, "update-ref", "-d", ref, string(c.Commit))
+	git(r.repo.Root, "reset", "--hard", string(c.Expected))
+	r.prep.ChecksOnly = true
+	r.prepareRecheck(t)
+	r.run(t, "blocked", ports.ErrHostGitConflict)
+	if string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) ||
+		string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) {
+		t.Fatal("recheck changed the restored refs")
+	}
+}
+
 func TestRetryHostGitRequiresExplicitOptIn(t *testing.T) {
 	for _, name := range []string{"absent", "false"} {
 		t.Run(name, func(t *testing.T) {
@@ -268,8 +371,34 @@ func TestRetryHostGitResumesOnlyVerifiedProduct(t *testing.T) {
 	data := decode[map[string]any](t, doc["host_finalization"])
 	history, _, err := r.store.VerificationSnapshot(r.ctx, r.prep.Task, true)
 	must(t, err)
+	if msg := string(git(wt.Task.Repository.Root, "show", "-s", "--format=%B", "HEAD")); !strings.Contains(msg, "Verified run: "+string(runOne)+"\n") {
+		t.Fatalf("landing lost original verification run: %q", msg)
+	}
 	if data["verified_run_id"] != string(runOne) || r.workerCalls != 1 || len(history) != 1 {
 		t.Fatalf("resume reverified product or lost provenance: workers=%d checks=%v %s", r.workerCalls, history, row.Product.Document)
+	}
+}
+
+func TestRetryHostGitLandsAfterCheckoutConflict(t *testing.T) {
+	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
+		t.Skip("requires ATO_INTEGRATION_GIT=1")
+	}
+	r := newReviewRegression(t, nil, nil, retryOptIn)
+	git := fixtureGit(t, r.localFixture)
+	git(r.repo.Root, "branch", "-M", "main")
+	path := filepath.Join(r.repo.Root, "app.py")
+	must(t, os.WriteFile(path, []byte("local edit"), 0600))
+	row := r.run(t, "blocked", ports.ErrHostGitConflict)
+	c := row.HostGit.Candidate
+	if string(git(r.repo.Root, "rev-parse", c.Ref)) != string(c.Commit) || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Expected) {
+		t.Fatal("missing task witness or premature primary branch update")
+	}
+	git(r.repo.Root, "restore", "--", "app.py")
+	retryPrepareKind(t, r, ports.RunHostGit)
+	row = r.run(t, "completed", "")
+	if row.HostGit.Candidate.Commit != c.Commit || string(git(r.repo.Root, "rev-parse", "main")) != string(c.Commit) ||
+		len(git(r.repo.Root, "status", "--porcelain=v1")) != 0 || r.workerCalls != 1 {
+		t.Fatal("host retry failed to land the witnessed candidate")
 	}
 }
 
@@ -415,7 +544,7 @@ func TestRetryHostGitWorkspaceWritesAndRetainsEvidence(t *testing.T) {
 	published := r.run(t, "completed", "")
 	commit := string(published.HostGit.Candidate.Commit)
 	if string(git(r.repo.Root, "rev-parse", wt.Ref)) != commit || string(git(r.repo.Root, "rev-parse", commit+"^")) != string(wt.Base) ||
-		string(git(r.repo.Root, "rev-parse", "HEAD")) != string(wt.Base) || !bytes.Equal(git(r.repo.Root, "show", commit+":new.bin"), blob) ||
+		string(git(r.repo.Root, "rev-parse", "HEAD")) != commit || !bytes.Equal(git(r.repo.Root, "show", commit+":new.bin"), blob) ||
 		published.Acceptance != nil || published.Product.ID != published.HostGit.Candidate.Product.ID {
 		t.Fatalf("published the wrong product: %+v", published.HostGit)
 	}

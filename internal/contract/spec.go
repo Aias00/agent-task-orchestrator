@@ -259,13 +259,6 @@ func (c Codec) normalizeTask(ctx context.Context, request ports.SpecNormalizatio
 	if gitErr != nil || !ValidOID(tree) {
 		return blank, Error(invalidSpec, nil)
 	}
-	if source.RepoAlias != "" {
-		worker, _ := raw["worker_contract"].(object)
-		perms, _ := worker["permissions"].(object)
-		if isTrue(perms["writable_roots"]) {
-			return blank, Error(ports.ErrForbidden, nil)
-		}
-	}
 	return freezeTask(raw, bound, base, tree, false, request.Historical, func(path string) (ports.SHA256, error) {
 		oid, err := c.git(ctx, bound.Root, 4096, "rev-parse", "--verify", "--end-of-options", string(base)+":"+path)
 		if err != nil || !ValidOID(ports.GitOID(strings.TrimSpace(string(oid)))) {
@@ -599,7 +592,7 @@ func ValidationPreview(spec ports.FrozenSpec, request ports.SpecNormalization) (
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
 		"timeout_seconds":      spec.Contract.LegacyTimeoutSeconds,
 		"timeout_source":       workerSource,
-		"commit_on_completion": spec.Contract.CommitOnCompletion}
+		"commit_on_completion": spec.Contract.CommitOnCompletion, "push_on_completion": spec.PushEnabled()}
 	if from := request.Source.RetryFrom; from != nil {
 		retry := object{"task_id": from.Task, "run_id": from.Run}
 		if from.Commit != "" {

@@ -60,7 +60,7 @@ func linuxProbeArgs(work, run, home, self, outside, hostNetwork string, req port
 	return args, nil
 }
 
-func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwork string, native []nativeMount, readonly map[string]string, gitPointer string, claude, protectEnvironment, preview bool) ([]string, error) {
+func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwork string, native []nativeMount, readonly map[string]string, gitPointer string, claude, protectEnvironment, preview bool, writableRoots ...string) ([]string, error) {
 	args := []string{bubblewrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--cap-drop", "ALL"}
 	if hostNetwork != "" {
 		args = append(args, "--unshare-net")
@@ -118,6 +118,9 @@ func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwo
 	for _, mount := range native {
 		args = append(args, "--bind", mount.source, mount.target)
 	}
+	for i, root := range writableRoots {
+		args = append(args, "--bind", root, linuxWritableRoot(i))
+	}
 	if gitPointer != "" {
 		args = append(args, "--ro-bind", gitPointer, mountWorktree+"/.git")
 	}
@@ -128,6 +131,8 @@ func linuxPrefix(work, run, home, gate string, mode ports.SandboxMode, hostNetwo
 		sandboxGate, profileName, mountWorktree, mountRuntime, string(mode))
 	return append(args, hostNetwork, strconv.FormatBool(protectEnvironment)), nil
 }
+
+func linuxWritableRoot(index int) string { return mountRoot + "/writable/" + strconv.Itoa(index) }
 
 func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, home string, metadata []string, relative bool, native []nativeMount) (ports.ExecRequest, error) {
 	scratch := run
@@ -179,6 +184,13 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 		}
 		writable = append(writable, mount.source)
 		binds = append(binds, mount)
+	}
+	// AppArmor grants worker writes beneath these mount points. The host
+	// sources stay read-only at their original paths in the guest.
+	for i, root := range req.Policy.WritableRoots {
+		target := linuxWritableRoot(i)
+		writable = append(writable, root)
+		cmd.Env = setEnv(cmd.Env, "ATO_WRITABLE_ROOT_"+strconv.Itoa(i), target)
 	}
 	if err = writableSources(writable); err != nil {
 		return cmd, err
@@ -315,7 +327,7 @@ func prepareLinux(req ports.SandboxRequest, cmd ports.ExecRequest, work, run, ho
 	if err != nil {
 		return cmd, err
 	}
-	prefix, err := linuxPrefix(work, scratch, home, gate, req.Policy.Mode, hostNetwork, binds, mounts, pointer, req.Provider == ports.ProviderClaude, dsh, req.Role == ports.ProcessPreview)
+	prefix, err := linuxPrefix(work, scratch, home, gate, req.Policy.Mode, hostNetwork, binds, mounts, pointer, req.Provider == ports.ProviderClaude, dsh, req.Role == ports.ProcessPreview, req.Policy.WritableRoots...)
 	if err != nil {
 		return cmd, err
 	}

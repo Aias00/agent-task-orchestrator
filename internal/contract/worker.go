@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -14,7 +15,7 @@ var reviewerKinds = []string{"codex", "claude", "agy", "codex_acpx"}
 var efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var sessionModes = []string{"fresh_only", "resume_if_supported", "require_resume"}
 var workerFields = []string{"objective", "scope", "authorization", "acceptance"}
-var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "validation_scope", "verification_policy", "quota_recovery"}
+var workerOptional = []string{"agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory", "commit_on_completion", "push_on_completion", "validation_scope", "verification_policy", "quota_recovery"}
 
 func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, error) {
 	var out ports.AgentSelection
@@ -134,6 +135,16 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 		}
 		out.CommitOnCompletion, doc["commit_on_completion"] = flag, flag
 	}
+	if v, exists := raw["push_on_completion"]; exists {
+		flag, ok := v.(bool)
+		if !ok {
+			return out, nil, bad
+		}
+		if flag && !out.CommitOnCompletion {
+			return out, nil, ErrorDetail(invalidSpec, nil, "push_on_completion requires commit_on_completion to be true.")
+		}
+		out.PushOnCompletion, doc["push_on_completion"] = flag, flag
+	}
 	if v, exists := raw["verification_policy"]; exists {
 		policy, _ := v.(string)
 		switch ports.VerificationPolicy(policy) {
@@ -148,6 +159,7 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 		return out, nil, bad
 	}
 	out.Sandbox.Mode, doc["sandbox"] = ports.SandboxMode(sandbox), sandbox
+	out.Sandbox.WritableRoots = []string{}
 	if raw["permissions"] != nil {
 		perms, _ := raw["permissions"].(object)
 		if !hasFields(perms, nil, []string{"network_access", "writable_roots"}) {
@@ -162,7 +174,9 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 			out.Sandbox.NetworkAccess, policy["network_access"] = &flag, flag
 		}
 		if v, exists := perms["writable_roots"]; exists {
-			roots, ok := textList(v, MaxSpecBytes, filepath.IsAbs, false)
+			roots, ok := textList(v, 16, func(path string) bool {
+				return filepath.IsAbs(path) && filepath.Clean(path) == path && path != "/" && !strings.ContainsFunc(path, unicode.IsControl)
+			}, false)
 			if !ok {
 				return out, nil, bad
 			}

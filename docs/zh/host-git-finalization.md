@@ -1,6 +1,6 @@
 # 宿主 Git 提交收尾
 
-独立任务需要交付任务分支时，在 `worker_contract` 中显式设置
+独立任务需要把验证产物自动提交到主分支时，在 `worker_contract` 中显式设置
 `"commit_on_completion": true`。本地 CLI、REST、MCP 与集群独立任务使用同一契约。
 省略或设置 `false` 时关闭。省略字段不进入冻结文档，已有规格摘要和请求重放保持兼容。
 父任务、子任务及最终验收继续使用 DAG 产物协议，规格拒绝在这些角色上设置 `true`。
@@ -20,14 +20,27 @@
   到 Git。Git 的过滤器、换行转换和索引标志可能影响常规 diff，审阅需以列出的路径
   和原始字节为准。发布时再用同一产物计算核对完整 guardrails。
 - 宿主由固定参数、独立的临时宿主索引和 Git plumbing 创建候选提交，以冻结 base
-  为唯一父提交。空改动使用 base 并返回 `changed: false`。仅对已绑定的
-  `refs/heads/ato/<task_id>` 执行 CAS，禁用 Git hooks、签名及外部过滤器。
-  主 checkout、真实索引和工作树保留原样，因此 `git status` 可能显示相对新 HEAD
-  的旧暂存状态。后续显式 cleanup 核对绑定产物后保留现有收尾提交。
+  为唯一父提交。空改动使用 base 并返回 `changed: false`。有改动时，宿主先通过 CAS 更新
+  `refs/heads/ato/<task_id>`，保留可核验的任务分支，然后自动发布到本地 `main`。
+  仓库没有 `main` 时，目标为主工作树 HEAD 所指的本地分支。
+- 若目标仍在冻结 base，直接快进到候选提交。若目标已经前进，宿主以冻结 base 为
+  合并基点，使用 `git merge-tree --write-tree --merge-base` 合并两边的改动，
+  生成以当前目标分支顶端为唯一父提交的线性提交，沿用候选提交的验证信息。
+  每次发布尝试都用冻结的 guardrails 检查相对于目标分支顶端的实际改动，包括合并后发生路径变化的文件。
+  目标分支并发移动时，宿主重新读取分支并计算合并，最多尝试三次。
+- 主工作树检出目标分支时，宿主在移动分支前检查将要更新的路径。如果与已暂存、
+  未暂存或未跟踪的本地改动重叠，本次发布阻塞。成功后宿主同步主工作树和索引，
+  保留无关改动。主工作树检出其他分支时，只更新目标引用。任务工作树保留验证现场。
 - 集群 worker 只写本地待收尾状态。绑定执行节点的 reconcile 持共享任务行锁核对
   节点身份、控制版本、运行意图和租约，并在 ref 更新和本地结算边界复核。
   控制机只持久化命令及节点快照。待收尾状态保持节点容量预留，明确失败后释放，
   集群产物导出沿用相同的内容标识和 Git tree。
+
+## 推送与手动发布
+
+同时启用 `commit_on_completion` 和 `push_on_completion` 时，宿主在本地分支更新并同步完成后，把该分支推送到执行仓库的 `origin`。推送默认关闭。支持本地裸仓库、`file://`、HTTPS 和 SSH 地址。远端存在分叉时，普通推送会失败，保留远端提交及本地发布结果，收尾记录 `HOST_PUSH_FAILED`。
+
+已完成的独立任务可以使用 `ato project land TASK_ID [--push]` 发布到现有的 `main`。集群接口为 `ato cluster land --config CONFIG --task-id TASK_ID [--push]` 和 `POST /api/v1/tasks/{task_id}/land`。HTTP 请求使用幂等键及可选布尔字段 `push`，调用方需要目标节点、仓库的授权以及 `maintain` 权限。控制端将命令与已验证的运行及执行节点绑定，同一幂等键可查询执行回执。
 
 ## 回执与恢复
 
@@ -35,26 +48,31 @@
 | --- | --- |
 | `pending` | 原 worker、检查和审阅的收据已持久化。Git 对象准备后，`candidate_commit` 和 `tree` 先于 ref 更新持久化 |
 | `blocked` | 宿主收尾失败，记录稳定错误码，保留原证据、工作树和已有候选提交 |
-| `completed` | ref 已核对为候选提交，可读到 `commit`、`branch`、`product_id`、`verified_run_id` 和本次收尾的 `run_id` |
+| `completed` | 任务分支已核对，有改动的产物已发布到目标分支。可读到 `commit`、`branch`、`product_id`、`verified_run_id` 和本次收尾的 `run_id` |
 
 用 status 查看 product 中的 `host_finalization`，用 trace 查看收尾事件。
 本地 SQLite 使用既有 run、product JSON 和 event，无需迁移。ref 更新和收尾收据之间
-存在跨存储崩溃窗口。恢复核对已持久化的候选、分支及原验收收据，识别已完成的 CAS。
-STOP 后保留 intent，恢复需要显式 resume。CAS 遇到其他提交时保留现场，不重置分支。
+存在跨存储崩溃窗口。恢复时核对原验收收据、任务引用及目标分支的发布记录。
+若任务引用已更新，宿主可继续未完成的目标分支更新或主工作树同步，避免重复提交。
+若目标引用已更新但主工作树尚未同步，恢复时会重新核对索引和文件。与发布路径重叠的本地改动（包括删除）会保留，并报告 `HOST_GIT_CONFLICT`。
+若同步在部分文件写入后中断，宿主会核对这些路径与新旧树的内容，继续同步同一提交。
+在前一任务完成同步前，后续任务不能移动同一目标分支；前一任务恢复后即可重试。
+收据中的 `branch` 与 `commit` 记录任务分支及其候选提交。目标分支 CAS 同时记录
+`refs/ato/landed/<candidate_commit>/<target_ref>`，该引用指向实际发布的提交。
+宿主在更新目标引用前，将发布协议写入任务的宿主产物目录。即使候选提交由旧版宿主生成，只要在升级后发布，重新核验时仍要求目标发布记录。缺少记录会报告冲突。主工作树随后切换分支时，恢复仍核对原发布目标。
+STOP 后保留 intent，恢复需要显式 resume。任务分支出现意外提交时保留现场。
 内容漂移在发布前检测时拒绝更新 ref，在 CAS 后发现漂移时保留已发布的已验证提交并阻止
 结算，恢复时须重新匹配已验证内容。
 
-`HOST_GIT_CONFLICT` 表示绑定 ref 已移动，`HOST_GIT_FAILED` 表示 Git 对象准备或发布
+`HOST_GIT_CONFLICT` 表示任务分支异常移动、目标分支合并冲突或主工作树无法安全更新，`HOST_GIT_FAILED` 表示 Git 对象准备或发布
 失败。`PRODUCT_CHANGED`、`GUARDRAIL_VIOLATION`、`BINDING_CHANGED`、
 `INVALID_EVIDENCE` 与清理错误指示相应的门禁。修复原因后，resume 创建宿主收尾 run，
 保留原验证 run，不重投 worker、重跑检查或重跑审阅。宿主收尾 run 的历史 worker timeout
 为 `not_applicable`。worker 真实失败仍走原 resume。
-已发布的本地独立任务可在相同产物上 recheck。落盘失败时按现有请求日志处理不确定回执，
+已发布的本地独立任务可在相同产物上 recheck。旧版宿主已完成的任务按原收据核验任务引用，主分支保持原位。落盘失败时按现有请求日志处理不确定回执，
 用 status 和 trace 核对结果。
 
-## 验证状态
+## 验证
 
-本次交付包含隔离回归源码，覆盖显式开关、内容与证据、CAS、STOP、owner 丢失、
-崩溃恢复及节点边界。验证仅使用 Python AST、JSON/TOML 文本解析及 `git diff --check`。
-行为测试待后续授权。可运行 `sh scripts/run_go_tests.sh` 验证本地路径，使用
-`ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh` 验证隔离 PostgreSQL 和节点路径。
+在仓库根目录运行 `ATO_INTEGRATION_GIT=1 go test -race -run TestPublishPrimaryBranch ./internal/gitops`，
+可验证快进、并发提交的线性合并、冲突处理、主工作树同步及发布中断后的恢复。

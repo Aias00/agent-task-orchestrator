@@ -409,7 +409,7 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return runCollaboration(ctx, opts, auth.LocalCaller(), argv[1:])
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
-	case "recheck", "cleanup":
+	case "land", "recheck", "cleanup":
 		return runProjectControl(ctx, opts, argv)
 	case "archive":
 		return runWorktreeArchive(ctx, opts, argv[1:])
