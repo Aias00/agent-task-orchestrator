@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 1
+const ProjectSchemaVersion = 2
 
 type ProjectMode string
 
@@ -33,6 +33,7 @@ type VisibleIssue struct {
 
 type ProjectDispatchIntent struct {
 	Receipt    DispatchReceipt
+	Agents     []BoundTeamAgent
 	Caller     Caller
 	Request    SubmitRequest
 	Purpose    string
@@ -43,6 +44,10 @@ type ProjectDispatchIntent struct {
 }
 
 type ProjectReadTx interface {
+	TeamResource(ProjectID, TeamKind, TeamRef) (TeamResource, error)
+	TeamResources(ProjectID, TeamKind) ([]TeamResource, error)
+	Workflow(IssueID) (*IssueWorkflow, error)
+	AssignedWorkflows(ProjectID, PrincipalID) ([]IssueID, error)
 	Principal(PrincipalID) (ProjectPrincipal, error)
 	Identity(VerifiedIdentity) (PrincipalID, error)
 	Workspace(WorkspaceID) (Workspace, error)
@@ -69,6 +74,8 @@ type PositionedIssueEvent struct {
 }
 
 type ProjectWriteTx interface {
+	InsertTeamResource(TeamResource) error
+	PutWorkflow(IssueID, IssueWorkflow) error
 	ProjectReadTx
 	PutPrincipal(ProjectPrincipal) error
 	PutIdentity(VerifiedIdentity, PrincipalID, bool) error

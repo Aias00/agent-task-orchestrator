@@ -16,6 +16,9 @@ import (
 //go:embed schema.sql
 var Schema string
 
+//go:embed team.sql
+var TeamSchema string
+
 type Row interface{ Scan(...any) error }
 
 type Rows interface {
@@ -161,22 +164,48 @@ func notFound(err error) error {
 }
 
 func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.ProjectMode, error) {
+	version, mode, err := projectVersion(ctx, db, control)
+	if err == nil && version != ports.ProjectSchemaVersion {
+		err = record.Error(ports.ErrUnsupportedVersion)
+	}
+	return mode, err
+}
+
+func projectVersion(ctx context.Context, db Executor, control ports.TaskControl) (int, ports.ProjectMode, error) {
 	var declared ports.TaskControl
 	var mode ports.ProjectMode
 	var version int
-	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").
-		Scan(&version, &mode, &declared.Authority, &declared.ID)
-	switch {
-	case missing(err):
-		return "", record.Error(ports.ErrUnsupportedVersion)
-	case err != nil:
-		return "", err
-	case version != ports.ProjectSchemaVersion:
-		return "", record.Error(ports.ErrUnsupportedVersion)
-	case control != declared:
-		return "", record.Error(ports.ErrBindingChanged)
+	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").Scan(&version, &mode, &declared.Authority, &declared.ID)
+	if missing(err) {
+		err = record.Error(ports.ErrUnsupportedVersion)
 	}
-	return mode, nil
+	if err == nil && control != declared {
+		err = record.Error(ports.ErrBindingChanged)
+	}
+	return version, mode, err
+}
+
+func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, createTeam func() error) error {
+	if err := lockWrites(ctx, db); err != nil {
+		return err
+	}
+	version, _, err := projectVersion(ctx, db, control)
+	if err != nil {
+		return err
+	}
+	switch version {
+	case 1:
+		if err = createTeam(); err != nil {
+			return err
+		}
+		if _, err = db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
+			return err
+		}
+	case ports.ProjectSchemaVersion:
+	default:
+		return record.Error(ports.ErrUnsupportedVersion)
+	}
+	return ChangeMode(ctx, db, control, ports.ProjectsActive, false)
 }
 
 func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
@@ -217,6 +246,14 @@ func ChangeMode(ctx context.Context, db Executor, control ports.TaskControl, tar
 		}
 		if busy > 0 {
 			return record.Error(ports.ErrBusy)
+		}
+		if !retain {
+			if err := db.QueryRow(ctx, "SELECT count(*) FROM collab_issue_workflow WHERE repair_pending=1").Scan(&busy); err != nil {
+				return err
+			}
+			if busy > 0 {
+				return record.Error(ports.ErrBusy)
+			}
 		}
 		if _, err := db.Exec(ctx, `UPDATE collab_dispatch SET
 			state=CASE WHEN issued=1 THEN 'unknown' ELSE 'pending' END, lease_until=0,

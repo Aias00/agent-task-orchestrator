@@ -13,6 +13,8 @@ type SpecSource struct {
 	SpecDirectory string // CLI only
 	Node          *NodeID
 	RawSpec       JSONDocument
+	// ExpectedNodeInstances fences selection for a persisted project dispatch.
+	ExpectedNodeInstances map[NodeID]InstanceID `json:"-"`
 }
 
 type SubmitRequest struct {

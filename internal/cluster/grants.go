@@ -32,7 +32,7 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 	c := r.Caller
 	p, known := a.Principals[c.Principal]
 	op, registered := catalog.LocalOperations[r.Operation]
-	if !known || c.Authority != ports.ClusterAuthority || !registered || !p.Scopes[op.Scope] ||
+	if !known || c.Authority != ports.ClusterAuthority || !registered || !catalog.AllowsScope(r.Operation, p.Scopes) ||
 		(c.Origin != ports.OriginCLI && c.Origin != ports.OriginREST && c.Origin != ports.OriginMCP) {
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}
