@@ -54,6 +54,11 @@ func (d *StallDiagnosis) linkedReview(ref StallEvidenceRef) bool {
 	if ref.Run == d.Binding.Run && ref.Product == d.Binding.Product {
 		return true
 	}
+	if d.VerificationOnly && slices.ContainsFunc(d.ReviewHistory, func(v StallReview) bool {
+		return v.Ref.Run == ref.Run && v.Ref.Product == ref.Product && v.Ref.Round == ref.Round && v.Ref.Group == ref.Group
+	}) {
+		return true
+	}
 	return slices.ContainsFunc(d.AttemptDeltas, func(a StallDelta) bool {
 		return a.Ref.Run == ref.Run && a.Ref.Product == ref.Product
 	})
@@ -62,7 +67,11 @@ func (d *StallDiagnosis) linkedReview(ref StallEvidenceRef) bool {
 // Keep each verified participation even when an identity is missing elsewhere.
 func (d *StallDiagnosis) participants(reviewers []StallParticipant) {
 	if d.Author == nil || strings.TrimSpace(d.Author.ID) == "" || !d.producerMatches(d.Author.Ref) {
-		d.gap("identity", "author_unconfirmed", false, nil)
+		var source *StallEvidenceRef
+		if d.Author != nil && d.producerMatches(d.Author.Ref) {
+			source = &d.Author.Ref
+		}
+		d.gap("identity", "author_unconfirmed", false, source)
 		d.Author = nil
 	}
 	d.ReviewersToRecuse = []StallParticipant{}
@@ -128,6 +137,11 @@ func (d *StallDiagnosis) linkedAttempts(rounds []StallRound) []StallRound {
 	var linked []StallRound
 	for _, r := range rounds {
 		ref := r.Ref
+		// An open dispatch has no product to compare yet. Retain its
+		// provenance without treating the preceding review as its verdict.
+		if ref.ProductStatus == "not_applicable" && ref.Dispatch == b.Dispatch && b.sameTarget(ref) && ref.Run == b.Run {
+			continue
+		}
 		if !b.sameTarget(ref) || ref.Attempt < 1 || ref.Dispatch < 1 || ref.Product == "" {
 			d.gap("attempts", "unbound_attempt", false, &ref)
 			continue
@@ -141,7 +155,11 @@ func (d *StallDiagnosis) linkedAttempts(rounds []StallRound) []StallRound {
 		return nil
 	}
 	tail := linked[len(linked)-1].Ref
-	if !d.producerMatches(tail) {
+	if tail.Run == b.Run && tail.Dispatch < b.Dispatch && tail.Attempt < b.Attempt {
+		if b.ProductStatus != "not_applicable" {
+			d.gap("attempts", "latest_product_unconfirmed", false, nil)
+		}
+	} else if !d.producerMatches(tail) {
 		d.gap("attempts", "unbound_tail", false, nil)
 		return nil
 	}
@@ -213,7 +231,7 @@ func (d *StallDiagnosis) verdicts(r StallRound, reviews []StallReview, current b
 			continue
 		}
 		if !d.Binding.sameTarget(v.Producer) || !d.Binding.sameTarget(v.Ref) || v.Ref.Round < 1 || v.Ref.Product != r.Ref.Product ||
-			v.Ref.Run != r.Ref.Run && (!current || !d.VerificationOnly || v.Ref.Run != d.Binding.Run) ||
+			v.Ref.Run != r.Ref.Run && (!current || !d.VerificationOnly || v.Ref.Run != d.Binding.Run && (v.Ref.Event == 0 || v.Ref.InputDigest == "" || v.Ref.InputDigest != r.Ref.InputDigest || !ports.Equal(v.Ref.InputRevision, r.Ref.InputRevision))) ||
 			ref != nil && (ref.Run == d.Binding.Run && v.Ref.Run != ref.Run || ref.Run == v.Ref.Run && v.Ref.Round <= ref.Round) {
 			d.gap("review", "unbound_verdict", false, &v.Ref)
 			continue
@@ -228,7 +246,7 @@ func (d *StallDiagnosis) verdicts(r StallRound, reviews []StallReview, current b
 		if expected {
 			d.gap("review", "recheck_verdict_missing", false, &r.Ref)
 		}
-		return nil, false, nil
+		return open, false, ref
 	}
 	return open, complete, ref
 }
@@ -241,7 +259,7 @@ func (d *StallDiagnosis) history(rounds []StallRound, reviews []StallReview) {
 	for i, r := range linked {
 		delta := StallDelta{Ref: r.Ref}
 		delta.Open, delta.ReviewComplete, delta.ReviewRef = d.verdicts(r, reviews, i == len(linked)-1)
-		if delta.ReviewComplete {
+		if delta.ReviewComplete || len(delta.Open) > 0 {
 			d.OpenBlockers = delta.Open
 		}
 		if i > 0 {

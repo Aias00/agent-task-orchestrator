@@ -9,6 +9,8 @@ import (
 // StallBinding identifies one authorized snapshot. Run and Attempt identify
 // the observation, which may differ from the producer on a verification-only run.
 type StallBinding struct {
+	// ProductStatus distinguishes an open dispatch from missing product evidence.
+	ProductStatus string `json:"product_status,omitempty"`
 	// An empty Run requires positive evidence when execution would otherwise
 	// be expected. A planned admission is never an active run.
 	ParentGraph   bool              `json:"parent_graph,omitempty"`
@@ -19,6 +21,7 @@ type StallBinding struct {
 	Generation    *ports.Generation `json:"generation,omitempty"`
 	Run           ports.RunID       `json:"run_id,omitempty"`
 	Revision      *ports.Revision   `json:"revision,omitempty"`
+	GraphRevision ports.SHA256      `json:"graph_revision,omitempty"`
 	Attempt       ports.Attempt     `json:"attempt,omitempty"`
 	Dispatch      ports.EventID     `json:"dispatch_id,omitempty"`
 	Product       ports.ProductID   `json:"product_id,omitempty"`
@@ -29,17 +32,19 @@ type StallBinding struct {
 
 type StallEvidenceRef struct {
 	StallBinding
-	Source string        `json:"source"`
-	Event  ports.EventID `json:"event_id,omitempty"`
-	Group  int64         `json:"group_id,omitempty"`
-	Round  int           `json:"round,omitempty"`
+	Source   string           `json:"source"`
+	Instance ports.InstanceID `json:"source_instance,omitempty"`
+	Event    ports.EventID    `json:"event_id,omitempty"`
+	Group    int64            `json:"group_id,omitempty"`
+	Round    int              `json:"round,omitempty"`
 }
 
 type StallGap struct {
-	Scope    string            `json:"scope"`
-	Reason   string            `json:"reason"`
-	Critical bool              `json:"critical,omitempty"`
-	Ref      *StallEvidenceRef `json:"ref,omitempty"`
+	Criterion string            `json:"criterion_id,omitempty"`
+	Scope     string            `json:"scope"`
+	Reason    string            `json:"reason"`
+	Critical  bool              `json:"critical,omitempty"`
+	Ref       *StallEvidenceRef `json:"ref,omitempty"`
 }
 
 // Effective limits come from the runtime stage (including review continuation
@@ -144,6 +149,8 @@ type StallRevalidation struct {
 // StallEvidence is the authorized, already joined chain only. Optional history
 // gaps must be scoped to the affected rounds, never converted to empty diffs.
 type StallEvidence struct {
+	StopRequested bool `json:"stop_requested,omitempty"`
+
 	// Verified preparation of this run, including a pause before dispatch.
 	Continuation       *ports.ReviewContinuation      `json:"review_continuation,omitempty"`
 	Binding            StallBinding                   `json:"binding"`

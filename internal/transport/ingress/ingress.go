@@ -7,6 +7,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
@@ -19,6 +20,17 @@ const (
 
 type transportContext struct{}
 type startedContext struct{}
+type observationalContext struct{}
+
+// WithEvidenceSection keeps diagnosis requests out of the ingress journal,
+// including when an issue read forwards the query to another gateway call.
+func WithEvidenceSection(ctx context.Context, op ports.Operation, section any) context.Context {
+	name, ok := section.(string)
+	if ok && name == string(ports.EvidenceStallDiagnosis) && (op == ports.OpEvidence || op == catalog.IssueTaskRead) {
+		return context.WithValue(ctx, observationalContext{}, true)
+	}
+	return ctx
+}
 
 func WithTransport(ctx context.Context, name string) context.Context {
 	return context.WithValue(ctx, transportContext{}, name)
@@ -42,7 +54,7 @@ func journalContext(ctx context.Context, principal ports.PrincipalID) (context.C
 }
 
 func Start(ctx context.Context, store ports.IngressStore, caller ports.Caller, transport string, op ports.Operation) (context.Context, *ports.IngressAttempt) {
-	if store == nil || ctx.Value(startedContext{}) != nil {
+	if store == nil || ctx.Value(startedContext{}) != nil || ctx.Value(observationalContext{}) != nil {
 		return ctx, nil
 	}
 	ctx = context.WithValue(ctx, startedContext{}, true)

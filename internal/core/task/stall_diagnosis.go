@@ -274,11 +274,37 @@ func DiagnoseStall(f StallFacts) StallDiagnosis {
 			d.gap("retry", "inconsistent_pause", true, nil)
 		}
 	}
+	if f.StopRequested || f.State == "stop_requested" || f.State == "stopping" {
+		d.Question = nil
+		d.RepairEligible = false
+		d.constrain("stop_requested")
+	}
 	if f.State == "" || UnknownActionState(string(f.State), &f.Reason) || f.State == "reconciling" ||
 		UnknownActionState(string(f.Uncertainty), &f.Uncertainty) ||
 		f.Reason == ports.ErrBindingChanged || slices.ContainsFunc(d.Missing, func(g StallGap) bool { return g.Critical }) {
 		d.gap("snapshot", "state_or_binding_unconfirmed", true, nil)
 		return d.reconcile("uncertain_snapshot")
+	}
+	if slices.Contains(d.Constraints, "stop_requested") {
+		return d.decide("not_stalled", "none")
+	}
+	if f.Reason == ports.ErrProductChanged {
+		d.constrain("product_changed")
+	}
+	if f.Reason == ports.ErrInputPending {
+		d.constrain("input_pending")
+		return d.decide("unknown", "none")
+	}
+	if NeedsManualAcceptance(string(f.State), &f.Reason) {
+		d.constrain("awaiting_acceptance")
+		return d.decide("unknown", "none")
+	}
+	if f.Binding.Child != "" && !f.DependencyHold && f.Revalidation == nil {
+		switch f.State {
+		case "invalidating", "invalidated", "resetting", "resuming", "launching", "retry_pending", "pending", "queued", "waiting_input":
+			d.constrain(string(f.State))
+			return d.decide("not_stalled", "none")
+		}
 	}
 	if f.Revalidation != nil {
 		return d.observeProduct()
