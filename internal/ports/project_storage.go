@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 1
+const ProjectSchemaVersion = 2
 
 type ProjectMode string
 
@@ -60,6 +60,9 @@ type ProjectReadTx interface {
 	Request(PrincipalID, RequestKey, SHA256) (JSONDocument, error) // nil for a missing key
 	Dispatch(DispatchID) (ProjectDispatchIntent, error)
 	ReadyDispatches(int) ([]DispatchID, error)
+	Resource(ProjectID, ProjectResourceID) (StoredProjectResource, error)
+	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
+	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
 	Now() (time.Time, error)
 }
 
@@ -83,6 +86,8 @@ type ProjectWriteTx interface {
 	AppendEvent(IssueEvent) error
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	InsertResource(StoredProjectResource, []SnapshotEntry) error
+	RevokeResource(ProjectResourceID) error
 	InsertDispatch(ProjectDispatchIntent) error
 	UpdateDispatch(ProjectDispatchIntent, int64) error
 }

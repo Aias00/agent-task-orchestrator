@@ -110,7 +110,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			seen[key] = true
-			if vals[0] == "true" || vals[0] == "false" {
+			if key != "path" && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]

@@ -28,6 +28,8 @@ type Services struct {
 	Local        *sqlite.Local
 	Requests     *sqlite.Requests
 	Parents      *sqlite.Parents
+	ProjectStore *sqlite.ProjectStore
+	Projects     *application.Projects
 	ParentEngine *parent.Engine
 	Executor     *runtime.Executor
 	App          *application.Local
@@ -174,8 +176,11 @@ func ServeInternalExecutor(ctx context.Context, argv []string, s *Services) (han
 
 func (s *Services) Close() error {
 	var err error
+	if s.ProjectStore != nil {
+		err = s.ProjectStore.Close()
+	}
 	if s.Parents != nil {
-		err = s.Parents.Close()
+		err = errors.Join(err, s.Parents.Close())
 	}
 	if s.Requests != nil {
 		err = errors.Join(err, s.Requests.Close())

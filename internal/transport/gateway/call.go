@@ -74,6 +74,9 @@ func marshalData(data any) envelope.Result {
 }
 
 func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Operation, meta catalog.OperationMeta, args map[string]any) (any, error) {
+	if catalog.IsResourceOperation(op) {
+		return g.projectResources(ctx, caller, op, args)
+	}
 	switch op {
 	case ports.OpRuntimeStatus:
 		if g.Backend.Queries == nil {

@@ -70,10 +70,13 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema); err != nil {
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.ResourcesSchema); err != nil {
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
+		}
+		if err := projectsql.UpgradeResources(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
+			return err
 		}
 		return projectsql.ChangeMode(ctx, projectTx{Tx: tx}, s.projectControl(), ports.ProjectsActive, false)
 	})

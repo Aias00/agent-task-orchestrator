@@ -1,11 +1,13 @@
 package sqlite
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
 )
 
 func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
@@ -61,4 +63,51 @@ func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
 	if len(pending) != 1 || pending[0] != queued.ID {
 		t.Fatalf("same key could not recover the rolled back action: %v", pending)
 	}
+}
+
+func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
+	ctx, folder := t.Context(), t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(folder, "codex"))
+	path := filepath.Join(folder, "tasks.db")
+	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "fixture"}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, _ int) error {
+		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,1,'active','local','fixture');
+			INSERT INTO collab_principals(id,kind,active) VALUES('@local','human',1);
+			INSERT INTO collab_workspaces(id,name,owner) VALUES('workspace-00000000000000000000000000000001','Fixture','@local');
+			INSERT INTO collab_projects(id,workspace,name,repositories) VALUES
+			('project-00000000000000000000000000000001','workspace-00000000000000000000000000000001','Existing','["demo"]')`); err != nil {
+			return err
+		}
+		return setVersion(ctx, tx, 1)
+	}))
+	must(MigrateProjects(ctx, path, control.ID))
+	must(MigrateProjects(ctx, path, control.ID))
+	store, err := OpenProjects(ctx, path, control.ID, false)
+	must(err)
+	defer store.Close()
+	project := ports.ProjectID("project-00000000000000000000000000000001")
+	must(store.Read(ctx, func(tx ports.ProjectReadTx) error {
+		retained, err := tx.Project(project)
+		if err != nil {
+			return err
+		}
+		if retained.Name != "Existing" || len(retained.Repositories) != 1 || retained.Repositories[0] != "demo" {
+			t.Fatalf("existing project changed during upgrade: %+v", retained)
+		}
+		items, err := tx.Resources(project, "", 2)
+		if len(items) != 0 {
+			t.Fatalf("upgrade fabricated resource evidence: %+v", items)
+		}
+		return err
+	}))
 }

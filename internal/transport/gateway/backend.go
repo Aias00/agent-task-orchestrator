@@ -9,6 +9,7 @@ import (
 // Backend is the injected application surface. Nil fields remain unimplemented until DI wires them.
 type Backend struct {
 	Commands   ports.TaskCommands
+	Resources  ports.ProjectResources
 	Queries    ports.TaskQueries
 	Health     ports.ServiceHealth
 	Authorizer ports.Authorizer
