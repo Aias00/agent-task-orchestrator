@@ -64,7 +64,7 @@ func (s resourceCollaborationStore) Control() ports.TaskControl {
 	return control
 }
 
-func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
+func TestCollaborationDeliveryClusterResourceTeardownAndGitAttachment(t *testing.T) {
 	f := newLocal(t)
 	codec, _, _, commit := deliveryRepository(t, f)
 	const controller = "collab-fixture"
@@ -80,12 +80,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	grants := cluster.Grants{Authority: authority, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{
 		p.Name: {Scopes: p.Scopes, Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{binding.Node: allowed}},
 	}}
-	done := make(chan error, 4)
-	preview := (projectenv.Node{Root: filepath.Join(f.root, "cluster-environments"), ID: binding.Node,
-		Declarations: []projectenv.Declaration{{Repository: "demo", Name: "fixture", Argv: []string{"/bin/sh", "-c",
-			`cd "$ATO_PREVIEW_OUTPUT" && printf 'node preview' > .index.html.tmp && mv .index.html.tmp index.html && sleep 20`},
-			Output: "output", TTLSeconds: 30}}}).
-		WithPreviewSandbox(deliveryPreviewSandbox{}, func(err error) { done <- err })
+	preview := projectenv.Node{Root: filepath.Join(f.root, "cluster-environments"), ID: binding.Node}
 	handler := cluster.RPCHandler{Node: &cluster.Node{Binding: binding, Authority: resourceNodeAuthority{source: authority},
 		Repositories: map[ports.RepoAlias]ports.Repository{"demo": f.repo}},
 		ProjectNode: preview, ResolveRepository: codec.ResolveRepository, ControllerToken: "synthetic-node-token",
@@ -102,6 +97,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 		ControllerToken: "synthetic-node-token", AllowedHosts: map[string]bool{"replica-node.invalid": true}}
 	offline := false
 	var rpcEntered, releaseRPC chan struct{}
+	var observeRPC func(*http.Request)
 	rpc := cluster.RPCClient{Cluster: controller, Endpoints: map[ports.NodeID]cluster.NodeEndpoint{
 		binding.Node: {URL: "https://cluster-node.invalid", Token: "synthetic-node-token"},
 		replica.Node: {URL: "https://replica-node.invalid", Token: "synthetic-node-token"},
@@ -122,6 +118,9 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 		if offline {
 			return nil, errors.New("fixture node offline")
 		}
+		if observeRPC != nil {
+			observeRPC(req)
+		}
 		handler.ServeHTTP(w, req)
 		return w.Result(), nil
 	})}}
@@ -138,7 +137,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	identities := application.ProjectIdentityAdmin{Repository: collab}
 	must(t, identities.EnrollConfigured(f.ctx, p.Name, true))
 	native := application.NativeProjectTasks{Authorizer: grants, Backend: service}
-	app := &application.Projects{LegacyBusiness: true, Repository: collab, Tasks: native, ResourceAuth: grants, ResourceNode: remote,
+	app := &application.Projects{Repository: collab, Tasks: native, ResourceAuth: grants, ResourceNode: remote,
 		ResolveAttachment: remote.ReadAttachment}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Projects: app, Resources: app, Authorizer: grants}}
 	h := (&atohttp.Service{Config: f.cfg, Gateway: gw, Ops: catalog.Operations(true), MCPPath: "/mcp"}).NewHandler()
@@ -166,7 +165,10 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	if ids := decode[[]ports.NodeID](t, nodes.Data); len(ids) != 1 || ids[0] != binding.Node {
 		t.Fatalf("wrong authorized nodes: %v", ids)
 	}
-	captured := call("POST", projectPath+"/resources", "capture", map[string]any{"repo": "demo", "nodes": []ports.NodeID{binding.Node}, "preview": "fixture"})
+	requireReply(t, call("POST", projectPath+"/resources", "retired-preview-capture", map[string]any{
+		"repo": "demo", "nodes": []ports.NodeID{binding.Node}, "preview": "fixture",
+	}), ports.ErrUnsupportedCapability)
+	captured := call("POST", projectPath+"/resources", "capture", map[string]any{"repo": "demo", "nodes": []ports.NodeID{binding.Node}})
 	requireReply(t, captured, "")
 	resource := decode[ports.ProjectResource](t, captured.Data)
 	env := projectPath + "/resources/" + string(resource.ID) + "/environments/" + string(b.ID)
@@ -174,55 +176,24 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 		return call("POST", env, key, map[string]string{"action": action, "node": id})
 	}
 	requireReply(t, action("wrong", "start", "wrong-node"), ports.ErrForbidden)
-	requireReply(t, action("start", "start", string(binding.Node)), "")
-	// This receipt must remain a definite rejection after the active launch
-	// stops. Otherwise replaying the same key would start another supervisor.
-	rejected := action("rejected-start", "start", string(binding.Node))
-	requireReply(t, rejected, ports.ErrBusy)
-	if got := decode[map[string]string](t, rejected.Data)["rejection"]; got != string(ports.ErrBusy) {
-		t.Fatalf("definite rejection was not exposed: %+v", rejected)
+	requireReply(t, action("start", "start", string(binding.Node)), ports.ErrUnsupportedCapability)
+	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node,
+		Task: ports.TaskTarget{TaskID: b.ID}, Placement: &binding}
+	stored, entries := historicalResource(t, f.ctx, collab, target)
+	prepareKey := ports.RequestKey("recorded-before-node-restart")
+	prepareEffect := ports.RequestKey(resourceRequestHash(t, []any{caller.Principal, prepareKey}))
+	prepared, err := remote.Environment(f.ctx, target, stored, entries, ports.ResourcePrepare, prepareEffect)
+	must(t, err)
+	if prepared.State != "ready" {
+		t.Fatalf("historical node checkout: %+v", prepared)
 	}
-	t.Cleanup(func() {
-		offline = false
-		target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node, Task: ports.TaskTarget{TaskID: b.ID}}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = app.ResourceEnvironment(ctx, caller, "fixture-final-cleanup", target, ports.ResourceCleanup)
-	})
+	status := call("GET", env+"?node="+string(binding.Node), "", nil)
+	requireReply(t, status, "")
+	if got := decode[ports.ResourceEnvironment](t, status.Data); got.State != "ready" {
+		t.Fatalf("historical node status: %+v", got)
+	}
 	contentPath := env + "/content?node=" + string(binding.Node)
-	expectContent := func() {
-		t.Helper()
-		for deadline := time.Now().Add(8 * time.Second); ; {
-			result := call("GET", contentPath, "", nil)
-			if result.OK {
-				if data := decode[ports.PreviewContent](t, result.Data).Data; string(data) != "node preview" {
-					t.Fatalf("preview content: %q", data)
-				}
-				break
-			}
-			requireReply(t, result, ports.ErrNotFound)
-			if time.Now().After(deadline) {
-				t.Fatal("preview remained unavailable")
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-	}
-	expectContent()
-	stopped := action("stop", "stop", string(binding.Node))
-	requireReply(t, stopped, "")
-	if got := decode[ports.ResourceEnvironment](t, stopped.Data); got.State != "stopped" {
-		t.Fatalf("stop receipt: %+v", got)
-	}
-	requireReply(t, call("GET", contentPath, "", nil), ports.ErrNotFound)
-	requireReply(t, action("rejected-start", "start", string(binding.Node)), ports.ErrBusy)
-	select {
-	case err := <-done:
-		must(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("node did not stop the first preview")
-	}
-	requireReply(t, action("start-again", "start", string(binding.Node)), "")
-	expectContent()
+	requireReply(t, call("GET", contentPath, "", nil), ports.ErrUnsupportedCapability)
 	attachment := []ports.Attachment{{Name: "Fixed evidence", Git: &ports.GitAttachment{Repository: "demo", Commit: commit, Path: "interface.txt"}}}
 	cmt := call("POST", path+"/comments", "git-comment", map[string]any{"revision": 2, "text": "Review evidence", "attachments": attachment})
 	requireReply(t, cmt, "")
@@ -292,9 +263,8 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	})
 	rpcEntered, releaseRPC = make(chan struct{}), make(chan struct{})
 	waiting := make(chan error, 1)
-	target := ports.ResourceTarget{Project: project.ID, Resource: resource.ID, Node: binding.Node, Task: ports.TaskTarget{TaskID: b.ID}}
 	go func() {
-		_, err := app.ResourceEnvironment(f.ctx, caller, "unresponsive-node", target, ports.ResourcePrepare)
+		_, err := app.ResourceEnvironment(f.ctx, caller, "unresponsive-node", target, ports.ResourceStop)
 		waiting <- err
 	}()
 	select {
@@ -302,7 +272,7 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	case err := <-waiting:
 		t.Fatalf("node RPC returned before blocking: %v", err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("preview request did not reach the RPC")
+		t.Fatal("stop request did not reach the RPC")
 	}
 	writeCtx, cancelWrite := context.WithTimeout(f.ctx, 2*time.Second)
 	_, revokeErr := app.SetProjectMember(writeCtx, caller, "revoke-other", ports.ProjectMembership{
@@ -323,14 +293,15 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	must(t, err)
 	defer reopened.Close()
 	app.Repository = resourceCollaborationStore{reopened}
-	requireReply(t, action("unresponsive-node", "prepare", string(binding.Node)), "")
-	requireReply(t, action("new-prepare-in-drain", "prepare", string(binding.Node)), ports.ErrRuntimeDraining)
+	stopped := action("unresponsive-node", "stop", string(binding.Node))
+	requireReply(t, stopped, "")
+	if got := decode[ports.ResourceEnvironment](t, stopped.Data); got.State != "stopped" {
+		t.Fatalf("stop receipt after restart: %+v", got)
+	}
+	requireReply(t, action("new-prepare-in-drain", "prepare", string(binding.Node)), ports.ErrUnsupportedCapability)
 	must(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false))
 	must(t, sqlite.MigrateProjects(f.ctx, f.path, controller))
-	currentStore := app.Repository
-	app.Repository = rollbackPreviewWrite{currentStore}
-	requireReply(t, action("recorded-before-node-restart", "prepare", string(binding.Node)), ports.ErrRequestUnresolved)
-	app.Repository = currentStore
+	seedResourceRequest(t, f.ctx, app.Repository, caller, prepareKey, target, ports.ResourcePrepare, stored, "issued")
 	revoke := func() envelope.Result {
 		return call("POST", projectPath+"/resources/"+string(resource.ID)+"/revoke", "revoke", nil)
 	}
@@ -341,18 +312,32 @@ func TestCollaborationDeliveryClusterPreviewAndGitAttachment(t *testing.T) {
 	handler.Node.Binding = authority.nodes[0].Binding
 	requireReply(t, call("GET", contentPath, "", nil), ports.ErrForbidden)
 	requireReply(t, revoke(), "")
-	requireReply(t, action("no-new-prepare-after-revocation", "prepare", string(binding.Node)), ports.ErrForbidden)
+	requireReply(t, action("no-new-prepare-after-revocation", "prepare", string(binding.Node)), ports.ErrUnsupportedCapability)
 	must(t, sqlite.DrainProjects(f.ctx, f.path, controller))
 	requireCode(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false), ports.ErrBusy)
-	requireReply(t, action("recorded-before-node-restart", "prepare", string(binding.Node)), "")
+	lookups := 0
+	observeRPC = func(req *http.Request) {
+		body, err := req.GetBody()
+		must(t, err)
+		defer body.Close()
+		var rpc struct {
+			Operation string           `json:"operation"`
+			Instance  ports.InstanceID `json:"instance_id"`
+		}
+		must(t, json.NewDecoder(body).Decode(&rpc))
+		if rpc.Operation != "project_environment_receipt" || rpc.Instance != handler.Node.Binding.Instance {
+			t.Fatalf("replay issued an unexpected node RPC: %+v", rpc)
+		}
+		lookups++
+	}
+	recovered := action(string(prepareKey), "prepare", string(binding.Node))
+	requireReply(t, recovered, "")
+	if got := decode[ports.ResourceEnvironment](t, recovered.Data); got != prepared || lookups != 1 {
+		t.Fatalf("replay returned %+v after %d receipt lookups, want %+v after one lookup", got, lookups, prepared)
+	}
+	observeRPC = nil
 	must(t, sqlite.DowngradeProjects(f.ctx, f.path, controller, false))
 	must(t, sqlite.MigrateProjects(f.ctx, f.path, controller))
-	select {
-	case err := <-done:
-		must(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("replayed revocation did not clean the node")
-	}
 	cleaned := action("confirm-cleaned", "cleanup", string(binding.Node))
 	requireReply(t, cleaned, "")
 	if got := decode[ports.ResourceEnvironment](t, cleaned.Data); got.State != "cleaned" {

@@ -39,7 +39,7 @@ func validTeamKind(kind ports.TeamKind) bool {
 }
 
 func (a *Projects) SaveTeamResource(ctx context.Context, c ports.Caller, key ports.RequestKey, r ports.TeamResource) (out ports.TeamResource, err error) {
-	if r.Kind == ports.TeamWorkflow && !a.LegacyBusiness {
+	if r.Kind == ports.TeamWorkflow {
 		return out, api(ports.ErrUnsupportedCapability)
 	}
 	if !validTeamKind(r.Kind) || !contract.ValidToken(r.Name) || r.Actor != "" || r.Revision < 0 || len(r.Body) > 65536 {
@@ -223,14 +223,7 @@ func (a *Projects) validateTeamResource(tx ports.ProjectReadTx, r ports.TeamReso
 		}
 		return json.Marshal(squad)
 	default:
-		template, err := teamDecode[ports.TeamTemplate](r.Body)
-		if err != nil {
-			return nil, err
-		}
-		if err = validateTeamTemplate(tx, r.Project, template); err != nil {
-			return nil, err
-		}
-		return json.Marshal(template)
+		return nil, api(ports.ErrUsage)
 	}
 }
 

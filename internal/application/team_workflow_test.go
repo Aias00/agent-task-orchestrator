@@ -48,11 +48,10 @@ func (a *denyLaunch) Prepare(context.Context, ports.Caller, ports.SpecSource) (*
 func TestTeamWorkflowSkillsPlacementAndPendingGrantRevocation(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
-	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	owner := f.person(t, "team-owner", ports.ProjectAdmin)
 	user := f.person(t, "engineer", ports.ProjectMember)
 	owner.Authority, user.Authority = ports.ClusterAuthority, ports.ClusterAuthority
-	a := &application.Projects{LegacyBusiness: true, Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}}
+	a := &application.Projects{Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}}
 	launcher := &denyLaunch{}
 	a.Tasks = launcher
 	installed := true
@@ -131,72 +130,60 @@ func TestTeamWorkflowSkillsPlacementAndPendingGrantRevocation(t *testing.T) {
 	}
 }
 
-func TestTeamWorkflowPinnedTemplateLeaderHandoffAndRevocation(t *testing.T) {
+func TestTeamWorkflowHistoricalReadAndHandoff(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
-	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
-	leader := f.person(t, "leader", ports.ProjectMember)
-	engineer := f.person(t, "engineer", ports.ProjectMember)
-	reviewer := f.person(t, "reviewer", ports.ProjectMember)
-	outsider := f.person(t, "outside-squad", ports.ProjectMember)
+	assignee := f.person(t, "engineer", ports.ProjectMember)
+	recipient := f.person(t, "reviewer", ports.ProjectMember)
+	outsider := f.person(t, "outsider", ports.ProjectMember)
 	squad, err := teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamSquad, "delivery", 0, ports.SquadConfig{
-		Leader: leader.Principal, Members: []ports.PrincipalID{leader.Principal, engineer.Principal, reviewer.Principal},
+		Leader: assignee.Principal, Members: []ports.PrincipalID{assignee.Principal, recipient.Principal},
 	})
 	projectMust(t, err)
-	template := ports.TeamTemplate{Squad: squad.TeamRef, Escalation: operator.Principal, Stages: []ports.TeamStage{
-		{Stage: ports.IssueDevelop, Assignee: engineer.Principal, Gate: ports.GateHandoff},
-		{Stage: ports.IssueReview, Assignee: reviewer.Principal, Gate: ports.GatePassed, ReturnTo: ports.IssueDevelop},
+	template := ports.TeamTemplate{Squad: squad.TeamRef, Stages: []ports.TeamStage{
+		{Stage: ports.IssueTriage, Assignee: assignee.Principal, Gate: ports.GateHandoff},
 		{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
 	}}
-	saved, err := teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamWorkflow, "migration", 0, template)
+	_, err = teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamWorkflow, "migration", 0, template)
+	projectCode(t, err, ports.ErrUnsupportedCapability)
+	body, err := json.Marshal(template)
 	projectMust(t, err)
+	ref := ports.TeamRef{Name: "migration", Revision: 1}
 	i := f.issue(t, "issue-team", "Migration")
-	act := func(c ports.Caller, key, action string, to ports.PrincipalID) (ports.IssueWorkflow, error) {
-		curr, err := f.app.AuthorizeIssue(ctx, operator, i.ID, ports.IssueRead)
-		projectMust(t, err)
-		return f.app.IssueTeamAction(ctx, c, ports.IssueTeamAction{IssueMutation: ports.IssueMutation{Issue: i.ID, Key: ports.RequestKey(key), Expected: curr.Revision}, Action: action, To: to, Reason: "Coordinate delivery", Template: &saved.TeamRef})
-	}
-	out, err := act(operator, "adopt-template", "adopt", "")
+	projectMust(t, f.app.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		if err := tx.InsertTeamResource(ports.TeamResource{Project: i.Project, Kind: ports.TeamWorkflow, TeamRef: ref,
+			Body: body, Actor: operator.Principal}); err != nil {
+			return err
+		}
+		return tx.PutWorkflow(i.ID, ports.IssueWorkflow{Template: ref, Stage: i.Stage, Assignee: assignee.Principal})
+	}))
+	i, err = f.app.AssignIssue(ctx, operator, ports.IssueMutation{Issue: i.ID, Key: "assign-engineer", Expected: i.Revision},
+		assignee.Principal, "Coordinate delivery")
 	projectMust(t, err)
-	if out.Assignee != engineer.Principal {
-		t.Fatalf("wrong initial assignee: %+v", out)
-	}
-	template.Stages[1].Assignee = leader.Principal
-	updated, err := teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamWorkflow, "migration", 1, template)
+	resources, err := f.app.TeamResources(ctx, operator, i.Project, ports.TeamWorkflow, &ref)
 	projectMust(t, err)
-	_, err = teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamWorkflow, "migration", 1, template)
-	projectCode(t, err, ports.ErrStaleRequest)
-	_, err = act(outsider, "intrude", "handoff", engineer.Principal)
+	if len(resources) != 1 || resources[0].TeamRef != ref {
+		t.Fatalf("historical template missing: %+v", resources)
+	}
+	q := ports.IssueTeamAction{IssueMutation: ports.IssueMutation{Issue: i.ID, Key: "adopt-template", Expected: i.Revision}, Action: "adopt", Template: &ref}
+	_, err = f.app.IssueTeamAction(ctx, operator, q)
+	projectCode(t, err, ports.ErrUnsupportedCapability)
+	q.Action, q.Key, q.Template = "advance", "advance-template", nil
+	_, err = f.app.IssueTeamAction(ctx, assignee, q)
+	projectCode(t, err, ports.ErrUnsupportedCapability)
+	q.Action, q.Key, q.To, q.Reason = "handoff", "handoff-issue", recipient.Principal, "Coordinate delivery"
+	_, err = f.app.IssueTeamAction(ctx, outsider, q)
 	projectCode(t, err, ports.ErrForbidden)
-	_, err = act(engineer, "wrong-target", "handoff", outsider.Principal)
-	projectCode(t, err, ports.ErrForbidden)
-	out, err = act(engineer, "to-reviewer", "handoff", reviewer.Principal)
+	out, err := f.app.IssueTeamAction(ctx, assignee, q)
 	projectMust(t, err)
-	if out.Assignee != reviewer.Principal {
-		t.Fatalf("wrong handoff: %+v", out)
+	if out.Assignee != recipient.Principal || out.Stage != i.Stage || out.Template != ref {
+		t.Fatalf("handoff changed the historical workflow: %+v", out)
 	}
-	out, err = act(reviewer, "loop-back", "handoff", engineer.Principal)
+	f.member(t, "revoke-reviewer", recipient.Principal, ports.ProjectMember, false)
+	after, err := f.other.ReadIssueWorkflow(ctx, assignee, i.ID)
 	projectMust(t, err)
-	if out.Assignee != leader.Principal || out.Blocked != "handoff_loop" {
-		t.Fatalf("loop failed to find leader: %+v", out)
-	}
-	out, err = act(leader, "advance", "advance", "")
-	projectMust(t, err)
-	if out.Stage != ports.IssueReview || out.Assignee != reviewer.Principal || out.Template.Revision != 1 || updated.Revision != 2 {
-		t.Fatalf("template changed existing work: %+v", out)
-	}
-	f.member(t, "revoke-reviewer", reviewer.Principal, ports.ProjectMember, false)
-	_, err = act(reviewer, "revoked-advance", "advance", "")
-	projectCode(t, err, ports.ErrNotFound)
-	after, err := f.other.ReadIssueWorkflow(ctx, leader, i.ID)
-	projectMust(t, err)
-	if after.Assignee != leader.Principal || after.Blocked != "assignee_revoked" {
-		t.Fatalf("revocation didn't return to leader: %+v", after)
-	}
-	events, err := f.app.IssueTimeline(ctx, leader, i.ID, "", 20)
-	projectMust(t, err)
-	if events.Items[len(events.Items)-1].Kind != "team.assignee_revoked" {
-		t.Fatal("revocation missing history")
+	if after.Assignee != recipient.Principal || after.Stage != i.Stage || after.Template != ref {
+		t.Fatalf("readback changed the historical workflow: %+v", after)
 	}
 }
 
@@ -217,11 +204,10 @@ func (p *placementTaskBoundary) Submit(context.Context, ports.Caller, ports.Subm
 func TestCollaborationDeliveryFrozenAgentCapabilityRecheck(t *testing.T) {
 	ctx := t.Context()
 	f := projectSetup(t)
-	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	owner := f.person(t, "capacity-owner", ports.ProjectAdmin)
 	owner.Authority = ports.ClusterAuthority
 	boundary := &placementTaskBoundary{}
-	app := &application.Projects{LegacyBusiness: true, Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}, Tasks: boundary}
+	app := &application.Projects{Repository: clusterTeamRepository{f.app.Repository}, TeamAuthorization: teamRepoGrant{}, Tasks: boundary}
 	decl := ports.CapabilityDeclaration{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true}
 	live := decl
 	live.Name = "live_input"

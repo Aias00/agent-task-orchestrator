@@ -411,7 +411,7 @@ func (a *Projects) DispatchProjectIntent(ctx context.Context, id ports.DispatchI
 		}
 		d.Request.ExpectedNodeInstances[*agent.Node] = agent.Instance
 	}
-	if d.Trigger != nil && !a.LegacyBusiness {
+	if d.Trigger != nil {
 		if !d.Issued {
 			return a.finishDispatch(ctx, d, project, nil, api(ports.ErrUnsupportedCapability), true)
 		}

@@ -76,7 +76,6 @@ func TestCaptureResourceDoesNotHoldWriteLockDuringExternalIO(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	f := projectSetup(t)
-	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	f.app.ResourceAuth = staticRepoAuth{repo: ports.Repository{Alias: "demo", Key: "demo-key", Root: "/tmp/demo"}}
 	concurrentDone := make(chan error, 1)
 	f.app.ResourceNode = blockingResourceNode{
@@ -102,7 +101,6 @@ func TestApplyIssueRepairDoesNotHoldWriteLockDuringGraphRepair(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	f := projectSetup(t)
-	f.app.LegacyBusiness, f.other.LegacyBusiness = true, true
 	issue, native := triggerLinkedIssue(t, f)
 	childID := ports.TaskID("task-22222222222222222222222222222222")
 	runID := ports.RunID("run-11111111111111111111111111111111")
@@ -121,19 +119,6 @@ func TestApplyIssueRepairDoesNotHoldWriteLockDuringGraphRepair(t *testing.T) {
 			return err
 		},
 	}
-	squad, err := teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamSquad, "delivery", 0, ports.SquadConfig{
-		Leader: operator.Principal, Members: []ports.PrincipalID{operator.Principal},
-	})
-	projectMust(t, err)
-	tpl, err := teamResourceSave(t, f.app, operator, f.main.ID, ports.TeamWorkflow, "flow", 0, ports.TeamTemplate{
-		Squad: squad.TeamRef,
-		Stages: []ports.TeamStage{
-			{Stage: ports.IssueDevelop, Assignee: operator.Principal, Gate: ports.GateHandoff},
-			{Stage: ports.IssueReview, Assignee: operator.Principal, Gate: ports.GatePassed, ReturnTo: ports.IssueDevelop},
-			{Stage: ports.IssueArchived, Gate: ports.GateHandoff},
-		},
-	})
-	projectMust(t, err)
 	act := func(key, action string, mutate func(*ports.IssueTeamAction)) ports.IssueWorkflow {
 		t.Helper()
 		curr, err := f.app.AuthorizeIssue(ctx, operator, issue.ID, ports.IssueRead)
@@ -150,15 +135,13 @@ func TestApplyIssueRepairDoesNotHoldWriteLockDuringGraphRepair(t *testing.T) {
 		projectMust(t, err)
 		return out
 	}
-	act("adopt", "adopt", func(q *ports.IssueTeamAction) { q.Template = &tpl.TeamRef })
-	act("advance", "advance", nil)
 	act("propose", "propose_repair", func(q *ports.IssueTeamAction) {
 		q.Repair = &ports.GraphRepair{Target: target, Generation: 1, Run: &runID, Product: "product-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", RepairChild: "fix"}
 	})
 	applied := act("apply", "apply_repair", nil)
-	if applied.Stage != ports.IssueDevelop || applied.Repair == nil || applied.Repair.Receipt == nil {
+	if applied.Stage != issue.Stage || applied.Repair == nil || applied.Repair.Receipt == nil {
 		raw, _ := json.Marshal(applied)
-		t.Fatalf("expected repair applied and stage returned to develop, got %s", raw)
+		t.Fatalf("expected repair applied and the original issue stage retained, got %s", raw)
 	}
 	if err := <-concurrentDone; err != nil {
 		t.Fatalf("concurrent write blocked during apply_repair: %v", err)
