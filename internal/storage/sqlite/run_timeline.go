@@ -80,14 +80,14 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 	}
 	page.RunID = q.RunID
 
-	key, err := s.timelineKey(q.PageCursor == nil && s.writer != nil)
+	cursorKey, err := s.timelineCursorKey(q.PageCursor == nil)
 	if err != nil {
 		if q.PageCursor != nil && errors.Is(err, os.ErrNotExist) {
-			return resyncTimeline(page, "source_changed"), nil
+			return page, contract.Error(ports.ErrUsage, nil)
 		}
 		return page, mapError(err)
 	}
-	codec, err := timelineCipher(key)
+	codec, err := timelineCipher(cursorKey)
 	if err != nil {
 		return page, mapError(err)
 	}
@@ -108,7 +108,14 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 			cursor.After = *start
 		}
 	}
-	source, sameFile := s.timelineSource(task.Node, key)
+	sourceKey, err := s.timelineKey(q.PageCursor == nil && s.writer != nil)
+	if err != nil {
+		if q.PageCursor != nil && errors.Is(err, os.ErrNotExist) {
+			return resyncTimeline(page, "source_changed"), nil
+		}
+		return page, mapError(err)
+	}
+	source, sameFile := s.timelineSource(task.Node, sourceKey)
 	if !sameFile {
 		return resyncTimeline(page, "source_changed"), nil
 	}
@@ -223,7 +230,7 @@ func (s *Local) RunTimeline(ctx context.Context, caller ports.Caller, task ports
 	if err != nil {
 		return page, err
 	}
-	if _, same := s.timelineSource(task.Node, key); !same {
+	if _, same := s.timelineSource(task.Node, sourceKey); !same {
 		return resyncTimeline(page, "source_changed"), nil
 	}
 	return page, nil

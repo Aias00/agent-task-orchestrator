@@ -19,6 +19,7 @@ import (
 
 const timelineKeySize = 32
 const timelineKeySuffix = ".timeline-key"
+const timelineCursorKeySuffix = ".timeline-cursor-key"
 const timelineCursorDomain = "ato.run-timeline.v1"
 
 type timelineCursor struct {
@@ -103,6 +104,25 @@ func (s *Local) timelineKey(create bool) ([]byte, error) {
 	if !errors.Is(err, os.ErrNotExist) || !create {
 		return key, err
 	}
+	return installTimelineKey(path, nil)
+}
+
+// The cursor key survives a ledger restore. Reuse the original key on upgrade
+// so that already issued version 1 cursors still authenticate.
+func (s *Local) timelineCursorKey(initial bool) ([]byte, error) {
+	path := s.path + timelineCursorKeySuffix
+	key, err := readTimelineKey(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return key, err
+	}
+	key, err = readTimelineKey(s.path + timelineKeySuffix)
+	if s.writer == nil || err != nil && (!initial || !errors.Is(err, os.ErrNotExist)) {
+		return key, err
+	}
+	return installTimelineKey(path, key)
+}
+
+func installTimelineKey(path string, key []byte) ([]byte, error) {
 	// Publish only a complete key. Concurrent CLI processes converge on the
 	// first installation, and none replace a key used by another reader.
 	f, err := os.CreateTemp(filepath.Dir(path), ".timeline-key-*")
@@ -110,8 +130,10 @@ func (s *Local) timelineKey(create bool) ([]byte, error) {
 		return nil, err
 	}
 	defer os.Remove(f.Name())
-	key = make([]byte, timelineKeySize)
-	rand.Read(key)
+	if key == nil {
+		key = make([]byte, timelineKeySize)
+		rand.Read(key)
+	}
 	_, err = f.Write(key)
 	if err == nil {
 		err = f.Sync()

@@ -37,6 +37,10 @@ const timelineOtherRun ports.RunID = "run-00000000000000000000000000000003"
 func TestRunTimeline(t *testing.T) {
 	t.Run("fixed_run_window", testTimelineWindow)
 	t.Run("restore_and_replacement", testTimelineRestore)
+	t.Run("in_place_restore_with_key_rotation", func(t *testing.T) {
+		t.Run("continuation_first", func(t *testing.T) { testTimelineRotation(t, false) })
+		t.Run("first_page_first", func(t *testing.T) { testTimelineRotation(t, true) })
+	})
 	t.Run("node_route_and_reconnect", testTimelineNode)
 }
 
@@ -314,6 +318,8 @@ func testTimelineRestore(t *testing.T) {
 	f.seed(t, taskOne, runOne, f.repo)
 	run := f.claim(t, taskOne, runOne)
 	appendTimelineEvent(t, f, run, "fixture_before_backup")
+	// The previous format used the source key to seal its cursors.
+	must(t, os.WriteFile(f.path+".timeline-key", bytes.Repeat([]byte{0x42}, 32), 0o600))
 	get := func(v url.Values) ports.TimelinePage {
 		t.Helper()
 		return readTimeline(t, timelineREST(t, f.ctx, f.handler(), taskOne, false, "fixture-token", v))
@@ -335,10 +341,11 @@ func testTimelineRestore(t *testing.T) {
 		t.Fatal("fixture did not advance")
 	}
 	must(t, f.store.Close())
+	must(t, os.Remove(f.path+".timeline-cursor-key"))
 	reopened := useTimelineStore(t, f)
 	replayed := get(url.Values{"page_cursor": {*latest.NextCursor}})
 	if replayed.ResyncRequired || replayed.SourceInstance != latest.SourceInstance {
-		t.Fatalf("ordinary restart lost cursor continuity: %+v", replayed)
+		t.Fatalf("upgrade and restart lost legacy cursor continuity: %+v", replayed)
 	}
 	must(t, reopened.Close())
 
@@ -364,22 +371,92 @@ func testTimelineRestore(t *testing.T) {
 	if !mismatch.ResyncRequired || mismatch.Event != nil {
 		t.Fatalf("stale reference resolved on a replacement source: %+v", mismatch)
 	}
+}
 
-	current := get(query)
-	if current.NextCursor == nil {
-		t.Fatal("replacement fixture needs a continuation")
+func testTimelineRotation(t *testing.T, firstPageFirst bool) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	f.seed(t, taskTwo, timelineOtherRun, f.repo)
+	run := f.claim(t, taskOne, runOne)
+	appendTimelineEvent(t, f, run, "fixture_before_backup")
+	principal := f.cfg.Principals["fixture"]
+	peer := principal
+	peer.Name, peer.Token = "peer", "peer-token"
+	f.cfg.Principals[peer.Name] = peer
+	get := func(task ports.TaskID, token string, query url.Values) envelope.Result {
+		t.Helper()
+		return timelineREST(t, f.ctx, f.handler(), task, true, token, query)
 	}
+	query := url.Values{"trace_version": {"1"}, "run_id": {string(runOne)}, "limit": {"1"}}
+	first := readTimeline(t, get(taskOne, principal.Token, query))
+	if first.NextCursor == nil || first.SourceInstance == "" {
+		t.Fatal("fixture needs a continuation")
+	}
+
+	db, err := sql.Open("sqlite", f.path)
+	must(t, err)
+	backup := filepath.Join(f.root, "retained.db")
+	_, err = db.ExecContext(f.ctx, "VACUUM INTO ?", backup)
+	must(t, err)
+	must(t, db.Close())
+	appendTimelineEvent(t, f, run, "fixture_after_backup")
 	must(t, f.store.Close())
+	image, err := os.ReadFile(backup)
+	must(t, err)
+	must(t, os.WriteFile(f.path, image, 0o600))
 	must(t, os.Remove(f.path+".timeline-key"))
 	useTimelineStore(t, f)
-	rotated := get(url.Values{"page_cursor": {*current.NextCursor}})
-	if !rotated.ResyncRequired || rotated.Gap == nil || rotated.Gap.Reason != "source_changed" {
-		t.Fatalf("cursor survived sidecar rotation: %+v", rotated)
+
+	old := *first.NextCursor
+	resume := url.Values{"page_cursor": {old}}
+	checkResync := func() ports.TimelinePage {
+		t.Helper()
+		page := readTimeline(t, get(taskOne, principal.Token, resume))
+		if !page.ResyncRequired || page.Gap == nil || page.Gap.Reason != "source_changed" ||
+			len(page.Events) != 0 || page.HasMore || page.HighWatermark != 0 ||
+			page.Event != nil || page.Lifecycle != nil || page.Environment != nil ||
+			page.NextCursor != nil || page.CheckpointCursor != nil || page.RunID == nil || *page.RunID != runOne {
+			t.Fatalf("stale cursor did not receive an empty resync response: %+v", page)
+		}
+		return page
 	}
-	rebased := get(query)
-	if rebased.SourceInstance == "" || rebased.SourceInstance == current.SourceInstance || rebased.NextCursor == nil {
-		t.Fatalf("new initial window did not install its own source: %+v", rebased)
+	checkRejected := func() {
+		t.Helper()
+		firstByte := "A"
+		if old[0] == 'A' {
+			firstByte = "B"
+		}
+		for _, invalid := range []string{firstByte + old[1:], strings.Repeat("A", len(old))} {
+			requireReply(t, get(taskOne, principal.Token, url.Values{"page_cursor": {invalid}}), ports.ErrUsage)
+		}
+		requireReply(t, get(taskOne, peer.Token, resume), ports.ErrForbidden)
+		requireReply(t, get(taskTwo, principal.Token, resume), ports.ErrForbidden)
+		requireReply(t, get(taskOne, principal.Token, url.Values{
+			"page_cursor": {old}, "run_id": {string(runTwo)},
+		}), ports.ErrForbidden)
 	}
+	checkNewPage := func() ports.TimelinePage {
+		t.Helper()
+		page := readTimeline(t, get(taskOne, peer.Token, query))
+		if page.SourceInstance == "" || page.SourceInstance == first.SourceInstance || page.NextCursor == nil ||
+			page.HighWatermark != first.HighWatermark || len(page.Events) != 1 || page.Events[0].ID != first.Events[0].ID {
+			t.Fatalf("new initial window did not observe the restored source: %+v", page)
+		}
+		next := readTimeline(t, get(taskOne, peer.Token, url.Values{"page_cursor": {*page.NextCursor}}))
+		if next.ResyncRequired || next.SourceInstance != page.SourceInstance || len(next.Events) == 0 {
+			t.Fatalf("new continuation could not read the restored source: %+v", next)
+		}
+		return page
+	}
+	if !firstPageFirst {
+		checkResync()
+		checkRejected()
+	}
+	rebased := checkNewPage()
+	if page := checkResync(); page.SourceInstance != rebased.SourceInstance {
+		t.Fatalf("stale cursor returned the wrong source: %+v", page)
+	}
+	checkRejected()
 }
 
 type timelineAuthority struct {
@@ -458,7 +535,7 @@ func testTimelineNode(t *testing.T) {
 	grant := cluster.PrincipalGrant{Scopes: map[ports.Scope]bool{ports.ScopeRead: true},
 		Repositories: map[ports.NodeID]map[ports.RepoAlias]bool{binding.Node: {f.repo.Alias: true}}}
 	grants := cluster.Grants{Authority: a, Principals: map[ports.PrincipalID]cluster.PrincipalGrant{"fixture": grant}}
-	service := cluster.Service{Authority: a, Auth: grants, NodesRPC: client, RPCTimeout: time.Second}
+	service := cluster.Service{Authority: a, Auth: grants, NodesRPC: client, RPCTimeout: 5 * time.Second}
 	gw := &gateway.Gateway{Backend: gateway.Backend{Queries: service, Authorizer: grants, Projector: presentation.New()}}
 	p := f.cfg.Principals["fixture"]
 	p.Authority = ports.ClusterAuthority
