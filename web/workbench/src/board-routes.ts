@@ -1,5 +1,5 @@
 import { WorkbenchError, type MessageKey } from './locale.ts';
-import type { Filters, Target } from './board-model.ts';
+import { isBoardSort, isTemporalSort, type Filters, type Target } from './board-model.ts';
 
 export type View = 'board' | 'projects' | 'standalone' | 'inbox';
 
@@ -41,6 +41,8 @@ export function readRoute(url: URL, base: string): Route {
       const value = url.searchParams.get(key);
       if (value) filters[key] = value;
    }
+   const sort = url.searchParams.get('sort');
+   if (isBoardSort(sort)) filters.sort = sort;
    const current = section === 'tasks' ? url.searchParams.get('from') : section;
    const occurrence = url.searchParams.get('occurrence_id');
    const task = url.searchParams.get('task_id');
@@ -78,11 +80,13 @@ export function filterParams(filters: Filters) {
       if (value) params.set(key, value);
    }
    if (filters.assigned_to_me) params.set('assigned_to_me', 'true');
+   if (isTemporalSort(filters.sort)) params.set('sort', filters.sort);
    return params;
 }
 
 export function routeHref(base: string, { view, filters, target }: Route) {
    const params = filterParams(filters);
+   if (filters.sort) params.set('sort', filters.sort);
    let path = base + (view === 'board' ? '' : view);
    if (target) {
       path = base + 'tasks/' + encodeURIComponent(target.root_task_id);

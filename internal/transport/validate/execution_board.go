@@ -51,10 +51,14 @@ func ExecutionBoardQuery(args map[string]any) (ports.ExecutionBoardQuery, error)
 			default:
 				return q, usage()
 			}
-		case "assigned_to_me":
+		case "assigned_to_me", "standalone_only":
 			switch value {
 			case true, "true":
-				q.AssignedToMe = true
+				if field == "assigned_to_me" {
+					q.AssignedToMe = true
+				} else {
+					q.StandaloneOnly = true
+				}
 			case false, "false":
 			default:
 				return q, usage()
@@ -64,6 +68,11 @@ func ExecutionBoardQuery(args map[string]any) (ports.ExecutionBoardQuery, error)
 				return q, usage()
 			}
 			q.Search = strings.ToLower(strings.TrimSpace(text))
+		case "sort":
+			q.Sort = ports.ExecutionBoardSort(text)
+			if !q.Sort.Temporal() {
+				return q, usage()
+			}
 		case "cursor", "member_cursor":
 			if len(text) > 1024 || strings.IndexFunc(text, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 				return q, usage()

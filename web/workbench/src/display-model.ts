@@ -1,4 +1,4 @@
-import type { Card, Lane } from './board-model.ts';
+import { isTemporalSort, type Card, type Lane } from './board-model.ts';
 import type { BrowserDisplay } from './display-preferences.ts';
 import { cardOrder } from './insights-data.ts';
 
@@ -10,10 +10,11 @@ interface DisplaySection {
 
 export function displayPage(groups: Lane[], display: BrowserDisplay, inbox: boolean, selectedPhase?: string, locale = 'zh-CN') {
    const { group_by, sort, hide_passed, show_children } = display;
+   const localSort = sort !== 'authority' && !isTemporalSort(sort);
    const compare = (a: Card, b: Card) => cardOrder(a, b, sort, locale);
    const collapsePassed = hide_passed && !inbox && !selectedPhase;
    const showMembers = inbox || show_children;
-   const ordered = [...groups].sort((a, b) => compare(a.root, b.root));
+   const ordered = localSort ? [...groups].sort((a, b) => compare(a.root, b.root)) : groups;
    let collapsedCount = 0;
    const parentSummaries = new Map<string, Lane['summary']>();
    const lanes = ordered.map((lane) => {
@@ -27,10 +28,12 @@ export function displayPage(groups: Lane[], display: BrowserDisplay, inbox: bool
          if (!collapsePassed || card.display_phase !== 'passed') return true;
          collapsedCount++;
          return false;
-      }).sort(compare);
+      });
+      if (localSort) cards.sort(compare);
       return { lane, cards };
    });
-   const cards = lanes.flatMap((lane) => lane.cards).sort(compare);
+   const cards = lanes.flatMap((lane) => lane.cards);
+   if (localSort) cards.sort(compare);
    let sections: DisplaySection[] = [{ key: null, cards }];
    if (group_by === 'parent') {
       sections = lanes.flatMap(({ lane, cards }) => {

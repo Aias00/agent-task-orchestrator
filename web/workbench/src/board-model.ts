@@ -20,6 +20,22 @@ export const phases = [
 
 export type DisplayPhase = (typeof phases)[number][0];
 
+export const temporalSorts = [
+   ['created_desc', 'createdNewest'], ['created_asc', 'createdOldest'],
+   ['updated_desc', 'updatedNewest'], ['updated_asc', 'updatedOldest'],
+] as const;
+export type TemporalSort = (typeof temporalSorts)[number][0];
+export type BoardSort = TemporalSort | 'authority' | 'title' | 'recent' | 'project' | 'responsible';
+
+export function isTemporalSort(value: unknown): value is TemporalSort {
+   return temporalSorts.some(([sort]) => sort === value);
+}
+
+export function isBoardSort(value: unknown): value is BoardSort {
+   return isTemporalSort(value) || value === 'authority' || value === 'title' || value === 'recent' ||
+      value === 'project' || value === 'responsible';
+}
+
 export function phaseInfo(phase: string) {
    return phases.find(([id]) => id === phase) ?? phases[phases.length - 1];
 }
@@ -132,6 +148,8 @@ export interface Card extends Target {
    host_check_handoff?: HostCheckHandoff;
    node?: string | null;
    phase_since?: string | null;
+   created_at?: string | null;
+   updated_at?: string | null;
    last_observed_at?: string | null;
    checks_passed_at?: string | null;
    active_worker?: boolean | null;
@@ -187,6 +205,7 @@ export interface Filters {
    node?: string;
    assigned_to_me?: boolean;
    search?: string;
+   sort?: BoardSort;
 }
 
 export interface BoardPage {

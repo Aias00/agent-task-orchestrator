@@ -226,6 +226,23 @@ func testExecutionBoardLocal(t *testing.T, questionActions bool) {
 	if len(next.Groups) != 1 || next.Groups[0].Root.TaskID != second || next.NextCursor != nil || next.Sequence <= firstPage.Sequence {
 		t.Fatalf("next root page %+v", next)
 	}
+	sorted := boardPage(t, get(target+"&sort=created_desc", alice, nil))
+	if len(sorted.Groups) != 1 || sorted.Groups[0].Root.TaskID != second || sorted.Groups[0].Root.CreatedAt == nil ||
+		sorted.Groups[0].Root.UpdatedAt == nil || sorted.NextCursor == nil {
+		t.Fatalf("sorted authorized HTTP page %+v", sorted)
+	}
+	continuation := boardPage(t, get(target+"&sort=created_desc&cursor="+url.QueryEscape(*sorted.NextCursor), alice, nil))
+	if len(continuation.Groups) != 1 || continuation.Groups[0].Root.TaskID != first || continuation.NextCursor != nil {
+		t.Fatalf("sorted continuation %+v", continuation)
+	}
+	for _, invalid := range []struct {
+		query string
+		code  int
+	}{{"&sort=created_asc&cursor=" + url.QueryEscape(*sorted.NextCursor), 409}, {"&sort=recent", 400}, {"&sort=created_asc&sort=updated_desc", 400}} {
+		if res := get(target+invalid.query, alice, nil); res.Code != invalid.code {
+			t.Fatalf("sort query %s returned %d: %s", invalid.query, res.Code, res.Body)
+		}
+	}
 	if res := get(target+"&assigned_to_me=false&search=%20", alice, map[string]string{"If-None-Match": `"other", W/` + etag}); res.Code != 304 ||
 		res.Body.Len() != 0 || res.Header().Get("ETag") != etag {
 		t.Fatalf("normalized conditional response %d %v %s", res.Code, res.Header(), res.Body)

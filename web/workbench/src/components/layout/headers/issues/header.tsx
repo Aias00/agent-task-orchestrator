@@ -1,16 +1,19 @@
 import { useLocale } from '@/locale-provider';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { BoardPage, Filters } from '@/board-model';
+import type { BoardPage, BoardSort, Filters } from '@/board-model';
 import type { DisplayCollection } from '@/display-preferences';
 import HeaderNav from './header-nav';
 import HeaderOptions from './header-options';
 
-export default function Header({ title, filters, options, onFilter, onRefresh, collection, displayContent, utility, children }: {
+export default function Header({ title, filters, options, onFilter, onSort, onResetSort, sort, onRefresh, collection, displayContent, utility, children }: {
    title: string;
    filters: Filters;
    options?: BoardPage['filters'];
    onFilter: (filters: Filters) => void;
+   sort: BoardSort;
+   onSort: (sort: BoardSort) => void;
+   onResetSort: () => void;
    onRefresh: () => void;
    collection?: DisplayCollection;
    displayContent?: React.ReactNode;
@@ -27,7 +30,8 @@ export default function Header({ title, filters, options, onFilter, onRefresh, c
             </Button>
          </HeaderNav>
          {children ?? (collection ? <HeaderOptions filters={filters} options={options} onFilter={onFilter} collection={collection}
-            displayContent={displayContent} utility={utility} /> : utility && <div className="w-full border-b px-3 py-1.5 sm:px-6">{utility}</div>)}
+            sort={sort} onSort={onSort} onResetSort={onResetSort} displayContent={displayContent} utility={utility} /> :
+            utility && <div className="w-full border-b px-3 py-1.5 sm:px-6">{utility}</div>)}
       </header>
    );
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { boardColumn, visibleGroups } from '../src/board-model.ts';
+import { boardColumn, temporalSorts, visibleGroups } from '../src/board-model.ts';
 import { displayPage } from '../src/display-model.ts';
 import {
    defaultBrowserDisplay, displayCollection, displayStorageKey, namedDisplay, readDisplays, writeDisplays,
@@ -60,6 +60,18 @@ test('the named-view projection requires supported grouping and saves only serve
       ['assigned_to_me', 'display_phase', 'group_by', 'hide_passed', 'node', 'properties', 'responsible', 'search', 'sort', 'view']);
 });
 
+test('all temporal choices round trip through personal views and browser preferences', () => {
+   for (const [sort] of temporalSorts) {
+      const browser = { ...defaultBrowserDisplay('project'), sort, local_properties: ['last_observed_at'] };
+      const saved = saveView('alpha', 'Task time', 'board', { sort, search: 'fixture' }, namedDisplay(browser));
+      assert.equal(saved.execution.sort, sort);
+      assert.equal(Object.hasOwn(saved.execution, 'local_properties'), false);
+      assert.equal(openSavedView(saved).display.sort, sort);
+      assert.equal(openSavedView(saved).route.filters.sort, sort);
+      assert.equal(readDisplays({ getItem: () => JSON.stringify({ project: browser }) }).project.sort, sort);
+   }
+});
+
 const root = { task_id: 'root', root_task_id: 'root', title: 'Coordinator', display_phase: 'running', kind: 'parent', project_id: 'alpha', responsible: 'controller' };
 const eligible = { assigned_to_me: true, allowed_actions: ['answer'], questions: [{ occurrence_id: 'occurrence' }] };
 const child = { ...root, ...eligible, task_id: 'child', title: 'Zoo', display_phase: 'needs_input', kind: 'child', responsible: 'human' };
@@ -88,6 +100,17 @@ test('current-page grouping, visibility and filters use matched tasks and preser
    const filtered = displayPage([{ ...lane, root_matched: false, cards: [child] }], { ...defaults, group_by: 'parent' }, false, 'needs_input');
    assert.deepEqual(ids(filtered.cards), ['child']);
    assert.equal(filtered.sections[0].lane.root, root);
+});
+
+test('temporal rendering keeps root and member order from the current authority page', () => {
+   const first = { ...passed, updated_at: '2026-12-02T00:00:00Z' };
+   const last = { ...child, updated_at: '2026-12-01T00:00:00Z' };
+   const finalNewer = { ...final, updated_at: '2026-12-05T00:00:00Z' };
+   const ordered = [{ ...lane, cards: [first, last, finalNewer] }, soloLane];
+   for (const layout of ['list', 'board']) {
+      const show = displayPage(ordered, { ...defaultBrowserDisplay('board'), sort: 'updated_desc', layout }, false);
+      assert.deepEqual(ids(show.cards), ['root', 'passed', 'child', 'final', 'solo']);
+   }
 });
 
 test('Inbox guards roots, children and pending acceptance across every grouping and layout', () => {

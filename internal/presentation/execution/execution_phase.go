@@ -50,7 +50,8 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 	answerable := len(questions) != 0
 	card := ports.ExecutionCard{
 		RootTaskID: root, ExecutionBinding: f.ExecutionBinding, ProductID: f.ProductID,
-		Kind: f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
+		TaskLifecycleTimes: f.TaskLifecycleTimes,
+		Kind:               f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
 		Reason: reason, NextStep: next, Review: executionReview(f), HostCheck: hostCheck,
 		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,

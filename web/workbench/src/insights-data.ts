@@ -1,5 +1,5 @@
 import type { Translate } from './locale.ts';
-import type { Card, Filters } from './board-model.ts';
+import { isTemporalSort, type BoardSort, type Card, type Filters, type TemporalSort } from './board-model.ts';
 import type { View } from './board-routes.ts';
 
 export const cardProperties = [
@@ -11,7 +11,7 @@ export interface DisplayPreferences {
    layout: 'list' | 'board';
    hide_passed: boolean;
    group_by: 'parent' | 'none';
-   sort: 'authority' | 'title' | 'recent';
+   sort: 'authority' | 'title' | 'recent' | TemporalSort;
    properties: Property[];
 }
 
@@ -29,7 +29,7 @@ export interface SavedView {
    search?: string;
    stage?: string;
    assignee?: string;
-   execution?: Partial<Omit<DisplayPreferences, 'layout'> & Omit<Filters, 'project_id'> & { view: View }>;
+   execution?: Partial<Omit<DisplayPreferences, 'layout'> & Omit<Filters, 'project_id' | 'sort'> & { view: View }>;
 }
 
 export interface ViewPage {
@@ -41,11 +41,12 @@ export interface ViewPage {
 export function openSavedView(saved: SavedView) {
    const execution = saved.execution;
    const view = execution?.view === 'standalone' || execution?.view === 'inbox' ? execution.view : 'board';
+   const sort = execution?.sort;
    const display: DisplayPreferences = {
       layout: saved.layout === 'list' ? 'list' : 'board',
       hide_passed: execution?.hide_passed ?? defaultDisplay.hide_passed,
       group_by: execution?.group_by ?? defaultDisplay.group_by,
-      sort: execution?.sort ?? defaultDisplay.sort,
+      sort: sort === 'title' || sort === 'recent' || isTemporalSort(sort) ? sort : defaultDisplay.sort,
       properties: execution?.properties ?? defaultDisplay.properties,
    };
    const filters: Filters = {
@@ -55,6 +56,7 @@ export function openSavedView(saved: SavedView) {
       responsible: execution?.responsible,
       node: execution?.node,
       assigned_to_me: view === 'inbox' || execution?.assigned_to_me || undefined,
+      ...(isTemporalSort(display.sort) && { sort: display.sort }),
    };
    return { route: { view, filters }, display } as const;
 }
@@ -67,7 +69,7 @@ export function saveView(project: string, name: string, view: View, filters: Fil
    } };
 }
 
-export function cardOrder(a: Card, b: Card, sort: DisplayPreferences['sort'] | 'project' | 'responsible', locale = 'zh-CN') {
+export function cardOrder(a: Card, b: Card, sort: BoardSort, locale = 'zh-CN') {
    const byID = () => a.task_id.localeCompare(b.task_id);
    if (sort === 'project' || sort === 'responsible') {
       const field = sort === 'project' ? 'project_id' : 'responsible';

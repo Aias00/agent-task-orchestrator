@@ -73,3 +73,60 @@ func TestBoardObservationBatchFencesReplaysAndRetainsPhaseTime(t *testing.T) {
 		t.Fatalf("refresh changed a transition timestamp: %+v", got)
 	}
 }
+
+func TestBoardPostgresTaskLifecycleMigrationAndObservation(t *testing.T) {
+	s, ctx := testAuthority(t)
+	const legacy = ports.TaskID("task-00000000000000000000000000000001")
+	const current = ports.TaskID("task-00000000000000000000000000000002")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := s.AdmitCommand(ctx, fixtureAdmission("legacy-board-time", legacy))
+	must(err)
+	_, err = s.Pool.Exec(ctx, `DROP TRIGGER board_task_update_time ON ato_cluster.tasks;
+		ALTER TABLE ato_cluster.tasks DROP COLUMN task_updated_at;
+		UPDATE ato_cluster.meta SET version=7`)
+	must(err)
+	_, err = s.Migrate(ctx, true)
+	must(err)
+	read := func(id ports.TaskID) ports.ClusterTask {
+		t.Helper()
+		row, err := s.ClusterTask(ctx, id)
+		must(err)
+		return row
+	}
+	if got := read(legacy); got.Lifecycle.CreatedAt == nil || got.Lifecycle.UpdatedAt != nil {
+		t.Fatalf("missing legacy lifecycle changed during migration: %+v", got.Lifecycle)
+	}
+	newTask := fixtureAdmission("current-board-time", current)
+	newTask.Frozen.Placement.LocalTaskID = current
+	_, err = s.AdmitCommand(ctx, newTask)
+	must(err)
+	admitted := read(current).Lifecycle
+	if admitted.CreatedAt == nil || !record.Equal(admitted.CreatedAt, admitted.UpdatedAt) {
+		t.Fatalf("admission times: %+v", admitted)
+	}
+	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET status='running',snapshot='{"updated_at":100,"execution":{"run_id":"fixture"}}'
+		WHERE task_id=$1`, current)
+	must(err)
+	started := read(current).Lifecycle
+	if started.UpdatedAt == nil || !started.UpdatedAt.After(*admitted.UpdatedAt) || !record.Equal(started.CreatedAt, admitted.CreatedAt) {
+		t.Fatalf("durable update must advance only last task update: %+v", started)
+	}
+	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=snapshot || '{"poll_sample":true}',
+		observed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE task_id=$1`, current)
+	must(err)
+	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET lease_until=NULL,updated_at=clock_timestamp() WHERE task_id=$1`, current)
+	must(err)
+	if after := read(current).Lifecycle; !record.Equal(after.UpdatedAt, started.UpdatedAt) {
+		t.Fatalf("observation or lease movement changed the task timestamp: %+v", after)
+	}
+	_, err = s.Pool.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=jsonb_set(snapshot,'{updated_at}','101') WHERE task_id=$1`, current)
+	must(err)
+	if after := read(current).Lifecycle; after.UpdatedAt == nil || !after.UpdatedAt.After(*started.UpdatedAt) {
+		t.Fatalf("persisted execution task change was missed: %+v", after)
+	}
+}

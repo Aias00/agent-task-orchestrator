@@ -255,7 +255,7 @@ func (p Parent) retainedLegacyConflictNotice(child ports.ChildSnapshot) bool {
 }
 
 func (p Parent) EncodeState() (string, error) {
-	if len(p.Notifications) == 0 && len(p.BoardPhases) == 0 {
+	if len(p.Notifications) == 0 && len(p.BoardPhases) == 0 && len(p.TaskTimes) == 0 {
 		return JSON(p.State)
 	}
 	state := make(Object, len(p.State))
@@ -280,6 +280,11 @@ func (p Parent) EncodeState() (string, error) {
 	}
 	if len(p.BoardPhases) != 0 {
 		if err := outbox.Set(BoardPhaseField, p.BoardPhases); err != nil {
+			return "", err
+		}
+	}
+	if len(p.TaskTimes) != 0 {
+		if err := outbox.Set(dagTaskTimesField, p.TaskTimes); err != nil {
 			return "", err
 		}
 	}

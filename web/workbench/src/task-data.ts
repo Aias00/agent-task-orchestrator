@@ -1,6 +1,6 @@
 import { WorkbenchError, type MessageKey } from './locale.ts';
 import { BoardRequestError, type WorkbenchData } from './board-data.ts';
-import { canAppearInInbox, sameTask, type Card, type Dependency, type Lane, type ProductBinding, type Target } from './board-model.ts';
+import { canAppearInInbox, sameTask, type Card, type Dependency, type Lane, type ProductBinding, type Target, type TemporalSort } from './board-model.ts';
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
 
 interface RunRef {
@@ -246,10 +246,10 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
    return questions;
 }
 
-export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false): Promise<TaskDetail> {
+export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    const unavailable: MessageKey[] = [];
    const result = await optional(data.readBoard(
-      target.task_id === target.root_task_id ? {} : { search: target.task_id },
+      { ...(sort && { sort }), ...(target.task_id !== target.root_task_id && { search: target.task_id }) },
       { root: target.root_task_id }, undefined, signal), 'currentBoardSummary', unavailable);
    const lane = result && 'page' in result && result.page.groups.find((entry) => entry.root_task_id === target.root_task_id);
    const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
@@ -279,6 +279,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       return {
          card: {
             root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
+            created_at: card.created_at, updated_at: card.updated_at,
             display_phase: 'unknown', raw_status: card.raw_status, generation: card.generation, run_id: run,
          },
          selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['runBindingChanged'],

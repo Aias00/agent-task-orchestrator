@@ -30,6 +30,7 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
       [t('review'), card.review && localizedLabel(reviewStatuses, card.review, t)],
       [t('phaseReason'), card.reason], [t('rawReason'), card.raw_reason], [t('activity'), card.activity],
       [t('worker'), card.active_worker == null ? t('unknown') : card.active_worker ? t('active') : t('inactive')],
+      [t('taskCreated'), formatTime(card.created_at)], [t('taskUpdated'), formatTime(card.updated_at)],
       [t('phaseSince'), formatTime(card.phase_since)], [t('lastObserved'), formatTime(card.last_observed_at)],
    ];
 

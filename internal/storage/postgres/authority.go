@@ -24,7 +24,8 @@ type clusterRow struct {
 
 const taskSelect = `SELECT t.task_id,t.node_id,n.instance_id,t.repo,t.local_task_id,t.reserved,t.status,t.desired,
 	t.control_version,t.base_commit,t.spec_sha256,t.raw_spec,t.frozen,t.owner_id,t.epoch,t.lease_until,t.snapshot,t.observed_at,t.error,
-	t.input_publish_run,t.updated_at,n.binding FROM ato_cluster.tasks t JOIN ato_cluster.nodes n ON n.node_id=t.node_id`
+	t.input_publish_run,t.updated_at,n.binding,t.created_at,t.task_updated_at
+	FROM ato_cluster.tasks t JOIN ato_cluster.nodes n ON n.node_id=t.node_id`
 
 func (s *Store) scanTask(row pgx.Row) (clusterRow, error) {
 	var t clusterRow
@@ -34,7 +35,7 @@ func (s *Store) scanTask(row pgx.Row) (clusterRow, error) {
 	var binding json.RawMessage
 	err := row.Scan(&t.Task.ID, &t.Placement.Node.Node, &t.boundNode, &t.Placement.Repo, &t.Placement.LocalTaskID, &t.Placement.Reserved,
 		&t.Status, &t.Desired, &t.Version, &t.Spec.Base, &t.Spec.Digest, &t.RawSpec, &t.frozen, &owner, &epoch, &until,
-		&t.snapshot, &t.ObservedAt, &t.Fault, &t.PublishRun, &t.updated, &binding)
+		&t.snapshot, &t.ObservedAt, &t.Fault, &t.PublishRun, &t.updated, &binding, &t.Lifecycle.CreatedAt, &t.Lifecycle.UpdatedAt)
 	if err != nil {
 		return t, err
 	}

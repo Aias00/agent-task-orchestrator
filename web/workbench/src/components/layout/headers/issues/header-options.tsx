@@ -1,14 +1,17 @@
 import { useLocale } from '@/locale-provider';
 import { responsibleLabel } from '@/board-data';
-import { phases, type BoardPage, type Filters } from '@/board-model';
+import { isTemporalSort, phases, type BoardPage, type BoardSort, type Filters } from '@/board-model';
 import type { DisplayCollection } from '@/display-preferences';
-import { DisplayOptions, LayoutShortcuts } from './display-options';
+import { DisplayOptions, LayoutShortcuts, SortOptions } from './display-options';
 import { Filter } from './filter';
 
-export default function HeaderOptions({ filters, options, onFilter, collection, displayContent, utility }: {
+export default function HeaderOptions({ filters, options, onFilter, onSort, onResetSort, sort, collection, displayContent, utility }: {
    filters: Filters;
    options?: BoardPage['filters'];
    onFilter: (filters: Filters) => void;
+   sort: BoardSort;
+   onSort: (sort: BoardSort) => void;
+   onResetSort: () => void;
    collection: DisplayCollection;
    displayContent?: React.ReactNode;
    utility?: React.ReactNode;
@@ -34,11 +37,15 @@ export default function HeaderOptions({ filters, options, onFilter, collection, 
                <Filter label={t('allNodes')} value={filters.node} options={options?.nodes ?? []}
                   onChange={(node) => onFilter({ ...filters, node })} />}
          </div>
-         <div className="flex items-center gap-1.5">
+         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {utility}
+            <SortOptions sort={sort} onSort={onSort} />
             <LayoutShortcuts collection={collection} />
-            <DisplayOptions collection={collection} phaseFiltered={Boolean(filters.display_phase)}>{displayContent}</DisplayOptions>
+            <DisplayOptions collection={collection} phaseFiltered={Boolean(filters.display_phase)} onResetSort={onResetSort}>{displayContent}</DisplayOptions>
          </div>
+         {sort !== 'authority' && <p id="task-sort-scope" className="basis-full text-xs text-muted-foreground">
+            {t(isTemporalSort(sort) ? 'taskSortScope' : 'sortCurrentPage')}
+         </p>}
       </div>
    );
 }

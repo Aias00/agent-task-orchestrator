@@ -358,6 +358,9 @@ func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i p
 			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.task_inputs(task_id,revision,record) VALUES($1,$2,$3::jsonb)", r.TaskID, r.Revision, data); e != nil {
 				return e
 			}
+			if _, e = tx.Exec(ctx, "UPDATE ato_cluster.tasks SET task_updated_at=$1 WHERE task_id=$2", r.At, r.TaskID); e != nil {
+				return e
+			}
 		}
 		if e = s.saveRequest(ctx, tx, i, data); e != nil {
 			return e

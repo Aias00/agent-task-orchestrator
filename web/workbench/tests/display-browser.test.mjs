@@ -14,8 +14,12 @@ const answer = { assigned_to_me: true, allowed_actions: ['answer'], questions: [
 const task = (task_id, title, kind, display_phase, responsible, extra) => ({
    task_id, root_task_id: kind === 'standalone' ? task_id : 'parent', title, kind, display_phase, responsible, ...extra,
 });
-const parent = task('parent', 'Coordinator', 'parent', 'running', 'controller');
-const compile = task('compile', 'Compile', 'child', 'running', 'worker', { run_id: run, last_observed_at: '2026-12-05T12:00:00Z' });
+const parent = task('parent', 'Coordinator', 'parent', 'running', 'controller', {
+   created_at: '2026-12-05T10:00:00Z', updated_at: '2026-12-05T11:00:00Z',
+});
+const compile = task('compile', 'Compile', 'child', 'running', 'worker', {
+   run_id: run, last_observed_at: '2026-12-05T12:00:00Z', created_at: '2026-12-05T10:00:00Z', updated_at: null,
+});
 const handoff = task('question', 'Awaiting input', 'child', 'needs_input', 'human', answer);
 const acceptance = task('acceptance', 'Acceptance fixture', 'final', 'awaiting_acceptance', 'human', answer);
 const isolated = task('solo', 'Standalone', 'standalone', 'queued', 'worker');
@@ -35,6 +39,7 @@ test('packaged Display controls work with passwordless reads and the existing na
       const writes = [];
       const errors = [];
       let withViews = false;
+      let withPagination = false;
       page.on('pageerror', (error) => errors.push(error.message));
       const wrap = (route, data) => route.fulfill({ json: { schema_version: 1, ok: true, data } });
       const html = (await readFile(new URL('index.html', release), 'utf8')).replaceAll('./assets/', base + 'assets/');
@@ -56,6 +61,20 @@ test('packaged Display controls work with passwordless reads and the existing na
                   root_matched: !inbox, members: [compile, handoff], final_acceptance: acceptance, summary },
                { project_id: beta, root: isolated, root_matched: true, members: [], summary },
             ];
+            if (withPagination) {
+               const memberPage = searchParams.has('member_cursor');
+               const rootPage = searchParams.has('cursor');
+               const rootDetail = searchParams.has('root_task_id');
+               if (rootPage && searchParams.get('sort') === 'updated_asc') {
+                  return route.fulfill({ status: 409, json: { schema_version: 1, ok: false, error: { code: 'STALE_REQUEST' } } });
+               }
+               const firstGroup = { ...groups[0], members: memberPage ? [handoff] : [compile], next_member_cursor: memberPage ? null : 'member-next' };
+               return wrap(route, {
+                  groups: rootPage ? [groups[1]] : [firstGroup],
+                  snapshot_sequence: 1, assigned_count: 1, next_cursor: rootPage || rootDetail ? null : 'root-next',
+                  filters: { projects: [alpha, beta], display_phases: ['running'] },
+               });
+            }
             return wrap(route, {
                groups: searchParams.has('search') ? [] : groups.filter((group) => !project || group.project_id === project),
                snapshot_sequence: 1, assigned_count: 1, next_cursor: null,
@@ -91,7 +110,10 @@ test('packaged Display controls work with passwordless reads and the existing na
       await menu.getByRole('button', { name: 'Last observed', exact: true }).click();
       await card(list, 'Compile').getByText('Run ID · ' + run).waitFor();
       await card(list, 'Compile').locator('[title^="Last observed · "]').waitFor();
-      await menu.getByLabel('Sort current page', { exact: true }).selectOption('title');
+      const sorting = page.getByRole('combobox', { name: 'Sort', exact: true });
+      await page.keyboard.press('Escape');
+      await sorting.selectOption('title');
+      await togglePanel();
       assert.deepEqual(await group(alpha).getByRole('button', { name: /^Preview / }).evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),
          ['Preview Final acceptance · Acceptance fixture', 'Preview Awaiting input', 'Preview Compile', 'Preview Coordinator']);
       await menu.getByLabel('Show subtasks', { exact: false }).uncheck();
@@ -183,17 +205,70 @@ test('packaged Display controls work with passwordless reads and the existing na
       await menu.getByText(/To save a named view, choose a shared grouping and sort order/).waitFor();
       assert.equal(await save.isDisabled(), true);
       assert.deepEqual(writes, []);
-      const sorting = menu.getByLabel('Sort current page', { exact: true });
+      await page.keyboard.press('Escape');
       await sorting.selectOption('project');
+      await togglePanel();
       await menu.getByLabel('Group by', { exact: true }).selectOption('parent');
       assert.equal(await save.isDisabled(), true);
-      await sorting.selectOption('authority');
+      await page.keyboard.press('Escape');
+      await sorting.selectOption('created_asc');
+      await togglePanel();
+      await menu.getByRole('textbox', { name: 'View name', exact: true }).fill(named.name);
       await save.click();
       await menu.getByText('Saved revision 1', { exact: false }).waitFor();
       assert.deepEqual(writes, [{ path: '/local/workbench/api/v1/projects/' + alpha + '/views', view: {
          project_id: alpha, name: named.name, layout: 'list',
-         execution: { view: 'board', hide_passed: false, group_by: 'parent', sort: 'authority', properties: ['id'] },
+         execution: { view: 'board', hide_passed: false, group_by: 'parent', sort: 'created_asc', properties: ['id'] },
       } }]);
+
+      withViews = false;
+      withPagination = true;
+      await page.goto(origin + base + '?sort=created_desc');
+      await layout('List').click();
+      await card(list, 'Compile').locator('time[datetime="2026-12-05T10:00:00Z"]').waitFor();
+      await card(list, 'Compile').getByText('Updated · Unknown', { exact: true }).waitFor();
+      assert.equal(await sorting.inputValue(), 'created_desc');
+      const expectQuery = (fields, absent = []) => page.waitForRequest((request) => {
+         const url = new URL(request.url());
+         return url.pathname.endsWith('/execution-board') &&
+            Object.entries(fields).every(([key, value]) => url.searchParams.get(key) === value) &&
+            absent.every((key) => !url.searchParams.has(key));
+      });
+      await Promise.all([
+         expectQuery({ sort: 'created_desc', root_task_id: 'parent', member_cursor: 'member-next' }),
+         page.getByRole('button', { name: 'Next members', exact: true }).click(),
+      ]);
+      await card(list, 'Awaiting input').waitFor();
+      await Promise.all([
+         expectQuery({ sort: 'updated_asc' }, ['cursor', 'root_task_id', 'member_cursor', 'search']),
+         sorting.selectOption('updated_asc'),
+      ]);
+      await card(list, 'Compile').waitFor();
+      await page.getByRole('button', { name: 'Next page', exact: true }).click();
+      await page.getByText(/Task order changed/).waitFor();
+      await page.getByRole('button', { name: 'First page', exact: true }).click();
+      await card(list, 'Coordinator').click();
+      const details = page.getByRole('link', { name: 'Full details', exact: true });
+      assert.equal(new URL(await details.getAttribute('href'), origin).searchParams.get('sort'), 'updated_asc');
+      await details.click();
+      assert.equal(new URL(page.url()).searchParams.get('sort'), 'updated_asc');
+      await page.goBack();
+      assert.equal(await sorting.inputValue(), 'updated_asc');
+      await page.goBack();
+      assert.equal(await sorting.inputValue(), 'created_desc');
+      await Promise.all([
+         expectQuery({ sort: 'created_desc', cursor: 'root-next' }),
+         page.getByRole('button', { name: 'Next page', exact: true }).click(),
+      ]);
+      await card(list, 'Standalone').waitFor();
+      await page.getByRole('button', { name: 'Search', exact: true }).click();
+      const filterSearch = page.getByRole('searchbox', { name: 'Search tasks' });
+      await filterSearch.fill('fixture');
+      await Promise.all([
+         expectQuery({ sort: 'created_desc', search: 'fixture' }, ['cursor', 'member_cursor']),
+         filterSearch.press('Enter'),
+      ]);
+      assert.equal(writes.length, 1);
       assert.deepEqual(errors, []);
    } finally {
       await browser.close();

@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
@@ -47,21 +48,23 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 	}
 	if q.Limit < 0 || q.MemberLimit < 0 || q.RootTaskID == nil && q.MemberCursor != "" ||
 		q.RootTaskID != nil && (q.Cursor != "" || !contract.ValidID(string(*q.RootTaskID), "task")) ||
-		len(q.Search) > 512 {
+		len(q.Search) > 512 || q.Sort != "" && !q.Sort.Temporal() {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	q.Search = strings.ToLower(strings.TrimSpace(q.Search))
 	key := auth.ActionItemsCursorKey(ctx, caller, "ato-cluster-execution-board")
 	cursors := newBoardCursors(key, caller, grant, q)
-	rootAfter, err := cursors.decode(q.Cursor, "")
-	if err != nil {
-		return out, err
-	}
-	var memberAfter ports.TaskID
-	if q.RootTaskID != nil {
-		memberAfter, err = cursors.decode(q.MemberCursor, *q.RootTaskID)
+	var rootAfter, memberAfter ports.TaskID
+	if !q.Sort.Temporal() {
+		rootAfter, err = cursors.decode(q.Cursor, "")
 		if err != nil {
 			return out, err
+		}
+		if q.RootTaskID != nil {
+			memberAfter, err = cursors.decode(q.MemberCursor, *q.RootTaskID)
+			if err != nil {
+				return out, err
+			}
 		}
 	}
 	v, err := store.ClusterBoardAuthority(ctx, ports.ClusterBoardReadScope{
@@ -110,11 +113,20 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 	}
 
 	slices.SortFunc(groups, func(a, b ports.ExecutionBoardGroupSnapshot) int {
-		return strings.Compare(string(a.Root.TaskID), string(b.Root.TaskID))
+		return execution.CompareBoardTasks(q.Sort, a.Root, b.Root)
 	})
+	rootFacts := func(g ports.ExecutionBoardGroupSnapshot) ports.ExecutionPhaseFacts { return g.Root }
+	rootCursors := cursors.withOrder(execution.BoardOrderDigest(q.Sort, groups, rootFacts))
+	if q.Sort.Temporal() && q.Cursor != "" {
+		start, err := temporalBoardOffset(rootCursors, q.Cursor, "", groups, rootFacts)
+		if err != nil {
+			return out, err
+		}
+		groups = groups[start:]
+	}
 	limit := boardLimit(q.Limit)
 	if len(groups) > limit {
-		next := cursors.encode(groups[limit-1].Root.TaskID, "")
+		next := rootCursors.encode(groups[limit-1].Root.TaskID, "")
 		out.NextCursor, groups = &next, groups[:limit]
 	}
 	if q.RootTaskID != nil && len(groups) == 0 {
@@ -123,15 +135,24 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 	for i := range groups {
 		group := &groups[i]
 		slices.SortFunc(group.Members, func(a, b ports.ExecutionPhaseFacts) int {
-			return strings.Compare(string(a.TaskID), string(b.TaskID))
+			return execution.CompareBoardTasks(q.Sort, a, b)
 		})
+		memberFacts := func(f ports.ExecutionPhaseFacts) ports.ExecutionPhaseFacts { return f }
+		memberCursors := cursors.withOrder(execution.BoardOrderDigest(q.Sort, group.Members, memberFacts))
 		start := 0
-		for start < len(group.Members) && group.Members[start].TaskID <= memberAfter {
-			start++
+		if q.Sort.Temporal() && q.MemberCursor != "" {
+			start, err = temporalBoardOffset(memberCursors, q.MemberCursor, group.Root.TaskID, group.Members, memberFacts)
+			if err != nil {
+				return out, err
+			}
+		} else {
+			for start < len(group.Members) && group.Members[start].TaskID <= memberAfter {
+				start++
+			}
 		}
 		end := min(start+boardLimit(q.MemberLimit), len(group.Members))
 		if end < len(group.Members) {
-			next := cursors.encode(group.Members[end-1].TaskID, group.Root.TaskID)
+			next := memberCursors.encode(group.Members[end-1].TaskID, group.Root.TaskID)
 			group.NextMemberCursor = &next
 		}
 		group.Members = group.Members[start:end]
@@ -222,6 +243,7 @@ func (f *boardFilter) addGroup(groups []ports.ExecutionBoardGroupSnapshot, group
 		}
 	}
 	if root <= after || (!rootMatch && !finalMatch && len(members) == 0 && f.query.RootTaskID == nil) ||
+		f.query.StandaloneOnly && (group.Root.Kind != ports.StandaloneTask || group.ProjectID != nil) ||
 		f.query.ProjectID != nil && !record.Equal(f.query.ProjectID, group.ProjectID) ||
 		f.query.RootTaskID != nil && root != *f.query.RootTaskID {
 		return groups
@@ -242,6 +264,27 @@ func boardWaiting(phase ports.DisplayPhase) bool {
 }
 
 type boardCursors struct{ key []byte }
+
+func (c boardCursors) withOrder(order []byte) boardCursors {
+	if order == nil {
+		return c
+	}
+	mac := hmac.New(sha256.New, c.key)
+	_, _ = mac.Write(order)
+	return boardCursors{key: mac.Sum(nil)}
+}
+
+func temporalBoardOffset[T any](c boardCursors, cursor string, root ports.TaskID, rows []T, facts func(T) ports.ExecutionPhaseFacts) (int, error) {
+	after, err := c.decode(cursor, root)
+	if err != nil {
+		return 0, err
+	}
+	index := slices.IndexFunc(rows, func(row T) bool { return facts(row).TaskID == after })
+	if index < 0 {
+		return 0, contract.Error(ports.ErrStaleRequest, nil)
+	}
+	return index + 1, nil
+}
 
 func newBoardCursors(key string, caller ports.Caller, grant PrincipalGrant, q ports.ExecutionBoardQuery) boardCursors {
 	q.Cursor, q.MemberCursor, q.RootTaskID = "", "", nil

@@ -35,6 +35,8 @@ func StandaloneExecutionPhaseFacts(t ports.TaskRecord, currentRun *ports.RunID) 
 func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts {
 	f := executionFacts(p.Task, nil, p.Status)
 	f.Kind = ports.ParentTask
+	f.CreatedAt = p.CreatedAt
+	f.UpdatedAt = p.LifecycleUpdatedAt()
 	f.RawReason = executionReason(p.Document, "reason")
 	f.StopRequested = p.Stop
 	f.StopSettled = terminalExecutionStop(p.Status)
@@ -46,6 +48,7 @@ func ParentExecutionPhaseFacts(p ports.ParentSnapshot) ports.ExecutionPhaseFacts
 // the projection consults neither environment nor execution nodes.
 func MemberExecutionPhaseFacts(p ports.ParentSnapshot, member ports.ChildSnapshot, repairAuthorized bool) ports.ExecutionPhaseFacts {
 	f := executionFacts(member.Task, member.RunID, ports.TaskState(member.State))
+	f.TaskLifecycleTimes = p.TaskTimes[member.Task.ID]
 	f.Generation = &member.Generation
 	f.RawReason = executionReason(member.Document, "error")
 	if observed := member.Observation; observed != nil && f.RawStatus == "blocked" && observed.Run != nil &&

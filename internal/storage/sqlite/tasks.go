@@ -14,10 +14,11 @@ var _ ports.TaskRows = (*Local)(nil)
 
 const taskColumns = `id,repo_root,repo_key,base_commit,branch,worktree_path,worktree_state,spec_json,spec_sha256,
 	origin_kind,origin_session_id,status,reason,stop_requested,revision,active_run_id,product_json,acceptance_json,reviewer_json,stage_json,updated_at,
-	spec_timeout_source,reviewer_sources_json,` + foregroundClosureColumn
+	spec_timeout_source,reviewer_sources_json,` + foregroundClosureColumn + `,created_at`
 
 type taskRow struct {
 	ports.TaskRecord
+	times   ports.TaskLifecycleTimes
 	active  *ports.RunID
 	stage   *string
 	present bool
@@ -28,10 +29,10 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 	var t taskRow
 	var worktreeState, branch, spec string
 	var path, product, acceptance, reviewer, reviewerSources, foregroundClosure *string
-	var updated float64
+	var created, updated *float64
 	err := row.Scan(&t.Summary.Task.ID, &t.Summary.Task.Repository.Root, &t.Summary.Task.Repository.Key, &t.Spec.Base, &branch, &path, &worktreeState,
 		&spec, &t.Spec.Digest, &t.Origin.Kind, &t.Origin.SessionID, &t.Summary.State, &t.Summary.Blocker, &t.Stop, &t.Revision, &t.active,
-		&product, &acceptance, &reviewer, &t.stage, &updated, &t.LegacySpecTimeoutSource, &reviewerSources, &foregroundClosure)
+		&product, &acceptance, &reviewer, &t.stage, &updated, &t.LegacySpecTimeoutSource, &reviewerSources, &foregroundClosure, &created)
 	if err != nil {
 		return t, err
 	}
@@ -67,7 +68,10 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 	if err != nil {
 		return t, err
 	}
-	t.Summary.Updated = record.Time(updated)
+	t.times = ports.TaskLifecycleTimes{CreatedAt: record.StoredTime(created), UpdatedAt: record.StoredTime(updated)}
+	if updated != nil {
+		t.Summary.Updated = record.Time(*updated)
+	}
 	t.LegacyAdvisoryCompletion = t.Summary.State == "completed" && t.Summary.Blocker != nil && *t.Summary.Blocker == "CHECKS_FAILED"
 	t.WorktreeState = worktreeState
 	t.present = worktreeState == "present" && path != nil

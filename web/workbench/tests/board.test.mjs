@@ -56,6 +56,31 @@ const wirePage = {
 };
 const envelope = (data, headers) => Response.json({ ok: true, schema_version: 1, data, error: null }, { headers });
 
+test('temporal routes carry both sort and direction through mounts, details and continuation requests', async () => {
+   const queries = [];
+   const data = createHTTPData(api, async (url) => {
+      queries.push(Object.fromEntries(new URL(url, origin).searchParams));
+      return envelope(wirePage);
+   });
+   for (const mount of ['/workbench/board/', '/local/workbench/board/', base]) {
+      const route = { view: 'inbox', filters: { project_id: 'project-test', assigned_to_me: true, sort: 'updated_asc' }, target };
+      assert.deepEqual(readRoute(new URL(routeHref(mount, route), origin), mount), route);
+   }
+   const notification = readRoute(new URL(base + '?task_id=' + child + '&occurrence_id=occ&sort=created_desc', origin), base);
+   assert.equal(notification.filters.sort, 'created_desc');
+   const filters = { project_id: 'project-test', sort: 'created_desc', assigned_to_me: true };
+   await data.readBoard(filters, { cursor: 'root-next' }, undefined, signal);
+   await data.readBoard(filters, { root, memberCursor: 'member-next' }, undefined, signal);
+   await data.readBoard({ sort: 'recent' }, {}, undefined, signal);
+   await data.readBoard({ sort: 'updated_asc' }, { standaloneOnly: true }, undefined, signal);
+   assert.deepEqual(queries, [
+      { ...filters, assigned_to_me: 'true', cursor: 'root-next' },
+      { ...filters, assigned_to_me: 'true', root_task_id: root, member_cursor: 'member-next' },
+      {}, { sort: 'updated_asc', standalone_only: 'true' },
+   ]);
+   assert.deepEqual(readRoute(new URL(base + '?sort=invalid', origin), base).filters, {});
+});
+
 test('Go root, ordinary members and final acceptance project to authorized lanes without changing progress', () => {
    const page = normalizeBoard(wirePage);
    const [parent, standalone] = page.groups;

@@ -16,7 +16,7 @@ import (
 var _ ports.ParentAuthority = (*Store)(nil)
 var _ ports.ClusterParentTx = (*Store)(nil)
 
-const parentSelect = `SELECT id,owner,spec,spec_digest,state,stop_requested,control_epoch,updated_at,lease_owner,fence,lease_until FROM ato_cluster.workflows`
+const parentSelect = `SELECT id,owner,spec,spec_digest,state,stop_requested,control_epoch,updated_at,lease_owner,fence,lease_until,created_at FROM ato_cluster.workflows`
 const parentActive = `(w.state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
 	OR (w.stop_requested AND w.state->>'status'<>'stopped') OR EXISTS(SELECT 1 FROM ato_cluster.workflow_commands c
 	WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))`
@@ -57,9 +57,10 @@ func (s *Store) scanParent(row pgx.Row) (clusterParent, error) {
 	var stop bool
 	var epoch, fence ports.Epoch
 	var at float64
+	var created *float64
 	var leaseOwner *ports.OwnerID
 	var until *time.Time
-	e := row.Scan(&id, &owner, &spec, &digest, &state, &stop, &epoch, &at, &leaseOwner, &fence, &until)
+	e := row.Scan(&id, &owner, &spec, &digest, &state, &stop, &epoch, &at, &leaseOwner, &fence, &until, &created)
 	if e != nil {
 		return p, e
 	}
@@ -70,6 +71,7 @@ func (s *Store) scanParent(row pgx.Row) (clusterParent, error) {
 	if p.Backend != "cluster" || p.Cluster != s.Cluster || p.Mirror {
 		return p, record.Error(ports.ErrBindingChanged)
 	}
+	p.CreatedAt = record.StoredTime(created)
 	if leaseOwner != nil && until != nil {
 		p.lease = &ports.TaskLease{TaskID: id, Owner: *leaseOwner, Epoch: fence, Until: *until}
 	}
@@ -180,8 +182,12 @@ func (s *Store) CreateParent(ctx context.Context, a ports.ParentAdmission) (out 
 			}
 		}
 		now := record.Unix(p.Updated)
+		stored, e := p.EncodeState()
+		if e != nil {
+			return e
+		}
 		if _, e = tx.Exec(ctx, `INSERT INTO ato_cluster.workflows(id,owner,request_key,request_digest,spec,spec_digest,state,created_at,updated_at)
-			VALUES($1,$2,$3,$4,$5::jsonb,$6,$7::jsonb,$8,$8)`, p.Task.ID, p.Task.Owner, a.Request.Key, a.Request.Digest, string(p.SpecDoc), p.SpecDigest, string(p.Document), now); e != nil {
+			VALUES($1,$2,$3,$4,$5::jsonb,$6,$7::jsonb,$8,$8)`, p.Task.ID, p.Task.Owner, a.Request.Key, a.Request.Digest, string(p.SpecDoc), p.SpecDigest, stored, now); e != nil {
 			return e
 		}
 		for _, child := range append(p.Children, p.Final) {
@@ -498,6 +504,12 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 			return e
 		}
 		state.Notifications = p.Notifications
+		if e = state.TrackTaskTimes(s.Codec, &p.Parent, state.Updated); e != nil {
+			return e
+		}
+		if p.Stop != m.After.Stop {
+			state.MarkTaskUpdated(state.Task.ID, state.Updated)
+		}
 		p.Parent = state
 		if e = s.saveParent(ctx, tx, p); e != nil {
 			return e

@@ -284,7 +284,7 @@ func (a *Projects) SaveView(ctx context.Context, c ports.Caller, key ports.Reque
 		if v.Layout == "dependencies" || !validText(e.Search, 512, false) ||
 			!slices.Contains([]string{"board", "inbox", "standalone"}, e.View) ||
 			!slices.Contains([]string{"parent", "none"}, e.GroupBy) ||
-			!slices.Contains([]string{"authority", "title", "recent"}, e.Sort) ||
+			!(slices.Contains([]string{"authority", "title", "recent"}, e.Sort) || ports.ExecutionBoardSort(e.Sort).Temporal()) ||
 			e.DisplayPhase != "" && !contract.ValidToken(string(e.DisplayPhase)) ||
 			e.Responsible != "" && !contract.ValidToken(string(e.Responsible)) ||
 			e.Node != "" && !contract.ValidAlias(string(e.Node)) {

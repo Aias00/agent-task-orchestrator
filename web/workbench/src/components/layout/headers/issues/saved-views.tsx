@@ -92,6 +92,8 @@ export function SavedViews({ data, project, view, filters, display, canSave, onO
       }}>{t('refreshViews')}</Button>
       {canSave && page && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
          {!sharedDisplay && <p className="text-xs text-muted-foreground">{t('savedViewGrouping')}</p>}
+         {sharedDisplay && (!display.show_children || display.local_properties.length > 0) &&
+            <p className="text-xs text-muted-foreground">{t('savedViewBrowserProperties')}</p>}
          <Input aria-label={t('viewName')} placeholder={t('viewName')} value={name} maxLength={256} onChange={(event) => setName(event.target.value)} />
          <div className="flex gap-2">
             <Button size="xs" variant="outline" type="submit" disabled={busy || !name.trim() || !sharedDisplay}>{t('saveViewAs')}</Button>

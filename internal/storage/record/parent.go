@@ -79,9 +79,15 @@ func DecodeParent(id ports.TaskID, owner ports.PrincipalID, spec string, digest 
 			return p, Error(ports.ErrStateCorrupt)
 		}
 	}
-	if p.Notifications != nil || p.BoardPhases != nil {
+	if raw, ok := outbox[dagTaskTimesField]; ok {
+		if err := json.Unmarshal(raw, &p.TaskTimes); err != nil || p.TaskTimes == nil {
+			return p, Error(ports.ErrStateCorrupt)
+		}
+	}
+	if p.Notifications != nil || p.BoardPhases != nil || p.TaskTimes != nil {
 		delete(outbox, ParentNoticeField)
 		delete(outbox, BoardPhaseField)
+		delete(outbox, dagTaskTimesField)
 		if len(outbox) == 0 {
 			delete(p.State, "receipt_outbox")
 		} else if err := p.State.Set("receipt_outbox", outbox); err != nil {
@@ -318,6 +324,10 @@ func ParentForCreate(codec ports.ContractCodec, a ports.ParentAdmission, id port
 	if e != nil {
 		return p, e
 	}
+	p.CreatedAt = &p.Updated
+	if e = p.TrackTaskTimes(codec, nil, p.Updated); e != nil {
+		return p, e
+	}
 	e = p.Verify(codec)
 	return p, e
 }
@@ -481,6 +491,10 @@ func (p *Parent) Append(codec ports.ContractCodec, b ports.TaskBinding, i ports.
 	if e = n.Set("task_inputs", materials); e != nil {
 		return r, false, e
 	}
+	if b.ParentID != nil {
+		p.MarkTaskUpdated(b.ID, r.At)
+	}
+	p.MarkTaskUpdated(p.Task.ID, r.At)
 	return r, true, p.State.Set("nodes", p.Nodes)
 }
 

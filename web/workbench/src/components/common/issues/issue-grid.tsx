@@ -13,10 +13,17 @@ export interface IssueProps {
 
 export type CardDisplay = Pick<BrowserDisplay, 'properties' | 'local_properties'>;
 
+const timeProperties = [['created_at', 'taskCreated'], ['updated_at', 'taskUpdated']] as const;
+
 export function ExtraCardProperties({ card, display }: { card: Card; display: CardDisplay }) {
    const { t, formatTime } = useLocale();
-   if (!localCardProperties.some(([id]) => display.local_properties.includes(id) && card[id])) return null;
    return <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {timeProperties.map(([id, label]) => {
+         const formatted = formatTime(card[id]);
+         return <span key={id} className="min-w-0 truncate" title={t(label) + ' · ' + formatted}>
+            {t(label)} · {card[id] ? <time dateTime={card[id]}>{formatted}</time> : formatted}
+         </span>;
+      })}
       {localCardProperties.map(([id, label]) => {
          const value = card[id];
          if (!display.local_properties.includes(id) || !value) return null;

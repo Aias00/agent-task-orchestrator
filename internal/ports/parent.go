@@ -75,8 +75,10 @@ type ChildSnapshot struct {
 }
 
 type ParentSnapshot struct {
-	Graph      []GraphRevision        `json:"-"`
-	Activity   *ParentActivitySummary `json:"-"`
+	Graph      []GraphRevision               `json:"-"`
+	Activity   *ParentActivitySummary        `json:"-"`
+	CreatedAt  *time.Time                    `json:"-"`
+	TaskTimes  map[TaskID]TaskLifecycleTimes `json:"-"`
 	Task       TaskBinding
 	Definition ParentDefinition
 	Children   []ChildSnapshot
@@ -87,6 +89,19 @@ type ParentSnapshot struct {
 	Epoch      Epoch
 	Updated    time.Time
 	Document   JSONDocument
+}
+
+// LifecycleUpdatedAt uses the historical workflow row time until a lifecycle
+// timestamp is tracked separately from observation writes.
+func (p ParentSnapshot) LifecycleUpdatedAt() *time.Time {
+	times, tracked := p.TaskTimes[p.Task.ID]
+	if !tracked && p.Updated.After(time.Unix(0, 0)) {
+		times.UpdatedAt = &p.Updated
+	}
+	if p.StopAt != nil && (times.UpdatedAt == nil || p.StopAt.After(*times.UpdatedAt)) {
+		return p.StopAt
+	}
+	return times.UpdatedAt
 }
 
 // RequirementProduct is a read-only checkout witness returned by the owning host.

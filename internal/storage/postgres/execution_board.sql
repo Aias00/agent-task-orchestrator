@@ -1,5 +1,28 @@
 CREATE SEQUENCE IF NOT EXISTS ato_cluster.board_revision;
 
+-- updated_at is a scheduler watermark and also advances on polling and lease release.
+-- Leave old task update times unknown until a new, durable task change occurs.
+ALTER TABLE ato_cluster.tasks ADD COLUMN IF NOT EXISTS task_updated_at timestamptz;
+
+CREATE OR REPLACE FUNCTION ato_cluster.record_task_update_time() RETURNS trigger
+ LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ IF TG_OP='INSERT' THEN
+  NEW.task_updated_at := NEW.created_at;
+ ELSIF (NEW.status,NEW.desired,NEW.control_version,NEW.error,NEW.input_publish_run,NEW.snapshot#>>'{execution,run_id}')
+         IS DISTINCT FROM (OLD.status,OLD.desired,OLD.control_version,OLD.error,OLD.input_publish_run,OLD.snapshot#>>'{execution,run_id}')
+       OR (jsonb_typeof(OLD.snapshot->'updated_at')='number' AND jsonb_typeof(NEW.snapshot->'updated_at')='number'
+         AND NEW.snapshot->'updated_at' IS DISTINCT FROM OLD.snapshot->'updated_at') THEN
+  NEW.task_updated_at := clock_timestamp();
+ END IF;
+ RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS board_task_update_time ON ato_cluster.tasks;
+CREATE TRIGGER board_task_update_time BEFORE INSERT OR UPDATE OF status,desired,control_version,error,input_publish_run,snapshot ON ato_cluster.tasks
+ FOR EACH ROW EXECUTE FUNCTION ato_cluster.record_task_update_time();
+
 CREATE TABLE IF NOT EXISTS ato_cluster.board_observation (
  task_id text NOT NULL, node_id text NOT NULL, instance_id text NOT NULL,
  run_id text NOT NULL, generation bigint,

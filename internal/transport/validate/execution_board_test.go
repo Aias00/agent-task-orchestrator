@@ -45,3 +45,20 @@ func TestExecutionBoardQueryRejectsNonPositiveAndInvalidLimits(t *testing.T) {
 		t.Fatalf("valid limits failed: %+v, %v", q, err)
 	}
 }
+
+func TestExecutionBoardSortQuery(t *testing.T) {
+	for _, sort := range []string{"created_desc", "created_asc", "updated_desc", "updated_asc"} {
+		q, err := ExecutionBoardQuery(map[string]any{"sort": sort, "standalone_only": "true", "assigned_to_me": true, "limit": "1"})
+		if err != nil || string(q.Sort) != sort || !q.StandaloneOnly || !q.AssignedToMe || q.Limit != 1 {
+			t.Fatalf("sort %q: %+v %v", sort, q, err)
+		}
+	}
+	for _, value := range []any{"", "recent", "created", "CREATED_DESC", " updated_desc", true, 3} {
+		_, err := ExecutionBoardQuery(map[string]any{"sort": value})
+		requireUsageErr(t, err, "invalid board sort")
+	}
+	q, err := ExecutionBoardQuery(nil)
+	if err != nil || q.Sort.Temporal() || q.StandaloneOnly {
+		t.Fatalf("legacy defaults: %+v %v", q, err)
+	}
+}

@@ -93,6 +93,7 @@ type CommandRecord struct {
 }
 
 type ClusterTask struct {
+	Lifecycle  TaskLifecycleTimes `json:"-"`
 	Task       TaskBinding
 	Placement  Placement
 	Spec       FrozenSpec

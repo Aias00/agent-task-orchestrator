@@ -1,7 +1,7 @@
 import { errorNotice, type Notice } from './locale';
 import { useEffect, useState } from 'react';
-import { canKeepPreviousPage, isAccessDenied, preferBoardPage, type BoardQuery, type WorkbenchData } from './board-data';
-import type { BoardPage, Filters } from './board-model';
+import { BoardRequestError, canKeepPreviousPage, isAccessDenied, preferBoardPage, type BoardQuery, type WorkbenchData } from './board-data';
+import { isTemporalSort, type BoardPage, type Filters } from './board-model';
 import { filterParams } from './board-routes';
 
 interface BoardState {
@@ -10,10 +10,11 @@ interface BoardState {
    loading: boolean;
    error?: Notice;
    accessDenied?: boolean;
+   stale?: boolean;
 }
 
 export function useBoard(data: WorkbenchData | undefined, filters: Filters, query: BoardQuery, refreshVersion: number, viewVersion = 0) {
-   const key = JSON.stringify([filterParams(filters).toString(), query.cursor, query.root, query.memberCursor, viewVersion]);
+   const key = JSON.stringify([filterParams(filters).toString(), query, viewVersion]);
    const [current, setCurrent] = useState<BoardState>({ key, loading: Boolean(data) });
    // Preserve the validator when the operator refreshes the same authorized query.
    const [cache] = useState<{ key?: string; page?: BoardPage; etag?: string }>(() => ({}));
@@ -45,6 +46,8 @@ export function useBoard(data: WorkbenchData | undefined, filters: Filters, quer
             }
             setCurrent({
                key, page: cache.page, loading: false, accessDenied: isAccessDenied(caught),
+               stale: isTemporalSort(filters.sort) && Boolean(query.cursor || query.memberCursor) &&
+                  caught instanceof BoardRequestError && caught.status === 409,
                error: errorNotice(caught, 'boardLoadFailed'),
             });
          } finally {

@@ -12,6 +12,28 @@ const (
 	ExecutionBoardMaxLimit     = 50
 )
 
+type ExecutionBoardSort string
+
+const (
+	BoardCreatedNewest ExecutionBoardSort = "created_desc"
+	BoardCreatedOldest ExecutionBoardSort = "created_asc"
+	BoardUpdatedNewest ExecutionBoardSort = "updated_desc"
+	BoardUpdatedOldest ExecutionBoardSort = "updated_asc"
+)
+
+func (s ExecutionBoardSort) Temporal() bool {
+	switch s {
+	case BoardCreatedNewest, BoardCreatedOldest, BoardUpdatedNewest, BoardUpdatedOldest:
+		return true
+	}
+	return false
+}
+
+type TaskLifecycleTimes struct {
+	CreatedAt *time.Time `json:"created_at"`
+	UpdatedAt *time.Time `json:"updated_at"`
+}
+
 type DisplayPhase string
 
 const (
@@ -154,6 +176,7 @@ type ExecutionPhaseFacts struct {
 	PlannedHandoffs     []PlannedHandoff
 	Responsible         ExecutionResponsible // Authority attribution for blocked, reconciling, and queued.
 
+	TaskLifecycleTimes
 	Activity       string // Includes quiet independently of the execution phase.
 	ActiveWorker   *bool
 	ActiveWorkerAt *time.Time
@@ -173,6 +196,7 @@ type ExecutionQuestionRef struct {
 type ExecutionCard struct {
 	RootTaskID TaskID `json:"root_task_id"`
 	ExecutionBinding
+	TaskLifecycleTimes
 	ProductID    ProductID            `json:"product_id"`
 	Kind         TaskKind             `json:"kind"`
 	Title        string               `json:"title,omitempty"`
@@ -209,17 +233,19 @@ type ExecutionCard struct {
 // for one visible root. Cursors belong to the authorized query that issued them.
 // Limit defaults to ExecutionBoardDefaultLimit and is capped by ExecutionBoardMaxLimit.
 type ExecutionBoardQuery struct {
-	ProjectID    *ProjectID
-	DisplayPhase DisplayPhase
-	Responsible  ExecutionResponsible
-	Node         *NodeID
-	AssignedToMe bool
-	Search       string
-	Cursor       string
-	Limit        int
-	RootTaskID   *TaskID
-	MemberCursor string
-	MemberLimit  int
+	ProjectID      *ProjectID
+	DisplayPhase   DisplayPhase
+	Responsible    ExecutionResponsible
+	Node           *NodeID
+	AssignedToMe   bool
+	StandaloneOnly bool `json:",omitempty"`
+	Search         string
+	Sort           ExecutionBoardSort `json:",omitempty"`
+	Cursor         string
+	Limit          int
+	RootTaskID     *TaskID
+	MemberCursor   string
+	MemberLimit    int
 }
 
 // ExecutionGroupSummary counts the full authorized root group, before member

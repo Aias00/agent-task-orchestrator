@@ -42,6 +42,13 @@ func Time(seconds float64) time.Time {
 	return time.Unix(0, int64(seconds*1e9)).UTC()
 }
 
+func StoredTime(seconds *float64) *time.Time {
+	if seconds == nil || !(*seconds > 0 && *seconds < 1<<33) {
+		return nil
+	}
+	return new(Time(*seconds))
+}
+
 func Unix(t time.Time) float64 {
 	return float64(t.Unix()) + float64(t.Nanosecond())/1e9
 }

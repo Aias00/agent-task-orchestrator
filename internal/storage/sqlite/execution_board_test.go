@@ -109,6 +109,9 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 		card.LastObservedAt.Sub(at).Abs() > time.Microsecond {
 		t.Fatalf("observation changed binding or phase start %+v", card)
 	}
+	if !record.Equal(card.CreatedAt, queued.CreatedAt) || !record.Equal(card.UpdatedAt, &current.Summary.Updated) {
+		t.Fatalf("watchdog or run stage replaced the task row timestamps: %+v", card.TaskLifecycleTimes)
+	}
 	saveStage(`{"stage_id":"verify"}`)
 	set, expected := f.openChecks(t)
 	other, err := OpenLocal(ctx, f.path, fixtureCodec{}, "r2-fixture", false, f.inspector)
@@ -190,7 +193,7 @@ func TestBoardLocalProjectionQuestionsConcealDeniedAndHistoricalOccurrences(t *t
 	if err != nil || again.Occurrence.ID != question.Occurrence.ID {
 		t.Fatalf("duplicate question changed binding %+v %v", again, err)
 	}
-	query := ports.ExecutionBoardQuery{AssignedToMe: true}
+	query := ports.ExecutionBoardQuery{AssignedToMe: true, Sort: ports.BoardUpdatedNewest}
 	denied := boardTestPage(t, ctx, b, query)
 	if denied.AssignedCount != 0 || len(denied.Groups) != 0 {
 		t.Fatalf("read-only caller received an answerable question %+v", denied)
@@ -342,10 +345,20 @@ func TestBoardLocalProjectionProjectOwnershipAndRevocation(t *testing.T) {
 		})
 	}))
 	b := ExecutionBoard{Tasks: s, Projects: projects, Auth: boardTestAuth{rows: map[ports.TaskID]ports.TaskBinding{root: row.Summary.Task}}}
-	query := ports.ExecutionBoardQuery{ProjectID: &project.ID}
+	query := ports.ExecutionBoardQuery{ProjectID: &project.ID, Sort: ports.BoardCreatedOldest}
 	page := boardTestPage(t, ctx, b, query)
 	if len(page.Groups) != 1 || !record.Equal(page.Groups[0].ProjectID, &project.ID) || !slices.Equal(page.Filters.Projects, []ports.ProjectID{project.ID}) {
 		t.Fatalf("linked project missing %+v", page)
+	}
+	view, err := app.SaveView(ctx, boardCaller, "board-time-view", ports.SavedIssueView{
+		Project: project.ID, Name: "Oldest first", Layout: "list",
+		Execution: &ports.SavedExecutionView{View: "board", GroupBy: "parent", Sort: string(query.Sort)},
+	})
+	must(err)
+	views, err := app.Views(ctx, boardCaller, project.ID, "", 20)
+	must(err)
+	if len(views.Items) != 1 || views.Items[0].ID != view.ID || views.Items[0].Execution.Sort != string(query.Sort) {
+		t.Fatalf("saved sort did not round trip: %+v", views)
 	}
 	member.Active = false
 	must(projects.Write(ctx, func(tx ports.ProjectWriteTx) error { return tx.PutMember(member) }))

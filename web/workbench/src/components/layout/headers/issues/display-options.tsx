@@ -1,5 +1,6 @@
 import { ArrowUpDown, ArrowUpNarrowWide, LayoutGrid, LayoutList, SlidersHorizontal } from 'lucide-react';
 import { useLocale } from '@/locale-provider';
+import { isBoardSort, temporalSorts, type BoardSort } from '@/board-model';
 import { localCardProperties, type BrowserDisplay, type DisplayCollection } from '@/display-preferences';
 import { changeDisplay, resetDisplay, useDisplay } from '@/display-store';
 import { cardProperties } from '@/insights-data';
@@ -22,15 +23,38 @@ export function LayoutShortcuts({ collection }: { collection: DisplayCollection 
    </Tabs>;
 }
 
+export function SortOptions({ sort, onSort }: { sort: BoardSort; onSort: (sort: BoardSort) => void }) {
+   const { t } = useLocale();
+   return <label className="flex min-w-0 items-center gap-1.5 text-xs">
+      <ArrowUpNarrowWide aria-hidden="true" className="size-3.5 shrink-0" />{t('sortTasks')}
+      <select className="h-7 min-w-0 rounded-md border bg-background px-1.5 text-xs" value={sort}
+         aria-label={t('sortTasks')} aria-describedby={sort !== 'authority' ? 'task-sort-scope' : undefined}
+         onChange={(event) => {
+            if (isBoardSort(event.target.value)) onSort(event.target.value);
+         }}>
+         <option value="authority">{t('serverOrder')}</option>
+         <optgroup label={t('sortAcrossPages')}>
+            {temporalSorts.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
+         </optgroup>
+         <optgroup label={t('sortCurrentPage')}>
+            <option value="title">{t('taskTitle')}</option>
+            <option value="recent">{t('lastObserved')}</option>
+            <option value="project">{t('project')}</option>
+            <option value="responsible">{t('responsible')}</option>
+         </optgroup>
+      </select>
+   </label>;
+}
+
 function toggle<T>(values: T[], value: T) {
    return values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
 }
 
-export function DisplayOptions({ collection, phaseFiltered, children }: {
-   collection: DisplayCollection; phaseFiltered: boolean; children?: React.ReactNode;
+export function DisplayOptions({ collection, phaseFiltered, onResetSort, children }: {
+   collection: DisplayCollection; phaseFiltered: boolean; onResetSort: () => void; children?: React.ReactNode;
 }) {
    const { t } = useLocale();
-   const { layout, group_by, sort, hide_passed, show_children, properties, local_properties } = useDisplay(collection);
+   const { layout, group_by, hide_passed, show_children, properties, local_properties } = useDisplay(collection);
    const update = (patch: Partial<BrowserDisplay>) => changeDisplay(collection, patch);
    const showChildrenControl = collection === 'board' || collection === 'project';
 
@@ -63,19 +87,6 @@ export function DisplayOptions({ collection, phaseFiltered, children }: {
             </label>
             {(group_by === 'project' || group_by === 'responsible') &&
                <p className="text-muted-foreground">{t('browserGrouping')}</p>}
-            <label className="flex items-center justify-between gap-2">
-               <span className="flex items-center gap-1.5 text-muted-foreground"><ArrowUpNarrowWide aria-hidden="true" className="size-3.5" />{t('sortCurrentPage')}</span>
-               <select aria-label={t('sortCurrentPage')} className={selectStyle} value={sort}
-                  onChange={(event) => update({ sort: event.target.value as BrowserDisplay['sort'] })}>
-                  <option value="authority">{t('serverOrder')}</option>
-                  <option value="title">{t('taskTitle')}</option>
-                  <option value="recent">{t('lastObserved')}</option>
-                  <optgroup label={t('thisBrowser')}>
-                     <option value="project">{t('project')}</option>
-                     <option value="responsible">{t('responsible')}</option>
-                  </optgroup>
-               </select>
-            </label>
          </div>
          {collection !== 'inbox' && <fieldset className="min-w-0 border-t px-3 pb-3">
             <legend className="px-1">{t('visibility')}</legend>
@@ -106,7 +117,7 @@ export function DisplayOptions({ collection, phaseFiltered, children }: {
             </div>
          </fieldset>
          <div className="border-t px-3 py-2">
-            <Button size="xs" variant="ghost" onClick={() => resetDisplay(collection)}>{t('resetDisplay')}</Button>
+            <Button size="xs" variant="ghost" onClick={() => { resetDisplay(collection); onResetSort(); }}>{t('resetDisplay')}</Button>
          </div>
          {children && <div className="px-3 pb-3">{children}</div>}
       </PopoverContent>

@@ -165,7 +165,12 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 
 func (s *Services) configureExecutionBoard(trust LocalTrust) {
 	reader := sqlite.ExecutionBoard{Tasks: s.Local, Parents: s.Parents, Auth: trust,
-		AuthorizeBinding: trust.authorizeExecutionBoardBinding, ProtectTitle: protectExecutionBoardTitle}
+		AuthorizeBinding: trust.authorizeExecutionBoardBinding, ProtectTitle: protectExecutionBoardTitle,
+		PolicyGeneration: func(ctx context.Context) uint64 {
+			cfg, _ := auth.ConfigFromContext(ctx)
+			return cfg.Generation()
+		},
+	}
 	if projects := s.Gateway.Backend.Projects; projects != nil {
 		reader.Projects = projects.Repository
 	}

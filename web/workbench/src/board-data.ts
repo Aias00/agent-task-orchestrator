@@ -9,6 +9,7 @@ export interface BoardQuery {
    cursor?: string;
    root?: string;
    memberCursor?: string;
+   standaloneOnly?: boolean;
 }
 
 interface WireGroup {
@@ -213,6 +214,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          if (query.cursor) params.set('cursor', query.cursor);
          if (query.root) params.set('root_task_id', query.root);
          if (query.memberCursor) params.set('member_cursor', query.memberCursor);
+         if (query.standaloneOnly) params.set('standalone_only', 'true');
          const headers = new Headers({ Accept: 'application/json' });
          if (etag) headers.set('If-None-Match', etag);
          const result = await get('execution-board', params, headers, signal);

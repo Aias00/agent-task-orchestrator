@@ -112,7 +112,7 @@ func OpenParents(ctx context.Context, taskDB string, codec ports.ContractCodec, 
 	return &Parents{database: db, taskDB: taskDB, codec: codec}, nil
 }
 
-const parentFields = `id,owner,spec_json,spec_digest,state_json,stop_requested,control_epoch,updated_at`
+const parentFields = `id,owner,spec_json,spec_digest,state_json,stop_requested,control_epoch,updated_at,created_at`
 
 func (s *Parents) scanParent(row scanner) (record.Parent, error) {
 	var id ports.TaskID
@@ -122,7 +122,8 @@ func (s *Parents) scanParent(row scanner) (record.Parent, error) {
 	var stop bool
 	var epoch ports.Epoch
 	var at float64
-	if e := row.Scan(&id, &owner, &spec, &digest, &state, &stop, &epoch, &at); e != nil {
+	var created *float64
+	if e := row.Scan(&id, &owner, &spec, &digest, &state, &stop, &epoch, &at, &created); e != nil {
 		return record.Parent{}, e
 	}
 	p, e := record.DecodeParent(id, owner, spec, digest, state, stop, epoch, at)
@@ -132,6 +133,7 @@ func (s *Parents) scanParent(row scanner) (record.Parent, error) {
 	if e = p.Verify(s.codec); e != nil {
 		return p, e
 	}
+	p.CreatedAt = record.StoredTime(created)
 	return p, nil
 }
 
@@ -535,6 +537,12 @@ func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.P
 		return e
 	}
 	state.Notifications = p.Notifications
+	if e = state.TrackTaskTimes(s.codec, &p, state.Updated); e != nil {
+		return e
+	}
+	if p.Stop != change.After.Stop {
+		state.MarkTaskUpdated(state.Task.ID, state.Updated)
+	}
 	phaseState := state
 	phaseState.Stop, phaseState.Epoch = change.After.Stop, change.After.Epoch
 	trackParentBoardPhases(&phaseState, &p, record.Now())
@@ -573,6 +581,7 @@ func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch 
 		stopped.Stop, stopped.Epoch = true, p.Epoch+1
 		now := record.Now()
 		trackParentBoardPhases(&stopped, &p, now)
+		stopped.MarkTaskUpdated(stopped.Task.ID, record.Time(now))
 		doc, err := stopped.EncodeState()
 		if err != nil {
 			return err

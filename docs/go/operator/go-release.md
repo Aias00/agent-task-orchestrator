@@ -45,7 +45,7 @@ Go 选中带 `codex-package.json` 的 standalone Codex Worker 时，`agent docto
 | 本地任务库 | `"$GO_ATO" system migrate --target local --confirm` 显式升级至 schema 8。跨版本要求持久 drain 和维护/Observer 锁。已到 8 时返回当前版本，不能据此证明数据兼容。 |
 | 本地通知 schema 退回 | `"$GO_ATO" system rollback --target local --confirm` 从 7 或 8 退回 6。维护事务隔离 `notifications` 中 pending/claimed，将 `notification_outbox` 中未发送 pending 置为 cancelled，保留旧插入处理 trigger、额外列与送达证据（含 `uncertain`/`sent` 回执）。该入口处理本地 schema，挂起的主机检查交接会阻止退回。旧版本能否安全接管须单独验证。 |
 | 父任务库 | `"$GO_ATO" system migrate --target parent --confirm` 执行 2 → 3，`system rollback --target parent --confirm` 执行 3 → 2，变更 active 索引。该事务以父库 schema 锁为界，操作员另行停止父调度器及其他 writer。 |
-| PG 集群 | `"$GO_ATO" cluster migrate --config "$CONTROLLER_CONFIG" --confirm` 显式迁至 PG schema 7。使用配置绑定的集群及策略，迁移事务使用 advisory lock。低于 5 的库还会检查 quiescence。新库使用 `cluster init --config "$CONTROLLER_CONFIG"`。 |
+| PG 集群 | `"$GO_ATO" cluster migrate --config "$CONTROLLER_CONFIG" --confirm` 显式迁至 PG schema 8。使用配置绑定的集群及策略，迁移事务使用 advisory lock。低于 5 的库还会检查 quiescence。新库使用 `cluster init --config "$CONTROLLER_CONFIG"`。 |
 | 传输请求日志及节点 journal | 请求库 `transport-requests.db` 当前要求 user_version 0 且存在 requests 表；节点 `cluster-node/node-journal.db` 为 schema 1。没有独立 migrate/rollback 目标，必须验证既有请求回执和节点命令的兼容性。 |
 
 通常任务库为 `$ATO_HOME/v2/ato.db`。若该文件不存在且检测到 `$ATO_HOME/tasks.db`，Go 改用旧布局。父库同目录，以任务库去扩展名加 `-workflows.db` 命名。核对实际解析路径，尤其是两套布局并存、曾有不同工作目录或配置文件的部署。Go 通用入口要求任务库 schema 8 和可打开的传输请求库，可能还会打开现有父库。各库的初始化和独立维护均可能部分完成。遇到错误时保留现场，核对每个库的实际版本与事务结果，再决定能否重试。

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -124,7 +125,7 @@ func TestBoardClusterProjectionAuthorizedPageAndPolling(t *testing.T) {
 	if err != nil || len(next.Groups) != 1 || next.Groups[0].Root.TaskID != stale.Task.ID || next.AssignedCount != 1 {
 		t.Fatalf("wrong continuation: %+v, %v", next, err)
 	}
-	mine, err := reader.ReadExecutionBoard(ctx, c, ports.ExecutionBoardQuery{AssignedToMe: true, ProjectID: &project})
+	mine, err := reader.ReadExecutionBoard(ctx, c, ports.ExecutionBoardQuery{AssignedToMe: true, ProjectID: &project, Sort: ports.BoardUpdatedNewest})
 	if err != nil || len(mine.Groups) != 1 || mine.Groups[0].Root.TaskID != first.Task.ID {
 		t.Fatalf("wrong project question view: %+v, %v", mine, err)
 	}
@@ -137,6 +138,110 @@ func TestBoardClusterProjectionAuthorizedPageAndPolling(t *testing.T) {
 	}
 	if _, err := reader.ReadExecutionBoard(ctx, c, ports.ExecutionBoardQuery{Cursor: *page.NextCursor}); errorCode(err) != ports.ErrStaleRequest {
 		t.Fatalf("cursor survived grant change: %v", err)
+	}
+}
+
+func TestExecutionBoardOrderingClusterRootAndMemberPages(t *testing.T) {
+	ctx := t.Context()
+	node := ports.NodeBinding{Cluster: "fixture", Node: "hub", Instance: "instance-hub"}
+	other := ports.NodeBinding{Cluster: "fixture", Node: "private", Instance: "instance-private"}
+	a := &boardTestAuthority{}
+	reader, caller := boardTestService(a, node.Node)
+	sec := func(n int64) *time.Time { return new(time.Unix(n, 0).UTC()) }
+	ones := boardTestTask(1, node, "queued")
+	ones.Lifecycle = ports.TaskLifecycleTimes{CreatedAt: sec(100), UpdatedAt: sec(300)}
+	two := boardTestTask(2, node, "queued")
+	two.Lifecycle = ports.TaskLifecycleTimes{CreatedAt: sec(100), UpdatedAt: sec(100)}
+	legacy := boardTestTask(3, node, "queued")
+	legacy.ObservedAt = sec(1000)
+	hidden := boardTestTask(4, other, "queued")
+	hidden.Lifecycle = ports.TaskLifecycleTimes{CreatedAt: sec(2000), UpdatedAt: sec(2000)}
+	project := ports.ProjectID(boardTestID("project", 1))
+	p := ports.ParentSnapshot{
+		Task:      ports.TaskBinding{ID: ports.TaskID(boardTestID("task", 10)), Owner: caller.Principal, Kind: ports.ParentTask},
+		CreatedAt: sec(200), Updated: *sec(200), Status: "queued",
+		TaskTimes: map[ports.TaskID]ports.TaskLifecycleTimes{},
+		Definition: ports.ParentDefinition{FinalExecution: &node.Node,
+			NodeRepositories: map[ports.NodeID]ports.Repository{node.Node: {Alias: "demo"}}},
+	}
+	for i, name := range []string{"first", "second", "legacy", "__final__"} {
+		kind := ports.ChildTask
+		if name == "__final__" {
+			kind = ports.FinalTask
+		}
+		ch := ports.ChildSnapshot{Task: ports.TaskBinding{
+			ID: ports.TaskID(boardTestID("task", i+11)), Kind: kind, ChildName: name}, State: "pending"}
+		if kind == ports.FinalTask {
+			p.Final = ch
+		} else {
+			p.Children = append(p.Children, ch)
+			p.Definition.Children = append(p.Definition.Children, ports.ChildDefinition{Name: name, Execution: &node.Node})
+		}
+	}
+	first, second, unknown := p.Children[0].Task.ID, p.Children[1].Task.ID, p.Children[2].Task.ID
+	p.TaskTimes[first] = ports.TaskLifecycleTimes{CreatedAt: sec(250), UpdatedAt: sec(260)}
+	p.TaskTimes[second] = ports.TaskLifecycleTimes{CreatedAt: sec(90), UpdatedAt: sec(270)}
+	p.TaskTimes[p.Final.Task.ID] = ports.TaskLifecycleTimes{CreatedAt: sec(200), UpdatedAt: sec(400)}
+	a.view = ports.ClusterBoardAuthorityView{Tasks: []ports.ClusterTask{hidden, legacy, two, ones}, Parents: []ports.ParentSnapshot{p},
+		Projects: map[ports.TaskID]ports.ProjectID{p.Task.ID: project}}
+	read := func(q ports.ExecutionBoardQuery) ports.ExecutionBoardSnapshot {
+		t.Helper()
+		out, err := reader.ReadExecutionBoard(ctx, caller, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		sort    ports.ExecutionBoardSort
+		roots   []ports.TaskID
+		members []ports.TaskID
+	}{
+		{ports.BoardCreatedNewest, []ports.TaskID{p.Task.ID, ones.Task.ID, two.Task.ID, legacy.Task.ID}, []ports.TaskID{first, second, unknown}},
+		{ports.BoardCreatedOldest, []ports.TaskID{ones.Task.ID, two.Task.ID, p.Task.ID, legacy.Task.ID}, []ports.TaskID{second, first, unknown}},
+		{ports.BoardUpdatedNewest, []ports.TaskID{ones.Task.ID, p.Task.ID, two.Task.ID, legacy.Task.ID}, []ports.TaskID{second, first, unknown}},
+		{ports.BoardUpdatedOldest, []ports.TaskID{two.Task.ID, p.Task.ID, ones.Task.ID, legacy.Task.ID}, []ports.TaskID{first, second, unknown}},
+	} {
+		t.Run(string(tc.sort), func(t *testing.T) {
+			query := ports.ExecutionBoardQuery{Sort: tc.sort, Limit: 1}
+			for i, id := range tc.roots {
+				page := read(query)
+				if len(page.Groups) != 1 || page.Groups[0].Root.TaskID != id || (page.NextCursor != nil) != (i < len(tc.roots)-1) {
+					t.Fatalf("root page %d wanted %s: %+v", i, id, page)
+				}
+				if page.NextCursor != nil {
+					query.Cursor = *page.NextCursor
+				}
+			}
+			query = ports.ExecutionBoardQuery{Sort: tc.sort, Limit: 1, MemberLimit: 1, ProjectID: &project}
+			for i, id := range tc.members {
+				group := read(query).Groups[0]
+				if group.Root.TaskID != p.Task.ID || len(group.Members) != 1 || group.Members[0].TaskID != id ||
+					(group.NextMemberCursor != nil) != (i < len(tc.members)-1) || group.FinalAcceptance == nil ||
+					!record.Equal(group.FinalAcceptance.UpdatedAt, p.TaskTimes[p.Final.Task.ID].UpdatedAt) {
+					t.Fatalf("member page %d wanted %s: %+v", i, id, group)
+				}
+				if group.NextMemberCursor != nil {
+					query.MemberCursor, query.RootTaskID = *group.NextMemberCursor, &p.Task.ID
+				}
+			}
+		})
+	}
+	q := ports.ExecutionBoardQuery{Sort: ports.BoardUpdatedNewest, MemberLimit: 1, ProjectID: &project}
+	q.MemberCursor, q.RootTaskID = *read(q).Groups[0].NextMemberCursor, &p.Task.ID
+	changed := q
+	changed.Sort = ports.BoardUpdatedOldest
+	if _, err := reader.ReadExecutionBoard(ctx, caller, changed); errorCode(err) != ports.ErrStaleRequest {
+		t.Fatalf("cross-sort member cursor returned %v", err)
+	}
+	changed = q
+	changed.ProjectID = nil
+	if _, err := reader.ReadExecutionBoard(ctx, caller, changed); errorCode(err) != ports.ErrStaleRequest {
+		t.Fatalf("cross-project member cursor returned %v", err)
+	}
+	p.TaskTimes[first] = ports.TaskLifecycleTimes{UpdatedAt: sec(500)}
+	if _, err := reader.ReadExecutionBoard(ctx, caller, q); errorCode(err) != ports.ErrStaleRequest {
+		t.Fatalf("stale member order returned %v", err)
 	}
 }
 

@@ -1,4 +1,5 @@
 import type { View } from './board-routes.ts';
+import { isBoardSort, type BoardSort } from './board-model.ts';
 import { cardProperties, defaultDisplay, type DisplayPreferences } from './insights-data.ts';
 
 export const displayStorageKey = 'ato.workbench.display.v1';
@@ -10,7 +11,7 @@ export const localCardProperties = [
 ] as const;
 
 export interface BrowserDisplay extends Omit<DisplayPreferences, 'group_by' | 'sort'> {
-   sort: DisplayPreferences['sort'] | 'project' | 'responsible';
+   sort: BoardSort;
    group_by: DisplayPreferences['group_by'] | 'project' | 'responsible';
    show_children: boolean;
    local_properties: (typeof localCardProperties)[number][0][];
@@ -48,7 +49,7 @@ function normalizeDisplay(value: unknown, collection: DisplayCollection): Browse
       layout: layout === 'list' || layout === 'board' ? layout : defaults.layout,
       hide_passed: typeof hide_passed === 'boolean' ? hide_passed : defaults.hide_passed,
       group_by: group_by === 'parent' || group_by === 'project' || group_by === 'responsible' ? group_by : defaults.group_by,
-      sort: sort === 'title' || sort === 'recent' || sort === 'project' || sort === 'responsible' ? sort : defaults.sort,
+      sort: isBoardSort(sort) ? sort : defaults.sort,
       show_children: typeof show_children === 'boolean' ? show_children : defaults.show_children,
       properties: properties(rest.properties, cardProperties.map(([id]) => id), defaults.properties),
       local_properties: properties(rest.local_properties, localCardProperties.map(([id]) => id)),

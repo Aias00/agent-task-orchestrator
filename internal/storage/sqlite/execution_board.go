@@ -31,6 +31,7 @@ type ExecutionBoard struct {
 	// persisted binding without reloading each target from storage.
 	AuthorizeBinding func(context.Context, ports.Caller, ports.TaskBinding, ports.Operation) (bool, error)
 	CursorKey        string
+	PolicyGeneration func(context.Context) uint64
 	ProtectTitle     func(context.Context, string) string
 }
 
@@ -56,7 +57,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 		return out, record.Error(ports.ErrForbidden)
 	}
 	if query.Limit < 0 || query.MemberLimit < 0 || query.MemberCursor != "" && query.RootTaskID == nil ||
-		query.Cursor != "" && query.RootTaskID != nil {
+		query.Cursor != "" && query.RootTaskID != nil || query.Sort != "" && !query.Sort.Temporal() {
 		return out, record.Error(ports.ErrUsage)
 	}
 	query.Limit, query.MemberLimit = boardLimit(query.Limit), boardLimit(query.MemberLimit)
@@ -87,6 +88,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 			continue
 		}
 		f := execution.StandaloneExecutionPhaseFacts(row.TaskRecord, row.active)
+		f.TaskLifecycleTimes = row.times
 		f.WorkerStarts = row.starts
 		f.DependenciesReady = true
 		row.apply(b.Tasks.instance, now, &f)
@@ -130,7 +132,7 @@ func (b ExecutionBoard) ReadExecutionBoard(ctx context.Context, caller ports.Cal
 			return out, err
 		}
 	}
-	return b.boardPage(caller, query, out, groups)
+	return b.boardPage(ctx, caller, query, out, groups)
 }
 
 func boardLimit(limit int) int {
@@ -284,7 +286,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 				out.AssignedCount++
 			}
 		}
-		for _, at := range []*time.Time{f.PhaseSince, f.LastObservedAt, f.ChecksPassedAt} {
+		for _, at := range []*time.Time{f.UpdatedAt, f.PhaseSince, f.LastObservedAt, f.ChecksPassedAt} {
 			boardSequence(out, at)
 		}
 		for _, gap := range view.MissingSources {
@@ -368,6 +370,7 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 	}
 	out.MissingSources = append(out.MissingSources, group.MissingSources...)
 	return group, group.Summary.MatchedCount > 0 && (q.RootTaskID == nil || *q.RootTaskID == root.binding.ID) &&
+		(!q.StandaloneOnly || p == nil && project == nil) &&
 		(q.ProjectID == nil || record.Equal(q.ProjectID, project)), nil
 }
 
@@ -407,7 +410,7 @@ func uniqueBoardValues[T cmp.Ordered](values []T) []T {
 	return slices.Compact(values)
 }
 
-func (b ExecutionBoard) boardPage(c ports.Caller, q ports.ExecutionBoardQuery, out ports.ExecutionBoardSnapshot, groups []boardGroup) (ports.ExecutionBoardSnapshot, error) {
+func (b ExecutionBoard) boardPage(ctx context.Context, c ports.Caller, q ports.ExecutionBoardQuery, out ports.ExecutionBoardSnapshot, groups []boardGroup) (ports.ExecutionBoardSnapshot, error) {
 	out.Filters.Projects = uniqueBoardValues(out.Filters.Projects)
 	out.Filters.Phases = uniqueBoardValues(out.Filters.Phases)
 	out.Filters.Responsible = uniqueBoardValues(out.Filters.Responsible)
@@ -418,7 +421,7 @@ func (b ExecutionBoard) boardPage(c ports.Caller, q ports.ExecutionBoardQuery, o
 	out.MissingSources = slices.CompactFunc(out.MissingSources, func(a, b ports.ActionItemGap) bool {
 		return a.TaskID == b.TaskID && a.Source == b.Source && a.Code == b.Code
 	})
-	slices.SortFunc(groups, func(a, b boardGroup) int { return cmp.Compare(a.Root.TaskID, b.Root.TaskID) })
+	slices.SortFunc(groups, func(a, b boardGroup) int { return execution.CompareBoardTasks(q.Sort, a.Root, b.Root) })
 	if q.RootTaskID != nil && len(groups) == 0 {
 		return out, record.Error(ports.ErrNotFound)
 	}
@@ -430,15 +433,20 @@ func (b ExecutionBoard) boardPage(c ports.Caller, q ports.ExecutionBoardQuery, o
 	q.Cursor, q.MemberCursor, q.RootTaskID = "", "", nil
 	hash := hmac.New(sha256.New, []byte(key))
 	_ = json.NewEncoder(hash).Encode([]any{"ato-execution-board-v1", c, q})
+	if q.Sort.Temporal() && b.PolicyGeneration != nil {
+		_ = json.NewEncoder(hash).Encode(b.PolicyGeneration(ctx))
+	}
 	scope := hash.Sum(nil)
-	cursorFor := func(kind string, root, id ports.TaskID) string {
+	cursorFor := func(kind string, root, id ports.TaskID, order []byte) string {
 		mac := hmac.New(sha256.New, scope)
 		_ = json.NewEncoder(mac).Encode([]any{kind, root, id})
+		_, _ = mac.Write(order)
 		return hex.EncodeToString(mac.Sum(nil))
 	}
+	rootOrder := execution.BoardOrderDigest(q.Sort, groups, func(g boardGroup) ports.ExecutionPhaseFacts { return g.Root })
 	start := 0
 	if cursor != "" {
-		index := slices.IndexFunc(groups, func(g boardGroup) bool { return cursor == cursorFor("root", "", g.Root.TaskID) })
+		index := slices.IndexFunc(groups, func(g boardGroup) bool { return cursor == cursorFor("root", "", g.Root.TaskID, rootOrder) })
 		if index < 0 {
 			return out, record.Error(ports.ErrStaleRequest)
 		}
@@ -446,16 +454,17 @@ func (b ExecutionBoard) boardPage(c ports.Caller, q ports.ExecutionBoardQuery, o
 	}
 	end := min(start+q.Limit, len(groups))
 	if end < len(groups) {
-		next := cursorFor("root", "", groups[end-1].Root.TaskID)
+		next := cursorFor("root", "", groups[end-1].Root.TaskID, rootOrder)
 		out.NextCursor = &next
 	}
 	out.Groups = make([]ports.ExecutionBoardGroupSnapshot, 0, end-start)
 	for _, g := range groups[start:end] {
-		slices.SortFunc(g.matched, func(a, b ports.ExecutionPhaseFacts) int { return cmp.Compare(a.TaskID, b.TaskID) })
+		slices.SortFunc(g.matched, func(a, b ports.ExecutionPhaseFacts) int { return execution.CompareBoardTasks(q.Sort, a, b) })
+		memberOrder := execution.BoardOrderDigest(q.Sort, g.matched, func(f ports.ExecutionPhaseFacts) ports.ExecutionPhaseFacts { return f })
 		first := 0
 		if memberCursor != "" {
 			index := slices.IndexFunc(g.matched, func(f ports.ExecutionPhaseFacts) bool {
-				return memberCursor == cursorFor("member", g.Root.TaskID, f.TaskID)
+				return memberCursor == cursorFor("member", g.Root.TaskID, f.TaskID, memberOrder)
 			})
 			if index < 0 {
 				return out, record.Error(ports.ErrStaleRequest)
@@ -465,7 +474,7 @@ func (b ExecutionBoard) boardPage(c ports.Caller, q ports.ExecutionBoardQuery, o
 		last := min(first+q.MemberLimit, len(g.matched))
 		g.Members = g.matched[first:last]
 		if last < len(g.matched) {
-			next := cursorFor("member", g.Root.TaskID, g.matched[last-1].TaskID)
+			next := cursorFor("member", g.Root.TaskID, g.matched[last-1].TaskID, memberOrder)
 			g.NextMemberCursor = &next
 		}
 		out.Groups = append(out.Groups, g.ExecutionBoardGroupSnapshot)

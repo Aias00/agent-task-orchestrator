@@ -2,7 +2,7 @@ import { errorNotice, type Notice } from './locale';
 import { useLocale } from '@/locale-provider';
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FolderKanban } from 'lucide-react';
-import { canAppearInInbox, sameTask, visibleGroups, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
+import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './board-model';
 import { isAccessDenied, type WorkbenchData } from './board-data';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './board-routes';
 import { ObservationGaps } from './components/common/issues/observation-gaps';
@@ -39,11 +39,20 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    const [denied, setDenied] = useState<Notice>();
    const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
    const peekTrigger = useRef<HTMLButtonElement>(null);
-   const { view, filters, target } = route;
-   const collection = displayCollection(view, filters.project_id);
-   const display = useDisplay(collection);
-   const browseHref = routeHref(base, { view, filters });
-   const { page, loading, error, accessDenied } = useBoard(data, filters, { cursor: cursors.at(-1) }, refreshVersion, viewVersion);
+   const { view, target } = route;
+   const collection = displayCollection(view, route.filters.project_id);
+   const browserDisplay = useDisplay(collection);
+   const display = { ...browserDisplay, sort: route.filters.sort ?? browserDisplay.sort };
+   const filters = route.filters.sort || display.sort === 'authority' ? route.filters : { ...route.filters, sort: display.sort };
+   const temporalSort = isTemporalSort(filters.sort) ? filters.sort : undefined;
+   const browseLink = useCallback(({ view, filters }: Route) => {
+      const sort = filters.sort ?? (browserDisplay.sort === 'authority' ? undefined : browserDisplay.sort);
+      return routeHref(base, { view, filters: { ...filters, sort } });
+   }, [base, browserDisplay.sort]);
+   const browseHref = browseLink(route);
+   const { page, loading, error, accessDenied, stale } = useBoard(data, filters, {
+      cursor: cursors.at(-1), standaloneOnly: view === 'standalone' && Boolean(temporalSort),
+   }, refreshVersion, viewVersion);
    const memberActive = member && page?.groups.some((lane) => lane.root_task_id === member.root);
    const continued = useBoard(memberActive ? data : undefined, filters,
       { root: member?.root, memberCursor: member?.trail.at(-1) }, refreshVersion);
@@ -71,8 +80,8 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       }
    }
    const selectedCard = selection && groups.flatMap((lane) => [lane.root, ...lane.cards]).find((card) => sameTask(selection, card));
-   const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence);
-   const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence);
+   const peek = useTask(data, selectedCard, refreshVersion, true, page?.snapshot_sequence, temporalSort);
+   const task = useTask(data, accessDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
    const projects = page?.filters?.projects ?? [];
    const title = view === 'board' && filters.project_id
       ? projects.find(({ id }) => id === filters.project_id)?.label ?? filters.project_id
@@ -87,7 +96,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       const readLocation = () => {
          const next = readRoute(new URL(location.href), base);
          setRoute(next);
-         if (routeHref(base, { view: next.view, filters: next.filters }) !== browseHref) {
+         if (browseLink(next) !== browseHref) {
             setCursors([]);
             setMember(undefined);
             peekTrigger.current = null;
@@ -97,7 +106,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       };
       window.addEventListener('popstate', readLocation);
       return () => window.removeEventListener('popstate', readLocation);
-   }, [base, browseHref]);
+   }, [base, browseHref, browseLink]);
 
    useEffect(() => {
       if (!target) peekTrigger.current?.focus({ preventScroll: true });
@@ -138,7 +147,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       if (!(anchor instanceof HTMLAnchorElement) || anchor.target || anchor.origin !== location.origin || !anchor.pathname.startsWith(base)) return;
       event.preventDefault();
       const next = readRoute(new URL(anchor.href), base);
-      navigate(next, routeHref(base, { view: next.view, filters: next.filters }) !== browseHref);
+      navigate(next, browseLink(next) !== browseHref);
    }
 
    function linkFor(task: Target) {
@@ -162,11 +171,23 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
    }
 
    function onView(next: View) {
-      navigate({ view: next, filters: next === 'inbox' ? { assigned_to_me: true } : {} });
+      navigate({ view: next, filters: { ...(next === 'inbox' && { assigned_to_me: true }), sort: temporalSort } });
    }
 
    function onFilter(next: Filters) {
       navigate({ view, filters: next });
+   }
+
+   function onSort(sort: BoardSort) {
+      if (display.sort === sort) return;
+      // Preserve the previous sort for Back when it came from browser storage.
+      if (!route.filters.sort) history.replaceState(null, '', routeHref(base, { ...route, filters: { ...filters, sort: display.sort } }));
+      changeDisplay(collection, { sort });
+      navigate({ ...route, filters: { ...filters, sort } });
+   }
+
+   function onResetSort() {
+      if (filters.sort) navigate({ ...route, filters: { ...filters, sort: undefined } });
    }
 
    function paginate(next: string[]) {
@@ -196,7 +217,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
          canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
             changeDisplay(displayCollection(route.view, route.filters.project_id), display);
-            navigate(route);
+            navigate({ ...route, filters: { ...route.filters, sort: display.sort } });
             setViewVersion((version) => version + 1);
          }} />
       : <p className="border-t pt-2 text-xs text-muted-foreground">{t('selectProjectForViews')}</p>);
@@ -205,6 +226,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
       <div className="contents" onClick={clickLink}>
          <MainLayout sidebar={<AppSidebar view={view} onView={onView} dark={dark} toggleTheme={() => setDark(!dark)} inboxCount={page?.assigned_count} />}
             header={<Header key={target ? 'detail' : 'browse'} title={heading} filters={filters} options={page?.filters} onFilter={onFilter} onRefresh={refresh}
+               sort={display.sort} onSort={onSort} onResetSort={onResetSort}
                collection={view === 'projects' ? undefined : collection} displayContent={displayContent}
                utility={validate && data && view !== 'inbox' && <Preflight data={data} />}>
                {target && <div className="w-full border-b px-3 py-2 sm:px-6">
@@ -215,7 +237,9 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
             </Header>}>
             <div className={target ? 'hidden' : 'flex h-full min-h-0 flex-col'}>
                {!data && <Status>{t('boardNotConfigured')}</Status>}
-               {error && <Status>{formatNotice(error)}{page && t('staleBoard')}</Status>}
+               {stale || memberActive && continued.stale ? <div className="flex items-center gap-2 px-4 py-2 text-sm" role="status">
+                  {t('taskSortChanged')}<Button size="xs" variant="outline" onClick={() => paginate([])}>{t('restartTaskPages')}</Button>
+               </div> : error && <Status>{formatNotice(error)}{page && t('staleBoard')}</Status>}
                {!!gaps.length && activePage && (
                   <div className="border-b px-4 py-2">{showGaps(gaps, activePage.groups)}</div>
                )}
@@ -225,7 +249,7 @@ export function Workbench({ base, data, actions, readViews, saveViews, validate 
                      {projects.map((project) => (
                         <li key={project.id}>
                            <Button variant="ghost" className="w-full justify-start rounded-none px-4" asChild>
-                              <a href={routeHref(base, { view: 'board', filters: { project_id: project.id } })}>
+                              <a href={routeHref(base, { view: 'board', filters: { project_id: project.id, sort: temporalSort } })}>
                                  <FolderKanban className="size-4 text-muted-foreground" />{project.label}
                               </a>
                            </Button>

@@ -58,6 +58,7 @@ func (v boardView) title(spec ports.FrozenSpec, fallback string) string {
 func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSnapshot {
 	f := ports.ExecutionPhaseFacts{
 		ExecutionProductBinding: ports.ExecutionProductBinding{ExecutionBinding: ports.ExecutionBinding{TaskID: row.Task.ID}},
+		TaskLifecycleTimes:      row.Lifecycle,
 		Kind:                    ports.StandaloneTask, RawStatus: row.Status, Node: &row.Placement.Node.Node,
 		Title: v.title(row.Spec, ""), LastObservedAt: row.ObservedAt, StopRequested: row.Desired == "stop",
 		StopSettled: row.Status == "stopped" || row.Status == "cancelled", DependenciesReady: true,
