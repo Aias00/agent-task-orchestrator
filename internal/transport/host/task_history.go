@@ -65,7 +65,7 @@ func OpenTaskHistory(ctx context.Context, layout Layout, caller ports.Caller, re
 		h.engine = parent.NewLocalEngine(h.parents, parent.LocalBackend{Store: store, Git: git}, git, nil)
 	}
 	h.app = application.TaskHistory{Auth: trust, Record: store.RecordTaskHistory}
-	h.queries = LocalQueries{Auth: trust, Store: store, Parent: parentCommands}
+	h.queries = LocalQueries{Auth: trust, Store: store, Parent: parentCommands, Git: git}
 	h.retire = application.TaskRetirement{Store: store, Git: git, CheckUse: platform.CheckCheckoutUse}
 	return h, nil
 }
@@ -83,6 +83,10 @@ func (h *TaskHistoryHost) Apply(ctx context.Context, c ports.Caller, req ports.T
 
 func (h *TaskHistoryHost) TaskHistory(ctx context.Context, c ports.Caller, id ports.TaskID, page ports.InputPage) (ports.TaskHistoryPage, error) {
 	return h.queries.TaskHistory(ctx, c, id, page)
+}
+
+func (h *TaskHistoryHost) TaskGoal(ctx context.Context, c ports.Caller, id ports.TaskID) (ports.TaskGoalView, error) {
+	return h.queries.TaskGoal(ctx, c, id)
 }
 
 func (h *TaskHistoryHost) Retire(ctx context.Context, caller ports.Caller, id ports.TaskID, proof ports.TaskRetirementConfirmation) ([]ports.TaskRetirementItem, error) {

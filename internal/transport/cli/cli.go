@@ -60,6 +60,9 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		_, _ = fmt.Fprintf(opts.Out, "ato %s\n", host.Version)
 		return 0
 	}
+	if argv[0] == "goal" {
+		return runTaskGoal(ctx, opts, argv[1:])
+	}
 	if slices.Contains(historyCommands, argv[0]) {
 		return runTaskHistory(ctx, opts, argv[0], argv[1:])
 	}
@@ -707,7 +710,7 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|watch|status|wait|withdraw|supersede|archive|restore|history|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench in your browser with ato web.")
 	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")

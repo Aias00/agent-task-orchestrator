@@ -109,3 +109,6 @@ list gateway accepts the corresponding `history_view` values `history`,
 the source task and the replacement before a replacement receipt is included.
 Free-text operator reasons are available to the local CLI. Network projections
 omit those reasons and publish only authorized history metadata.
+
+Use [task goals](task-goals.md) to follow an original objective and its
+acceptance evidence across local task continuations.

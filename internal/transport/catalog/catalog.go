@@ -34,6 +34,7 @@ var LocalRoutes = []Route{
 	{"GET", "/v1/tasks/{task_id}/activity", ports.OpActivity},
 	{"GET", "/v1/tasks/{task_id}/activity/stream", ports.OpActivity},
 	{"GET", "/api/v1/tasks/{task_id}/surface", ports.OpTaskSurface},
+	{"GET", "/api/v1/tasks/{task_id}/goal", ports.OpTaskGoal},
 	{"GET", "/api/v1/tasks/{task_id}/diff", ports.OpDiff},
 	{"GET", "/api/v1/tasks/{task_id}/trace", ports.OpTrace},
 	{"GET", "/api/v1/tasks/{task_id}/reviews", ports.OpReviews},
@@ -91,6 +92,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpList:          {ports.OpList, ports.ScopeRead, "List authorized standalone tasks, parents and children.", false, "ato_list"},
 	ports.OpActivity:      {ports.OpActivity, ports.ScopeRead, "Read incremental live activity.", false, "ato_activity"},
 	ports.OpStatus:        {ports.OpStatus, ports.ScopeRead, "Read current task, run, Observer samples, checks, reviewer, STOP and opt-in host Git finalization facts.", false, "ato_status"},
+	ports.OpTaskGoal:      {ports.OpTaskGoal, ports.ScopeRead, "Read the task's authorized goal lineage and evidence coverage.", false, ""},
 	ports.OpTaskSurface:   {ports.OpTaskSurface, ports.ScopeRead, "Read who is waiting, why, the next action, and task input coverage.", false, "ato_task_surface"},
 	ports.OpDiff:          {ports.OpDiff, ports.ScopeRead, "Read bounded task changes.", false, "ato_diff"},
 	ports.OpReviews:       {ports.OpReviews, ports.ScopeRead, "Read paginated review history.", false, "ato_reviews"},
@@ -152,6 +154,9 @@ func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationM
 // ServerOperations combines authority-specific task operations with enabled automation.
 func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
 	ops := Operations(automation)
+	if authority != ports.LocalAuthority {
+		delete(ops, ports.OpTaskGoal)
+	}
 	if authority != ports.ClusterAuthority {
 		delete(ops, ports.OpRepositoryProvision)
 		for op := range WorkerVersionOperations {
