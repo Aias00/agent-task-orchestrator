@@ -571,11 +571,29 @@ func TestPushOnCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub, err = f.repo.PublishRefCAS(t.Context(), f.c)
-	if err == nil || pub.State != ports.EffectRejected || pub.Reason == nil || *pub.Reason != ports.ErrHostPushFailed {
+	if err == nil || pub.State != ports.EffectRejected || pub.Reason == nil || *pub.Reason != ports.ErrLandingRepairRequired {
 		t.Fatalf("non-fast-forward push: %+v %v", pub, err)
 	}
 	head, err = gitText(t.Context(), bare, nil, "rev-parse", "main")
 	if err != nil || head != string(remote) {
 		t.Fatalf("remote changed on rejected push: %s %v", head, err)
+	}
+}
+
+func TestLandingRepairPushClassification(t *testing.T) {
+	ref := "refs/heads/main"
+	for _, status := range []struct {
+		summary string
+		race    bool
+	}{
+		{"[rejected] (non-fast-forward)", true},
+		{"[rejected] (fetch first)", true},
+		{"[remote rejected] (non-fast-forward)", false},
+		{"[remote rejected] (protected branch hook declined)", false},
+		{"[remote failure] (remote failed to report status)", false},
+	} {
+		if got := nonFastForwardPush([]byte("!\t"+ref+":"+ref+"\t"+status.summary+"\n"), ref); got != status.race {
+			t.Errorf("race=%v for %q", got, status.summary)
+		}
 	}
 }

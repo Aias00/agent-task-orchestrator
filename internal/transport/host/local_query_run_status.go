@@ -366,7 +366,7 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			state, push = "completed", "pushed"
 		case ports.EffectRejected:
 			state, push = "blocked", "not_attempted"
-			if h.Reason != nil && *h.Reason == ports.ErrHostPushFailed {
+			if h.Reason != nil && (*h.Reason == ports.ErrHostPushFailed || *h.Reason == ports.ErrLandingRepairRequired) {
 				push = "failed"
 			}
 		}
@@ -386,6 +386,9 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 			if receipt != nil {
 				finalization["push"], finalization["push_state"] = receipt.Push, receipt.Push
 				finalization["target_ref"], finalization["target_commit"] = receipt.Target, receipt.Head
+				if receipt.NonFastForward {
+					finalization["push_rejection"] = "non_fast_forward"
+				}
 			}
 		}
 		document["host_finalization"] = finalization

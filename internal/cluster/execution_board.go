@@ -36,7 +36,10 @@ func (s Service) ReadExecutionBoard(ctx context.Context, caller ports.Caller, q 
 	if !ok || !stored {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	grant := grants.Principals[caller.Principal]
+	grant, err := grants.principalGrant(ctx, caller.Principal)
+	if err != nil {
+		return out, err
+	}
 	if principal, ok := auth.PrincipalFromContext(ctx); ok {
 		// Apply the current HTTP principal's scopes before counting or paging.
 		grant.Scopes = maps.Clone(grant.Scopes)

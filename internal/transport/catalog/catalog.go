@@ -58,6 +58,7 @@ var LocalRoutes = []Route{
 // ClusterRoutes extend the local surface for shared control planes.
 var ClusterRoutes = []Route{
 	{"GET", "/api/v1/nodes", ports.OpNodes},
+	{"POST", "/api/v1/repositories/provision", ports.OpRepositoryProvision},
 	{"POST", "/api/v1/tasks/{task_id}/land", ports.OpLand},
 	{"POST", "/api/v1/tasks/{task_id}/recheck", ports.OpRecheck},
 	{"POST", "/api/v1/tasks/{task_id}/cleanup", ports.OpCleanup},
@@ -116,6 +117,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 }
 
 func init() {
+	LocalOperations[ports.OpRepositoryProvision] = OperationMeta{ports.OpRepositoryProvision, ports.ScopeMaintain, "Provision a managed Git repository for the calling operator.", true, "ato_repository_provision"}
 	LocalOperations[ports.OpBoardNotificationRead] = OperationMeta{ports.OpBoardNotificationRead, ports.ScopeRead, "Read authorized notification routes and deliveries.", false, ""}
 	LocalOperations[ports.OpFeishuAccess] = OperationMeta{ports.OpFeishuAccess, ports.ScopeRead, "Check the current authority for a Feishu task association.", false, ""}
 	LocalOperations[ports.OpBoardNotificationRoute] = OperationMeta{ports.OpBoardNotificationRoute, ports.ScopeRead, "Create and revoke explicitly authorized notification subscriptions.", true, ""}
@@ -125,21 +127,22 @@ func init() {
 
 // Mutations lists operations with durable idempotency keys on the network.
 var Mutations = map[ports.Operation]bool{
-	ports.OpLand:         true,
-	ports.OpRecheck:      true,
-	ports.OpCleanup:      true,
-	ports.OpAsk:          true,
-	ports.OpSetReviewer:  true,
-	ports.OpRuntimeDrain: true,
-	ports.OpSubmit:       true,
-	ports.OpResume:       true,
-	ports.OpRecover:      true,
-	ports.OpStop:         true,
-	ports.OpAnswer:       true,
-	ports.OpAccept:       true,
-	ports.OpResolve:      true,
-	ports.OpInputAdd:     true,
-	ports.OpReceiptAck:   true,
+	ports.OpRepositoryProvision: true,
+	ports.OpLand:                true,
+	ports.OpRecheck:             true,
+	ports.OpCleanup:             true,
+	ports.OpAsk:                 true,
+	ports.OpSetReviewer:         true,
+	ports.OpRuntimeDrain:        true,
+	ports.OpSubmit:              true,
+	ports.OpResume:              true,
+	ports.OpRecover:             true,
+	ports.OpStop:                true,
+	ports.OpAnswer:              true,
+	ports.OpAccept:              true,
+	ports.OpResolve:             true,
+	ports.OpInputAdd:            true,
+	ports.OpReceiptAck:          true,
 }
 
 func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationMeta {
@@ -149,6 +152,9 @@ func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationM
 // ServerOperations combines authority-specific task operations with enabled automation.
 func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
 	ops := Operations(automation)
+	if authority != ports.ClusterAuthority {
+		delete(ops, ports.OpRepositoryProvision)
+	}
 	if !automation {
 		delete(ops, ports.OpProjectResourceContent)
 	}

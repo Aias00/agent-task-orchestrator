@@ -176,6 +176,15 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			key = &kk
 		}
 		return g.Backend.Commands.SetDrain(ctx, caller, ports.DrainRequest{Key: key, Mode: mode})
+	case ports.OpRepositoryProvision:
+		provisioner, ok := g.Backend.Commands.(interface {
+			ProvisionRepository(context.Context, ports.Caller, ports.RepositoryProvision) (ports.RepositoryRegistration, error)
+		})
+		if !ok {
+			return nil, missing("RepositoryProvision")
+		}
+		q := ports.RepositoryProvision{Node: ports.NodeID(args["node"].(string)), Remote: args["remote"].(string), Key: ports.RequestKey(args["request_id"].(string))}
+		return provisioner.ProvisionRepository(ctx, caller, q)
 	case ports.OpRepositories:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")

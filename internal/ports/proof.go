@@ -496,9 +496,10 @@ type GitCandidate struct {
 }
 
 type LandingReceipt struct {
-	Target string `json:"target_ref"`
-	Head   GitOID `json:"target_commit"`
-	Push   string `json:"push,omitempty"`
+	Target         string `json:"target_ref"`
+	Head           GitOID `json:"target_commit"`
+	Push           string `json:"push,omitempty"`
+	NonFastForward bool   `json:"non_fast_forward,omitempty"`
 }
 
 type GitPublication struct {

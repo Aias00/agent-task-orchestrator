@@ -72,8 +72,15 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, retaine
 	if err != nil {
 		return out, err
 	}
+	baselineWorktree := wt
+	if spec.Contract.CommitOnCompletion {
+		baselineWorktree, err = r.landingBaseline(wt)
+		if err != nil {
+			return out, err
+		}
+	}
 	root := wt.Path
-	revs := []string{string(wt.Base)}
+	revs := []string{string(baselineWorktree.Base)}
 	_, statErr := os.Lstat(root)
 	removed := retained != nil || errors.Is(statErr, os.ErrNotExist)
 	if removed {
@@ -133,7 +140,7 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, retaine
 			}
 		}
 		if len(direct) > 0 {
-			raw, err := git(ctx, root, env, nil, "ls-tree", "-rz", "--full-tree", string(wt.Base))
+			raw, err := git(ctx, root, env, nil, "ls-tree", "-rz", "--full-tree", string(baselineWorktree.Base))
 			if err != nil {
 				return out, err
 			}
@@ -259,7 +266,7 @@ func (r *Repository) collectDiff(ctx context.Context, wt ports.Worktree, retaine
 		}
 	}
 	if !removed && spec.Contract.CommitOnCompletion {
-		product, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+		product, err := rawSnapshot(ctx, baselineWorktree, spec.SharedEnvironmentLinks, false, nil)
 		if err != nil {
 			return out, err
 		}

@@ -69,12 +69,20 @@ func GuardrailViolations(rules ports.Guardrails, rows []ports.DiffFile) []Guardr
 }
 
 func commitTree(ctx context.Context, wt string, env []string, tree, parent ports.GitOID, msg string, deterministic bool) (ports.GitOID, error) {
+	return commitTreeParents(ctx, wt, env, tree, []ports.GitOID{parent}, msg, deterministic)
+}
+
+func commitTreeParents(ctx context.Context, wt string, env []string, tree ports.GitOID, parents []ports.GitOID, msg string, deterministic bool) (ports.GitOID, error) {
 	env = append(append([]string(nil), env...), "GIT_AUTHOR_NAME=ATO Host", "GIT_AUTHOR_EMAIL=ato-host@local",
 		"GIT_COMMITTER_NAME=ATO Host", "GIT_COMMITTER_EMAIL=ato-host@local")
 	if deterministic {
 		env = append(env, "GIT_AUTHOR_DATE=2000-01-01T00:00:00+00:00", "GIT_COMMITTER_DATE=2000-01-01T00:00:00+00:00")
 	}
-	commit, err := gitText(ctx, wt, env, "-c", "commit.gpgsign=false", "commit-tree", string(tree), "-p", string(parent), "-m", msg)
+	args := []string{"-c", "commit.gpgsign=false", "commit-tree", string(tree)}
+	for _, parent := range parents {
+		args = append(args, "-p", string(parent))
+	}
+	commit, err := gitText(ctx, wt, env, append(args, "-m", msg)...)
 	return ports.GitOID(commit), err
 }
 
@@ -96,17 +104,28 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	}
 	if c.Run.Task.ID != wt.Task.ID || c.Run.Task.Repository.Key != wt.Task.Repository.Key || c.Run.RunID == "" ||
 		c.Product.Base != wt.Base || c.Product.Branch != wt.Ref || c.Product.Run.RunID != c.Run.RunID ||
-		(c.Expected != "" && c.Expected != wt.Base) || (c.Ref != "" && c.Ref != branchRef(taskID(wt.Task))) {
+		(c.Ref != "" && c.Ref != branchRef(taskID(wt.Task))) {
 		return c, failure(ports.ErrBindingChanged, "candidate, task and verified product differ")
 	}
 	observed, err := r.branchHead(ctx, wt)
 	if err != nil {
 		return c, err
 	}
-	if observed != wt.Base {
+	plan, err := r.readLandingRepair(wt, activeLandingRepair)
+	if err != nil {
+		return c, err
+	}
+	expected := wt.Base
+	if plan != nil {
+		expected = plan.TaskHead
+		if err = r.RequireLandingResolution(ctx, wt); err != nil {
+			return c, err
+		}
+	}
+	if observed != expected || c.Expected != "" && c.Expected != expected {
 		return c, failure(ports.ErrHostGitConflict, "task branch differs from the frozen base")
 	}
-	evidence, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+	evidence, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
 	if err != nil {
 		return c, err
 	}
@@ -116,7 +135,7 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	if len(GuardrailViolations(spec.Guardrails, delta(evidence.baseline, evidence.entries))) != 0 {
 		return c, failure(ports.ErrGuardrailViolation, "raw product violates frozen guardrails")
 	}
-	written, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, evidence.entries)
+	written, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, true, evidence.entries)
 	if err != nil {
 		return c, err
 	}
@@ -127,25 +146,28 @@ func (r *Repository) PrepareCommit(ctx context.Context, wt ports.Worktree, c por
 	if err != nil {
 		return c, err
 	}
-	commit := wt.Base
-	if !maps.Equal(written.baseline, written.entries) {
+	commit := expected
+	if plan != nil && plan.Round > 0 || !maps.Equal(written.baseline, written.entries) {
 		msg := completionMessage(taskID(wt.Task), c.Run.RunID, c.Product.ID) + "\n" + landingTrailer
-		commit, err = commitTree(ctx, wt.Path, written.env, tree, wt.Base, msg, true)
+		commit, err = commitTree(ctx, wt.Path, written.env, tree, expected, msg, true)
 		if err != nil {
 			return c, err
 		}
 	}
-	c.Ref, c.Expected, c.Tree, c.Commit = branchRef(taskID(wt.Task)), wt.Base, tree, commit
+	c.Ref, c.Expected, c.Tree, c.Commit = branchRef(taskID(wt.Task)), expected, tree, commit
+	if err == nil && plan != nil {
+		err = r.writeLandingRepair(wt, string(c.Commit)+".repair", *plan)
+	}
 	return c, nil
 }
 
 func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports.Worktree, ports.FrozenSpec, error) {
 	task := c.Run.Task
-	wt, err := r.ExpectedWorktree(task, c.Expected)
+	wt, err := r.ExpectedWorktree(task, c.Product.Base)
 	if err != nil {
 		return wt, ports.FrozenSpec{}, err
 	}
-	if c.Ref != branchRef(taskID(task)) || c.Product.Base != c.Expected || c.Product.Branch != wt.Ref || c.Product.Run.RunID != c.Run.RunID ||
+	if c.Ref != branchRef(taskID(task)) || c.Product.Branch != wt.Ref || c.Product.Run.RunID != c.Run.RunID ||
 		c.Run.RunID == "" || !oidPattern.MatchString(string(c.Commit)) || !oidPattern.MatchString(string(c.Tree)) {
 		return wt, ports.FrozenSpec{}, failure(ports.ErrInvalidEvidence, "invalid publication candidate binding")
 	}
@@ -161,6 +183,26 @@ func (r *Repository) candidate(ctx context.Context, c ports.GitCandidate) (ports
 	}
 	if spec.Repo.Root != wt.Task.Repository.Root {
 		return wt, spec, failure(ports.ErrBindingChanged, "primary checkout differs from the frozen repository")
+	}
+	active, err := r.readLandingRepair(wt, activeLandingRepair)
+	if err != nil {
+		return wt, spec, err
+	}
+	plan, err := r.candidateLandingRepair(wt, c)
+	if err != nil {
+		return wt, spec, err
+	}
+	if active != nil && (plan == nil || !active.Applied || active.Target != plan.Target || active.Ref != plan.Ref ||
+		active.Local != plan.Local || active.Remote != plan.Remote || active.Origin != plan.Origin || active.Round != plan.Round || active.TaskHead != c.Expected) {
+		return wt, spec, failure(ports.ErrInvalidEvidence, "publication candidate differs from the active repair witness")
+	}
+	if c.Expected != c.Product.Base {
+		if plan == nil || plan.TaskHead != c.Expected || plan.Round == 0 {
+			return wt, spec, failure(ports.ErrInvalidEvidence, "verified repair does not own the expected task ref")
+		}
+		if descends, err := ancestor(ctx, wt.Path, c.Product.Base, c.Expected); err != nil || !descends {
+			return wt, spec, failure(ports.ErrInvalidEvidence, "repair task ref does not descend from the frozen base")
+		}
 	}
 	fields, err := gitText(ctx, wt.Path, nil, "rev-list", "--parents", "-n", "1", string(c.Commit))
 	parts := strings.Fields(fields)
@@ -230,6 +272,9 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 			}
 			if pub.Landing.Push == "failed" {
 				code := ports.ErrHostPushFailed
+				if pub.Landing.NonFastForward {
+					code = ports.ErrLandingRepairRequired
+				}
 				pub.State, pub.Reason = ports.EffectRejected, &code
 				return pub, failure(code, "the publication push failed")
 			}
@@ -271,7 +316,7 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 		return pub, failure(code, "task branch moved outside the publication intent")
 	}
 	verify := func() error {
-		snapshot, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+		snapshot, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
 		if err != nil {
 			return err
 		}
@@ -331,7 +376,7 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 		}
 		if err := r.landProduct(ctx, wt, c, spec.Guardrails, false, check); err != nil {
 			var api *ports.APIError
-			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation) {
+			if errors.As(err, &api) && (api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrGuardrailViolation || api.Code == ports.ErrLandingRepairRequired) {
 				pub.State, pub.Reason = ports.EffectRejected, &api.Code
 			}
 			return pub, err
@@ -351,6 +396,9 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 		if err != nil {
 			if ctx.Err() == nil && receipt.Push == "failed" {
 				code := ports.ErrHostPushFailed
+				if receipt.NonFastForward {
+					code = ports.ErrLandingRepairRequired
+				}
 				pub.State, pub.Reason = ports.EffectRejected, &code
 			}
 			return pub, err
@@ -379,7 +427,7 @@ func (r *Repository) RetainProduct(ctx context.Context, wt ports.Worktree, expec
 		if err != nil {
 			return product, err
 		}
-		raw, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+		raw, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
 		if err != nil {
 			return product, err
 		}

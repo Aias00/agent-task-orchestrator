@@ -32,7 +32,7 @@ func RemoteDeliveryOrigin(ctx context.Context, repo ports.Repository) (ports.SHA
 		return "", nil, err
 	}
 	dir := string(repo.Key)
-	fingerprint := contract.SHA256([]byte(dir + "\x00" + repo.Root + "\x00" + protocol + "\x00" + address))
+	fingerprint := landingOrigin(repo, address, protocol)
 	return fingerprint, func(ctx context.Context, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
 		return observeRemoteDelivery(ctx, filepath.Join(dir, "objects"), address, protocol, source, ref)
 	}, nil

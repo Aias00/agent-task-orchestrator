@@ -353,6 +353,16 @@ func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) er
 		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=$1::jsonb,observed_at=clock_timestamp(),status=$2,
 			reserved=CASE WHEN $3 THEN false ELSE reserved END,error=$4,input_publish_run=CASE WHEN $5 THEN NULL ELSE input_publish_run END,
 			updated_at=clock_timestamp() WHERE task_id=$6`, string(doc), status, release, w.Fault, clear, t.Task.ID)
+		if e == nil && release && clear && t.Desired == "run" && snapshot.Status == "blocked" &&
+			snapshot.Reason != nil && *snapshot.Reason == ports.ErrLandingRepairRequired && t.Spec.Contract.CommitOnCompletion {
+			queued, err := s.queueLandingRepair(ctx, tx, t, *snapshot.Execution.Run)
+			if err != nil {
+				return err
+			}
+			if queued {
+				status = "queued"
+			}
+		}
 		var previous observed
 		_ = json.Unmarshal(t.snapshot, &previous)
 		if e == nil && (status != t.Status || !record.Equal(previous.Execution.Run, snapshot.Execution.Run) ||
@@ -575,21 +585,22 @@ func (s *Store) RecordNodeHeartbeat(ctx context.Context, o ports.NodeObservation
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		var instance *ports.InstanceID
 		var repos []ports.RepoAlias
-		var bound bool
-		e := tx.QueryRow(ctx, `SELECT instance_id,repositories,binding IS NOT NULL FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE`, o.Binding.Node).Scan(&instance, &repos, &bound)
+		var bindings map[ports.RepoAlias]nodeRepository
+		e := tx.QueryRow(ctx, `SELECT instance_id,repositories,binding FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE`, o.Binding.Node).Scan(&instance, &repos, &bindings)
 		if e != nil {
 			return e
 		}
-		if !bound || instance == nil || *instance != o.Binding.Instance || !sameAliases(repos, o.Repositories) {
+		if bindings == nil || instance == nil || *instance != o.Binding.Instance || !sameAliases(repos, o.Repositories) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		addManagedAliases(&o, bindings)
 		return s.saveHeartbeat(ctx, tx, o)
 	})
 }
 
 func (s *Store) NodeInventory(ctx context.Context) (out []ports.NodeObservation, err error) {
 	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
-		rows, e := tx.Query(ctx, `SELECT n.node_id,n.instance_id,n.heartbeat,n.capacity,n.repositories,n.capabilities,
+		rows, e := tx.Query(ctx, `SELECT n.node_id,n.instance_id,n.heartbeat,n.capacity,n.repositories,n.capabilities,n.binding,
 			coalesce(n.heartbeat>clock_timestamp()-interval '90 seconds',false),
 			(SELECT count(*) FROM ato_cluster.tasks t WHERE t.node_id=n.node_id AND t.reserved)+
 			(SELECT count(*) FROM ato_cluster.workflow_slots w WHERE w.node_id=n.node_id) FROM ato_cluster.nodes n ORDER BY n.node_id`)
@@ -599,11 +610,16 @@ func (s *Store) NodeInventory(ctx context.Context) (out []ports.NodeObservation,
 		out, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.NodeObservation, error) {
 			o := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: s.Cluster}, State: ports.ObservationUnknown}
 			var instance *ports.InstanceID
-			var raw json.RawMessage
-			e := row.Scan(&o.Binding.Node, &instance, &o.Heartbeat, &o.Capacity, &o.Repositories, &raw, &o.Current, &o.Reservations)
+			var raw, repositories json.RawMessage
+			e := row.Scan(&o.Binding.Node, &instance, &o.Heartbeat, &o.Capacity, &o.Repositories, &raw, &repositories, &o.Current, &o.Reservations)
 			if e != nil {
 				return o, e
 			}
+			var bindings map[ports.RepoAlias]nodeRepository
+			if len(repositories) > 0 && json.Unmarshal(repositories, &bindings) != nil {
+				return o, record.Error(ports.ErrStateCorrupt)
+			}
+			addManagedAliases(&o, bindings)
 			o.ObservedAt = o.Heartbeat
 			if instance != nil {
 				o.Binding.Instance = *instance
@@ -752,22 +768,23 @@ func (s *Store) verifyHostCheckSite(ctx context.Context, tx pgx.Tx, source, site
 	}
 	var instance, sourceInstance *ports.InstanceID
 	var repos record.Object
-	var allowed bool
 	var token ports.SHA256
 	err = tx.QueryRow(ctx, `SELECT n.instance_id,src.instance_id,n.binding,
-			COALESCE(m.policy->'principals'->$3::text->'grants'->$1::text ? $2::text,false),
 			COALESCE(m.policy->'nodes'->$1::text->>'token_sha256','')
 			FROM ato_cluster.nodes n CROSS JOIN ato_cluster.meta m
-			JOIN ato_cluster.nodes src ON src.node_id=$4
+			JOIN ato_cluster.nodes src ON src.node_id=$2
 			WHERE n.node_id=$1 AND m.singleton`,
-		site.Node, alias, owner, source.Node).Scan(&instance, &sourceInstance, &repos, &allowed, &token)
+		site.Node, source.Node).Scan(&instance, &sourceInstance, &repos, &token)
 	if err != nil {
 		return repo, err
 	}
 	if instance == nil || *instance != site.Instance || sourceInstance == nil || *sourceInstance != source.Instance {
 		return repo, record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	if !allowed || s.NodeTokenSHA != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
+	if err := requireParentGrant(ctx, tx, owner, site.Node, alias); err != nil {
+		return repo, err
+	}
+	if s.NodeTokenSHA != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.NodeTokenSHA)) != 1 {
 		return repo, record.Error(ports.ErrForbidden)
 	}
 	current := record.Get[nodeRepository](repos, string(alias))

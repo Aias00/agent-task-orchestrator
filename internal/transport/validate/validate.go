@@ -163,6 +163,22 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if len(out) != 0 {
 			return nil, usage()
 		}
+	case ports.OpRepositoryProvision:
+		if !cluster {
+			return nil, contract.Error(ports.ErrNotFound, nil)
+		}
+		raw, err := contract.Encode(out)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = contract.ValidateArguments(op, raw, true); err != nil {
+			return nil, err
+		}
+		remote, err := contract.ManagedRemote(out["remote"].(string))
+		if err != nil {
+			return nil, err
+		}
+		out["remote"] = remote
 	case ports.OpRepositories:
 		if len(out) != 0 {
 			return nil, usage()

@@ -139,11 +139,16 @@ func removeSyncFile(path string) error {
 }
 
 func (f checkoutIndex) sync(ctx context.Context, root string, env []string, t *landingTarget, head ports.GitOID, check func(context.Context) error) error {
-	parentText, err := gitText(ctx, root, env, "rev-parse", string(t.witness)+"^")
-	if err != nil {
-		return err
+	parent := t.syncBase
+	if parent == "" {
+		parentText, err := gitText(ctx, root, env, "rev-parse", string(t.witness)+"^")
+		if err != nil {
+			return err
+		}
+		parent = ports.GitOID(parentText)
+	} else if yes, err := ancestor(ctx, root, parent, t.witness); err != nil || !yes {
+		return failure(ports.ErrInvalidEvidence, "repair landing does not descend from the checkout sync base")
 	}
-	parent := ports.GitOID(parentText)
 	if t.pending != t.witness && t.pending != parent {
 		return failure(ports.ErrInvalidEvidence, "checkout sync marker differs from the landing and its parent")
 	}

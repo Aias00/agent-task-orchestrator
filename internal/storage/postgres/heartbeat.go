@@ -15,8 +15,10 @@ import (
 )
 
 type nodeRepository struct {
-	Root string        `json:"root"`
-	Key  ports.RepoKey `json:"key"`
+	Root   string            `json:"root"`
+	Key    ports.RepoKey     `json:"key"`
+	Owner  ports.PrincipalID `json:"owner,omitempty"`
+	Remote string            `json:"remote,omitempty"`
 }
 
 // BindNodeHeartbeat pins a new node after the authenticated runtime supplies
@@ -34,10 +36,6 @@ func (s *Store) BindNodeHeartbeat(ctx context.Context, o ports.NodeObservation, 
 			return record.Error(ports.ErrInvalidRepo)
 		}
 		fields[repo.Alias] = nodeRepository{Root: repo.Root, Key: repo.Key}
-	}
-	doc, e := record.JSON(fields)
-	if e != nil {
-		return e
 	}
 	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
 		var prior *ports.InstanceID
@@ -65,20 +63,51 @@ func (s *Store) BindNodeHeartbeat(ctx context.Context, o ports.NodeObservation, 
 			}
 		}
 		if len(binding) > 0 && string(binding) != "null" {
-			var same bool
-			if e = tx.QueryRow(ctx, "SELECT $1::jsonb=$2::jsonb", string(binding), doc).Scan(&same); e != nil {
-				return e
+			var pinned map[ports.RepoAlias]nodeRepository
+			if e = json.Unmarshal(binding, &pinned); e != nil {
+				return record.Error(ports.ErrStateCorrupt)
 			}
-			if !same {
+			for alias, repo := range pinned {
+				current, configured := fields[alias]
+				if repo.Owner == "" {
+					if !configured || current != repo {
+						return record.Error(ports.ErrBindingChanged)
+					}
+				} else {
+					if configured {
+						return record.Error(ports.ErrBindingChanged)
+					}
+					fields[alias] = repo
+				}
+			}
+			if len(fields) != len(pinned) {
 				return record.Error(ports.ErrBindingChanged)
 			}
+		}
+		doc, e := record.JSON(fields)
+		if e != nil {
+			return e
 		}
 		if e = changed(ctx, tx, ports.ErrBindingChanged, "UPDATE ato_cluster.nodes SET binding=$1::jsonb,instance_id=$2 WHERE node_id=$3",
 			doc, o.Binding.Instance, o.Binding.Node); e != nil {
 			return e
 		}
+		addManagedAliases(&o, fields)
 		return s.saveHeartbeat(ctx, tx, o)
 	})
+}
+
+func addManagedAliases(o *ports.NodeObservation, bindings map[ports.RepoAlias]nodeRepository) {
+	var managed []ports.RepoAlias
+	for alias, repo := range bindings {
+		if repo.Owner != "" {
+			managed = append(managed, alias)
+		}
+	}
+	if len(managed) > 0 {
+		o.Repositories = slices.Concat(o.Repositories, managed)
+		slices.Sort(o.Repositories)
+	}
 }
 
 func sameAliases(a, b []ports.RepoAlias) bool {

@@ -85,7 +85,7 @@ func (r *Repository) ExportArtifactWithEvidence(ctx context.Context, wt ports.Wo
 	args := []string{"diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
 	var target ports.GitOID
 	if spec.Contract.CommitOnCompletion {
-		raw, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, nil)
+		raw, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, true, nil)
 		if err != nil {
 			return manifest, err
 		}

@@ -486,7 +486,7 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			return err
 		}
 		kind := ports.RunResume
-		if t.HostGit != nil {
+		if t.HostGit != nil && (t.HostGit.Reason == nil || *t.HostGit.Reason != ports.ErrLandingRepairRequired) {
 			if t.HostGit.State == ports.EffectApplied || a.Executor == nil {
 				return api(ports.ErrNotResumable)
 			}

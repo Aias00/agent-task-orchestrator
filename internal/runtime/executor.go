@@ -179,7 +179,10 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		if record.Executor == nil || *record.Executor != identity {
 			return invalid(ports.ErrBindingChanged)
 		}
-		return x.publish(ctx)
+		if err := x.publish(ctx); err != nil {
+			return err
+		}
+		return e.continueLanding(ctx, binding.Task, binding.RunID, lease.Release)
 	}
 	kind := "task_submitted"
 	if p.Kind == ports.RunResume {
@@ -199,6 +202,9 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 				return err
 			}
 			return x.launchHostContinuation(ctx)
+		}
+		if x.stage == "host_finalization" {
+			return e.continueLanding(ctx, x.binding.Task, x.binding.RunID, lease.Release)
 		}
 		return nil
 	}
@@ -241,6 +247,10 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	var format *reviewFormatError
 	if errors.As(err, &format) && format.detail != "" {
 		guidance = format.detail
+	}
+	var api *ports.APIError
+	if errors.As(err, &api) && api.Code == ports.ErrLandingRepairBlocked {
+		guidance = api.Message
 	}
 	return x.block(ctx, codeOf(err, ports.ErrInternal), guidance)
 }
@@ -536,6 +546,13 @@ func (r *execution) drive(ctx context.Context) error {
 	}
 	track.progress()
 	var feedback string
+	repairing, err := r.landingRepair(ctx, false)
+	if err != nil {
+		return err
+	}
+	if repairing {
+		feedback = landingRepairFeedback
+	}
 	var previous []ports.Finding
 	if r.reviewBudget > 0 {
 		p := r.task.Product
@@ -589,6 +606,9 @@ func (r *execution) drive(ctx context.Context) error {
 			case ports.WorkerNeedsInput:
 				return r.question(ctx, w)
 			case ports.WorkerBlocked:
+				if repairing {
+					return r.block(ctx, ports.ErrLandingRepairBlocked, r.text(w.NextStep, 2000))
+				}
 				if !w.Reported || len(w.AcceptanceSuggestions) == 0 || w.ExitCode != nil && *w.ExitCode != 0 {
 					return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
 				}
@@ -644,6 +664,16 @@ func (r *execution) drive(ctx context.Context) error {
 			continue
 		}
 		track.passed("guardrail")
+		if repair, err := r.landingRepair(ctx, true); err != nil {
+			return err
+		} else if repair {
+			repairing, feedback = true, landingRepairFeedback
+			r.product = nil
+			continue
+		}
+		if err := r.requireLandingResolution(ctx); err != nil {
+			return err
+		}
 		r.hostCheckReceipt = 0
 		if handled, err := r.handoffChecks(ctx, p); handled || err != nil {
 			return err
@@ -724,6 +754,16 @@ func (r *execution) drive(ctx context.Context) error {
 			return err
 		}
 		if r.task.Spec.Contract.CommitOnCompletion && (r.prep.Kind != ports.RunRecheck || r.unpublishedVerificationRecovery()) {
+			if repair, err := r.landingRepair(ctx, true); err != nil {
+				return err
+			} else if repair {
+				repairing, feedback = true, landingRepairFeedback
+				r.product = nil
+				continue
+			}
+			if err := r.requireLandingResolution(ctx); err != nil {
+				return err
+			}
 			reason := ports.ErrHostFinalizationPending
 			r.stage = "host_finalization"
 			if err = r.settle(ctx, "blocked", &reason, "Resume to reconcile host Git finalization.", nil); err != nil {

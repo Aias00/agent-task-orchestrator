@@ -292,12 +292,12 @@ type rawProduct struct {
 }
 
 func rawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries) (rawProduct, error) {
-	return collectRawSnapshot(ctx, wt, links, write, expected, "")
+	return collectRawSnapshot(ctx, wt, links, write, expected, "", wt.Base)
 }
 
 // A verified attemptGitDir enables the bounded attempt snapshot and identifies
 // the worktree's private modules directory.
-func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries, attemptGitDir string) (rawProduct, error) {
+func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, write bool, expected entries, attemptGitDir string, baseline ports.GitOID) (rawProduct, error) {
 	var p rawProduct
 	var changedBytes int
 	var fileLimit int64 = -1
@@ -310,7 +310,7 @@ func collectRawSnapshot(ctx context.Context, wt ports.Worktree, links []string, 
 		return p, err
 	}
 	p.env = env
-	raw, err := git(ctx, wt.Path, env, nil, "ls-tree", "-rz", "--full-tree", string(wt.Base))
+	raw, err := git(ctx, wt.Path, env, nil, "ls-tree", "-rz", "--full-tree", string(baseline))
 	if err != nil {
 		return p, err
 	}
@@ -665,7 +665,7 @@ func (r *Repository) Snapshot(ctx context.Context, wt ports.Worktree) (ports.Pro
 	}
 	product := ports.Product{Base: wt.Base, Branch: wt.Ref}
 	if spec.Contract.CommitOnCompletion {
-		raw, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+		raw, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
 		product.ID = raw.id
 		return product, err
 	}
@@ -689,7 +689,7 @@ func (r *Repository) ObserveHostCheckCandidate(ctx context.Context, wt ports.Wor
 	if err != nil {
 		return ports.HostCheckCandidate{}, err
 	}
-	raw, err := rawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
+	raw, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
 	if err != nil {
 		return ports.HostCheckCandidate{}, err
 	}

@@ -40,11 +40,11 @@ func (r *Repository) AttemptSnapshot(ctx context.Context, wt ports.Worktree, end
 			return out, err
 		}
 	}
-	before, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil, gitDir)
+	before, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, false, nil, gitDir, wt.Base)
 	if err != nil {
 		return out, err
 	}
-	captured, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, before.entries, gitDir)
+	captured, err := collectRawSnapshot(ctx, wt, spec.SharedEnvironmentLinks, true, before.entries, gitDir, wt.Base)
 	if err != nil {
 		return out, err
 	}

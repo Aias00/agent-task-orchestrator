@@ -411,6 +411,8 @@ func (h RPCHandler) dispatch(ctx context.Context, b ports.NodeBinding, r rpcRequ
 			return nil, err
 		}
 		return n.Health(ctx, b)
+	case "repository_provision":
+		return invoke(ctx, b, r, n.ProvisionRepository)
 	case "validate":
 		return invoke(ctx, b, r, n.Validate)
 	case "apply":
@@ -670,4 +672,8 @@ func (c RPCClient) HostCheck(ctx context.Context, b ports.NodeBinding, req hostC
 		return callRPC[hostCheckResponse](c, ctx, b, rpcFencedHostCheck, req)
 	}
 	return callRPC[hostCheckResponse](c, ctx, b, "host_check", req)
+}
+
+func (c RPCClient) ProvisionRepository(ctx context.Context, b ports.NodeBinding, q ports.ManagedRepository) (ports.Repository, error) {
+	return callRPC[ports.Repository](c, ctx, b, "repository_provision", q)
 }

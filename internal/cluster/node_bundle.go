@@ -149,7 +149,8 @@ func (n *Node) withBundle(ctx context.Context, identity ports.NodeBinding, r por
 			return invalidBundle()
 		}
 		repo := fenced.Definition.NodeRepositories[site]
-		if n.Repositories[repo.Alias] != repo {
+		localRepo, lookupErr := n.lookupRepository(ctx, repo.Alias)
+		if lookupErr != nil || localRepo != repo {
 			return contract.Error(ports.ErrBindingChanged, nil)
 		}
 		return fn(repo, *verified)

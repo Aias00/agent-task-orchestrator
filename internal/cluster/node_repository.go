@@ -104,7 +104,7 @@ func (p AutoFetchPolicy) ObserveRepository(ctx context.Context, repo ports.Repos
 }
 
 func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecNormalization, normalize func(context.Context, ports.SpecNormalization) (T, error)) (T, error) {
-	if request.Source.Node != nil && n.AutoFetch.enabled(request.Source.RepoAlias) {
+	if request.Source.Node != nil && n.autoFetchPolicy(request.Source.RepoAlias).enabled(request.Source.RepoAlias) {
 		source, err := contract.ResolveNodeSource(request.Source, func(ref string) ports.GitOID {
 			if oid := ports.GitOID(ref); contract.ValidOID(oid) && commitAt(ctx, request.Repository, ref) == oid {
 				return oid
@@ -121,7 +121,7 @@ func normalizeWithFetch[T any](ctx context.Context, n *Node, request ports.SpecN
 }
 
 func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref string) ports.GitOID {
-	ctx, cancel := context.WithTimeout(ctx, n.AutoFetch.timeout())
+	ctx, cancel := context.WithTimeout(ctx, n.autoFetchPolicy(repo.Alias).timeout())
 	defer cancel()
 	lock, _ := n.fetchLocks.LoadOrStore(repo.Key, make(chan struct{}, 1))
 	slot := lock.(chan struct{})
@@ -139,12 +139,17 @@ func (n *Node) fetchNodeBase(ctx context.Context, repo ports.Repository, ref str
 	if contract.ValidOID(oid) && commitAt(ctx, repo, ref) == oid {
 		return oid
 	}
-	remote := n.AutoFetch.remote()
+	remote := n.autoFetchPolicy(repo.Alias).remote()
 	// An unknown remote argument to fetch can be interpreted as a local path.
 	if url, err := bundleGitText(ctx, repo.Root, "--git-dir="+string(repo.Key), "config", "--get", "remote."+remote+".url"); err != nil || url == "" {
 		return ""
 	}
-	fetched := gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
+	var fetched ports.GitOID
+	if _, configured := n.Repositories[repo.Alias]; configured {
+		fetched = gitops.FetchNodeBase(ctx, repo, remote, ref, platform.Executor{})
+	} else {
+		fetched = gitops.FetchManagedNodeBase(ctx, repo, ref, platform.Executor{})
+	}
 	if fetched == "" {
 		return ""
 	}

@@ -67,6 +67,8 @@ var errorDescriptions = map[ports.ErrorCode]errorDescription{
 	ports.ErrHostFinalizationPending:     {4, "The verified product is waiting for host Git finalization."},
 	ports.ErrHostGitScopeUnsupported:     {4, "Host Git finalization is available for standalone tasks only."},
 	ports.ErrHostGitConflict:             {4, "The task ref differs from the frozen base and the verified candidate."},
+	ports.ErrLandingRepairRequired:       {4, "The Git target moved or conflicts with the verified candidate. A fresh checked product is required."},
+	ports.ErrLandingRepairBlocked:        {4, "The landing conflict requires operator review."},
 	ports.ErrHostPushFailed:              {4, "The target branch landed locally. The push to origin was unsuccessful."},
 	ports.ErrHostGitFailed:               {4, "Host Git finalization could not publish the verified product."},
 	ports.ErrProviderExecutableMismatch:  {4, "The executable belongs to a different provider."},

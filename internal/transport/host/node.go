@@ -19,13 +19,14 @@ import (
 )
 
 type NodeConfig struct {
-	AutoFetch cluster.AutoFetchPolicy
-	ID        ports.NodeID
-	Token     string
-	Capacity  int
-	Authority *postgres.Store // Direct PostgreSQL mode.
-	Backend   cluster.NodeAuthorityBackend
-	Boundary  auth.Config
+	AutoFetch   cluster.AutoFetchPolicy
+	ManagedRoot string
+	ID          ports.NodeID
+	Token       string
+	Capacity    int
+	Authority   *postgres.Store // Direct PostgreSQL mode.
+	Backend     cluster.NodeAuthorityBackend
+	Boundary    auth.Config
 }
 
 type postgresNodeAuthority struct{ *postgres.Store }
@@ -141,7 +142,7 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 		LegacyArtifactsDir: filepath.Join(filepath.Dir(layout.NodeJournalDB), "artifacts"),
 		Bundles: cluster.Bundles{Directory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "bundles"),
 			LegacyDirectory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "workflow-bundles"), Locks: platform.Locks{}},
-		Codec: codec, Repositories: c.Boundary.Repositories, AutoFetch: c.AutoFetch,
+		Codec: codec, Repositories: c.Boundary.Repositories, AutoFetch: c.AutoFetch, ManagedRoot: c.ManagedRoot,
 		Observe: func(ctx context.Context, b ports.NodeBinding) (ports.NodeObservation, error) {
 			return observation(b).Observe(ctx)
 		},

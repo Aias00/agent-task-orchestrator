@@ -48,6 +48,42 @@ Use `ato cluster validate` and `ato cluster submit` for the shared cluster, plus
 `ato cluster status/list/stop/resume/inbox/answer/accept/resolve/evidence`.
 [Parent submissions and control examples](parent-child-tasks.md) cover both backends.
 
+
+### Managed cluster repositories
+
+To let an operator register repositories, create a private directory owned by
+the execution node's service account. Set `managed_repository_root` to its
+canonical absolute path in the node configuration. Keep this directory separate
+from configured checkouts. On the controller, give the principal the
+`maintain` scope and set `managed_repository_nodes` to the exact node IDs
+where that principal may provision. The `control` and `read` scopes still
+govern task submission and reads. Apply controller policy changes with the
+existing `ato cluster configure` flow. An empty static repository list grants
+access to zero static repositories.
+
+```sh
+ato cluster repository-provision --config controller.json --node edge \
+  --remote https://git.example.invalid/team/repo.git --request-id register-team-repo
+```
+
+Set `ATO_REPO_ALIAS` to the returned `alias` and use it in the task spec.
+
+```sh
+ato cluster validate --config controller.json --node edge --repo "$ATO_REPO_ALIAS" --spec task.json
+ato cluster submit --config controller.json --node edge --repo "$ATO_REPO_ALIAS" --spec task.json --request-id submit-team-task
+```
+
+REST provides `POST /api/v1/repositories/provision` and MCP provides
+`ato_repository_provision`. Both accept `node`, `remote`, and `request_id`.
+Use a literal credential-free HTTPS URL or an SSH URL with the optional
+`git` user. SSH authentication and trusted host keys come from the node.
+The node derives the checkout path from the alias. The controller binds that
+alias to the node identity, checkout, origin and registering principal. Reusing
+the request key with the same arguments returns the original registration.
+Other principals continue to use their own grants. A managed checkout uses
+its bound origin under the default auto-fetch policy. An explicit
+`auto_fetch.repositories` list still restricts fetches to its listed aliases.
+
 For a local parent, `ato project cleanup PARENT_ID` lists execution, integration,
 and repair worktrees with their generations, committed paths, pending changes,
 recorded products, and planned actions. Stop a parent before cleaning up
@@ -160,11 +196,12 @@ A standalone spec can authorize a host commit by setting
 After verification, the host commits the product to `refs/heads/ato/<task_id>`
 and lands it on local `main`. If `main` is absent, the host uses the branch
 checked out in the primary repository. An empty product diff creates no commit.
-If the target has advanced, the host merges the verified changes into a linear
-commit on its current tip. The host checks that commit against the frozen path
-guardrails, including paths renamed on the target. A merge conflict or overlapping
-uncommitted changes in the primary checkout block landing and preserve the task branch. The host
-updates a checked-out target's index and files and preserves unrelated edits.
+If the target advances during automatic finalization, the host prepares the
+latest target and the task delta in the task worktree. The configured worker
+receives the original objective, authorization and staged text conflicts. The
+host runs the frozen checks and any configured review on the resulting product.
+It preserves its product and target history across retries. An unsafe primary
+checkout update preserves the operator's changes and blocks publication.
 If the host stops before checkout synchronization, recovery preserves overlapping
 local edits, including deleted files. If synchronization stops partway through,
 retry checks the affected files against the old and landed trees and finishes
@@ -176,8 +213,14 @@ record for these publications. Tasks completed by a pre-upgrade host use their
 original task ref for recheck.
 Set `worker_contract.push_on_completion` to `true` with `commit_on_completion: true`
 to push the landed branch to the execution host's validated `origin`. Push defaults
-to `false`. The host uses an ordinary fast-forward push. If the remote rejects
-it, the local landing is retained and host finalization records `HOST_PUSH_FAILED`.
+to `false`. The host pushes the exact verified landing with an ordinary
+fast-forward push. A non-fast-forward rejection schedules a worker continuation
+under the original contract. The host fetches the current target again and
+preserves remote commits. Repairs have a durable limit of three or
+`max_attempts`, whichever is lower. A non-text conflict, unresolved markers,
+or an exhausted budget reports `LANDING_REPAIR_BLOCKED`. Authentication,
+transport, and protected-branch rejections report `HOST_PUSH_FAILED`.
+
 
 For an already completed standalone task, run `ato project land TASK_ID` or
 `ato project land TASK_ID --push`. The operator command requires an existing

@@ -31,6 +31,7 @@ type nodeFile struct {
 	CAFile        string                     `json:"ca_file,omitempty"`
 	TokenEnv      string                     `json:"token_env"`
 	Capacity      int                        `json:"capacity"`
+	ManagedRoot   string                     `json:"managed_repository_root,omitempty"`
 	Repositories  map[ports.RepoAlias]string `json:"repositories"`
 }
 
@@ -45,7 +46,7 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 	if !filepath.IsAbs(os.Getenv("ATO_HOME")) || !filepath.IsAbs(os.Getenv("CODEX_HOME")) ||
 		!contract.ValidAlias(string(file.Cluster)) || !contract.ValidAlias(string(file.Node)) ||
 		(file.DSNEnv == "") == (file.ControllerURL == "") || token == "" ||
-		file.Capacity < 1 || file.Capacity > 1024 || len(file.Repositories) == 0 {
+		file.Capacity < 1 || file.Capacity > 1024 || len(file.Repositories) == 0 && file.ManagedRoot == "" {
 		return out, bad
 	}
 	var dsn string
@@ -89,7 +90,7 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 		if err != nil {
 			return out, err
 		}
-		return host.NodeConfig{Backend: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch}, nil
+		return host.NodeConfig{Backend: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch, ManagedRoot: file.ManagedRoot}, nil
 	}
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -99,7 +100,7 @@ func loadNode(ctx context.Context, path string) (host.NodeConfig, error) {
 	authority := &postgres.Store{
 		Pool: pool, Cluster: file.Cluster, Codec: codec, NodeTokenSHA: contract.SHA256([]byte(token)),
 	}
-	return host.NodeConfig{Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch}, nil
+	return host.NodeConfig{Authority: authority, ID: file.Node, Token: token, Capacity: file.Capacity, Boundary: boundary, AutoFetch: file.AutoFetch, ManagedRoot: file.ManagedRoot}, nil
 }
 
 func runNode(ctx context.Context, opts Options, argv []string) int {

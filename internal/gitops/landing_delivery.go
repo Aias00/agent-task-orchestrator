@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -66,9 +67,21 @@ func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c po
 		return ports.LandingReceipt{}, failure(ports.ErrHostGitConflict, "target no longer contains the verified product")
 	}
 	receipt := ports.LandingReceipt{Target: t.ref, Head: t.head}
+	plan, err := r.candidateLandingRepair(wt, c)
+	if err != nil {
+		return receipt, err
+	}
+	var origin ports.SHA256
+	if plan != nil {
+		origin = plan.Origin
+		// A subsequent local commit does not inherit this task's checks.
+		receipt.Head = t.witness
+	}
 	if push {
-		if err := pushLanding(ctx, wt.Task.Repository, receipt); err != nil {
+		race, err := pushLanding(ctx, wt.Task.Repository, receipt, origin)
+		if err != nil {
 			receipt.Push = "failed"
+			receipt.NonFastForward = race
 			return receipt, err
 		}
 		receipt.Push = "pushed"
@@ -76,37 +89,113 @@ func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c po
 	return receipt, nil
 }
 
-// Push through a temporary bare repository. Only its origin and pinned branch
-// exist there, so local pushurl, mirror settings and URL rewrites cannot change
-// the destination or broaden the refspec.
-func pushLanding(ctx context.Context, repo ports.Repository, receipt ports.LandingReceipt) error {
+// Push through a temporary bare repository with an exact refspec and a
+// literal endpoint. Git's porcelain status distinguishes a client
+// non-fast-forward rejection from a remote policy or transport failure.
+func pushLanding(ctx context.Context, repo ports.Repository, receipt ports.LandingReceipt, origin ports.SHA256) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
 	if err != nil {
-		return failure(ports.ErrHostPushFailed, "origin is unavailable")
+		return false, failure(ports.ErrHostPushFailed, "origin is unavailable")
 	}
-	root, err := os.MkdirTemp("", "ato-push-")
+	if origin != "" && origin != landingOrigin(repo, address, protocol) {
+		return false, failure(ports.ErrBindingChanged, "origin changed after landing verification")
+	}
+	root, err := initLandingRemote(ctx, receipt.Head)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.RemoveAll(root)
+	env := append(deliveryEnvironment(protocol), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strconv.Quote(filepath.Join(string(repo.Key), "objects")))
+	if _, err = git(ctx, root, env, nil, "update-ref", receipt.Target, string(receipt.Head)); err != nil {
+		return false, err
+	}
+	out, _, err := gitLimit(ctx, root, env, nil, 16<<10, "-c", "remote.origin.url="+address, "-c", "http.followRedirects=false",
+		"push", "--porcelain", "origin", receipt.Target+":"+receipt.Target)
+	if err != nil {
+		return nonFastForwardPush(out, receipt.Target), failure(ports.ErrHostPushFailed, "unable to push the landed branch to origin")
+	}
+	return false, nil
+}
+
+func nonFastForwardPush(raw []byte, ref string) bool {
+	for line := range strings.Lines(string(raw)) {
+		parts := strings.Split(line, "	")
+		if len(parts) == 3 && parts[0] == "!" && parts[1] == ref+":"+ref {
+			reason := strings.TrimSpace(parts[2])
+			return reason == "[rejected] (non-fast-forward)" || reason == "[rejected] (fetch first)"
+		}
+	}
+	return false
+}
+
+func initLandingRemote(ctx context.Context, oid ports.GitOID) (string, error) {
+	root, err := os.MkdirTemp("", "ato-landing-remote-")
+	if err != nil {
+		return "", err
+	}
 	format := "sha1"
-	if len(receipt.Head) == 64 {
+	if len(oid) == 64 {
 		format = "sha256"
 	}
 	if _, err = git(ctx, root, nil, nil, "init", "--bare", "--template=", "--object-format="+format, "."); err != nil {
-		return err
+		os.RemoveAll(root)
+		return "", err
 	}
-	env := append(deliveryEnvironment(protocol), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strconv.Quote(filepath.Join(string(repo.Key), "objects")))
-	if _, err = git(ctx, root, env, nil, "update-ref", receipt.Target, string(receipt.Head)); err != nil {
-		return err
+	return root, nil
+}
+
+func landingOrigin(repo ports.Repository, address, protocol string) ports.SHA256 {
+	return contract.SHA256([]byte(string(repo.Key) + "\x00" + repo.Root + "\x00" + protocol + "\x00" + address))
+}
+
+func fetchLandingHead(ctx context.Context, repo ports.Repository, ref string, format ports.GitOID) (ports.GitOID, ports.SHA256, error) {
+	bad := failure(ports.ErrHostPushFailed, "unable to fetch the landing target from origin")
+	if _, err := git(ctx, repo.Root, nil, nil, "check-ref-format", ref); err != nil {
+		return "", "", bad
 	}
-	_, err = git(ctx, root, env, nil, "-c", "remote.origin.url="+address, "-c", "http.followRedirects=false", "push", "origin", receipt.Target)
+	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
 	if err != nil {
-		return failure(ports.ErrHostPushFailed, "unable to push the landed branch to origin")
+		return "", "", bad
 	}
-	return nil
+	origin := landingOrigin(repo, address, protocol)
+	root, err := initLandingRemote(ctx, format)
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(root)
+	env := append(deliveryEnvironment(protocol), "GIT_OBJECT_DIRECTORY="+filepath.Join(string(repo.Key), "objects"))
+	opts := []string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
+	out, code, err := gitLimit(ctx, root, env, nil, 4096, append(opts, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
+	if code == 2 {
+		return "", origin, nil
+	}
+	if err != nil {
+		return "", "", bad
+	}
+	var head ports.GitOID
+	for line := range strings.Lines(string(out)) {
+		oid, name, _ := strings.Cut(strings.TrimSpace(line), "	")
+		if name == ref && contract.ValidOID(ports.GitOID(oid)) && len(oid) == len(format) && head == "" {
+			head = ports.GitOID(oid)
+		}
+	}
+	if head == "" {
+		return "", "", bad
+	}
+	if kind, err := gitText(ctx, root, env, "cat-file", "-t", string(head)); err == nil && kind == "commit" {
+		return head, origin, nil
+	}
+	_, err = git(ctx, root, env, nil, append(opts, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--", address, ref)...)
+	if err != nil {
+		return "", "", bad
+	}
+	value, err := gitText(ctx, root, env, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil || !contract.ValidOID(ports.GitOID(value)) {
+		return "", "", bad
+	}
+	return ports.GitOID(value), origin, nil
 }
 
 // LandProduct uses the durable cleanup or publication witness when the

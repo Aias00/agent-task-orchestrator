@@ -84,6 +84,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
+	if op == ports.OpRepositoryProvision {
+		fs.Func("remote", "Credential-free Git clone URL", func(v string) error { args["remote"] = v; return nil })
+	}
 	if op == ports.OpInputAdd {
 		fs.Func("source-ref", "JSON task input source reference", func(value string) error {
 			source, err := validate.StrictObject([]byte(value))

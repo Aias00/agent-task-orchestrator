@@ -369,7 +369,7 @@ func (n *Node) destinationCheck(ctx context.Context, req hostCheckRequest) (host
 	request := func(m *checkTransferManifest) checkSiteRequest {
 		q := checkSiteRequest{Fence: *req.Fence, Key: key, Manifest: m}
 		if m != nil {
-			q.Repo = n.Repositories[m.Repo]
+			q.Repo, _ = n.lookupRepository(ctx, m.Repo)
 		}
 		return q
 	}
@@ -428,7 +428,11 @@ func (n *Node) destinationCheck(ctx context.Context, req hostCheckRequest) (host
 	if err := req.Transfer.validate(n.Binding); err != nil {
 		return out, err
 	}
-	return out, h.start(ctx, n.Repositories, n.Binding, req.Transfer, func() error {
+	repo, err := n.lookupRepository(ctx, req.Transfer.Repo)
+	if err != nil {
+		return out, err
+	}
+	return out, h.start(ctx, map[ports.RepoAlias]ports.Repository{repo.Alias: repo}, n.Binding, req.Transfer, func() error {
 		if !time.Now().Before(req.Transfer.Lease.ExpiresAt) {
 			return contract.Error(ports.ErrExecutionUnknown, &key.Task)
 		}

@@ -12,6 +12,7 @@ import (
 )
 
 type PrincipalGrant struct {
+	ManagedNodes map[ports.NodeID]bool
 	Scopes       map[ports.Scope]bool
 	Repositories map[ports.NodeID]map[ports.RepoAlias]bool
 }
@@ -37,6 +38,20 @@ func (a Grants) Authorize(ctx context.Context, r ports.AuthorityRequest) (ports.
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}
 	out.Principal, out.Scope = c.Principal, op.Scope
+	if r.Operation == ports.OpRepositoryProvision {
+		if r.Node != nil && !p.ManagedNodes[*r.Node] || r.Node == nil && len(p.ManagedNodes) == 0 {
+			return out, contract.Error(ports.ErrForbidden, nil)
+		}
+		return out, nil
+	}
+	if r.Node != nil || r.Task != nil {
+		var err error
+		p, err = a.principalGrant(ctx, c.Principal)
+		if err != nil {
+			return out, err
+		}
+	}
+
 	if r.Node != nil && r.Repo != nil && !p.Repositories[*r.Node][*r.Repo] ||
 		r.Node != nil && r.Repo == nil && len(p.Repositories[*r.Node]) == 0 {
 		return out, contract.Error(ports.ErrNotFound, nil)

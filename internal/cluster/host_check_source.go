@@ -27,8 +27,8 @@ func (n *Node) HostCheck(ctx context.Context, node ports.NodeBinding, req hostCh
 	}
 	switch req.Operation {
 	case "probe":
-		repo, ok := n.Repositories[req.Repo]
-		if !ok || repo.Alias != req.Repo || !contract.ValidOID(req.Base) {
+		repo, lookupErr := n.lookupRepository(ctx, req.Repo)
+		if lookupErr != nil || repo.Alias != req.Repo || !contract.ValidOID(req.Base) {
 			return out, contract.Error(ports.ErrForbidden, nil)
 		}
 		if base, err := bundleGitText(ctx, repo.Root, "rev-parse", "--verify", string(req.Base)+"^{commit}"); err != nil || base != string(req.Base) {
@@ -58,7 +58,7 @@ func (n *Node) sourceCheckBinding(ctx context.Context, f hostCheckFence) (ports.
 		if t.Task.ID != f.Task.TaskID {
 			return empty, nil, nil, contract.Error(ports.ErrBindingChanged, &f.Task.TaskID)
 		}
-		if err = n.checkPlacement(t); err != nil {
+		if err = n.checkPlacement(ctx, t); err != nil {
 			return empty, nil, nil, err
 		}
 		if t.Desired != "run" {

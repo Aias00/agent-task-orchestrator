@@ -174,6 +174,8 @@ func sourceReferenceSchema() object {
 func operationSet(cluster bool) []operation {
 	entries := slices.Clone(networkOperations)
 	if cluster {
+		entries = append(entries, op(ports.OpRepositoryProvision, ports.ScopeMaintain, true, "Provision a managed Git repository for the calling operator.",
+			object{"node": aliasRule, "remote": stringRule(1, 2048, ""), "request_id": keyRule}, "node", "remote", "request_id"))
 		entries = append(entries, op(ports.OpLand, ports.ScopeMaintain, true, "Land a verified standalone product on the execution host.", object{"task_id": taskIDRule, "request_id": keyRule, "push": booleanRule, "force_review": booleanRule}, "task_id", "request_id"))
 		entries = append(entries, op(ports.OpNodes, ports.ScopeRead, false, "List execution nodes available to this principal.", nil))
 	}

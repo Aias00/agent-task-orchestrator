@@ -790,7 +790,9 @@ func requireParentOwner(ctx context.Context, tx pgx.Tx, p clusterParent, node po
 func requireParentGrant(ctx context.Context, tx pgx.Tx, principal ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) error {
 	var allowed bool
 	err := tx.QueryRow(ctx, `SELECT COALESCE(
-		(policy->'principals'->$1::text->'grants'->$2::text) ? $3::text, false)
+		(policy->'principals'->$1::text->'grants'->$2::text) ? $3::text, false) OR (`+managedNodeGrant+` AND EXISTS(
+			SELECT 1 FROM ato_cluster.nodes n WHERE n.node_id=$2
+			AND n.binding->$3::text->>'owner'=$1))
 		FROM ato_cluster.meta WHERE singleton`, principal, node, repo).Scan(&allowed)
 	if err == nil && !allowed {
 		return record.Error(ports.ErrForbidden)

@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -12,12 +14,13 @@ import (
 )
 
 type NodeDependencies struct {
-	AutoFetch AutoFetchPolicy
-	Authority NodeAuthority
-	Parents   ParentNodeAuthority
-	Mirror    ParentMirror
-	Journal   ports.NodeJournal
-	Tasks     interface {
+	AutoFetch   AutoFetchPolicy
+	ManagedRoot string
+	Authority   NodeAuthority
+	Parents     ParentNodeAuthority
+	Mirror      ParentMirror
+	Journal     ports.NodeJournal
+	Tasks       interface {
 		parent.ChildStore
 		NodeTaskStore
 	}
@@ -37,11 +40,22 @@ type NodeDependencies struct {
 func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d NodeDependencies) (*Node, error) {
 	if d.Authority == nil || d.Parents == nil || d.Mirror == nil || d.Journal == nil || d.Tasks == nil ||
 		d.Launcher == nil || d.Host == nil || d.Git == nil || d.GitAuthority == nil || d.Bundles == nil ||
-		d.Codec == nil || d.Observe == nil || len(d.Repositories) == 0 {
+		d.Codec == nil || d.Observe == nil || len(d.Repositories) == 0 && d.ManagedRoot == "" {
 		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 	}
 	if err := d.AutoFetch.Validate(d.Repositories); err != nil {
 		return nil, err
+	}
+	if d.ManagedRoot != "" {
+		if err := gitops.ManagedRepositoryRoot(d.ManagedRoot); err != nil {
+			return nil, err
+		}
+		for _, repo := range d.Repositories {
+			if d.ManagedRoot == repo.Root || strings.HasPrefix(d.ManagedRoot, repo.Root+string(filepath.Separator)) ||
+				strings.HasPrefix(repo.Root, d.ManagedRoot+string(filepath.Separator)) {
+				return nil, contract.Error(ports.ErrInvalidServerConfig, nil)
+			}
+		}
 	}
 	binding, err := d.Journal.BindNode(ctx, cluster, id)
 	if err != nil {
@@ -52,7 +66,7 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 	}
 	runtime := LocalNodeRuntime{Store: d.Tasks, Journal: d.Journal, LegacyArtifactsDir: d.LegacyArtifactsDir, Git: d.Git, Host: d.Host, Launcher: d.Launcher, GitAuthority: d.GitAuthority}
 	local := parent.LocalBackend{Store: d.Tasks, Git: d.Git, Launcher: d.Launcher, Runtime: d.Host, Live: d.Host.SyncMemberLive}
-	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories, AutoFetch: d.AutoFetch,
+	return &Node{Binding: binding, Authority: d.Authority, Journal: d.Journal, Runtime: runtime, Codec: d.Codec, Repositories: d.Repositories, AutoFetch: d.AutoFetch, ManagedRoot: d.ManagedRoot,
 		Observation: func(c context.Context) (ports.NodeObservation, error) {
 			v, err := d.Observe(c, binding)
 			if err != nil {
@@ -77,7 +91,10 @@ func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index P
 	scheduler := Scheduler{Authority: a, Nodes: nodes, Owner: owner, LeaseDuration: lease, RPCTimeout: timeout,
 		Parents: NewParentScheduler(parents, a, nodes, owner, lease, timeout)}
 	grant := func(owner ports.PrincipalID, node ports.NodeID, repo ports.RepoAlias) bool {
-		return grants[owner].Repositories[node][repo]
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		granted, err := (Grants{Authority: a, Principals: grants}).principalGrant(ctx, owner)
+		return err == nil && granted.Repositories[node][repo]
 	}
 	scheduler.HostCheckGrant = grant
 	scheduler.Parents.Backend.HostCheckGrant = grant

@@ -305,16 +305,18 @@ func (s *Store) admitTask(ctx context.Context, tx pgx.Tx, a ports.ClusterAdmissi
 		if f.Placement.Node.Cluster != s.Cluster || *n.instance != f.Placement.Node.Instance {
 			return empty, nil, record.Error(ports.ErrBindingChanged)
 		}
-		var repos map[ports.RepoAlias]struct {
-			Root string        `json:"root"`
-			Key  ports.RepoKey `json:"key"`
-		}
+		var repos map[ports.RepoAlias]nodeRepository
 		if e = json.Unmarshal(n.binding, &repos); e != nil {
 			return empty, nil, record.Error(ports.ErrStateCorrupt)
 		}
 		r, ok := repos[f.Placement.Repo]
 		if !ok || r.Root != f.Spec.Repo.Root || r.Key != f.Spec.Repo.Key {
 			return empty, nil, record.Error(ports.ErrBindingChanged)
+		}
+		if r.Owner != "" {
+			if e = requireParentGrant(ctx, tx, a.Request.Caller.Principal, f.Placement.Node.Node, f.Placement.Repo); e != nil {
+				return empty, nil, e
+			}
 		}
 		var collision bool
 		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.workflows WHERE id=$1 OR (owner=$2 AND request_key=$3)

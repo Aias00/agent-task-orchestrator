@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -221,7 +222,7 @@ func (s *Local) checkCandidate(ctx context.Context, tx *sql.Tx, c ports.GitCandi
 		return t, h, e
 	}
 	if c.Product.ID != h.Product || c.Product.Base != h.Base || branchName(c.Ref) != h.Branch ||
-		c.Ref != "refs/heads/"+h.Branch || c.Expected != h.Base || c.Commit == "" || c.Tree == "" {
+		c.Ref != "refs/heads/"+h.Branch || !contract.ValidOID(c.Expected) || c.Commit == "" || c.Tree == "" {
 		return t, h, record.Error(ports.ErrBindingChanged)
 	}
 	cfg, e := s.publicationEvidence(ctx, tx, t, *t.Product, h.Verified)
@@ -393,6 +394,10 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		h.State, h.Reason = "blocked", p.Reason
+		if *p.Reason == ports.ErrLandingRepairRequired {
+			next := "Run the configured worker against the updated Git target and verify the repaired product."
+			o.NextStep = &next
+		}
 	default:
 		return record.Error(ports.ErrRequestUnresolved)
 	}

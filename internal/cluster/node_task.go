@@ -50,6 +50,8 @@ type Node struct {
 	Journal           ports.NodeJournal
 	Runtime           StandaloneRuntime
 	Codec             ports.ContractCodec
+	ManagedRoot       string
+	provisionMu       sync.Mutex
 	Repositories      map[ports.RepoAlias]ports.Repository
 	Observation       func(context.Context) (ports.NodeObservation, error)
 	BoardObservations func(context.Context, ports.TaskID) ([]ports.BoardObservation, error)
@@ -86,7 +88,7 @@ func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source p
 	if err := n.verifyBinding(binding, true); err != nil {
 		return out, err
 	}
-	repo, err := n.repository(source)
+	repo, err := n.repository(ctx, source)
 	if err != nil {
 		return out, err
 	}
@@ -105,12 +107,12 @@ func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source p
 	return out, err
 }
 
-func (n *Node) repository(source ports.SpecSource) (ports.Repository, error) {
+func (n *Node) repository(ctx context.Context, source ports.SpecSource) (ports.Repository, error) {
 	if source.LocalRepoPath != "" || source.SpecDirectory != "" || source.Node != nil && *source.Node != n.Binding.Node {
 		return ports.Repository{}, contract.Error(ports.ErrInvalidRepo, nil)
 	}
-	repo, ok := n.Repositories[source.RepoAlias]
-	if !ok || repo.Root == "" || repo.Key == "" {
+	repo, err := n.lookupRepository(ctx, source.RepoAlias)
+	if err != nil || repo.Root == "" || repo.Key == "" {
 		return ports.Repository{}, contract.Error(ports.ErrInvalidRepo, nil)
 	}
 	return repo, nil
@@ -121,7 +123,7 @@ func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, so
 	if err := n.verifyBinding(binding, true); err != nil {
 		return out, err
 	}
-	repo, err := n.repository(source)
+	repo, err := n.repository(ctx, source)
 	if err != nil {
 		return out, err
 	}
@@ -155,9 +157,9 @@ func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, so
 	return out, nil
 }
 
-func (n *Node) checkPlacement(t ports.ClusterTask) error {
-	repo, ok := n.Repositories[t.Placement.Repo]
-	if !ok || t.Placement.Node != n.Binding || t.Spec.Repo != repo || t.Placement.LocalTaskID == "" {
+func (n *Node) checkPlacement(ctx context.Context, t ports.ClusterTask) error {
+	repo, err := n.lookupRepository(ctx, t.Placement.Repo)
+	if err != nil || t.Placement.Node != n.Binding || t.Spec.Repo != repo || t.Placement.LocalTaskID == "" {
 		return contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 	}
 	return nil
@@ -182,7 +184,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	}
 	defer lock.Release()
 	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, t ports.ClusterTask, cmd ports.CommandRecord) error {
-		if err := n.checkPlacement(t); err != nil {
+		if err := n.checkPlacement(ctx, t); err != nil {
 			return err
 		}
 		task, command = t, cmd
@@ -230,7 +232,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		prior = &status.Run.Binding.RunID
 	}
 	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
-		if err := n.checkPlacement(current); err != nil {
+		if err := n.checkPlacement(ctx, current); err != nil {
 			return err
 		}
 		if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest ||
@@ -262,7 +264,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
 		}
 		return n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
-			if err := n.checkPlacement(current); err != nil {
+			if err := n.checkPlacement(ctx, current); err != nil {
 				return err
 			}
 			if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
@@ -289,7 +291,7 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 				current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base {
 				return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
 			}
-			if err := n.checkPlacement(current); err != nil {
+			if err := n.checkPlacement(ctx, current); err != nil {
 				return err
 			}
 			var err error
@@ -375,7 +377,7 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 	if err != nil {
 		return out, err
 	}
-	if err = n.checkPlacement(t); err != nil {
+	if err = n.checkPlacement(ctx, t); err != nil {
 		return out, err
 	}
 	cmd, err := n.Authority.PendingCommand(ctx, t.Task.ID)
@@ -387,7 +389,7 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 		var entry *ports.JournalEntry
 		var witnessedUnissuedStop bool
 		err = n.Authority.WithTaskCommandFence(ctx, req, func(c context.Context, current ports.ClusterTask, command ports.CommandRecord) error {
-			if err := n.checkPlacement(current); err != nil {
+			if err := n.checkPlacement(ctx, current); err != nil {
 				return err
 			}
 			if command.Kind.StandaloneMaintenance() {
@@ -445,7 +447,7 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 		}
 	}
 	err = n.Authority.WithStandaloneInputs(ctx, l, binding, func(c context.Context, current ports.ClusterTask, inputs []ports.InputRecord) error {
-		if err := n.checkPlacement(current); err != nil {
+		if err := n.checkPlacement(ctx, current); err != nil {
 			return err
 		}
 		f := ports.NodeFence{Binding: binding, TaskID: l.TaskID, Epoch: l.Epoch, Version: current.Version}
@@ -488,7 +490,7 @@ func (n *Node) Evidence(ctx context.Context, binding ports.NodeBinding, r ports.
 	if err != nil {
 		return ports.NodeEvidence{}, err
 	}
-	if err = n.checkPlacement(t); err != nil {
+	if err = n.checkPlacement(ctx, t); err != nil {
 		return ports.NodeEvidence{}, err
 	}
 	if err := n.bindRunTimeline(&r, t.Task); err != nil {

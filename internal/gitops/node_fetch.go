@@ -13,13 +13,21 @@ import (
 // refs, FETCH_HEAD, or the worktree. The caller bounds the fetch and resolves
 // the returned object to a commit before freezing the task.
 func FetchNodeBase(ctx context.Context, repo ports.Repository, remote, ref string, executor ports.Exec) ports.GitOID {
+	return fetchNodeBase(ctx, repo, remote, ref, executor, false)
+}
+
+func FetchManagedNodeBase(ctx context.Context, repo ports.Repository, ref string, executor ports.Exec) ports.GitOID {
+	return fetchNodeBase(ctx, repo, "origin", ref, executor, true)
+}
+
+func fetchNodeBase(ctx context.Context, repo ports.Repository, remote, ref string, executor ports.Exec, managed bool) ports.GitOID {
 	oid := ports.GitOID(ref)
 	if !contract.ValidOID(oid) {
 		name := remoteBaseName(remote, ref)
 		if name == "" {
 			return ""
 		}
-		lines, ok := runFetchGit(ctx, repo, remote, executor, nil, "ls-remote", "--", remote, name)
+		lines, ok := runFetchGit(ctx, repo, remote, executor, managed, nil, "ls-remote", "--", remote, name)
 		if !ok {
 			return ""
 		}
@@ -35,7 +43,7 @@ func FetchNodeBase(ctx context.Context, repo ports.Repository, remote, ref strin
 			return ""
 		}
 	}
-	if fetchBase(ctx, repo, remote, oid, executor) {
+	if fetchBase(ctx, repo, remote, oid, executor, managed) {
 		return oid
 	}
 	return ""
@@ -58,20 +66,28 @@ func remoteBaseName(remote, ref string) string {
 	return "refs/heads/" + ref
 }
 
-func runFetchGit(ctx context.Context, repo ports.Repository, remote string, executor ports.Exec, stdin []byte, args ...string) ([]byte, bool) {
+func runFetchGit(ctx context.Context, repo ports.Repository, remote string, executor ports.Exec, managed bool, stdin []byte, args ...string) ([]byte, bool) {
 	options := []string{"/usr/bin/git", "-C", repo.Root, "--git-dir=" + string(repo.Key), "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "remote." + remote + ".followRemoteHEAD=never", "-c", "credential.interactive=false"}
+	env := []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/usr/bin/false", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "GIT_NO_LAZY_FETCH=1",
+		"GIT_ALLOW_PROTOCOL=file:http:https:ssh:git"}
+	if managed {
+		address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
+		if err != nil || protocol != "https" && protocol != "ssh" {
+			return nil, false
+		}
+		env = deliveryEnvironment(protocol)
+		options = append(options, "-c", "http.followRedirects=false", "-c", "remote.origin.url="+address)
+	}
 	out, err := executor.Run(ctx, ports.ExecRequest{Role: ports.ProcessProbe, Argv: append(options, args...),
-		Directory: "/", Stdin: stdin, NewSession: true, MaxOutputBytes: 1 << 20,
-		Env: []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/usr/bin/false", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "GIT_NO_LAZY_FETCH=1",
-			"GIT_ALLOW_PROTOCOL=file:http:https:ssh:git"}}, ports.ExecHooks{})
+		Directory: "/", Stdin: stdin, NewSession: true, MaxOutputBytes: 1 << 20, Env: env}, ports.ExecHooks{})
 	return out.Stdout, err == nil && !out.Truncated && out.ExitCode != nil && *out.ExitCode == 0
 }
 
-func fetchBase(ctx context.Context, repo ports.Repository, remote string, oid ports.GitOID, executor ports.Exec) bool {
+func fetchBase(ctx context.Context, repo ports.Repository, remote string, oid ports.GitOID, executor ports.Exec, managed bool) bool {
 	run := func(stdin []byte, args ...string) ([]byte, bool) {
-		return runFetchGit(ctx, repo, remote, executor, stdin, args...)
+		return runFetchGit(ctx, repo, remote, executor, managed, stdin, args...)
 	}
 	// Empty refmap and source-only refspecs bypass the remote's configured
 	// destinations, including mirror mappings. Do not write FETCH_HEAD.

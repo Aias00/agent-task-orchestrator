@@ -214,6 +214,8 @@ const (
 	ErrHostFinalizationPending     ErrorCode = "HOST_FINALIZATION_PENDING"
 	ErrHostGitScopeUnsupported     ErrorCode = "HOST_GIT_SCOPE_UNSUPPORTED"
 	ErrHostGitConflict             ErrorCode = "HOST_GIT_CONFLICT"
+	ErrLandingRepairRequired       ErrorCode = "LANDING_REPAIR_REQUIRED"
+	ErrLandingRepairBlocked        ErrorCode = "LANDING_REPAIR_BLOCKED"
 	ErrHostPushFailed              ErrorCode = "HOST_PUSH_FAILED"
 	ErrHostGitFailed               ErrorCode = "HOST_GIT_FAILED"
 	ErrProviderExecutableMismatch  ErrorCode = "PROVIDER_EXECUTABLE_MISMATCH"

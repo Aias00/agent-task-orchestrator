@@ -250,7 +250,7 @@ func (a ProjectResources) ReadAttachment(ctx context.Context, c ports.Caller, re
 }
 
 func (h RPCHandler) projectRepo(ctx context.Context, alias ports.RepoAlias) (ports.Repository, error) {
-	repo, err := h.Node.repository(ports.SpecSource{RepoAlias: alias})
+	repo, err := h.Node.repository(ctx, ports.SpecSource{RepoAlias: alias})
 	if err != nil {
 		return repo, err
 	}

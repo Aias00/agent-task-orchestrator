@@ -15,6 +15,7 @@ import (
 type landingTarget struct {
 	ref, checkout          string
 	head, witness, pending ports.GitOID
+	syncBase               ports.GitOID
 	receiptRef, syncRef    string
 	landed, witnessed      bool
 }
@@ -287,10 +288,17 @@ func landingCommit(ctx context.Context, root string, env []string, head ports.Gi
 
 func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, guardrails ports.Guardrails, mainOnly bool, check func(context.Context) error) error {
 	root := wt.Task.Repository.Root
+	plan, err := r.candidateLandingRepair(wt, c)
+	if err != nil {
+		return err
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		t, err := r.readLanding(ctx, wt, c, mainOnly)
 		if err != nil {
 			return err
+		}
+		if plan != nil && plan.Ref == t.ref {
+			t.syncBase = plan.Local
 		}
 		if t.landed && t.witnessed && t.pending == "" {
 			return nil
@@ -309,8 +317,14 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 			return syncLanding(ctx, root, env, t, check)
 		}
 		commit, witness := t.head, t.witness
-		if !t.landed {
-			commit, err = landingCommit(ctx, root, env, t.head, c)
+		baseline := t.head
+		if !t.landed || plan != nil && !t.witnessed {
+			if plan == nil {
+				commit, err = landingCommit(ctx, root, env, t.head, c)
+			} else {
+				commit, err = r.repairedLandingCommit(ctx, wt, env, t, c, plan)
+				baseline = plan.Target
+			}
 			if err != nil {
 				return err
 			}
@@ -320,7 +334,14 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		if err != nil {
 			return err
 		}
-		if len(GuardrailViolations(guardrails, changes)) != 0 {
+		guarded := changes
+		if baseline != t.head {
+			guarded, err = landingDelta(ctx, root, env, baseline, commit)
+			if err != nil {
+				return err
+			}
+		}
+		if len(GuardrailViolations(guardrails, guarded)) != 0 {
 			return failure(ports.ErrGuardrailViolation, "primary branch changes violate frozen guardrails")
 		}
 		if err := check(ctx); err != nil {

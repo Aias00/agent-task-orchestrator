@@ -85,15 +85,15 @@ func definition(p ports.ParentSnapshot, name string) (ports.ChildDefinition, err
 	return ports.ChildDefinition{}, contract.Error(ports.ErrNotFound, &p.Task.ID)
 }
 
-func (n *Node) childExecution(p ports.ParentSnapshot, f ports.ParentFence, integration bool) (ports.ChildExecution, error) {
+func (n *Node) childExecution(ctx context.Context, p ports.ParentSnapshot, f ports.ParentFence, integration bool) (ports.ChildExecution, error) {
 	var ex ports.ChildExecution
 	assigned, err := site(p, f.ChildName, integration)
 	if err != nil {
 		return ex, err
 	}
 	repo := p.Definition.NodeRepositories[assigned]
-	current, ok := n.Repositories[repo.Alias]
-	if assigned != n.Binding.Node || !ok || repo != current {
+	current, lookupErr := n.lookupRepository(ctx, repo.Alias)
+	if assigned != n.Binding.Node || lookupErr != nil || repo != current {
 		return ex, contract.Error(ports.ErrBindingChanged, &p.Task.ID)
 	}
 	fields, err := record.Decode[record.Object](string(p.Definition.Document))
@@ -138,7 +138,7 @@ func (n *Node) childLock(ctx context.Context, b ports.NodeBinding, f ports.Paren
 
 func (n *Node) withChild(ctx context.Context, f ports.ParentFence, integration, allowStop, mirror bool, fn func(context.Context, ports.ParentSnapshot, ports.ChildExecution) error) error {
 	return n.Parent.Authority.WithParentFence(ctx, f, n.Binding, allowStop, func(c context.Context, p ports.ParentSnapshot) error {
-		ex, err := n.childExecution(p, f, integration)
+		ex, err := n.childExecution(ctx, p, f, integration)
 		if err != nil {
 			return err
 		}
@@ -173,7 +173,7 @@ func (n *Node) childView(ctx context.Context, b ports.NodeBinding, f ports.Paren
 	if p.Stop && !allowStop {
 		return p, ex, contract.Error(ports.ErrStopped, &p.Task.ID)
 	}
-	ex, err = n.childExecution(p, f, integration)
+	ex, err = n.childExecution(ctx, p, f, integration)
 	return p, ex, err
 }
 
@@ -642,7 +642,7 @@ func (n *Node) ChildEvidence(ctx context.Context, b ports.NodeBinding, f ports.P
 		}
 		p, err = n.Parent.Authority.Parent(ctx, f.ParentID)
 		if err == nil {
-			ex, err = n.childExecution(p, f, false)
+			ex, err = n.childExecution(ctx, p, f, false)
 		}
 	}
 	if err != nil {
