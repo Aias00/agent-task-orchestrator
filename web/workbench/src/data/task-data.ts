@@ -42,6 +42,8 @@ export interface ExecutionResult {
 }
 
 interface StatusData {
+   control_epoch?: number;
+   stop_requested?: boolean;
    execution_result?: ExecutionResult;
    task_source?: string;
    task_id: string;
@@ -213,6 +215,7 @@ export interface CurrentQuestion {
 }
 
 export interface TaskDetail {
+   answerRestricted?: boolean;
    executionResult?: ExecutionResult;
    card: Card;
    selectedRun?: string;
@@ -467,6 +470,25 @@ function reconcileReview(card: Card, status: StatusData, currentRun?: string) {
    return true;
 }
 
+function changedProjection(card: Card, status: StatusData) {
+   return status.control_epoch != null && status.control_epoch !== card.control_epoch ||
+      status.stop_requested === true && card.display_phase !== 'stopping' ||
+      Boolean(card.raw_status && status.status && card.raw_status !== status.status);
+}
+
+function unboundDetail(card: Card, status: StatusData, run?: string, selectedRun?: string): TaskDetail {
+   return {
+      card: {
+         task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
+         created_at: card.created_at, updated_at: card.updated_at, control_epoch: status.control_epoch ?? card.control_epoch,
+         display_phase: 'unknown', raw_status: status.status, generation: status.generation, run_id: run,
+         allowed_actions: [], can_resume_after_answer: false,
+      },
+      answerRestricted: status.pending_restricted, selectedRun: selectedRun || run,
+      runs: [], dependencies: [], unavailable: ['runBindingChanged'],
+   };
+}
+
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false, sort?: TemporalSort): Promise<TaskDetail> {
    if (target.task_source === 'all') throw new WorkbenchError('wrongTask');
    const unavailable: MessageKey[] = [];
@@ -483,8 +505,12 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
    if (projected?.kind === 'parent') {
       const status = projected.display_phase === 'blocked' && await data.readTaskData<StatusData>(target, '', {}, signal);
+      if (status && (status.task_id !== projected.task_id || status.task_source !== projected.task_source)) {
+         throw new WorkbenchError('wrongTask');
+      }
+      if (status && changedProjection(projected, status)) return unboundDetail(projected, status);
       const card = { ...projected, intervention_notice: status ? currentIntervention(projected, status.intervention_notice) : undefined };
-      return { card, runs: [], dependencies: [], unavailable,
+      return { card, answerRestricted: status && status.pending_restricted, runs: [], dependencies: [], unavailable,
          ...(!preview && lane && { parentLane: lane, parentSnapshotSequence: board?.snapshot_sequence }) };
    }
    const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
@@ -496,6 +522,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const run = currentRun || projected?.run_id || undefined;
    const card: Card = {
       ...projected,
+      control_epoch: projected?.control_epoch ?? status.control_epoch,
       task_source: target.task_source, root_task_id: target.root_task_id, task_id: target.task_id,
       title: projected?.title || status.child_key || target.task_id,
       kind: status.role === 'final_acceptance' ? 'final' : status.role === 'child' || status.role === 'parent' ? status.role : 'standalone',
@@ -507,7 +534,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    };
    if (card.kind === 'parent' && !preview && boardReadFailed) {
       card.intervention_notice = currentIntervention(card, status.intervention_notice);
-      return { card, runs: [], dependencies: [], unavailable };
+      return { card, answerRestricted: status.pending_restricted, runs: [], dependencies: [], unavailable };
    }
    // Peek uses the run shown on the board, which may differ from the authority
    // or from a newer task-scoped projection.
@@ -515,19 +542,22 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
       target.generation !== undefined && target.generation !== (status.generation ?? null));
    const projectionChanged = projected && ((projected.run_id ?? null) !== (run ?? null) ||
       (projected.generation ?? null) !== (status.generation ?? null));
-   if (previewRunChanged || projectionChanged) {
-      return {
-         card: {
-            task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
-            created_at: card.created_at, updated_at: card.updated_at,
-            display_phase: 'unknown', raw_status: card.raw_status, generation: card.generation, run_id: run,
-         },
-         selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['runBindingChanged'],
-      };
+   if (previewRunChanged || projectionChanged || projected && changedProjection(projected, status)) {
+      const fallback = unboundDetail(card, status, run, target.run_id || undefined);
+      // A current status can explain a review transition independently.
+      // Keep the earlier authority's grants and receipts off this projection.
+      if (!previewRunChanged && !projectionChanged && reconcileReview(fallback.card, status, currentRun)) {
+         fallback.guidanceEvidence = status.explanation?.evidence ?? {};
+      }
+      return fallback;
    }
 
    const statusGuidance = reconcileReview(card, status, currentRun);
-   if (statusGuidance && !card.questions?.length || hasAnswerableQuestion(card) && !data.canReadQuestions(target)) {
+   // An empty pending list can mean the question closed normally. Only an
+   // explicit restriction retires the transaction and its decision receipt.
+   const answerRestricted = status.pending_restricted === true || data.canReadQuestions?.(target) === false ||
+      Boolean(projected?.questions?.length && projected.allowed_actions?.includes('answer') === false);
+   if (statusGuidance && !card.questions?.length || answerRestricted) {
       card.questions = undefined;
       card.allowed_actions = card.allowed_actions?.filter(action => action !== 'answer');
       card.can_resume_after_answer = false;
@@ -567,7 +597,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    if (selectedRun && !runs.has(selectedRun)) runs.set(selectedRun, { run_id: selectedRun });
 
    return {
-      card, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
+      card, answerRestricted, selectedRun, runs: [...runs.values()], usage: selectedUsage?.runs?.find((row) => row.run_id === selectedRun),
       priceEstimate: selectedRun ? selectedUsage?.price_estimates?.[selectedRun] : undefined,
       nextUsageCursor: usage?.next_cursor, timeline, checks, registeredReceipt, questions, checkpoint, delivery,
       statusEvidence: status.explanation?.evidence, unavailable,

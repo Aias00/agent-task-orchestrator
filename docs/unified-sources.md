@@ -41,6 +41,18 @@ to standalone overviews. A collaboration database that fails to open or
 verify its control binding makes that source unavailable. Standalone ledgers
 without a collaboration database need no migration.
 
+## Choose a deployment
+
+| Scheduling | Storage and placement |
+| --- | --- |
+| One person on one computer | The native SQLite task and collaboration files suffice. PostgreSQL is optional. Use the standalone execution board. |
+| One controller host with remote nodes | Choose [controller SQLite](sqlite-controller.md). Keep the scheduler and database on that host. Workers connect over HTTPS. |
+| Multiple controller hosts sharing one cluster | Use one PostgreSQL authority with the same cluster ID and policy on each host. Register that cluster once at its service origin. |
+
+A task source identifies its owner. A node names the execution site.
+The service selects storage at startup. Adding a source joins authorized
+reads while preserving the existing history and receipts in each ledger.
+
 ## Reading tasks and decisions
 
 ```sh
@@ -372,6 +384,46 @@ submission and keeps the original destination and request key for retries.
 Read the original task, trace or decision receipt there, or replay the same
 request at that owner. A controller or node outage never selects another
 authority or node.
+
+## Workbench walkthrough
+
+1. Sign in with the enrolled personal account at `/workbench/board/`. Start
+   with the native view, then choose **All sources**. Check **Task source**
+   and the execution node beside the title. The node filter lists each
+   alias with its owners. Select one source before filtering by project.
+   Switching sources clears the prior node, project and page cursor.
+2. In a blocked workflow, use the parent link naming the member awaiting a
+   decision on additional review rounds. The dependency count covers the
+   visible member page. Inspect that member's current question and evidence.
+   **My inbox** keeps the chosen source. Answer and control require the
+   existing action switch and grants at each service.
+3. Enter `team:east` and the repository alias on that node in preflight and
+   task creation. Leaving placement blank on the standalone gateway selects
+   local execution even when viewing remote tasks. Follow the returned link.
+   The notification route records eligibility at admission. Task properties
+   show later delivery evidence for the current execution.
+4. If one source fails, check the source error and use a reachable owner for
+   current counts. On recovery, refresh from page one. A new run, generation
+   or control epoch retires the old editors. Read the new evidence before acting.
+
+## Upgrade and rollback
+
+Back up each authority and retain its configuration, node journals and previous
+binaries. Upgrade the controllers first. Check the identity handshake and
+board view digest before enrolling a reader. Deploy the matching gateway and
+browser assets together. Compare `ato status "team:$TASK_ID"` and
+`GET /api/v1/execution-board?source=team&node=east` with the qualified
+workbench detail using a read-only account. Verify the original grants and
+action settings before resuming writes.
+
+For native reads, remove the principal's `task_sources` entry, reload the
+gateway, sign in again and reopen the board without selectors. Unset
+`ATO_SOURCES_FILE` in CLI sessions. Preserve the original mapping and
+request keys for pending operations. The original owner keeps each task,
+its history and its command ledger. Switching a storage setting selects
+another database. For a software rollback restore a matching binary and
+asset set with a compatible schema. Follow the [SQLite upgrade procedure](sqlite-controller.md)
+when the controller schema has changed.
 
 ## Blocker notifications and receipts
 

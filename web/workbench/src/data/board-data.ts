@@ -1,6 +1,6 @@
 import type { ActivityPage } from './live-activity.ts';
 import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from '../i18n/locale.ts';
-import { type BoardPage, type Card, type Filters, type Gap, type Target } from '../model/board-model.ts';
+import { type BoardPage, type Card, type Filters, type Gap, type SubmissionNotice, type Target } from '../model/board-model.ts';
 import { filterParams } from '../model/board-routes.ts';
 import { normalizeInsights } from '../model/board-insights.ts';
 import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
@@ -249,7 +249,10 @@ export function normalizeBoard(wire: WirePage): BoardPage {
          projects: options(wire.filters.projects),
          phases: options(wire.filters.display_phases),
          responsible: options(wire.filters.responsible),
-         nodes: options(wire.filters.nodes),
+         nodes: options(wire.filters.nodes).map(option => {
+            const owners = wire.node_sources?.[option.id];
+            return owners?.length ? { ...option, label: owners.join(', ') + ' · ' + option.id } : option;
+         }),
       },
       groups: wire.groups.map((group) => {
          const card = (source: Card) => {
@@ -323,6 +326,13 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       } else {
          decisionAccess.abort();
       }
+      // Drop the aggregate and any active detail as soon as an authority
+      // leaves this login. Its last board response can still be in flight.
+      for (const owner of [localSource, ...remoteSources]) {
+         if (owner && !caps.task_sources?.includes(owner)) {
+            invalidateBoardAccess(client, new BoardRequestError(403, 'FORBIDDEN'), owner);
+         }
+      }
       localSource = caps.task_sources?.[0];
       remoteSources = caps.task_sources?.slice(1).filter(Boolean) ?? [];
       canAnswer = caps.can_answer;
@@ -366,7 +376,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       if (value.task_source !== target.task_source) throw new WorkbenchError('wrongTask');
    }
 
-   function stopTarget(target: Target): Target {
+   function controlTarget(target: Target): Target {
       return { ...target, task_source: target.task_source ?? (remoteSources.length ? localSource : undefined) };
    }
 
@@ -386,9 +396,11 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       target: Target, path: TaskReadPath,
       query: Record<string, string>, signal: AbortSignal,
    ): Promise<T> {
+      if (path === '/inbox') signal = decisionSignal(signal);
       const params = readSelectors(target, query);
       const response = await get(taskPath(target) + path, params, new Headers({ Accept: 'application/json' }), signal);
       const data = await unwrap<T>(response);
+      signal.throwIfAborted();
       verifyAuthority(data, target);
       if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new WorkbenchError('wrongTask');
       return data;
@@ -401,7 +413,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       return unwrap<T>(await get(path, new URLSearchParams(query), new Headers({ Accept: 'application/json' }), signal));
    }
 
-   return {
+   const client = {
       sessionBound: Boolean(session),
       localTaskSource: () => localSource,
       watchCapabilities(listener: (caps: BoardCapabilities) => void) {
@@ -553,7 +565,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
       },
       async answer(target: Target, question: QuestionRef, answer: string, key: string, signal: AbortSignal) {
          signal = decisionSignal(signal);
-         const receipt = await control(target, '/questions/' + encodeURIComponent(question.id) + '/answer',
+         const receipt = await control(controlTarget(target), '/questions/' + encodeURIComponent(question.id) + '/answer',
             { answer, occurrence_id: question.occurrenceId }, key, signal);
          signal.throwIfAborted();
          if (receipt.State === 'prepared') return undefined;
@@ -582,7 +594,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          return remoteSources[0] + ':' + node;
       },
       async createTask(spec: { repo: string }, node: string, key: string, signal: AbortSignal) {
-         const receipt = await post<{ task_id: string } & WriteBinding>('board/tasks', { repo: spec.repo, spec, ...(node && { node }) }, signal, key);
+         const receipt = await post<{ task_id: string } & WriteBinding & SubmissionNotice>('board/tasks', { repo: spec.repo, spec, ...(node && { node }) }, signal, key);
          const source = node.includes(':') ? node.split(':', 1)[0] : undefined;
          if (!receipt.task_id || receipt.task_source !== source ||
              source && (receipt.node_ref !== node || receipt.request_id !== key)) {
@@ -590,12 +602,12 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          }
          return receipt;
       },
-      stopTarget,
+      controlTarget,
       stop(target: Target, key: string, signal: AbortSignal) {
          return control(target, '/stop', {}, key, signal);
       },
       resume(target: Target, key: string, signal: AbortSignal, binding?: { run_id: string; generation: number | null; control_epoch: number | null }) {
-         return control(target, '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key,
+         return control(controlTarget(target), '/resume', binding ? { expected_binding: { ...binding, only_if_blocked: true } } : {}, key,
             binding ? decisionSignal(signal) : signal);
       },
       async readGitHubBoard(year: number, date: string, repo: string, signal: AbortSignal) {
@@ -616,6 +628,7 @@ export function createHTTPData(apiBase: string, transport: typeof fetch = fetch,
          await post<Record<string, never>>('github/repositories/' + encodeURIComponent(repo) + '/remove', {}, signal, key);
       },
    };
+   return client;
 }
 
 function matchesChangeOwner(event: ChangeEvent, task: string) {

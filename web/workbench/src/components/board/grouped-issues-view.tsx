@@ -103,7 +103,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
          const action = cardAction(card);
          return <div key={card.task_ref ?? card.task_id} className="flex items-center">
             <IssueLine card={card} onPeek={onPeek} display={display} />
-            {action && <a href={action.href} className="shrink-0 px-2 text-xs underline underline-offset-2">{action.label}</a>}
+            {action && <a href={action.href} className="max-w-2/5 break-words px-2 text-xs underline underline-offset-2">{action.label}</a>}
          </div>;
       });
    }

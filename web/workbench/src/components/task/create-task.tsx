@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { BoardRequestError, isAccessDenied, isUncertainWrite, type WorkbenchData } from '@/data/board-data';
+import type { SubmissionNotice } from '@/model/board-model';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
@@ -11,7 +12,7 @@ const presets = [['quickRound', 1], ['standardRounds', 2], ['deepRounds', 5]] as
 const workers = [['codex', 'Codex'], ['claude', 'Claude'], ['cursor', 'Cursor'], ['pi', 'Pi'], ['dsh', 'DSH']] as const;
 
 export function CreateTask({ data, cluster, remoteNodes, onCreated, refreshVersion, snapshotSequence }: {
-   data: WorkbenchData; cluster: boolean; remoteNodes?: boolean; onCreated: (id: string, source?: string) => void; refreshVersion: number; snapshotSequence?: number;
+   data: WorkbenchData; cluster: boolean; remoteNodes?: boolean; onCreated: (receipt: SubmissionNotice & { task_id: string; task_source?: string }) => void; refreshVersion: number; snapshotSequence?: number;
 }) {
    const { t } = useLocale();
    const [open, setOpen] = useState(false);
@@ -101,7 +102,7 @@ export function CreateTask({ data, cluster, remoteNodes, onCreated, refreshVersi
          setCheckCommand('');
          setModel('');
          setOpen(false);
-         onCreated(result.task_id, result.task_source);
+         onCreated(result);
       } catch (caught) {
          if (controller.signal.aborted) return;
          setError(caught instanceof BoardRequestError && caught.serverMessage ||
@@ -119,6 +120,7 @@ export function CreateTask({ data, cluster, remoteNodes, onCreated, refreshVersi
             <fieldset disabled={busy} className="space-y-4 text-sm [&_label]:block">
                {(cluster || remoteNodes || remote) && <label>{t('clusterExecutionNode')}<Input required={cluster} name="node" value={node}
                   placeholder={remoteNodes ? 'source:node' : undefined} onChange={(event) => setNode(event.target.value)} /></label>}
+               {remoteNodes && !cluster && <p className="text-xs text-muted-foreground">{t('remotePlacementHint')}</p>}
                <label>{t('repoAlias')}
                   {remote ? <Input required name="repo" value={repo} onChange={(event) => setRemoteRepo(event.target.value)} /> : <select className="block h-9 w-full rounded-md border bg-background px-2" required name="repo"
                      value={repo} onChange={(event) => setLocalRepo(event.target.value)}>

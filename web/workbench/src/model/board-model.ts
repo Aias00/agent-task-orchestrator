@@ -140,6 +140,28 @@ export function hostCheckProgress(card: Card, t: Translate, formatList: (items: 
    };
 }
 
+export const deliveryStatuses: Partial<Record<string, MessageKey>> = {
+   pending: 'noticeQueued', claimed: 'noticeQueued', sent: 'noticeSent', unknown: 'noticeUnknown',
+   unsupported: 'noticeUnavailable', muted: 'noticeMuted', cancelled: 'noticeCancelled', available: 'noticeAvailable', not_queued: 'noticeNotQueued',
+};
+export const deliveryDestinations: Partial<Record<string, MessageKey>> = {
+   origin_codex: 'noticeOriginCodex', codex: 'noticeBoundCodex', feishu: 'noticeFeishu',
+   workbench: 'inbox', workbench_inbox: 'inbox', origin_dsh_inbox: 'inbox',
+};
+export const deliveryReasons: Partial<Record<string, MessageKey>> = {
+   ORIGIN_ON_SUBMITTING_HOST: 'noticeHostOrigin', ORIGIN_SESSION_UNVERIFIED: 'noticeUnverifiedOrigin',
+   ORIGIN_UNAVAILABLE: 'noticeNoOrigin', NO_ORIGIN_DESTINATION: 'noticeNoOrigin', INVALID_NOTICE_TARGET: 'noticeInvalidTarget',
+   NOTIFICATIONS_DISABLED: 'noticeDisabled', REPOSITORY_MUTED: 'noticeRepositoryMuted',
+   ORIGIN_PREFERRED: 'noticeOriginPreferred', NOTICE_NOT_QUEUED: 'noticeNotQueued',
+   AWAITING_OBSERVER: 'noticeAwaitingObserver',
+};
+
+export interface SubmissionNotice {
+   intervention_destination?: InterventionNotice['deliveries'][number];
+   intervention_origin_warning?: string;
+   intervention_submitter_warning?: string;
+}
+
 export interface InterventionNotice {
    task_id: string;
    run_id: string | null;
@@ -315,8 +337,8 @@ export function gapReason(code: string, t: Translate) {
    return localizedLabel(gapReasons, code, t);
 }
 
-export function gapText({ source, task_id, code, observed_at }: Gap, t: Translate, formatTime: (value: string) => string) {
-   return [source, task_id, gapReason(code, t), observed_at && formatTime(observed_at)].filter(Boolean).join(' · ');
+export function gapText({ source, task_id, task_ref, code, observed_at }: Gap, t: Translate, formatTime: (value: string) => string) {
+   return [source, task_ref ?? task_id, gapReason(code, t), observed_at && formatTime(observed_at)].filter(Boolean).join(' · ');
 }
 
 export function visibleGroups(page: BoardPage | undefined, view: string) {

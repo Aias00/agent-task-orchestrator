@@ -2,7 +2,7 @@ import { errorNotice, type Notice } from './i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { lazy, Suspense, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, ClipboardList, FolderKanban } from 'lucide-react';
-import { canAppearInInbox, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type Target } from './model/board-model';
+import { hasAnswerableQuestion, isTemporalSort, sameTask, visibleGroups, type BoardSort, type Card, type Filters, type Gap, type Lane, type SubmissionNotice, type Target } from './model/board-model';
 import { boardAccessAffected, invalidateBoardAccess, isAccessDenied, type BoardCapabilities, type WorkbenchData } from './data/board-data';
 import { insightsPanelID } from './model/board-insights';
 import { readRoute, routeHref, viewTitles, type Route, type View } from './model/board-routes';
@@ -12,7 +12,7 @@ import IssueDetails, { type DetailSection } from './components/task/issue-detail
 import { Peek } from './components/task/peek';
 import { TaskActions } from './components/task/task-actions';
 import { CreateTask } from './components/task/create-task';
-import { Preflight } from './components/task/preflight';
+import { Preflight, SubmissionDestination } from './components/task/preflight';
 import Header from './components/layout/header/header';
 import MainLayout from './components/layout/main-layout';
 import { SavedViews } from './components/layout/header/saved-views';
@@ -30,6 +30,9 @@ const GitHubView = lazy(() => import('./components/github/github-view').then((m)
 const GoalsBrief = lazy(() => import('./components/board/goals-brief').then((m) => ({ default: m.GoalsBrief })));
 const InsightsPanel = lazy(() => import('./components/board/insights-panel').then((m) => ({ default: m.InsightsPanel })));
 
+// Keep submission routing evidence in this navigation only, out of shareable URLs.
+type WorkbenchRoute = Route & { submission?: SubmissionNotice };
+
 function Status({ children }: { children: React.ReactNode }) {
    return <p role="status" className="px-4 py-5 text-sm text-muted-foreground">{children}</p>;
 }
@@ -38,7 +41,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    base: string; data?: WorkbenchData; actions: boolean; canControl?: boolean; canAnswer?: boolean; readViews: boolean; saveViews: boolean; validate: boolean; submit?: boolean; cluster?: boolean;
 }) {
    const { t, formatNotice, formatNumber } = useLocale();
-   const [route, setRoute] = useState(() => readRoute(new URL(location.href), base));
+   const [route, setRoute] = useState<WorkbenchRoute>(() => readRoute(new URL(location.href), base));
    const [cursors, setCursors] = useState<string[]>([]);
    const [selection, setSelection] = useState<Pick<Target, 'task_source' | 'root_task_id' | 'task_id'>>();
    const [member, setMember] = useState<{ root: string; source?: string; trail: string[] }>();
@@ -78,7 +81,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    }, [base, browserDisplay.sort]);
    const browseHref = browseLink(route);
    const nativeActions = (source?: string) => !source || source === liveCaps?.task_sources?.[0];
-   const sourceActions = (source?: string) => !source || liveCaps?.task_sources?.includes(source);
+   const sourceActions = (source?: string) => !source || Boolean(liveCaps?.task_sources?.includes(source));
    const remoteNodes = (liveCaps?.task_sources?.slice(1).filter(Boolean).length ?? 0) > 0;
    const effectiveActions = liveCaps?.can_act ?? actions;
    const effectiveControl = liveCaps?.can_control ?? canControl ?? actions;
@@ -88,7 +91,8 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    // Older single-authority mounts supply the initial permissions in HTML.
    // A bound page or a qualified link also needs the current source registry.
    const needsRegistry = Boolean(data?.sessionBound || filters.board_source || target?.task_source);
-   const detailChecksCapabilities = Boolean(target && (data?.sessionBound || target.task_source));
+   const sourceRemoved = Boolean(target?.task_source && liveCaps && !sourceActions(target.task_source));
+   const detailChecksCapabilities = Boolean(target && !sourceRemoved && (data?.sessionBound || target.task_source));
    useEffect(() => data?.watchCapabilities?.(caps => {
       setCapabilityState(previous => {
          const prior = previous?.data === data ? previous : undefined;
@@ -152,7 +156,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
    const peekSequence = selectedCard && memberLane?.cards.includes(selectedCard)
       ? continued.page?.snapshot_sequence : page?.snapshot_sequence;
    const peek = useTask(data, selectedCard, refreshVersion, true, peekSequence, temporalSort);
-   const targetDenied = data && target && (accessDenied && boardAccessAffected(data, target.task_source, accessOwner) ||
+   const targetDenied = data && target && (sourceRemoved || accessDenied && boardAccessAffected(data, target.task_source, accessOwner) ||
       page?.source_errors?.some(issue => boardAccessAffected(data, target.task_source, issue.task_source) &&
          ['AUTH_REQUIRED', 'FORBIDDEN'].includes(issue.code)));
    const task = useTask(data, targetDenied ? undefined : target, refreshVersion, false, page?.snapshot_sequence, temporalSort);
@@ -235,7 +239,7 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       setSelection({ task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id });
    }
 
-   function navigate(next: Route, resetPage = true) {
+   function navigate(next: WorkbenchRoute, resetPage = true) {
       const href = routeHref(base, next);
       if (href !== location.pathname + location.search) history.pushState(null, '', href);
       setRoute(next);
@@ -269,8 +273,27 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
       }
    }
 
+   const parentLanes = new Map(groups.filter(lane => lane.kind === 'parent').map(lane => [lane.root, lane]));
+   const mayAnswer = (card: Card) => sourceActions(card.task_source) && effectiveAnswer && hasAnswerableQuestion(card);
+   function decisionLink(card: Card) {
+      const occurrence_id = mayAnswer(card) && card.questions?.length === 1 ? card.questions[0].occurrence_id : undefined;
+      return linkFor({ task_source: card.task_source, root_task_id: card.root_task_id, task_id: card.task_id, occurrence_id });
+   }
    function actionLink(card: Card) {
-      if (sourceActions(card.task_source) && effectiveAnswer && canAppearInInbox(card)) return { href: linkFor(card), label: t('answerQuestion') };
+      const lane = parentLanes.get(card);
+      if (lane && ['blocked', 'needs_input'].includes(card.display_phase)) {
+         const blocker = lane.cards.find(member => member.review === 'awaiting_review_budget' &&
+            ['blocked', 'needs_input'].includes(member.display_phase) && member.responsible === 'human');
+         if (blocker) {
+            const waiting = lane.cards.filter(member => member.display_phase === 'waiting_dependency').length;
+            const label = t('reviewBlocker', { member: blocker.child_key || blocker.title });
+            return {
+               href: decisionLink(blocker),
+               label: waiting ? label + ' · ' + t('pendingDependencies', { count: waiting }) : label,
+            };
+         }
+      }
+      if (mayAnswer(card)) return { href: decisionLink(card), label: t('answerQuestion') };
    }
 
    function showGaps(gaps: Gap[], lanes: Lane[]) {
@@ -378,8 +401,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
 
    const detailError = denied || task.error || (!accessDenied || targetDenied ? error : undefined);
    const detail = !denied && !targetDenied ? task.detail : undefined;
+   const ready = Boolean(detail) && !task.loading && !task.error && !detail?.unavailable.some(key => key === 'currentBoardSummary' || key === 'runBindingChanged');
    const briefData = denied || (target ? targetDenied : accessDenied) || !nativeActions(target?.task_source) ? undefined : data;
-   const displayContent = data && readViews && (filters.project_id
+   const displayContent = data && nativeActions(filters.board_source) && readViews && (filters.project_id
       ? <SavedViews key={filters.project_id} data={data} project={filters.project_id} view={view} filters={filters} display={display}
          canSave={saveViews} onOpen={({ route, display }: ReturnType<typeof openSavedView>) => {
             changeDisplay(displayCollection(route.view, route.filters.project_id), display);
@@ -407,9 +431,9 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
                   <BarChart3 aria-hidden="true" className="size-4" />
                </Button>}
                utility={data && (effectiveSubmit || validate && view !== 'inbox') && <>
-                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={(id, source) => {
+                  {effectiveSubmit && <CreateTask data={data} cluster={!!cluster} remoteNodes={remoteNodes} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} onCreated={({ task_id, task_source, ...submission }) => {
                      refresh();
-                     navigate({ view: 'board', filters: {}, target: { task_source: source, root_task_id: id, task_id: id } });
+                     navigate({ view: 'board', filters: {}, submission, target: { task_source, root_task_id: task_id, task_id } });
                   }} />}
                   {validate && view !== 'inbox' && <Preflight data={data} refresh={refresh} cluster={!!cluster}
                      refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence} />}
@@ -422,16 +446,23 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
             </Header>}>
             <div className={target ? 'hidden' : 'flex h-full min-h-0 min-w-0'}>
                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                  {Boolean(liveCaps?.task_sources?.length) && <div className="flex items-center gap-2 border-b px-4 py-2 text-xs">
+                  {Boolean(liveCaps?.task_sources?.length) && <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs">
                      <label htmlFor="board-source">{t('taskSource')}</label>
                      <select id="board-source" value={filters.board_source ?? liveCaps?.task_sources?.[0] ?? ''} className="max-w-56 bg-background"
                         onChange={e => onFilter({ ...filters, board_source: e.target.value || undefined, node: undefined, project_id: undefined })}>
                         <option value="all">{t('allTaskSources')}</option>
+                        {!liveCaps?.task_sources?.[0] && <option value="">{t('localDefault')}</option>}
+                        {filters.board_source && filters.board_source !== 'all' && !sourceActions(filters.board_source) &&
+                           <option value={filters.board_source} disabled>{filters.board_source}</option>}
                         {liveCaps?.task_sources?.filter(Boolean).map(id => <option key={id} value={id}>{id}</option>)}
                      </select>
+                     {filters.board_source === 'all' && <span className="text-muted-foreground">{t('joinedReadHint')}</span>}
                   </div>}
                   {!!page?.source_errors?.length && <div role="status" className="border-b px-4 py-2 text-xs">
-                     {page.source_errors.map(issue => <p key={issue.task_source}>{issue.task_source} · {issue.code}</p>)}
+                     {page.source_errors.map(issue => <p key={issue.task_source}>
+                        {t(['AUTH_REQUIRED', 'FORBIDDEN'].includes(issue.code) ? 'sourceDenied' : 'sourceUnavailable',
+                           { source: issue.task_source })} · {issue.code}
+                     </p>)}
                   </div>}
                   {!data && <Status>{t('boardNotConfigured')}</Status>}
                   {stale || memberActive && continued.stale ? <div className="flex items-center gap-2 px-4 py-2 text-sm" role="status">
@@ -488,22 +519,24 @@ export function Workbench({ base, data, actions, canControl, canAnswer, readView
             {target && <IssueDetails key={JSON.stringify(target)} detail={detail} data={data}
                actionKey={!denied && !targetDenied ? task.actionKey : undefined}
                parent={task.parent}
-               inputReady={Boolean(detail) && !task.loading && !task.error}
+               inputReady={ready}
                controlVersion={liveCapabilities?.controlVersion}
                target={target} linkFor={linkFor} onDenied={onDenied} actions={nativeActions(target.task_source) && effectiveControl} refresh={refresh}
                sort={temporalSort} refreshVersion={refreshVersion} snapshotSequence={page?.snapshot_sequence}
                section={detailSection} onSection={setDetailSection}
                originalTaskHref={detail && originalTaskHref(detail.card)} status={
-                  detailError ? <Status>{formatNotice(detailError)}</Status>
+                  sourceRemoved ? <Status>{t('sourceDenied', { source: target.task_source })}</Status>
+                     : detailError ? <Status>{formatNotice(detailError)}</Status>
                      : task.loading || loading ? <Status>{t('loadingTask')}</Status>
                      : !data ? <Status>{t('boardNotConfigured')}</Status>
                      : !detail && <Status>{t('taskNotVisible')}</Status>
                }>
+               {detail && route.submission && !detail.card.intervention_notice && <SubmissionDestination receipt={route.submission} />}
                {data && sourceActions(target.task_source) && !denied && !targetDenied && <TaskActions
-                  key={task.actionKey} detail={detail}
+                  key={task.actionKey} detail={detail} controlVersion={liveCapabilities?.controlVersion ?? 0}
                   actions={effectiveActions} canControl={effectiveControl} canAnswer={effectiveAnswer}
-                  answerVersion={liveCapabilities?.answerVersion}
-                  ready={Boolean(detail) && !task.loading && !task.error}
+                  answerVersion={liveCapabilities?.answerVersion ?? 0}
+                  ready={ready}
                   onJumpToInput={() => setDetailSection('overview')}
                   target={target} data={data} refresh={refresh} onDenied={onDenied} />}
             </IssueDetails>}

@@ -7,6 +7,7 @@ import { readTask, type TaskDetail } from '../data/task-data';
 interface State {
    key?: string;
    actionKey?: string;
+   binding?: string;
    request?: string;
    data?: WorkbenchData;
    detail?: TaskDetail;
@@ -26,6 +27,20 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
       }
       const abort = new AbortController();
       let timer: ReturnType<typeof setTimeout>;
+      // Focus, pageshow and sibling tabs can recheck this session without
+      // changing the selected task or the board snapshot (especially in Peek).
+      let couldAnswer = data.canReadQuestions?.(target);
+      let checking = false;
+      const stopWatching = data.watchCapabilities?.(caps => {
+         if (abort.signal.aborted || caps.can_answer === couldAnswer) return;
+         couldAnswer = caps.can_answer;
+         if (!couldAnswer) setState(previous => ({ ...previous, detail: undefined }));
+         // A detail's own capability check already precedes its fresh read.
+         if (checking) return;
+         abort.abort();
+         clearTimeout(timer);
+         setRevision(value => value + 1);
+      });
       // The collection is paused while the detail is open. Revalidate the
       // selected root and its evidence directly, even without activity support.
       function scheduleRefresh() {
@@ -46,23 +61,35 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
       async function read() {
          if (!preview && data?.readCapabilities && (data.sessionBound || target?.task_source)) {
             try {
+               checking = true;
                await data.readCapabilities(abort.signal);
             } catch (error) {
                if (isAccessDenied(error) && error.status !== 404) {
                   if (!abort.signal.aborted) invalidateBoardAccess(data, error, 'all');
                   throw error;
                }
+            } finally {
+               checking = false;
             }
          }
          abort.signal.throwIfAborted();
          return readTask(data!, target!, abort.signal, preview, sort);
       }
       read().then((detail) => {
-         if (!abort.signal.aborted) setState({
-            key, request, data,
-            parent: detail.card.kind === 'parent',
-            actionKey: JSON.stringify([key, detail.card.run_id, detail.card.generation]),
-            detail,
+         if (abort.signal.aborted) return;
+         const { card, unavailable } = detail;
+         const binding = JSON.stringify([key, card.run_id, card.generation]);
+         const partial = unavailable?.includes('currentBoardSummary') && card.control_epoch == null;
+         setState(previous => {
+            // Status can omit the epoch during a board outage. Hold the
+            // transaction paused until this run's authority confirms it.
+            const preserve = partial && previous.data === data && previous.binding === binding;
+            return {
+               key, request, data, binding, detail,
+               parent: card.kind === 'parent',
+               actionKey: unavailable?.includes('runBindingChanged') ? undefined :
+                  preserve ? previous.actionKey : JSON.stringify([binding, card.control_epoch]),
+            };
          });
       }, (error) => {
          if (abort.signal.aborted) return;
@@ -72,6 +99,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
          }
          setState((previous) => ({
             key, request, data, error: errorNotice(error, 'taskLoadFailed'),
+            binding: previous.key === key && previous.data === data ? previous.binding : undefined,
             actionKey: previous.key === key && previous.data === data ? previous.actionKey : undefined,
             parent: previous.key === key && previous.data === data && previous.parent,
             detail: previous.key === key && previous.data === data && !target.task_source && !previous.parent &&
@@ -82,6 +110,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
          clearTimeout(timer);
          if (!preview && typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
          unsubscribe();
+         stopWatching?.();
          abort.abort();
       };
    }, [data, request]);
@@ -93,7 +122,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
       // Access denial clears the identity. A transient read failure does not.
       actionKey: sameTarget ? state.actionKey : undefined,
       parent: sameTarget && state.parent,
-      detail: sameTarget && (current || !state.detail?.guidanceEvidence) ? state.detail : undefined,
+      detail: sameTarget && (current || !target?.task_source && !state.detail?.guidanceEvidence) ? state.detail : undefined,
       error: current ? state.error : undefined,
       loading: Boolean(data && target && !current),
    };

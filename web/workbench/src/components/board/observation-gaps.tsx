@@ -57,7 +57,7 @@ export function ObservationGaps({ gaps, lanes, data, linkFor, openTask }: {
                   return <li key={[gap.task_source, gap.task_id, gap.code, gap.source, index].join('/')} className="space-y-1 py-3 text-sm">
                      <p className="font-medium">{gapReason(gap.code, t)}</p>
                      {card?.title && card.title !== gap.task_id && <p>{card.title}</p>}
-                     <p className="break-all font-mono text-xs">{gap.task_id}</p>
+                     <p className="break-all font-mono text-xs">{gap.task_ref ?? gap.task_id}</p>
                      <p className="text-xs text-muted-foreground">{t('gapSource', { source: gap.source, observed: formatTime(gap.observed_at) })}</p>
                      {gap.task_id && (target
                         ? <a className="underline" href={linkFor(target)} onClick={() => changeOpen(false)}>{t('viewTask')}</a>

@@ -199,6 +199,7 @@ export default function IssueDetails({ detail, data, target, actionKey, parent, 
                {data && (detail?.parentLane || parent && actionKey) && <div className={show('overview') ? 'mt-8' : 'hidden'}>
                   <ParentAssignments key={JSON.stringify([actionKey, sort])} target={target}
                      lane={inputReady ? detail?.parentLane : undefined} data={data} linkFor={linkFor}
+                     summaryUnavailable={inputReady && detail?.unavailable?.includes('currentBoardSummary')}
                      actions={actions} controlVersion={controlVersion} refresh={refresh} onDenied={onDenied} sort={sort} refreshVersion={refreshVersion}
                      snapshotSequence={detail?.parentSnapshotSequence} />
                </div>}

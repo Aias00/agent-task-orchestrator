@@ -61,6 +61,10 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
    const [reading, setReading] = useState(false);
    const [message, setMessage] = useState<Notice>();
    const [readError, setReadError] = useState<Notice>();
+   // Only retain the disclosure preference while the editor is hidden for a
+   // refresh. The newly authorized run fetches its own receipts from page one.
+   const [openHistory, setOpenHistory] = useState<string>();
+   const historyKey = JSON.stringify([target.task_source, target.root_task_id, target.task_id, run, generation]);
    const [confirmedRevision, setConfirmedRevision] = useState<number>();
    const [reread, setReread] = useState(0);
    const write = useRef<AbortController>(null);
@@ -75,6 +79,7 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
       write.current?.abort();
       write.current = null;
       requests.current.clear();
+      setOpenHistory(undefined);
       setBusy(false);
       setLoaded(undefined);
       setTrail([]);
@@ -190,7 +195,8 @@ function InputRevisions({ data, target, progress, selectedRevision, run, generat
       </dl>
       {stored > 0 && <p className="text-xs text-muted-foreground">{t('inputStoredMeaning')}</p>}
       {current && <InputDeliverySummary progress={progress} stored={stored} selected={selected} />}
-      {run && stored > 0 && <InputReceiptHistory key={JSON.stringify([target.task_source, target.root_task_id, target.task_id, run, generation])}
+      {run && stored > 0 && <InputReceiptHistory key={historyKey}
+         open={openHistory === historyKey} onOpenChange={open => setOpenHistory(open ? historyKey : undefined)}
          data={data} target={target} run={run} generation={generation} current={current} active={active} revision={stored}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />}
       {page && (page.inputs.length ? <ol className="divide-y rounded border">
@@ -265,33 +271,41 @@ export function Assignment({ target, card, data, progress, selectedRevision, run
    </div>;
 }
 
-export function ParentAssignments({ target, lane, data, linkFor, actions, controlVersion = 0, refresh, onDenied, sort, refreshVersion, snapshotSequence }: {
-   target: Target; lane?: Lane; data: WorkbenchData; linkFor: (target: Target) => string; actions: boolean; controlVersion?: number; refresh: () => void; onDenied: Reject;
+export function ParentAssignments({ target, lane, summaryUnavailable, data, linkFor, actions, controlVersion = 0, refresh, onDenied, sort, refreshVersion, snapshotSequence }: {
+   target: Target; lane?: Lane; summaryUnavailable?: boolean; data: WorkbenchData; linkFor: (target: Target) => string; actions: boolean; controlVersion?: number; refresh: () => void; onDenied: Reject;
    sort?: TemporalSort; refreshVersion: number; snapshotSequence?: number;
 }) {
    const { t, formatNotice, formatNumber } = useLocale();
    const [trail, setTrail] = useState<string[]>([]);
-   const [expanded, setExpanded] = useState<Target>();
+   const [expanded, setExpanded] = useState<Card>();
    const [reloadMembers, setReloadMembers] = useState(false);
    const fetchMembers = reloadMembers || trail.length > 0;
    const { task_source: source, root_task_id: root } = target;
-   const continuation = useBoard(lane && fetchMembers ? data : undefined, sort ? { sort } : {},
-      { ...(source && { source }), root, memberCursor: trail.at(-1) }, refreshVersion);
+   // If the root projection fails but status still authorizes this parent,
+   // recheck the expanded member independently. A search never grants writes.
+   const probe = !lane && summaryUnavailable ? expanded?.task_id : undefined;
+   const queryMembers = Boolean(probe || lane && fetchMembers);
+   const continuation = useBoard(queryMembers ? data : undefined,
+      probe ? { search: probe } : sort ? { sort } : {},
+      { ...(source && { source }), ...(!probe && { root, memberCursor: trail.at(-1) }) }, refreshVersion);
    useEffect(() => {
       if (continuation.accessDenied) onDenied(new BoardRequestError(403));
    }, [continuation.accessDenied, continuation.error, onDenied]);
    useEffect(() => {
-      if (!continuation.stale) return;
+      if (probe || !continuation.stale) return;
       setReloadMembers(true);
       setTrail([]);
-   }, [continuation.stale]);
-   const page = fetchMembers ? lane && continuation.page?.groups.find(row => row.root_task_id === root && row.task_source === source) : lane;
-   const memberSnapshotSequence = fetchMembers ? continuation.page?.snapshot_sequence : snapshotSequence;
+   }, [continuation.stale, probe]);
+   const currentLane = continuation.page?.groups.find(row => row.root_task_id === root && row.task_source === source);
+   const page = queryMembers ? currentLane : lane;
+   const memberSnapshotSequence = queryMembers ? continuation.page?.snapshot_sequence : snapshotSequence;
    const summary = lane?.summary;
-   const members = new Map(page?.cards.map((card) => [card.task_id, card]));
+   const visible = probe ? page?.cards.filter(card => card.task_id === probe) : page?.cards;
+   const members = new Map(visible?.map((card) => [card.task_id, card]));
    const expandedCard = expanded && members.get(expanded.task_id);
    useEffect(() => {
-      if (expandedCard && (expandedCard.run_id !== expanded?.run_id || expandedCard.generation !== expanded?.generation)) {
+      if (expandedCard && (expandedCard.run_id !== expanded?.run_id || expandedCard.generation !== expanded?.generation ||
+         expandedCard.control_epoch !== expanded?.control_epoch)) {
          setExpanded(expandedCard);
       }
    }, [expandedCard, expanded]);
@@ -315,7 +329,7 @@ export function ParentAssignments({ target, lane, data, linkFor, actions, contro
          {assignment}
       </li>;
    }
-   return <section className="space-y-2" hidden={!lane}>
+   return <section className="space-y-2" hidden={!lane && !probe}>
       {summary && <>
       <h3 className="mb-1 text-sm font-medium">{t('parentAssignments')} <span className="text-muted-foreground">{formatNumber(summary.passed)}/{formatNumber(summary.child_count)}</span></h3>
       <p className="text-xs">{t('assignmentSummary', { children: summary.child_count, limit: summary.max_parallel, runs: summary.execution_count, starts: summary.worker_starts ?? t('unknown') })}</p>
@@ -331,14 +345,15 @@ export function ParentAssignments({ target, lane, data, linkFor, actions, contro
             if (expanded?.task_id !== id) return card && memberRow(card);
             const binding = card ?? expanded;
             const ready = Boolean(card) && !continuation.loading && !continuation.error;
-            const inputKey = JSON.stringify([binding.task_source, binding.root_task_id, id, binding.run_id, binding.generation,
+            const inputKey = JSON.stringify([binding.task_source, binding.root_task_id, id, binding.run_id, binding.generation, binding.control_epoch,
                controlVersion, inputAccessRevoked(ready ? card : undefined)]);
             return <InputRevisions key={inputKey} target={binding} active={ready} data={data}
                run={card?.run_id} generation={card?.generation}
-               writable={Boolean(card && canAddInput(card, actions))} retryCompleted={actions && card?.raw_status === 'completed'}
+               writable={Boolean(!probe && card && canAddInput(card, actions))}
+               retryCompleted={!probe && actions && card?.raw_status === 'completed'}
                refresh={refresh} refreshVersion={refreshVersion} snapshotSequence={memberSnapshotSequence} onDenied={onDenied}
                render={(content) => ready && card && memberRow(card, <div className="space-y-4">
-                  <Instructions data={data} target={card} onDenied={onDenied} />
+                  {!probe && <Instructions data={data} target={card} onDenied={onDenied} />}
                   {content}
                </div>)} />;
          })}

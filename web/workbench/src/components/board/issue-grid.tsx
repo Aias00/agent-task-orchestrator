@@ -2,7 +2,7 @@ import { executionNextStep } from '@/model/execution-labels';
 import type { Translate } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { ArrowRight, CircleDot } from 'lucide-react';
-import { hostCheckProgress, phaseInfo, type Card, type LaneSummary } from '@/model/board-model';
+import { currentIntervention, hostCheckProgress, phaseInfo, type Card, type LaneSummary } from '@/model/board-model';
 import { responsibleLabel } from '@/data/board-data';
 import { localCardProperties, type BrowserDisplay } from '@/model/display-preferences';
 
@@ -46,6 +46,18 @@ export function waitingDependencySummary(card: Card, t: Translate, formatList: (
    if (waiting) return t(reconciling ? 'affectedUpstream' : 'waitingDependencies', { dependencies: waiting });
 }
 
+export function CardSignals({ card }: { card: Card }) {
+   const { t } = useLocale();
+   const notice = currentIntervention(card, card.intervention_notice);
+   const review = card.review === 'awaiting_review_budget' && ['blocked', 'needs_input'].includes(card.display_phase);
+   const unrouted = notice?.deliveries?.some(item => item.state === 'unsupported' && item.destination === 'workbench');
+   if (!review && !unrouted) return null;
+   return <span className="block text-xs font-medium text-amber-800 dark:text-amber-300">
+      {review && <span className="block">{t('awaitingReviewBudget')}</span>}
+      {unrouted && <span className="block">{t('noticeNoOrigin')}</span>}
+   </span>;
+}
+
 export function PhaseBadge({ phase, detail }: { phase: string; detail?: string }) {
    const { t } = useLocale();
    const [, label, tone] = phaseInfo(phase);
@@ -84,7 +96,7 @@ export function IssueGrid({ card, onPeek, summary, selected, display }: IssuePro
             <PhaseBadge phase={card.display_phase} detail={host?.phase} />
          </span>
          <span className="mb-3 line-clamp-2 break-words text-sm font-semibold">
-            {card.task_source && <span className="mr-1.5 text-xs font-normal text-muted-foreground">{card.task_source} ·</span>}{title}
+            {card.task_source && <span className="mr-1.5 text-xs font-normal text-muted-foreground">{card.task_source}{card.node && !properties.includes('node') && ' / ' + card.node} ·</span>}{title}
          </span>
          {(project || summary || waiting || waitMinutes >= 0 || host?.failedCriteria || card.display_phase === 'blocked' && card.reason) && (
             <span className="mb-3 flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
@@ -108,6 +120,7 @@ export function IssueGrid({ card, onPeek, summary, selected, display }: IssuePro
                </span>}
             </span>
          )}
+         <CardSignals card={card} />
          <ExtraCardProperties card={card} display={display} />
       </button>
    );
