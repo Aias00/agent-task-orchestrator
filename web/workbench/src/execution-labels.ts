@@ -1,0 +1,38 @@
+import { localizedLabel, type MessageKey, type Translate } from './locale.ts';
+import { messages } from './messages.ts';
+
+const statuses = {
+   pending: 'pending', queued: 'phaseQueued', running: 'phaseRunning', launching: 'runLaunching',
+   notifying: 'phaseNotifying', completed: 'completed', failed: 'failed', stopped: 'phaseStopped', passed: 'phasePassed',
+   blocked: 'statusBlocked', settled: 'runSettled', waiting_input: 'phaseNeedsInput', awaiting_acceptance: 'phaseAwaitingAcceptance',
+   reserved: 'statusReserved', retry_pending: 'statusRetryPending', preparing: 'statusPreparing', resuming: 'statusResuming',
+   integrating: 'statusIntegrating', integration_conflict: 'statusIntegrationConflict', reconciling: 'statusReconciling',
+   invalidated: 'statusInvalidated', invalidating: 'statusInvalidating', resetting: 'statusResetting', cancelled: 'statusCancelled',
+   finished: 'statusFinished',
+} as const satisfies Record<string, MessageKey>;
+
+export function executionStatus(value: string, t: Translate) {
+   return localizedLabel(statuses, value, t);
+}
+
+// These are the fixed next_step values emitted by the Go execution board.
+// Preserve any new or custom server-provided guidance until it has a translation.
+const nextStepKeys = [
+   'waitForStop', 'waitForInvalidation', 'reconcileProducts',
+   'deliveryInProgress', 'reviewProductAtOrigin', 'automaticConflictRepair',
+   'waitForRepair', 'restoreHost', 'restoreHostPeriod',
+   'inspectBlocker', 'reviewQuestion', 'waitForParent',
+   'waitForVerification', 'monitorRun', 'monitorParent',
+   'waitForCapacity', 'waitForUpstreamInputs', 'inspectMissingObservations',
+   'reconcileAndRefreshChecks', 'reconcileExpiredExecution', 'returnFrozenResults',
+   'verifyLoopback', 'waitForChecker', 'importHostReceipt',
+   'continueWorker', 'refreshCheckPlan', 'reconcileHostReceipt',
+   'inspectContinuationChecks', 'repairCandidate', 'waitForAcceptanceResults',
+   'waitForReviewVerdict',
+] as const satisfies readonly MessageKey[];
+const nextSteps = new Map<string, MessageKey>(nextStepKeys.map((key) => [messages[key][0], key]));
+
+export function executionNextStep(value: string, t: Translate) {
+   const key = nextSteps.get(value);
+   return key ? t(key) : value;
+}

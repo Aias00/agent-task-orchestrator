@@ -1,6 +1,11 @@
+import { WorkbenchError, type MessageKey } from './locale.ts';
 import type { Filters, Target } from './board-model.ts';
 
 export type View = 'board' | 'projects' | 'standalone' | 'inbox';
+
+export const viewTitles = {
+   board: 'executionTasks', projects: 'projects', standalone: 'standaloneTasks', inbox: 'inbox',
+} as const satisfies Record<View, MessageKey>;
 export interface Route {
    view: View;
    filters: Filters;
@@ -15,10 +20,10 @@ function directory(path: string) {
 
 export function pathPrefix(path: string, origin: string) {
    if (!path.startsWith('/') || path.startsWith('//')) {
-      throw new Error('工作台路径须为同源绝对路径');
+      throw new WorkbenchError('absoluteMountPath');
    }
    const url = new URL(path, origin);
-   if (url.origin !== origin || url.search || url.hash) throw new Error('工作台路径无效');
+   if (url.origin !== origin || url.search || url.hash) throw new WorkbenchError('invalidMountPath');
    return directory(url.pathname);
 }
 

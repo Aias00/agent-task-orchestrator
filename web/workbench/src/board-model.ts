@@ -1,20 +1,21 @@
+import { localizedLabel, type MessageKey, type Translate } from './locale.ts';
 import type { PlannedHandoff } from './insights-data.ts';
 
 export const phases = [
-   ['waiting_dependency', '等待前置', 'text-slate-500'],
-   ['queued', '排队中', 'text-sky-500'],
-   ['running', '执行中', 'text-indigo-500'],
-   ['verifying', '校验／审阅', 'text-violet-500'],
-   ['awaiting_parent_receipt', '等待系统登记', 'text-violet-500'],
-   ['needs_input', '需人工答复', 'text-amber-500'],
-   ['awaiting_acceptance', '待原入口验收', 'text-amber-500'],
-   ['reconciling', '产物待对账', 'text-orange-500'],
-   ['blocked', '需介入／失败', 'text-red-500'],
-   ['stopping', '收尾中', 'text-orange-500'],
-   ['stopped', '已停止', 'text-slate-500'],
-   ['passed', '已通过', 'text-emerald-500'],
-   ['notifying', '交付通知中', 'text-violet-500'],
-   ['unknown', '观测缺口', 'text-slate-500'],
+   ['waiting_dependency', 'phaseWaitingDependency', 'text-slate-500'],
+   ['queued', 'phaseQueued', 'text-sky-500'],
+   ['running', 'phaseRunning', 'text-indigo-500'],
+   ['verifying', 'phaseVerifying', 'text-violet-500'],
+   ['awaiting_parent_receipt', 'phaseAwaitingParentReceipt', 'text-violet-500'],
+   ['needs_input', 'phaseNeedsInput', 'text-amber-500'],
+   ['awaiting_acceptance', 'phaseAwaitingAcceptance', 'text-amber-500'],
+   ['reconciling', 'phaseReconciling', 'text-orange-500'],
+   ['blocked', 'phaseBlocked', 'text-red-500'],
+   ['stopping', 'phaseStopping', 'text-orange-500'],
+   ['stopped', 'phaseStopped', 'text-slate-500'],
+   ['passed', 'phasePassed', 'text-emerald-500'],
+   ['notifying', 'phaseNotifying', 'text-violet-500'],
+   ['unknown', 'observationGap', 'text-slate-500'],
 ] as const;
 
 export type DisplayPhase = (typeof phases)[number][0];
@@ -53,29 +54,29 @@ export interface Dependency {
    product?: ProductBinding;
 }
 
-const hostCheckPhases: Record<string, string> = {
-   waiting_host: '等待授权宿主',
-   host_check_claimed: '宿主已领取验收',
-   host_check_running: '宿主正在执行验收',
-   importing_host_receipt: '正在导入宿主回执',
-   worker_reconciliation: '待原 worker 核对回执',
-   continuation_host_checks: '核对后的宿主验收',
-   continuation_review: '核对后的审阅',
-   product_repair: '验收失败，待修复产物',
-   host_environment: '待恢复宿主环境',
-   check_diagnosis: '待核对验收诊断',
-   refresh_host_plan: '待更新宿主检查计划',
+const hostCheckPhases: Partial<Record<string, MessageKey>> = {
+   waiting_host: 'waitingHost',
+   host_check_claimed: 'hostClaimed',
+   host_check_running: 'hostChecking',
+   importing_host_receipt: 'importingHostReceipt',
+   worker_reconciliation: 'workerReconciliation',
+   continuation_host_checks: 'continuationHostChecks',
+   continuation_review: 'continuationReview',
+   product_repair: 'productRepair',
+   host_environment: 'hostEnvironment',
+   check_diagnosis: 'checkDiagnosis',
+   refresh_host_plan: 'refreshHostPlan',
 };
 
-const hostCheckMilestones: Record<string, string> = {
-   handoff_opened: '已登记宿主交接',
-   host_placement_recorded: '已登记检查宿主',
-   host_claim_recorded: '已记录宿主领取',
-   host_receipt_recorded: '已记录宿主回执',
-   receipt_input_recorded: '回执已写入任务输入',
-   worker_continuation_prepared: '已准备同任务续跑',
-   continuation_checks_failed: '续跑验收失败',
-   continuation_checks_blocked: '续跑验收受宿主环境阻塞',
+const hostCheckMilestones: Partial<Record<string, MessageKey>> = {
+   handoff_opened: 'handoffOpened',
+   host_placement_recorded: 'hostPlacementRecorded',
+   host_claim_recorded: 'hostClaimRecorded',
+   host_receipt_recorded: 'hostReceiptRecorded',
+   receipt_input_recorded: 'receiptInputRecorded',
+   worker_continuation_prepared: 'workerContinuationPrepared',
+   continuation_checks_failed: 'continuationChecksFailed',
+   continuation_checks_blocked: 'continuationChecksBlocked',
 };
 
 interface HostCheckHandoff {
@@ -92,21 +93,27 @@ interface HostCheckHandoff {
    failed_criteria?: string[];
 }
 
-export function hostCheckProgress(card: Card) {
+const hostCheckOutcomes: Partial<Record<string, MessageKey>> = {
+   passed: 'passed', failed: 'failed', incomplete: 'incomplete',
+};
+
+export function hostCheckProgress(card: Card, t: Translate, formatList: (items: string[]) => string) {
    const handoff = card.host_check_handoff;
    if (!handoff || !card.run_id || (handoff.continuation_run_id ?? handoff.origin_run_id) !== card.run_id) return;
-   const phase = hostCheckPhases[handoff.phase];
+   const phase = Object.hasOwn(hostCheckPhases, handoff.phase) && hostCheckPhases[handoff.phase];
    if (!phase) return;
-   const result: Record<string, string> = { passed: '通过', failed: '失败', incomplete: '未完成' };
    const source = handoff.receipt_node?.node || handoff.receipt_node?.instance;
    return {
-      phase,
+      phase: t(phase),
       assignee: handoff.assigned_node?.node || handoff.assigned_node?.instance,
-      lastProgress: handoff.last_progress && hostCheckMilestones[handoff.last_progress],
+      lastProgress: handoff.last_progress && localizedLabel(hostCheckMilestones, handoff.last_progress, t),
       progressAt: handoff.last_progress_at,
-      hostReceipt: handoff.receipt_event_id && [result[handoff.host_result ?? ''], source, '#' + handoff.receipt_event_id].filter(Boolean).join(' · '),
-      missing: handoff.missing?.join('、'),
-      failedCriteria: handoff.failed_criteria?.join('、'),
+      hostReceipt: handoff.receipt_event_id && [
+         handoff.host_result && localizedLabel(hostCheckOutcomes, handoff.host_result, t),
+         source, '#' + handoff.receipt_event_id,
+      ].filter(Boolean).join(' · '),
+      missing: handoff.missing && formatList(handoff.missing),
+      failedCriteria: handoff.failed_criteria && formatList(handoff.failed_criteria),
    };
 }
 
@@ -197,23 +204,25 @@ export function canAppearInInbox(card: Card) {
       card.questions?.some((ref) => Boolean(ref.occurrence_id)) === true;
 }
 
-const gapReasons: Record<string, string> = {
-   phase_unavailable: '缺少确定执行阶段的记录',
-   diff_unavailable: '无法读取 Git 差异',
-   observation_unavailable: '缺少可核实的执行采样',
-   execution_binding_unavailable: '无法将父任务登记的运行与本地执行记录关联',
-   observation_stale: '最近一次执行采样已过期',
-   active_worker_unavailable: '缺少执行器活动记录',
-   worker_exit_unsettled: '执行器已退出，运行结果尚待登记',
+const gapReasons: Partial<Record<string, MessageKey>> = {
+   question_binding_unavailable: 'questionBindingUnavailable',
+   question_stale: 'questionStale',
+   question_occurrence_unavailable: 'questionOccurrenceUnavailable',
+   phase_unavailable: 'phaseUnavailable',
+   diff_unavailable: 'diffUnavailable',
+   observation_unavailable: 'observationUnavailable',
+   execution_binding_unavailable: 'executionBindingUnavailable',
+   observation_stale: 'observationStale',
+   active_worker_unavailable: 'activeWorkerUnavailable',
+   worker_exit_unsettled: 'workerExitUnsettled',
 };
 
-export function gapReason(code: string) {
-   return gapReasons[code] ?? code;
+export function gapReason(code: string, t: Translate) {
+   return localizedLabel(gapReasons, code, t);
 }
 
-export function gapText({ source, task_id, code, observed_at }: Gap) {
-   const reason = gapReason(code);
-   return [source, task_id, reason, observed_at].filter(Boolean).join(' · ');
+export function gapText({ source, task_id, code, observed_at }: Gap, t: Translate, formatTime: (value: string) => string) {
+   return [source, task_id, gapReason(code, t), observed_at && formatTime(observed_at)].filter(Boolean).join(' · ');
 }
 
 export function visibleGroups(page: BoardPage | undefined, view: string) {
@@ -228,8 +237,8 @@ export function visibleGroups(page: BoardPage | undefined, view: string) {
 }
 
 export const boardColumns = [
-   ['waiting', '等待中'], ['running', '执行中'], ['checking', '校验中'],
-   ['attention', '待处理'], ['ended', '已结束'],
+   ['waiting', 'columnWaiting'], ['running', 'phaseRunning'], ['checking', 'columnChecking'],
+   ['attention', 'columnAttention'], ['ended', 'columnEnded'],
 ] as const;
 
 type BoardColumn = (typeof boardColumns)[number][0];

@@ -1,3 +1,5 @@
+import { errorNotice, notice, type Notice } from '@/locale';
+import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import type { WorkbenchData } from '@/board-data';
 import type { Filters } from '@/board-model';
@@ -11,10 +13,11 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
    data: WorkbenchData; project: string; view: View; filters: Filters; canSave: boolean;
    onOpen: (view: ReturnType<typeof openSavedView>) => void;
 }) {
+   const { t, formatNotice } = useLocale();
    const [page, setPage] = useState<ViewPage>();
    const [selected, setSelected] = useState<SavedView>();
    const [name, setName] = useState('');
-   const [message, setMessage] = useState('');
+   const [message, setMessage] = useState<Notice>();
    const [busy, setBusy] = useState(false);
    const lifetime = useRef<AbortController>(null);
    const request = useRef<{ body: string; key: string }>(null);
@@ -28,7 +31,7 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
 
    async function load(signal: AbortSignal, cursor?: string) {
       setBusy(true);
-      setMessage('');
+      setMessage(undefined);
       try {
          const result = await data.readViews(project, signal, cursor);
          if (!signal.aborted) setPage(result);
@@ -37,7 +40,7 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
          if (!signal.aborted) {
             setPage(undefined);
             setSelected(undefined);
-            setMessage(error instanceof Error ? error.message : '视图读取失败');
+            setMessage(errorNotice(error, 'viewsLoadFailed'));
          }
          return false;
       } finally {
@@ -52,24 +55,24 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
       const body = JSON.stringify(draft);
       if (request.current?.body !== body) request.current = { body, key: crypto.randomUUID() };
       setBusy(true);
-      setMessage('');
+      setMessage(undefined);
       try {
          const saved = await data.saveView(draft, request.current.key, signal);
          if (signal.aborted) return;
          request.current = null;
          setSelected(saved);
          const loaded = await load(signal);
-         if (!signal.aborted) setMessage('已保存修订 ' + saved.revision + (loaded ? '' : '，列表刷新失败。'));
+         if (!signal.aborted) setMessage(notice(loaded ? 'savedRevision' : 'savedRevisionRefreshFailed', { revision: String(saved.revision) }));
       } catch (error) {
          if (!signal.aborted) {
-            setMessage(error instanceof Error ? error.message : '保存失败');
+            setMessage(errorNotice(error, 'saveViewFailed'));
             setBusy(false);
          }
       }
    }
 
    return <section className="space-y-2 border-t pt-2">
-      <h3 className="text-xs font-medium">个人保存视图</h3>
+      <h3 className="text-xs font-medium">{t('personalSavedViews')}</h3>
       <ul className="max-h-36 overflow-auto">
          {page?.items?.map((saved) => <li key={saved.id}>
             <Button className="w-full justify-start" variant={selected?.id === saved.id ? 'secondary' : 'ghost'} size="xs"
@@ -78,21 +81,21 @@ export function SavedViews({ data, project, view, filters, canSave, onOpen }: {
             </Button>
          </li>)}
       </ul>
-      {page && !page.items?.length && <p className="text-xs text-muted-foreground">当前项目暂无个人视图</p>}
+      {page && !page.items?.length && <p className="text-xs text-muted-foreground">{t('noSavedViews')}</p>}
       {page?.has_more && page.next_cursor && <Button size="xs" variant="outline" disabled={busy} onClick={() => {
          if (lifetime.current) void load(lifetime.current.signal, page.next_cursor);
-      }}>下一页视图</Button>}
+      }}>{t('nextViewsPage')}</Button>}
       <Button size="xs" variant="ghost" disabled={busy} onClick={() => {
          if (lifetime.current) void load(lifetime.current.signal);
-      }}>刷新视图列表</Button>
+      }}>{t('refreshViews')}</Button>
       {canSave && page && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-         <Input aria-label="视图名称" placeholder="视图名称" value={name} maxLength={256} onChange={(event) => setName(event.target.value)} />
+         <Input aria-label={t('viewName')} placeholder={t('viewName')} value={name} maxLength={256} onChange={(event) => setName(event.target.value)} />
          <div className="flex gap-2">
-            <Button size="xs" variant="outline" type="submit" disabled={busy || !name.trim()}>另存当前视图</Button>
+            <Button size="xs" variant="outline" type="submit" disabled={busy || !name.trim()}>{t('saveViewAs')}</Button>
             {selected && <Button size="xs" variant="outline" type="button" disabled={busy || !name.trim()}
-               onClick={() => void save(selected)}>更新所选视图</Button>}
+               onClick={() => void save(selected)}>{t('updateSelectedView')}</Button>}
          </div>
       </form>}
-      {message && <p role="status" className="text-xs">{message}</p>}
+      {message && <p role="status" className="text-xs">{formatNotice(message)}</p>}
    </section>;
 }

@@ -7,7 +7,7 @@ const browser = await chromium.launch({
    args: process.platform === 'darwin' ? ['--single-process'] : [],
 });
 try {
-   const page = await browser.newPage();
+   const page = await browser.newPage({ locale: 'zh-CN' });
    page.setDefaultTimeout(8000);
    const offOrigin = [];
    const origin = new URL(boardLink).origin;

@@ -1,3 +1,4 @@
+import { WorkbenchError, type MessageKey } from './locale.ts';
 import { BoardRequestError, type WorkbenchData } from './board-data.ts';
 import { canAppearInInbox, sameTask, type Card, type Dependency, type Lane, type ProductBinding, type Target } from './board-model.ts';
 import { verificationForRun, type InputProgress, type PriceEstimate, type VerificationDisposition, type VerificationLedger } from './insights-data.ts';
@@ -164,10 +165,10 @@ export interface TaskDetail {
    inputProgress?: InputProgress;
    verification?: VerificationDisposition;
    parentLane?: Lane;
-   unavailable: string[];
+   unavailable: MessageKey[];
 }
 
-async function optional<T>(promise: Promise<T>, field: string, unavailable: string[]) {
+async function optional<T>(promise: Promise<T>, field: MessageKey, unavailable: MessageKey[]) {
    try {
       return await promise;
    } catch (error) {
@@ -183,7 +184,7 @@ export async function readTimeline(data: WorkbenchData, target: Target, run: str
    if (page.trace_version !== 1 || page.run_id !== run || page.events?.some((event) =>
       event.run_id !== run || event.evidence_ref.run_id !== run || event.evidence_ref.task_id !== target.task_id ||
       event.evidence_ref.source_instance !== page.source_instance)) {
-      throw new Error('Trace 返回了其他运行或来源的事件。');
+      throw new WorkbenchError('wrongTraceRun');
    }
    return page;
 }
@@ -196,7 +197,7 @@ export function readUsage(data: WorkbenchData, target: Target, signal: AbortSign
 
 async function readSelectedUsage(data: WorkbenchData, target: Target, run: string, signal: AbortSignal) {
    const page = await data.readTaskData<UsagePage>(target, '/evidence', { section: 'run_usage', run_id: run }, signal);
-   if (page.runs?.some((row) => row.run_id !== run)) throw new Error('接口返回了其他运行的用量。');
+   if (page.runs?.some((row) => row.run_id !== run)) throw new WorkbenchError('wrongUsageRun');
    return page;
 }
 
@@ -239,17 +240,17 @@ async function readQuestions(data: WorkbenchData, target: Target, card: Card, si
          }
       }
       if (page.next_cursor == null) break;
-      if (!Number.isSafeInteger(page.next_cursor) || page.next_cursor <= cursor) throw new Error('问题分页无效。');
+      if (!Number.isSafeInteger(page.next_cursor) || page.next_cursor <= cursor) throw new WorkbenchError('invalidQuestionCursor');
       cursor = page.next_cursor;
    }
    return questions;
 }
 
 export async function readTask(data: WorkbenchData, target: Target, signal: AbortSignal, preview = false): Promise<TaskDetail> {
-   const unavailable: string[] = [];
+   const unavailable: MessageKey[] = [];
    const result = await optional(data.readBoard(
       target.task_id === target.root_task_id ? {} : { search: target.task_id },
-      { root: target.root_task_id }, undefined, signal), '当前看板摘要', unavailable);
+      { root: target.root_task_id }, undefined, signal), 'currentBoardSummary', unavailable);
    const lane = result && 'page' in result && result.page.groups.find((entry) => entry.root_task_id === target.root_task_id);
    const projected = lane ? [lane.root, ...lane.cards].find((card) => sameTask(card, target)) : undefined;
    if (projected?.kind === 'parent') {
@@ -257,7 +258,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    }
    const status = await data.readTaskData<StatusData>(target, '', target.run_id ? { check_history: 'true' } : {}, signal);
    if ((status.parent_task_id || status.task_id) !== target.root_task_id) {
-      throw new Error('任务不属于此根任务。');
+      throw new WorkbenchError('wrongRoot');
    }
    const run = status.run_id || status.active_run?.run_id || status.execution?.run_id || projected?.run_id || undefined;
    const card: Card = {
@@ -280,7 +281,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
             root_task_id: card.root_task_id, task_id: card.task_id, title: card.title, kind: card.kind,
             display_phase: 'unknown', raw_status: card.raw_status, generation: card.generation, run_id: run,
          },
-         selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['运行绑定已变化，请刷新后查看证据'],
+         selectedRun: target.run_id || run, runs: [], dependencies: [], unavailable: ['runBindingChanged'],
       };
    }
 
@@ -291,11 +292,11 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const selectedCurrent = Boolean(selectedRun && selectedRun === run);
    const inspectQuestions = (!target.run_id || selectedCurrent) && canAppearInInbox(card);
    const [manifest, usage, check, timeline, questions] = await Promise.all([
-      inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), '交接证据', unavailable) : undefined,
-      inspectRun ? optional(readUsage(data, target, signal), 'Token 用量', unavailable) : undefined,
-      selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), '宿主检查', unavailable) : undefined,
-      inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'Trace', unavailable) : undefined,
-      inspectQuestions ? optional(readQuestions(data, target, card, signal), '问题详情', unavailable) : undefined,
+      inspectManifest ? optional(data.readTaskData<ManifestData>(target, '/evidence', { section: 'manifest' }, signal), 'handoffEvidence', unavailable) : undefined,
+      inspectRun ? optional(readUsage(data, target, signal), 'tokenUsage', unavailable) : undefined,
+      selectedCurrent ? optional(data.readTaskData<HostCheck>(target, '/evidence', { section: 'checks' }, signal), 'hostChecks', unavailable) : undefined,
+      inspectRun && selectedRun ? optional(readTimeline(data, target, selectedRun, signal), 'trace', unavailable) : undefined,
+      inspectQuestions ? optional(readQuestions(data, target, card, signal), 'questionDetails', unavailable) : undefined,
    ]);
    const pins = (manifest && matchesCurrent(card, manifest.run_id, manifest.generation)) ? manifest : undefined;
    const receipt = pins?.registered_receipt;
@@ -304,7 +305,7 @@ export async function readTask(data: WorkbenchData, target: Target, signal: Abor
    const checks = check?.check_id && matchesCurrent(card, check.run_id, check.generation) &&
       (!card.product_id || card.product_id === check.product_id) ? check : undefined;
    const selectedUsage = usage && selectedRun && !usage.runs?.some((row) => row.run_id === selectedRun)
-      ? await optional(readSelectedUsage(data, target, selectedRun, signal), '所选运行用量', unavailable) : usage;
+      ? await optional(readSelectedUsage(data, target, selectedRun, signal), 'selectedRunUsage', unavailable) : usage;
    const runs = new Map<string, RunRef>();
    for (const row of [status.active_run, ...(status.run_history ?? []), ...(usage?.runs ?? []), ...(selectedUsage?.runs ?? [])]) {
       if (row?.run_id) runs.set(row.run_id, { ...runs.get(row.run_id), ...row });

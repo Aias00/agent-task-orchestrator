@@ -11,7 +11,7 @@ const browser = await chromium.launch({
    args: process.platform === 'darwin' ? ['--single-process'] : [],
 });
 const wide = { width: 1680, height: 960 };
-const page = await browser.newPage({ viewport: wide, reducedMotion: 'reduce', colorScheme: 'light' });
+const page = await browser.newPage({ viewport: wide, reducedMotion: 'reduce', colorScheme: 'light', locale: 'en-GB' });
 const responses = [];
 const pageErrors = [];
 const consoleErrors = [];
@@ -20,6 +20,15 @@ const phaseNames = ['等待中', '执行中', '校验中', '待处理', '已结�
 const board = page.getByRole('region', { name: '执行阶段看板' });
 const column = (name) => board.getByRole('region', { name, exact: true });
 const screenshotDir = process.env.ATO_BOARD_SCREENSHOTS_DIR;
+const zhLanguage = '界面语言';
+const enLanguage = 'Interface language';
+const repoHref = 'https://github.com/Aias00/agent-task-orchestrator';
+
+async function changeLanguage(name, value, scope = page) {
+   const selector = scope.getByRole('combobox', { name, exact: true });
+   await selector.selectOption(value);
+   await page.waitForFunction((locale) => document.documentElement.lang === locale, value);
+}
 
 async function screenshot(name) {
    if (!screenshotDir) return;
@@ -134,6 +143,17 @@ async function checkRunAdvance() {
       await evidence.getByText('111', { exact: true }).waitFor();
       await properties.getByText('执行中', { exact: true }).waitFor();
       await assertOriginal();
+      const eventTime = evidence.locator('time').first();
+      const localizedDate = (locale) => page.evaluate((lang) => new Date(200_000).toLocaleString(lang), locale);
+      assert.equal(await eventTime.textContent(), await localizedDate('zh-CN'));
+      await changeLanguage(zhLanguage, 'en');
+      const englishEvidence = page.getByRole('region', { name: 'Run evidence' });
+      await englishEvidence.getByText('fixture_run_A_initial', { exact: false }).waitFor();
+      assert.equal(await englishEvidence.locator('time').first().textContent(), await localizedDate('en'));
+      assert.equal(await page.getByRole('link', { name: 'View original task page' }).getAttribute('href'), original.pathname);
+      assert.equal(page.url(), deep.href);
+      assert.deepEqual(traceRequests, [[run, null]]);
+      await changeLanguage(enLanguage, 'zh-CN');
       await page.getByRole('button', { name: '更多运行' }).click();
       await page.getByRole('link', { name: olderRuns[0], exact: true }).waitFor();
 
@@ -255,6 +275,12 @@ try {
    });
 
    await login(credential);
+   await page.getByRole('heading', { name: 'Execution tasks', exact: true }).waitFor();
+   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+   assert.equal(await page.title(), 'ATO Execution Workbench');
+   assert.equal(await page.getByRole('link', { name: 'ATO GitHub repository' }).getAttribute('href'), repoHref);
+   await changeLanguage(enLanguage, 'zh-CN');
+   assert.equal(await page.title(), 'ATO 执行工作台');
 
    const queued = column('等待中').getByRole('button', { name: '预览 Prepare inputs' });
    const waiting = column('等待中').getByRole('button', { name: '预览 Package release' });
@@ -319,6 +345,14 @@ try {
    await page.getByRole('option', { name: '等待前置', exact: true }).click();
    await queued.waitFor({ state: 'hidden' });
    await waiting.waitFor();
+   const filteredURL = page.url();
+   await changeLanguage(zhLanguage, 'en');
+   await page.getByRole('combobox', { name: 'All phases' }).getByText('Waiting for dependencies', { exact: true }).waitFor();
+   const filteredBoard = page.getByRole('region', { name: 'Execution phases board' });
+   await filteredBoard.getByRole('button', { name: 'Preview Package release' }).waitFor();
+   assert.equal(await filteredBoard.getByRole('button', { name: 'Preview Prepare inputs' }).count(), 0);
+   assert.equal(page.url(), filteredURL);
+   await changeLanguage(enLanguage, 'zh-CN');
    assert.deepEqual(await board.getByTitle('本页卡片数').allTextContents(), ['2', '0', '0', '0', '0']);
    await page.getByRole('combobox', { name: '全部阶段' }).click();
    await page.getByRole('option', { name: '全部阶段', exact: true }).click();
@@ -331,11 +365,18 @@ try {
    await page.getByRole('button', { name: '深色主题' }).click();
    assert.equal(await page.locator('html').evaluate((node) => getComputedStyle(node).colorScheme), 'dark');
    assert.notEqual(await cardBackground(), lightCard);
+   const desktopLogo = page.locator('[data-slot="sidebar-header"] svg[viewBox="0 0 32 32"]');
+   assert.equal((await desktopLogo.boundingBox()).width, 24);
    await page.getByRole('button', { name: '浅色主题' }).click();
    await page.setViewportSize({ width: 390, height: 844 });
+   await changeLanguage(zhLanguage, 'en');
+   assert.equal(await page.getByRole('link', { name: 'ATO GitHub repository' }).getAttribute('href'), repoHref);
+   const mobileLogo = page.locator('header span[aria-hidden="true"] svg[viewBox="0 0 32 32"]');
+   assert.equal((await mobileLogo.boundingBox()).width, 20);
+   await changeLanguage(enLanguage, 'zh-CN');
    await page.getByRole('button', { name: '切换工作空间侧栏' }).click();
    await page.getByRole('dialog').getByRole('button', { name: '执行任务', exact: true }).waitFor();
-   await page.keyboard.press('Escape');
+   await page.getByRole('dialog').getByRole('button', { name: '关闭工作空间侧栏' }).click();
    assert.ok(await board.evaluate((node) => node.scrollWidth > node.clientWidth));
    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
    const attention = column('待处理').getByRole('button', { name: '预览 Synthetic observed run' });
@@ -376,6 +417,12 @@ try {
    await peek.getByRole('heading', { name: 'Package release' }).waitFor();
    await peek.getByText('等待前置交付', { exact: false }).waitFor();
    const peekHref = await peek.getByRole('link', { name: '完整详情' }).getAttribute('href');
+   const peekURL = page.url();
+   await changeLanguage(zhLanguage, 'en', peek);
+   await peek.getByRole('heading', { name: 'Package release' }).waitFor();
+   assert.equal(await peek.getByRole('link', { name: 'Full details' }).getAttribute('href'), peekHref);
+   assert.equal(page.url(), peekURL);
+   await changeLanguage(enLanguage, 'zh-CN', peek);
    assert.equal(new URL(peekHref, boardURL).pathname, new URL('tasks/' + parent + '/' + member, boardURL).pathname);
    assert.ok(await peek.evaluate((node) => parseFloat(getComputedStyle(node).animationDuration) < 0.001));
    await page.keyboard.press('Escape');
@@ -419,12 +466,12 @@ try {
    await page.getByText('fixture_retained_event', { exact: false }).waitFor();
    await page.getByRole('heading', { name: 'Token 用量' }).waitFor();
    await page.getByRole('region', { name: '运行证据' }).getByText('0', { exact: true }).waitFor();
-   await page.getByText('exit 7', { exact: false }).waitFor();
+   await page.getByText('退出码 7', { exact: false }).waitFor();
    await article.getByRole('region', { name: '运行证据' }).getByText('CHECKS_FAILED', { exact: false }).first().waitFor();
    assert.doesNotMatch(await page.locator('body').innerText(), /synthetic-private-(event-body|command-output)/);
    assert.equal((await page.reload()).status(), 200);
    await page.getByRole('heading', { name: '运行时间线与 Trace' }).waitFor();
-   await page.getByText('exit 7', { exact: false }).waitFor();
+   await page.getByText('退出码 7', { exact: false }).waitFor();
    assert.deepEqual(writes, []);
    assert.ok(!responses.some(([path]) => path.endsWith('/inbox')));
 
@@ -467,7 +514,14 @@ try {
    await page.waitForFunction((text) => document.activeElement?.textContent?.includes(text), questionText);
    await page.getByRole('button', { name: /待我处理/ }).getByLabel('1 个当前问题').waitFor();
    await page.getByLabel('答复', { exact: true }).fill('synthetic answer');
-   await page.getByRole('button', { name: '提交答复' }).click();
+   const questionURL = page.url();
+   await changeLanguage(zhLanguage, 'en');
+   await page.getByRole('button', { name: /My inbox/ }).getByLabel('1 current question').waitFor();
+   assert.equal(await page.getByLabel('Answer', { exact: true }).inputValue(), 'synthetic answer');
+   assert.equal(page.url(), questionURL);
+   await page.getByRole('button', { name: 'Submit answer' }).click();
+   await page.getByText('Answer recorded', { exact: true }).waitFor();
+   await changeLanguage(enLanguage, 'zh-CN');
    await page.getByText('已落账', { exact: true }).waitFor();
    await page.getByRole('button', { name: /待我处理/ }).getByLabel('0 个当前问题').waitFor();
    assert.equal(writes.length, 1);
@@ -480,7 +534,13 @@ try {
    await page.getByRole('button', { name: '刷新', exact: true }).click();
    await denied;
    await page.getByText('问题已落账', { exact: true }).waitFor({ state: 'hidden' });
+   await page.getByRole('article', { name: '任务详情正文' }).getByRole('status')
+      .filter({ hasText: '请登录或核对执行工作台权限。' }).waitFor();
+   await changeLanguage(zhLanguage, 'en');
+   await page.getByRole('article', { name: 'Task detail content' }).getByRole('status')
+      .filter({ hasText: 'Sign in or check your workbench permissions.' }).waitFor();
    assert.equal(page.url(), notification.href);
+   await changeLanguage(enLanguage, 'zh-CN');
 
    await login(readerCredential);
    assert.equal((await page.goto(new URL('tasks/' + acceptanceTask, boardURL).href)).status(), 200);

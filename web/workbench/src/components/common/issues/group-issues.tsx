@@ -1,3 +1,4 @@
+import { useLocale } from '@/locale-provider';
 import { CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleGauge } from 'lucide-react';
 import { boardColumns, type Card, type LaneSummary } from '@/board-model';
 import { IssueGrid, type IssueProps } from './issue-grid';
@@ -15,13 +16,14 @@ const columnStyle = {
 export function GroupHeader({ column, name, count, children }: {
    column: Column; name: string; count: number; children?: React.ReactNode;
 }) {
+   const { t, formatNumber } = useLocale();
    const [Icon, tone, tint] = columnStyle[column];
    return (
       <header className="h-[50px] w-full shrink-0 overflow-hidden rounded-t-md bg-container">
          <div className={'flex h-full w-full items-center justify-between gap-2 px-3 ' + tint}>
             <h2 className="flex items-center gap-2 text-sm font-medium">
                <Icon aria-hidden="true" className={'size-4 ' + tone} />
-               {name}<span title="本页卡片数" className="tabular-nums text-muted-foreground">{count}</span>
+               {name}<span title={t('pageCardCount')} className="tabular-nums text-muted-foreground">{formatNumber(count)}</span>
             </h2>
             {children}
          </div>

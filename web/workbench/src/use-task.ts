@@ -1,3 +1,4 @@
+import { errorNotice, type Notice } from './locale';
 import { useEffect, useState } from 'react';
 import type { WorkbenchData } from './board-data';
 import type { Target } from './board-model';
@@ -6,7 +7,7 @@ import { readTask, type TaskDetail } from './task-data';
 interface State {
    key?: string;
    detail?: TaskDetail;
-   error?: string;
+   error?: Notice;
 }
 
 export function useTask(data: WorkbenchData | undefined, target: Target | undefined, refreshVersion: number, preview: boolean, sequence?: number) {
@@ -19,7 +20,7 @@ export function useTask(data: WorkbenchData | undefined, target: Target | undefi
          if (!abort.signal.aborted) setState({ key, detail });
       }, (error) => {
          if (!abort.signal.aborted) setState({
-            key, error: error instanceof Error ? error.message : '暂时无法读取任务详情。',
+            key, error: errorNotice(error, 'taskLoadFailed'),
          });
       });
       return () => abort.abort();

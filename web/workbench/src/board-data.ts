@@ -1,4 +1,5 @@
-import { phaseInfo, type BoardPage, type Card, type Filters, type Gap, type Target } from './board-model.ts';
+import { localizedLabel, WorkbenchError, type MessageKey, type Translate } from './locale.ts';
+import { type BoardPage, type Card, type Filters, type Gap, type Target } from './board-model.ts';
 import { filterParams } from './board-routes.ts';
 import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
 
@@ -31,15 +32,15 @@ interface WirePage extends Omit<BoardPage, 'groups' | 'filters'> {
    };
 }
 
-export class BoardRequestError extends Error {
+export class BoardRequestError extends WorkbenchError {
    readonly status: number;
    readonly code?: string;
    readonly serverMessage?: string;
 
    constructor(status: number, code?: string, serverMessage?: string) {
-      super(status === 401 || status === 403 ? '请登录或核对执行工作台权限。'
-         : status === 404 ? '该任务或证据不可访问。'
-         : status === 409 ? '任务状态已变化，或请求需要等待对账。' : '暂时无法完成工作台请求。');
+      super(status === 401 || status === 403 ? 'signInRequired'
+         : status === 404 ? 'taskInaccessible'
+         : status === 409 ? 'requestConflict' : 'requestFailed');
       this.name = 'BoardRequestError';
       this.status = status;
       this.code = code;
@@ -69,7 +70,7 @@ async function unwrap<T>(response: Response): Promise<T> {
    }
    const envelope: Envelope = await response.json();
    if (envelope?.schema_version !== 1 || envelope.ok !== true || !envelope.data || typeof envelope.data !== 'object') {
-      throw new Error('接口返回了无法读取的数据。');
+      throw new WorkbenchError('invalidResponse');
    }
    return envelope.data as T;
 }
@@ -108,28 +109,27 @@ function checkReceipt(receipt: DecisionReceipt, target: Target, question: Decisi
        receipt.occurrence?.kind !== 'answer' || receipt.occurrence.task_id !== target.task_id ||
        receipt.occurrence.occurrence_id !== question.occurrenceId || !receipt.occurrence.question_id ||
        question.id && receipt.occurrence.question_id !== question.id) {
-      throw new Error('接口返回了其他问题的决定回执。');
+      throw new WorkbenchError('wrongDecision');
    }
    return receipt;
 }
 
-const labels: Record<string, string> = {
-   none: '无', execution_host: '执行宿主', parent_scheduler: '父任务调度器', operator: '操作者',
-   controller: '控制端', human: '人工', worker: '执行器', reviewer: '审阅方', node: '节点', upstream_member: '上游任务',
+const labels: Partial<Record<string, MessageKey>> = {
+   none: 'none', execution_host: 'executionHost', parent_scheduler: 'parentScheduler', operator: 'operator',
+   controller: 'controller', human: 'human', worker: 'worker', reviewer: 'reviewer', node: 'node', upstream_member: 'upstreamTask',
 };
 
-export function responsibleLabel(id: string) {
-   return labels[id] ?? id;
+export function responsibleLabel(id: string, t: Translate) {
+   return localizedLabel(labels, id, t);
 }
 
 export function normalizeBoard(wire: WirePage): BoardPage {
    if (!Array.isArray(wire.groups) || !wire.filters || !Number.isSafeInteger(wire.snapshot_sequence) ||
       !Number.isSafeInteger(wire.assigned_count) ||
       wire.groups.some((group) => !group?.root?.task_id || !group.summary || !Array.isArray(group.members))) {
-      throw new Error('执行看板接口返回了无法读取的数据。');
+      throw new WorkbenchError('invalidBoard');
    }
-   const options = (ids: string[] | null, label = (id: string) => id) =>
-      (ids ?? []).map((id) => ({ id, label: label(id) }));
+   const options = (ids: string[] | null) => (ids ?? []).map((id) => ({ id, label: id }));
    return {
       snapshot_sequence: wire.snapshot_sequence,
       assigned_count: wire.assigned_count,
@@ -137,8 +137,8 @@ export function normalizeBoard(wire: WirePage): BoardPage {
       missing_sources: wire.missing_sources ?? [],
       filters: {
          projects: options(wire.filters.projects),
-         phases: options(wire.filters.display_phases, (id) => phaseInfo(id)[1]),
-         responsible: options(wire.filters.responsible, responsibleLabel),
+         phases: options(wire.filters.display_phases),
+         responsible: options(wire.filters.responsible),
          nodes: options(wire.filters.nodes),
       },
       groups: wire.groups.map((group) => {
@@ -189,7 +189,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    async function control(target: Target, path: string, body: object, key: string, signal: AbortSignal) {
       const receipt = await post<ControlReceipt>(taskPath(target) + path, { ...childSelector(target), ...body }, signal, key);
       if (receipt.Task?.ID !== target.task_id || !['prepared', 'applied'].includes(receipt.State)) {
-         throw new Error('接口返回了其他任务或无法识别的操作结果。');
+         throw new WorkbenchError('invalidControlResult');
       }
       return receipt;
    }
@@ -201,7 +201,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
       const params = new URLSearchParams({ ...query, ...childSelector(target) });
       const response = await get(taskPath(target) + path, params, new Headers({ Accept: 'application/json' }), signal);
       const data = await unwrap<T>(response);
-      if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new Error('接口返回了其他任务的数据。');
+      if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new WorkbenchError('wrongTask');
       return data;
    }
 
@@ -223,14 +223,14 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
       async readViews(project: string, signal: AbortSignal, cursor?: string) {
          const params = new URLSearchParams(cursor ? { cursor } : {});
          const page = await unwrap<ViewPage>(await get(viewPath(project), params, new Headers({ Accept: 'application/json' }), signal));
-         if (page.items?.some((view) => view.project_id !== project)) throw new Error('接口返回了其他项目的视图。');
+         if (page.items?.some((view) => view.project_id !== project)) throw new WorkbenchError('wrongProjectViews');
          return page;
       },
       async saveView(view: SavedView, key: string, signal: AbortSignal) {
          const saved = await post<SavedView>(viewPath(view.project_id), { view }, signal, key);
          if (saved.project_id !== view.project_id || !saved.id || view.id && saved.id !== view.id ||
              !Number.isSafeInteger(saved.revision) || saved.revision !== (view.revision ?? 0) + 1) {
-            throw new Error('接口返回了不匹配的视图修订。');
+            throw new WorkbenchError('wrongViewRevision');
          }
          return saved;
       },
@@ -250,7 +250,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          const record = await post<{ TaskID: string; ID: string; Revision: number }>(
             taskPath(target) + '/inputs', { ...childSelector(target), ...body }, signal, key);
          if (record.TaskID !== target.task_id || !record.ID || !Number.isSafeInteger(record.Revision) || record.Revision < 1) {
-            throw new Error('接口返回了不匹配的输入修订。');
+            throw new WorkbenchError('wrongInputRevision');
          }
          return record;
       },
@@ -262,7 +262,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          const receipt = await control(target, '/questions/' + encodeURIComponent(question.id) + '/answer',
             { answer, occurrence_id: question.occurrenceId }, key, signal);
          if (receipt.State === 'prepared') return undefined;
-         if (!receipt.Detail?.decision) throw new Error('答复缺少决定回执。');
+         if (!receipt.Detail?.decision) throw new WorkbenchError('missingDecision');
          return checkReceipt(receipt.Detail.decision, target, question);
       },
       async readDecision(target: Target, question: DecisionLookup, signal: AbortSignal) {

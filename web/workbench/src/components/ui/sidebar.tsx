@@ -1,5 +1,7 @@
 'use client';
 
+import { useLocale } from '@/locale-provider';
+
 import * as React from 'react';
 import { Slot } from '@radix-ui/react-slot';
 import { type VariantProps, cva } from 'class-variance-authority';
@@ -148,6 +150,7 @@ function Sidebar({
    variant?: 'sidebar' | 'floating' | 'inset';
    collapsible?: 'offcanvas' | 'icon' | 'none';
 }) {
+   const { t } = useLocale();
    const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
 
    if (collapsible === 'none') {
@@ -181,8 +184,8 @@ function Sidebar({
                side={side}
             >
                <SheetHeader className="sr-only">
-                  <SheetTitle>Sidebar</SheetTitle>
-                  <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+                  <SheetTitle>{t('workspace')}</SheetTitle>
+                  <SheetDescription>{t('sidebarDescription')}</SheetDescription>
                </SheetHeader>
                <div className="flex h-full w-full flex-col">{children}</div>
             </SheetContent>
@@ -235,6 +238,7 @@ function Sidebar({
 }
 
 function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
+   const { t } = useLocale();
    const { toggleSidebar } = useSidebar();
 
    return (
@@ -251,7 +255,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
          {...props}
       >
          <PanelLeftIcon />
-         <span className="sr-only">Toggle Sidebar</span>
+         <span className="sr-only">{t('toggleSidebar')}</span>
       </Button>
    );
 }

@@ -1,3 +1,4 @@
+import { useLocale } from '@/locale-provider';
 import { useRef, useState, type PointerEvent, type ReactNode } from 'react';
 
 interface SelectionBox {
@@ -6,6 +7,7 @@ interface SelectionBox {
 }
 
 export function BoardSelection({ children }: { children: (selected: ReadonlySet<string>) => ReactNode }) {
+   const { t } = useLocale();
    const gesture = useRef<{ id: number; x: number; y: number }>(null);
    const [box, setBox] = useState<SelectionBox>();
    const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -46,7 +48,7 @@ export function BoardSelection({ children }: { children: (selected: ReadonlySet<
    }
 
    return (
-      <div className="min-h-0 flex-1 overflow-x-auto" role="region" aria-label="执行阶段看板" tabIndex={0}
+      <div className="min-h-0 flex-1 overflow-x-auto" role="region" aria-label={t('phaseBoard')} tabIndex={0}
          onPointerDown={begin}
          onPointerMove={(event) => {
             if (gesture.current?.id === event.pointerId) setBox(measure(event));

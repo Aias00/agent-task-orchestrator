@@ -1,13 +1,10 @@
+import { executionStatus } from '@/execution-labels';
+import { useLocale } from '@/locale-provider';
 import { CircleDot, ClipboardCheck, Play, Send } from 'lucide-react';
 import type { Timeline, TraceEvent } from '@/task-data';
 
-export function timeLabel(value?: number | string | null) {
-   if (value == null) return '未知';
-   const date = new Date(typeof value === 'number' ? value * 1000 : value);
-   return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString();
-}
-
 function EventRow({ event }: { event: TraceEvent }) {
+   const { formatTime } = useLocale();
    const Icon = event.kind === 'worker_dispatch_open' ? Send
       : event.kind === 'worker_started' ? Play
       : event.kind.startsWith('check') ? ClipboardCheck : CircleDot;
@@ -20,7 +17,7 @@ function EventRow({ event }: { event: TraceEvent }) {
          <span className="min-w-0 break-words">
             {event.evidence_ref.source_instance && <span className="font-medium text-foreground/90">{event.evidence_ref.source_instance} </span>}
             {event.kind} · Trace #{event.evidence_ref.event_id}
-            <span className="ml-1.5 inline-block text-xs">· <time dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()}>{timeLabel(event.created_at)}</time></span>
+            <span className="ml-1.5 inline-block text-xs">· <time dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()}>{formatTime(event.created_at)}</time></span>
          </span>
       </li>
    );
@@ -29,24 +26,29 @@ function EventRow({ event }: { event: TraceEvent }) {
 export function ActivityFeed({ timeline, events, children }: {
    timeline?: Timeline; events: TraceEvent[]; children?: React.ReactNode;
 }) {
+   const { t, formatTime, formatList } = useLocale();
    const lifecycle = timeline?.lifecycle;
    return (
       <section className="mt-10">
          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold">运行时间线与 Trace</h2>
+            <h2 className="text-base font-semibold">{t('timelineTitle')}</h2>
             {children}
          </div>
-         {timeline?.source && <p className="break-words text-xs text-muted-foreground">来源 {[timeline.source, timeline.source_instance].filter(Boolean).join(' · ')}</p>}
-         {timeline?.gap && <p role="status" className="text-xs">观测缺口 {timeline.gap.reason} · {timeLabel(timeline.gap.last_observed_at)}</p>}
+         {timeline?.source && <p className="break-words text-xs text-muted-foreground">{t('sourceSummary', { source: [timeline.source, timeline.source_instance].filter(Boolean).join(' · ') })}</p>}
+         {timeline?.gap && <p role="status" className="text-xs">{t('timelineGap', { reason: timeline.gap.reason, observed: formatTime(timeline.gap.last_observed_at) })}</p>}
          {lifecycle && <p className="text-xs text-muted-foreground">
-            派发 #{lifecycle.dispatch?.event_id ?? '未知'} · 启动 #{lifecycle.started?.event_id ?? '未知'}
-            {lifecycle.terminal && ' · ' + lifecycle.terminal.outcome + ' · ' + timeLabel(lifecycle.terminal.settled_at)}
+            {t('lifecycleSummary', {
+               dispatch: lifecycle.dispatch ? String(lifecycle.dispatch.event_id) : t('unknown'),
+               started: lifecycle.started ? String(lifecycle.started.event_id) : t('unknown'),
+               terminal: lifecycle.terminal && ' · ' + executionStatus(lifecycle.terminal.outcome, t)
+                  + ' · ' + formatTime(lifecycle.terminal.settled_at),
+            })}
          </p>}
-         {!!lifecycle?.gaps?.length && <p className="text-xs">未观测 {lifecycle.gaps.join('、')}</p>}
+         {!!lifecycle?.gaps?.length && <p className="text-xs">{t('unobservedSummary', { gaps: formatList(lifecycle.gaps) })}</p>}
          {events.length ? <ol className="mt-2 flex flex-col">
             {events.map((event) => <EventRow key={event.evidence_ref.source_instance + ':' + event.id}
                event={event} />)}
-         </ol> : <p className="mt-2 text-xs text-muted-foreground">暂无运行事件</p>}
+         </ol> : <p className="mt-2 text-xs text-muted-foreground">{t('noRunEvents')}</p>}
       </section>
    );
 }

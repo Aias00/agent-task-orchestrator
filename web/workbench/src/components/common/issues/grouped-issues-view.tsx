@@ -1,3 +1,6 @@
+import { executionStatus } from '@/execution-labels';
+import type { Notice } from '@/locale';
+import { useLocale } from '@/locale-provider';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { responsibleLabel } from '@/board-data';
 import { boardColumn, boardColumns, phaseInfo, type Card, type Gap, type Lane } from '@/board-model';
@@ -14,6 +17,7 @@ type ShowGaps = (gaps: Gap[], lanes: Lane[]) => React.ReactNode;
 function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
    showGaps: ShowGaps; lane: Lane; collapsed: boolean; toggle: () => void; onPeek: (card: Card, trigger: HTMLButtonElement) => void;
 }) {
+   const { t } = useLocale();
    const Chevron = collapsed ? ChevronRight : ChevronDown;
    const { summary, root } = lane;
    const wait = summary.waiting_on;
@@ -23,15 +27,15 @@ function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
             <Chevron aria-hidden="true" /> {lane.title}
          </Button>
          <PhaseBadge phase={root.display_phase} />
-         <span>{root.raw_status === 'completed' ? '已完成' : root.raw_status}</span>
-         <span>计划子任务 {summary.child_count} · 已通过 {summary.passed}</span>
-         <span>命中 {summary.matched_count}/{summary.total_count}</span>
-         <span>并发上限 {summary.max_parallel}</span>
-         <span>观测活跃 {summary.active_workers ?? '未知'} · 成员覆盖 {summary.observed_members}/{Math.max(0, summary.total_count - 1)}</span>
-         <span>运行 {summary.execution_count} · Worker 启动观测 {summary.worker_starts ?? '未知'}</span>
-         {wait && <span>等待 {[wait.task_id, phaseInfo(wait.display_phase)[1], responsibleLabel(wait.responsible), wait.reason].filter(Boolean).join(' · ')}</span>}
+         <span>{root.raw_status && executionStatus(root.raw_status, t)}</span>
+         <span>{t('summaryPassed', { count: summary.child_count, passed: summary.passed })}</span>
+         <span>{t('summaryMatches', { matched: summary.matched_count, total: summary.total_count })}</span>
+         <span>{t('summaryParallel', { limit: summary.max_parallel })}</span>
+         <span>{t('summaryObserved', { active: summary.active_workers ?? t('unknown'), observed: summary.observed_members, total: Math.max(0, summary.total_count - 1) })}</span>
+         <span>{t('summaryRuns', { runs: summary.execution_count, starts: summary.worker_starts ?? t('unknown') })}</span>
+         {wait && <span>{t('waitingFor', { target: [wait.task_id, t(phaseInfo(wait.display_phase)[1]), responsibleLabel(wait.responsible, t), wait.reason].filter(Boolean).join(' · ') })}</span>}
          {!!lane.missing_sources?.length && showGaps(lane.missing_sources, [lane])}
-         <Button aria-haspopup="dialog" size="xs" variant="ghost" onClick={(event) => onPeek(root, event.currentTarget)}>预览父任务</Button>
+         <Button aria-haspopup="dialog" size="xs" variant="ghost" onClick={(event) => onPeek(root, event.currentTarget)}>{t('previewParent')}</Button>
       </div>
    );
 }
@@ -44,8 +48,9 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
    inbox: boolean;
    onPeek: IssueProps['onPeek'];
    onMembers: (root: string, next?: string) => void;
-   memberPage?: { root: string; loading: boolean; error?: string };
+   memberPage?: { root: string; loading: boolean; error?: Notice };
 }) {
+   const { t, formatNotice } = useLocale();
    const { layout, hide_passed, setHidePassed, collapsed, toggleLane, group_by, sort } = useDisplay();
    const board = layout === 'board' && !inbox;
    const collapsePassed = hide_passed && !inbox && !selectedPhase;
@@ -61,7 +66,7 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
    });
    const shown = visibleCards(pageCards);
    const columns = boardColumns.map(([column, name]) => ({
-      column, name, issues: shown.filter((card) => boardColumn(card) === column),
+      column, name: t(name), issues: shown.filter((card) => boardColumn(card) === column),
    }));
    const passed = shown.filter((card) => card.display_phase === 'passed').length;
    const stopped = shown.filter((card) => card.display_phase === 'stopped').length;
@@ -69,7 +74,7 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
    const memberPages = orderedGroups.filter((lane) => lane.next_member_cursor || memberPage?.root === lane.root_task_id);
    const collapsedCount = pageCards.length - shown.length;
    const endedCounts = (passed > 0 || stopped > 0) &&
-      <span className="shrink-0 text-xs text-muted-foreground">通过 {passed} · 停止 {stopped}</span>;
+      <span className="shrink-0 text-xs text-muted-foreground">{t('endedCounts', { passed, stopped })}</span>;
 
    function renderNotifying(cards: Card[]) {
       return cards.map((card) =>
@@ -93,12 +98,12 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
       const member = memberPage?.root === lane.root_task_id ? memberPage : undefined;
       if (!lane.next_member_cursor && !member) return null;
       return (
-         <nav aria-label={lane.title + '成员分页'} className="flex flex-wrap items-center gap-2 px-3 py-2">
+         <nav aria-label={t('memberPagination', { title: lane.title })} className="flex flex-wrap items-center gap-2 px-3 py-2">
             {flat && <span className="text-xs">{lane.title}</span>}
-            {member && <Button size="xs" variant="outline" onClick={() => onMembers(lane.root_task_id)}>上一批成员</Button>}
+            {member && <Button size="xs" variant="outline" onClick={() => onMembers(lane.root_task_id)}>{t('previousMembers')}</Button>}
             {lane.next_member_cursor && <Button size="xs" variant="outline" disabled={member?.loading}
-               onClick={() => onMembers(lane.root_task_id, lane.next_member_cursor!)}>下一批成员</Button>}
-            {member?.error && <p role="status" className="text-xs">{member.error}</p>}
+               onClick={() => onMembers(lane.root_task_id, lane.next_member_cursor!)}>{t('nextMembers')}</Button>}
+            {member?.error && <p role="status" className="text-xs">{formatNotice(member.error)}</p>}
          </nav>
       );
    }
@@ -106,7 +111,7 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
    const expandPassed = collapsedCount > 0 && (
       <div className="border-b px-3 py-1.5">
          <Button size="xs" variant="ghost" onClick={() => setHidePassed(false)}>
-            展开已通过项 ({collapsedCount})
+            {t('expandPassed', { count: collapsedCount })}
          </Button>
       </div>
    );
@@ -134,7 +139,7 @@ export function GroupedIssuesView({ groups, selectedPhase, inbox, onPeek, onMemb
    }
 
    return (
-      <div className="min-h-0 flex-1 overflow-auto" role="region" aria-label={board ? '父任务泳道看板' : '任务列表'} tabIndex={0}>
+      <div className="min-h-0 flex-1 overflow-auto" role="region" aria-label={board ? t('parentBoard') : t('taskList')} tabIndex={0}>
          <div className={board ? 'min-w-max' : 'w-full'}>
             {expandPassed}
             {board && (

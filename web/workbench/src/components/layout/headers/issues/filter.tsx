@@ -3,10 +3,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 const all = 'all:';
 
-export function Filter({ label, options, value, onChange }: {
+export function Filter({ label, options, value, onChange, formatLabel }: {
    label: string;
    options: readonly Option[];
    value?: string;
+   formatLabel?: (id: string, label: string) => string;
    onChange: (value: string | undefined) => void;
 }) {
    const shown = value && !options.some((option) => option.id === value)
@@ -20,7 +21,7 @@ export function Filter({ label, options, value, onChange }: {
          </SelectTrigger>
          <SelectContent>
             <SelectItem value={all}>{label}</SelectItem>
-            {shown.map(({ id, label }) => <SelectItem key={id} value={'option:' + id}>{label}</SelectItem>)}
+            {shown.map(({ id, label }) => <SelectItem key={id} value={'option:' + id}>{formatLabel ? formatLabel(id, label) : label}</SelectItem>)}
          </SelectContent>
       </Select>
    );

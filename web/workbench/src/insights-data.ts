@@ -1,8 +1,9 @@
+import type { Translate } from './locale.ts';
 import type { Card, Filters } from './board-model.ts';
 import type { View } from './board-routes.ts';
 
 export const cardProperties = [
-   ['id', '任务 ID'], ['project', '项目'], ['node', '节点'], ['responsible', '责任方'],
+   ['id', 'taskID'], ['project', 'project'], ['node', 'node'], ['responsible', 'responsible'],
 ] as const;
 type Property = (typeof cardProperties)[number][0];
 
@@ -210,9 +211,9 @@ export interface PriceEstimate {
    price_version: string;
 }
 
-export function money(amount?: number | null, currency?: string | null) {
+export function money(t: Translate, formatNumber: (value: number) => string, amount?: number | null, currency?: string | null) {
    return amount != null && Number.isFinite(amount) && amount >= 0 && currency && /^[A-Z]{3}$/.test(currency)
-      ? amount + ' ' + currency : '未知';
+      ? formatNumber(amount) + ' ' + currency : t('unknown');
 }
 
 export function usageCoverage(summary: UsageSummary) {

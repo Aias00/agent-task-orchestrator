@@ -1,3 +1,4 @@
+import { errorNotice, type Notice } from './locale';
 import { useEffect, useState } from 'react';
 import { canKeepPreviousPage, isAccessDenied, preferBoardPage, type BoardQuery, type WorkbenchData } from './board-data';
 import type { BoardPage, Filters } from './board-model';
@@ -7,7 +8,7 @@ interface BoardState {
    key: string;
    page?: BoardPage;
    loading: boolean;
-   error?: string;
+   error?: Notice;
    accessDenied?: boolean;
 }
 
@@ -44,7 +45,7 @@ export function useBoard(data: WorkbenchData | undefined, filters: Filters, quer
             }
             setCurrent({
                key, page: cache.page, loading: false, accessDenied: isAccessDenied(caught),
-               error: caught instanceof Error ? caught.message : '暂时无法读取执行工作台。',
+               error: errorNotice(caught, 'boardLoadFailed'),
             });
          } finally {
             if (!controller.signal.aborted) timer = setTimeout(refresh, 15_000);

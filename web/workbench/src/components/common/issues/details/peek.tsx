@@ -1,6 +1,10 @@
+import { executionNextStep } from '@/execution-labels';
+import type { Notice } from '@/locale';
+import { useLocale } from '@/locale-provider';
 import { ArrowUpRight } from 'lucide-react';
 import type { TaskDetail } from '@/task-data';
 import type { Card, Target } from '@/board-model';
+import { LanguageSelector } from '@/components/layout/language-selector';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { CheckEvidence } from './run-evidence';
@@ -11,12 +15,13 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
    card: Card;
    href: string;
    detail?: TaskDetail;
-   error?: string;
+   error?: Notice;
    loading: boolean;
    linkFor: (target: Target) => string;
    close: () => void;
    restoreFocus: (event: Event) => void;
 }) {
+   const { t, formatNotice } = useLocale();
    return (
       <Sheet open onOpenChange={(open) => { if (!open) close(); }}>
          <SheetContent className="workbench-peek w-full sm:max-w-md overflow-auto text-sm" onCloseAutoFocus={restoreFocus}>
@@ -31,14 +36,15 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
                <SheetDescription>{card.task_id}</SheetDescription>
             </SheetHeader>
             <div className="space-y-4 px-4 pb-4">
-               <div className="flex gap-2 flex-wrap">
-                  <Button size="xs" variant="secondary" asChild><a href={href}>完整详情</a></Button>
+               <div className="flex flex-wrap items-center gap-2">
+                  <Button size="xs" variant="secondary" asChild><a href={href}>{t('fullDetails')}</a></Button>
                   <CopyLink key={href} href={href} />
+                  <div className="ml-auto"><LanguageSelector /></div>
                </div>
-               {card.next_step && <p className="text-sm">{card.next_step}</p>}
+               {card.next_step && <p className="text-sm">{executionNextStep(card.next_step, t)}</p>}
                <CardProperties card={card} parentHref={linkFor({ root_task_id: card.root_task_id, task_id: card.root_task_id })} />
-               {loading && <p role="status" className="text-xs">正在读取交接证据…</p>}
-               {error && <p role="status" className="text-xs">{error}</p>}
+               {loading && <p role="status" className="text-xs">{t('loadingHandoff')}</p>}
+               {error && <p role="status" className="text-xs">{formatNotice(error)}</p>}
                {detail && <>
                   <DetailNotices detail={detail} preview />
                   {card.kind !== 'parent' && <>

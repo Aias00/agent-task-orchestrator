@@ -1,3 +1,5 @@
+import { errorNotice, notice, type Notice } from '@/locale';
+import { useLocale } from '@/locale-provider';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { BoardRequestError, isAccessDenied, type QuestionRef, type WorkbenchData } from '@/board-data';
 import type { Target } from '@/board-model';
@@ -22,9 +24,10 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    current?: CurrentQuestion;
    retain: (ref: QuestionRef) => void;
 }) {
+   const { t, formatNotice } = useLocale();
    const [text, setText] = useState('');
    const [state, setState] = useState<'prepared' | 'recorded' | 'uncertain' | 'conflict'>();
-   const [error, setError] = useState('');
+   const [error, setError] = useState<Notice>();
    const [busy, setBusy] = useState(false);
    const attempt = useRef<{ key: string; text: string }>(null);
    const operation = useRef<AbortController>(null);
@@ -33,7 +36,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    const recorded = useCallback(() => {
       attempt.current = null;
       setState('recorded');
-      setError('');
+      setError(undefined);
       setText('');
       refresh();
    }, [refresh]);
@@ -44,12 +47,12 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
          attempt.current = null;
          setState('conflict');
          setText('');
-         setError(caught.code === 'DECISION_CONFLICT' ? '这条问题已有不同的答复，正在刷新。' : '问题实例已变化，正在刷新。');
+         setError(notice(caught.code === 'DECISION_CONFLICT' ? 'answerConflict' : 'questionChanged'));
          refresh();
       } else if (caught instanceof BoardRequestError && caught.status === 400) {
          attempt.current = null;
          setState(undefined);
-         setError('答复格式不符合要求。');
+         setError(notice('invalidAnswer'));
       } else setState('uncertain');
    }, [onDenied, refresh]);
 
@@ -98,7 +101,7 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
       const controller = new AbortController();
       operation.current = controller;
       setBusy(true);
-      setError('');
+      setError(undefined);
       try {
          const receipt = await data.answer(target, question, sent.text, sent.key, controller.signal);
          if (controller.signal.aborted) return;
@@ -118,26 +121,27 @@ function Answer({ question, current, retain, target, data, refresh, onDenied }: 
    return <form className="my-2 space-y-2 rounded-lg border border-border/60 bg-container p-3.5" onSubmit={submit}>
       {current && (!state || state === 'conflict') && <p className="whitespace-pre-wrap break-words text-sm">{current.text}</p>}
       {current && (!state || state === 'conflict') && <>
-         <textarea aria-label="答复" value={text} onChange={(event) => {
+         <textarea aria-label={t('answer')} value={text} onChange={(event) => {
             if (!text && event.target.value) retain(question);
             setText(event.target.value);
          }} required
             disabled={busy} maxLength={8192} className="w-full rounded border bg-background p-2 text-sm" />
-         <Button size="xs" disabled={busy || !text.trim() || new TextEncoder().encode(text).length > 8192}>提交答复</Button>
+         <Button size="xs" disabled={busy || !text.trim() || new TextEncoder().encode(text).length > 8192}>{t('submitAnswer')}</Button>
       </>}
-      {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy}>使用原请求重试</Button>}
+      {(state === 'prepared' || state === 'uncertain') && <Button size="xs" variant="outline" disabled={busy}>{t('retryRequest')}</Button>}
       {state && state !== 'conflict' && <p role="status" className="text-sm">
-         {state === 'prepared' ? '已提交，等待决定回执。' : state === 'recorded' ? '已落账' : '答复结果待核对。'}
+         {state === 'prepared' ? t('answerSubmitted') : state === 'recorded' ? t('answerRecorded') : t('answerUncertain')}
       </p>}
-      {error && <p role="status" className="text-sm">{error}</p>}
+      {error && <p role="status" className="text-sm">{formatNotice(error)}</p>}
    </form>;
 }
 
 function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { detail?: TaskDetail }) {
+   const { t, formatNotice } = useLocale();
    const [attempt, setAttempt] = useState<{ key: string; run?: string | null; status?: string }>();
    const [state, setState] = useState<'prepared' | 'applied' | 'uncertain'>();
    const [busy, setBusy] = useState(false);
-   const [error, setError] = useState('');
+   const [error, setError] = useState<Notice>();
    const operation = useRef<AbortController>(null);
    useEffect(() => () => operation.current?.abort(), []);
 
@@ -160,7 +164,7 @@ function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { det
       const controller = new AbortController();
       operation.current = controller;
       setBusy(true);
-      setError('');
+      setError(undefined);
       try {
          const receipt = await data.resume(target, sent.key, controller.signal);
          if (!controller.signal.aborted) setState(receipt.State);
@@ -171,7 +175,7 @@ function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { det
              !['REQUEST_UNRESOLVED', 'EXECUTION_UNKNOWN'].includes(caught.code)) {
             setAttempt(undefined);
             setState(undefined);
-            setError(caught.code === 'NOT_RESUMABLE' ? '当前任务状态无法恢复。' : caught.message);
+            setError(caught.code === 'NOT_RESUMABLE' ? notice('notResumable') : errorNotice(caught, 'requestFailed'));
          } else setState('uncertain');
       } finally {
          if (!controller.signal.aborted) {
@@ -183,30 +187,32 @@ function Resume({ target, data, detail, refresh, onDenied }: ActionProps & { det
 
    if (!eligible && !state && !error && !busy) return null;
    return <div className="space-y-2">
-      {eligible && (!state || changed) && <Button size="xs" variant="outline" disabled={busy} onClick={resume}>恢复执行</Button>}
-      {state === 'uncertain' && !changed && <Button size="xs" variant="outline" disabled={busy} onClick={resume}>使用原请求重试恢复</Button>}
+      {eligible && (!state || changed) && <Button size="xs" variant="outline" disabled={busy} onClick={resume}>{t('resume')}</Button>}
+      {state === 'uncertain' && !changed && <Button size="xs" variant="outline" disabled={busy} onClick={resume}>{t('retryResume')}</Button>}
       {state && !changed && <p role="status" className="text-sm">
-         {state === 'uncertain' ? '恢复结果待核对。' : '恢复请求已提交，等待运行状态更新。'}
+         {state === 'uncertain' ? t('resumeUncertain') : t('resumeSubmitted')}
       </p>}
-      {error && <p role="status" className="text-sm">{error}</p>}
+      {error && <p role="status" className="text-sm">{formatNotice(error)}</p>}
    </div>;
 }
 
 function QuestionLinkStatus({ target, occurrenceId, data }: Pick<ActionProps, 'target' | 'data'> & { occurrenceId: string }) {
-   const [message, setMessage] = useState('正在核对问题回执…');
+   const { t } = useLocale();
+   const [message, setMessage] = useState<'checkingQuestionReceipt' | 'questionRecorded' | 'linkedQuestionUnavailable'>('checkingQuestionReceipt');
    useEffect(() => {
       const controller = new AbortController();
       data.readDecision(target, { occurrenceId }, controller.signal).then(() => {
-         if (!controller.signal.aborted) setMessage('问题已落账');
+         if (!controller.signal.aborted) setMessage('questionRecorded');
       }, () => {
-         if (!controller.signal.aborted) setMessage('链接中的问题当前不可答复。请查看此任务的当前问题。');
+         if (!controller.signal.aborted) setMessage('linkedQuestionUnavailable');
       });
       return () => controller.abort();
    }, [data, target, occurrenceId]);
-   return <p role="status" className="text-sm">{message}</p>;
+   return <p role="status" className="text-sm">{t(message)}</p>;
 }
 
 export function TaskActions({ detail, actions, ...props }: ActionProps & { detail?: TaskDetail; actions: boolean }) {
+   const { t } = useLocale();
    const [retained, setRetained] = useState<QuestionRef[]>([]);
    const questions = detail?.questions ?? [];
    const selected = props.target.occurrence_id;
@@ -220,7 +226,7 @@ export function TaskActions({ detail, actions, ...props }: ActionProps & { detai
    const oldLink = detail && selected && !known.has(selected);
    if (!known.size && !oldLink && !actions) return null;
    return <section className="space-y-4 has-[>*]:mt-6">
-      {!!known.size && <h3 className="text-sm font-medium">问题与答复</h3>}
+      {!!known.size && <h3 className="text-sm font-medium">{t('questionsAndAnswers')}</h3>}
       {oldLink && <QuestionLinkStatus data={props.data} target={props.target} occurrenceId={selected} />}
       {[...known.values()].map((question) => {
          const current = questions.find((q) => q.occurrenceId === question.occurrenceId);

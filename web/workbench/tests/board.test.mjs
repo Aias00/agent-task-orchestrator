@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import './packaged.test.mjs';
 import { BoardRequestError, canKeepPreviousPage, createHTTPData, normalizeBoard, preferBoardPage } from '../src/board-data.ts';
+import { listLabel, timeLabel, translator } from '../src/locale.ts';
 import { boardColumn, boardColumns, gapText, hostCheckProgress, sameTask, visibleGroups } from '../src/board-model.ts';
 import { readRoute, routeHref } from '../src/board-routes.ts';
 import { readTask, readTimeline, readUsage } from '../src/task-data.ts';
 
+const zh = translator('zh-CN');
+const zhTime = (value) => timeLabel(value, 'zh-CN', zh);
 const origin = 'https://ato.invalid';
 const base = '/cluster/workbench/board/';
 const api = '/cluster/workbench/api/v1/';
@@ -71,10 +73,10 @@ test('Go root, ordinary members and final acceptance project to authorized lanes
    assert.deepEqual(visibleGroups(page, 'standalone').flatMap(({ cards }) => cards), standalone.cards);
    assert.deepEqual(visibleGroups(page, 'inbox').flatMap(({ cards }) => cards).map((c) => c.task_id), [child]);
    assert.equal(page.assigned_count, 1);
-   assert.match(gapText(page.missing_sources[0]), /node-a.*最近一次执行采样已过期.*2026-12-02/);
-   assert.match(gapText({ ...gap, code: 'diff_unavailable' }), /node-a.*无法读取 Git 差异.*2026-12-02/);
-   assert.deepEqual(page.filters.phases, [{ id: 'running', label: '执行中' }, { id: 'notifying', label: '交付通知中' }]);
-   assert.deepEqual(boardColumns.map(([, label]) => label), ['等待中', '执行中', '校验中', '待处理', '已结束']);
+   assert.match(gapText(page.missing_sources[0], zh, zhTime), /node-a.*最近一次执行采样已过期.*2026/);
+   assert.match(gapText({ ...gap, code: 'diff_unavailable' }, zh, zhTime), /node-a.*无法读取 Git 差异.*2026/);
+   assert.deepEqual(page.filters.phases, [{ id: 'running', label: 'running' }, { id: 'notifying', label: 'notifying' }]);
+   assert.deepEqual(boardColumns.map(([, label]) => zh(label)), ['等待中', '执行中', '校验中', '待处理', '已结束']);
    assert.deepEqual(parent.cards.map(boardColumn), ['attention', 'ended', 'running', 'attention', 'waiting']);
    assert.equal(boardColumn(parent.root), null);
    assert.equal(boardColumn(card(child, 'unknown')), null);
@@ -101,7 +103,7 @@ test('first, root continuation and member continuation use the Go query and one 
    await data.readBoard(filters, { root, memberCursor: group.next_member_cursor }, undefined, signal);
    await assert.rejects(data.readBoard(filters, {}, initial.etag, signal),
       (error) => error instanceof BoardRequestError && error.status === 403 && !canKeepPreviousPage(error));
-   await assert.rejects(data.readBoard({}, {}, undefined, signal), /无法读取的数据/);
+   await assert.rejects(data.readBoard({}, {}, undefined, signal), { messageKey: 'invalidResponse' });
    assert.equal(calls[0].url.pathname, api + 'execution-board');
    assert.deepEqual(Object.fromEntries(calls[0].url.searchParams), {
       assigned_to_me: 'true', display_phase: 'needs_input', search: '检查 & 收据',
@@ -211,7 +213,7 @@ test('a revoked task, mismatched trace or stale result cannot be displayed', asy
    await assert.rejects(readTask(denied.data, target, signal), (err) => err.status === 403);
    assert.deepEqual(denied.calls.map(({ key }) => key), ['board', 'status']);
    const wrong = mockRead({ trace: { ...timeline, events: [{ ...timeline.events[0], run_id: oldRun }] } });
-   await assert.rejects(readTimeline(wrong.data, target, run, signal), /其他运行/);
+   await assert.rejects(readTimeline(wrong.data, target, run, signal), { messageKey: 'wrongTraceRun' });
    const changed = mockRead({ checks: { ...checks, generation: 0 }, manifest: { ...manifest, run_id: oldRun } });
    const detail = await readTask(changed.data, target, signal);
    assert.equal(detail.checks, undefined);
@@ -261,7 +263,7 @@ test('answer and resume use scoped idempotent writes and the exact question rece
    assert.deepEqual(await data.readDecision(target, ref, signal), receipt);
    assert.deepEqual(await data.answer(target, ref, 'yes', 'answer-key', signal), receipt);
    assert.equal((await data.resume(target, 'resume-key', signal)).State, 'prepared');
-   await assert.rejects(data.readDecision(target, ref, signal), /其他问题/);
+   await assert.rejects(data.readDecision(target, ref, signal), { messageKey: 'wrongDecision' });
    await assert.rejects(data.answer(target, ref, 'no', 'conflict-key', signal), { status: 409, code: 'DECISION_CONFLICT' });
    assert.equal(calls[0].url.pathname, api + 'tasks/' + root + '/questions/' + ref.id + '/answer');
    assert.equal(calls[0].request.headers.get('Idempotency-Key'), 'answer-key');
@@ -276,7 +278,7 @@ test('answer and resume use scoped idempotent writes and the exact question rece
 test('host check cards show durable ownership and outcomes for the selected current run', () => {
    const progress = (display_phase, host_check_handoff) => hostCheckProgress(card(child, display_phase, {
       run_id: run, host_check_handoff,
-   }));
+   }), zh, (values) => listLabel(values, 'zh-CN'));
    const pending = { phase: 'waiting_host', origin_run_id: run, suggested_owner: 'checker', missing: ['successful host loopback probe'] };
    assert.equal(progress('blocked', pending).phase, '等待授权宿主');
    assert.equal(progress('blocked', pending).assignee, undefined);

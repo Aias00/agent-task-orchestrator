@@ -1,3 +1,6 @@
+import { executionNextStep } from '@/execution-labels';
+import type { Translate } from '@/locale';
+import { useLocale } from '@/locale-provider';
 import { ArrowRight, CircleDot } from 'lucide-react';
 import { hostCheckProgress, phaseInfo, type Card, type LaneSummary } from '@/board-model';
 import { responsibleLabel } from '@/board-data';
@@ -8,25 +11,26 @@ export interface IssueProps {
    onPeek: (card: Card, trigger: HTMLButtonElement) => void;
 }
 
-export function issueTitle(card: Card) {
-   return card.kind === 'final' ? '最终验收 · ' + card.title : card.title;
+export function issueTitle(card: Card, t: Translate) {
+   return card.kind === 'final' ? t('finalCardTitle', { title: card.title }) : card.title;
 }
 
-export function waitingDependencySummary(card: Card) {
+export function waitingDependencySummary(card: Card, t: Translate, formatList: (values: string[]) => string) {
    const reconciling = card.display_phase === 'reconciling';
    const edges = reconciling ? card.reconciliation?.affected_dependencies : card.waiting_for;
-   const waiting = edges?.map((edge) =>
+   const waiting = edges && formatList(edges.map((edge) =>
       [edge.upstream_key || edge.upstream_task_id, edge.expected_product].filter(Boolean).join(' · ')
-   ).filter(Boolean).join('、');
-   if (waiting) return (reconciling ? '受影响的上游 ' : '等待 ') + waiting;
+   ).filter(Boolean));
+   if (waiting) return t(reconciling ? 'affectedUpstream' : 'waitingDependencies', { dependencies: waiting });
 }
 
 export function PhaseBadge({ phase, detail }: { phase: string; detail?: string }) {
+   const { t } = useLocale();
    const [, label, tone] = phaseInfo(phase);
    return (
       <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
          <CircleDot aria-hidden="true" className={'size-3.5 shrink-0 ' + tone} />
-         <span className="truncate">{detail ?? label}</span>
+         <span className="truncate">{detail ?? t(label)}</span>
       </span>
    );
 }
@@ -36,20 +40,21 @@ export function ProjectBadge({ project }: { project: string }) {
 }
 
 export function IssueGrid({ card, onPeek, summary, selected }: IssueProps & { summary?: LaneSummary; selected?: boolean }) {
+   const { t, formatList, formatNumber } = useLocale();
    const properties = useDisplay((state) => state.properties);
-   const host = hostCheckProgress(card);
-   const title = issueTitle(card);
-   const waiting = waitingDependencySummary(card);
+   const host = hostCheckProgress(card, t, formatList);
+   const title = issueTitle(card, t);
+   const waiting = waitingDependencySummary(card, t, formatList);
    const since = card.display_phase === 'awaiting_parent_receipt' && (card.checks_passed_at || card.phase_since);
    const waitMinutes = since ? Math.floor((Date.now() - Date.parse(since)) / 60000) : NaN;
-   const responsible = card.responsible && (properties.includes('responsible') || card.responsible !== 'none') && responsibleLabel(card.responsible);
+   const responsible = card.responsible && (properties.includes('responsible') || card.responsible !== 'none') && responsibleLabel(card.responsible, t);
    const node = properties.includes('node') && card.node;
    const project = properties.includes('project') && card.project_id;
 
    return (
-      <button type="button" aria-haspopup="dialog" aria-label={'预览 ' + title}
+      <button type="button" aria-haspopup="dialog" aria-label={t('previewCard', { title })}
          data-board-card={selected != null ? card.task_id : undefined} data-selected={selected || undefined}
-         aria-description={selected ? '已圈选' : undefined}
+         aria-description={selected ? t('cardSelected') : undefined}
          onClick={(event) => onPeek(card, event.currentTarget)}
          className="block w-full overflow-hidden rounded-md border border-border/50 bg-background p-3 text-left shadow-xs transition-colors hover:border-border hover:bg-sidebar-accent/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-500 data-[selected=true]:ring-2 data-[selected=true]:ring-indigo-500 data-[selected=true]:ring-inset dark:data-[selected=true]:ring-indigo-400">
          <span className="mb-2 flex items-center justify-between gap-2">
@@ -60,10 +65,10 @@ export function IssueGrid({ card, onPeek, summary, selected }: IssueProps & { su
          {(project || summary || waiting || waitMinutes >= 0 || host?.failedCriteria || card.display_phase === 'blocked' && card.reason) && (
             <span className="mb-3 flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                {project && <ProjectBadge project={project} />}
-               {summary && <span>计划子任务 {summary.child_count} · 已通过 {summary.passed}</span>}
+               {summary && <span>{t('summaryPassed', { count: summary.child_count, passed: summary.passed })}</span>}
                {waiting && <span className="block w-full truncate">{waiting}</span>}
-               {waitMinutes >= 0 && <span>检查已通过，等待登记 {waitMinutes} 分钟</span>}
-               {host?.failedCriteria && <span className="block w-full truncate">宿主待通过项 {host.failedCriteria}</span>}
+               {waitMinutes >= 0 && <span>{t(waitMinutes === 1 ? 'registrationWaitOne' : 'registrationWait', { minutes: formatNumber(waitMinutes) })}</span>}
+               {host?.failedCriteria && <span className="block w-full truncate">{t('failedHostCriteriaSummary', { criteria: host.failedCriteria })}</span>}
                {card.display_phase === 'blocked' && card.reason && !host?.failedCriteria && <span className="block w-full truncate">{card.reason}</span>}
             </span>
          )}
@@ -71,7 +76,7 @@ export function IssueGrid({ card, onPeek, summary, selected }: IssueProps & { su
             <span className="mt-auto flex flex-col gap-1.5 pt-2 text-xs text-muted-foreground">
                {card.next_step && <span className="flex items-start gap-1.5">
                   <ArrowRight aria-hidden="true" className="size-3.5 shrink-0" />
-                  <span className="line-clamp-1 break-all">{card.next_step}</span>
+                  <span className="line-clamp-1 break-all">{executionNextStep(card.next_step, t)}</span>
                </span>}
                {(node || responsible) && <span className="flex items-center justify-between gap-2">
                   <span className="truncate">{node}</span>

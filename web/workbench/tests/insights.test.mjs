@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createHTTPData, BoardRequestError } from '../src/board-data.ts';
 import { defaultDisplay, money, openSavedView, saveView, usageCoverage } from '../src/insights-data.ts';
 import { readTask } from '../src/task-data.ts';
+import { translator } from '../src/locale.ts';
 
 const origin = 'https://ato.invalid';
 const base = '/cluster/workbench/api/v1/';
@@ -62,7 +63,7 @@ test('personal views keep legacy issue fields and re-query current execution fil
    const denied = fixture(() => new Response(null, { status: 403 }));
    await assert.rejects(denied.client.readViews(project, signal), { status: 403 });
    const wrong = fixture(() => wrap({ items: [{ ...legacy, project_id: 'other' }], has_more: false }));
-   await assert.rejects(wrong.client.readViews(project, signal), /其他项目/);
+   await assert.rejects(wrong.client.readViews(project, signal), { messageKey: 'wrongProjectViews' });
 });
 
 const handoff = {
@@ -131,7 +132,7 @@ test('frozen instructions and input revisions bind to the authorized root, membe
    assert.equal(calls[7].options.body, calls[6].options.body);
    assert.equal(calls[7].options.headers.get('Idempotency-Key'), calls[6].options.headers.get('Idempotency-Key'));
    const wrong = fixture(() => wrap({ TaskID: standalone.task_id, ID: 'wrong', Revision: 2 }));
-   await assert.rejects(wrong.client.addInput(member, amendment, 'key', signal), /不匹配/);
+   await assert.rejects(wrong.client.addInput(member, amendment, 'key', signal), { messageKey: 'wrongInputRevision' });
 });
 
 test('failure attribution and prices come from run-bound Go records; sample totals follow coverage and currency', async () => {
@@ -174,11 +175,12 @@ test('failure attribution and prices come from run-bound Go records; sample tota
    assert.equal(page.usage.input_tokens, null);
    assert.deepEqual(usageCoverage(page.usage), { observed: 1, recorded: 2, historical: false, complete: false });
    assert.equal(usageCoverage({ ...usage, historical_unknown: true, recorded_attempts: 1 }).complete, false);
-   assert.equal(money(page.samples[0].native_cost, page.samples[0].currency), '0 USD');
-   assert.equal(money(page.samples[0].estimated_cost, page.samples[0].estimated_currency), '0.1 EUR');
-   assert.equal(money(estimate.amount, estimate.currency), '0 EUR');
-   assert.equal(money(page.usage.native_cost, page.usage.currency), '未知');
-   assert.equal(money(8, undefined), '未知');
+   const zhMoney = (amount, currency) => money(translator('zh-CN'), new Intl.NumberFormat('zh-CN').format, amount, currency);
+   assert.equal(zhMoney(page.samples[0].native_cost, page.samples[0].currency), '0 USD');
+   assert.equal(zhMoney(page.samples[0].estimated_cost, page.samples[0].estimated_currency), '0.1 EUR');
+   assert.equal(zhMoney(estimate.amount, estimate.currency), '0 EUR');
+   assert.equal(zhMoney(page.usage.native_cost, page.usage.currency), '未知');
+   assert.equal(zhMoney(8, undefined), '未知');
    const denied = fixture(() => new Response(null, { status: 403 }));
    await assert.rejects(denied.client.readEffectiveUsage(standalone, signal), (error) => error instanceof BoardRequestError && error.status === 403);
 });
@@ -191,7 +193,8 @@ test('the shipped Vite entry includes the views, preflight and evidence UI', asy
    assert.match(entry, /^assets\/.+-[\w-]{8}\.js$/);
    assert.ok((await read('index.html')).includes('./' + entry));
    const script = await read(entry);
-   for (const label of ['个人保存视图', '输入修订', '派发预检', '父任务分工', '验证失败归因', '任务累计与有效样本']) {
+   for (const label of ['个人保存视图', '输入修订', '派发预检', '父任务分工', '验证失败归因', '任务累计与有效样本',
+      'Personal saved views', 'Dispatch preflight', 'Parent task assignments', 'Verification failure attribution', 'Task usage and effective samples']) {
       assert.ok(script.includes(label), label);
    }
    for (const contract of ['price_estimates', 'planned_handoffs', 'worker_starts', 'supersedes_input_id', 'child_task_id']) {

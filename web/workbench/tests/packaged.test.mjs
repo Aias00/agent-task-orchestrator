@@ -68,6 +68,11 @@ test('the shipped Vite page and manifest reference exactly the local hashed star
    const js = await readRelease(entry.file);
    assert.match(js, /execution-board/);
    assert.match(js, /If-None-Match/);
+   assert.ok(js.includes('https://github.com/Aias00/agent-task-orchestrator'));
+   const logo = await readFile(new URL('../ato-logo.svg', import.meta.url), 'utf8');
+   assert.match(logo, /viewBox="0 0 32 32"/);
+   assert.doesNotMatch(logo, /<script|\bhref=|<image|<foreignObject/i);
+   assert.ok(js.includes(logo.match(/<path d="([^"]+)"/)[1]), 'expected the same logo geometry in the external Vite bundle');
    assert.match(await readRelease('LICENSE-Circle.md'), /lndev-ui \| Circle Template/);
    assert.match(await readRelease('LICENSE-Geist.txt'), /SIL OPEN FONT LICENSE/i);
    assert.match(await readRelease('LICENSE-Tailwind-CSS.txt'), /Tailwind Labs/);

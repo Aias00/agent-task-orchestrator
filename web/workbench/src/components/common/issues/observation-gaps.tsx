@@ -1,3 +1,5 @@
+import { errorNotice, WorkbenchError, type Notice } from '@/locale';
+import { useLocale } from '@/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import type { WorkbenchData } from '@/board-data';
 import { gapReason, type Gap, type Lane, type Target } from '@/board-model';
@@ -7,8 +9,9 @@ export function ObservationGaps({ gaps, lanes, data, linkFor, openTask }: {
    gaps: Gap[]; lanes: Lane[]; data: WorkbenchData;
    linkFor: (target: Target) => string; openTask: (target: Target) => void;
 }) {
+   const { t, formatNotice, formatTime } = useLocale();
    const [open, setOpen] = useState(false);
-   const [lookup, setLookup] = useState<{ id: string; error?: string }>();
+   const [lookup, setLookup] = useState<{ id: string; error?: Notice }>();
    const pending = useRef<AbortController | null>(null);
    useEffect(() => () => pending.current?.abort(), []);
 
@@ -28,22 +31,22 @@ export function ObservationGaps({ gaps, lanes, data, linkFor, openTask }: {
          if (controller.signal.aborted) return;
          const card = 'page' in result && result.page.groups.flatMap(lane => [lane.root, ...lane.cards])
             .find(card => card.task_id === id);
-         if (!card) throw new Error('当前可见看板中找不到该任务。');
+         if (!card) throw new WorkbenchError('taskNotFoundOnBoard');
          changeOpen(false);
          openTask({ root_task_id: card.root_task_id, task_id: id });
       } catch (error) {
-         if (!controller.signal.aborted) setLookup({ id, error: error instanceof Error ? error.message : '暂时无法打开任务。' });
+         if (!controller.signal.aborted) setLookup({ id, error: errorNotice(error, 'openTaskFailed') });
       }
    }
 
    return (
       <Sheet open={open} onOpenChange={changeOpen}>
          <SheetTrigger className="cursor-pointer text-xs font-medium text-amber-700 underline underline-offset-2 dark:text-amber-300">
-            观测缺口 {gaps.length}
+            {t('gapCount', { count: gaps.length })}
          </SheetTrigger>
          <SheetContent className="w-full gap-0 sm:max-w-lg">
-            <SheetHeader><SheetTitle>观测缺口明细（{gaps.length}）</SheetTitle></SheetHeader>
-            <ul aria-label="观测缺口明细" className="min-h-0 flex-1 overflow-y-auto divide-y px-4 pb-4">
+            <SheetHeader><SheetTitle>{t('gapDetailsCount', { count: gaps.length })}</SheetTitle></SheetHeader>
+            <ul aria-label={t('gapDetails')} className="min-h-0 flex-1 overflow-y-auto divide-y px-4 pb-4">
                {gaps.map((gap, index) => {
                   const lane = lanes.find(item => item.root_task_id === gap.task_id ||
                      item.cards.some(card => card.task_id === gap.task_id) ||
@@ -52,15 +55,15 @@ export function ObservationGaps({ gaps, lanes, data, linkFor, openTask }: {
                   const target = lane && { root_task_id: lane.root_task_id, task_id: gap.task_id };
                   const note = lookup?.id === gap.task_id ? lookup : undefined;
                   return <li key={[gap.task_id, gap.code, gap.source, index].join('/')} className="space-y-1 py-3 text-sm">
-                     <p className="font-medium">{gapReason(gap.code)}</p>
+                     <p className="font-medium">{gapReason(gap.code, t)}</p>
                      {card?.title && card.title !== gap.task_id && <p>{card.title}</p>}
                      <p className="break-all font-mono text-xs">{gap.task_id}</p>
-                     <p className="text-xs text-muted-foreground">来源 {gap.source} · 最近观测 {gap.observed_at ? new Date(gap.observed_at).toLocaleString() : '未知'}</p>
+                     <p className="text-xs text-muted-foreground">{t('gapSource', { source: gap.source, observed: formatTime(gap.observed_at) })}</p>
                      {gap.task_id && (target
-                        ? <a className="underline" href={linkFor(target)} onClick={() => changeOpen(false)}>查看任务</a>
+                        ? <a className="underline" href={linkFor(target)} onClick={() => changeOpen(false)}>{t('viewTask')}</a>
                         : <button type="button" className="cursor-pointer underline" disabled={Boolean(note && !note.error)}
-                             onClick={() => void locate(gap.task_id)}>{note && !note.error ? '正在定位任务…' : '查看任务'}</button>)}
-                     {note?.error && <p role="status" className="text-xs">{note.error}</p>}
+                             onClick={() => void locate(gap.task_id)}>{note && !note.error ? t('locatingTask') : t('viewTask')}</button>)}
+                     {note?.error && <p role="status" className="text-xs">{formatNotice(note.error)}</p>}
                   </li>;
                })}
             </ul>
