@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
@@ -214,7 +215,15 @@ func (s *Controller) transaction(ctx context.Context, write bool, fn func(contro
 		if err := s.check(ctx, tx); err != nil {
 			return err
 		}
-		return fn(controllerTx{tx, ctx})
+		if err := fn(controllerTx{tx, ctx}); err != nil {
+			return err
+		}
+		// A request may have waited for the writer or replayed a receipt.
+		// Abort the transaction if its authenticated policy was replaced.
+		if write {
+			return contract.CheckWritePolicy(ctx)
+		}
+		return nil
 	})
 }
 func (s *Controller) health() ports.HealthView {

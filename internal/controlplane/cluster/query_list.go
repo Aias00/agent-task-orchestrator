@@ -11,6 +11,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
 func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) (ports.TaskList, error) {
@@ -22,7 +23,10 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 	if q.Limit != nil {
 		limit = *q.Limit
 	}
-	if q.HistoryView != ports.HistoryDefault {
+	if !task.ValidHistoryView(q.HistoryView) {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	if s.ReadHistory == nil && q.HistoryView != ports.HistoryDefault {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if q.LocalRepoPath != nil || limit < 1 || limit > 100 {
@@ -49,18 +53,42 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 		}
 	}
 	var rows []ports.TaskSummary
-	match := func(t ports.TaskSummary, n *ports.NodeID) bool {
-		return (q.Cursor == nil || t.Task.ID > *q.Cursor) && (q.Repo == nil || t.Task.Repository.Alias == *q.Repo) && (q.Node == nil || n != nil && *n == *q.Node)
+	match := func(t ports.TaskBinding, n *ports.NodeID) bool {
+		if q.LocalRepository != nil && (n == nil || q.Node == nil || *n != *q.Node ||
+			t.Repository.Root != q.LocalRepository.Root || t.Repository.Key != q.LocalRepository.Key) {
+			return false
+		}
+		return (q.Cursor == nil || t.ID > *q.Cursor) && (q.Repo == nil || t.Repository.Alias == *q.Repo) && (q.Node == nil || n != nil && *n == *q.Node)
+	}
+	// Apply archive visibility before computing the public cursor. A full
+	// page may contain only hidden rows, even for an authorized caller.
+	appendRow := func(row ports.TaskSummary) error {
+		if s.ReadHistory != nil {
+			history, err := s.ReadHistory(ctx, c, row.Task)
+			if err != nil {
+				return err
+			}
+			row.History = history
+		}
+		if task.MatchesHistoryView(row, q.HistoryView) {
+			rows = append(rows, row)
+		}
+		return nil
 	}
 	appendMembers := func(p ports.ParentSnapshot) error {
 		for _, ch := range append(slices.Clone(p.Children), p.Final) {
-			row := childSummary(ch, p)
 			node, err := site(p, ch.Task.ChildName, false)
 			if err != nil {
 				return err
 			}
-			if match(row, &node) {
-				rows = append(rows, row)
+			if match(ch.Task, &node) {
+				row := childSummary(ch, p)
+				if q.HistoryView == ports.HistoryPendingAcceptance {
+					row.PendingAcceptance = !p.Stop && task.ParentAwaitingAcceptance(ch) && task.ParentActionObservation(ch).ProductID != ""
+				}
+				if err = appendRow(row); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -102,9 +130,19 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 					}
 					return out, err
 				}
-				row := standaloneSummary(t)
-				if match(row, &t.Placement.Node.Node) {
-					rows = append(rows, row)
+				if match(t.Task, &t.Placement.Node.Node) {
+					row := standaloneSummary(t)
+					if q.HistoryView == ports.HistoryPendingAcceptance && t.Snapshot != nil && t.Desired != "stop" {
+						var snapshot standaloneActionCheckpoint
+						if json.Unmarshal(t.Snapshot.Document, &snapshot) != nil {
+							return out, contract.Error(ports.ErrInvalidEvidence, &id)
+						}
+						row.PendingAcceptance = snapshot.manualPending(t.Spec) && snapshot.Execution.RunID != nil &&
+							snapshot.Product.RunID == *snapshot.Execution.RunID && contract.ValidProduct(snapshot.Product.ID)
+					}
+					if err = appendRow(row); err != nil {
+						return out, err
+					}
 				}
 			}
 			if len(tasks) < step {
@@ -136,8 +174,10 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 				if err != nil {
 					return out, err
 				}
-				if row := parentSummary(p); match(row, p.Definition.FinalExecution) {
-					rows = append(rows, row)
+				if match(p.Task, p.Definition.FinalExecution) {
+					if err = appendRow(parentSummary(p)); err != nil {
+						return out, err
+					}
 				}
 				if err := appendMembers(p); err != nil {
 					return out, err

@@ -7,23 +7,25 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 type TaskHistoryHost struct {
-	app     application.TaskHistory
-	queries LocalQueries
-	store   *sqlite.Local
-	parents *sqlite.Parents
-	retire  application.TaskRetirement
-	engine  *parent.Engine
-	taskDB  string
+	closeController func() error
+	app             application.TaskHistory
+	queries         LocalQueries
+	store           *sqlite.Local
+	parents         *sqlite.Parents
+	retire          application.TaskRetirement
+	engine          *parent.Engine
+	taskDB          string
 }
 
 func OpenTaskHistory(ctx context.Context, layout Layout, caller ports.Caller, readonly bool) (*TaskHistoryHost, error) {
@@ -70,7 +72,76 @@ func OpenTaskHistory(ctx context.Context, layout Layout, caller ports.Caller, re
 	return h, nil
 }
 
+// OpenEnrolledHistory exposes operator history for the pinned local site.
+// Destructive checkout retirement still requires the separate cleanup protocol.
+func OpenEnrolledHistory(ctx context.Context, services *Services) (*TaskHistoryHost, error) {
+	var closeHost func() error
+	if services == nil {
+		s, err := Bootstrap(ctx)
+		if err != nil {
+			return nil, err
+		}
+		services, closeHost = s, s.Close
+	}
+	cp, err := services.requestSession().OpenLocalController(ctx)
+	if err != nil {
+		if closeHost != nil {
+			err = errors.Join(err, closeHost())
+		}
+		return nil, err
+	}
+	trust := operatorHistoryTrust{cp}
+	return &TaskHistoryHost{
+		app:     application.TaskHistory{Auth: trust, LocalSite: &cp.Node.Binding, Record: cp.Store.RecordTaskHistory},
+		queries: LocalQueries{Auth: trust, enrolledHistory: cp.Store},
+		closeController: func() error {
+			err := cp.Close()
+			if closeHost != nil {
+				err = errors.Join(err, closeHost())
+			}
+			return err
+		},
+	}, nil
+}
+
+type operatorHistoryTrust struct{ cp *LocalController }
+
+func (h operatorHistoryTrust) Authorize(ctx context.Context, req ports.AuthorityRequest) (ports.AuthorizedScope, error) {
+	if req.Caller != auth.LocalCaller() || req.Task == nil || req.Operation != ports.OpStatus {
+		return ports.AuthorizedScope{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	req.Caller.Authority = ports.ClusterAuthority
+	scope, err := h.cp.Service.Auth.Authorize(ctx, req)
+	if err != nil || scope.Task == nil {
+		return scope, err
+	}
+	if scope.Node == nil {
+		root := scope.Task.ID
+		if scope.Task.ParentID != nil {
+			root = *scope.Task.ParentID
+		}
+		p, err := h.cp.Store.Parent(ctx, root)
+		if err != nil {
+			return ports.AuthorizedScope{}, err
+		}
+		if _, here := p.Definition.NodeRepositories[h.cp.Node.Binding.Node]; !here || len(p.Definition.NodeRepositories) != 1 {
+			return ports.AuthorizedScope{}, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+		}
+		scope.Node = &h.cp.Node.Binding
+		if scope.Repo != nil {
+			scope.Task.Repository = *scope.Repo
+		}
+	}
+	if !ports.Equal(scope.Node, &h.cp.Node.Binding) {
+		return ports.AuthorizedScope{}, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
+	return scope, nil
+}
+
 func (h *TaskHistoryHost) Close() error {
+	if h.closeController != nil {
+		return h.closeController()
+	}
 	if h.parents != nil {
 		return errors.Join(h.parents.Close(), h.store.Close())
 	}
@@ -90,6 +161,9 @@ func (h *TaskHistoryHost) TaskGoal(ctx context.Context, c ports.Caller, id ports
 }
 
 func (h *TaskHistoryHost) Retire(ctx context.Context, caller ports.Caller, id ports.TaskID, proof ports.TaskRetirementConfirmation) ([]ports.TaskRetirementItem, error) {
+	if h.closeController != nil {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	if proof.Actor != caller.Principal || !task.ValidHistoryReason(proof.Reason) || credential.Contains(proof.Reason) ||
 		proof.Token != "" && !contract.ValidSHA(proof.Token) {
 		return nil, contract.Error(ports.ErrUsage, nil)
@@ -196,6 +270,9 @@ func retirementError(err error, task ports.TaskID) error {
 
 func (h *TaskHistoryHost) Prune(ctx context.Context, caller ports.Caller, cursor *ports.TaskID, limit int) (ports.TaskRetirementPage, error) {
 	out := ports.TaskRetirementPage{Items: []ports.TaskRetirementItem{}}
+	if h.closeController != nil {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	if caller.Principal != "@local" || caller.Origin != ports.OriginCLI || caller.Authority != ports.LocalAuthority {
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}

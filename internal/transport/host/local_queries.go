@@ -17,15 +17,16 @@ import (
 // LocalQueries completes TaskQueries for standalone local authority. Parent and
 // cluster projections remain on their respective TaskCommands backends.
 type LocalQueries struct {
-	App        *application.Local
-	Parent     *application.ParentCommands
-	Store      *sqlite.Local
-	Git        *gitops.Repository
-	Repos      map[ports.RepoAlias]ports.Repository
-	Auth       ports.Authorizer
-	Runtime    string
-	Layout     Layout
-	activities activitySamples
+	enrolledHistory *sqlite.Controller
+	App             *application.Local
+	Parent          *application.ParentCommands
+	Store           *sqlite.Local
+	Git             *gitops.Repository
+	Repos           map[ports.RepoAlias]ports.Repository
+	Auth            ports.Authorizer
+	Runtime         string
+	Layout          Layout
+	activities      activitySamples
 }
 
 var _ ports.TaskQueries = (*LocalQueries)(nil)

@@ -34,6 +34,10 @@ func (s *Controller) Session() *Controller {
 }
 
 func (s *Controller) ControllerSession() ports.ControllerAuthority {
+	if s.embedded == "" {
+		// An external controller handle is bound to a static policy.
+		return s
+	}
 	return s.Session()
 }
 

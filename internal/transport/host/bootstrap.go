@@ -334,6 +334,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		services.localToken = token
 		app.ControllerSubmit = services.submitEmbedded
 		services.Gateway.Backend.Ingress = db.Ingress()
+		services.Gateway.Backend.OpenTasks = services.openDeployment
+		services.Gateway.Backend.CheckTaskSession = db.Session().CheckSession
+		services.waitLedgers = []string{layout.controllerPath()}
 	}
 	if err := services.openProjects(ctx); err != nil {
 		return nil, errors.Join(err, services.Close())
@@ -462,7 +465,8 @@ func (s *Services) Close() error {
 	return err
 }
 
-// ConfigureLocal applies listener policy before any requests are accepted.
+// ConfigureLocal installs process-local dependencies. CLI readers can load
+// their own config without changing the policy used by independent drivers.
 func (s *Services) ConfigureLocal(cfg auth.Config) error {
 	if s == nil || s.Local == nil || s.App.NodeStore && s.Controller == nil {
 		return contract.Error(ports.ErrInvalidServerConfig, nil)

@@ -56,6 +56,47 @@ func (tx controllerTx) pending(id ports.TaskID) (*ports.CommandRecord, error) {
 	}
 	return &cmd, nil
 }
+
+// LifecycleRunTask resolves only controller-acknowledged run bindings. Never
+// guess a task from a node journal or a caller-provided execution-site alias.
+func (s *Controller) LifecycleRunTask(ctx context.Context, run ports.RunID) (id ports.TaskID, err error) {
+	if !contract.ValidID(string(run), "run") {
+		return "", record.Error(ports.ErrInvalidID)
+	}
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT task FROM commands
+			WHERE state=? AND json_extract(body,'$.Result.data.run_id')=? LIMIT 2`, ports.CommandAcknowledged, run)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if id != "" {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if id == "" {
+			return record.Error(ports.ErrNotFound)
+		}
+		return nil
+	})
+	return
+}
+
+func (s *Controller) LifecycleCommandRun(ctx context.Context, id ports.TaskID, command ports.CommandID) (run ports.RunID, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		return tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(body,'$.Result.data.run_id'),'') FROM commands
+			WHERE task=? AND id=?`, id, command).Scan(&run)
+	})
+	return
+}
+
 func (s *Controller) PendingCommand(ctx context.Context, id ports.TaskID) (out *ports.CommandRecord, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		out, err = tx.pending(id)

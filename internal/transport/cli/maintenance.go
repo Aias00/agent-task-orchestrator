@@ -17,8 +17,15 @@ import (
 func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool) {
 	opts = opts.withDefaults()
 	if len(argv) > 0 {
+		if actionArgs, ok := controllerArgs(argv); ok {
+			opts.MCPMode = actionArgs[0] == "mcp"
+			return runCluster(ctx, opts, actionArgs), true
+		}
 		switch argv[0] {
 		case "nodes":
+			if host.LayoutFromEnv().Embedded() && (len(argv) == 1 || argv[1] == "configure") {
+				return 0, false
+			}
 			return runNodes(ctx, opts, argv[1:]), true
 		case "run":
 			if selectsRemoteSpec(argv[1:], true) {
@@ -36,7 +43,7 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 			}
 		default:
 			op := mapCommand(argv[0])
-			if os.Getenv(sourcesEnv) != "" && catalog.SourceControlNeedsSelector(op) {
+			if os.Getenv(sourcesEnv) != "" && !host.LayoutFromEnv().Embedded() && catalog.SourceControlNeedsSelector(op) {
 				return runTaskCommand(ctx, opts, argv), true
 			}
 		}

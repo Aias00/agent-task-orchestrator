@@ -145,8 +145,8 @@ func (r *replayInputRuntime) SyncStandalone(_ context.Context, task ports.Cluste
 	return nil
 }
 
-func (r *replayInputRuntime) ApplyStandalone(ctx context.Context, _ ports.ClusterTask, _ ports.CommandRecord, admit func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
-	return nil, admit(ctx, r.run, func(context.Context) error {
+func (r *replayInputRuntime) ApplyStandalone(ctx context.Context, _ ports.ClusterTask, _ ports.CommandRecord, admit *StandaloneAdmission) (ports.JSONDocument, error) {
+	return nil, admit.Launch(ctx, r.run, func(context.Context) error {
 		if !r.a.held || r.j.entry.RunID == nil || *r.j.entry.RunID != r.run {
 			r.t.Fatal("spawn preceded the durable run binding or escaped the fence")
 		}

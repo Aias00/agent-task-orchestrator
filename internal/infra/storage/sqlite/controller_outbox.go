@@ -140,6 +140,13 @@ func (s *Controller) dshSessionRegistered(ctx context.Context, tx controllerTx, 
 	if c.Authority != ports.ClusterAuthority || c.Origin != ports.OriginMCP || !c.DSHSession.Valid() {
 		return false, nil
 	}
+	if s.embedded != "" {
+		g, err := s.embeddedGrant(tx, c.Principal)
+		if record.Is(err, ports.ErrForbidden) {
+			return false, nil
+		}
+		return g.Control && g.Session == c.DSHSession, err
+	}
 	err = tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(value,'$.dsh_session_id')=?1,0)
  FROM json_each(?2,'$.principals') WHERE key=?3`, c.DSHSession, string(s.Policy), c.Principal).Scan(&registered)
 	if err == sql.ErrNoRows {

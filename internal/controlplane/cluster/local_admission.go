@@ -2,10 +2,30 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
+
+// Project outbox reconciliation must reproduce the same frozen admission
+// identity as the original command, including the bound local checkout.
+func (s Service) submissionIntent(c ports.Caller, q ports.SubmitRequest, local *Node, repo ports.Repository) (ports.RequestIntent, error) {
+	args := map[string]any{"spec": q.RawSpec, "repo": q.RepoAlias}
+	if q.Node != nil {
+		args["node"] = *q.Node
+	}
+	if local != nil {
+		args["local_repository_key"] = repo.Key
+		args["local_cluster"] = local.Binding.Cluster
+		args["local_instance"] = local.Binding.Instance
+		args["foreground"] = q.Foreground
+		if q.SpecDirectory != "" {
+			args["spec_directory"] = q.SpecDirectory
+		}
+	}
+	return s.request(c, ports.OpSubmit, q.Key, nil, args)
+}
 
 func (s Service) bindLocalSubmission(ctx context.Context, caller ports.Caller, q *ports.SubmitRequest, local *Node, isParent bool) (ports.Repository, error) {
 	if q.After != "" || (q.Foreground && isParent) {
@@ -51,10 +71,56 @@ func (s Service) bindLocalSubmission(ctx context.Context, caller ports.Caller, q
 	return repo, nil
 }
 
-func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, source ports.SpecSource, local *Node, repo ports.Repository, isParent bool) (ports.ValidationReceipt, *ports.NodeBinding, error) {
+// A graph with any explicit placement must pass full distributed
+// placement validation. Never fill in an incomplete execution plan.
+func implicitSite(source ports.SpecSource) (bool, error) {
+	parent, err := contract.IsParentSpec(source.RawSpec)
+	if err != nil || !parent {
+		return !parent, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(source.RawSpec, &fields) != nil {
+		return false, contract.Error(ports.ErrInvalidSpec, nil)
+	}
+	_, integration := fields["integration_node_id"]
+	_, final := fields["final_node_id"]
+	return !integration && !final, nil
+}
+
+func (s Service) validateEnrolled(ctx context.Context, caller ports.Caller, source ports.SpecSource) (ports.ValidationReceipt, error) {
+	var empty ports.ValidationReceipt
+	if source.LocalRepoPath != "" || source.SpecDirectory != "" || source.RepoAlias == "" || source.RetryFrom != nil {
+		return empty, contract.Error(ports.ErrUsage, nil)
+	}
+	local := s.LocalSite
+	if _, err := s.authorize(ctx, caller, ports.OpValidate, nil, &source.RepoAlias, &local.Binding.Node); err != nil {
+		return empty, err
+	}
+	repo, err := local.lookupRepository(ctx, source.RepoAlias)
+	if err != nil {
+		return empty, err
+	}
+	parent, err := contract.IsParentSpec(source.RawSpec)
+	if err != nil {
+		return empty, err
+	}
+	v, _, err := s.normalizeLocal(ctx, caller, ports.OpValidate, source, local, repo, parent)
+	if err != nil {
+		return empty, err
+	}
+	var preview ports.JSONDocument
+	if parent {
+		preview, err = contract.ParentValidationPreview(*v.Parent)
+	} else {
+		preview, err = contract.ValidationPreview(*v.Spec, ports.SpecNormalization{Source: source, Repository: repo})
+	}
+	return ports.ValidationReceipt{Preview: publicDocument(preview)}, err
+}
+
+func (s Service) normalizeLocal(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource, local *Node, repo ports.Repository, isParent bool) (ports.ValidationReceipt, *ports.NodeBinding, error) {
 	var out ports.ValidationReceipt
 	id := local.Binding.Node
-	site, err := s.healthNode(ctx, caller, ports.OpSubmit, source, id)
+	site, err := s.healthNode(ctx, caller, op, source, id)
 	if err != nil {
 		return out, nil, err
 	}

@@ -63,7 +63,10 @@ type TaskCluster struct {
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
-	TaskSources           *TaskSources `json:"-"`
+	// NodeGrants adds explicit execution-site grants to a desktop principal.
+	// Local repository configuration never implies access to a peer.
+	NodeGrants            map[ports.NodeID][]ports.RepoAlias `json:"-"`
+	TaskSources           *TaskSources                       `json:"-"`
 	Name                  ports.PrincipalID
 	Token                 string
 	Scopes                map[ports.Scope]bool

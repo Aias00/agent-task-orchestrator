@@ -147,6 +147,9 @@ type LeaseCommand struct {
 	Command CommandID
 	Node    NodeBinding
 	Version int64
+	// Prepare requests a fresh effect. Journal lookup and reconciliation
+	// use the ordinary lease fence even after execution rights are revoked.
+	Prepare bool `json:"prepare,omitempty"`
 }
 
 type ClusterSettlement struct {

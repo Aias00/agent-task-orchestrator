@@ -16,8 +16,20 @@ type NativeProjectTasks struct {
 	Backend    NativeProjectSubmission
 	Reload     func(context.Context, ports.Caller) (context.Context, error)
 	SharedRead ProjectEvidenceGrant
-	Queries    ports.TaskQueries
-	Commands   ports.TaskCommands
+	Queries    ProjectTaskQueries
+	Commands   ProjectTaskCommands
+}
+
+// Collaboration only needs these native operations. A host can bind each
+// call to a short-lived controller session, including outbox reconciliation.
+type ProjectTaskQueries interface {
+	Status(context.Context, ports.Caller, ports.StatusRequest) (ports.StatusView, error)
+	Diff(context.Context, ports.Caller, ports.DiffRequest) (ports.DiffView, error)
+}
+
+type ProjectTaskCommands interface {
+	InputAdd(context.Context, ports.Caller, ports.InputAddRequest) (ports.InputRecord, error)
+	Resume(context.Context, ports.Caller, ports.ResumeRequest) (ports.ControlReceipt, error)
 }
 
 type NativeProjectSubmission interface {

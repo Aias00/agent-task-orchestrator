@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -73,11 +74,17 @@ func callSourceControl(ctx context.Context, opts Options, op ports.Operation, ar
 }
 
 func runNodes(ctx context.Context, opts Options, argv []string) int {
+	if len(argv) > 0 && argv[0] == "configure" {
+		return configureNodes(ctx, opts, argv[1:])
+	}
 	fs := flag.NewFlagSet("nodes", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	selected := fs.String("source", "all", "configured controller ID or all")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if !visitedFlag(fs, "source") && opts.Gateway.Backend.OpenTasks != nil {
+		return emit(opts, opts.Gateway.Call(ctx, auth.LocalCaller(), ports.OpNodes, nil))
 	}
 	return callSourceControl(ctx, opts, ports.OpNodes, map[string]any{"source": *selected})
 }
@@ -86,7 +93,8 @@ func selectsRemoteSpec(argv []string, submit bool) bool {
 	var flags localSpecFlags
 	fs := flags.flagSet(io.Discard, submit)
 	_ = fs.Parse(argv)
-	return visitedFlag(fs, "node") || visitedFlag(fs, "source")
+	return visitedFlag(fs, "source") || visitedFlag(fs, "node") &&
+		(strings.Contains(flags.node, ":") || os.Getenv(sourcesEnv) != "" && !host.LayoutFromEnv().Embedded())
 }
 
 func visitedFlag(fs *flag.FlagSet, name string) bool {

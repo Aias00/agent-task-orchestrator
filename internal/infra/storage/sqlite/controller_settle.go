@@ -203,8 +203,8 @@ func (s *Controller) repairLanding(tx controllerTx, t *controlTask) error {
 		return record.Error(ports.ErrStateCorrupt)
 	}
 	grant := policy.Principals[principal]
-	if s.embedded != "" && t.Placement.Node.Node == s.embedded {
-		if err := s.requireWorkflowGrant(tx, principal, s.embedded, t.Placement.Repo); err != nil {
+	if s.embedded != "" {
+		if err := s.requireWorkflowGrant(tx, principal, t.Placement.Node.Node, t.Placement.Repo); err != nil {
 			if record.Is(err, ports.ErrForbidden) {
 				return nil
 			}

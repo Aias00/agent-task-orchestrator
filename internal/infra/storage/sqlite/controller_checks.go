@@ -222,6 +222,9 @@ func (s *Controller) memberCheckSite(tx controllerTx, p clusterParent, site port
 	if !ok || owner != p.Task.Owner || alias != pinned.Alias {
 		return ports.Repository{}, record.Error(ports.ErrForbidden)
 	}
+	if err := s.requireParentExecution(tx, p); err != nil {
+		return ports.Repository{}, err
+	}
 	repo, err := s.checkSite(tx, site, owner, alias)
 	if err != nil {
 		return ports.Repository{}, err
@@ -233,15 +236,8 @@ func (s *Controller) memberCheckSite(tx controllerTx, p clusterParent, site port
 }
 
 func (s *Controller) requireWorkflowGrant(tx controllerTx, owner ports.PrincipalID, node ports.NodeID, alias ports.RepoAlias) error {
-	if node == s.embedded && s.embedded != "" {
-		n, err := s.node(tx, node)
-		if err != nil {
-			return err
-		}
-		if _, ok := n.repos[alias]; !ok || owner != "@local" {
-			return record.Error(ports.ErrForbidden)
-		}
-		return nil
+	if s.embedded != "" {
+		return s.executionGrant(tx, owner, node, alias)
 	}
 	var policy struct {
 		Principals map[ports.PrincipalID]struct {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -155,6 +156,20 @@ func (l Layout) localController(binding ports.NodeBinding) (*sqlite.Controller, 
 	return db, token, err
 }
 
+// requestSession isolates the mutable node, runtime binding and scrubbed
+// launcher. One listener can handle admissions and evidence reads concurrently.
+func (s *Services) requestSession() *Services {
+	session, app, rt := *s, *s.App, *s.Runtime
+	if original, ok := s.App.Launcher.(*runtime.Launcher); ok && original != nil {
+		launcher := *original
+		launcher.Environment = s.LauncherEnvironment()
+		app.Launcher = &launcher
+	}
+	rt.App = &app
+	session.App, session.Runtime = &app, &rt
+	return &session
+}
+
 type LocalController struct {
 	Store     *sqlite.Controller
 	Service   cluster.Service
@@ -203,6 +218,12 @@ func (s *Services) openLocalController(ctx context.Context, repo *ports.Reposito
 	if err != nil {
 		return nil, errors.Join(err, local.Close())
 	}
+	// Private schedulers reopen the store without a request or listener.
+	// Resolve the originating principal on each probe and transfer.
+	local.Scheduler.HostCheckGrant = db.ExecutionGranted
+	local.Scheduler.Parents.Backend.HostCheckGrant = db.ExecutionGranted
+	local.Scheduler.Parents.Engine.Backend = local.Scheduler.Parents.Backend
+	local.Service.LocalSite = s.Node
 	local.Service.Wake = s.wakeScheduler
 	local.Service.ActionPolicy = s.App.ActionPolicy
 	local.Service.ProtectedValues = provider.Secrets(os.Environ(), nil)
@@ -283,7 +304,9 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 		if json.Unmarshal(req.RawSpec, &fields) != nil {
 			return empty, contract.Error(ports.ErrInvalidSpec, nil)
 		}
-		if fields["integration_node_id"] != nil || fields["final_node_id"] != nil {
+		_, integration := fields["integration_node_id"]
+		_, final := fields["final_node_id"]
+		if integration || final {
 			return s.submitPlacedGraph(ctx, caller, req, fields)
 		}
 	}
@@ -299,7 +322,10 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 		}
 		caller.Authority = ports.ClusterAuthority
 		result, err := cp.Service.Submit(ctx, caller, req)
-		return s.scheduleSubmission(ctx, cp, result, err, false)
+		if err = errors.Join(err, cp.Close()); err == nil {
+			err = s.wakeScheduler(ctx, result.Task.ID)
+		}
+		return result, err
 	}
 	repo, err := s.App.LocalRepository(ctx, caller, req.SpecSource)
 	if err != nil {
@@ -323,7 +349,7 @@ func (s *Services) submitEmbedded(ctx context.Context, caller ports.Caller, req 
 	if repo.Alias == "" {
 		// Only a local operator can resolve an arbitrary path. The controller
 		// receives an opaque, immutable alias for later lease reconciliation.
-		repo.Alias = ports.RepoAlias("repo-" + contract.SHA256([]byte(repo.Root))[:24])
+		repo.Alias = opaqueLocalAlias(repo)
 	}
 	if req.ExpectedRepository != nil {
 		req.ExpectedRepository = &repo
@@ -544,16 +570,21 @@ func (s *Services) dispatch(ctx context.Context, r ports.SubmissionReceipt, fore
 			return r, err
 		}
 	}
+	var cursor *int64
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		if r.RunID == nil {
-			history, err := s.Controller.CommandHistory(ctx, r.Task.ID, ports.InputPage{})
+			history, err := s.Controller.CommandHistory(ctx, r.Task.ID, ports.InputPage{Cursor: cursor})
 			if err != nil {
 				return r, err
 			}
 			for _, cmd := range history.Items {
+				if r.Command == nil {
+					return r, contract.Error(ports.ErrInvalidEvidence, &r.Task.ID)
+				}
 				if cmd.ID != *r.Command {
+					cursor = new(cmd.Sequence)
 					continue
 				}
 				var receipt struct {
@@ -561,6 +592,9 @@ func (s *Services) dispatch(ctx context.Context, r ports.SubmissionReceipt, fore
 						Run *ports.RunID `json:"run_id"`
 					} `json:"data"`
 					Error *ports.APIError `json:"error"`
+				}
+				if cmd.State == ports.CommandSuperseded {
+					return r, contract.Error(ports.ErrStopped, &r.Task.ID)
 				}
 				if cmd.State == ports.CommandFailed || cmd.State == ports.CommandAcknowledged {
 					if json.Unmarshal(cmd.Result, &receipt) != nil {
@@ -577,6 +611,10 @@ func (s *Services) dispatch(ctx context.Context, r ports.SubmissionReceipt, fore
 						return r, contract.Error(ports.ErrInvalidEvidence, &r.Task.ID)
 					}
 				}
+				break
+			}
+			if r.RunID == nil && history.NextCursor != nil && ports.Equal(history.NextCursor, cursor) {
+				continue
 			}
 		}
 
@@ -677,16 +715,33 @@ func (s *Services) ConfigureExecutionNodes(ctx context.Context, expected ports.S
 // EmbeddedProxy exposes only enrolled remote nodes on the existing
 // authenticated node-authority handler. Local execution needs no listener.
 func (s *Services) EmbeddedProxy(hosts map[string]bool) (*cluster.NodeProxyHandler, error) {
+	return s.ExecutionProxy(func() (map[string]bool, int64) { return hosts, 0 })
+}
+
+// ExecutionProxy tracks the live HTTP boundary while pinning node tokens to
+// the same membership generation as the controller's lease verifier.
+func (s *Services) ExecutionProxy(policy func() (map[string]bool, int64)) (*cluster.NodeProxyHandler, error) {
 	if s.Controller == nil {
 		return nil, contract.Error(ports.ErrClusterUnavailable, nil)
 	}
 	tokens := map[ports.NodeID]string{}
 	for id, p := range s.Controller.EmbeddedPeers() {
-		if token := peerToken(p); token != "" {
-			tokens[id] = token
+		token := peerToken(p)
+		if token == "" {
+			return nil, contract.Error(ports.ErrInvalidServerConfig, nil)
 		}
+		tokens[id] = token
 	}
-	return cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: s.Controller, AllowedHosts: hosts, NodeTokens: tokens})
+	return cluster.NewNodeProxyHandler(cluster.NodeProxyHandlerConfig{Backend: s.Controller, PolicySource: policy, NodeTokens: tokens})
+}
+
+func usesLocalSite(placement ports.ParentDefinition) bool {
+	if *placement.Integration == "local" || *placement.FinalExecution == "local" {
+		return true
+	}
+	return slices.ContainsFunc(placement.Children, func(child ports.ChildDefinition) bool {
+		return *child.Execution == "local"
+	})
 }
 
 // The trusted CLI has already read and bounded the document. Parse the
@@ -707,10 +762,7 @@ func (s *Services) submitPlacedGraph(ctx context.Context, caller ports.Caller, r
 	if err != nil {
 		return empty, err
 	}
-	here := *placement.Integration == "local" || *placement.FinalExecution == "local"
-	for _, child := range placement.Children {
-		here = here || *child.Execution == "local"
-	}
+	here := usesLocalSite(placement)
 	var enroll *ports.Repository
 	if here {
 		source := req.SpecSource

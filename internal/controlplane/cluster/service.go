@@ -23,6 +23,11 @@ type ParentIndex interface {
 }
 
 type Service struct {
+	// LocalSite is set only for a deployment with a proven in-process
+	// execution binding. A separate API controller has no default site.
+	LocalSite *Node
+	// ReadHistory projects operator receipts from this deployment's authority.
+	ReadHistory func(context.Context, ports.Caller, ports.TaskBinding) (*ports.TaskHistorySummary, error)
 	// Wake schedules the root after durable admission on hosts without a
 	// resident scheduler. Replays retry a failed handoff under the same ID.
 	Wake            func(context.Context, ports.TaskID) error
@@ -210,6 +215,19 @@ func placementCapabilities(binding ports.NodeBinding, runtime ports.RuntimeInsta
 }
 
 func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports.SpecSource) (ports.ValidationReceipt, error) {
+	if err := s.checkSubmissionDocument(source.RawSpec); err != nil {
+		return ports.ValidationReceipt{}, err
+	}
+	if s.LocalSite != nil && (source.Node == nil || *source.Node == s.LocalSite.Binding.Node) {
+		local, err := implicitSite(source)
+		if err != nil {
+			return ports.ValidationReceipt{}, err
+		}
+		if local {
+			source.Node = nil
+			return s.validateEnrolled(ctx, caller, source)
+		}
+	}
 	if source.RetryFrom != nil {
 		return ports.ValidationReceipt{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
@@ -364,6 +382,21 @@ func clusterNodeRepoAccess(node ports.NodeObservation, repo ports.RepoAlias, now
 }
 
 func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+	if s.LocalSite != nil && (q.Node == nil || *q.Node == s.LocalSite.Binding.Node) {
+		local, err := implicitSite(q.SpecSource)
+		if err != nil {
+			return ports.SubmissionReceipt{}, err
+		}
+		if local {
+			// Network operators can submit against an enrolled alias only.
+			// Paths and spec directories belong exclusively to SubmitLocal.
+			if q.LocalRepoPath != "" || q.SpecDirectory != "" || q.Foreground || q.ExpectedRepository != nil {
+				return ports.SubmissionReceipt{}, contract.Error(ports.ErrUsage, nil)
+			}
+			q.Node = nil
+			return s.submit(ctx, caller, q, s.LocalSite)
+		}
+	}
 	return s.submit(ctx, caller, q, nil)
 }
 
@@ -394,26 +427,14 @@ func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if err := s.checkSubmissionDocument(q.RawSpec); err != nil {
 		return out, err
 	}
-	args := map[string]any{"spec": q.RawSpec}
 	var localRepo ports.Repository
 	if local != nil {
 		localRepo, err = s.bindLocalSubmission(ctx, caller, &q, local, isParent)
 		if err != nil {
 			return out, err
 		}
-		args["local_repository_key"] = localRepo.Key
-		args["local_cluster"] = local.Binding.Cluster
-		args["local_instance"] = local.Binding.Instance
-		args["foreground"] = q.Foreground
-		if q.SpecDirectory != "" {
-			args["spec_directory"] = q.SpecDirectory
-		}
 	}
-	args["repo"] = q.RepoAlias
-	if q.Node != nil {
-		args["node"] = *q.Node
-	}
-	intent, err := s.request(caller, ports.OpSubmit, q.Key, nil, args)
+	intent, err := s.submissionIntent(caller, q, local, localRepo)
 	if err != nil {
 		return out, err
 	}
@@ -459,7 +480,7 @@ func (s Service) submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if local == nil {
 		v, node, err = s.normalize(ctx, caller, ports.OpSubmit, q.SpecSource)
 	} else {
-		v, node, err = s.normalizeLocal(ctx, caller, q.SpecSource, local, localRepo, isParent)
+		v, node, err = s.normalizeLocal(ctx, caller, ports.OpSubmit, q.SpecSource, local, localRepo, isParent)
 	}
 	if err != nil {
 		return out, err

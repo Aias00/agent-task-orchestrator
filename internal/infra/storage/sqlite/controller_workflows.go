@@ -622,14 +622,21 @@ func (s *Controller) WithParentFence(ctx context.Context, f ports.ParentFence, n
 		if e = s.verifyParentNode(ctx, tx, p, f.ChildName, node); e != nil {
 			return e
 		}
+		if !allowStop {
+			if err := s.requireParentExecution(tx, p); err != nil {
+				return err
+			}
+		}
 		if !allowStop && f.ChildName != "" {
 			child, err := p.Child(f.ChildName)
 			if err != nil {
 				return err
 			}
 			if child.State == "launching" || child.State == "resuming" || child.State == "preparing" || child.State == "reserved" {
-				if err = s.requireWorkflowGrant(tx, p.Task.Owner, node.Node, p.Definition.NodeRepositories[node.Node].Alias); err != nil {
-					return err
+				if s.embedded == "" {
+					if err = s.requireWorkflowGrant(tx, p.Task.Owner, node.Node, p.Definition.NodeRepositories[node.Node].Alias); err != nil {
+						return err
+					}
 				}
 				if err = requireParentLaunchSlot(ctx, tx, p.Task.ID, f.ChildName, node.Node); err != nil {
 					return err

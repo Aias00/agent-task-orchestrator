@@ -10,6 +10,12 @@ import (
 
 // Backend is the injected application surface. Nil fields remain unimplemented until DI wires them.
 type Backend struct {
+	// OpenTasks pins a deployment session and its authorization snapshot for
+	// one request. Workers and pre-enrollment installations have no session.
+	OpenTasks func(context.Context, ports.Caller, ports.Operation, map[string]any) (Backend, func() error, error)
+	// CheckTaskSession rechecks the pinned controller policy after the node
+	// session has been released, including while finishing transport ingress.
+	CheckTaskSession func(context.Context) error
 	ProjectCommands  ports.ProjectCommands
 	ProjectQueries   ports.ProjectQueries
 	Workbench        ports.ProjectWorkbenchService
@@ -28,6 +34,7 @@ type Backend struct {
 	Health           ports.ServiceHealth
 	Authorizer       ports.Authorizer
 	Ingress          ports.IngressStore
+	IngressAuthority ports.Authority // original transport authority for an enrolled listener
 	Codec            ports.ContractCodec
 	Projector        *presentation.Projector
 	Pricing          ports.InsightPricing

@@ -62,6 +62,11 @@ func (s *Controller) WithTaskCommandFence(ctx context.Context, l ports.LeaseComm
 		if e = verifyMaintenanceNode(c, l.Node); e != nil {
 			return e
 		}
+		if l.Prepare && (c.Kind.LaunchesStandalone() || c.Kind == ports.CommandLand) {
+			if e = s.requireTaskExecution(tx, t.ClusterTask); e != nil {
+				return e
+			}
+		}
 		if record.NeedsStopReconciliation(t.ClusterTask, c) {
 			return fn(ctx, t.ClusterTask, c)
 		}
@@ -90,6 +95,9 @@ func (s *Controller) WithTaskCommandInputs(ctx context.Context, l ports.LeaseCom
 		}
 		cmd, err := tx.command(t.Task.ID, l.Command)
 		if err != nil {
+			return err
+		}
+		if err := s.requireTaskExecution(tx, t.ClusterTask); err != nil {
 			return err
 		}
 		if cmd.Kind == ports.CommandLand {
