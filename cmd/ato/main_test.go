@@ -21,6 +21,11 @@ func TestMain(m *testing.M) {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 		main()
 	}
+	// The real observer-start command reexecutes the binary without the fixture flag.
+	if len(os.Args) == 3 && os.Args[1] == "system" && os.Args[2] == "observer-serve" &&
+		os.Getenv("HOME") != "" && os.Getenv("ATO_HOME") == filepath.Join(os.Getenv("HOME"), observerFixtureHome) {
+		main()
+	}
 	os.Exit(m.Run())
 }
 
