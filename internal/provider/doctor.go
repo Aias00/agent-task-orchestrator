@@ -1,0 +1,218 @@
+package provider
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+var declarations = []ports.CapabilityDeclaration{
+	{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
+	{Name: "worker", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true},
+	{Name: "live_input", Provider: ports.ProviderCodex, Role: ports.ProcessWorker, Protocol: "app_server", Supported: true},
+	{Name: "worker", Provider: ports.ProviderClaude, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
+	{Name: "worker", Provider: ports.ProviderCursor, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
+	{Name: "worker", Provider: ports.ProviderPi, Role: ports.ProcessWorker, Protocol: "batch", Supported: true},
+	{Name: "worker", Provider: ports.ProviderDSH, Role: ports.ProcessWorker, Protocol: "headless_ndjson", Supported: true},
+	{Name: "reviewer", Provider: ports.ProviderCodex, Role: ports.ProcessReviewer, Protocol: "batch", Supported: true},
+	{Name: "reviewer", Provider: ports.ProviderClaude, Role: ports.ProcessReviewer, Protocol: "batch", Supported: true},
+	{Name: "reviewer", Provider: ports.ProviderAGY, Role: ports.ProcessReviewer, Protocol: "headless_json", Supported: true},
+	{Name: "reviewer", Provider: ports.ProviderACPX, Role: ports.ProcessReviewer, Protocol: "acp", Supported: true},
+}
+
+func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
+	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), declarations...),
+		Diagnostics: []ports.CapabilityDiagnostic{}, Witnesses: []ports.CapabilityWitness{}}
+	versions := map[string]*string{}
+	for _, d := range out.Declarations {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		now := timeNow()
+		report := ports.CapabilityDiagnostic{Declaration: d, At: &now}
+		exe := ""
+		switch d.Provider {
+		case ports.ProviderACPX:
+			if host, configured := a.acpHost(""); configured {
+				exe = host.Launcher
+				_, err := assets.ReadFile("assets/acpx_bridge.mjs")
+				available := a.Exec != nil && a.Inspector != nil && err == nil
+				report.Available = &available
+			}
+		case ports.ProviderDSH:
+			cfg, err := a.dshSettings("", "")
+			if err == nil {
+				exe = cfg.Executable
+				if req.ProbeVersions {
+					fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{})
+					if err == nil {
+						version := dshVersion
+						report.Version = &version
+						report.Detail = dshFingerprintDetail(fingerprint)
+						available := false
+						for _, mode := range []ports.SandboxMode{ports.SandboxReadOnly, ports.SandboxWorkspaceWrite} {
+							if cfg.VerifiedModes[mode] != fingerprint || a.dshCredential(cfg) == "" || a.Sandbox == nil || a.Inspector == nil {
+								continue
+							}
+							sandbox, err := a.Sandbox.Diagnose(ctx, ports.SandboxRequest{Role: d.Role, Provider: d.Provider,
+								Policy: ports.SandboxPolicy{Mode: mode}})
+							if err != nil {
+								return out, err
+							}
+							report.Detail += "; " + string(mode) + " host sandbox " + sandbox.Detail
+							available = available || sandbox.Available != nil && *sandbox.Available
+						}
+						report.Available = &available
+					} else {
+						available := false
+						report.Available = &available
+						report.Detail = "DSH package or Node version preflight failed."
+					}
+				}
+			}
+		default:
+			exe = a.resolve(d.Provider)
+		}
+		installed := exe != ""
+		report.Installed = &installed
+		if !installed {
+			reason := noExecutable
+			if d.Provider == ports.ProviderACPX || d.Provider == ports.ProviderDSH {
+				reason = ports.ErrUnsupportedCapability
+			}
+			available := false
+			report.Available, report.Reason = &available, &reason
+		} else {
+			report.Path = &exe
+			if req.ProbeVersions && d.Provider != ports.ProviderDSH && d.Provider != ports.ProviderACPX {
+				version, done := versions[exe]
+				if !done {
+					version = a.version(ctx, exe)
+					versions[exe] = version
+				}
+				report.Version = version
+			}
+			if d.Provider != ports.ProviderCodex && d.Provider != ports.ProviderACPX && d.Provider != ports.ProviderDSH {
+				if a.Sandbox == nil || a.Exec == nil {
+					available := false
+					report.Available = &available
+				} else {
+					modes := []ports.SandboxMode{ports.SandboxReadOnly}
+					if d.Role == ports.ProcessWorker {
+						modes = append(modes, ports.SandboxWorkspaceWrite)
+					}
+					available := false
+					for _, mode := range modes {
+						sandbox, err := a.Sandbox.Diagnose(ctx, ports.SandboxRequest{Provider: d.Provider, Role: d.Role,
+							Policy: ports.SandboxPolicy{Mode: mode}})
+						if err != nil {
+							return out, err
+						}
+						sandbox.Declaration.Name = ports.CapabilityName(string(sandbox.Declaration.Name) + "." + string(mode))
+						out.Diagnostics = append(out.Diagnostics, sandbox)
+						available = available || sandbox.Available != nil && *sandbox.Available
+					}
+					if d.Provider == ports.ProviderPi {
+						_, err := assets.ReadFile("assets/pi-path-guard.mjs")
+						available = available && err == nil
+					}
+					report.Available = &available
+				}
+			}
+			if a.Exec == nil || d.Provider == ports.ProviderCodex && d.Protocol == "app_server" && a.Inspector == nil {
+				available := false
+				report.Available = &available
+			}
+			if report.Available != nil && !*report.Available {
+				reason := ports.ErrUnsupportedCapability
+				report.Reason = &reason
+			}
+		}
+		out.Diagnostics = append(out.Diagnostics, report)
+	}
+	if req.ProbeDSHProvider != nil {
+		out.Diagnostics = append(out.Diagnostics, a.probeDSH(ctx, *req.ProbeDSHProvider))
+	}
+	return out, ctx.Err()
+}
+
+func (a Adapter) version(ctx context.Context, exe string) *string {
+	if a.Exec == nil {
+		return nil
+	}
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := command(ports.ProcessProbe, filepath.Dir(exe), Environment(a.environment(), a.Config.TransportCredentialNames, a.Config.TransportCredentialValues),
+		[]string{exe, "--version"}, "")
+	cmd.MaxOutputBytes = 4096
+	r, err := a.Exec.Run(short, cmd, ports.ExecHooks{})
+	version := strings.TrimSpace(string(r.Stdout))
+	if executionCode(r, err) != ok || r.Truncated || len(version) > 512 || version == "" ||
+		containsSecret([]byte(version), a.secrets()) {
+		return nil
+	}
+	return &version
+}
+
+// NativeWitness uses the run owner's persisted event reference. An installation
+// diagnostic alone never establishes native turn or input delivery capability.
+func NativeWitness(event ports.ProviderEvent, ref ports.EventRef, at time.Time) (ports.CapabilityWitness, error) {
+	d := declarations[1]
+	b := event.Run
+	if ref.ID <= 0 || ref.SourceInstance == "" || at.IsZero() || ref.TaskID != b.Task.ID ||
+		ref.RunID == nil || *ref.RunID != b.RunID || b.Attempt < 1 || b.Owner == "" || event.Native == nil ||
+		!nativeID.MatchString(event.Native.ThreadID) || !nativeID.MatchString(event.Native.TurnID) ||
+		b.Task.Node != nil && b.Task.Node.Instance != ref.SourceInstance {
+		return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	switch event.Kind {
+	case "native_turn_started", "native_turn_terminal":
+	case "native_input_ack":
+		if event.Input == nil || event.Input.State != ports.EffectApplied || event.Input.Offer.Native != *event.Native ||
+			event.Input.Offer.Run.RunID != b.RunID || event.Input.Offer.Run.Attempt != b.Attempt ||
+			event.Input.Offer.Run.Task.ID != b.Task.ID {
+			return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
+		}
+		d = declarations[2]
+	default:
+		return ports.CapabilityWitness{}, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	return ports.CapabilityWitness{Declaration: d, Binding: b, Node: b.Task.Node,
+		Native: event.Native, Ref: ref, State: ports.ObservationWitnessed, At: at}, nil
+}
+
+// ACPWitness describes a previously journaled ACP dispatch and its correlated
+// finished response. The reference is the host's ACK or receipt event.
+func ACPWitness(receipt ports.ACPReceipt, ref ports.EventRef, at time.Time) (ports.CapabilityWitness, error) {
+	d := receipt.Dispatch
+	b := d.Intent.Binding.Run
+	native, nativeErr := decode(d.Native)
+	result, resultErr := decode(receipt.Receipt)
+	if nativeErr != nil || resultErr != nil || at.IsZero() || ref.ID <= 0 || ref.SourceInstance == "" ||
+		ref.TaskID != b.Task.ID || ref.RunID == nil || *ref.RunID != b.RunID || b.Attempt < 1 || b.Owner == "" ||
+		b.Task.Node != nil && b.Task.Node.Instance != ref.SourceInstance || !receipt.Accepted || receipt.State != ports.EffectApplied ||
+		!acpUUID.MatchString(d.LaunchID) || d.Process.Leader.PID <= 1 || d.Process.PGID != d.Process.Leader.PID || d.Process.Leader.Birth == "" ||
+		field[string](native, "launch_id") != d.LaunchID || field[string](result, "launch_id") != d.LaunchID ||
+		field[string](result, "delivery") != "finished" || field[string](result, "transport") != "response" ||
+		field[string](result, "turn_status") != "completed" || d.RecordID != string(d.Intent.RequestID) {
+		return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	for _, key := range []string{"request_id", "record_id"} {
+		if field[string](native, key) != d.RecordID || field[string](result, key) != d.RecordID {
+			return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
+		}
+	}
+	turn, session := field[string](native, "turn_id"), field[string](native, "session_sha256")
+	rpc := field[*int64](native, "rpc_id")
+	if !acpUUID.MatchString(turn) || !contract.ValidSHA(ports.SHA256(session)) || rpc == nil || *rpc < 0 || *rpc >= 1<<53 ||
+		turn != field[string](result, "turn_id") || session != field[string](result, "session_sha256") ||
+		!equal(rpc, field[*int64](result, "rpc_id")) {
+		return ports.CapabilityWitness{}, contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	return ports.CapabilityWitness{Declaration: declarations[len(declarations)-1], Binding: b, Node: b.Task.Node,
+		Native: &ports.NativeTurn{ThreadID: session, TurnID: turn}, Ref: ref, State: ports.ObservationWitnessed, At: at}, nil
+}
