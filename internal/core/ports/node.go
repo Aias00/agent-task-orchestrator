@@ -147,6 +147,9 @@ type LeaseCommand struct {
 	Command CommandID
 	Node    NodeBinding
 	Version int64
+	// Prepare requests a fresh effect. Journal lookup and reconciliation
+	// use the ordinary lease fence even after execution rights are revoked.
+	Prepare bool `json:"prepare,omitempty"`
 }
 
 type ClusterSettlement struct {
@@ -369,4 +372,15 @@ type ClusterGitFence interface {
 
 type ParentLeaseAuthority interface {
 	AcquireParentLease(context.Context, TaskID, bool) (FileLease, error)
+}
+
+// ControllerAuthority is the durable task authority for all execution sites.
+// A deployment supplies one implementation for standalone and workflow writes.
+// NodeJournal records executor effects and cannot admit business tasks.
+type ControllerAuthority interface {
+	AdmitLand(context.Context, TaskBinding, RequestIntent) (AdmissionReceipt, error)
+	ClusterAuthorityTx
+	ClusterParentTx
+	ParentAuthority
+	ServiceHealth
 }

@@ -42,9 +42,9 @@ func (s *Controller) WithParentNotice(ctx context.Context, id ports.TaskID, noti
 		allowed := true
 		if authorize {
 			for node := range p.Definition.NodeRepositories {
-				err := s.requireWorkflowGrant(p.Task.Owner, node, p.Task.Repository.Alias)
+				err := s.requireWorkflowGrant(tx, p.Task.Owner, node, p.Task.Repository.Alias)
 				if err == nil && n.Notice.Kind == ports.NoticeProgress {
-					err = s.requireWorkflowGrant(p.Task.Owner, node, p.Definition.NodeRepositories[node].Alias)
+					err = s.requireWorkflowGrant(tx, p.Task.Owner, node, p.Definition.NodeRepositories[node].Alias)
 				}
 				if record.Is(err, ports.ErrForbidden) {
 					allowed = false
@@ -72,7 +72,7 @@ func (s *Controller) SampleParentProgress(ctx context.Context, id ports.TaskID, 
 				return err
 			}
 			for node, repo := range p.Definition.NodeRepositories {
-				if grantErr := s.requireWorkflowGrant(p.Task.Owner, node, repo.Alias); grantErr != nil {
+				if grantErr := s.requireWorkflowGrant(tx, p.Task.Owner, node, repo.Alias); grantErr != nil {
 					if record.Is(grantErr, ports.ErrForbidden) {
 						return nil
 					}
@@ -123,7 +123,7 @@ func (s *Controller) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID,
 			return err
 		}
 		for node := range p.Definition.NodeRepositories {
-			if err := s.requireWorkflowGrant(c.Principal, node, p.Task.Repository.Alias); err != nil {
+			if err := s.requireWorkflowGrant(tx, c.Principal, node, p.Task.Repository.Alias); err != nil {
 				if record.Is(err, ports.ErrForbidden) {
 					return nil
 				}
@@ -139,6 +139,13 @@ func (s *Controller) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID,
 func (s *Controller) dshSessionRegistered(ctx context.Context, tx controllerTx, c ports.Caller) (registered bool, err error) {
 	if c.Authority != ports.ClusterAuthority || c.Origin != ports.OriginMCP || !c.DSHSession.Valid() {
 		return false, nil
+	}
+	if s.embedded != "" {
+		g, err := s.embeddedGrant(tx, c.Principal)
+		if record.Is(err, ports.ErrForbidden) {
+			return false, nil
+		}
+		return g.Control && g.Session == c.DSHSession, err
 	}
 	err = tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(value,'$.dsh_session_id')=?1,0)
  FROM json_each(?2,'$.principals') WHERE key=?3`, c.DSHSession, string(s.Policy), c.Principal).Scan(&registered)

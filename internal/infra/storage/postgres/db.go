@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/projectsql"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -136,6 +137,11 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 	}
 	if err = fn(tx); err != nil {
 		return mapError(err)
+	}
+	if !readOnly {
+		if err := contract.CheckWritePolicy(ctx); err != nil {
+			return err
+		}
 	}
 	return mapError(tx.Commit(ctx))
 }

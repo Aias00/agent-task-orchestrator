@@ -37,10 +37,25 @@ func (s *Controller) node(tx controllerTx, id ports.NodeID) (controllerNode, err
 	if n.Binding.Instance == "" {
 		return n, nil
 	}
-	if json.Unmarshal(repos, &n.repos) != nil || n.repos == nil || len(n.repos) != len(n.Repositories) {
+	if json.Unmarshal(repos, &n.repos) != nil || n.repos == nil {
+		return n, record.Error(ports.ErrStateCorrupt)
+	}
+	if id == s.embedded {
+		n.Repositories = slices.Sorted(maps.Keys(n.repos))
+	}
+	if len(n.repos) != len(n.Repositories) {
 		return n, record.Error(ports.ErrStateCorrupt)
 	}
 	if !receipt.Valid {
+		if raw != nil {
+			var prior struct {
+				Sample *time.Time `json:"ato_observed_at"`
+			}
+			if json.Unmarshal(raw, &prior) != nil || prior.Sample == nil {
+				return n, record.Error(ports.ErrStateCorrupt)
+			}
+			n.ObservedAt = prior.Sample
+		}
 		return n, nil
 	}
 	at := time.Unix(0, receipt.Int64).UTC()
@@ -102,7 +117,7 @@ func (s *Controller) heartbeat(ctx context.Context, o ports.NodeObservation, rep
 				return record.Error(ports.ErrBindingChanged)
 			}
 			n.repos = fields
-		} else if n.Binding.Instance == "" {
+		} else if n.Binding.Instance == "" || n.Heartbeat == nil && n.ObservedAt != nil {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		doc, err := record.HeartbeatDocument(o)

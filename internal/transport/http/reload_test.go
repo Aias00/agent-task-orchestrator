@@ -128,7 +128,6 @@ func TestInFlightRequestUsesPinnedPolicyAndBodyLimit(t *testing.T) {
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(ingress.resume) }) }
 	defer unblock()
-	svc.Gateway.Backend.Ingress = ingress
 	svc.Gateway.Backend.Health = reloadHealth{}
 	svc.Gateway.Backend.Codec = contract.Codec{}
 	svc.Gateway.Backend.Queries = reloadQueries{}
@@ -136,11 +135,21 @@ func TestInFlightRequestUsesPinnedPolicyAndBodyLimit(t *testing.T) {
 
 	old := svc.Config.Principals["alice"].Token
 	const newHost, newOrigin = "new.test", "https://new.test"
-	req := httptest.NewRequest(http.MethodPost, browserTestOrigin+"/api/v1/validate", strings.NewReader(
-		`{"repo":"demo","spec":{"text":"`+strings.Repeat("a", 2048)+`"}}`))
-	req.ContentLength = -1
-	req.Header.Set("Origin", browserTestOrigin)
-	req.Header.Set("Authorization", "Bearer "+old)
+	request := func(origin, token string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, origin+"/api/v1/validate", strings.NewReader(
+			`{"repo":"demo","spec":{"text":"`+strings.Repeat("a", 2048)+`"}}`))
+		req.ContentLength = -1
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Authorization", "Bearer "+token)
+		return req
+	}
+	baseline := httptest.NewRecorder()
+	h.ServeHTTP(baseline, request(browserTestOrigin, old))
+	if baseline.Code != http.StatusOK {
+		t.Fatalf("original policy rejected the request: %d %s", baseline.Code, baseline.Body)
+	}
+	svc.Gateway.Backend.Ingress = ingress
+	req := request(browserTestOrigin, old)
 	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
@@ -175,11 +184,19 @@ func TestInFlightRequestUsesPinnedPolicyAndBodyLimit(t *testing.T) {
 	unblock()
 	select {
 	case <-done:
-		if w.Code != http.StatusOK {
+		// The pinned body limit still admits the original payload. Its
+		// projection must pass the current generation before release.
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"STALE_REQUEST"`) || !strings.Contains(w.Body.String(), `"data":null`) {
 			t.Fatalf("in-flight request returned %d: %s", w.Code, w.Body)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("in-flight request did not finish")
+	}
+	svc.Gateway.Backend.Ingress = nil
+	limited := httptest.NewRecorder()
+	h.ServeHTTP(limited, request(newOrigin, rotatedBrowserToken))
+	if limited.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("reloaded limit returned %d: %s", limited.Code, limited.Body)
 	}
 }
 

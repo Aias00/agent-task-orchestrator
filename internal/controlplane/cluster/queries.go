@@ -29,6 +29,22 @@ func childSummary(ch ports.ChildSnapshot, p ports.ParentSnapshot) ports.TaskSumm
 	return ports.TaskSummary{Task: binding, State: ports.TaskState(ch.State), Blocker: reason, Updated: p.Updated}
 }
 
+func standaloneSummary(t ports.ClusterTask) ports.TaskSummary {
+	row := ports.TaskSummary{Task: publicTask(t.Task), State: t.Status, Blocker: t.Fault}
+	if t.Snapshot != nil {
+		row.Updated = t.Snapshot.Task.Updated
+		var observed record.ClusterObservation
+		if row.Blocker == nil && json.Unmarshal(t.Snapshot.Document, &observed) == nil &&
+			observed.Status == t.Status && observed.Reason != nil {
+			reason := *observed.Reason
+			if contract.SafeErrorCode(reason) == reason || reason == "WORKER_FAILED" || reason == "WORKER_BLOCKED" {
+				row.Blocker = observed.Reason
+			}
+		}
+	}
+	return row
+}
+
 func parentSummary(p ports.ParentSnapshot) ports.TaskSummary {
 	reason := record.Get[*ports.ErrorCode](record.Get[record.Object](record.Object{"parent": p.Document}, "parent"), "reason")
 	return ports.TaskSummary{Task: publicTask(p.Task), State: p.Status, Blocker: reason, Updated: p.Updated}
@@ -88,7 +104,8 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		if t.Snapshot != nil {
 			out = *t.Snapshot
 		}
-		out.Task = ports.TaskSummary{Task: publicTask(b), State: t.Status, Blocker: t.Fault, Updated: out.Task.Updated}
+		out.Task = standaloneSummary(t)
+		out.Task.Task = publicTask(b)
 		// The authorized PG placement owns the node identity and local mapping.
 		out.Task.Task.Node = &t.Placement.Node
 		localID := t.Placement.LocalTaskID
@@ -129,10 +146,6 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.CheckProgress = nil
 		out.Execution.Verification = record.Get[*ports.VerificationLedger](document, "verification_ledger")
 		out.Execution.HostCheck = record.Get[*ports.HostCheckProgress](document, "host_check_handoff")
-		if reason := record.Get[ports.ErrorCode](document, "reason"); out.Task.Blocker == nil && t.Status == "blocked" &&
-			(reason == ports.ErrHostCheckHandoffPending || reason == "WORKER_BLOCKED") {
-			out.Task.Blocker = &reason
-		}
 		out.Quota = nil
 		out.NodeAcceptanceSuggestions = nil
 		run := snapshotRunID(t)

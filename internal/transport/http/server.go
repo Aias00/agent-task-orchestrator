@@ -435,11 +435,10 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	if sourceRead {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	if res.OK && (board && !catalog.RequiresRequestKey(rt.Operation) || sourceRead) &&
-		s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
+	res = s.Gateway.FinishResponse(traceCtx, attempt, rt.Operation, res)
+	if !s.Gateway.ResponseCurrent(traceCtx) {
 		res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 	}
-	res = s.Gateway.FinishResponse(traceCtx, attempt, rt.Operation, res)
 	if stream && res.OK {
 		s.streamActivity(w, r.WithContext(traceCtx), caller, args, board, res)
 		return
@@ -485,7 +484,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			value := vals[0]
 			args[key] = value
 			switch {
-			case rt.Operation == ports.OpStatus && r.Header.Get("ATO-Status-Format") == "mcp-v1" && r.Header.Get("ATO-Task-Principal") != "" &&
+			case rt.Operation == ports.OpStatus && (s.Cluster || s.Gateway.Backend.OpenTasks != nil || r.Header.Get("ATO-Status-Format") == "mcp-v1" && r.Header.Get("ATO-Task-Principal") != "") &&
 				(key == "command_limit" || key == "command_cursor"):
 				args[key] = json.Number(value)
 			case (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit"):
@@ -618,7 +617,7 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request, basePath strin
 		s.recordTelemetry("openapi", envelope.HTTPStatus(res), time.Since(start), ports.ErrAuthRequired)
 		return
 	}
-	doc, err := surfaceDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority, principal.TaskSources != nil, principal.TaskSources != nil && s.requestConfig(r.Context()).ExecutionBoardEnabled)
+	doc, err := listenerDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority, principal.TaskSources != nil, principal.TaskSources != nil && s.requestConfig(r.Context()).ExecutionBoardEnabled, s.Gateway.Backend.OpenTasks != nil)
 	if err != nil {
 		res := envelope.FromError(err)
 		write(w, res)
@@ -654,7 +653,17 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 }
 
 func surfaceDocument(ops map[ports.Operation]catalog.OperationMeta, cluster, unified, board bool) (map[string]any, error) {
-	operations, err := contract.Operations(cluster, false)
+	return listenerDocument(ops, cluster, unified, board, false)
+}
+
+func listenerDocument(ops map[ports.Operation]catalog.OperationMeta, cluster, unified, board, enrolled bool) (map[string]any, error) {
+	var operations []contract.OperationDescription
+	var err error
+	if enrolled {
+		operations, err = contract.DeploymentOperations(false)
+	} else {
+		operations, err = contract.Operations(cluster, false)
+	}
 	if err != nil {
 		return nil, err
 	}

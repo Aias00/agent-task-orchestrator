@@ -60,7 +60,17 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 			args[strings.ReplaceAll(f.Name, "-", "_")] = f.Value.(flag.Getter).Get()
 		}
 	})
-	if visitedFlag(fs, "task-source") || strings.Contains(task, ":") || strings.Contains(child, ":") || visitedFlag(fs, "child-task-id") {
+	caller := auth.LocalCaller()
+	if opts.Gateway.Backend.OpenTasks != nil && !visitedFlag(fs, "task-source") && !strings.Contains(task, ":") && !strings.Contains(child, ":") {
+		b, closeSession, err := opts.Gateway.Backend.OpenTasks(ctx, caller, ports.OpTrace, nil)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer closeSession()
+		opts.Gateway = &gateway.Gateway{Backend: b}
+		caller.Authority = ports.ClusterAuthority
+	}
+	if visitedFlag(fs, "task-source") || strings.Contains(task, ":") || strings.Contains(child, ":") || visitedFlag(fs, "child-task-id") && caller.Authority != ports.ClusterAuthority {
 		if id != "" || source != "" || consumer != "" || *full || task == "" ||
 			visitedFlag(fs, "task-source") && authority == "" {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -74,7 +84,7 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 		}
 		return querySources(ctx, opts, os.Getenv(sourcesEnv), authority, ports.OpTrace, args, false)
 	}
-	if len(kinds) != 0 || args["page_cursor"] != nil {
+	if len(kinds) != 0 || args["page_cursor"] != nil || visitedFlag(fs, "child-task-id") {
 		if id != "" || source != "" || consumer != "" || *full {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -89,7 +99,9 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 			defer services.Close()
 			opts.Gateway = services.Gateway
 		}
-		caller := auth.LocalCaller()
+		if child != "" {
+			args["child_task_id"] = child
+		}
 		if task == "" && contract.ValidID(run, "run") {
 			reader, ok := opts.Gateway.Backend.Queries.(ports.LifecycleReader)
 			if !ok {
@@ -128,7 +140,7 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 			opts.Gateway.Backend.Ingress = store
 		}
 	}
-	return emit(opts, lifecycle(ctx, opts.Gateway, auth.LocalCaller(), traceOptions{
+	return emit(opts, lifecycle(ctx, opts.Gateway, caller, traceOptions{
 		Task: task, Ingress: id, Run: run, Source: source, Consumer: consumer, Cursor: *cursor, Limit: *limit,
 	}, true))
 }
@@ -154,7 +166,11 @@ func lifecycle(ctx context.Context, gw *gateway.Gateway, c ports.Caller, args tr
 		if err != nil {
 			return envelope.FromError(err)
 		}
-		if row.Authority != c.Authority && !(internal && row.Principal == "") ||
+		authority := c.Authority
+		if gw.Backend.IngressAuthority != "" {
+			authority = gw.Backend.IngressAuthority
+		}
+		if row.Authority != authority && !(internal && row.Principal == "") ||
 			!internal && (row.Principal == "" || row.Principal != c.Principal || row.Outcome == "rejected") {
 			return envelope.Fail(ports.ErrNotFound, "", nil)
 		}
@@ -253,10 +269,14 @@ func lifecycle(ctx context.Context, gw *gateway.Gateway, c ports.Caller, args tr
 			tasks = append(tasks, *view.ParentID)
 		}
 		principal := c.Principal
-		if c == auth.LocalCaller() {
+		authority := c.Authority
+		if gw.Backend.IngressAuthority != "" {
+			authority = gw.Backend.IngressAuthority
+		}
+		if c == auth.LocalCaller() || authority == ports.LocalAuthority && c.Origin == ports.OriginCLI && c.Principal == auth.LocalCaller().Principal {
 			principal = ""
 		}
-		view.Ingress, err = gw.Backend.Ingress.TaskIngress(ctx, tasks, principal, c.Authority, q.Cursor, q.Limit+1)
+		view.Ingress, err = gw.Backend.Ingress.TaskIngress(ctx, tasks, principal, authority, q.Cursor, q.Limit+1)
 		if err != nil {
 			return envelope.FromError(err)
 		}
@@ -276,6 +296,9 @@ func RunWithIngressOnly(ctx context.Context, opts Options, argv []string, bootst
 	}
 	opts = opts.withDefaults()
 	layout := host.LayoutFromEnv()
+	if layout.Embedded() {
+		return 0, false
+	}
 	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
 	defer cancel()
 	store, err := sqlite.OpenRequests(call, layout.RequestsDB, contract.Codec{}, false)

@@ -121,6 +121,10 @@ func cloneConfig(cfg Config) Config {
 		}
 		p.Scopes = maps.Clone(p.Scopes)
 		p.Repos = maps.Clone(p.Repos)
+		p.NodeGrants = maps.Clone(p.NodeGrants)
+		for node, aliases := range p.NodeGrants {
+			p.NodeGrants[node] = slices.Clone(aliases)
+		}
 		p.WorkspaceOwners = maps.Clone(p.WorkspaceOwners)
 		p.WorktreeRepos = maps.Clone(p.WorktreeRepos)
 		p.FeishuFollowupTargets = slices.Clone(p.FeishuFollowupTargets)
