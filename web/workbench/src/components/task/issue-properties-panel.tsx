@@ -37,6 +37,7 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
    const { t, formatTime, formatList } = useLocale();
    const host = hostCheckProgress(card, t, formatList);
    const notice = card.intervention_notice;
+   const expiredNotice = notice?.expires_at && Date.parse(notice.expires_at) <= Date.now();
    const fields = [
       [t('responsible'), card.responsible && responsibleLabel(card.responsible, t)], [t('taskNode'), card.node],
       [t('task'), card.task_id], [t('rawStatus'), card.raw_status],
@@ -67,19 +68,25 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
             </div>
          ))}
          {notice && <>
-            <dt className="text-muted-foreground">{t(notice.event === 'stalled' ? 'noticeStalled' : 'noticeIntervention')}</dt>
+            <dt className="text-muted-foreground">{t(notice.event === 'stalled' && !expiredNotice ? 'noticeStalled' : 'noticeIntervention')}</dt>
             <dd className="space-y-2">
+               <p className="break-all">intervention_notice · {notice.event}{notice.occurrence && ' · ' + notice.occurrence}
+                  {notice.reason && ' · ' + notice.reason}
+                  {notice.observed_at && ' · ' + formatTime(notice.observed_at)}
+                  {expiredNotice && ' · ' + t('workerExpired')}
+               </p>
                {notice.deliveries.map(({ destination, state, updated_at, reason, route_id }) => (
                   <div key={route_id ?? destination} className="break-words">
                      {[
                         localizedLabel(deliveryDestinations, destination, t), localizedLabel(deliveryStatuses, state, t),
                         reason && Object.hasOwn(deliveryReasons, reason) && deliveryReasons[reason] !== deliveryStatuses[state] &&
                            localizedLabel(deliveryReasons, reason, t),
-                        updated_at && formatTime(updated_at),
+                        formatTime(updated_at),
                      ].filter(Boolean).join(' · ')}
                      {route_id && <div className="font-mono text-muted-foreground" title={route_id}>{route_id.slice(0, 12)}</div>}
                   </div>
                ))}
+               <p>{t('noticeReadUnknown')}</p>
                {notice.next_step && <p>{t(notice.deliveries.some(({ state }) => state === 'muted') ? 'noticeCheckPolicy' :
                   notice.deliveries.some(({ reason }) => reason === 'AWAITING_OBSERVER') ? 'noticeCheckObserver' : 'noticeBindDestination')}</p>}
             </dd>

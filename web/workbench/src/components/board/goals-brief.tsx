@@ -5,7 +5,7 @@ import type { WorkbenchData } from '@/data/board-data';
 import type { Target } from '@/model/board-model';
 import { executionStatus } from '@/model/execution-labels';
 import { eventOwner, historyViews, type ChangeEvent, type HistoryView } from '@/data/goals-brief-data';
-import { deliveryReminderGuidance } from '@/model/standalone-delivery';
+import { observedGuidance } from '@/model/standalone-delivery';
 import { localizedLabel, type MessageKey } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { GoalView, historyLabels } from './goal-view';
@@ -15,7 +15,8 @@ const sections = {
    brief: 'workBrief', goal: 'workGoal', changes: 'workChanges', history: 'workHistory',
 } as const;
 type Section = keyof typeof sections;
-type SelectTask = (task: Target, event?: string) => void;
+type BriefVerify = { run: string; attempt: number; event: string };
+type SelectTask = (task: Target, event?: string, verify?: BriefVerify) => void;
 
 const actionLabels = {
    input: 'goalInputNeeded', acceptance: 'phaseAwaitingAcceptance', blocked: 'statusBlocked', inspect: 'goalNeedsInspection',
@@ -41,7 +42,7 @@ const eventLabels = {
 } as const satisfies Record<string, MessageKey>;
 
 function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }) {
-   const { t } = useLocale();
+   const { t, formatTime } = useLocale();
    const [expand, setExpand] = useState(false);
    const read = useCallback((signal: AbortSignal) => data.readBrief(expand, signal), [data, expand]);
    const { value: brief, error } = useProjection(read);
@@ -52,6 +53,7 @@ function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }
             {(brief.omitted ?? 0) > 0 && ' · ' + t('briefOmitted', { count: brief.omitted })}
             {(brief.unknown ?? 0) > 0 && ' · ' + t('briefUnknown', { count: brief.unknown })}
          </p>}
+         {(brief.partial || Boolean(brief.omitted) || Boolean(brief.unknown)) && <p className="text-xs text-muted-foreground">{t('briefCoverageGap')}</p>}
          {brief.tasks.length ? <ul className="divide-y rounded-md border">
             {brief.tasks.map(row => {
                const root = { root_task_id: row.task_id, task_id: row.task_id };
@@ -60,7 +62,10 @@ function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }
                return <li key={row.task_id} className="space-y-1 px-3 py-2">
                   <Button size="xs" variant="link" className="h-auto !px-0 text-left whitespace-normal"
                      onClick={() => select(root)}>{row.task_id}</Button>
-                  {row.objective && <p className="whitespace-pre-wrap">{row.objective}</p>}
+                  {row.objective && <div>
+                     <p className="text-xs text-muted-foreground">{t('goalOriginal')}{row.goal_task_id && ' · ' + row.goal_task_id}</p>
+                     <p className="whitespace-pre-wrap">{row.objective}</p>
+                  </div>}
                   <p className="text-xs text-muted-foreground">
                      {executionStatus(row.state || 'unknown', t)}
                      {row.activity && Object.hasOwn(activityLabels, row.activity) && ' · ' + localizedLabel(activityLabels, row.activity, t)}
@@ -69,13 +74,16 @@ function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }
                   </p>
                   {row.action && <p className="text-xs">
                      {localizedLabel(actionLabels, row.action, t)}
-                     {row.blocker && ' · ' + row.blocker}
+                     {row.blocker && ' · ' + row.blocker}{row.action_task_id && ' · ' + row.action_task_id}
                   </p>}
                   {!!row.delivery_reminders?.length && <ul className="space-y-0.5 text-xs text-muted-foreground">
                      {row.delivery_reminders.map((reminder, idx) => {
-                        const view = deliveryReminderGuidance(reminder);
+                        const view = observedGuidance(reminder);
                         return <li key={`${reminder.target_ref}-${idx}`}>
-                           {reminder.target_ref} · {t(view.stateKey)} · {t(view.guidanceKey)}
+                           {reminder.target_ref} · {t(view.stateKey === 'deliveryRemoteVerified' ? 'deliveryContainmentAtObservation' : view.stateKey)} · {t(view.guidanceKey)}
+                           {reminder.source_commit && ' · ' + reminder.source_commit}
+                           {reminder.latest_observation?.observed_at && ' · ' + formatTime(reminder.latest_observation.observed_at)}
+                           {' · '}{t('deliveryScopeMissing')}
                         </li>;
                      })}
                   </ul>}
@@ -83,7 +91,9 @@ function BriefView({ data, select }: { data: WorkbenchData; select: SelectTask }
                      {row.action_task_id && <Button size="xs" variant="outline" onClick={() => select(attention)}>
                         {t('goalAttentionTask')}
                      </Button>}
-                     {event && <Button size="xs" variant="outline" onClick={() => select(root, event)}>
+                     {event && <Button size="xs" variant="outline" onClick={() => select(root, event,
+                        row.stage === 'verify' && row.run_id && row.attempt && row.attempt > 0
+                           ? { run: row.run_id, attempt: row.attempt, event } : undefined)}>
                         {t('goalLatestChange')}
                      </Button>}
                   </div>}
@@ -106,9 +116,13 @@ function PageControls({ previous, next }: { previous?: () => void; next?: () => 
    </nav>;
 }
 
-function History({ data, select }: { data: WorkbenchData; select: SelectTask }) {
+type OriginalTaskHref = (task: Pick<Target, 'task_id'>) => string | undefined;
+
+function History({ data, select, initialView, originalTaskHref }: {
+   data: WorkbenchData; select: SelectTask; initialView?: HistoryView; originalTaskHref: OriginalTaskHref;
+}) {
    const { t, formatTime } = useLocale();
-   const [view, setView] = useState<HistoryView>('history');
+   const [view, setView] = useState<HistoryView>(initialView ?? 'history');
    const [trail, setTrail] = useState<string[]>([]);
    const cursor = trail.at(-1);
    const read = useCallback((signal: AbortSignal) => data.readHistory(view, cursor, signal), [data, view, cursor]);
@@ -129,6 +143,7 @@ function History({ data, select }: { data: WorkbenchData; select: SelectTask }) 
       {!history ? <ProjectionStatus error={error} /> : rows?.length ? <ul className="divide-y rounded-md border">
          {rows.map(row => {
             const target = { root_task_id: row.parent_task_id || row.task_id, task_id: row.task_id };
+            const acceptanceHref = row.pending_acceptance && originalTaskHref(target);
             const replacement = row.history?.intent?.replacement_task_id;
             return <li key={row.task_id} className="space-y-1 px-3 py-2">
                <Button size="xs" variant="link" className="h-auto !px-0 text-left whitespace-normal"
@@ -143,6 +158,7 @@ function History({ data, select }: { data: WorkbenchData; select: SelectTask }) 
                      {localizedLabel(historyLabels, receipt.action, t)}
                      {receipt.recorded_at && ' · ' + formatTime(receipt.recorded_at)}
                   </p>)}
+               {acceptanceHref && <a href={acceptanceHref} className="text-xs underline">{t('viewOriginalTask')}</a>}
                {replacement && <Button size="xs" variant="outline" className="h-auto text-left whitespace-normal"
                   onClick={() => select({ root_task_id: replacement, task_id: replacement })}>
                   {t('goalReplacement', { task: replacement })}
@@ -165,8 +181,8 @@ function ChangeSummary({ event }: { event: ChangeEvent }) {
    </>;
 }
 
-function EventEvidence({ data, task, eventID, replay }: {
-   data: WorkbenchData; task: string; eventID: string; replay: () => void;
+function EventEvidence({ data, task, eventID, replay, verify }: {
+   data: WorkbenchData; task: string; eventID: string; replay: () => void; verify?: BriefVerify;
 }) {
    const { t } = useLocale();
    const read = useCallback((signal: AbortSignal) => data.readChangeEvent(task, eventID, signal), [data, task, eventID]);
@@ -180,6 +196,10 @@ function EventEvidence({ data, task, eventID, replay }: {
          <p>{t('goalEventReference', { event: event.event_id })}</p>
          {event.run_id && <p>{t('summaryRun', { run: event.run_id })}</p>}
          {typeof result === 'boolean' && <p>{t('goalCheckResult', { result: t(result ? 'passed' : 'failed') })}</p>}
+         {verify && event.task_id === task && verify.event === event.event_id &&
+            (event.kind === 'checks_finished' || event.kind === 'recheck_completed') &&
+            (event.run_id !== verify.run || attempt !== verify.attempt) &&
+            <p>{t('attemptUnconfirmed', { attempt: verify.attempt })}</p>}
          {typeof generation === 'number' && <p>{t('generationSummary', { generation })}</p>}
          {typeof attempt === 'number' && <p>{t('goalAttempt', { count: attempt })}</p>}
       </section> : <ProjectionStatus error={error} />}
@@ -187,8 +207,8 @@ function EventEvidence({ data, task, eventID, replay }: {
    </>;
 }
 
-function ChangesView({ data, task, eventID, setEvent }: {
-   data: WorkbenchData; task: string; eventID?: string; setEvent: (event?: string) => void;
+function ChangesView({ data, task, eventID, setEvent, verify }: {
+   data: WorkbenchData; task: string; eventID?: string; setEvent: (event?: string) => void; verify?: BriefVerify;
 }) {
    const { t } = useLocale();
    const [trail, setTrail] = useState<string[]>([]);
@@ -196,7 +216,7 @@ function ChangesView({ data, task, eventID, setEvent }: {
    const read = useCallback((signal: AbortSignal) => eventID ? Promise.resolve(undefined) : data.readChanges(task, since, signal),
       [data, task, since, eventID]);
    const { value: changes, error } = useProjection(read);
-   if (eventID) return <EventEvidence data={data} task={task} eventID={eventID} replay={() => setEvent()} />;
+   if (eventID) return <EventEvidence data={data} task={task} eventID={eventID} verify={verify} replay={() => setEvent()} />;
    if (!changes) return <ProjectionStatus error={error} />;
    if (changes.resync_required || changes.gap) return <>
       <p role="status">{t(changes.gap?.reason === 'history_unavailable' ? 'changesUnavailable' : 'changesGap')}</p>
@@ -215,9 +235,11 @@ function ChangesView({ data, task, eventID, setEvent }: {
    </>;
 }
 
-export function GoalsBrief({ data, initialTask, refreshVersion, refresh, close, restoreFocus, openTask }: {
+export function GoalsBrief({ data, initialTask, entry, originalTaskHref, refreshVersion, refresh, close, restoreFocus, openTask }: {
    data: WorkbenchData;
    initialTask?: Target;
+   originalTaskHref: OriginalTaskHref;
+   entry?: 'default' | 'acceptance' | 'changes';
    refreshVersion: number;
    refresh: () => void;
    close: () => void;
@@ -226,9 +248,10 @@ export function GoalsBrief({ data, initialTask, refreshVersion, refresh, close, 
 }) {
    const { t } = useLocale();
    const heading = useRef<HTMLHeadingElement>(null);
-   const [section, setSection] = useState<Section>(initialTask ? 'goal' : 'brief');
+   const [section, setSection] = useState<Section>(entry === 'acceptance' ? 'history' : entry === 'changes' ? 'changes' : initialTask ? 'goal' : 'brief');
    const [task, setTask] = useState(initialTask);
    const [event, setEvent] = useState<string>();
+   const [verify, setVerify] = useState<BriefVerify>();
 
    const focusContent = () => heading.current?.focus();
    useEffect(() => {
@@ -236,7 +259,8 @@ export function GoalsBrief({ data, initialTask, refreshVersion, refresh, close, 
       return () => window.removeEventListener('online', refresh);
    }, [refresh]);
 
-   function select(target: Target, eventID?: string) {
+   function select(target: Target, eventID?: string, verify?: BriefVerify) {
+      setVerify(verify);
       setTask(target);
       setEvent(eventID);
       setSection(eventID ? 'changes' : 'goal');
@@ -261,14 +285,14 @@ export function GoalsBrief({ data, initialTask, refreshVersion, refresh, close, 
          </header>
          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-sm [overflow-wrap:anywhere]">
             <h2 ref={heading} tabIndex={-1} className="text-base font-semibold">{t(sections[section])}</h2>
-            {task && section === 'goal' && task.task_id !== initialTask?.task_id &&
+            {task && (section === 'goal' || section === 'changes') && task.task_id !== initialTask?.task_id &&
                <Button size="xs" variant="outline" onClick={() => openTask(task)}>{t('openTaskDetails')}</Button>}
             <div key={JSON.stringify([task?.root_task_id, task?.task_id, refreshVersion])} className="space-y-4">
                {section === 'brief' && <BriefView data={data} select={select} />}
                {section === 'goal' && task && <GoalView data={data} target={task} select={select} />}
-               {section === 'changes' && task && <ChangesView data={data} task={task.task_id} eventID={event}
+               {section === 'changes' && task && <ChangesView data={data} task={task.task_id} eventID={event} verify={verify}
                   setEvent={eventID => { setEvent(eventID); focusContent(); }} />}
-               {section === 'history' && <History data={data} select={select} />}
+               {section === 'history' && <History data={data} select={select} originalTaskHref={originalTaskHref} initialView={entry === 'acceptance' ? 'pending-acceptance' : undefined} />}
             </div>
          </div>
       </SheetContent>

@@ -15,9 +15,11 @@ interface BriefTask {
    objective?: string;
    action?: string;
    action_task_id?: string;
+   goal_task_id?: string;
    blocker?: string;
    stage?: string;
    attempt?: number;
+   run_id?: string;
    event_id?: string;
    delivery_reminders?: RemoteDeliveryReminder[];
 }

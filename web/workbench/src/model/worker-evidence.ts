@@ -79,6 +79,7 @@ interface WorkerActivityEvent {
 
 export interface WorkerActivityObservation {
    sampled_at?: number;
+   current?: boolean;
    worker_activity?: {
       run_id: string;
       attempt?: number;

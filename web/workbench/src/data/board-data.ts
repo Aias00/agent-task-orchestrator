@@ -145,7 +145,8 @@ interface Occurrence {
    generation?: number | null;
 }
 
-interface DecisionReceipt {
+export interface DecisionReceipt {
+   recorded_at?: number;
    version: number;
    receipt_id: string;
    state: 'recorded';
@@ -231,7 +232,7 @@ export function preferBoardPage(previous: BoardPage | undefined, incoming: Board
    return !previous || incoming.snapshot_sequence >= previous.snapshot_sequence;
 }
 
-type TaskReadPath = '' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
+type TaskReadPath = '' | '/reviews' | '/trace' | '/evidence' | '/inbox' | '/inputs' | '/delivery-facts';
 
 export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
    const taskPath = (target: Target) => 'tasks/' + encodeURIComponent(target.root_task_id);

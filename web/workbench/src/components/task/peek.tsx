@@ -42,7 +42,7 @@ export function Peek({ card, href, detail, error, loading, linkFor, close, resto
                   <div className="ml-auto"><LanguageSelector /></div>
                </div>
                {card.next_step && <p className="text-sm">{executionNextStep(card.next_step, t)}</p>}
-               <CardProperties card={card} parentHref={linkFor({ root_task_id: card.root_task_id, task_id: card.root_task_id })} />
+               <CardProperties card={{ ...card, intervention_notice: detail?.card.intervention_notice }} parentHref={linkFor({ root_task_id: card.root_task_id, task_id: card.root_task_id })} />
                {loading && <p role="status" className="text-xs">{t('loadingHandoff')}</p>}
                {error && <p role="status" className="text-xs">{formatNotice(error)}</p>}
                {detail && <>
