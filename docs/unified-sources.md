@@ -1,6 +1,12 @@
 # Unified task sources and controls
 
-Ordinary commands use the local authority by default. To opt in, set
+On an enrolled desktop, ordinary task calls use the installation's
+[controller](sqlite-controller.md). A bare task ID resolves in that
+deployment. Explicit legacy selectors and qualified links use the configured
+registry and must agree. A missing binding fails the lookup. A node filter
+on a list applies to that read alone.
+
+For compatibility with an existing registry, set
 `ATO_SOURCES_FILE` in the operator's CLI session to the absolute path of a
 private JSON file. The file must belong to the current user with mode 0600
 or 0400. Use a physical path without symlinks. Keep this operator setting
@@ -21,8 +27,7 @@ the existing controller credential rules.
 }
 ```
 
-`local` names the existing standalone ledger selected by the ordinary local
-layout. It can be omitted for a controller-only client. A node journal excludes
+`local` names the deployment selected by the ordinary local layout. It can be omitted for a controller-only client. A node journal excludes
 the worker ledger. Retained cluster execution rows also stay under their
 controller's authority. Each controller ID must match the authenticated
 `/health` cluster identity. Keep IDs stable across endpoint moves. Configure

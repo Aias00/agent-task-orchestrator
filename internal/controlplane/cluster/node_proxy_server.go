@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type NodeProxyHandlerConfig struct {
@@ -84,6 +86,15 @@ func NewNodeProxyHandler(config NodeProxyHandlerConfig) (*NodeProxyHandler, erro
 	hosts, bodyLimit, ok := normalizeProxyPolicy(rawHosts, rawLimit)
 	if !ok {
 		return nil, bad
+	}
+	if sessions, ok := config.Backend.(interface {
+		ControllerSession() ports.ControllerAuthority
+	}); ok {
+		pinned, ok := sessions.ControllerSession().(NodeAuthorityBackend)
+		if !ok {
+			return nil, bad
+		}
+		config.Backend = pinned
 	}
 	h := &NodeProxyHandler{
 		backend: config.Backend, cluster: config.Backend.ClusterID(), tokens: make(map[ports.NodeID][sha256.Size]byte),
@@ -176,6 +187,12 @@ func (h *NodeProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		fail(ports.ErrAuthRequired)
 		return
+	}
+	if session, ok := h.backend.(interface{ CheckSession(context.Context) error }); ok {
+		if err := session.CheckSession(r.Context()); err != nil {
+			fail(ports.ErrForbidden)
+			return
+		}
 	}
 	if !hosts[strings.ToLower(r.Host)] || len(r.Header.Values("Origin")) > 0 {
 		fail(ports.ErrForbidden)
@@ -271,7 +288,7 @@ func (h *NodeProxyHandler) scopedParent(ctx context.Context, binding ports.NodeB
 }
 
 func parentWire(p ports.ParentSnapshot) proxyParentSnapshot {
-	return proxyParentSnapshot{p, p.Graph}
+	return proxyParentSnapshot{record.ExecutionParent(p), p.Graph}
 }
 
 func (h *NodeProxyHandler) dispatchWire(ctx context.Context, r nodeAuthorityRequest) (any, error) {
@@ -538,7 +555,11 @@ func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBin
 				return pub, nil
 			}
 		}
-		s.result, s.err = h.runFence(fenced, binding, r, wait)
+		if _, singleWriter := h.backend.(interface{ RevalidateRemoteFences() }); singleWriter {
+			s.result, s.err = h.remoteFence(fenced, binding, r, wait)
+		} else {
+			s.result, s.err = h.runFence(fenced, binding, r, wait)
+		}
 	}()
 	select {
 	case out := <-s.ready:
@@ -566,6 +587,69 @@ func (h *NodeProxyHandler) beginFence(ctx context.Context, binding ports.NodeBin
 		return proxyFenceStart{}, contract.Error(ports.ErrInternal, nil)
 	}
 	return proxyFenceStart{}, s.err
+}
+
+// The node performs the effect once, against its durable journal. Only
+// synchronous validation callbacks run inside SQLite. Recheck the exact
+// lease, placement, inputs and control snapshot before acknowledging it.
+func (h *NodeProxyHandler) remoteFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest, wait func(any) (ports.GitPublication, error)) (ports.GitPublication, error) {
+	var empty ports.GitPublication
+	if pins, ok := h.backend.(interface {
+		PinRemoteExecutionGrants(context.Context) (ports.FileLease, error)
+	}); ok && remoteExecutionEffect(r) {
+		lease, err := pins.PinRemoteExecutionGrants(ctx)
+		if err != nil {
+			return empty, err
+		}
+		defer lease.Release()
+	}
+	var snapshot any
+	_, err := h.runFence(ctx, binding, r, func(v any) (ports.GitPublication, error) {
+		snapshot = v
+		return empty, nil
+	})
+	if err != nil {
+		return empty, err
+	}
+	if snapshot == nil {
+		return empty, contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	result, err := wait(snapshot)
+	if err != nil {
+		return empty, err
+	}
+	return h.runFence(ctx, binding, r, func(current any) (ports.GitPublication, error) {
+		if err := ctx.Err(); err != nil {
+			return empty, err
+		}
+		before, e := json.Marshal(snapshot)
+		if e != nil {
+			return empty, e
+		}
+		after, e := json.Marshal(current)
+		if e != nil {
+			return empty, e
+		}
+		if !bytes.Equal(before, after) {
+			return empty, contract.Error(ports.ErrStaleRequest, nil)
+		}
+		return result, nil
+	})
+}
+
+func remoteExecutionEffect(r nodeAuthorityRequest) bool {
+	switch r.Operation {
+	case opTaskCommandInputs:
+		return true
+	case opTaskCommandFence:
+		q, err := decodeNodeAuthorityObject[ports.LeaseCommand](r.Arguments)
+		return err == nil && q.Prepare
+	case opParentFence:
+		q, err := decodeNodeAuthorityObject[proxyParentFence](r.Arguments)
+		return err == nil && q.Fence.Effect != ""
+	default:
+		return false
+	}
 }
 
 func (h *NodeProxyHandler) runFence(ctx context.Context, binding ports.NodeBinding, r nodeAuthorityRequest,

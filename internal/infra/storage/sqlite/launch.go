@@ -168,12 +168,27 @@ func (s *Local) ReserveRunLaunch(ctx context.Context, i ports.LaunchIntent) erro
 }
 
 func (s *Local) SettleRunLaunch(ctx context.Context, set ports.LaunchSettlement) (out ports.LaunchReceipt, err error) {
+	return s.settleRunLaunch(ctx, set, false)
+}
+
+// SettleUnclaimedExecutorExit is only for an executor that exited before
+// taking the run owner gate. A reserved launch by itself proves no outcome.
+func (s *Local) SettleUnclaimedExecutorExit(ctx context.Context, run ports.RunRecord) error {
+	if run.Launch == nil || run.Executor == nil || run.Launch.Claimed {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	_, err := s.settleRunLaunch(ctx, ports.LaunchSettlement{Intent: run.Launch.Intent,
+		State: ports.EffectRejected, Process: run.Executor}, true)
+	return err
+}
+
+func (s *Local) settleRunLaunch(ctx context.Context, set ports.LaunchSettlement, confirmedExit bool) (out ports.LaunchReceipt, err error) {
 	i := set.Intent
 	anchor, err := launchEvidence(i)
 	if err != nil {
 		return out, err
 	}
-	if set.State != ports.EffectNotIssued && set.State != ports.EffectUnknown {
+	if !confirmedExit && set.State != ports.EffectNotIssued && set.State != ports.EffectUnknown {
 		return out, record.Error(ports.ErrInvalidEvidence)
 	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
@@ -213,7 +228,14 @@ func (s *Local) SettleRunLaunch(ctx context.Context, set ports.LaunchSettlement)
 		}
 		current, identifyErr := s.inspector.Identify(ctx, os.Getpid())
 		launcher := identifyErr == nil && current == i.Launcher
-		if set.State == ports.EffectNotIssued {
+		if confirmedExit {
+			if r.Executor == nil || !record.Equal(r.Executor, set.Process) {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			if e = witnessedExit(ctx, s.inspector, *r.Executor, r.Executor.PID); e != nil {
+				return e
+			}
+		} else if set.State == ports.EffectNotIssued {
 			if !launcher || r.Executor != nil || set.Process != nil {
 				return record.Error(ports.ErrInvalidEvidence)
 			}
@@ -261,6 +283,11 @@ func (s *Local) SettleRunLaunch(ctx context.Context, set ports.LaunchSettlement)
 		out = ports.LaunchReceipt{State: set.State, Process: process, Reason: &code}
 		if _, e = s.event(ctx, tx, b.Task.ID, &b.RunID, "run_launch_settled", out); e != nil {
 			return e
+		}
+		if confirmedExit {
+			if _, e = s.event(ctx, tx, b.Task.ID, &b.RunID, "run_launch_reconciled", map[string]any{"process": r.Executor, "reason": code}); e != nil {
+				return e
+			}
 		}
 		if e = s.markBoardPhase(ctx, tx, b.Task.ID); e != nil {
 			return e

@@ -101,10 +101,21 @@ func (s *Controller) parentRequest(ctx context.Context, tx controllerTx, i ports
 func (s *Controller) FindParentRequest(ctx context.Context, i ports.RequestIntent) (out *ports.ParentSnapshot, err error) {
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
 		p, e := s.parentRequest(ctx, tx, i)
-		if p != nil && e == nil {
-			out = &p.ParentSnapshot
+		if e != nil {
+			return e
 		}
-		return e
+		if p == nil {
+			doc, err := tx.request(i)
+			if err != nil {
+				return err
+			}
+			if doc != nil {
+				return record.Error(ports.ErrRequestConflict)
+			}
+			return nil
+		}
+		out = &p.ParentSnapshot
+		return nil
 	})
 	return
 }
@@ -149,6 +160,11 @@ func (s *Controller) CreateParent(ctx context.Context, a ports.ParentAdmission) 
 		if e != nil {
 			return e
 		}
+		for id := range p.Definition.NodeRepositories {
+			if e = s.verifyParentBinding(ctx, tx, p, id, ""); e != nil {
+				return e
+			}
+		}
 		for _, id := range ids {
 			if e = checkClusterTaskCollision(ctx, tx, id); e != nil {
 				return e
@@ -168,7 +184,13 @@ func (s *Controller) CreateParent(ctx context.Context, a ports.ParentAdmission) 
 				return e
 			}
 		}
+		if e = record.BindParentRoute(p, tx.exec); e != nil {
+			return e
+		}
 		if e = tx.bindIngress(p.Task, nil); e != nil {
+			return e
+		}
+		if e = tx.parentPhases(p.ParentSnapshot); e != nil {
 			return e
 		}
 		out = p.ParentSnapshot
@@ -248,12 +270,12 @@ func (s *Controller) workflowIDs(ctx context.Context, cursor *ports.TaskID, limi
 }
 
 func (s *Controller) ClaimParent(ctx context.Context, owner ports.OwnerID, cursor *ports.TaskID, duration time.Duration) (*ports.TaskLease, error) {
-	return s.claimWorkflow(ctx, owner, cursor, false, duration)
+	return s.claimParent(ctx, owner, cursor, false, duration, nil)
 }
 
 // ClaimGraphRepair also accepts a terminal workflow whose product is being replaced.
 func (s *Controller) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owner ports.OwnerID, duration time.Duration) (ports.TaskLease, error) {
-	lease, err := s.claimWorkflow(ctx, owner, &id, true, duration)
+	lease, err := s.claimParent(ctx, owner, &id, true, duration, nil)
 	if err != nil {
 		return ports.TaskLease{}, err
 	}
@@ -263,7 +285,15 @@ func (s *Controller) ClaimGraphRepair(ctx context.Context, id ports.TaskID, owne
 	return *lease, nil
 }
 
-func (s *Controller) claimWorkflow(ctx context.Context, owner ports.OwnerID, cursor *ports.TaskID, exact bool, duration time.Duration) (out *ports.TaskLease, err error) {
+// ClaimActiveParent retains the normal claim predicate for a private
+// scheduler. Graph repairs alone may take leases on terminal workflows.
+func (s *Controller) ClaimActiveParent(ctx context.Context, id ports.TaskID, owner ports.OwnerID, d time.Duration) (*ports.TaskLease, bool, error) {
+	var active bool
+	lease, err := s.claimParent(ctx, owner, &id, true, d, &active)
+	return lease, active, err
+}
+
+func (s *Controller) claimParent(ctx context.Context, owner ports.OwnerID, cursor *ports.TaskID, exact bool, duration time.Duration, active *bool) (out *ports.TaskLease, err error) {
 	if owner == "" || duration <= 0 {
 		return nil, record.Error(ports.ErrUsage)
 	}
@@ -273,6 +303,12 @@ func (s *Controller) claimWorkflow(ctx context.Context, owner ports.OwnerID, cur
 		candidate := "SELECT w.id FROM workflows w WHERE w.id LIKE 'task-%' AND (?1 IS NULL OR w.id>?1) AND " + parentActive
 		if exact {
 			candidate = "SELECT w.id FROM workflows w WHERE w.id=?1"
+			if active != nil {
+				candidate += " AND " + parentActive
+				if e := tx.QueryRowContext(ctx, "SELECT "+parentActive+" FROM workflows w WHERE w.id=?", cursor).Scan(active); e != nil || !*active {
+					return e
+				}
+			}
 		}
 		e := tx.QueryRowContext(ctx, `UPDATE workflows SET lease_owner=?2,fence=fence+1,lease_until=?3 WHERE id=(`+candidate+`
  AND (w.lease_until IS NULL OR w.lease_until<=?4) ORDER BY w.id LIMIT 1) RETURNING id,fence`, cursor, owner, l.Until.UnixNano(), now.UnixNano()).Scan(&l.TaskID, &l.Epoch)
@@ -369,19 +405,21 @@ func (s *Controller) verifyParentNode(ctx context.Context, tx controllerTx, p cl
 	if node.Cluster != s.Cluster || node.Node != assigned || node.Instance == "" {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	n, e := s.node(tx, node.Node)
+	return s.verifyParentBinding(ctx, tx, p.Parent, node.Node, node.Instance)
+}
+
+func (s *Controller) verifyParentBinding(ctx context.Context, tx controllerTx, p record.Parent, id ports.NodeID, expected ports.InstanceID) error {
+	n, e := s.node(tx, id)
 	if e != nil {
 		return e
 	}
-	if n.Binding != node {
+	if n.Binding.Instance == "" || expected != "" && n.Binding.Instance != expected {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	spec := record.Get[record.Object](record.Object{"spec": p.SpecDoc}, "spec")
-	capabilities := record.Get[map[ports.NodeID]record.Object](spec, "capabilities")
-	if frozenInstance := record.Get[ports.InstanceID](capabilities[node.Node], "instance_id"); frozenInstance != "" && frozenInstance != node.Instance {
+	if frozenInstance := p.Instances[id]; frozenInstance != "" && frozenInstance != n.Binding.Instance {
 		return record.Error(ports.ErrNodeIdentityMismatch)
 	}
-	pinned, ok := p.Definition.NodeRepositories[node.Node]
+	pinned, ok := p.Definition.NodeRepositories[id]
 	if !ok || pinned.Root == "" || pinned.Key == "" || n.repos[pinned.Alias] != pinned {
 		return record.Error(ports.ErrBindingChanged)
 	}
@@ -420,6 +458,9 @@ func (s *Controller) saveParent(ctx context.Context, tx controllerTx, p record.P
 	if e != nil {
 		return e
 	}
+	if err := tx.parentPhases(p.ParentSnapshot); err != nil {
+		return err
+	}
 	return affectedRow(tx.Tx, ctx, ports.ErrLeaseLost, `UPDATE workflows SET state=?1,
 		updated_at=?4 WHERE id=?2 AND control_epoch=?3`, doc, p.Task.ID, p.Epoch, record.Unix(controllerTime()))
 }
@@ -432,6 +473,9 @@ func (s *Controller) SaveTransition(ctx context.Context, m ports.ParentTransitio
 		f := ports.ParentFence{ParentID: m.Before.Task.ID, ControlEpoch: m.Before.Epoch, Fence: m.Lease.Epoch, Owner: m.Lease.Owner}
 		p, e := s.parentFence(ctx, tx, f, true)
 		if e != nil {
+			return e
+		}
+		if e = s.checkParentEffect(ctx, tx, p, m.Command); e != nil {
 			return e
 		}
 		state, additions, e := p.Transition(s.Codec, m, ports.ErrBusy, ports.ErrStaleRequest)
@@ -587,8 +631,16 @@ func (s *Controller) WithParentFence(ctx context.Context, f ports.ParentFence, n
 		if e != nil {
 			return e
 		}
+		if e = s.checkParentEffect(ctx, tx, p, f.Effect); e != nil {
+			return e
+		}
 		if e = s.verifyParentNode(ctx, tx, p, f.ChildName, node); e != nil {
 			return e
+		}
+		if !allowStop {
+			if err := s.requireParentExecution(tx, p); err != nil {
+				return err
+			}
 		}
 		if !allowStop && f.ChildName != "" {
 			child, err := p.Child(f.ChildName)
@@ -596,8 +648,10 @@ func (s *Controller) WithParentFence(ctx context.Context, f ports.ParentFence, n
 				return err
 			}
 			if child.State == "launching" || child.State == "resuming" || child.State == "preparing" || child.State == "reserved" {
-				if err = s.requireWorkflowGrant(p.Task.Owner, node.Node, p.Definition.NodeRepositories[node.Node].Alias); err != nil {
-					return err
+				if s.embedded == "" {
+					if err = s.requireWorkflowGrant(tx, p.Task.Owner, node.Node, p.Definition.NodeRepositories[node.Node].Alias); err != nil {
+						return err
+					}
 				}
 				if err = requireParentLaunchSlot(ctx, tx, p.Task.ID, f.ChildName, node.Node); err != nil {
 					return err

@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Services) MigrateProjects(ctx context.Context, cfg auth.Config) (ports.Project, error) {
-	if s.App.NodeStore {
+	if s.App.NodeStore && s.Controller == nil {
 		return ports.Project{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, LocalProjectControl()); err != nil {

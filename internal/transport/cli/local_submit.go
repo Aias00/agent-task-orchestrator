@@ -32,9 +32,9 @@ type localSpecFlags struct {
 func (f *localSpecFlags) flagSet(out io.Writer, submit bool) *flag.FlagSet {
 	fs := flag.NewFlagSet("spec", flag.ContinueOnError)
 	fs.SetOutput(out)
-	fs.StringVar(&f.repo, "repo", "", "repository path or @alias")
+	controlSelector(fs, "repo", "repository path or @alias", &f.repo)
 	fs.StringVar(&f.spec, "spec", "", "task specification file")
-	fs.StringVar(&f.request, "request-id", "", "idempotency key for this submission")
+	controlSelector(fs, "request-id", "idempotency key for this submission", &f.request)
 	fs.BoolVar(&f.foreground, "foreground", false, "run a standalone task in the foreground")
 	fs.StringVar(&f.retryTask, "retry-from-task", "", "predecessor standalone task ID")
 	fs.StringVar(&f.retryRun, "retry-from-run", "", "settled predecessor run ID")
@@ -87,10 +87,14 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	}
 	var flags localSpecFlags
 	fs := flags.flagSet(opts.Err, submit)
-	if fs.Parse(argv) != nil || fs.NArg() != 0 || flags.repo == "@" || flags.spec == "" || !submit && (flags.foreground || flags.request != "") {
+	if fs.Parse(argv) != nil || fs.NArg() != 0 || flags.repo == "@" || visitedFlag(fs, "request-id") && !contract.ValidRequestKey(flags.request) || flags.spec == "" || !submit && (flags.foreground || flags.request != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	remote := visitedFlag(fs, "node") || visitedFlag(fs, "source")
+	// Only this trusted host has a proven in-process binding. An explicit
+	// local placement keeps the same CLI path, foreground and idempotency
+	// semantics as the implicit placement.
+	fixedLocal := flags.node == "local" && opts.Gateway.Backend.OpenTasks != nil && !visitedFlag(fs, "source")
+	remote := !fixedLocal && (visitedFlag(fs, "node") || visitedFlag(fs, "source"))
 	if remote && (visitedFlag(fs, "node") && flags.node == "" || visitedFlag(fs, "source") && flags.source == "" || flags.repo == "" || flags.foreground || flags.after != "" ||
 		flags.retryTask != "" || flags.retryRun != "" || flags.retryCommit != "") {
 		return finish(envelope.Fail(ports.ErrUsage, "", nil))
@@ -125,6 +129,11 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 	if err != nil {
 		return finish(envelope.FromError(err))
 	}
+	_, integration := spec["integration_node_id"]
+	_, final := spec["final_node_id"]
+	if fixedLocal && (integration || final) {
+		return finish(envelope.Fail(ports.ErrUsage, "", nil))
+	}
 	if remote {
 		args := map[string]any{"repo": strings.TrimPrefix(flags.repo, "@"), "spec": spec}
 		if flags.node != "" {
@@ -145,6 +154,14 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 			}
 			args["request_id"] = key
 		}
+		if !selectsRemoteSpec(argv, submit) {
+			if opts.Gateway.Backend.OpenTasks == nil {
+				return finish(envelope.Fail(ports.ErrClusterTaskConfigRequired, "", nil))
+			}
+			// The file's directory and the caller's filesystem are private.
+			// An explicit site receives only an alias and the bounded document.
+			return finish(opts.Gateway.Call(ctx, caller, op, args))
+		}
 		origin, _ := host.SubmissionOrigin(ctx, caller)
 		return callSourceControl(gateway.WithSubmissionWarning(ctx, origin), opts, op, args)
 	}
@@ -153,14 +170,17 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		src.RetryFrom = &ports.RetrySource{Task: ports.TaskID(flags.retryTask), Run: ports.RunID(flags.retryRun), Commit: ports.GitOID(flags.retryCommit)}
 	}
 	if !submit {
-		result, err := opts.Host.Queries.Validate(ctx, caller, src)
+		result, err := opts.Host.ValidateSpec(ctx, caller, src)
 		if err == nil && len(result.Preview) > 0 {
 			return finish(envelope.OKBytes(opts.Gateway.PresentValidation(ctx, caller, result)))
 		}
-		return emitValue(opts, result, err)
+		if err != nil {
+			return finish(envelope.FromError(err))
+		}
+		return finish(envelope.OK(result))
 	}
 	req := ports.SubmitRequest{SpecSource: src, Foreground: flags.foreground, After: ports.TaskID(flags.after)}
-	if flags.request != "" {
+	if visitedFlag(fs, "request-id") {
 		key := ports.RequestKey(flags.request)
 		req.Key = &key
 	}

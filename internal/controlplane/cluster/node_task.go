@@ -30,14 +30,20 @@ type NodeInputAuthority interface {
 	WithStandaloneInputs(context.Context, ports.TaskLease, ports.NodeBinding, func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error
 }
 
+// StandaloneAdmission separates checkout preparation from the final input
+// and process admission. Either stage can lose its grant between transactions.
+type StandaloneAdmission struct {
+	Prepare func(context.Context, func(context.Context) error) error
+	Launch  func(context.Context, ports.RunID, func(context.Context) error) error
+}
+
 type StandaloneRuntime interface {
 	// Inspect returns the stored public observation with execution, run, idle,
 	// STOP, inputs and policy fields in Document and typed fields.
 	InspectStandalone(context.Context, ports.ClusterTask) (ports.StatusView, error)
-	// ApplyStandalone uses the shared runtime task commands with the frozen
-	// task and authoritative payload. Launch calls beforeLaunch after durable
-	// preparation, before issuing any process effect.
-	ApplyStandalone(context.Context, ports.ClusterTask, ports.CommandRecord, func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error)
+	// ApplyStandalone uses the frozen task and authoritative command. Fresh
+	// launches must fence both local materialization and process issuance.
+	ApplyStandalone(context.Context, ports.ClusterTask, ports.CommandRecord, *StandaloneAdmission) (ports.JSONDocument, error)
 	// ReconcileStandalone is observation/settlement of the original effect.
 	// Only authoritative local records can return a known result or no issue.
 	ReconcileStandalone(context.Context, ports.ClusterTask, ports.JournalEntry) (ports.EffectState, *ports.RunID, ports.JSONDocument, error)
@@ -47,8 +53,9 @@ type StandaloneRuntime interface {
 }
 
 type Node struct {
-	AutoFetch  AutoFetchPolicy
-	fetchLocks sync.Map // Repository key to a single fetch slot.
+	WorkspaceDir string // Set only for the host-owned, in-process site.
+	AutoFetch    AutoFetchPolicy
+	fetchLocks   sync.Map // Repository key to a single fetch slot.
 
 	Binding           ports.NodeBinding
 	Authority         NodeAuthority
@@ -63,6 +70,7 @@ type Node struct {
 	boardAfter        ports.TaskID
 	boardMu           sync.Mutex
 	ValidatePlacement func(context.Context, ports.FrozenSpec, bool) error
+	ReconcileExecutor func(context.Context, ports.ClusterTask) error
 	Parent            *ParentNode
 	HostChecks        *NodeHostChecks
 	WorkerVersions    nodeWorkerVersions
@@ -167,6 +175,9 @@ func (n *Node) ValidateParent(ctx context.Context, binding ports.NodeBinding, so
 }
 
 func (n *Node) checkPlacement(ctx context.Context, t ports.ClusterTask) error {
+	if t.Spec.CheckFiles != nil && n.WorkspaceDir == "" {
+		return contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+	}
 	repo, err := n.lookupRepository(ctx, t.Placement.Repo)
 	if err != nil || t.Placement.Node != n.Binding || t.Spec.Repo != repo || t.Placement.LocalTaskID == "" {
 		return contract.Error(ports.ErrBindingChanged, &t.Task.ID)
@@ -243,8 +254,8 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	if status.Run != nil {
 		prior = &status.Run.Binding.RunID
 	}
-	err = n.Authority.WithTaskCommandFence(ctx, request, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
-		if err := n.checkPlacement(ctx, current); err != nil {
+	validate := func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+		if err := n.checkPlacement(c, current); err != nil {
 			return err
 		}
 		if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest ||
@@ -258,6 +269,16 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			current.Desired == "stop" && cmd.Version < current.Version && (cmd.Kind.LaunchesStandalone() || cmd.Kind == ports.CommandRecover || cmd.Kind == ports.CommandStop) {
 			return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
 		}
+		return nil
+	}
+	// Journal reads and reconciliation above can outlive the owner's grant.
+	// New reservations and checkout creation each require a live grant.
+	prepare := request
+	prepare.Prepare = true
+	err = n.Authority.WithTaskCommandFence(ctx, prepare, func(c context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+		if err := validate(c, current, cmd); err != nil {
+			return err
+		}
 		fence := ports.NodeFence{Binding: binding, TaskID: current.Task.ID, Epoch: request.Lease.Epoch, Version: cmd.Version}
 		j, err := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cmd, Fence: fence, LocalTaskID: current.Placement.LocalTaskID, PreviousRunID: prior})
 		if err == nil {
@@ -267,24 +288,43 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		return err
 	})
 	if err != nil {
+		if entry == nil && record.RequiresDecisionGrant(command.Kind) && record.Is(err, ports.ErrForbidden) {
+			// No journal reservation exists and the node still holds its
+			// task lock. Persist the denial without leaving a dispatch unknown.
+			command.State = ports.CommandFailed
+			command.Result, err = record.DeniedCommandResult()
+			if err != nil {
+				return command, err
+			}
+			return command, n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: request.Lease, Command: &command, Snapshot: &status})
+		}
 		return command, err
 	}
 	if entry == nil {
 		return command, contract.Error(ports.ErrRequestUnresolved, &request.Lease.TaskID)
 	}
-	beforeLaunch := func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
+	var admission StandaloneAdmission
+	refused := false
+	admission.Prepare = func(c context.Context, effect func(context.Context) error) error {
+		entered := false
+		err := n.Authority.WithTaskCommandFence(c, prepare, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
+			if err := validate(fenced, current, cmd); err != nil {
+				return err
+			}
+			entered = true
+			return effect(fenced)
+		})
+		refused = !entered && record.Is(err, ports.ErrForbidden)
+		return err
+	}
+	admission.Launch = func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
 		if run == "" || issue == nil || entry.RunID != nil {
 			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
 		}
-		return n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
-			if err := n.checkPlacement(ctx, current); err != nil {
+		entered := false
+		err := n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
+			if err := validate(fenced, current, cmd); err != nil {
 				return err
-			}
-			if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
-				return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
-			}
-			if cmd.Kind.StandaloneMaintenance() && (cmd.State != ports.CommandUnknown || current.Version != cmd.Version) {
-				return contract.Error(ports.ErrStaleRequest, &task.Task.ID)
 			}
 			// This is a prefix copy, before there is a native turn to grant.
 			if err := n.Runtime.SyncStandalone(fenced, current, inputs, ports.TaskLease{}); err != nil {
@@ -294,8 +334,11 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 				return err
 			}
 			entry.RunID = &run
+			entered = true
 			return issue(fenced)
 		})
+		refused = !entered && record.Is(err, ports.ErrForbidden)
+		return err
 	}
 	var receipt ports.JSONDocument
 	if command.Kind.StandaloneMaintenance() && !command.Kind.LaunchesStandalone() {
@@ -325,10 +368,27 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		} else {
 			err = n.Authority.WithTaskCommandFence(ctx, request, apply)
 		}
+	} else if record.RequiresDecisionGrant(command.Kind) && !command.Kind.LaunchesStandalone() {
+		// A decision can be revoked between journal reservation and the
+		// host write. Keep journal reconciliation outside this effect fence.
+		err = admission.Prepare(ctx, func(c context.Context) error {
+			var effectErr error
+			receipt, effectErr = n.Runtime.ApplyStandalone(c, task, command, &admission)
+			return effectErr
+		})
 	} else {
-		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
+		receipt, err = n.Runtime.ApplyStandalone(ctx, task, command, &admission)
 	}
 	if err != nil {
+		if refused && record.RequiresDecisionGrant(command.Kind) {
+			// No final node write has started. Retain the negative receipt
+			// so renewed grants cannot turn this command into another attempt.
+			entry.Receipt, err = record.DeniedCommandResult()
+			if err != nil {
+				return command, err
+			}
+			return n.finish(ctx, request.Lease, task, *entry, ports.EffectNotIssued)
+		}
 		if command.Kind.LaunchesStandalone() && (errorCode(err) == ports.ErrRuntimeDraining || errorCode(err) == ports.ErrNotResumable) {
 			return n.settleRetained(ctx, request.Lease, task, *entry)
 		}
@@ -409,6 +469,11 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 	}
 	if err = n.checkPlacement(ctx, t); err != nil {
 		return out, err
+	}
+	if n.ReconcileExecutor != nil {
+		if err = n.ReconcileExecutor(ctx, t); err != nil {
+			return out, err
+		}
 	}
 	cmd, err := n.Authority.PendingCommand(ctx, t.Task.ID)
 	if err != nil {

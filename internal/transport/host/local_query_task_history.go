@@ -30,8 +30,24 @@ func (q *LocalQueries) historyReceipt(ctx context.Context, c ports.Caller, r *po
 	return r, nil
 }
 
+type historyReader interface {
+	TaskHistorySummary(context.Context, ports.TaskID, *ports.TaskID) (*ports.TaskHistorySummary, error)
+	TaskHistoryReceipts(context.Context, ports.TaskID, *int64, int) ([]ports.TaskHistoryReceipt, error)
+}
+
+func (q *LocalQueries) historyStore() historyReader {
+	if q.enrolledHistory != nil {
+		return q.enrolledHistory
+	}
+	if q.Store != nil && (q.App == nil || !q.App.NodeStore) {
+		return q.Store
+	}
+	return nil
+}
+
 func (q *LocalQueries) historySummary(ctx context.Context, c ports.Caller, b ports.TaskBinding) (*ports.TaskHistorySummary, error) {
-	if q.Store == nil || q.App != nil && q.App.NodeStore {
+	store := q.historyStore()
+	if store == nil {
 		return nil, nil
 	}
 	parent := b.ParentID
@@ -45,7 +61,7 @@ func (q *LocalQueries) historySummary(ctx context.Context, c ports.Caller, b por
 			}
 		}
 	}
-	h, err := q.Store.TaskHistorySummary(ctx, b.ID, parent)
+	h, err := store.TaskHistorySummary(ctx, b.ID, parent)
 	if err != nil || h == nil {
 		return h, err
 	}
@@ -66,7 +82,8 @@ func (q *LocalQueries) TaskHistory(ctx context.Context, c ports.Caller, id ports
 	if err := q.authorize(ctx, c, ports.OpStatus, &ports.TaskTarget{TaskID: id}, nil); err != nil {
 		return out, err
 	}
-	if q.Store == nil || q.App != nil && q.App.NodeStore {
+	store := q.historyStore()
+	if store == nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	limit := 50
@@ -78,7 +95,7 @@ func (q *LocalQueries) TaskHistory(ctx context.Context, c ports.Caller, id ports
 	}
 	cursor := page.Cursor
 	for {
-		rows, err := q.Store.TaskHistoryReceipts(ctx, id, cursor, 100)
+		rows, err := store.TaskHistoryReceipts(ctx, id, cursor, 100)
 		if err != nil {
 			return out, err
 		}

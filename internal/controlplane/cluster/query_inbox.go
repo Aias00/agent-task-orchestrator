@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
@@ -84,7 +85,10 @@ func publicInboxQuestion(q ports.Question, local, public ports.TaskID, generatio
 func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest) (ports.Page[ports.Question], error) {
 	var out ports.Page[ports.Question]
 	if q.Target == nil {
-		return out, contract.Error(ports.ErrUsage, nil)
+		return s.deploymentInbox(ctx, c, q)
+	}
+	if err := validInboxPage(q.Page); err != nil {
+		return out, err
 	}
 	binding, p, ch, err := s.target(ctx, c, ports.OpInbox, *q.Target, "")
 	if err != nil {
@@ -96,9 +100,6 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if p == nil || q.CurrentOnly && ch != nil {
 		var expectedRun *ports.RunID
 		if q.CurrentOnly {
-			if err := validInboxPage(q.Page); err != nil {
-				return out, err
-			}
 			if ch != nil {
 				if closedParentInbox(*p, *ch) || ch.RunID == nil {
 					return emptyInboxPage(binding.ID), nil
@@ -172,7 +173,7 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	for _, member := range members {
-		if member.RunID == nil {
+		if member.RunID == nil || closedParentInbox(*p, member) {
 			continue
 		}
 		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &member.Task.ID}
@@ -215,19 +216,90 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 		}
 		rows = append(rows, memberRows...)
 	}
+	return inboxPage(out, rows, cursor, limit)
+}
+
+// The unqualified CLI inbox uses the same authorized checkpoints as action
+// items. Only sites with open questions need to supply the question bodies.
+func (s Service) deploymentInbox(ctx context.Context, c ports.Caller, q ports.InboxRequest) (ports.Page[ports.Question], error) {
+	var out ports.Page[ports.Question]
+	operator := ports.Caller{Authority: ports.ClusterAuthority, Principal: "@local", Origin: ports.OriginCLI}
+	if s.LocalSite == nil || c != operator || q.CurrentOnly {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	if err := validInboxPage(q.Page); err != nil {
+		return out, err
+	}
+	if _, err := s.authorize(ctx, c, ports.OpInbox, nil, nil, nil); err != nil {
+		return out, err
+	}
+	view := actionItemView{nodes: map[ports.NodeID]ports.NodeObservation{}, now: time.Now()}
+	if err := s.allActionItems(ctx, c, ports.ActionItemsRequest{}, &view); err != nil {
+		return out, err
+	}
+	rows := []ports.Question{}
+	for _, candidate := range view.targets {
+		if len(candidate.observation.Questions) == 0 && candidate.gap != "question_refs_unavailable" && candidate.gap != "checkpoint_unconfirmed" {
+			continue
+		}
+		target := ports.TaskTarget{TaskID: candidate.task.ID}
+		read := ports.InboxRequest{Target: &target, CurrentOnly: true}
+		var current []ports.Question
+		for {
+			page, err := s.Inbox(ctx, c, read)
+			if err != nil {
+				code := errorCode(err)
+				switch code {
+				case ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeProtocolError, ports.ErrNodeIdentityMismatch, ports.ErrNodeAuthRequired, ports.ErrUnsupportedVersion:
+					out.Unavailable = append(out.Unavailable, ports.InboxUnavailable{Task: target.TaskID, Node: candidate.node.Node, Code: code})
+					current = nil
+				default:
+					return out, err
+				}
+				break
+			}
+			current = append(current, page.Items...)
+			if !page.HasMore {
+				break
+			}
+			next := page.NextCursor
+			if next == nil || *next <= 0 || read.Page.Cursor != nil && *next <= *read.Page.Cursor {
+				return out, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+			read.Page.Cursor = next
+		}
+		rows = append(rows, current...)
+	}
+	cursor, limit := int64(0), 100
+	if q.Page.Cursor != nil {
+		cursor = *q.Page.Cursor
+	}
+	if q.Page.Limit != nil {
+		limit = *q.Page.Limit
+	}
+	return inboxPage(out, rows, cursor, limit)
+}
+
+func inboxPage(out ports.Page[ports.Question], rows []ports.Question, cursor int64, limit int) (ports.Page[ports.Question], error) {
 	slices.SortFunc(rows, func(a, b ports.Question) int {
+		if out.InboxTask == nil {
+			if n := a.OpenedAt.Compare(b.OpenedAt); n != 0 {
+				return n
+			}
+		}
 		if n := b.OpenedAt.Compare(a.OpenedAt); n != 0 {
 			return n
 		}
 		return strings.Compare(string(a.ID), string(b.ID))
 	})
-	if cursor > int64(len(rows)) {
+	if out.InboxTask != nil && cursor > int64(len(rows)) {
 		return out, contract.Error(ports.ErrStaleRequest, nil)
 	}
 	total := int64(len(rows))
 	if len(out.Unavailable) == 0 {
 		out.InboxTotal = &total
 	}
+	cursor = min(cursor, total)
 	end := min(cursor+int64(limit), total)
 	out.Items, out.HasMore = rows[cursor:end], end < total
 	if out.HasMore {

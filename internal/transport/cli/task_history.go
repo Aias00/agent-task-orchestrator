@@ -94,7 +94,14 @@ func runTaskHistory(ctx context.Context, opts Options, command string, argv []st
 
 	caller := auth.LocalCaller()
 	readonly := command == "prune" || command == "history" || command == "retire" && confirm == ""
-	h, err := host.OpenTaskHistory(ctx, host.LayoutFromEnv(), caller, readonly)
+	var h *host.TaskHistoryHost
+	var err error
+	layout := host.LayoutFromEnv()
+	if layout.Embedded() && command != "retire" && command != "prune" {
+		h, err = host.OpenEnrolledHistory(ctx, opts.Host)
+	} else {
+		h, err = host.OpenTaskHistory(ctx, layout, caller, readonly)
+	}
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}

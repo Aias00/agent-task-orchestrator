@@ -25,6 +25,16 @@ func (s *Local) childManifestDocument(task ports.TaskRecord, manifest ports.Inte
 	return s.childAdmissionDocument(task, manifest, false)
 }
 
+// Admission and offline migration must derive the same checkout independently
+// of the stored path and branch, which can both belong to a prior generation.
+func childCheckoutMatches(parent ports.TaskID, name string, generation ports.Generation, path, ref string) bool {
+	checkout := record.StableTaskID(parent, name)
+	if generation > 0 {
+		checkout = record.StableTaskID(parent, "execution/"+name+"/"+strconv.FormatInt(int64(generation), 10))
+	}
+	return filepath.Base(path) == string(checkout) && ports.BranchName(ref) == "ato/"+string(checkout)
+}
+
 func (s *Local) childAdmissionDocument(task ports.TaskRecord, manifest ports.IntegrationManifest, readmitted bool) ([]byte, error) {
 	b := task.Summary.Task
 	if s.codec == nil || b.ParentID == nil || b.Generation == nil || *b.Generation < 0 || b.ChildName == "" ||
@@ -33,11 +43,7 @@ func (s *Local) childAdmissionDocument(task ports.TaskRecord, manifest ports.Int
 		task.Worktree == nil || task.Spec.Digest == "" || task.Spec.Base == "" || manifest.Base == "" || manifest.Digest == "" {
 		return nil, record.Error(ports.ErrBindingChanged)
 	}
-	checkout := b.ID
-	if *b.Generation > 0 {
-		checkout = record.StableTaskID(*b.ParentID, "execution/"+b.ChildName+"/"+strconv.FormatInt(int64(*b.Generation), 10))
-	}
-	if filepath.Base(task.Worktree.Path) != string(checkout) || ports.BranchName(task.Worktree.Ref) != "ato/"+string(checkout) ||
+	if !childCheckoutMatches(*b.ParentID, b.ChildName, *b.Generation, task.Worktree.Path, task.Worktree.Ref) ||
 		task.Worktree.Base != task.Spec.Base || b.Kind != ports.FinalTask && task.Spec.Base != manifest.Base {
 		return nil, record.Error(ports.ErrBindingChanged)
 	}
@@ -111,6 +117,8 @@ func (s *Local) verifyChildManifest(ctx context.Context, tx *sql.Tx, task ports.
 	return err
 }
 
+const childManifestGenerationMatch = `(json_extract(detail_json,'$.generation')=? OR json_type(detail_json,'$.generation') IS NOT 'integer')`
+
 func (s *Local) childManifestMissing(ctx context.Context, tx *sql.Tx, task ports.TaskRecord, manifest ports.IntegrationManifest) (bool, error) {
 	expected, err := s.childManifestDocument(task, manifest)
 	if err != nil {
@@ -121,7 +129,7 @@ func (s *Local) childManifestMissing(ctx context.Context, tx *sql.Tx, task ports
 		return false, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT run_id,detail_json FROM events WHERE task_id=? AND kind='dependency_manifest'
-		AND (json_extract(detail_json,'$.generation')=? OR json_type(detail_json,'$.generation') IS NOT 'integer') ORDER BY id`,
+		AND `+childManifestGenerationMatch+` ORDER BY id`,
 		task.Summary.Task.ID, *task.Summary.Task.Generation)
 	if err != nil {
 		return false, err
