@@ -34,7 +34,7 @@ func submissionSchema(cluster bool) object {
 	childReq := []string{"child_key", "depends_on", "worker_contract"}
 	parentProps := object{"schema_version": fields["schema_version"], "repo": fields["repo"], "base_ref": fields["base_ref"],
 		"worker_contract": parentWorker, "reviewer": fields["reviewer"], "guardrails": fields["guardrails"],
-		"max_parallel": intRule(1, 16)}
+		"max_parallel": object{"oneOf": []object{intRule(1, ports.ParentParallelLimit), choice(ports.ParentParallelAuto)}}}
 	parentReq := parentRequired
 	if cluster {
 		childProps["execution_node_id"] = aliasRule

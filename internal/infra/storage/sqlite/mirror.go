@@ -50,10 +50,10 @@ func (s *Parents) SaveClusterMirror(ctx context.Context, snapshot ports.ParentSn
 	if p.Cluster != node.Cluster || p.Backend != "cluster" || p.Mirror {
 		return record.Error(ports.ErrBindingChanged)
 	}
+	if e = p.Prepare(s.codec); e != nil {
+		return e
+	}
 	if len(p.Graph) > 0 {
-		if e = p.Prepare(s.codec); e != nil {
-			return e
-		}
 		if e = p.State.Set("mirror_parent_digest", p.SpecDigest); e != nil {
 			return e
 		}
