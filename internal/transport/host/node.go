@@ -10,13 +10,13 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/postgres"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/verification"
 )
 
 type NodeConfig struct {
@@ -54,8 +54,12 @@ func (c NodeConfig) NodeAuthority() cluster.NodeAuthorityBackend {
 }
 
 func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, error) {
+	return s.bindNode(ctx, c, nil, nil)
+}
+
+func (s *Services) bindNode(ctx context.Context, c NodeConfig, embedded *sqlite.Controller, enroll *ports.Repository) (func() error, error) {
 	authority := c.NodeAuthority()
-	if s.App == nil || !s.App.NodeStore || authority == nil || c.Token == "" || c.Capacity < 1 {
+	if s.App == nil || !s.App.NodeStore || (s.Controller != nil && embedded == nil) || authority == nil || c.Token == "" || c.Capacity < 1 {
 		return nil, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 	}
 	layout := s.Layout
@@ -118,7 +122,9 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	}
 	worktreeStorage := nodeWorktreeStorageFact(layout)
 
-	s.Queries.Repos = c.Boundary.Repositories
+	if embedded == nil {
+		s.Queries.Repos = c.Boundary.Repositories
+	}
 	aliases := make([]ports.RepoAlias, 0, len(c.Boundary.Repositories))
 	for alias := range c.Boundary.Repositories {
 		aliases = append(aliases, alias)
@@ -162,8 +168,13 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 			},
 		}
 	}
+	var workspaceDir string
+	if embedded != nil {
+		workspaceDir = s.App.WorkspaceDir
+	}
 	node, err := cluster.BindNode(ctx, authority.ClusterID(), c.ID, cluster.NodeDependencies{
-		Authority: authority, Parents: authority, Mirror: parents, Journal: journal, Tasks: s.Local,
+		WorkspaceDir: workspaceDir,
+		Authority:    authority, Parents: authority, Mirror: parents, Journal: journal, Tasks: s.Local,
 		Launcher: s.App.Launcher, Host: s.Runtime, Git: s.Queries.Git, GitAuthority: authority,
 
 		Bundles: cluster.Bundles{Directory: filepath.Join(filepath.Dir(layout.NodeJournalDB), "bundles"),
@@ -175,6 +186,18 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	})
 	if err != nil {
 		return nil, errors.Join(err, closeAll())
+	}
+	if embedded != nil {
+		node.Repositories, err = embedded.EmbeddedRepositories(ctx, node.Binding, enroll)
+		if err != nil {
+			return nil, errors.Join(err, closeAll())
+		}
+		aliases = aliases[:0]
+		for alias := range node.Repositories {
+			aliases = append(aliases, alias)
+		}
+		slices.Sort(aliases)
+		c.Boundary.Repositories = node.Repositories
 	}
 	if err = observation(node.Binding).Bind(ctx, authority, c.Boundary.Repositories, c.Token); err != nil {
 		return nil, errors.Join(err, closeAll())
@@ -200,7 +223,12 @@ func (s *Services) BindNode(ctx context.Context, c NodeConfig) (func() error, er
 	node.WorkerVersions = versions
 	s.Node = node
 	s.Runtime.Node = &node.Binding
+	s.Runtime.Embedded = embedded != nil
 	s.App.RejectMaterial = materialGuard(c.Boundary.CredentialNames, protected...)
+	if embedded != nil {
+		node.ReconcileExecutor = s.reconcileExecutor
+		return closeAll, nil
+	}
 	s.NodeRPC = cluster.RPCHandler{Node: node, ProjectNode: resourceNode, ResolveRepository: s.App.ResolveRepository,
 		ControllerToken: c.Token, AllowedHosts: c.Boundary.AllowedHosts,
 		AllowedOrigins: c.Boundary.AllowedOrigins, MaxBodyBytes: c.Boundary.MaxBodyBytes}

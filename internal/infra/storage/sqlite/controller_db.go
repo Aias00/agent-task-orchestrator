@@ -53,13 +53,15 @@ CREATE TABLE task_inputs(task TEXT NOT NULL REFERENCES tasks(id), revision INTEG
 // Controller owns a separate, host-local database. Commands, receipts, input
 // revisions and lease fences share a single BEGIN IMMEDIATE transaction.
 type Controller struct {
-	Cluster ports.ClusterID
-	Path    string
-	Policy  ports.JSONDocument
-	Codec   ports.ContractCodec
-	db      *database
-	nodes   map[ports.NodeID]record.ClusterNodeConfig
-	digest  ports.SHA256
+	embedded ports.NodeID
+	peers    map[ports.NodeID]EmbeddedPeer
+	Cluster  ports.ClusterID
+	Path     string
+	Policy   ports.JSONDocument
+	Codec    ports.ContractCodec
+	db       *database
+	nodes    map[ports.NodeID]record.ClusterNodeConfig
+	digest   ports.SHA256
 }
 
 func (s *Controller) ClusterID() ports.ClusterID { return s.Cluster }
@@ -105,6 +107,9 @@ func (s *Controller) Initialize(ctx context.Context) (ports.HealthView, error) {
 	}
 	err = initialize(ctx, s.Path, true, func(tx *sql.Tx, v int) error {
 		if v == controllerVersion {
+			if err := s.loadEnrollment(ctx, tx); err != nil {
+				return err
+			}
 			return s.check(ctx, tx)
 		}
 		if v == 1 {
@@ -157,7 +162,12 @@ func (s *Controller) Open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = db.read(ctx, func(tx *sql.Tx) error { return s.check(ctx, tx) }); err != nil {
+	if err = db.read(ctx, func(tx *sql.Tx) error {
+		if err := s.loadEnrollment(ctx, tx); err != nil {
+			return err
+		}
+		return s.check(ctx, tx)
+	}); err != nil {
 		db.Close()
 		return err
 	}

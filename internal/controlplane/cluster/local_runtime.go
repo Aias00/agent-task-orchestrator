@@ -63,6 +63,7 @@ func (r LocalNodeRuntime) verification(ctx context.Context, target ports.TaskBin
 }
 
 type LocalNodeRuntime struct {
+	WorkspaceDir string
 	Store        NodeTaskStore
 	Journal      ports.NodeJournal
 	Git          *gitops.Repository
@@ -223,6 +224,15 @@ func rowInput(t ports.TaskRecord) *ports.Revision {
 func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.ClusterTask, kind ports.RunKind, automatic bool) (ports.RunPreparation, error) {
 	var empty ports.RunPreparation
 	b := localBinding(t)
+	// Placement, journal and publication keep the node fence. Only the
+	// in-process host can issue a non-delegated protected check. Never infer
+	// this capability from a caller-supplied node name or repository path.
+	if t.Spec.CheckFiles != nil {
+		if r.WorkspaceDir == "" {
+			return empty, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+		}
+		b.Node = nil
+	}
 	row, err := r.localTask(ctx, t)
 	first := missing(err)
 	if err != nil && !first {
@@ -238,6 +248,14 @@ func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.Cluster
 		}
 		if _, err := os.Lstat(filepath.Join(r.Git.WorktreesDir, string(b.ID))); !errors.Is(err, os.ErrNotExist) {
 			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		if contract.IsWorkspace(r.WorkspaceDir, t.Spec.Repo) {
+			if t.Spec.Base != contract.WorkspaceBase || contract.WorkspaceRepository(r.WorkspaceDir, b.Owner, b.ID).Root != t.Spec.Repo.Root {
+				return empty, contract.Error(ports.ErrBindingChanged, &b.ID)
+			}
+			if err := gitops.CreateWorkspace(ctx, t.Spec.Repo); err != nil {
+				return empty, err
+			}
 		}
 		ref := "refs/heads/ato/" + string(b.ID)
 		if _, err := bundleGitText(ctx, t.Spec.Repo.Root, "show-ref", "--verify", "--quiet", ref); !gitExit(err, 1) {

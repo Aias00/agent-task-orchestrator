@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"flag"
+	"io"
 	"os"
 	"slices"
 
@@ -22,6 +23,12 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		case "run":
 			if selectsRemoteSpec(argv[1:], true) {
 				return localSpec(ctx, opts, argv[1:], true), true
+			}
+			layout := host.LayoutFromEnv()
+			if _, err := os.Lstat(layout.TasksDB); (os.IsNotExist(err) || layout.Initializing()) && !runHelp(io.Discard, argv[1:]) {
+				if _, err = host.InitializeDesktop(ctx, layout); err != nil {
+					return emitValue(opts, nil, err), true
+				}
 			}
 		case "project":
 			if len(argv) > 1 && argv[1] == "validate" && selectsRemoteSpec(argv[2:], false) {
@@ -126,6 +133,10 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 	layout := host.LayoutFromEnv()
 	if action == "doctor" {
 		report, err := host.WorkerDoctor(ctx, layout, versions)
+		return emitValue(opts, report, err), true
+	}
+	if action == "initialize" && target == "local" {
+		report, err := host.InitializeDesktop(ctx, layout)
 		return emitValue(opts, report, err), true
 	}
 	report, err := host.Maintenance(ctx, layout, action, target)
