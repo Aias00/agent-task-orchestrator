@@ -200,13 +200,16 @@ class WorkflowStore:
         """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
         if self.version == 0:
             return []
-        from ato.workflows.conflict_repair import opted_in
+        from ato.workflows.conflict_repair import repair_parents
 
         # Newly discovered and historical conflicts need a tick even when the
         # ordinary task scheduler has no runnable child.
-        allowed = sorted(opted_in())
-        reopen = (" OR (r.value IS NOT NULL AND json_extract(r.value,'$.reason')='REPAIR_NOT_AUTHORIZED' "
-                  f"AND workflows.id IN ({','.join('?' for _ in allowed)}))") if allowed else ""
+        parents = repair_parents()
+        allowed = sorted(parents or ())
+        filter_ids = f"AND workflows.id IN ({','.join('?' for _ in allowed)})" if allowed else ""
+        reopen = f""" OR ((json_extract(r.value,'$.reason')='REPAIR_NOT_AUTHORIZED'
+            OR (json_extract(r.value,'$.reason')='REPAIR_WORKER_UNAVAILABLE'
+                AND coalesce(json_extract(r.value,'$.selection_version'),0)=0)) {filter_ids})""" if parents is None or allowed else ""
         conflict = f"""status IN ('blocked','waiting_input') AND stop_requested=0
             AND coalesce(json_extract(state_json, '$.cluster_mirror'),0)=0
             AND EXISTS (SELECT 1 FROM json_each(state_json,'$.nodes') n

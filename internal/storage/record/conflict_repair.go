@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -14,29 +15,43 @@ const RepairCleanupUnknown ports.ErrorCode = "REPAIR_CLEANUP_UNVERIFIED"
 var repairParentID = regexp.MustCompile(`^task-[0-9a-f]{32}$`)
 
 type ConflictRepair struct {
-	Key           string            `json:"key"`
-	Epoch         ports.Epoch       `json:"epoch"`
-	Owner         ports.PrincipalID `json:"owner"`
-	Spec          ports.SHA256      `json:"spec_sha256"`
-	Manifest      ports.SHA256      `json:"manifest_sha256"`
-	Authorization ports.SHA256      `json:"authorization_sha256"`
-	State         string            `json:"state"`
-	Reason        ports.ErrorCode   `json:"reason"`
-	PID           int               `json:"pid,omitempty"`
-	Birth         string            `json:"birth,omitempty"`
-	Commit        ports.GitOID      `json:"commit,omitempty"`
-	Checks        ports.SHA256      `json:"checks_sha256,omitempty"`
-	Witness       string            `json:"witness,omitempty"`
+	Key              string            `json:"key"`
+	Epoch            ports.Epoch       `json:"epoch"`
+	Owner            ports.PrincipalID `json:"owner"`
+	Spec             ports.SHA256      `json:"spec_sha256"`
+	Manifest         ports.SHA256      `json:"manifest_sha256"`
+	Authorization    ports.SHA256      `json:"authorization_sha256"`
+	State            string            `json:"state"`
+	Reason           ports.ErrorCode   `json:"reason"`
+	PID              int               `json:"pid,omitempty"`
+	Birth            string            `json:"birth,omitempty"`
+	Commit           ports.GitOID      `json:"commit,omitempty"`
+	Checks           ports.SHA256      `json:"checks_sha256,omitempty"`
+	Witness          string            `json:"witness,omitempty"`
+	Program          string            `json:"program,omitempty"`
+	SelectionVersion int               `json:"selection_version,omitempty"`
+	Previous         *ConflictRepair   `json:"previous,omitempty"`
 }
 
-func RepairParents() []string {
+func RepairParents() (ids []string, restricted bool) {
+	raw, restricted := os.LookupEnv("ATO_CONFLICT_REPAIR_PARENTS")
 	var out []string
-	for _, id := range strings.Split(os.Getenv("ATO_CONFLICT_REPAIR_PARENTS"), ",") {
+	for _, id := range strings.Split(raw, ",") {
 		if id = strings.TrimSpace(id); repairParentID.MatchString(id) {
 			out = append(out, id)
 		}
 	}
-	return out
+	return out, restricted
+}
+
+func RepairAllowed(parent ports.TaskID) bool {
+	ids, restricted := RepairParents()
+	return !restricted || slices.Contains(ids, string(parent))
+}
+
+func (r ConflictRepair) CanReopen(parent ports.TaskID) bool {
+	return RepairAllowed(parent) && (r.Reason == "REPAIR_NOT_AUTHORIZED" ||
+		r.Reason == "REPAIR_WORKER_UNAVAILABLE" && r.SelectionVersion == 0)
 }
 
 func ConflictKey(parent ports.TaskID, child ports.ChildSnapshot) string {
@@ -80,5 +95,5 @@ func PublicConflictRepair(id ports.TaskID, child ports.ChildSnapshot, node Objec
 	if r.State == "" {
 		return nil
 	}
-	return &ports.ConflictRepairEvidence{State: r.State, Reason: r.Reason, Commit: r.Commit, Checks: r.Checks}
+	return &ports.ConflictRepairEvidence{State: r.State, Reason: r.Reason, Program: r.Program, Commit: r.Commit, Checks: r.Checks}
 }

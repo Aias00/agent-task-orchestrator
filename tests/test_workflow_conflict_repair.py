@@ -1,8 +1,9 @@
-"""Drive real local DAG conflicts with a synthetic content provider and queue."""
+"""Drive real local DAG conflicts using temporary products and origin sessions."""
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from threading import Event, Thread
 from unittest.mock import patch
@@ -12,6 +13,7 @@ from ato.adapters.base import WorkerResult, run_bounded_subprocess
 from ato.spec import TaskError
 from ato.workflows import conflict_repair
 from ato.workflows.engine import Engine
+from ato.workflows.interfaces import child_view
 from test_workflows import WorkflowFixture, specification
 
 SESSION = "8b30d075-d02c-42c9-a355-2ef6ce607146"
@@ -19,7 +21,7 @@ MESSAGE = "52a1a260-3c61-4a0d-8c6c-ed51fb96ac70"
 
 
 class ConflictRepairTests(WorkflowFixture):
-    def setup_conflict(self, *, allowed=True):
+    def setup_conflict(self, *, allowed=None, compatible=False, mock_isolation=True):
         home = Path(os.environ["CODEX_HOME"])
         home.mkdir()
         rollout = home / "rollout.jsonl"
@@ -27,7 +29,9 @@ class ConflictRepairTests(WorkflowFixture):
         with sqlite3.connect(home / "state_1.sqlite") as con:
             con.execute("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)")
             con.execute("INSERT INTO threads VALUES (?,?)", (SESSION, str(rollout)))
-        (self.repo / "collision.txt").write_text("base\n")
+        base = "old-left\nold-right\n" if compatible else "base\n"
+        variants = ("left\nold-right\n", "old-left\nright\n") if compatible else ("left\n", "right\n")
+        (self.repo / "collision.txt").write_text(base)
         worktree.git_run(self.repo, "add", "collision.txt")
         worktree.git_run(self.repo, "commit", "-m", "conflict fixture")
         raw = specification(self.repo)
@@ -35,14 +39,14 @@ class ConflictRepairTests(WorkflowFixture):
         raw["children"][-1]["depends_on"] = ["a", "b"]
         for child, side in zip(raw["children"], ("left", "right")):
             child["worker_contract"]["acceptance"][0]["checks"] = [
-                [sys.executable, "-c", f"from pathlib import Path; assert {side!r} in Path('collision.txt').read_text()"]]
+                ["/usr/bin/grep", "-Fqx", "-e", side, "--", "collision.txt"]]
         identity = self.submit(raw, origin=("codex", SESSION))
-        if allowed:
-            os.environ["ATO_CONFLICT_REPAIR_PARENTS"] = identity
+        if allowed is not None:
+            os.environ["ATO_CONFLICT_REPAIR_PARENTS"] = identity if allowed else ""
         self.engine.tick(identity)
-        for node, side in (("a", "left"), ("b", "right")):
+        for node, contents in zip(("a", "b"), variants):
             def edit(request):
-                (request.worktree / "collision.txt").write_text(side + "\n")
+                (request.worktree / "collision.txt").write_text(contents)
                 return WorkerResult("completed", "fixture")
             self.finish(identity, node, edit)
         state = self.engine.tick(identity)
@@ -51,8 +55,9 @@ class ConflictRepairTests(WorkflowFixture):
         self.assertIsNone(join["run_id"])
         self.wt = Path(join["manifest"]["integration"]["worktree_path"])
         self.recorded = join["manifest"]["conflict"]
-        self.enterContext(patch.object(conflict_repair, "worker_command", return_value=Path("/usr/bin/true")))
-        self.enterContext(patch.object(conflict_repair, "isolated_check", side_effect=self.offline_check))
+        if mock_isolation:
+            self.enterContext(patch.object(conflict_repair, "worker_command", return_value=Path("/usr/bin/true")))
+            self.enterContext(patch.object(conflict_repair, "isolated_check", side_effect=self.offline_check))
         return identity
 
     @staticmethod
@@ -71,6 +76,85 @@ class ConflictRepairTests(WorkflowFixture):
     def notices(self, identity):
         from ato.workflows.conflict_notice import history
         return history(self.engine.store.get(identity))
+
+    def repair_status(self, identity):
+        return child_view(self.engine, self.engine.store.get(identity), self.engine.status(identity), "join")["conflict_repair"]
+
+    def test_installed_driver_repairs_adjacent_changes_and_continues(self):
+        identity = self.setup_conflict(compatible=True, mock_isolation=False)
+        self.assertTrue(worktree.git_run(self.wt, "ls-files", "-u")[0])
+        self.assertIn(identity, [row["id"] for row in self.engine.store.list_active()])
+        self.assertNotIn("ATO_CONFLICT_REPAIR_PARENTS", os.environ)
+        self.assertNotIn("ATO_CONFLICT_REPAIR_WORKER", os.environ)
+        install = Path(__file__).resolve().parents[1] / "install.sh"
+        venv = self.root / "venv"
+        installed = subprocess.run(["/bin/sh", str(install), "--venv-dir", str(venv), "--bin-dir", str(self.root / "bin")],
+                                   cwd=self.root, env=dict(os.environ, HOME=str(self.root), ATO_INSTALL_PYTHON=sys.executable),
+                                   capture_output=True, text=True)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        driver = """
+import sys
+from pathlib import Path
+from ato.store import Store
+from ato.workflows.engine import Engine
+assert Path(sys.prefix) in Path(sys.modules['ato'].__file__).parents
+Engine(Store(Path(sys.argv[1]))).tick(sys.argv[2], return_status=False)
+"""
+        tick = subprocess.run([str(venv / "bin/python"), "-c", driver, str(self.tasks.db_file), identity],
+                              cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(tick.returncode, 0, tick.stderr)
+        join = self.node(identity, "join")
+        repair = self.repair_status(identity)
+        self.assertEqual((repair["state"], repair["program"]), ("resolved", "builtin-text-v1"))
+        self.assertTrue(repair["checks_sha256"])
+        self.assertEqual(join["state"], "pending")
+        self.assertEqual((self.wt / "collision.txt").read_text(), "left\nright\n")
+        self.assertEqual(worktree.git_text(self.wt, "show", "-s", "--format=%P", repair["commit"]).split(),
+                         [self.recorded["previous_head"], self.recorded["commit"]])
+        self.assertEqual(self.drain(identity)["status"], "completed")
+        self.assertEqual(self.notices(identity), [])
+
+    def test_unavailable_explicit_worker_never_falls_back_or_retries(self):
+        identity = self.setup_conflict(compatible=True, mock_isolation=False)
+        os.environ["ATO_CONFLICT_REPAIR_WORKER"] = "grep"
+        self.engine.tick(identity)
+        receipt = self.repair_status(identity)
+        self.assertEqual(receipt, {"state": "unavailable", "reason": "REPAIR_WORKER_UNAVAILABLE"})
+        del os.environ["ATO_CONFLICT_REPAIR_WORKER"]
+        self.assertNotIn(identity, [row["id"] for row in self.engine.store.list_active()])
+        self.engine.tick(identity)
+        self.assertEqual(self.repair_status(identity), receipt)
+        self.assertIn("REPAIR_WORKER_UNAVAILABLE", observer_body(self.tasks))
+        self.assertEqual(observer_body(self.tasks), "")
+        self.assertTrue(worktree.git_run(self.wt, "ls-files", "-u")[0])
+
+    def test_explicit_worker_absolute_path_precedes_builtin_outside_worktrees(self):
+        if not conflict_repair._seatbelt_available():
+            return
+        os.environ["ATO_CONFLICT_REPAIR_WORKER"] = "/usr/bin/true"
+        self.assertEqual(conflict_repair.worker_command(self.repo), Path("/usr/bin/true").resolve())
+        program = self.repo / "worker"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o700)
+        os.environ["ATO_CONFLICT_REPAIR_WORKER"] = str(program)
+        self.assertIsNone(conflict_repair.worker_command(self.repo))
+
+    def test_legacy_missing_worker_reopens_and_retains_receipt(self):
+        identity = self.setup_conflict(compatible=True, mock_isolation=False)
+        os.environ["ATO_CONFLICT_REPAIR_WORKER"] = "missing"
+        self.engine.tick(identity)
+        row = self.engine.store.get(identity)
+        receipt = conflict_repair.current(row, row["state"]["nodes"]["join"])
+        del receipt["selection_version"]
+        with self.engine.store.lease(identity):
+            self.engine.store.save(row)
+        del os.environ["ATO_CONFLICT_REPAIR_WORKER"]
+        self.assertIn(identity, [row["id"] for row in self.engine.store.list_active()])
+        self.engine.tick(identity)
+        row = self.engine.store.get(identity)
+        new = row["state"]["nodes"]["join"]["conflict_repairs"][receipt["key"]]
+        self.assertEqual((new["state"], new["program"], new["previous"]), ("resolved", "builtin-text-v1", receipt))
+        self.assertEqual(observer_body(self.tasks), "")
 
     def test_ready_replays_after_git_apply_and_keeps_both_histories(self):
         identity = self.setup_conflict()
@@ -113,9 +197,11 @@ class ConflictRepairTests(WorkflowFixture):
         self.assertEqual(self.notices(identity)[0]["state"], "unknown")
 
     def test_ambiguity_sends_once_for_verified_origin(self):
-        identity = self.setup_conflict()
-        with patch.object(conflict_repair, "isolated_worker", return_value=(0, b'{"status":"needs_input"}', b"", "OK")):
-            self.engine.tick(identity)
+        identity = self.setup_conflict(mock_isolation=False)
+        self.engine.tick(identity)
+        self.engine.tick(identity)
+        self.assertEqual(self.repair_status(identity)["program"], "builtin-text-v1")
+        self.assertTrue(worktree.git_run(self.wt, "ls-files", "-u")[0])
         def send(_home, target, text, **_kwargs):
             self.assertEqual(target, SESSION)
             self.assertIn("REPAIR_AMBIGUOUS", text)
@@ -131,7 +217,7 @@ class ConflictRepairTests(WorkflowFixture):
             self.engine.tick(identity)
             worker.assert_not_called()
             self.assertEqual(self.notices(identity)[0]["state"], "pending")
-            os.environ["ATO_CONFLICT_REPAIR_PARENTS"] = identity
+            del os.environ["ATO_CONFLICT_REPAIR_PARENTS"]
             self.restart()
             self.assertIn(identity, [row["id"] for row in self.engine.store.list_active()])
             self.engine.tick(identity)

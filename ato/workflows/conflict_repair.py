@@ -26,6 +26,8 @@ WORKER_SECONDS = 120
 CHECK_SECONDS = 60
 TERMINAL = {"unavailable", "failed", "needs_input", "unknown", "stale"}
 CLEANUP_UNKNOWN = "REPAIR_CLEANUP_UNVERIFIED"
+BUILTIN = "builtin-text-v1"
+SEATBELT = "/usr/bin/sandbox-exec"
 PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")
 MARKER = re.compile(r"^(?:<{7,}|={7,}|>{7,}|\|{7,})(?:\s|$)", re.M)
 
@@ -44,9 +46,23 @@ def require(condition, code):
         require_task(condition, code)
 
 
-def opted_in():
-    return {part.strip() for part in os.environ.get("ATO_CONFLICT_REPAIR_PARENTS", "").split(",")
+def repair_parents():
+    raw = os.environ.get("ATO_CONFLICT_REPAIR_PARENTS")
+    if raw is None:
+        return None
+    return {part.strip() for part in raw.split(",")
             if re.fullmatch(r"task-[0-9a-f]{32}", part.strip())}
+
+
+def repair_allowed(identity):
+    parents = repair_parents()
+    return parents is None or identity in parents
+
+
+def can_reopen(identity, receipt):
+    return repair_allowed(identity) and (
+        receipt.get("reason") == "REPAIR_NOT_AUTHORIZED"
+        or receipt.get("reason") == "REPAIR_WORKER_UNAVAILABLE" and not receipt.get("selection_version"))
 
 
 def conflict_key(parent, node):
@@ -62,7 +78,8 @@ def current(parent, node):
 
 
 def public_receipt(receipt):
-    return {field: receipt[field] for field in ("state", "reason", "commit", "checks_sha256") if receipt.get(field)}
+    return {field: receipt[field] for field in ("state", "reason", "program", "commit", "checks_sha256")
+            if receipt.get(field)}
 
 
 def visible(parent, node):
@@ -85,13 +102,25 @@ def authorization(parent, target):
     return digest([source["authorization"], source["scope"], target["scope"]])
 
 
-def worker_command():
-    raw = os.environ.get("ATO_CONFLICT_REPAIR_WORKER", "")
+def _seatbelt_available():
+    return sys.platform == "darwin" and os.access(SEATBELT, os.X_OK)
+
+
+def worker_command(repo):
+    raw = os.environ.get("ATO_CONFLICT_REPAIR_WORKER")
+    if raw is None:
+        return BUILTIN
     path = Path(raw)
-    if (sys.platform != "darwin" or not os.access("/usr/bin/sandbox-exec", os.X_OK)
-            or not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK)):
+    if not _seatbelt_available() or not path.is_absolute():
         return None
-    return path.resolve(strict=True)
+    try:
+        path = path.resolve(strict=True)
+        if (any(path.is_relative_to(root.resolve()) for root in (Path(repo), config.worktrees_dir()))
+                or not path.is_file() or not os.access(path, os.X_OK)):
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return path
 
 
 def _sandbox(program, cwd, scratch, *, check=False):
@@ -106,7 +135,7 @@ def _sandbox(program, cwd, scratch, *, check=False):
                     ' (subpath "/usr/bin") (subpath "/bin"))'
                     f'(allow file-write* (subpath {runtime}) (literal "/dev/null"))'
                     ' (allow process-exec (subpath "/usr/bin") (subpath "/bin"))')
-    return ["/usr/bin/sandbox-exec", "-p", profile, str(program)]
+    return [SEATBELT, "-p", profile, str(program)]
 
 
 def isolated_worker(program, request, *, cwd, stop_check, on_child):
@@ -117,17 +146,36 @@ def isolated_worker(program, request, *, cwd, stop_check, on_child):
 
 
 def isolated_check(argv, *, cwd, timeout, stop_check, on_child):
+    # This exact grep invocation needs one data file and runs unchanged in a
+    # private directory. Other commands must run in the checkout sandbox.
+    with tempfile.TemporaryDirectory(prefix="ato-conflict-check-") as runtime:
+        scratch = Path(runtime).resolve()
+        env = {"PATH": os.defpath, "LANG": "C", "HOME": str(scratch), "TMPDIR": str(scratch)}
+        if len(argv) == 6 and argv[:3] == ["/usr/bin/grep", "-Fqx", "-e"] and argv[4] == "--":
+            name = argv[5]
+            require(name != "-" and _safe_path(name), "REPAIR_CHECKS_FAILED")
+            contents = _file(cwd, name)
+            clone = scratch / name
+            clone.parent.mkdir(parents=True, exist_ok=True)
+            clone.write_bytes(contents.encode())
+            clone.chmod(0o400)
+            command, directory = argv, scratch
+        else:
+            require(_seatbelt_available(), "REPAIR_CHECK_SANDBOX_UNAVAILABLE")
+            command, directory = _check_command(argv, cwd, scratch), cwd
+        result = run_bounded_subprocess(command, cwd=directory, env=env, timeout=timeout,
+                                        stop_check=stop_check, on_child=on_child, stderr_limit=4096)
+        require(not (result[0] and result[2].startswith(b"sandbox-exec:")), "REPAIR_CHECK_SANDBOX_UNAVAILABLE")
+        return result
+
+
+def _check_command(argv, cwd, scratch):
     name = argv[0]
     path = (cwd / name) if "/" in name else shutil.which(name)
     if not path:
         raise RepairError("REPAIR_CHECKS_FAILED")
     program = Path(path).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="ato-conflict-check-") as runtime:
-        scratch = Path(runtime).resolve()
-        env = {"PATH": os.defpath, "LANG": "C", "HOME": str(scratch), "TMPDIR": str(scratch)}
-        return run_bounded_subprocess([*_sandbox(program, cwd, scratch, check=True), *argv[1:]], cwd=cwd,
-                                      env=env, timeout=timeout, stop_check=stop_check,
-                                      on_child=on_child, stderr_limit=4096)
+    return [*_sandbox(program, cwd, scratch, check=True), *argv[1:]]
 
 
 def _git(path, *args, **kwargs):
@@ -136,6 +184,11 @@ def _git(path, *args, **kwargs):
 
 def _text(path, *args):
     return _git(path, *args)[0].decode().removesuffix("\n")
+
+
+def _safe_path(path):
+    return PATH.fullmatch(path) and all(part.lower() not in {".", "..", ".git", ".gitattributes"}
+                                       for part in path.split("/"))
 
 
 def _paths(index):
@@ -148,8 +201,7 @@ def _paths(index):
         if stage == "0":
             continue
         path = raw.decode()
-        require(PATH.fullmatch(path) and all(part.lower() not in {".", "..", ".git", ".gitattributes"}
-                                             for part in path.split("/")), "REPAIR_UNSUPPORTED_PATH")
+        require(_safe_path(path), "REPAIR_UNSUPPORTED_PATH")
         stages.setdefault(path, {})[stage] = (mode, oid)
     require(0 < len(stages) <= MAX_PATHS, "REPAIR_UNSUPPORTED_PATH")
     for versions in stages.values():
@@ -240,6 +292,58 @@ def _integration(workflow, name, node):
     return path, expected["branch"], prior, incoming
 
 
+def _lines(text):
+    *terminated, tail = text.split("\n")
+    return [line + "\n" for line in terminated] + ([tail] if tail else [])
+
+
+def _edit(base, side):
+    limit = min(len(base), len(side))
+    start = suffix = 0
+    while start < limit and base[start] == side[start]:
+        start += 1
+    while suffix < limit and base[-suffix - 1] == side[-suffix - 1]:
+        suffix += 1
+    # If the unchanged ends overlap, repeated lines allow more than one
+    # placement of an insertion or deletion.
+    require(start + suffix <= limit, "REPAIR_AMBIGUOUS")
+    return start, len(base) - suffix, side[start:len(side) - suffix]
+
+
+def _merge_text(base, ours, theirs):
+    if ours == theirs or theirs == base:
+        return ours
+    if ours == base:
+        return theirs
+    original = _lines(base)
+    left, right = sorted((_edit(original, _lines(ours)), _edit(original, _lines(theirs))),
+                         key=lambda edit: edit[0])
+    start, end, replacement = left
+    other_start, other_end, other_replacement = right
+    # Adjacent replacements commute. An insertion at a shared boundary
+    # leaves ordering undefined, as does any overlap between the edits.
+    require(end < other_start or end == other_start and start < end and other_start < other_end,
+            "REPAIR_AMBIGUOUS")
+    return "".join(original[:start] + replacement + original[end:other_start]
+                   + other_replacement + original[other_end:])
+
+
+def _propose(program, request, *, stop, on_child):
+    if program == BUILTIN:
+        return {path: _merge_text(**versions) for path, versions in request["files"].items()}
+    with tempfile.TemporaryDirectory(prefix="ato-conflict-worker-") as runtime:
+        rc, stdout, stderr, result = isolated_worker(program, request, cwd=Path(runtime).resolve(),
+                                                     stop_check=stop, on_child=on_child)
+    require(not (rc and stderr.startswith(b"sandbox-exec:")), "REPAIR_WORKER_UNAVAILABLE")
+    require(rc == 0 and result == "OK" and len(stdout) <= MAX_REQUEST, "REPAIR_WORKER_FAILED")
+    reply = strict_json(stdout)
+    if reply == {"status": "needs_input"}:
+        raise RepairError("REPAIR_AMBIGUOUS")
+    require(isinstance(reply, dict) and reply.keys() == {"status", "files"} and reply["status"] == "resolved"
+            and isinstance(reply["files"], dict), "REPAIR_INVALID_CONTENT")
+    return reply["files"]
+
+
 def _candidate(engine, workflow, name, node, receipt, program, *, stop, on_child):
     authority, branch, prior, incoming = _integration(workflow, name, node)
     index, paths, files = _witness(authority, prior, incoming, branch)
@@ -265,17 +369,10 @@ def _candidate(engine, workflow, name, node, receipt, program, *, stop, on_child
                    path: {"base": _blob(proof, versions["1"][1]), "ours": _blob(proof, versions["2"][1]),
                           "theirs": _blob(proof, versions["3"][1])} for path, versions in paths.items()}}
     require(len(canonical_json(request)) <= MAX_REQUEST and not stop(), "REPAIR_UNSUPPORTED_PATH")
-    with tempfile.TemporaryDirectory(prefix="ato-conflict-worker-") as runtime:
-        rc, stdout, _, result = isolated_worker(program, request, cwd=Path(runtime).resolve(),
-                                                stop_check=stop, on_child=on_child)
+    proposed = _propose(program, request, stop=stop, on_child=on_child)
     require(not stop(), "REPAIR_STALE")
-    require(rc == 0 and result == "OK" and len(stdout) <= MAX_REQUEST, "REPAIR_WORKER_FAILED")
-    reply = strict_json(stdout)
-    if reply == {"status": "needs_input"}:
-        raise RepairError("REPAIR_AMBIGUOUS")
-    require(reply.keys() == {"status", "files"} and reply["status"] == "resolved"
-            and isinstance(reply["files"], dict) and reply["files"].keys() == paths.keys(), "REPAIR_INVALID_CONTENT")
-    for path, contents in reply["files"].items():
+    require(proposed.keys() == paths.keys() and len(canonical_json(proposed)) <= MAX_REQUEST, "REPAIR_INVALID_CONTENT")
+    for path, contents in proposed.items():
         require(isinstance(contents, str) and len(contents.encode()) <= MAX_FILE
                 and "\0" not in contents and not MARKER.search(contents) and contents != files[path],
                 "REPAIR_INVALID_CONTENT")
@@ -288,7 +385,7 @@ def _candidate(engine, workflow, name, node, receipt, program, *, stop, on_child
 
     require(unaffected(after) == unaffected(index) and not _git(proof, "ls-files", "-u", "-z")[0],
             "REPAIR_INVALID_CONTENT")
-    for path, contents in reply["files"].items():
+    for path, contents in proposed.items():
         require(_git(proof, "cat-file", "blob", ":" + path)[0] == contents.encode(),
                 "REPAIR_INVALID_CONTENT")
     commit = _commit(proof, prior, incoming)
@@ -386,19 +483,20 @@ def drive(engine, workflow, name):
     key = conflict_key(workflow, node)
     receipts = node.setdefault("conflict_repairs", {})
     prior = receipts.get(key)
-    allowed = workflow["id"] in opted_in()
-    if prior and prior["state"] in TERMINAL and not (prior["reason"] == "REPAIR_NOT_AUTHORIZED" and allowed):
+    allowed = repair_allowed(workflow["id"])
+    if prior and prior["state"] in TERMINAL and not can_reopen(workflow["id"], prior):
         return
     auth = authorization(workflow, engine._definition(workflow, name)["worker_contract"])
-    program = worker_command() if allowed and auth else None
     # Do not issue or import a proposal after authority changes. A previously
-    # accepted automatic candidate is only replayable with the same opt-in.
+    # accepted automatic candidate is only replayable with current authority.
     if prior and prior["state"] in {"running", "ready", "resolved"}:
         receipt = prior
         if receipt["state"] == "running":
             return  # Abandoned claims are recovered before observing dependencies.
-        if (receipt["state"] != "ready" or not allowed or not auth or receipt["authorization_sha256"] != auth or receipt["owner"] != workflow["owner"]
-                or receipt["spec_sha256"] != workflow["spec_digest"]):
+        if (receipt["state"] != "ready" or not allowed or not auth or receipt["authorization_sha256"] != auth
+                or receipt["owner"] != workflow["owner"] or receipt["epoch"] != workflow["control_epoch"]
+                or receipt["spec_sha256"] != workflow["spec_digest"]
+                or receipt["manifest_sha256"] != digest(node["manifest"])):
             receipt.update(state="stale", reason="REPAIR_STALE")
             engine._save(workflow)
             return
@@ -406,12 +504,16 @@ def drive(engine, workflow, name):
         receipt = receipts[key] = {
             "key": key, "epoch": workflow["control_epoch"], "owner": workflow["owner"],
             "spec_sha256": workflow["spec_digest"], "manifest_sha256": digest(node["manifest"]),
-            "authorization_sha256": auth, "state": "running", "reason": None,
+            "authorization_sha256": auth, "state": "running", "reason": None, "selection_version": 1,
         }
+        if prior:
+            receipt["previous"] = prior
+        program = worker_command(workflow["spec"]["repo_root"]) if allowed and auth else None
         if not program:
             receipt.update(state="unavailable", reason=("REPAIR_NOT_AUTHORIZED" if not allowed else
                                                        "REPAIR_AUTHORITY_MISSING" if not auth else "REPAIR_WORKER_UNAVAILABLE"))
         if program:
+            receipt["program"] = str(program)
             workflow["state"].update(status="running", reason=None)
         engine._save(workflow)
         if not program:
@@ -445,7 +547,9 @@ def drive(engine, workflow, name):
             receipt.pop("pid", None)
             receipt.pop("birth", None)
             receipt.update(state="needs_input" if reason in {"REPAIR_AMBIGUOUS", "REPAIR_CHECKS_REQUIRED"}
-                           else "stale" if reason == "REPAIR_STALE" or stop() else "failed", reason=reason)
+                           else "stale" if reason == "REPAIR_STALE" or stop()
+                           else "unavailable" if reason in {"REPAIR_WORKER_UNAVAILABLE", "REPAIR_CHECK_SANDBOX_UNAVAILABLE"}
+                           else "failed", reason=reason)
             engine._save(workflow)
             return
     for dep in engine._dependencies(workflow, name):

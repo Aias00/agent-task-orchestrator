@@ -46,10 +46,11 @@ type IntegrationManifest struct {
 }
 
 type ConflictRepairEvidence struct {
-	State  string    `json:"state"`
-	Reason ErrorCode `json:"reason,omitempty"`
-	Commit GitOID    `json:"commit,omitempty"`
-	Checks SHA256    `json:"checks_sha256,omitempty"`
+	State   string    `json:"state"`
+	Reason  ErrorCode `json:"reason,omitempty"`
+	Program string    `json:"program,omitempty"`
+	Commit  GitOID    `json:"commit,omitempty"`
+	Checks  SHA256    `json:"checks_sha256,omitempty"`
 }
 
 type ChildSnapshot struct {

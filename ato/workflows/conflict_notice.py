@@ -4,7 +4,7 @@ import json
 
 from ato import codex_notify, config
 from ato.spec import TaskError, new_id, sha256_bytes
-from ato.workflows.conflict_repair import CLEANUP_UNKNOWN, TERMINAL, current, opted_in
+from ato.workflows.conflict_repair import CLEANUP_UNKNOWN, TERMINAL, can_reopen, current
 from ato.workflows.spec import digest
 
 FIELD = "go_parent_exception_outbox"
@@ -28,7 +28,7 @@ def _active(parent, node, repair):
             and (repair["state"] in TERMINAL or repair["reason"] == CLEANUP_UNKNOWN)
             and all((source := sources.get(pin["node"])) and source["state"] == "passed"
                     and pin == {"node": pin["node"], **(source.get("artifact") or {})} for pin in pins)
-            and not (repair["reason"] == "REPAIR_NOT_AUTHORIZED" and parent["id"] in opted_in()))
+            and not can_reopen(parent["id"], repair))
 
 
 def capture(parent):

@@ -18,7 +18,10 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
-const maxRepairRequest = 512 << 10
+const (
+	maxRepairRequest = 512 << 10
+	repairSeatbelt   = "/usr/bin/sandbox-exec"
+)
 
 type localConflictAuthority interface {
 	ApplyLocalConflict(context.Context, ports.ParentSnapshot, func() (ports.ParentSnapshot, error)) error
@@ -28,21 +31,36 @@ type conflictRepair struct {
 	git     GitIntegration
 	exec    ports.Exec
 	inspect ports.ProcessInspector
-	worker  func() string
+	worker  func(repo string) string
 }
 
-func configuredRepairWorker() string {
-	path := os.Getenv("ATO_CONFLICT_REPAIR_WORKER")
-	if runtime.GOOS != "darwin" || !filepath.IsAbs(path) {
+func repairSeatbeltAvailable() bool {
+	return runtime.GOOS == "darwin" && repairExecutable(repairSeatbelt)
+}
+
+func repairExecutable(path string) bool {
+	entry, err := os.Stat(path)
+	return err == nil && entry.Mode().IsRegular() && entry.Mode().Perm()&0111 != 0
+}
+
+func selectRepairWorker(repo, worktrees string) string {
+	path, configured := os.LookupEnv("ATO_CONFLICT_REPAIR_WORKER")
+	if !configured {
+		return builtinRepair
+	}
+	if !repairSeatbeltAvailable() || !filepath.IsAbs(path) {
 		return ""
 	}
 	path, err := filepath.EvalSymlinks(path)
-	if err != nil {
+	if err != nil || !repairExecutable(path) {
 		return ""
 	}
-	for _, candidate := range []string{path, "/usr/bin/sandbox-exec"} {
-		entry, err := os.Stat(candidate)
-		if err != nil || !entry.Mode().IsRegular() || entry.Mode().Perm()&0111 == 0 {
+	for _, root := range []string{repo, worktrees} {
+		root, err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return ""
+		}
+		if relative, err := filepath.Rel(root, path); err != nil || filepath.IsLocal(relative) {
 			return ""
 		}
 	}
@@ -52,7 +70,7 @@ func configuredRepairWorker() string {
 func newConflictRepair(git *gitops.Repository) *conflictRepair {
 	inspect := platform.Inspector{}
 	return &conflictRepair{git: GitIntegration{Git: git}, exec: platform.Executor{Inspector: inspect},
-		inspect: inspect, worker: configuredRepairWorker}
+		inspect: inspect, worker: func(repo string) string { return selectRepairWorker(repo, git.WorktreesDir) }}
 }
 
 func repairError(reason ports.ErrorCode) error {
@@ -178,45 +196,28 @@ func (r *conflictRepair) runCandidate(ctx context.Context, c *checkpoint, ex por
 	if err != nil || len(request) > maxRepairRequest {
 		return repairError("REPAIR_UNSUPPORTED_PATH")
 	}
-	runtimeDir, err := os.MkdirTemp("", "ato-conflict-worker-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(runtimeDir)
-	runtimeDir, err = filepath.EvalSymlinks(runtimeDir)
-	if err != nil {
-		return err
-	}
-	call, cancel := context.WithTimeout(ctx, 120*time.Second)
-	result, err := r.exec.Run(call, ports.ExecRequest{Role: ports.ProcessWorker, Directory: runtimeDir,
-		Argv:  repairSandbox(program, runtimeDir, runtimeDir, false),
-		Env:   []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + runtimeDir},
-		Stdin: request, NewSession: true, MaxOutputBytes: maxRepairRequest}, hooks)
-	cancel()
-	if err != nil || !repairProcessPassed(result) || result.Truncated {
-		return repairError("REPAIR_WORKER_FAILED")
-	}
-	canonical, err := contract.CanonicalJSON(result.Stdout)
-	if err != nil {
-		return repairError("REPAIR_INVALID_CONTENT")
-	}
-	reply, err := record.Decode[record.Object](string(canonical))
-	if err != nil {
-		return repairError("REPAIR_INVALID_CONTENT")
-	}
-	if record.Get[string](reply, "status") == "needs_input" && len(reply) == 1 {
-		return repairError("REPAIR_AMBIGUOUS")
-	}
-	proposed, err := record.Decode[map[string]*string](string(reply["files"]))
-	if err != nil || len(reply) != 2 || record.Get[string](reply, "status") != "resolved" {
-		return repairError("REPAIR_INVALID_CONTENT")
-	}
-	candidate := make(map[string]string, len(proposed))
-	for name, value := range proposed {
-		if value == nil {
+	var candidate map[string]string
+	if program == builtinRepair {
+		candidate = make(map[string]string, len(files))
+		for name, input := range files {
+			merged, ok := mergeConflictText(input)
+			if !ok {
+				return repairError("REPAIR_AMBIGUOUS")
+			}
+			candidate[name] = merged
+		}
+		encoded, err := json.Marshal(candidate)
+		if err != nil || len(encoded) > maxRepairRequest {
 			return repairError("REPAIR_INVALID_CONTENT")
 		}
-		candidate[name] = *value
+	} else {
+		candidate, err = r.propose(ctx, program, request, hooks)
+		if err != nil {
+			return err
+		}
+	}
+	if stopped, err := hooks.Stop(ctx); err != nil || stopped {
+		return repairError("REPAIR_STALE")
 	}
 	commit, err := r.git.Git.BuildConflictCandidate(ctx, proof, before, incoming, witness, candidate)
 	if err != nil {
@@ -240,6 +241,53 @@ func (r *conflictRepair) runCandidate(ctx context.Context, c *checkpoint, ex por
 	return nil
 }
 
+func (r *conflictRepair) propose(ctx context.Context, program string, request []byte, hooks ports.ExecHooks) (map[string]string, error) {
+	runtimeDir, err := os.MkdirTemp("", "ato-conflict-worker-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(runtimeDir)
+	runtimeDir, err = filepath.EvalSymlinks(runtimeDir)
+	if err != nil {
+		return nil, err
+	}
+	call, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	result, err := r.exec.Run(call, ports.ExecRequest{Role: ports.ProcessWorker, Directory: runtimeDir,
+		Argv:  repairSandbox(program, runtimeDir, runtimeDir, false),
+		Env:   []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + runtimeDir},
+		Stdin: request, NewSession: true, MaxOutputBytes: maxRepairRequest}, hooks)
+	if !repairProcessPassed(result) && strings.HasPrefix(string(result.Stderr), "sandbox-exec:") {
+		return nil, repairError("REPAIR_WORKER_UNAVAILABLE")
+	}
+	if err != nil || !repairProcessPassed(result) || result.Truncated {
+		return nil, repairError("REPAIR_WORKER_FAILED")
+	}
+	canonical, err := contract.CanonicalJSON(result.Stdout)
+	if err != nil {
+		return nil, repairError("REPAIR_INVALID_CONTENT")
+	}
+	reply, err := record.Decode[record.Object](string(canonical))
+	if err != nil {
+		return nil, repairError("REPAIR_INVALID_CONTENT")
+	}
+	if record.Get[string](reply, "status") == "needs_input" && len(reply) == 1 {
+		return nil, repairError("REPAIR_AMBIGUOUS")
+	}
+	proposed, err := record.Decode[map[string]*string](string(reply["files"]))
+	if err != nil || len(reply) != 2 || record.Get[string](reply, "status") != "resolved" {
+		return nil, repairError("REPAIR_INVALID_CONTENT")
+	}
+	candidate := make(map[string]string, len(proposed))
+	for name, value := range proposed {
+		if value == nil {
+			return nil, repairError("REPAIR_INVALID_CONTENT")
+		}
+		candidate[name] = *value
+	}
+	return candidate, nil
+}
+
 func repairProcessPassed(r ports.ProcessResult) bool {
 	return r.ExitCode != nil && *r.ExitCode == 0 && (r.Code == "" || r.Code == "OK") &&
 		(r.Cleanup == ports.ProcessExited || r.Cleanup == ports.ProcessAbsent)
@@ -259,22 +307,10 @@ func repairSandbox(program, cwd, scratch string, check bool) []string {
 			"(allow file-write* (subpath " + string(runtimeDir) + `) (literal "/dev/null"))` +
 			`(allow process-exec (subpath "/usr/bin") (subpath "/bin"))`
 	}
-	return []string{"/usr/bin/sandbox-exec", "-p", profile, program}
+	return []string{repairSeatbelt, "-p", profile, program}
 }
 
 func (r *conflictRepair) isolatedCheck(ctx context.Context, dir string, argv []string, hooks ports.ExecHooks) (ports.ProcessResult, error) {
-	name := argv[0]
-	if !filepath.IsAbs(name) && strings.ContainsRune(name, '/') {
-		name = filepath.Join(dir, name)
-	}
-	program, err := exec.LookPath(name)
-	if err != nil {
-		return ports.ProcessResult{}, err
-	}
-	program, err = filepath.EvalSymlinks(program)
-	if err != nil {
-		return ports.ProcessResult{}, err
-	}
 	folder, err := os.MkdirTemp("", "ato-conflict-check-")
 	if err != nil {
 		return ports.ProcessResult{}, err
@@ -284,10 +320,58 @@ func (r *conflictRepair) isolatedCheck(ctx context.Context, dir string, argv []s
 	if err != nil {
 		return ports.ProcessResult{}, err
 	}
-	return r.exec.Run(ctx, ports.ExecRequest{Role: ports.ProcessCheck, Directory: dir,
-		Argv:       append(repairSandbox(program, dir, scratch, true), argv[1:]...),
-		Env:        []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + scratch, "TMPDIR=" + scratch},
+	directory, command := dir, argv
+	// This exact grep invocation needs one data file and runs unchanged in a
+	// private directory. Other commands must run in the checkout sandbox.
+	if len(argv) == 6 && argv[0] == "/usr/bin/grep" && argv[1] == "-Fqx" && argv[2] == "-e" && argv[4] == "--" {
+		name := argv[5]
+		if name == "-" {
+			return ports.ProcessResult{}, repairError("REPAIR_CHECKS_FAILED")
+		}
+		data, err := gitops.ReadConflictFile(dir, name)
+		if err != nil {
+			return ports.ProcessResult{}, err
+		}
+		clone := filepath.Join(scratch, name)
+		if err = os.MkdirAll(filepath.Dir(clone), 0700); err != nil {
+			return ports.ProcessResult{}, err
+		}
+		if err = os.WriteFile(clone, data, 0400); err != nil {
+			return ports.ProcessResult{}, err
+		}
+		directory = scratch
+	} else {
+		command, err = repairCheckCommand(argv, dir, scratch)
+		if err != nil {
+			return ports.ProcessResult{}, err
+		}
+	}
+	result, err := r.exec.Run(ctx, ports.ExecRequest{Role: ports.ProcessCheck, Directory: directory,
+		Argv: command, Env: []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + scratch, "TMPDIR=" + scratch},
 		NewSession: true, MaxOutputBytes: 4096}, hooks)
+	if !repairProcessPassed(result) && strings.HasPrefix(string(result.Stderr), "sandbox-exec:") {
+		return result, repairError("REPAIR_CHECK_SANDBOX_UNAVAILABLE")
+	}
+	return result, err
+}
+
+func repairCheckCommand(argv []string, dir, scratch string) ([]string, error) {
+	if !repairSeatbeltAvailable() {
+		return nil, repairError("REPAIR_CHECK_SANDBOX_UNAVAILABLE")
+	}
+	name := argv[0]
+	if !filepath.IsAbs(name) && strings.ContainsRune(name, '/') {
+		name = filepath.Join(dir, name)
+	}
+	program, err := exec.LookPath(name)
+	if err != nil {
+		return nil, err
+	}
+	program, err = filepath.EvalSymlinks(program)
+	if err != nil {
+		return nil, err
+	}
+	return append(repairSandbox(program, dir, scratch, true), argv[1:]...), nil
 }
 
 func (r *conflictRepair) runChecks(ctx context.Context, wt ports.Worktree, commit ports.GitOID,
@@ -306,6 +390,9 @@ func (r *conflictRepair) runChecks(ctx context.Context, wt ports.Worktree, commi
 					return "", repairError("REPAIR_STALE")
 				}
 				result, err := r.isolatedCheck(ctx, wt.Path, argv, hooks)
+				if code(err) == "REPAIR_CHECK_SANDBOX_UNAVAILABLE" {
+					return "", err
+				}
 				if err != nil || !repairProcessPassed(result) || !r.git.Git.ConflictCandidateClean(ctx, wt, commit) {
 					return "", repairError("REPAIR_CHECKS_FAILED")
 				}
@@ -337,8 +424,8 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 		return repairError(ports.ErrInvalidEvidence)
 	}
 	receipt := record.CurrentConflictRepair(c.snapshot.Task.ID, ex.Child, c.nodes[name])
-	allowed := slices.Contains(record.RepairParents(), string(ex.Parent))
-	if receipt.Terminal() && !(receipt.Reason == "REPAIR_NOT_AUTHORIZED" && allowed) {
+	allowed := record.RepairAllowed(ex.Parent)
+	if receipt.Terminal() && !receipt.CanReopen(ex.Parent) {
 		return nil
 	}
 	auth := repairAuthorization(c.snapshot.Definition.Spec.Contract, ex.Frozen.Contract)
@@ -355,8 +442,13 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 		if receipt.State == "running" {
 			return nil
 		}
+		previous := receipt
 		receipt = record.ConflictRepair{Key: key, Epoch: c.snapshot.Epoch, Manifest: ex.Manifest.Digest,
-			Authorization: auth, State: "unavailable", Owner: c.snapshot.Task.Owner, Spec: c.snapshot.Definition.Digest}
+			Authorization: auth, State: "unavailable", Owner: c.snapshot.Task.Owner, Spec: c.snapshot.Definition.Digest,
+			SelectionVersion: 1}
+		if previous.Key != "" {
+			receipt.Previous = &previous
+		}
 		program := ""
 		switch {
 		case !allowed:
@@ -364,11 +456,12 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 		case auth == "":
 			receipt.Reason = "REPAIR_AUTHORITY_MISSING"
 		default:
-			program = e.repair.worker()
+			program = e.repair.worker(ex.Frozen.Repo.Root)
 			receipt.Reason = "REPAIR_WORKER_UNAVAILABLE"
 		}
 		if program != "" {
 			receipt.State, receipt.Reason = "running", ""
+			receipt.Program = program
 			c.status("running", nil)
 		}
 		c.setRepair(name, receipt)
@@ -405,6 +498,8 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 				receipt.State = "needs_input"
 			case "REPAIR_STALE":
 				receipt.State = "stale"
+			case "REPAIR_WORKER_UNAVAILABLE", "REPAIR_CHECK_SANDBOX_UNAVAILABLE":
+				receipt.State = "unavailable"
 			}
 		} else {
 			receipt.State = "ready"

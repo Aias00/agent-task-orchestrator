@@ -307,15 +307,20 @@ func (s *Parents) ActiveParents(ctx context.Context, cursor *ports.TaskID, limit
 	if limit < 1 || limit > 100 {
 		return nil, record.Error(ports.ErrUsage)
 	}
-	allowed := record.RepairParents()
+	allowed, restricted := record.RepairParents()
 	args := []any{cursor, cursor}
 	reopen := ""
-	if len(allowed) > 0 {
-		reopen = " OR (json_extract(r.value,'$.reason')='REPAIR_NOT_AUTHORIZED' AND workflows.id IN (?" +
-			strings.Repeat(",?", len(allowed)-1) + "))"
-		for _, id := range allowed {
-			args = append(args, id)
+	if !restricted || len(allowed) > 0 {
+		reopen = ` OR ((json_extract(r.value,'$.reason')='REPAIR_NOT_AUTHORIZED'
+			OR (json_extract(r.value,'$.reason')='REPAIR_WORKER_UNAVAILABLE'
+				AND coalesce(json_extract(r.value,'$.selection_version'),0)=0))`
+		if restricted {
+			reopen += " AND workflows.id IN (?" + strings.Repeat(",?", len(allowed)-1) + ")"
+			for _, id := range allowed {
+				args = append(args, id)
+			}
 		}
+		reopen += ")"
 	}
 	args = append(args, limit)
 	conflict := `status IN ('blocked','waiting_input') AND stop_requested=0

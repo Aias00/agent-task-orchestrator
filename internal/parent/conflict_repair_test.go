@@ -2,6 +2,7 @@ package parent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -80,10 +81,13 @@ type repairExec struct {
 
 func (x *repairExec) Run(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 	x.t.Helper()
-	if req.Argv[0] != "/usr/bin/sandbox-exec" || strings.Contains(strings.Join(req.Env, " "), "CODEX_HOME") {
+	if strings.Contains(strings.Join(req.Env, " "), "CODEX_HOME") {
 		x.t.Fatalf("repair lacked a dedicated sandbox: %v", req.Argv)
 	}
 	if req.Role == ports.ProcessWorker {
+		if req.Argv[0] != repairSeatbelt {
+			x.t.Fatalf("external worker lacked a dedicated sandbox: %v", req.Argv)
+		}
 		x.calls++
 		var data struct {
 			Key   string                         `json:"request_key"`
@@ -101,7 +105,9 @@ func (x *repairExec) Run(ctx context.Context, req ports.ExecRequest, hooks ports
 		return ports.ProcessResult{ExitCode: &zero, Cleanup: ports.ProcessExited, Stdout: []byte(x.reply)}, nil
 	}
 	x.checks++
-	req.Argv = req.Argv[3:]
+	if req.Argv[0] != "/usr/bin/grep" {
+		x.t.Fatalf("unexpected check command: %v", req.Argv)
+	}
 	return (&platform.Executor{}).Run(ctx, req, hooks)
 }
 
@@ -123,24 +129,32 @@ func fixtureGit(t *testing.T, root string, args ...string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-func repairSetup(t *testing.T, reply string) *repairFixture {
+func repairSetup(t *testing.T, reply string, compatible bool) *repairFixture {
 	t.Helper()
 	ctx := t.Context()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	mustRepair(t, err)
 	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
 	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	for _, name := range []string{"ATO_CONFLICT_REPAIR_PARENTS", "ATO_CONFLICT_REPAIR_WORKER"} {
+		t.Setenv(name, "")
+		mustRepair(t, os.Unsetenv(name))
+	}
 	repo := ports.Repository{Alias: "demo", Root: filepath.Join(root, "repo"), Key: ports.RepoKey(filepath.Join(root, "repo", ".git"))}
 	mustRepair(t, os.Mkdir(repo.Root, 0700))
 	fixtureGit(t, repo.Root, "init", "--initial-branch=main")
-	mustRepair(t, os.WriteFile(filepath.Join(repo.Root, "collision.txt"), []byte("base\n"), 0600))
+	baseText, left, right := "base\n", "left\n", "right\n"
+	if compatible {
+		baseText, left, right = "old-left\nold-right\n", "left\nold-right\n", "old-left\nright\n"
+	}
+	mustRepair(t, os.WriteFile(filepath.Join(repo.Root, "collision.txt"), []byte(baseText), 0600))
 	fixtureGit(t, repo.Root, "add", "collision.txt")
 	fixtureGit(t, repo.Root, "commit", "-m", "base")
 	base := ports.GitOID(fixtureGit(t, repo.Root, "rev-parse", "HEAD"))
 	products := make(map[string]ports.DependencyProduct)
 	for i, branch := range []string{"left", "right"} {
 		fixtureGit(t, repo.Root, "switch", "-c", branch, string(base))
-		mustRepair(t, os.WriteFile(filepath.Join(repo.Root, "collision.txt"), []byte(branch+"\n"), 0600))
+		mustRepair(t, os.WriteFile(filepath.Join(repo.Root, "collision.txt"), []byte([]string{left, right}[i]), 0600))
 		mustRepair(t, os.WriteFile(filepath.Join(repo.Root, branch+".txt"), []byte(branch+"\n"), 0600))
 		fixtureGit(t, repo.Root, "add", "--all")
 		fixtureGit(t, repo.Root, "commit", "-m", branch)
@@ -154,7 +168,7 @@ func repairSetup(t *testing.T, reply string) *repairFixture {
 	check := func(side string) map[string]any {
 		cmd := []string{"/usr/bin/true"}
 		if side != "" {
-			cmd = []string{"/usr/bin/grep", "-qx", side, "collision.txt"}
+			cmd = []string{"/usr/bin/grep", "-Fqx", "-e", side, "--", "collision.txt"}
 		}
 		return map[string]any{"objective": "Fixture repair " + side, "scope": "Fixture repository", "authorization": "Fixture only",
 			"acceptance": []any{map[string]any{"id": "check", "kind": "command", "description": "Check fixture", "checks": [][]string{cmd}}}}
@@ -179,7 +193,6 @@ func repairSetup(t *testing.T, reply string) *repairFixture {
 		Request: ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Key: "repair", Digest: "fixture", Operation: ports.OpSubmit},
 		Origin:  ports.SubmissionOrigin{Kind: "codex", SessionID: &session}})
 	mustRepair(t, err)
-	t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", string(parent.Task.ID))
 	c, err := load(parent, nil)
 	mustRepair(t, err)
 	for _, ch := range parent.Children {
@@ -195,7 +208,11 @@ func repairSetup(t *testing.T, reply string) *repairFixture {
 	mustRepair(t, c.save(ctx, store, false))
 	git := &gitops.Repository{WorktreesDir: filepath.Join(root, "worktrees")}
 	f := &repairFixture{store: store, path: path, parent: parent.Task.ID, git: git,
-		backend: &repairBackend{t: t, products: products}, exec: &repairExec{t: t, reply: reply}}
+		backend: &repairBackend{t: t, products: products}}
+	if reply != "" {
+		t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", string(parent.Task.ID))
+		f.exec = &repairExec{t: t, reply: reply}
+	}
 	f.restart(store)
 	mustRepair(t, f.engine.TickLocal(ctx, f.parent))
 	if got := f.snapshot(t); got.Final.State != "integration_conflict" || got.Final.RunID != nil {
@@ -217,8 +234,10 @@ func repairSetup(t *testing.T, reply string) *repairFixture {
 func (f *repairFixture) restart(authority LocalAuthority) {
 	f.engine = NewLocalEngine(authority, LocalBackend{}, f.git, nil)
 	f.engine.Backend = f.backend
-	f.engine.repair.worker = func() string { return "/usr/bin/true" }
-	f.engine.repair.exec = f.exec
+	if f.exec != nil {
+		f.engine.repair.worker = func(string) string { return "/usr/bin/true" }
+		f.engine.repair.exec = f.exec
+	}
 }
 
 func (f *repairFixture) snapshot(t *testing.T) ports.ParentSnapshot {
@@ -228,11 +247,144 @@ func (f *repairFixture) snapshot(t *testing.T) ports.ParentSnapshot {
 	return p
 }
 
+func (f *repairFixture) integrationPath(t *testing.T) string {
+	t.Helper()
+	fields, err := record.Decode[record.Object](string(f.snapshot(t).Final.Manifest.Document))
+	mustRepair(t, err)
+	return record.Get[string](record.Get[record.Object](fields, "integration"), "worktree_path")
+}
+
+func TestLocalConflictRepairDefaultDriver(t *testing.T) {
+	f := repairSetup(t, "", true)
+	if _, present := os.LookupEnv("ATO_CONFLICT_REPAIR_PARENTS"); present {
+		t.Fatal("unexpected parent allowlist")
+	}
+	if _, present := os.LookupEnv("ATO_CONFLICT_REPAIR_WORKER"); present {
+		t.Fatal("unexpected worker override")
+	}
+	wt := f.integrationPath(t)
+	if fixtureGit(t, wt, "ls-files", "-u") == "" {
+		t.Fatal("fixture did not exercise a Git conflict")
+	}
+	before, incoming := fixtureGit(t, wt, "rev-parse", "HEAD"), fixtureGit(t, wt, "rev-parse", "MERGE_HEAD")
+	for range 3 {
+		mustRepair(t, f.engine.TickLocal(t.Context(), f.parent))
+	}
+	p := f.snapshot(t)
+	r := p.Final.ConflictRepair
+	if p.Status != "completed" || f.backend.launches != 1 || r == nil || r.State != "resolved" ||
+		r.Program != builtinRepair || r.Checks == "" || p.Final.Manifest.Resolution == nil || *p.Final.Manifest.Resolution != r.Commit {
+		t.Fatalf("default driver did not check, resolve and continue: %s %+v launches=%d", p.Status, r, f.backend.launches)
+	}
+	if got := fixtureGit(t, wt, "show", "-s", "--format=%P", string(r.Commit)); got != before+" "+incoming {
+		t.Fatalf("merge parents = %s", got)
+	}
+	data, err := os.ReadFile(filepath.Join(wt, "collision.txt"))
+	mustRepair(t, err)
+	if string(data) != "left\nright\n" {
+		t.Fatalf("merge content = %q", data)
+	}
+}
+
+func TestLocalConflictRepairDefaultExceptions(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"ambiguous", "REPAIR_AMBIGUOUS"},
+		{"unavailable", "REPAIR_WORKER_UNAVAILABLE"},
+		{"excluded", "REPAIR_NOT_AUTHORIZED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := repairSetup(t, "", tc.name != "ambiguous")
+			switch tc.name {
+			case "unavailable":
+				t.Setenv("ATO_CONFLICT_REPAIR_WORKER", "grep")
+			case "excluded":
+				t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", "")
+			}
+			wt := f.integrationPath(t)
+			mustRepair(t, f.engine.TickLocal(ctx, f.parent))
+			if tc.name == "unavailable" {
+				mustRepair(t, os.Unsetenv("ATO_CONFLICT_REPAIR_WORKER"))
+			}
+			active, err := f.store.ActiveParents(ctx, nil, 20)
+			mustRepair(t, err)
+			if slices.Contains(active, f.parent) {
+				t.Fatal("driver would repeat a settled attempt")
+			}
+			mustRepair(t, f.engine.TickLocal(ctx, f.parent))
+			r := f.snapshot(t).Final.ConflictRepair
+			pending, err := (record.ParentOutbox{Store: f.store}).Pending(ctx)
+			mustRepair(t, err)
+			if r == nil || r.Reason != ports.ErrorCode(tc.reason) || fixtureGit(t, wt, "ls-files", "-u") == "" ||
+				f.backend.launches != 0 || len(pending) != 1 || !strings.Contains(pending[0].Body, tc.reason) ||
+				pending[0].Target == nil || *pending[0].Target != repairTestSession {
+				t.Fatalf("conflict was not retained and escalated once: %+v %v", r, pending)
+			}
+		})
+	}
+}
+
+func TestLocalConflictRepairLegacyBlockedReentersDefault(t *testing.T) {
+	for _, reason := range []ports.ErrorCode{"REPAIR_NOT_AUTHORIZED", "REPAIR_WORKER_UNAVAILABLE"} {
+		t.Run(string(reason), func(t *testing.T) {
+			ctx := t.Context()
+			f := repairSetup(t, "", true)
+			t.Setenv("ATO_CONFLICT_REPAIR_PARENTS", "")
+			mustRepair(t, f.engine.TickLocal(ctx, f.parent))
+			old, err := load(f.snapshot(t), nil)
+			mustRepair(t, err)
+			legacy := record.CurrentConflictRepair(f.parent, old.snapshot.Final, old.nodes[Final])
+			legacy.Reason, legacy.SelectionVersion = reason, 0
+			old.setRepair(Final, legacy)
+			mustRepair(t, old.save(ctx, f.store, false))
+			mustRepair(t, os.Unsetenv("ATO_CONFLICT_REPAIR_PARENTS"))
+			active, err := f.store.ActiveParents(ctx, nil, 20)
+			mustRepair(t, err)
+			if !slices.Contains(active, f.parent) {
+				t.Fatal("legacy conflict was skipped")
+			}
+			f.restart(f.store)
+			mustRepair(t, f.engine.TickLocal(ctx, f.parent))
+			current, err := load(f.snapshot(t), nil)
+			mustRepair(t, err)
+			r := record.Get[map[string]record.ConflictRepair](current.nodes[Final], "conflict_repairs")[legacy.Key]
+			if r.State != "resolved" || r.Program != builtinRepair || r.Previous == nil || *r.Previous != legacy {
+				t.Fatalf("legacy receipt was not carried into the new attempt: %+v", r)
+			}
+		})
+	}
+}
+
+func TestConfiguredConflictRepairExecutableTakesPrecedence(t *testing.T) {
+	if !repairSeatbeltAvailable() {
+		return
+	}
+	repo, worktrees := t.TempDir(), t.TempDir()
+	t.Setenv("ATO_CONFLICT_REPAIR_WORKER", "/usr/bin/true")
+	want, err := filepath.EvalSymlinks("/usr/bin/true")
+	mustRepair(t, err)
+	if program := selectRepairWorker(repo, worktrees); program != want {
+		t.Fatalf("explicit program was ignored: %q", program)
+	}
+	program := filepath.Join(worktrees, "worker")
+	mustRepair(t, os.WriteFile(program, []byte("#!/bin/sh\n"), 0700))
+	t.Setenv("ATO_CONFLICT_REPAIR_WORKER", program)
+	if got := selectRepairWorker(repo, worktrees); got != "" {
+		t.Fatalf("untrusted program selected: %q", got)
+	}
+}
+
 var errRepairCrash = errors.New("fixture interrupted before journal commit")
 
-type repairCrash struct{ *sqlite.Parents }
+type repairCrash struct {
+	*sqlite.Parents
+	beforeApply bool
+}
 
 func (s repairCrash) ApplyLocalConflict(ctx context.Context, before ports.ParentSnapshot, effect func() (ports.ParentSnapshot, error)) error {
+	if s.beforeApply {
+		return errRepairCrash
+	}
 	return s.Parents.ApplyLocalConflict(ctx, before, func() (ports.ParentSnapshot, error) {
 		after, err := effect()
 		if err == nil {
@@ -242,9 +394,38 @@ func (s repairCrash) ApplyLocalConflict(ctx context.Context, before ports.Parent
 	})
 }
 
+func TestLocalConflictRepairReadyCandidateCannotCrossOwner(t *testing.T) {
+	f := repairSetup(t, "", true)
+	ctx := t.Context()
+	wt := f.integrationPath(t)
+	before := fixtureGit(t, wt, "rev-parse", "HEAD")
+	f.restart(repairCrash{Parents: f.store, beforeApply: true})
+	if err := f.engine.TickLocal(ctx, f.parent); !errors.Is(err, errRepairCrash) {
+		t.Fatalf("fixture did not interrupt before publication: %v", err)
+	}
+	if r := f.snapshot(t).Final.ConflictRepair; r == nil || r.State != "ready" || r.Program != builtinRepair {
+		t.Fatalf("no verified candidate: %+v", r)
+	}
+	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
+	mustRepair(t, err)
+	defer db.Close()
+	_, err = db.ExecContext(ctx, "UPDATE workflows SET owner='new-owner' WHERE id=?", f.parent)
+	mustRepair(t, err)
+	f.restart(f.store)
+	mustRepair(t, f.engine.TickLocal(ctx, f.parent))
+	p := f.snapshot(t)
+	r := p.Final.ConflictRepair
+	pending, err := (record.ParentOutbox{Store: f.store}).Pending(ctx)
+	mustRepair(t, err)
+	if p.Final.State != "integration_conflict" || r == nil || r.Reason != "REPAIR_STALE" || f.backend.launches != 0 ||
+		len(pending) != 0 || fixtureGit(t, wt, "rev-parse", "HEAD") != before {
+		t.Fatalf("candidate crossed owner: %+v %v", r, pending)
+	}
+}
+
 func TestLocalConflictRepairReplaysReadyCandidateAndContinues(t *testing.T) {
-	f := repairSetup(t, `{"status":"resolved","files":{"collision.txt":"left\nright\n"}}`)
-	f.restart(repairCrash{f.store})
+	f := repairSetup(t, `{"status":"resolved","files":{"collision.txt":"left\nright\n"}}`, false)
+	f.restart(repairCrash{Parents: f.store})
 	err := f.engine.TickLocal(t.Context(), f.parent)
 	if !errors.Is(err, errRepairCrash) {
 		t.Fatalf("did not interrupt after publishing candidate: %v", err)
@@ -288,7 +469,7 @@ func TestLocalConflictRepairEscalationAndStop(t *testing.T) {
 		{"stale checkout", `{"status":"resolved","files":{"collision.txt":"left\nright\n"}}`, "REPAIR_STALE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := repairSetup(t, tc.reply)
+			f := repairSetup(t, tc.reply, false)
 			if tc.name == "stop" {
 				f.exec.hook = func() {
 					if err := f.engine.TickLocal(t.Context(), f.parent); code(err) != ports.ErrBusy {

@@ -87,7 +87,7 @@ func (p Parent) noticeCurrent(n ParentNotification) bool {
 
 func (p Parent) conflictNoticeEligible(c ports.ChildSnapshot, repair ConflictRepair) bool {
 	if c.Manifest == nil || !repair.Terminal() && repair.Reason != RepairCleanupUnknown || repair.Epoch != p.Epoch || repair.Manifest != c.Manifest.Digest || repair.Owner != p.Task.Owner || repair.Spec != p.SpecDigest ||
-		repair.Reason == "REPAIR_NOT_AUTHORIZED" && slices.Contains(RepairParents(), string(p.Task.ID)) {
+		repair.CanReopen(p.Task.ID) {
 		return false
 	}
 	for _, pin := range c.Manifest.Dependencies {

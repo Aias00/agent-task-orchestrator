@@ -82,13 +82,8 @@ func (r *Repository) WitnessConflict(ctx context.Context, wt ports.Worktree, pri
 		if parts[2] == "0" {
 			continue
 		}
-		if !repairPath.MatchString(name) || parts[0] != "100644" || !oidPattern.MatchString(parts[1]) {
+		if !safeConflictPath(name) || parts[0] != "100644" || !oidPattern.MatchString(parts[1]) {
 			return out, conflictError("REPAIR_UNSUPPORTED_PATH")
-		}
-		for _, part := range strings.Split(strings.ToLower(name), "/") {
-			if part == "." || part == ".." || part == ".git" || part == ".gitattributes" {
-				return out, conflictError("REPAIR_UNSUPPORTED_PATH")
-			}
 		}
 		if out.stages[name] == nil {
 			out.stages[name] = map[string]string{}
@@ -118,21 +113,8 @@ func (r *Repository) WitnessConflict(ctx context.Context, wt ports.Worktree, pri
 		if len(stages) != 3 || stages["1"] == "" || stages["2"] == "" || stages["3"] == "" {
 			return out, conflictError("REPAIR_UNSUPPORTED_PATH")
 		}
-		path := filepath.Join(wt.Path, name)
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil || resolved != path {
-			return out, conflictError("REPAIR_UNSUPPORTED_PATH")
-		}
-		entry, err := os.Lstat(path)
-		if err != nil || !entry.Mode().IsRegular() || entry.Size() > maxRepairFile {
-			return out, conflictError("REPAIR_UNSUPPORTED_PATH")
-		}
-		system, ok := entry.Sys().(*syscall.Stat_t)
-		if !ok || system.Nlink != 1 {
-			return out, conflictError("REPAIR_UNSUPPORTED_PATH")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil || !repairText(data) || !repairMarker.Match(data) {
+		data, err := ReadConflictFile(wt.Path, name)
+		if err != nil || !repairMarker.Match(data) {
 			return out, conflictError("REPAIR_UNSUPPORTED_PATH")
 		}
 		out.files[name] = string(data)
@@ -142,6 +124,43 @@ func (r *Repository) WitnessConflict(ctx context.Context, wt ports.Worktree, pri
 		return out, conflictError("REPAIR_STALE")
 	}
 	return out, nil
+}
+
+func safeConflictPath(name string) bool {
+	if !repairPath.MatchString(name) {
+		return false
+	}
+	for _, part := range strings.Split(strings.ToLower(name), "/") {
+		if part == "." || part == ".." || part == ".git" || part == ".gitattributes" {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadConflictFile accepts only bounded regular text in a verified checkout.
+func ReadConflictFile(dir, name string) ([]byte, error) {
+	if !safeConflictPath(name) {
+		return nil, conflictError("REPAIR_UNSUPPORTED_PATH")
+	}
+	path := filepath.Join(dir, name)
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return nil, conflictError("REPAIR_UNSUPPORTED_PATH")
+	}
+	entry, err := os.Lstat(path)
+	if err != nil || !entry.Mode().IsRegular() || entry.Size() > maxRepairFile {
+		return nil, conflictError("REPAIR_UNSUPPORTED_PATH")
+	}
+	system, ok := entry.Sys().(*syscall.Stat_t)
+	if !ok || system.Nlink != 1 {
+		return nil, conflictError("REPAIR_UNSUPPORTED_PATH")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !repairText(data) {
+		return nil, conflictError("REPAIR_UNSUPPORTED_PATH")
+	}
+	return data, nil
 }
 
 func repairText(data []byte) bool {
