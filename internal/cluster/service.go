@@ -192,10 +192,8 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	for _, value := range s.ProtectedValues {
-		if value != "" && documentHas(q.RawSpec, value) {
-			return out, contract.Error(ports.ErrInvalidSpec, nil)
-		}
+	if err := s.checkSubmissionDocument(q.RawSpec); err != nil {
+		return out, err
 	}
 	args := map[string]any{"repo": q.RepoAlias, "spec": q.RawSpec}
 	if q.Node != nil {
@@ -258,6 +256,15 @@ func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.Submit
 		return out, err
 	}
 	return submission(r), nil
+}
+
+func (s Service) checkSubmissionDocument(raw ports.JSONDocument) error {
+	for _, value := range s.ProtectedValues {
+		if value != "" && documentHas(raw, value) {
+			return contract.Error(ports.ErrInvalidSpec, nil)
+		}
+	}
+	return nil
 }
 
 func documentHas(raw ports.JSONDocument, secret string) bool {
