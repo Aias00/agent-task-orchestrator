@@ -167,12 +167,19 @@ func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
 	sample := ports.ClusterBoardObservation{Node: node, ObservedAt: now, BoardObservation: ports.BoardObservation{
 		ExecutionBinding: ports.ExecutionBinding{TaskID: member.Task.ID, RunID: &run, Generation: &old},
 		Cursor:           9, Revision: 1, ExecutionCount: 2, Questions: []ports.BoardQuestion{{ID: q, Occurrence: &occurrence}},
+		RunActive: true, ActiveWorker: new(true), ActiveWorkerAt: &now, Activity: "quiet", DiffUnavailableAt: &now,
 	}}
 	a.view.Observations[member.Task.ID] = sample
 	page, err := reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{MemberLimit: 1})
 	if err != nil || page.AssignedCount != 0 || len(page.Groups) != 1 || page.Groups[0].Summary.ChildCount != 2 ||
 		page.Groups[0].NextMemberCursor == nil || page.Groups[0].FinalAcceptance == nil {
 		t.Fatalf("old generation affected current board: %+v %v", page, err)
+	}
+	hasDiffGap := func(f ports.ExecutionPhaseFacts) bool {
+		return slices.ContainsFunc(f.MissingSources, func(g ports.ActionItemGap) bool { return g.Code == "diff_unavailable" })
+	}
+	if got := page.Groups[0].Members[0]; got.Activity != "" || got.ActiveWorker != nil || hasDiffGap(got) {
+		t.Fatalf("old generation observations leaked: %+v", got)
 	}
 	next, err := reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{RootTaskID: &p.Task.ID, MemberCursor: *page.Groups[0].NextMemberCursor})
 	if err != nil || len(next.Groups) != 1 || len(next.Groups[0].Members) != 1 || next.Groups[0].Members[0].TaskID != waiting.Task.ID ||
@@ -186,5 +193,18 @@ func TestBoardClusterProjectionMemberGenerationBinding(t *testing.T) {
 	updated, err := reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{AssignedToMe: true})
 	if err != nil || updated.AssignedCount != 1 || len(updated.Groups) != 1 || updated.Groups[0].Summary.MatchedCount != 1 {
 		t.Fatalf("current member question missing: %+v %v", updated, err)
+	}
+	if got := updated.Groups[0].Members[0]; got.Activity != "quiet" || got.ActiveWorker == nil || !*got.ActiveWorker || !hasDiffGap(got) {
+		t.Fatalf("missing current activity or diff gap: %+v", got)
+	}
+	stale := now.Add(-2 * ports.WorkerActivityTTL)
+	sample.ActiveWorkerAt, sample.DiffUnavailableAt = &stale, &stale
+	a.view.Observations[member.Task.ID] = sample
+	updated, err = reader.ReadExecutionBoard(t.Context(), c, ports.ExecutionBoardQuery{AssignedToMe: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := updated.Groups[0].Members[0]; got.Activity != "" || got.ActiveWorker != nil || hasDiffGap(got) {
+		t.Fatalf("stale worker evidence survived a fresh heartbeat: %+v", got)
 	}
 }

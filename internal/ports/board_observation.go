@@ -7,20 +7,21 @@ import "time"
 // public identity via the frozen placement and checks the current run.
 type BoardObservation struct {
 	ExecutionBinding
-	Cursor           EventID               `json:"cursor"`
-	Revision         Revision              `json:"revision"`
-	Stage            string                `json:"stage,omitempty"`
-	StageSince       *time.Time            `json:"stage_since,omitempty"`
-	ChecksOnly       bool                  `json:"checks_only,omitempty"`
-	RunActive        bool                  `json:"run_active,omitempty"`
-	ActiveWorker     *bool                 `json:"active_worker,omitempty"`
-	ActiveWorkerAt   *time.Time            `json:"active_worker_at,omitempty"`
-	Activity         string                `json:"activity,omitempty"`
-	Questions        []BoardQuestion       `json:"questions,omitempty"`
-	QuestionsPartial bool                  `json:"questions_partial,omitempty"`
-	Product          *BoardVerifiedProduct `json:"product,omitempty"`
-	ExecutionCount   int                   `json:"execution_count"`
-	WorkerStarts     *int                  `json:"worker_starts,omitempty"`
+	Cursor            EventID               `json:"cursor"`
+	Revision          Revision              `json:"revision"`
+	Stage             string                `json:"stage,omitempty"`
+	StageSince        *time.Time            `json:"stage_since,omitempty"`
+	ChecksOnly        bool                  `json:"checks_only,omitempty"`
+	RunActive         bool                  `json:"run_active,omitempty"`
+	ActiveWorker      *bool                 `json:"active_worker,omitempty"`
+	ActiveWorkerAt    *time.Time            `json:"active_worker_at,omitempty"`
+	Activity          string                `json:"activity,omitempty"`
+	DiffUnavailableAt *time.Time            `json:"diff_unavailable_at,omitempty"`
+	Questions         []BoardQuestion       `json:"questions,omitempty"`
+	QuestionsPartial  bool                  `json:"questions_partial,omitempty"`
+	Product           *BoardVerifiedProduct `json:"product,omitempty"`
+	ExecutionCount    int                   `json:"execution_count"`
+	WorkerStarts      *int                  `json:"worker_starts,omitempty"`
 }
 
 // BoardVerifiedProduct summarizes only effective proof for the sampled run.

@@ -40,9 +40,36 @@ type boardManifest struct {
 type boardSample struct {
 	run       *ports.RunID
 	revision  *ports.Revision
-	at        *time.Time
-	witnessed bool
+	sampled   *float64
+	failed    bool
+	diffError *string
 	detail    string
+}
+
+type boardSampleDetails struct {
+	Instance      ports.InstanceID         `json:"source_instance"`
+	Generation    *ports.Generation        `json:"generation"`
+	Execution     string                   `json:"execution"`
+	Owner         ports.ProcessDisposition `json:"owner_disposition"`
+	Child         ports.ProcessDisposition `json:"child_disposition"`
+	SampleError   *string                  `json:"sample_error"`
+	SampleMissing bool                     `json:"sample_unavailable"`
+}
+
+func (s boardSample) bound(instance ports.InstanceID, run *ports.RunID, generation *ports.Generation, revision ports.Revision) (d boardSampleDetails, ok bool) {
+	if json.Unmarshal([]byte(s.detail), &d) != nil {
+		return boardSampleDetails{}, false
+	}
+	return d, !s.failed && d.SampleError == nil && !d.SampleMissing && instance != "" && d.Instance == instance &&
+		record.Equal(s.run, run) && record.Equal(d.Generation, generation) && s.revision != nil && *s.revision == revision
+}
+
+func (s boardSample) diffUnavailable() bool {
+	return s.diffError != nil && *s.diffError == "DIFF_UNAVAILABLE"
+}
+
+func (d boardSampleDetails) liveActivity() bool {
+	return d.Owner == ports.ProcessLive && (d.Execution == "quiet" || d.Execution == "progressing" || d.Execution == "active")
 }
 
 type boardCheck struct {
@@ -79,6 +106,8 @@ type boardReview struct {
 
 const boardLocalOrigins = "origin_kind NOT IN ('cluster','cluster_host_git','cluster_workflow','workflow')"
 
+const boardSampleColumns = "w.run_id,w.revision,w.sampled_at,w.sample_error IS NOT NULL,w.diff_error,COALESCE(w.metrics_json,'{}')"
+
 // A dispatch may be canceled after worker_started and before the adapter
 // starts. Count the process witness once per dispatch when it is available.
 const boardWorkerStartsSQL = `(SELECT CASE WHEN EXISTS(SELECT 1 FROM events
@@ -98,7 +127,7 @@ const boardMetadataSQL = `SELECT t.id,
 		AND json_extract(detail_json,'$.worktree')=t.worktree_path AND json_extract(detail_json,'$.spec_sha256')=t.spec_sha256
 		AND json_extract(detail_json,'$.repo_root')=t.repo_root AND json_extract(detail_json,'$.repo_key')=t.repo_key
 		ORDER BY id DESC LIMIT 1),
-	w.run_id,w.revision,w.sampled_at,COALESCE(w.evidence_complete AND w.sample_error IS NULL,0),COALESCE(w.metrics_json,'{}'),
+	` + boardSampleColumns + `,
 	(SELECT detail_json FROM events WHERE task_id=t.id AND kind='execution_board_phase' ORDER BY id DESC LIMIT 1),
 	(SELECT json_object('event',e.id,'at',e.created_at,'receipt',json(e.detail_json),
 		'last_dispatch',(SELECT id FROM events WHERE task_id=t.id AND run_id=r.id AND kind='verification_dispatch_open'
@@ -137,16 +166,15 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 			var starts *int
 			var phase *ports.RunState
 			var kind *ports.RunKind
-			var settled, sampled, changed *float64
+			var settled, changed *float64
 			var prepared, manifest, anchor, check, review *string
 			var sample boardSample
 			if err := metadata.Scan(&id, &runs, &starts, &phase, &kind, &settled, &prepared, &manifest, &sample.run,
-				&sample.revision, &sampled, &sample.witnessed, &sample.detail, &anchor, &check, &review, &changed); err != nil {
+				&sample.revision, &sample.sampled, &sample.failed, &sample.diffError, &sample.detail, &anchor, &check, &review, &changed); err != nil {
 				return err
 			}
 			row := out[id]
 			row.runs, row.starts, row.sample = runs, starts, sample
-			row.sample.at = boardTime(sampled)
 			row.updated = row.Summary.Updated
 			if at := boardTime(changed); at != nil && at.After(row.updated) {
 				row.updated = *at
@@ -352,42 +380,40 @@ func (r boardLocalRow) applyChecks(f *ports.ExecutionPhaseFacts) {
 
 func (r boardLocalRow) applySample(instance ports.InstanceID, now time.Time, f *ports.ExecutionPhaseFacts) {
 	s := r.sample
-	if s.at == nil {
+	at := boardTime(s.sampled)
+	if at == nil {
 		if f.RunID != nil {
 			boardGap(f, "", nil, "observation_unavailable")
 		}
 		return
 	}
-	var details struct {
-		Instance   ports.InstanceID  `json:"source_instance"`
-		Generation *ports.Generation `json:"generation"`
-		Execution  string            `json:"execution"`
-	}
-	_ = json.Unmarshal([]byte(s.detail), &details)
-	f.LastObservedAt = s.at
-	if !s.witnessed || details.Instance == "" || details.Instance != instance || !record.Equal(s.run, f.RunID) ||
-		!record.Equal(details.Generation, f.Generation) || s.revision == nil || *s.revision != r.Revision {
-		boardGap(f, details.Instance, s.at, "observation_unavailable")
+	details, bound := s.bound(instance, f.RunID, f.Generation, r.Revision)
+	f.LastObservedAt = at
+	if !bound {
+		boardGap(f, details.Instance, at, "observation_unavailable")
 		return
 	}
-	if slices.Contains([]string{"quiet", "progressing", "active", "exited"}, details.Execution) {
-		f.ActiveWorkerAt = s.at
-	}
-	if now.Before(*s.at) || !r.settled && now.Sub(*s.at) > task.ActionObservationTTL {
-		boardGap(f, details.Instance, s.at, "observation_stale")
+	if now.Before(*at) || !r.settled && now.Sub(*at) > task.ActionObservationTTL {
+		boardGap(f, details.Instance, at, "observation_stale")
 		return
 	}
-	switch details.Execution {
-	case "quiet", "progressing", "active", "exited":
-		f.Activity = details.Execution
-		active := details.Execution != "exited"
-		f.ActiveWorker = &active
-		if f.Run != nil && f.Run.Active && !active {
+	if s.diffUnavailable() {
+		boardGap(f, details.Instance, at, "diff_unavailable")
+	}
+	switch {
+	case f.Run != nil && f.Run.Active && details.liveActivity():
+		active := true
+		f.Activity, f.ActiveWorker, f.ActiveWorkerAt = details.Execution, &active, at
+	case f.Run != nil && details.Execution == "exited" && (r.settled || details.Owner == ports.ProcessAbsent ||
+		details.Owner == ports.ProcessExited || details.Owner == ports.ProcessOther):
+		active := false
+		f.Activity, f.ActiveWorker, f.ActiveWorkerAt = details.Execution, &active, at
+		if f.Run.Active {
 			f.Run.Active = false
-			boardGap(f, details.Instance, s.at, "worker_exit_unsettled")
+			boardGap(f, details.Instance, at, "worker_exit_unsettled")
 		}
 	default:
-		boardGap(f, details.Instance, s.at, "active_worker_unavailable")
+		boardGap(f, details.Instance, at, "active_worker_unavailable")
 	}
 }
 

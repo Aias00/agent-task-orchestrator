@@ -10,13 +10,14 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
-// BoardObservations collects one page from a local read transaction. Only
-// question references and their occurrence bindings leave the execution host.
+// BoardObservations collects one page of bounded facts from a local read
+// transaction. Questions are exported as references and occurrence bindings.
 func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out []ports.BoardObservation, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		var products []ports.TaskID
+		now := time.Now()
 		scan := func(row scanner) (ports.BoardObservation, error) {
-			sample, hasProduct, err := scanBoardObservation(row)
+			sample, hasProduct, err := scanBoardObservation(row, s.instance, now)
 			if hasProduct {
 				products = append(products, sample.TaskID)
 			}
@@ -35,11 +36,8 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 					AND ev.kind='execution_stage_changed'
 					AND json_extract(ev.detail_json,'$.stage')=json_extract(t.stage_json,'$.stage_id')
 					ORDER BY ev.id DESC LIMIT 1),
-				CASE WHEN r.phase='running' AND r.settled_at IS NULL AND NOT t.stop_requested
-					AND w.run_id=r.id AND w.revision=t.revision AND w.evidence_complete=1
-					AND json_extract(w.metrics_json,'$.owner_disposition')='live' THEN w.sampled_at END,
-				coalesce(json_extract(w.metrics_json,'$.execution'),''),
-				coalesce(json_extract(w.metrics_json,'$.child_disposition'),''),
+				r.phase='running' AND r.settled_at IS NULL AND NOT t.stop_requested,
+				`+boardSampleColumns+`,
 				t.product_json IS NOT NULL AND t.product_json<>'null' AND r.phase='settled' AND r.outcome='completed',
 				(SELECT json_extract(ev.detail_json,'$.generation') FROM events ev
 				 WHERE ev.task_id=t.id AND t.origin_kind='child_task' AND ev.kind='dependency_manifest'
@@ -123,25 +121,30 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 	return
 }
 
-func scanBoardObservation(row scanner) (out ports.BoardObservation, product bool, err error) {
-	var sampled, changed *float64
-	var activity string
-	var child ports.ProcessDisposition
+func scanBoardObservation(row scanner, instance ports.InstanceID, now time.Time) (out ports.BoardObservation, product bool, err error) {
+	var changed *float64
+	var running bool
+	var sample boardSample
 	err = row.Scan(&out.TaskID, &out.RunID, &out.Revision, &out.Cursor, &out.ExecutionCount, &out.WorkerStarts, &out.Stage,
-		&out.ChecksOnly, &changed, &sampled, &activity, &child, &product, &out.Generation)
-	if sampled != nil {
-		at := record.Time(*sampled).UTC()
-		if age := time.Since(at); age >= 0 && age <= ports.WorkerActivityTTL {
+		&out.ChecksOnly, &changed, &running, &sample.run, &sample.revision, &sample.sampled, &sample.failed,
+		&sample.diffError, &sample.detail, &product, &out.Generation)
+	if err != nil {
+		return
+	}
+	at := boardTime(sample.sampled)
+	details, bound := sample.bound(instance, out.RunID, out.Generation, out.Revision)
+	if at != nil && bound && !now.Before(*at) && now.Sub(*at) <= ports.WorkerActivityTTL {
+		if sample.diffUnavailable() {
+			out.DiffUnavailableAt = at
+		}
+		if running && details.liveActivity() {
 			out.RunActive = true
-			out.ActiveWorkerAt = &at
-			switch child {
+			out.ActiveWorkerAt = at
+			out.Activity = details.Execution
+			switch details.Child {
 			case ports.ProcessLive, ports.ProcessAbsent, ports.ProcessExited:
-				active := child == ports.ProcessLive
+				active := details.Child == ports.ProcessLive
 				out.ActiveWorker = &active
-			}
-			switch activity {
-			case "active", "quiet", "progressing":
-				out.Activity = activity
 			}
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
@@ -419,7 +420,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	}
 
 	if row.Worktree != nil {
-		diff, err := o.d.Diff.Diff(ctx, *row.Worktree, false)
+		diff, err := o.d.Diff.Diff(ctx, record.BoundWorktree(row.Summary.Task, *row.Worktree), false)
 		if err == nil {
 			findings[scopeChanged] = len(task.GuardrailViolations(row.Spec.Guardrails, diff.Files)) != 0
 			if !diff.Truncated {

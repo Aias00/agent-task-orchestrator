@@ -72,6 +72,7 @@ test('Go root, ordinary members and final acceptance project to authorized lanes
    assert.deepEqual(visibleGroups(page, 'inbox').flatMap(({ cards }) => cards).map((c) => c.task_id), [child]);
    assert.equal(page.assigned_count, 1);
    assert.match(gapText(page.missing_sources[0]), /node-a.*observation_stale.*2026-12-02/);
+   assert.match(gapText({ ...gap, code: 'diff_unavailable' }), /node-a.*无法读取 Git 差异.*2026-12-02/);
    assert.deepEqual(page.filters.phases, [{ id: 'running', label: '执行中' }, { id: 'notifying', label: '交付通知中' }]);
    assert.equal(visibleColumns(page.groups, true).some(([phase]) => phase === 'passed'), false);
    assert.equal(visibleColumns(page.groups, false).some(([phase]) => phase === 'passed'), true);

@@ -407,35 +407,45 @@ type proxyTestRoundTripper func(*http.Request) (*http.Response, error)
 func (f proxyTestRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestNodeProxyHeartbeatPreservesLegacyControllerCompatibility(t *testing.T) {
-	calls := 0
-	client := &NodeProxyClient{
-		binding: proxyNodeA, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
-		http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
-			calls++
-			raw, err := io.ReadAll(r.Body)
-			if err != nil {
-				return nil, err
+	for _, tc := range []struct {
+		name     string
+		attempts int
+	}{{"current controller", 1}, {"without diff gap", 2}, {"without worker starts", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			client := &NodeProxyClient{
+				binding: proxyNodeA, url: "https://fixture.invalid" + NodeAuthorityPath, token: proxyTokenA,
+				http: &http.Client{Transport: proxyTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+					calls++
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					if bytes.Contains(raw, []byte(`"diff_unavailable_at":`)) != (calls == 1) ||
+						bytes.Contains(raw, []byte(`"worker_starts":2`)) != (calls <= 2) ||
+						!bytes.Contains(raw, []byte(`"activity":"quiet"`)) || !bytes.Contains(raw, []byte(`"execution_count":1`)) {
+						t.Fatalf("heartbeat %d has unexpected fields: %s", calls, raw)
+					}
+					reply := nodeAuthorityResponse{Protocol: nodeAuthorityVersion, OK: new(true), Data: json.RawMessage(`{}`)}
+					status := http.StatusOK
+					if calls < tc.attempts {
+						reply.OK, reply.Data, reply.Error = new(false), json.RawMessage(`null`), contract.Error(ports.ErrInvalidJSON, nil)
+						status = contract.HTTPStatus(reply.Error)
+					}
+					body, err := json.Marshal(reply)
+					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+						Body: io.NopCloser(bytes.NewReader(body))}, err
+				})},
 			}
-			if got := bytes.Contains(raw, []byte(`"worker_starts":2`)); got != (calls == 1) ||
-				!bytes.Contains(raw, []byte(`"execution_count":1`)) {
-				t.Fatalf("heartbeat %d has unexpected fields: %s", calls, raw)
+			now := time.Now().UTC()
+			observation := ports.NodeObservation{Binding: proxyNodeA, Board: []ports.BoardObservation{
+				{ExecutionCount: 1, WorkerStarts: new(2), Activity: "quiet", DiffUnavailableAt: &now},
+			}}
+			if err := client.RecordNodeHeartbeat(t.Context(), observation); err != nil || calls != tc.attempts ||
+				observation.Board[0].DiffUnavailableAt != &now || !record.Equal(observation.Board[0].WorkerStarts, new(2)) {
+				t.Fatalf("heartbeat retry calls = %d, err = %v", calls, err)
 			}
-			reply := nodeAuthorityResponse{Protocol: nodeAuthorityVersion, OK: new(true), Data: json.RawMessage(`{}`)}
-			status := http.StatusOK
-			if calls == 1 {
-				reply.OK, reply.Data, reply.Error = new(false), json.RawMessage(`null`), contract.Error(ports.ErrInvalidJSON, nil)
-				status = contract.HTTPStatus(reply.Error)
-			}
-			body, err := json.Marshal(reply)
-			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
-				Body: io.NopCloser(bytes.NewReader(body))}, err
-		})},
-	}
-	observation := ports.NodeObservation{Binding: proxyNodeA, Board: []ports.BoardObservation{
-		{ExecutionCount: 1, WorkerStarts: new(2)},
-	}}
-	if err := client.RecordNodeHeartbeat(t.Context(), observation); err != nil || calls != 2 || *observation.Board[0].WorkerStarts != 2 {
-		t.Fatalf("heartbeat retry calls = %d, err = %v", calls, err)
+		})
 	}
 }
 

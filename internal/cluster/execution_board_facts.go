@@ -294,6 +294,12 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 	case !boardFresh(v.authority.Now, sample.ObservedAt, task.ActionObservationTTL):
 		gap("checkpoint_stale")
 	default:
+		if sample.DiffUnavailableAt != nil && boardFresh(v.authority.Now, *sample.DiffUnavailableAt, ports.WorkerActivityTTL) {
+			f.MissingSources = append(f.MissingSources, ports.ActionItemGap{
+				Source: string(node.Node), SourceInstance: node.Instance, TaskID: f.TaskID,
+				ObservedAt: sample.DiffUnavailableAt, Code: "diff_unavailable",
+			})
+		}
 		if sample.ActiveWorkerAt != nil && boardFresh(v.authority.Now, *sample.ActiveWorkerAt, ports.WorkerActivityTTL) {
 			f.ActiveWorker, f.ActiveWorkerAt, f.Activity = sample.ActiveWorker, sample.ActiveWorkerAt, sample.Activity
 			f.Run = &ports.ExecutionRunObservation{ExecutionBinding: f.ExecutionBinding, Current: true,
