@@ -211,7 +211,8 @@ func (p Packages) PrepareReview(ctx context.Context, pkg ports.ReviewPackage) (p
 		gaps, patch = append(gaps, "patch_contains_redactions"), clean
 	}
 	instructions := fmt.Sprintf("Read visible files and inspect %s with git --no-pager diff --no-ext-diff --no-textconv %s -- [path] where permitted. "+
-		"Inspect links without following external targets. Compare assume-unchanged or skip-worktree files directly with the baseline and report unreadable evidence.", pkg.Worktree.Base, pkg.Worktree.Base)
+		"List untracked files with git ls-files --others --exclude-standard. Inspect links without following external targets. "+
+		"Compare assume-unchanged or skip-worktree files directly with the baseline and report unreadable evidence.", pkg.Worktree.Base, pkg.Worktree.Base)
 	if contractText.CommitOnCompletion {
 		instructions += " The host publishes selected raw bytes. Inspect the changed files directly when Git attributes could normalize content."
 	}

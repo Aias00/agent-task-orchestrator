@@ -373,7 +373,8 @@ func (a *Local) SetReviewer(ctx context.Context, c ports.Caller, req ports.Revie
 	if err = a.Control.SetReviewer(call, t, *cfg); err != nil {
 		return out, err
 	}
-	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest})
+	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest,
+		"reviewer": map[string]int{"max_review_rounds": cfg.MaxRounds}})
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, doc), err
 }
 

@@ -499,7 +499,22 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
 		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {
-		document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
+		if row.LegacyAdvisoryCompletion {
+			saved, err := record.Decode[record.Object](string(row.Acceptance.Detail))
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			legacy := make(record.Object)
+			for _, key := range []string{"disposition", "criteria", "product_id", "base_commit", "run_id", "attachment_sha256", "receipt_id", "recorded_at"} {
+				if value, ok := saved[key]; ok {
+					legacy[key] = value
+				}
+			}
+			document["legacy_acceptance"] = legacy
+			document["acceptance"] = map[string]string{"disposition": "not_recorded"}
+		} else {
+			document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
+		}
 	}
 	runtimeReport, err := q.Store.RuntimeEvidence(ctx, id, ports.EvidenceRuntime, 0, 20)
 	if err != nil {
