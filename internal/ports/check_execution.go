@@ -28,12 +28,21 @@ type CheckExecution struct {
 	Result      *CheckExecutionResult `json:"result,omitempty"`
 }
 
+// CheckExecutionDiagnostic exposes structured output from the recorded receipt.
+type CheckExecutionDiagnostic struct {
+	Criterion string    `json:"criterion_id"`
+	Command   int       `json:"command_index"`
+	Code      ErrorCode `json:"code"`
+	ExitCode  int       `json:"returncode"`
+}
+
 type CheckExecutionResult struct {
-	Event      EventID    `json:"event_id"`
-	Passed     bool       `json:"passed"`
-	Failure    *ErrorCode `json:"failure,omitempty"`
-	ReceiptIDs []string   `json:"receipt_ids"`
-	Failed     []string   `json:"failed_criteria"`
+	Event       EventID                    `json:"event_id"`
+	Passed      bool                       `json:"passed"`
+	Failure     *ErrorCode                 `json:"failure,omitempty"`
+	ReceiptIDs  []string                   `json:"receipt_ids"`
+	Failed      []string                   `json:"failed_criteria"`
+	Diagnostics []CheckExecutionDiagnostic `json:"diagnostics,omitempty"`
 }
 
 // CheckProgress keeps an in-flight execution distinct from the latest settled

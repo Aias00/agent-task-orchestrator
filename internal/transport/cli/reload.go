@@ -192,3 +192,7 @@ func (s reloadableClusterService) Ask(ctx context.Context, c ports.Caller, q por
 func (s reloadableClusterService) SetReviewer(ctx context.Context, c ports.Caller, q ports.ReviewerRequest) (ports.ControlReceipt, error) {
 	return s.protectCredentials().SetReviewer(ctx, c, q)
 }
+
+func (s reloadableClusterService) ReadExecutionBoard(ctx context.Context, c ports.Caller, q ports.ExecutionBoardQuery) (ports.ExecutionBoardSnapshot, error) {
+	return s.protectCredentials().ReadExecutionBoard(ctx, c, q)
+}

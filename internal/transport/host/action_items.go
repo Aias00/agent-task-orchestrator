@@ -152,6 +152,18 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 			}
 		}
 	}
+	if req.QuestionsOnly {
+		rows, err = task.AnswerableActionItems(rows, func(id ports.TaskID) (bool, error) {
+			err := q.authorize(ctx, c, ports.OpAnswer, &ports.TaskTarget{TaskID: id}, req.Repo)
+			if record.Is(err, ports.ErrForbidden) || record.Is(err, ports.ErrNotFound) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+		if err != nil {
+			return out, err
+		}
+	}
 	grants, err := json.Marshal([]any{principal.Repos, principal.WorkspaceOwners})
 	if err != nil {
 		return out, err

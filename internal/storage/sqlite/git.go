@@ -395,6 +395,9 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	if _, e = s.event(ctx, tx, t.Summary.Task.ID, &h.Run, "host_git_finalization", h); e != nil {
 		return e
 	}
+	if e = s.markBoardPhase(ctx, tx, t.Summary.Task.ID); e != nil {
+		return e
+	}
 	if o.Notify != nil && state == "completed" {
 		if o.Notify.TaskID != t.Summary.Task.ID {
 			return record.Error(ports.ErrBindingChanged)

@@ -1,0 +1,62 @@
+import { useEffect, useState } from 'react';
+import { canKeepPreviousPage, isAccessDenied, preferBoardPage, type BoardQuery, type WorkbenchData } from './board-data';
+import type { BoardPage, Filters } from './board-model';
+import { filterParams } from './board-routes';
+
+interface BoardState {
+   key: string;
+   page?: BoardPage;
+   loading: boolean;
+   error?: string;
+   accessDenied?: boolean;
+}
+
+export function useBoard(data: WorkbenchData | undefined, filters: Filters, query: BoardQuery, refreshVersion: number) {
+   const key = JSON.stringify([filterParams(filters).toString(), query.cursor, query.root, query.memberCursor]);
+   const [current, setCurrent] = useState<BoardState>({ key, loading: Boolean(data) });
+   // Preserve the validator when the operator refreshes the same authorized query.
+   const [cache] = useState<{ key?: string; page?: BoardPage; etag?: string }>(() => ({}));
+
+   useEffect(() => {
+      if (!data) return;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout>;
+      if (cache.key !== key) {
+         cache.key = key;
+         cache.page = undefined;
+         cache.etag = undefined;
+      }
+
+      async function refresh() {
+         try {
+            const result = await data!.readBoard(filters, query, cache.etag, controller.signal);
+            if (controller.signal.aborted) return;
+            if ('page' in result && preferBoardPage(cache.page, result.page)) {
+               cache.page = result.page;
+               cache.etag = result.etag;
+            }
+            setCurrent({ key, page: cache.page, loading: false });
+         } catch (caught) {
+            if (controller.signal.aborted) return;
+            if (!canKeepPreviousPage(caught)) {
+               cache.page = undefined;
+               cache.etag = undefined;
+            }
+            setCurrent({
+               key, page: cache.page, loading: false, accessDenied: isAccessDenied(caught),
+               error: caught instanceof Error ? caught.message : '暂时无法读取执行工作台。',
+            });
+         } finally {
+            if (!controller.signal.aborted) timer = setTimeout(refresh, 15_000);
+         }
+      }
+
+      void refresh();
+      return () => {
+         controller.abort();
+         clearTimeout(timer);
+      };
+   }, [data, key, refreshVersion, cache]); // The key contains every query argument.
+
+   return current.key === key ? current : { key, loading: Boolean(data) };
+}

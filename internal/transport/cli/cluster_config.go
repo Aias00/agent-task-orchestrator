@@ -83,10 +83,12 @@ func readConfig(path string, dst any) error {
 }
 
 type listenerPolicy struct {
-	AllowedHosts   []string             `json:"allowed_hosts"`
-	AllowedOrigins []string             `json:"allowed_origins"`
-	MaxBodyBytes   int64                `json:"max_body_bytes"`
-	InsightPricing ports.InsightPricing `json:"insight_pricing,omitempty"`
+	ExecutionBoardEnabled bool                 `json:"execution_board_enabled,omitempty"`
+	ExecutionBoardActions bool                 `json:"execution_board_actions,omitempty"`
+	AllowedHosts          []string             `json:"allowed_hosts"`
+	AllowedOrigins        []string             `json:"allowed_origins"`
+	MaxBodyBytes          int64                `json:"max_body_bytes"`
+	InsightPricing        ports.InsightPricing `json:"insight_pricing,omitempty"`
 }
 
 func (p listenerPolicy) boundary() (auth.Config, error) {
@@ -96,6 +98,8 @@ func (p listenerPolicy) boundary() (auth.Config, error) {
 		return cfg, bad
 	}
 	cfg.InsightPricing = p.InsightPricing
+	cfg.ExecutionBoardEnabled = p.ExecutionBoardEnabled
+	cfg.ExecutionBoardActions = p.ExecutionBoardActions
 	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = 1 << 20
 	}
@@ -136,12 +140,13 @@ type controllerFile struct {
 		CAFile    string            `json:"ca_file"`
 	} `json:"nodes"`
 	Principals map[ports.PrincipalID]struct {
-		TokenEnv   string                             `json:"token_env"`
-		TokenFile  string                             `json:"token_file,omitempty"`
-		Personal   bool                               `json:"personal,omitempty"`
-		Scopes     []ports.Scope                      `json:"scopes"`
-		Grants     map[ports.NodeID][]ports.RepoAlias `json:"grants"`
-		DSHSession ports.DSHSessionID                 `json:"dsh_session_id"`
+		TokenEnv            string                                 `json:"token_env"`
+		TokenFile           string                                 `json:"token_file,omitempty"`
+		NotificationTargets map[ports.NotificationChannel][]string `json:"notification_targets,omitempty"`
+		Personal            bool                                   `json:"personal,omitempty"`
+		Scopes              []ports.Scope                          `json:"scopes"`
+		Grants              map[ports.NodeID][]ports.RepoAlias     `json:"grants"`
+		DSHSession          ports.DSHSessionID                     `json:"dsh_session_id"`
 	} `json:"principals"`
 }
 
@@ -330,7 +335,7 @@ func readControllerSettings(path string, expectedCluster ports.ClusterID) (contr
 		}
 		grants[id] = cluster.PrincipalGrant{Scopes: scope, Repositories: nodeGrants}
 		p := auth.Principal{Name: id, Token: token, Personal: raw.Personal, Scopes: scope, Repos: visible, Authority: ports.ClusterAuthority}
-		if !registerDSHSession(&p, raw.DSHSession, dshSessions) {
+		if !configureNotificationTargets(&p, raw.NotificationTargets) || !registerDSHSession(&p, raw.DSHSession, dshSessions) {
 			return out, bad
 		}
 		cfg.Principals[id] = p

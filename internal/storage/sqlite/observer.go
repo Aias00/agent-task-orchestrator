@@ -131,12 +131,30 @@ func (s *Local) SaveWatchdog(ctx context.Context, v ports.WatchdogSample, alerts
 		if e != nil {
 			return e
 		}
+		fields := record.Get[record.Object](record.Object{"metrics": detail}, "metrics")
+		if fields == nil {
+			fields = record.Object{}
+		}
+		if e = fields.Set("source_instance", s.instance); e != nil {
+			return e
+		}
+		if generation != nil {
+			if e = fields.Set("generation", *generation); e != nil {
+				return e
+			}
+		} else {
+			delete(fields, "generation")
+		}
+		observed, e := record.JSON(fields)
+		if e != nil {
+			return e
+		}
 		result, e := tx.ExecContext(ctx, `INSERT INTO watchdog_state(task_id,revision,run_id,status,sampled_at,evidence_complete,last_progress_at,metrics_json,sample_error,diff_error)
 			VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,run_id=excluded.run_id,status=excluded.status,
 			sampled_at=excluded.sampled_at,evidence_complete=excluded.evidence_complete,last_progress_at=excluded.last_progress_at,metrics_json=excluded.metrics_json,
 			sample_error=excluded.sample_error,diff_error=excluded.diff_error
 			WHERE watchdog_state.sampled_at IS NULL OR watchdog_state.sampled_at<excluded.sampled_at`,
-			v.Task.ID, t.Revision, run, t.Summary.State, record.Unix(v.At), v.State == ports.ObservationWitnessed, at, record.Value(detail), sampleError, diffError)
+			v.Task.ID, t.Revision, run, t.Summary.State, record.Unix(v.At), v.State == ports.ObservationWitnessed, at, observed, sampleError, diffError)
 		if e != nil {
 			return e
 		}

@@ -110,9 +110,13 @@ func (s *Store) saveHeartbeat(ctx context.Context, tx pgx.Tx, o ports.NodeObserv
 	if e != nil {
 		return e
 	}
-	_, e = tx.Exec(ctx, `UPDATE ato_cluster.nodes SET heartbeat=clock_timestamp(),capabilities=coalesce(capabilities,'{}'::jsonb) ||
+	tag, e := tx.Exec(ctx, `UPDATE ato_cluster.nodes SET heartbeat=clock_timestamp(),capabilities=coalesce(capabilities,'{}'::jsonb) ||
 		$1::jsonb || jsonb_build_object('ato_observed_at',$2::timestamptz) WHERE node_id=$3
 		AND $2::timestamptz BETWEEN clock_timestamp()-interval '90 seconds' AND clock_timestamp()+interval '90 seconds'
 		AND (capabilities->>'ato_observed_at' IS NULL OR (capabilities->>'ato_observed_at')::timestamptz<$2)`, doc, *o.ObservedAt, o.Binding.Node)
-	return e
+	if e != nil || tag.RowsAffected() == 0 || len(o.Board) == 0 {
+		return e
+	}
+	return saveBoardObservations(ctx, tx, o)
+
 }
