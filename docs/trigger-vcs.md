@@ -75,7 +75,13 @@ curl -X POST "$ATO_URL/api/v1/projects/$PROJECT/trigger-rules/daily/deliveries" 
 ato automation serve-webhooks --config automation.json --server-config server.json
 ```
 
-默认监听 `127.0.0.1:8789`，外部供应商通过现有 HTTPS 反向代理转发 `POST /webhooks/automation/<来源名>`。路径、仓库、项目和规则从服务器配置绑定。GitHub 验证 `X-Hub-Signature-256`，GitLab 验证 `X-Gitlab-Token`，Gitea 和 Forgejo 验证各自的 SHA-256 HMAC。可用通过验证的供应商事件名及动作作为规则 `event`，例如 `pull_request.opened` 或 `merge_request.merge`。将集成自己的账号列入 `own_actors`，相应投递会记录 `self_event`。重投相同 ID 返回原回执，内容不同会返回冲突。已有飞书投递键与历史状态仍可重放。
+默认监听 `127.0.0.1:8789`，外部供应商可通过 HTTPS 反向代理转发 `POST /webhooks/automation/<来源名>`。明文 TCP 的 `--listen` 必须使用回环 IP。反向代理也可以连接 `--uds /绝对路径/webhook.sock`，套接字应放在服务用户拥有的目录中，可使用权限为 `0700` 的私有目录。使用 `--uds` 时须省略 TLS 参数，`--listen` 须省略或保留默认值。直接对外提供 HTTPS 时，可使用 `--listen 0.0.0.0:8789 --tls-cert /path/cert.pem --tls-key /path/key.pem`，证书和私钥须成对提供。
+
+默认每秒推进一次自动化队列。如果 `ato serve` 或 `ato cluster serve` 已通过 `--automation-config` 推进同一协作库中的队列，可给 webhook 服务加 `--no-worker`，只接收投递。
+
+`automation.json` 可选的 `allowed_hosts` 列出允许的 HTTP `Host` 值。条目必须非空、为小写且不含空白或控制字符。按 webhook 服务实际收到的 `Host` 填写，包括请求传入的端口，例如 `webhooks.example.com` 或 `127.0.0.1:8789`。反向代理通过 Unix 套接字转发时同样按收到的 `Host` 匹配。省略该字段或提供空列表时，接受任意 `Host`。
+
+路径、仓库、项目和规则从服务器配置绑定。GitHub 验证 `X-Hub-Signature-256`，GitLab 验证 `X-Gitlab-Token`，Gitea 和 Forgejo 验证各自的 SHA-256 HMAC。可用通过验证的供应商事件名及动作作为规则 `event`，例如 `pull_request.opened` 或 `merge_request.merge`。将集成自己的账号列入 `own_actors`，相应投递会记录 `self_event`。重投相同 ID 返回原回执，内容不同会返回冲突。已有飞书投递键与历史状态仍可重放。
 
 合成本地来源设为 `synthetic`。请求体例如 `{"delivery_id":"ci-1","event":"pipeline.ready","repository_name":"example-org/demo","actor":"fixture"}`。用来源密钥对原始字节计算 HMAC-SHA-256，将 `sha256=` 和十六进制签名放入 `X-ATO-Signature-256`。仓库及事件必须匹配配置与规则。
 

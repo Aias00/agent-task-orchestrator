@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
@@ -24,9 +25,10 @@ import (
 )
 
 type automationConfig struct {
-	Control string                              `json:"control_id"`
-	Remotes map[string]vcs.Remote               `json:"remotes"`
-	Sources map[string]webhook.AutomationSource `json:"sources"`
+	Control      string                              `json:"control_id"`
+	Remotes      map[string]vcs.Remote               `json:"remotes"`
+	Sources      map[string]webhook.AutomationSource `json:"sources"`
+	AllowedHosts []string                            `json:"allowed_hosts,omitempty"`
 }
 
 type automationSettings struct {
@@ -44,6 +46,17 @@ func loadAutomation(path string) (out automationSettings, err error) {
 	out.control, out.remotes = raw.Control, map[string]*vcs.Client{}
 	out.ingress.Sources = map[string]webhook.AutomationSource{}
 	out.ingress.Slots = make(chan struct{}, 32)
+	if len(raw.AllowedHosts) != 0 {
+		out.ingress.AllowedHosts = make(map[string]bool, len(raw.AllowedHosts))
+		for _, host := range raw.AllowedHosts {
+			if host == "" || host != strings.ToLower(host) || strings.ContainsFunc(host, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r)
+			}) {
+				return out, contract.Error(ports.ErrInvalidServerConfig, nil)
+			}
+			out.ingress.AllowedHosts[host] = true
+		}
+	}
 	for name, remote := range raw.Remotes {
 		if !contract.ValidAlias(name) {
 			return out, contract.Error(ports.ErrInvalidServerConfig, nil)
@@ -161,10 +174,37 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 	server := fs.String("server-config", "", "Local task server config")
 	controller := fs.String("cluster-config", "", "Cluster controller config")
 	input := fs.String("input", "", "JSON object file")
-	listen := fs.String("listen", "127.0.0.1:8789", "Webhook loopback address")
+	const defaultWebhookListen = "127.0.0.1:8789"
+	listen := fs.String("listen", defaultWebhookListen, "Webhook TCP address (loopback IP required without TLS)")
 	retain := fs.Bool("retain-unresolved", false, "Keep unresolved receipts when disabling collaboration writes")
+	var uds, cert, key string
+	var noWorker bool
+	if action == "serve-webhooks" {
+		fs.StringVar(&uds, "uds", "", "Webhook Unix domain socket path")
+		fs.StringVar(&cert, "tls-cert", "", "Webhook TLS certificate file")
+		fs.StringVar(&key, "tls-key", "", "Webhook TLS private key file")
+		fs.BoolVar(&noWorker, "no-worker", false, "Skip the local automation worker")
+	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" || *server != "" && *controller != "" || *retain && action != "disable" {
 		return bad()
+	}
+	if action == "serve-webhooks" {
+		var emptyPath bool
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "uds", "tls-cert", "tls-key":
+				emptyPath = emptyPath || f.Value.String() == ""
+			}
+		})
+		if emptyPath || (cert == "") != (key == "") || uds != "" && (cert != "" || *listen != defaultWebhookListen) {
+			return bad()
+		}
+		if uds == "" {
+			host, _, err := net.SplitHostPort(*listen)
+			if err != nil || cert == "" && !net.ParseIP(host).IsLoopback() {
+				return bad()
+			}
+		}
 	}
 	a, err := loadAutomation(*config)
 	if err != nil {
@@ -255,13 +295,10 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 	case "advance":
 		return emitValue(opts, nil, app.AdvanceTriggers(ctx))
 	case "serve-webhooks":
-		host, _, err := net.SplitHostPort(*listen)
-		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-			return bad()
+		if !noWorker {
+			defer automationWorker(ctx, opts, gw)()
 		}
-		stop := automationWorker(ctx, opts, gw)
-		defer stop()
-		return serveRole(ctx, opts, *listen, "", "", "", hooks)
+		return serveRole(ctx, opts, *listen, uds, cert, key, hooks)
 	}
 	var args map[string]any
 	if *input != "" {
