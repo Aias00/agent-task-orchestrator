@@ -101,6 +101,10 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpDecisionReceipt: {ports.OpDecisionReceipt, ports.ScopeHuman, "Read a recorded answer or acceptance decision.", false, "ato_decision_receipt"},
 }
 
+func init() {
+	LocalOperations[ports.OpExecutionBoard] = OperationMeta{ports.OpExecutionBoard, ports.ScopeRead, "Read the authorized execution workbench.", false, ""}
+}
+
 // Mutations lists operations with durable idempotency keys on the network.
 var Mutations = map[ports.Operation]bool{
 	ports.OpRecheck:      true,

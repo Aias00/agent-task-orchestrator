@@ -30,6 +30,7 @@ type ExecutionBoard struct {
 	// persisted binding without reloading each target from storage.
 	AuthorizeBinding func(context.Context, ports.Caller, ports.TaskBinding, ports.Operation) (bool, error)
 	CursorKey        string
+	ProtectTitle     func(context.Context, string) string
 }
 
 var _ ports.ExecutionBoardReader = ExecutionBoard{}
@@ -233,6 +234,11 @@ func (b ExecutionBoard) boardGroup(ctx context.Context, c ports.Caller, q ports.
 		boardSequence(out, &p.Updated)
 	}
 	card := func(binding ports.TaskBinding, f *ports.ExecutionPhaseFacts, runs int) (ports.ExecutionCard, error) {
+		if b.ProtectTitle != nil {
+			f.Title = b.ProtectTitle(ctx, f.Title)
+		}
+		title := []rune(f.Title)
+		f.Title = string(title[:min(len(title), 160)])
 		f.AllowedActions = []string{"inspect"}
 		if len(f.Questions) != 0 {
 			canAnswer, err := b.boardAllowed(ctx, c, binding, ports.OpAnswer)
@@ -349,8 +355,7 @@ func boardDependencies(f *ports.ExecutionPhaseFacts, d ports.ChildDefinition, au
 
 func boardTitle(objective string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(objective), "\n")
-	title := []rune(strings.TrimSpace(line))
-	return string(title[:min(len(title), 160)])
+	return strings.TrimSpace(line)
 }
 
 func matchBoardCard(q ports.ExecutionBoardQuery, card ports.ExecutionCard) bool {

@@ -83,10 +83,12 @@ func readConfig(path string, dst any) error {
 }
 
 type listenerPolicy struct {
-	AllowedHosts   []string             `json:"allowed_hosts"`
-	AllowedOrigins []string             `json:"allowed_origins"`
-	MaxBodyBytes   int64                `json:"max_body_bytes"`
-	InsightPricing ports.InsightPricing `json:"insight_pricing,omitempty"`
+	ExecutionBoardEnabled bool                 `json:"execution_board_enabled,omitempty"`
+	ExecutionBoardActions bool                 `json:"execution_board_actions,omitempty"`
+	AllowedHosts          []string             `json:"allowed_hosts"`
+	AllowedOrigins        []string             `json:"allowed_origins"`
+	MaxBodyBytes          int64                `json:"max_body_bytes"`
+	InsightPricing        ports.InsightPricing `json:"insight_pricing,omitempty"`
 }
 
 func (p listenerPolicy) boundary() (auth.Config, error) {
@@ -96,6 +98,8 @@ func (p listenerPolicy) boundary() (auth.Config, error) {
 		return cfg, bad
 	}
 	cfg.InsightPricing = p.InsightPricing
+	cfg.ExecutionBoardEnabled = p.ExecutionBoardEnabled
+	cfg.ExecutionBoardActions = p.ExecutionBoardActions
 	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = 1 << 20
 	}

@@ -130,6 +130,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.projectResources(ctx, caller, op, args)
 	}
 	switch op {
+	case ports.OpExecutionBoard:
+		q, err := validate.ExecutionBoardQuery(args)
+		if err != nil {
+			return nil, err
+		}
+		return g.Backend.ExecutionBoard.Page(ctx, caller, q)
 	case ports.OpRuntimeStatus:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
@@ -512,7 +518,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 		req.Commands.Limit = &n
 	}
 	if req.Overview && req.Target.ChildTaskID != nil {
-		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
+		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a root task ID.")
 	}
 	view, err := g.Backend.Queries.Status(ctx, caller, req)
 	if err != nil {
@@ -524,13 +530,7 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	}
 	ports.BindIngress(ctx, view.Task.Task, active, nil)
 	if req.Overview {
-		if view.Parent == nil || view.Parent.Task.ID != req.Target.TaskID {
-			return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
-		}
-		allowed := g.parentAllowed(ctx, caller)
-		overview := g.parentOverview(ctx, caller, presentation.VisibleParent(*view.Parent, allowed), allowed)
-		overview.RequirementCoverage = view.RequirementCoverage
-		return overview, nil
+		return g.statusOverview(ctx, caller, view, req.Target.TaskID)
 	}
 	result := g.presentStatus(view)
 	checkpoint := view.Parent
