@@ -45,18 +45,9 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-	for op, meta := range catalog.LocalOperations {
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-		_, collaboration := catalog.WorkbenchFields[op]
-		if meta.MCPTool == "" || !principal.HasScope(op) || collaboration && gw.Backend.Projects == nil {
-=======
-		if meta.MCPTool == "" || !principal.HasScope(op) || catalog.Collaboration(op) && gw.Backend.Projects == nil {
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
-=======
-	for op, meta := range catalog.Operations(gw.Backend.Projects != nil) {
-		if meta.MCPTool == "" || !principal.HasScope(op) {
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	for op, meta := range catalog.Operations(gw.Backend.Automation) {
+		_, workbench := catalog.WorkbenchFields[op]
+		if meta.MCPTool == "" || !principal.HasScope(op) || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
 			continue
 		}
 		tool := &mcpsdk.Tool{
@@ -101,11 +92,11 @@ func operationSchema(op ports.Operation) *jsonschema.Schema {
 	for _, field := range strings.Fields(fields) {
 		kind := "string"
 		switch field {
-		case "items", "mentions", "attachments", "repositories", "selected":
+		case "items", "mentions", "attachments", "repositories", "selected", "agents":
 			kind = "array"
 		case "active", "primary", "share", "dispatch", "include_snoozed":
 			kind = "boolean"
-		case "revision", "limit":
+		case "revision", "expected_revision", "limit":
 			kind = "integer"
 		case "arguments", "patch", "draft", "template", "view", "spec":
 			kind = "object"

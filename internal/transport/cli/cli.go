@@ -244,20 +244,14 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	case "migrate":
 		return migrateWorkbench(ctx, opts, argv[1:])
 	case "call":
 		return callWorkbench(ctx, opts, argv[1:])
-=======
 	case "resources":
 		return runProjectResources(ctx, opts, argv[1:])
->>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
-=======
 	case "collaborate":
 		return runCollaboration(ctx, opts, auth.LocalCaller(), argv[1:])
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -398,32 +392,25 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-	if err := openProjectResourceListener(ctx, opts); err != nil {
-		return emit(opts, envelope.FromError(err))
-	}
-=======
-	_, closeRepo, err := wireLocalAutomation(ctx, opts, automationPath, cfg)
+	_, err = wireLocalAutomation(ctx, opts, automationPath, cfg)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	defer closeRepo()
-	stop := automationWorker(ctx, opts, opts.Gateway)
-	defer stop()
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	if opts.Gateway.Backend.Automation {
+		defer automationWorker(ctx, opts, opts.Gateway)()
+	}
+	if err := openProjectResourceListener(ctx, opts); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
 	svc := &http.Service{
 		Config:  cfg,
 		Gateway: opts.Gateway,
-		Ops:     catalog.Operations(opts.Gateway.Backend.Projects != nil),
+		Ops:     catalog.Operations(opts.Gateway.Backend.Automation),
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-	defer startWorkbenchWorker(ctx, opts.Gateway)()
-=======
 	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
 	defer stopProjects()
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
 }
 
@@ -448,18 +435,18 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	_, closeRepo, err := wireLocalAutomation(ctx, opts, automationPath, cfg)
+	_, err = wireLocalAutomation(ctx, opts, automationPath, cfg)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	defer closeRepo()
-	stop := automationWorker(ctx, opts, opts.Gateway)
-	defer stop()
+	if opts.Gateway.Backend.Automation {
+		defer automationWorker(ctx, opts, opts.Gateway)()
+	}
 	principal, ok := cfg.Principals[cfg.StdioPrincipal]
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
-	defer startWorkbenchWorker(ctx, opts.Gateway)()
+	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
@@ -484,9 +471,5 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
-=======
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 }

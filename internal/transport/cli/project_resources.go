@@ -90,7 +90,7 @@ func resourceCLIAction(action string, args map[string]any) (ports.Operation, boo
 }
 
 func projectResourceAdmin(ctx context.Context, opts Options, action string, args map[string]any) (any, error) {
-	app, caller := opts.Host.Projects, auth.LocalCaller()
+	app, caller := opts.Gateway.Backend.Projects, auth.LocalCaller()
 	project, _ := args["project_id"].(string)
 	key, _ := args["request_id"].(string)
 	if !contract.ValidID(project, "project") || !contract.ValidRequestKey(key) {

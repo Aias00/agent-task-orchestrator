@@ -72,77 +72,45 @@ func loadAutomation(path string) (out automationSettings, err error) {
 	return out, nil
 }
 
-func (a automationSettings) wire(repo ports.ProjectRepository, gw *gateway.Gateway, cfg auth.Config) (webhook.AutomationIngress, error) {
-	if repo.Control().ID != a.control {
+func (a automationSettings) wire(gw *gateway.Gateway, cfg auth.Config) (webhook.AutomationIngress, error) {
+	app := gw.Backend.Projects
+	if app == nil {
+		return a.ingress, contract.Error(ports.ErrUnsupportedVersion, nil)
+	}
+	control := app.Repository.Control()
+	if control.ID != a.control {
 		return a.ingress, contract.Error(ports.ErrBindingChanged, nil)
 	}
-	b, ok := gw.Backend.Commands.(application.NativeProjectSubmission)
-	if !ok {
-		return a.ingress, contract.Error(ports.ErrUnsupportedCapability, nil)
+	app.Remotes, app.TriggerSourceCurrent = a.remotes, a.ingress.Binding
+	app.TriggerGrantCurrent = func(c ports.Caller, alias ports.RepoAlias) bool {
+		if c == auth.LocalCaller() && control.Authority == ports.LocalAuthority {
+			return true
+		}
+		p, ok := cfg.Principals[c.Principal]
+		return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[ports.ScopeControl]
 	}
-	native := application.NativeProjectTasks{Backend: b, Authorizer: gw.Backend.Authorizer, Queries: gw.Backend.Queries, Commands: gw.Backend.Commands,
-		Reload: func(ctx context.Context, c ports.Caller) (context.Context, error) {
-			if c == auth.LocalCaller() && repo.Control().Authority == ports.LocalAuthority {
-				return ctx, nil
-			}
-			p, ok := cfg.Principals[c.Principal]
-			if !ok || p.Authority != c.Authority {
-				return nil, contract.Error(ports.ErrForbidden, nil)
-			}
-			return auth.WithPrincipal(ctx, p), nil
-		}}
-	app := &application.Projects{Repository: repo, Tasks: native, Remotes: a.remotes, TriggerSourceCurrent: a.ingress.Binding,
-		TriggerGrantCurrent: func(c ports.Caller, alias ports.RepoAlias) bool {
-			if c == auth.LocalCaller() && repo.Control().Authority == ports.LocalAuthority {
-				return true
-			}
-			p, ok := cfg.Principals[c.Principal]
-			return ok && p.Authority == c.Authority && p.Repos[alias] && p.Scopes[ports.ScopeControl]
-		}}
-	gw.Backend.Projects = app
+	gw.Backend.Automation = true
 	a.ingress.Receiver = app
 	return a.ingress, nil
 }
 
-func wireLocalAutomation(ctx context.Context, opts Options, path string, cfg auth.Config) (webhook.AutomationIngress, func(), error) {
-	var empty webhook.AutomationIngress
-	if path == "" {
-		return empty, func() {}, nil
-	}
-	if opts.Host == nil || opts.Host.App == nil || opts.Host.App.NodeStore {
-		return empty, nil, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
-	a, err := loadAutomation(path)
-	if err != nil {
-		return empty, nil, err
-	}
-	opts.Host.ProtectCredentials(a.credentialNames)
-	repo, err := sqlite.OpenProjects(ctx, opts.Host.Layout.TasksDB, a.control, false)
-	if err != nil {
-		return empty, nil, err
-	}
-	ingress, err := a.wire(repo, opts.Gateway, cfg)
-	if err != nil {
-		_ = repo.Close()
-		return empty, nil, err
-	}
-	return ingress, func() { _ = repo.Close() }, nil
-}
-
-func wireClusterAutomation(ctx context.Context, path string, cfg controllerConfig, gw *gateway.Gateway) (webhook.AutomationIngress, error) {
+func wireLocalAutomation(ctx context.Context, opts Options, path string, cfg auth.Config) (webhook.AutomationIngress, error) {
 	var empty webhook.AutomationIngress
 	if path == "" {
 		return empty, nil
 	}
+	if opts.Host == nil || opts.Host.App == nil || opts.Host.App.NodeStore {
+		return empty, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	a, err := loadAutomation(path)
 	if err != nil {
 		return empty, err
 	}
-	repo, err := cfg.Store.OpenProjects(ctx, false)
-	if err != nil {
+	opts.Host.ProtectCredentials(a.credentialNames)
+	if err := opts.Host.OpenProjects(ctx, a.control, cfg); err != nil {
 		return empty, err
 	}
-	return a.wire(repo, gw, cfg.Auth)
+	return a.wire(opts.Gateway, cfg)
 }
 
 func automationWorker(ctx context.Context, opts Options, gw *gateway.Gateway) func() {
@@ -229,7 +197,7 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		service, _, err := cluster.NewController(cc.Store, cc.Store, cc.Store, cc.RPC, cc.Grants, ports.OwnerID(owner), cc.Lease, min(15*time.Second, cc.Lease/2))
+		service, scheduler, err := cluster.NewController(cc.Store, cc.Store, cc.Store, cc.RPC, cc.Grants, ports.OwnerID(owner), cc.Lease, min(15*time.Second, cc.Lease/2))
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
@@ -241,11 +209,11 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		c, ctx = auth.NetworkCaller(p, ports.OriginMCP, ports.ClusterAuthority), auth.WithPrincipal(ctx, p)
-		repo, err := cc.Store.OpenProjects(ctx, false)
+		gw.Backend.Projects, err = openClusterProjects(ctx, cc, service, scheduler, true)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		ingress, err = a.wire(repo, gw, cfg)
+		ingress, err = a.wire(gw, cfg)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
@@ -271,12 +239,10 @@ func runAutomation(ctx context.Context, opts Options, argv []string) int {
 				return emit(opts, envelope.FromError(err))
 			}
 		}
-		var closeRepo func()
-		ingress, closeRepo, err = wireLocalAutomation(ctx, opts, *config, cfg)
+		ingress, err = wireLocalAutomation(ctx, opts, *config, cfg)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		defer closeRepo()
 		repos = opts.Host.Queries.Repos
 	}
 	app := gw.Backend.Projects

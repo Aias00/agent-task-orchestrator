@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 2
+const ProjectSchemaVersion = 3
 
 type ProjectMode string
 
@@ -66,11 +66,9 @@ type ProjectReadTx interface {
 	Request(PrincipalID, RequestKey, SHA256) (JSONDocument, error) // nil for a missing key
 	Dispatch(DispatchID) (ProjectDispatchIntent, error)
 	ReadyDispatches(int) ([]DispatchID, error)
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	Resource(ProjectID, ProjectResourceID) (StoredProjectResource, error)
 	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
 	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
-=======
 	TriggerVersion(ProjectID, string, int64) (TriggerVersion, error)
 	TriggerRecord(RequestKey) (TriggerRecord, error)
 	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
@@ -80,7 +78,6 @@ type ProjectReadTx interface {
 	VCSIntent(RequestKey) (VCSIntent, error)
 	VCSEffect(SHA256) (RequestKey, error)
 	VCSReceipts(IssueID, int) ([]VCSReceipt, error)
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 	Now() (time.Time, error)
 	WorkbenchRecord(kind, scope, id string, revision Revision) (WorkbenchRecord, error)
 	WorkbenchRecords(kind, scope, after string, limit int) ([]WorkbenchRecord, error)

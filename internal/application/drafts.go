@@ -254,18 +254,18 @@ func (a *Projects) PublishDraft(ctx context.Context, c ports.Caller, key ports.R
 				return out, api(ports.ErrUsage)
 			}
 			var result PublishDraftResult
-			result.Issue, err = insertIssue(tx, c, ports.CreateIssue{Project: d.Project, Title: d.Title, Objective: objective.String()})
+			result.Issue, err = insertProjectIssue(tx, c.Principal, ports.CreateIssue{Project: d.Project, Title: d.Title, Objective: objective.String()})
 			if err != nil {
 				return out, err
 			}
 			if dispatch {
 				q := ports.QueueIssueDispatch{Repository: d.Repository, Node: d.Node, Spec: d.Spec, Purpose: "draft"}
-				q, err := normalizeIssueDispatch(c, q)
+				q, parent, err := normalizeIssueDispatch(c, q)
 				if err != nil {
 					return out, err
 				}
 				event := ports.IssueEvent{Issue: result.Issue.ID, Revision: 1, Actor: c.Principal, Kind: "issue.dispatch_queued"}
-				receipt, err := insertIssueDispatch(tx, c, result.Issue.ID, result.Issue.Project, &event, q)
+				receipt, err := a.insertIssueDispatch(ctx, tx, c, result.Issue, &event, q, parent)
 				if err != nil {
 					return out, err
 				}

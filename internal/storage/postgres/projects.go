@@ -86,47 +86,14 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema); err != nil {
-=======
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.ResourcesSchema); err != nil {
->>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
-=======
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.TeamSchema); err != nil {
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
-=======
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema+projectsql.AutomationSchema); err != nil {
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.ExtensionSchema()); err != nil {
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
 		}
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
-		if err := projectsql.UpgradeWorkbench(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
-=======
-		if err := projectsql.UpgradeResources(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
->>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
-			return err
-		}
-=======
-		var version int
-		if err := tx.QueryRow(ctx, "SELECT version FROM collab_meta WHERE singleton=1").Scan(&version); err != nil {
-			return err
-		}
-		if version == 1 {
-			return projectsql.UpgradeAutomation(ctx, projectTx{Tx: tx}, s.projectControl(), func() error {
-				return execDDL(ctx, tx, projectsql.AutomationSchema)
-			})
-		}
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
-		return projectsql.ChangeMode(ctx, projectTx{Tx: tx}, s.projectControl(), ports.ProjectsActive, false)
-=======
-		return projectsql.Upgrade(ctx, projectTx{Tx: tx}, s.projectControl(), func() error { return execDDL(ctx, tx, projectsql.TeamSchema) })
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
+		return projectsql.Upgrade(ctx, projectTx{Tx: tx}, s.projectControl(), func(ddl string) error {
+			return execDDL(ctx, tx, ddl)
+		})
 	})
 }
 

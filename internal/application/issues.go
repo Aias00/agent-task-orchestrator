@@ -50,41 +50,25 @@ func (a *Projects) CreateIssue(ctx context.Context, caller ports.Caller, q ports
 			return err
 		}
 		out, err = projectRequest(tx, caller, q.Key, "issue.create", q, func() (ports.Issue, error) {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-			return insertIssue(tx, caller, q)
-=======
 			return insertProjectIssue(tx, caller.Principal, q)
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 		})
 		return err
 	})
 	return out, err
 }
 
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-func insertIssue(tx ports.ProjectWriteTx, c ports.Caller, q ports.CreateIssue) (ports.Issue, error) {
-=======
 func insertProjectIssue(tx ports.ProjectWriteTx, actor ports.PrincipalID, q ports.CreateIssue) (ports.Issue, error) {
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 	id, err := contract.NewID("issue")
 	if err != nil {
 		return ports.Issue{}, err
 	}
 	i := ports.Issue{ID: ports.IssueID(id), Project: q.Project, Title: q.Title, Objective: q.Objective,
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-		Stage: ports.IssueTriage, CreatedBy: c.Principal, Revision: 1, Labels: []string{}}
-=======
 		Stage: ports.IssueTriage, CreatedBy: actor, Revision: 1, Labels: []string{}}
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 	if err := tx.InsertIssue(i); err != nil {
 		return ports.Issue{}, err
 	}
 	return i, tx.AppendEvent(ports.IssueEvent{Issue: i.ID, Revision: i.Revision,
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-		Actor: c.Principal, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
-=======
 		Actor: actor, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 func changeIssue[T any](a *Projects, tx ports.ProjectWriteTx, caller ports.Caller, q ports.IssueMutation, access ports.ProjectAccess,
@@ -344,9 +328,9 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		out.Items = []ports.IssueEvent{}
 		out.HasMore = len(events) > limit
 		for _, event := range events[:min(len(events), limit)] {
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-			if event.Event.Related != "" {
-				if _, err := a.AuthorizeIssueIn(tx, caller, event.Event.Related, ports.IssueRead); err != nil {
+			item := event.Event
+			if item.Related != "" {
+				if _, err := a.AuthorizeIssueIn(tx, caller, item.Related, ports.IssueRead); err != nil {
 					if !accessDenied(err) {
 						return err
 					}
@@ -354,21 +338,18 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 					continue
 				}
 			}
-			if event.Event.Dispatch != "" {
-				d, err := tx.Dispatch(event.Event.Dispatch)
+			if item.Dispatch != "" {
+				d, err := tx.Dispatch(item.Dispatch)
 				if err != nil {
 					return err
 				}
 				if d.Caller.Principal != caller.Principal {
-					event.Event.Dispatch = ""
+					item.Dispatch = ""
 				}
 			}
-			if event.Event.Effect != nil && event.Event.Actor != caller.Principal {
-				event.Event.Effect = nil
+			if item.Effect != nil && item.Actor != caller.Principal {
+				item.Effect = nil
 			}
-			out.Items = append(out.Items, event.Event)
-=======
-			item := event.Event
 			if item.Repair != nil {
 				allowed, err := a.teamEvidenceVisible(ctx, tx, caller, issue, item.Repair.Request.Target)
 				if err != nil {
@@ -388,7 +369,6 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 				}
 			}
 			out.Items = append(out.Items, item)
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 			after = event.Position
 		}
 		out.NextCursor = projectCursor(after, scope)

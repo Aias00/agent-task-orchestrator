@@ -16,13 +16,11 @@ import (
 //go:embed schema.sql
 var Schema string
 
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 //go:embed team.sql
 var TeamSchema string
-=======
+
 //go:embed automation.sql
 var AutomationSchema string
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 
 type Row interface{ Scan(...any) error }
 
@@ -169,7 +167,6 @@ func notFound(err error) error {
 }
 
 func Mode(ctx context.Context, db Executor, control ports.TaskControl) (ports.ProjectMode, error) {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	version, mode, err := projectVersion(ctx, db, control)
 	if err == nil && version != ports.ProjectSchemaVersion {
 		err = record.Error(ports.ErrUnsupportedVersion)
@@ -181,29 +178,10 @@ func projectVersion(ctx context.Context, db Executor, control ports.TaskControl)
 	var declared ports.TaskControl
 	var mode ports.ProjectMode
 	var version int
-	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").Scan(&version, &mode, &declared.Authority, &declared.ID)
-	if missing(err) {
-		err = record.Error(ports.ErrUnsupportedVersion)
-=======
-	return modeAt(ctx, db, control, ports.ProjectSchemaVersion)
-}
-
-func modeAt(ctx context.Context, db Executor, control ports.TaskControl, expectedVersion int) (ports.ProjectMode, error) {
-	var declared ports.TaskControl
-	var mode ports.ProjectMode
-	var version int
 	err := db.QueryRow(ctx, "SELECT version,mode,authority,control_id FROM collab_meta WHERE singleton=1").
 		Scan(&version, &mode, &declared.Authority, &declared.ID)
-	switch {
-	case missing(err):
-		return "", record.Error(ports.ErrUnsupportedVersion)
-	case err != nil:
-		return "", err
-	case version != expectedVersion:
-		return "", record.Error(ports.ErrUnsupportedVersion)
-	case control != declared:
-		return "", record.Error(ports.ErrBindingChanged)
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	if missing(err) {
+		err = record.Error(ports.ErrUnsupportedVersion)
 	}
 	if err == nil && control != declared {
 		err = record.Error(ports.ErrBindingChanged)
@@ -211,7 +189,14 @@ func modeAt(ctx context.Context, db Executor, control ports.TaskControl, expecte
 	return version, mode, err
 }
 
-func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, createTeam func() error) error {
+// ExtensionSchema completes both the original collaboration schema and the
+// independently shipped version-2 schemas. The extensions only add objects.
+func ExtensionSchema() string {
+	return WorkbenchSchema + ResourcesSchema + TeamSchema + AutomationSchema
+}
+
+// Upgrade runs inside the adapter's schema maintenance transaction.
+func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, apply func(string) error) error {
 	if err := lockWrites(ctx, db); err != nil {
 		return err
 	}
@@ -220,11 +205,11 @@ func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, create
 		return err
 	}
 	switch version {
-	case 1:
-		if err = createTeam(); err != nil {
+	case 1, 2:
+		if err := apply(ExtensionSchema()); err != nil {
 			return err
 		}
-		if _, err = db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
+		if _, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion); err != nil {
 			return err
 		}
 	case ports.ProjectSchemaVersion:
@@ -237,22 +222,6 @@ func Upgrade(ctx context.Context, db Executor, control ports.TaskControl, create
 func Seed(ctx context.Context, db Executor, control ports.TaskControl) error {
 	_, err := db.Exec(ctx, "INSERT INTO collab_meta(singleton,version,mode,authority,control_id) VALUES(1,$1,$2,$3,$4)",
 		ports.ProjectSchemaVersion, ports.ProjectsActive, control.Authority, control.ID)
-	return err
-}
-
-// UpgradeAutomation extends only the collaboration schema. The caller holds
-// the schema migration lock and applies DDL in this transaction.
-func UpgradeAutomation(ctx context.Context, db Executor, control ports.TaskControl, ddl func() error) error {
-	if err := lockWrites(ctx, db); err != nil {
-		return err
-	}
-	if _, err := modeAt(ctx, db, control, 1); err != nil {
-		return err
-	}
-	if err := ddl(); err != nil {
-		return err
-	}
-	_, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion)
 	return err
 }
 

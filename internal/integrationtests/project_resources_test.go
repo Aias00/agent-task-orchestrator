@@ -29,9 +29,11 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 		cmd := exec.CommandContext(f.ctx, "/usr/bin/git", append([]string{"-C", f.repo.Root,
 			"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_OPTIONAL_LOCKS=0")
-		out, err := cmd.CombinedOutput()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
+			t.Fatalf("git %v: %v: %s", args, err, stderr.Bytes())
 		}
 		return out
 	}
@@ -160,7 +162,8 @@ func TestProjectResourcesSnapshotAndEnvironment(t *testing.T) {
 		t.Fatal("capture and prepare changed the source checkout, index or HEAD")
 	}
 
-	services := &host.Services{Gateway: f.gw, Projects: projects}
+	f.gw.Backend.Projects = projects
+	services := &host.Services{Gateway: f.gw}
 	var stdout, stderr bytes.Buffer
 	args := fmt.Sprintf(`{"project_id":%q,"resource_id":%q,"task_id":%q,"node":"local"}`, project.ID, resource.ID, taskOne)
 	if code := cli.Run(f.ctx, cli.Options{Host: services, Gateway: f.gw, Out: &stdout, Err: &stderr},

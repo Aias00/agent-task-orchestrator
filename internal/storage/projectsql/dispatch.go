@@ -15,20 +15,15 @@ type dispatchBody struct {
 	Spec       ports.JSONDocument
 	Purpose    string
 	Share      bool
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	Agents     []ports.BoundTeamAgent
-=======
 	Trigger    *ports.TriggerReceipt `json:",omitempty"`
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }
 
 func (t *transaction) InsertDispatch(d ports.ProjectDispatchIntent) error {
-	body, err := record.JSON(dispatchBody{d.Caller.Origin, d.Caller.Authority,
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-		d.Request.RepoAlias, d.Request.Node, d.Request.RawSpec, d.Purpose, d.Share, d.Agents})
-=======
-		d.Request.RepoAlias, d.Request.Node, d.Request.RawSpec, d.Purpose, d.Share, d.Trigger})
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	body, err := record.JSON(dispatchBody{
+		Origin: d.Caller.Origin, Authority: d.Caller.Authority, Repository: d.Request.RepoAlias,
+		Node: d.Request.Node, Spec: d.Request.RawSpec, Purpose: d.Purpose, Share: d.Share, Agents: d.Agents, Trigger: d.Trigger,
+	})
 	if err != nil {
 		return err
 	}
@@ -63,12 +58,8 @@ func (t *transaction) Dispatch(id ports.DispatchID) (out ports.ProjectDispatchIn
 		SpecSource: ports.SpecSource{RepoAlias: body.Repository, Node: body.Node, RawSpec: body.Spec},
 		Key:        &key,
 	}
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-	out.Purpose, out.Share, out.Issued = body.Purpose, body.Share, issued == 1
-	out.Agents = body.Agents
-=======
 	out.Purpose, out.Share, out.Issued, out.Trigger = body.Purpose, body.Share, issued == 1, body.Trigger
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	out.Agents = body.Agents
 	if binding != "" {
 		repo, err := record.Decode[ports.Repository](binding)
 		if err != nil {
@@ -106,8 +97,10 @@ func (t *transaction) ReadyDispatches(limit int) ([]ports.DispatchID, error) {
 		err = row.Scan(&id)
 		return
 	}
+	// AdvanceTriggers owns dispatches associated with trigger deliveries.
 	return collect(t, scan, `SELECT id FROM collab_dispatch WHERE
 		state IN ('pending','in_flight','unknown') AND lease_until <= $1
+		AND NOT EXISTS (SELECT 1 FROM collab_trigger_deliveries WHERE id=collab_dispatch.request_key)
 		AND EXISTS (SELECT 1 FROM collab_meta WHERE mode IN ('active','draining'))
 		ORDER BY position LIMIT $2`, now.UnixMilli(), limit)
 }

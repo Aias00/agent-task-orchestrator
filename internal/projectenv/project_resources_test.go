@@ -1,6 +1,7 @@
 package projectenv
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -59,9 +60,11 @@ func previewFixture(t *testing.T, ttl int) (Node, ports.ResourceTarget, ports.St
 		params := []string{"-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}
 		cmd := exec.CommandContext(t.Context(), "/usr/bin/git", append(params, args...)...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + root, "TMPDIR=" + root}
-		out, err := cmd.CombinedOutput()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
+			t.Fatalf("git %v: %v: %s", args, err, stderr.Bytes())
 		}
 		return strings.TrimSpace(string(out))
 	}

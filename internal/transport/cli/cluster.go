@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"errors"
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -113,65 +111,41 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
-	_, isWorkbench := catalog.WorkbenchFields[op]
-	if action == "serve" || action == "mcp" || action == "scheduler" || isWorkbench {
-		repo, err := cfg.Store.OpenProjects(ctx, false)
-		if err == nil {
-			gw.Backend.Projects = &application.Projects{Repository: repo, Tasks: application.NativeProjectTasks{Authorizer: service.Auth, Backend: service}}
-		} else {
-			var api *ports.APIError
-			if !errors.As(err, &api) || (api.Code != ports.ErrUnsupportedVersion && api.Code != ports.ErrClusterSchemaMismatch) {
-				return emit(opts, envelope.FromError(err))
-			}
-		}
-	}
-=======
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Projects = projects
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
-	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
-	switch action {
-	case "serve":
-		defer startWorkbenchWorker(ctx, gw)()
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
-=======
 	if *automationPath != "" && (action == "serve" || action == "mcp") {
-		if _, err := wireClusterAutomation(ctx, *automationPath, cfg, gw); err != nil {
+		automation, err := loadAutomation(*automationPath)
+		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}
-		stop := automationWorker(ctx, opts, gw)
-		defer stop()
+		if _, err := automation.wire(gw, cfg.Auth); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer automationWorker(ctx, opts, gw)()
 	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.Operations(gw.Backend.Projects != nil), MCPPath: "/mcp"}).NewHandler()
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.Operations(gw.Backend.Automation), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
-		defer startWorkbenchWorker(ctx, gw)()
+		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
 	case "scheduler":
-<<<<<<< dc455d7b62620fa40e4915a5682205894b3faae2
-		defer startWorkbenchWorker(ctx, gw)()
-=======
 		stopProjects := startProjectDispatch(ctx, opts, projects)
 		defer stopProjects()
->>>>>>> 2932e1c23a438b98bc6128eb476b774c21b1565b
 		if *parentNotices {
 			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)

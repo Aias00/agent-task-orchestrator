@@ -8,13 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/projectsql"
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
-=======
->>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
-=======
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 )
 
 func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
@@ -72,8 +66,6 @@ func TestProjectCoreFaultRollsBackIssueOutboxAndJournal(t *testing.T) {
 	}
 }
 
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-<<<<<<< bbd0ebabc83b09800f53b15acfecbe08060ae62f
 func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 	ctx := t.Context()
 	tmp := t.TempDir()
@@ -119,7 +111,8 @@ func TestIssueWorkbenchExplicitCollaborationUpgrade(t *testing.T) {
 	if err != nil || v.Revision != 1 {
 		t.Fatalf("new storage unavailable: %+v %v", v, err)
 	}
-=======
+}
+
 func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
 	ctx, folder := t.Context(), t.TempDir()
 	t.Setenv("ATO_HOME", filepath.Join(folder, "ato"))
@@ -127,21 +120,11 @@ func TestProjectResourcesMigratesExistingCollaboration(t *testing.T) {
 	path := filepath.Join(folder, "tasks.db")
 	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "fixture"}
 	must := func(err error) {
-=======
-func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
-	ctx, dir := t.Context(), t.TempDir()
-	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
-	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
-	path := filepath.Join(dir, "tasks.db")
-	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "v1-fixture"}
-	fail := func(err error) {
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	must(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, _ int) error {
 		if _, err := tx.ExecContext(ctx, projectsql.Schema); err != nil {
 			return err
@@ -175,8 +158,20 @@ func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
 		}
 		return err
 	}))
->>>>>>> e7e2582090a048d7866f24414cd3dda3fa384a53
-=======
+}
+
+func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(dir, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+	path := filepath.Join(dir, "tasks.db")
+	control := ports.TaskControl{Authority: ports.LocalAuthority, ID: "v1-fixture"}
+	fail := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	fail(maintainProjects(ctx, ProjectPath(path), true, func(tx *sql.Tx, version int) error {
 		if version != 0 {
 			t.Fatalf("fixture started in version %d", version)
@@ -225,5 +220,4 @@ func TestTriggerVCSExplicitMigrationPreservesV1IssueAndCursor(t *testing.T) {
 		}
 		return nil
 	}))
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 }

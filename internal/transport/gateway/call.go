@@ -14,13 +14,11 @@ import (
 
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
-	if fields, ok := catalog.WorkbenchFields[op]; ok {
-		return g.workbench(ctx, caller, op, fields, args)
-=======
 	if _, automation := catalog.AutomationOperations[op]; automation {
 		return g.callAutomation(ctx, caller, op, args)
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	}
+	if fields, ok := catalog.WorkbenchFields[op]; ok {
+		return g.workbench(ctx, caller, op, fields, args)
 	}
 	meta, ok := catalog.LocalOperations[op]
 	if !ok {

@@ -42,16 +42,12 @@ type admission struct {
 const webhookKeyPrefix = "webhook-v1:"
 
 func (r route) freeze(m message) (admission, error) {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 	key := []string{"ato-webhook-v1", m.provider, m.tenant, m.app, m.id}
 	if m.provider == "telegram" {
 		// Telegram message IDs are only unique within a chat.
 		key = append(key, m.chat)
 	}
-	identity, err := contract.Digest(key)
-=======
-	identity, err := contract.InboundKey(webhookKeyPrefix, "ato-webhook-v1", m.provider, m.tenant, m.app, m.id)
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
+	identity, err := contract.InboundKey(webhookKeyPrefix, key...)
 	if err != nil {
 		return admission{}, err
 	}

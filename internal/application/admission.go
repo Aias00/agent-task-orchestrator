@@ -234,7 +234,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
-<<<<<<< 650f446c44ab91d5f3888ce9699d2ff7be5d2422
 		if x := req.Expected; x != nil {
 			run, err := a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
 			if err != nil {
@@ -243,7 +242,8 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			if !record.Equal(x.Run, run) || !record.Equal(x.Generation, t.Summary.Task.Generation) ||
 				!record.Equal(x.Epoch, t.Summary.Task.ControlEpoch) {
 				return api(ports.ErrStaleRequest)
-=======
+			}
+		}
 		if req.Automatic {
 			if t.Stop {
 				return api(ports.ErrStopped)
@@ -268,7 +268,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			}
 			if !idle {
 				return api(ports.ErrExecutionUnknown)
->>>>>>> 5964a92b7dbbf621df031b67d07d5ff94d05a113
 			}
 		}
 		if t.Worktree == nil || t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input" {

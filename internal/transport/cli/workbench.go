@@ -10,20 +10,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
-
-func startWorkbenchWorker(ctx context.Context, gw *gateway.Gateway) func() {
-	ctx, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		host.ServeProjectDispatches(ctx, gw.Backend.Projects)
-	}()
-	return func() { stop(); <-done }
-}
 
 func migrateWorkbench(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("project migrate", flag.ContinueOnError)

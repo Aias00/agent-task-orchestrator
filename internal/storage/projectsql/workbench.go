@@ -1,43 +1,13 @@
 package projectsql
 
 import (
-	"context"
 	_ "embed"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
 //go:embed workbench.sql
 var WorkbenchSchema string
-
-// UpgradeWorkbench upgrades the collaboration ledger in its maintenance transaction.
-func UpgradeWorkbench(ctx context.Context, db Executor, control ports.TaskControl) error {
-	if err := lockWrites(ctx, db); err != nil {
-		return err
-	}
-	var version int
-	var bound ports.TaskControl
-	if err := db.QueryRow(ctx, "SELECT version,authority,control_id FROM collab_meta WHERE singleton=1").
-		Scan(&version, &bound.Authority, &bound.ID); err != nil {
-		return err
-	}
-	if bound != control {
-		return record.Error(ports.ErrBindingChanged)
-	}
-	switch version {
-	case ports.ProjectSchemaVersion:
-		return nil
-	case 1:
-		if _, err := db.Exec(ctx, WorkbenchSchema); err != nil {
-			return err
-		}
-		_, err := db.Exec(ctx, "UPDATE collab_meta SET version=$1 WHERE singleton=1", ports.ProjectSchemaVersion)
-		return err
-	default:
-		return record.Error(ports.ErrUnsupportedVersion)
-	}
-}
 
 func scanWorkbench(row Row) (out ports.WorkbenchRecord, err error) {
 	var doc string

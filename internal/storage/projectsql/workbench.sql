@@ -1,4 +1,4 @@
-CREATE TABLE collab_workbench (
+CREATE TABLE IF NOT EXISTS collab_workbench (
     kind TEXT NOT NULL,
     scope TEXT NOT NULL,
     id TEXT NOT NULL,

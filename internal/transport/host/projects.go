@@ -21,7 +21,7 @@ func LocalProjectControl() string {
 }
 
 func (s *Services) openProjects(ctx context.Context) error {
-	if s.App.NodeStore {
+	if s.App.NodeStore || s.ProjectStore != nil {
 		return nil
 	}
 	if _, err := os.Stat(sqlite.ProjectPath(s.Layout.TasksDB)); err != nil {
@@ -30,17 +30,35 @@ func (s *Services) openProjects(ctx context.Context) error {
 		}
 		return err
 	}
-	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, LocalProjectControl(), false)
+	err := s.OpenProjects(ctx, LocalProjectControl(), auth.Config{})
 	if err != nil {
 		var e *ports.APIError
 		// Task-only readers can operate while the collaboration schema awaits upgrade.
-		if errors.As(err, &e) && e.Code == ports.ErrUnsupportedVersion {
+		if errors.As(err, &e) && (e.Code == ports.ErrUnsupportedVersion || e.Code == ports.ErrBindingChanged) {
 			return nil
 		}
 		return err
 	}
-	s.ProjectStore = store
-	s.configureProjects(auth.Config{})
+	return nil
+}
+
+// OpenProjects binds collaboration to one control ledger for the lifetime of Services.
+func (s *Services) OpenProjects(ctx context.Context, control string, cfg auth.Config) error {
+	if s.App.NodeStore {
+		return contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if s.ProjectStore != nil {
+		if s.ProjectStore.Control().ID != control {
+			return contract.Error(ports.ErrBindingChanged, nil)
+		}
+	} else {
+		store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, control, false)
+		if err != nil {
+			return err
+		}
+		s.ProjectStore = store
+	}
+	s.configureProjects(cfg)
 	return nil
 }
 
@@ -64,24 +82,31 @@ func (s *Services) configureProjects(cfg auth.Config) {
 	if s.ProjectStore == nil {
 		return
 	}
-	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Reload: ReloadProjectCaller(cfg)}
+	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Reload: ReloadProjectCaller(cfg), Queries: s.Queries, Commands: s.App}
 	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: s.Queries}
 	if s.ParentEngine != nil {
 		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.GraphRepairLocal
 	}
-	s.Gateway.Backend.Projects = &application.Projects{
-		Repository: s.ProjectStore, Tasks: native, TeamTasks: tasks, TeamAuthorization: s.App.Authorization,
-		TeamNodes: func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
-			report, err := Doctor(ctx, s.Layout, false)
-			if err != nil {
-				return nil, err
-			}
-			repoNames := make([]ports.RepoAlias, 0, len(s.Queries.Repos))
-			for alias := range s.Queries.Repos {
-				repoNames = append(repoNames, alias)
-			}
-			return []ports.NodeObservation{{Ready: true, Current: true, Repositories: repoNames, Capabilities: report}}, nil
-		},
+	a := s.Gateway.Backend.Projects
+	if a == nil {
+		a = &application.Projects{Repository: s.ProjectStore}
+		s.Gateway.Backend.Projects = a
+	}
+	a.Tasks, a.TeamTasks, a.TeamAuthorization = native, tasks, s.App.Authorization
+	a.ResolveAttachment = s.resolveGitAttachment
+	if s.Gateway.Backend.Resources != nil {
+		a.ResourceAuth = s.App.Authorization
+	}
+	a.TeamNodes = func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
+		report, err := Doctor(ctx, s.Layout, false)
+		if err != nil {
+			return nil, err
+		}
+		repoNames := make([]ports.RepoAlias, 0, len(s.Queries.Repos))
+		for alias := range s.Queries.Repos {
+			repoNames = append(repoNames, alias)
+		}
+		return []ports.NodeObservation{{Ready: true, Current: true, Repositories: repoNames, Capabilities: report}}, nil
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strconv"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -72,115 +73,6 @@ func (i issueMutationInput) mutation() ports.IssueMutation {
 func (g *Gateway) collaboration(ctx context.Context, c ports.Caller, op ports.Operation, args map[string]any) (any, error) {
 	a := g.Backend.Projects
 	switch op {
-	case catalog.WorkspaceCreate:
-		q, err := collabArgs[struct {
-			requestInput
-			Name string `json:"name"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.CreateWorkspace(ctx, c, q.Key, q.Name)
-	case catalog.ProjectCreate:
-		q, err := collabArgs[struct {
-			requestInput
-			Workspace    ports.WorkspaceID `json:"workspace_id"`
-			Name         string            `json:"name"`
-			Repositories []ports.RepoAlias `json:"repositories"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.CreateProject(ctx, c, q.Key, q.Workspace, q.Name, q.Repositories)
-	case catalog.ProjectMember:
-		q, err := collabArgs[struct {
-			requestInput
-			ports.ProjectMembership
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.SetProjectMember(ctx, c, q.Key, q.ProjectMembership)
-	case catalog.IssueCreate:
-		q, err := collabArgs[struct {
-			requestInput
-			projectInput
-			Title     string `json:"title"`
-			Objective string `json:"objective"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.CreateIssue(ctx, c, ports.CreateIssue{Key: q.Key, Project: q.Project, Title: q.Title, Objective: q.Objective})
-	case catalog.IssueGet:
-		q, err := collabArgs[issueInput](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.AuthorizeIssue(ctx, c, q.Issue, ports.IssueRead)
-	case catalog.IssueLinks:
-		q, err := collabArgs[issueInput](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.IssueTaskLinks(ctx, c, q.Issue)
-	case catalog.IssueLink:
-		q, err := collabArgs[struct {
-			issueMutationInput
-			Root    ports.TaskID `json:"root_task_id"`
-			Purpose string       `json:"purpose"`
-			Primary bool         `json:"primary"`
-			Share   bool         `json:"share"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.LinkIssueTask(ctx, c, ports.LinkIssueTask{IssueMutation: q.mutation(), Root: q.Root, Purpose: q.Purpose, Primary: q.Primary, Share: q.Share})
-	case catalog.IssueTimeline:
-		q, err := collabArgs[struct {
-			issueInput
-			Cursor string          `json:"cursor"`
-			Limit  json.RawMessage `json:"limit"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		limit, err := collabInt(q.Limit)
-		if err != nil || limit > 100 {
-			return nil, contract.Error(ports.ErrUsage, nil)
-		}
-		return a.IssueTimeline(ctx, c, q.Issue, q.Cursor, int(limit))
-	case catalog.IssueDispatch:
-		q, err := collabArgs[struct {
-			issueMutationInput
-			Agents     []ports.TeamPlacement `json:"agents"`
-			Repository ports.RepoAlias       `json:"repo"`
-			Node       *ports.NodeID         `json:"node"`
-			Spec       json.RawMessage       `json:"spec"`
-			Purpose    string                `json:"purpose"`
-			Share      bool                  `json:"share"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		return a.QueueIssueDispatch(ctx, c, ports.QueueIssueDispatch{IssueMutation: q.mutation(), Agents: q.Agents, Repository: q.Repository, Node: q.Node, Spec: q.Spec, Purpose: q.Purpose, Share: q.Share})
-	case catalog.IssueDispatchGet:
-		q, err := collabArgs[struct {
-			issueInput
-			Dispatch ports.DispatchID `json:"dispatch_id"`
-		}](args)
-		if err != nil {
-			return nil, err
-		}
-		receipt, err := a.IssueDispatch(ctx, c, q.Issue, q.Dispatch)
-		if err != nil {
-			return nil, err
-		}
-		agents, err := a.IssueDispatchAgents(ctx, c, q.Issue, q.Dispatch)
-		return struct {
-			ports.DispatchReceipt
-			Agents []ports.BoundTeamAgent `json:"agents,omitempty"`
-		}{receipt, agents}, err
 	case catalog.TeamResourceSave:
 		q, err := collabArgs[struct {
 			requestInput
@@ -268,4 +160,16 @@ func collabInt(raw json.RawMessage) (int64, error) {
 		}
 	}
 	return strconv.ParseInt(s, 10, 64)
+}
+
+func issueDispatchDetails(ctx context.Context, a *application.Projects, c ports.Caller, issue ports.IssueID, dispatch ports.DispatchID) (any, error) {
+	receipt, err := a.IssueDispatch(ctx, c, issue, dispatch)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := a.IssueDispatchAgents(ctx, c, issue, dispatch)
+	return struct {
+		ports.DispatchReceipt
+		Agents []ports.BoundTeamAgent `json:"agents,omitempty"`
+	}{receipt, agents}, err
 }

@@ -26,6 +26,19 @@ PostgreSQL 共用存储实现和授权语义。仓库快照及预览操作见[�
   入口，轮询 `ReadyProjectDispatches` 后调用 `DispatchProjectIntent`。
   用户入口通过 `QueueIssueDispatch` 和 `IssueDispatch` 写入及查询意图。
 
+## 升级协作库
+
+协作 schema 版本 3 同时支持事项工作台、项目资源、团队工作流和触发器及
+VCS 台账。版本 1 或任一分支使用的版本 2 均需执行显式迁移。本机执行
+`ato project migrate --confirm`，控制端执行
+`ato cluster project-migrate --config <配置路径> --confirm`。迁移补齐缺失的表和索引，
+保留已有记录、请求回执、时间线游标以及控制端绑定，支持重复执行。
+
+本机使用既有的 `ATO_PROJECT_CONTROL_ID`，默认值为 `local`。同时启动 Workbench、
+资源和自动化时，自动化配置的 `control_id` 必须与同一个协作库的绑定一致。
+按正常方式为 `serve` 或 `mcp --stdio` 提供 `--automation-config` 启用自动化。
+手动排队的事项派发由项目 worker 消费，触发派发由自动化 worker 按规则重新鉴权并处理。
+
 ## 授权和分页
 
 工作区所有者有该工作区内的项目管理权。项目管理员可维护成员和事项分享，

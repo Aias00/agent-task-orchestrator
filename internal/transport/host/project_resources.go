@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/projectenv"
@@ -17,13 +16,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"golang.org/x/sys/unix"
 )
-
-func projectControlID() string {
-	if id := os.Getenv("ATO_PROJECT_CONTROL_ID"); id != "" {
-		return id
-	}
-	return "local"
-}
 
 func (s *Services) OpenProjectResources(ctx context.Context) error {
 	if s.Gateway.Backend.Resources != nil {
@@ -38,23 +30,21 @@ func (s *Services) OpenProjectResources(ctx context.Context) error {
 		}
 		return err
 	}
-	store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, projectControlID(), false)
-	if err != nil {
-		return err
+	if s.ProjectStore == nil {
+		if err := s.OpenProjects(ctx, LocalProjectControl(), auth.Config{}); err != nil {
+			return err
+		}
 	}
 	root, err := filepath.EvalSymlinks(s.Layout.StateRoot)
 	if err != nil {
-		_ = store.Close()
 		return err
 	}
 	node, err := projectNode(root)
 	if err != nil {
-		_ = store.Close()
 		return err
 	}
-	app := &application.Projects{Repository: store, ResourceAuth: s.Gateway.Backend.Authorizer, ResourceNode: node,
-		Tasks: application.NativeProjectTasks{Authorizer: s.Gateway.Backend.Authorizer, Backend: s.App}}
-	s.ProjectStore, s.Projects = store, app
+	app := s.Gateway.Backend.Projects
+	app.ResourceAuth, app.ResourceNode = s.Gateway.Backend.Authorizer, node
 	s.Gateway.Backend.Resources = app
 	return nil
 }
@@ -99,7 +89,7 @@ func (s *Services) InitProjectResources(ctx context.Context) (ports.Project, err
 	if s.App.NodeStore {
 		return ports.Project{}, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
-	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, projectControlID()); err != nil {
+	if err := sqlite.MigrateProjects(ctx, s.Layout.TasksDB, LocalProjectControl()); err != nil {
 		return ports.Project{}, err
 	}
 	if err := s.OpenProjectResources(ctx); err != nil {
@@ -110,5 +100,5 @@ func (s *Services) InitProjectResources(ctx context.Context) (ports.Project, err
 		repos = append(repos, alias)
 	}
 	slices.Sort(repos)
-	return s.Projects.DefaultLocalProject(ctx, auth.LocalCaller(), repos)
+	return s.Gateway.Backend.Projects.DefaultLocalProject(ctx, auth.LocalCaller(), repos)
 }
