@@ -21,9 +21,22 @@
 ## 交付边界与待验证
 
 - **Node 协议决策。** Go controller 与所有执行节点同批直升 v2。按用户决定撤出 v1 混部、字段等价、旧 RPC 和 v1/v2 差分。历史适配器、夹具和审查保留。历史任务、数据库、journal、产物及可证明的旧工作流重新准入继续交付。无原权威证据、代次或产物不符、可能已派发的记录由既有拒绝与对账路径处理。
-- **明确拒绝。** 集群 Recheck、Cleanup、Ask、SetReviewer 是本机维护命令的 authority 边界。集群方法、CLI 网关和 REST/MCP 入口各自的拒绝语义见 [操作矩阵](operation-matrix.json)。
+- **集群维护。** Recheck、Cleanup、Ask、SetReviewer 经 PG 命令队列派发到绑定的 Node v2 实例。权限、入口和回执见下节。
 - **行为验收。** 126 条矩阵记录全部 `not_run`。待授权后按 [C01–C18 场景索引](../../testdata/compat/integration/scenarios.json) 在隔离数据上验证历史合同、授权、输入、恢复、投递、检查、审阅、Git、父子代次、v2 协议拒绝、真实进程与沙箱。已导入的用例和索引仍列有端到端覆盖缺口。
 - **发行和主机切换。** G5 需验证版本注入、schema 5 drain、多库升级、旧 owner 退场、PG schema 5 同版回退预检及唯一 Observer。PG 5→1–4 无逆迁移契约。[发行与回退](operator/go-release.md)
+
+## 集群维护入口
+
+CLI 使用 `ato cluster <command> --config FILE --task-id TASK --request-id KEY`。REST 使用 `POST /api/v1/tasks/{task_id}/<path>` 和 `Idempotency-Key` 头。MCP 参数包含 `task_id` 和 `request_id`。
+
+| CLI 命令 | REST 路径末段 | MCP 工具 | 权限和参数 |
+| --- | --- | --- | --- |
+| `recheck` | `recheck` | `ato_recheck` | `maintain`，可选 `checks_only` 或 CLI `--checks-only` |
+| `cleanup` | `cleanup` | `ato_cleanup` | `maintain`，显式 `confirm: true` 或 CLI `--confirm` |
+| `ask` | `ask` | `ato_ask` | `control`，提供 `kind`、`question`，可选 `reason`、`continuation`、`purpose_ref` |
+| `set-reviewer` | `reviewer` | `ato_set_reviewer` | `maintain`，提供 `kind`，可选 `model`、`effort`，审阅组通过 `member_id` 选择现有成员 |
+
+操作需要目标仓库和节点授权。四项命令支持独立任务。以父任务 ID 发起 `recheck` 时，DAG 调度器在冻结的最终验收节点和代次上重新排队。请求成功时先返回命令 ID。同一调用方可以用相同键和参数查询命令回执，也可以通过任务状态查看命令历史。Ask 在问题写入后可通过 `inbox` 查看，答复仍需要人工权限。
 
 ## 条件后置
 

@@ -197,3 +197,14 @@ func ReadFrozenReviewer(doc ports.JSONDocument, expected ports.SHA256) (*ports.R
 	out.Document = append(ports.JSONDocument(nil), doc...)
 	return out, nil
 }
+
+// NormalizeReviewerOverride validates a proposed config while retaining
+// the frozen design document references.
+func NormalizeReviewerOverride(doc ports.JSONDocument) (*ports.ReviewerConfig, error) {
+	value, err := parse(doc, ports.ErrInvalidSpec)
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := normalizeReviewer(value, true, nil)
+	return out, err
+}

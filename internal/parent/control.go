@@ -127,6 +127,7 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 }
 
 type Control struct {
+	ChecksOnly bool
 	Fence      ports.ParentFence
 	Command    ports.CommandID // Durable cluster command; blank for local controls.
 	Kind       ports.CommandKind
@@ -186,6 +187,13 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 		}
 	}
 	switch ctl.Kind {
+	case ports.CommandRecheck:
+		if name != Final {
+			return contract.Error(ports.ErrParentTaskControl, &c.snapshot.Task.ID)
+		}
+		if err := e.recheckFinal(ctx, c, ctl.ChecksOnly); err != nil {
+			return err
+		}
 	case ports.CommandResume:
 		if err := e.resume(ctx, c, name); err != nil {
 			return err
@@ -392,6 +400,13 @@ func (e *Engine) RecheckFinalLocal(ctx context.Context, id ports.TaskID, checksO
 	if err != nil {
 		return err
 	}
+	if err := e.recheckFinal(ctx, c, checksOnly); err != nil {
+		return err
+	}
+	return c.save(ctx, e.Authority, false)
+}
+
+func (e *Engine) recheckFinal(ctx context.Context, c *checkpoint, checksOnly bool) error {
 	ch := c.snapshot.Final
 	if c.snapshot.Stop || ch.RunID == nil || ch.Manifest == nil || occupies(ch.State) || c.snapshot.Status == "notifying" {
 		return contract.Error(ports.ErrNotResumable, &ch.Task.ID)
@@ -430,5 +445,5 @@ func (e *Engine) RecheckFinalLocal(ctx context.Context, id ports.TaskID, checksO
 	_ = c.state.Set("notification", nil)
 	c.set(Final, "retry_pending", "")
 	c.status("queued", nil)
-	return c.save(ctx, e.Authority, false)
+	return nil
 }

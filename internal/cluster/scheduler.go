@@ -78,7 +78,7 @@ func (s *Scheduler) Tick(ctx context.Context) (bool, error) {
 	if err != nil || command == nil || command.State != ports.CommandPending {
 		return true, err
 	}
-	if (command.Kind == ports.CommandSubmit || command.Kind == ports.CommandResume) && snapshot.Execution.Policy != ports.ObserverOnly {
+	if command.Kind.LaunchesStandalone() && snapshot.Execution.Policy != ports.ObserverOnly {
 		fault := ports.ErrRuntimeHandoverIncompatible
 		return true, s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: *l, Fault: &fault})
 	}
@@ -99,6 +99,16 @@ func (s *Scheduler) dispatch(ctx context.Context, l ports.TaskLease, t ports.Clu
 	out, err := s.Nodes.Apply(c, t.Placement.Node, ports.LeaseCommand{Lease: l, Command: cmd.ID, Node: t.Placement.Node, Version: cmd.Version})
 	cancel()
 	if err != nil {
+		if cmd.Kind.StandaloneMaintenance() {
+			pending, readErr := s.Authority.PendingCommand(ctx, l.TaskID)
+			if readErr != nil {
+				return readErr
+			}
+			if pending == nil || pending.ID != cmd.ID {
+				// A lost reply can follow a committed node settlement.
+				return nil
+			}
+		}
 		fault := errorCode(err)
 		return s.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Fault: &fault})
 	}

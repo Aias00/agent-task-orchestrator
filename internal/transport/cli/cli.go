@@ -380,7 +380,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	svc := &http.Service{
 		Config:  cfg,
 		Gateway: opts.Gateway,
-		Ops:     catalog.LocalOperations,
+		Ops:     catalog.NetworkOperations(ports.LocalAuthority),
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()

@@ -172,9 +172,9 @@ func (r *Requests) FinishRequest(ctx context.Context, i ports.RequestIntent, res
 	return
 }
 
-// CompletedNodeControl observes the original host receipt without reopening a
-// command. The command ID comes from the node journal's fenced reconciliation.
-func (r *Requests) CompletedNodeControl(ctx context.Context, op ports.Operation, id ports.CommandID, task ports.TaskID) (doc ports.JSONDocument, err error) {
+// ObserveNodeControl distinguishes an absent host intent from an unresolved
+// effect. The command ID comes from the node journal's fenced reconciliation.
+func (r *Requests) ObserveNodeControl(ctx context.Context, op ports.Operation, id ports.CommandID, task ports.TaskID) (doc ports.JSONDocument, exists bool, err error) {
 	err = r.read(ctx, func(tx *sql.Tx) error {
 		var operation ports.Operation
 		var taskID *ports.TaskID
@@ -190,6 +190,7 @@ func (r *Requests) CompletedNodeControl(ctx context.Context, op ports.Operation,
 		if operation != op || taskID == nil || *taskID != task {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		exists = true
 		if state == "unresolved" {
 			return nil
 		}

@@ -15,7 +15,7 @@ import (
 // Call executes one catalog operation for a caller with shallow-validated arguments.
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) envelope.Result {
 	meta, ok := catalog.LocalOperations[op]
-	if !ok {
+	if !ok || ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
 	}
 	validateArgs := validate.Arguments
@@ -274,10 +274,38 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				Commit:   ports.GitOID(args["commit"].(string)),
 			})
 		})
+	case ports.OpRecheck, ports.OpCleanup, ports.OpAsk, ports.OpSetReviewer:
+		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
+			m := mutationFromArgs(args)
+			id := m.Target.TaskID
+			switch op {
+			case ports.OpRecheck:
+				checksOnly, _ := args["checks_only"].(bool)
+				return c.Recheck(ctx, caller, ports.RecheckRequest{TaskID: id, Key: m.Key, ChecksOnly: checksOnly})
+			case ports.OpCleanup:
+				return c.Cleanup(ctx, caller, ports.CleanupRequest{TaskID: id, Key: m.Key, Confirm: args["confirm"] == true})
+			case ports.OpSetReviewer:
+				return c.SetReviewer(ctx, caller, ports.ReviewerRequest{TaskID: id, Key: m.Key, MemberID: argString(args, "member_id"),
+					Evidence: argString(args, "evidence"), Agent: ports.AgentSelection{
+						Kind: ports.ProviderKind(args["kind"].(string)), Model: argString(args, "model"), Effort: argString(args, "effort")}})
+			default:
+				reason, _ := args["reason"].(string)
+				q, err := c.Ask(ctx, caller, ports.AskRequest{TaskID: id, Key: m.Key, Kind: args["kind"].(string),
+					Question: args["question"].(string), Reason: reason, Continuation: argString(args, "continuation"), PurposeRef: argString(args, "purpose_ref")})
+				return map[string]any{"request_id": q.ID, "task_id": q.TaskID, "state": q.State, "command_id": q.Command, "run_id": q.RunID}, err
+			}
+		})
 	default:
 		_ = meta
 		return nil, &ports.APIError{Code: ports.ErrNotFound}
 	}
+}
+
+func argString(args map[string]any, k string) *string {
+	if value, ok := args[k].(string); ok {
+		return &value
+	}
+	return nil
 }
 
 func missing(name string) error {

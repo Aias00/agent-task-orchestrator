@@ -125,8 +125,12 @@ func (s *Local) OpenQuestion(ctx context.Context, q ports.Question, notice *port
 		if _, e = s.event(ctx, tx, q.TaskID, q.RunID, "question_opened", map[string]any{"request_id": q.ID, "kind": q.Kind}); e != nil {
 			return e
 		}
+		answerCommand := "ato answer"
+		if t.Origin.Kind == "cluster" || t.Origin.Kind == "cluster_host_git" {
+			answerCommand = "ato cluster answer"
+		}
 		if e = affectedRow(tx, ctx, ports.ErrStopped, `UPDATE tasks SET status='waiting_input',reason='NEEDS_INPUT',next_step=?,
-			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via ato answer.", now, q.TaskID, t.Revision); e != nil {
+			revision=revision+1,updated_at=? WHERE id=? AND revision=? AND stop_requested=0`, "Answer "+string(q.ID)+" via "+answerCommand+".", now, q.TaskID, t.Revision); e != nil {
 			return e
 		}
 		if t.Origin.Kind == "codex" && t.Origin.SessionID != nil && *t.Origin.SessionID != "" {
