@@ -889,14 +889,6 @@ func (q *LocalQueries) Health(ctx context.Context, c ports.Caller) (ports.Health
 	return ports.HealthView{Authority: ports.LocalAuthority, Schema: ptr(ports.LocalSchemaVersion), Database: "sqlite", Status: "ready"}, nil
 }
 
-func latestRun(ctx context.Context, rows ports.TaskRows, id ports.TaskID) (*ports.RunRecord, error) {
-	runs, err := rows.Runs(ctx, id)
-	if err != nil || len(runs) == 0 {
-		return nil, err
-	}
-	return &runs[0], nil
-}
-
 func runID(r *ports.RunRecord) *ports.RunID {
 	if r == nil {
 		return nil

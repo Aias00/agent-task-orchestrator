@@ -31,14 +31,12 @@ func (a *Local) Stop(ctx context.Context, c ports.Caller, m ports.Mutation) (por
 	}
 	var run *ports.RunID
 	preflight := func(ctx context.Context) error {
-		r, err := latestRun(ctx, a.Rows, t.Summary.Task.ID)
-		if r != nil {
-			run = &r.Binding.RunID
-		}
+		var err error
+		run, err = a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
 		return err
 	}
 	return perform(call, a, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
-		return a.Stopper.Stop(ctx, ports.StopRequest{TaskID: t.Summary.Task.ID, ExpectedRun: run})
+		return a.Stopper.Stop(ctx, ports.StopRequest{TaskID: t.Summary.Task.ID, ExpectedRun: run, RequireExpectedRun: true})
 	}, nil, decodeControl(t.Summary.Task))
 }
 
@@ -98,13 +96,9 @@ func (a *Local) Ask(ctx context.Context, c ports.Caller, req ports.AskRequest) (
 		strings.TrimSpace(req.Kind) == "" || len(req.Kind) > 128 || len(req.Reason) > 8192 {
 		return out, api(ports.ErrUsage)
 	}
-	r, err := latestRun(call, a.Rows, t.Summary.Task.ID)
+	run, err := a.Rows.ActiveRunID(call, t.Summary.Task.ID)
 	if err != nil {
 		return out, err
-	}
-	var run *ports.RunID
-	if r != nil {
-		run = &r.Binding.RunID
 	}
 	return a.Control.OpenQuestion(call, ports.Question{
 		TaskID: t.Summary.Task.ID, RunID: run, Kind: req.Kind, Text: req.Question, Reason: req.Reason,

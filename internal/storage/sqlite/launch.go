@@ -84,38 +84,6 @@ type storedLaunch struct {
 	Request  *runRequest           `json:"request"`
 }
 
-func readLaunch(ctx context.Context, tx *sql.Tx, r ports.RunRecord) (*storedLaunch, ports.LaunchReceipt, bool, error) {
-	var receipt ports.LaunchReceipt
-	var raw string
-	b := r.Binding
-	err := tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_launch_reserved' ORDER BY id DESC LIMIT 1`,
-		b.Task.ID, b.RunID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, receipt, false, nil
-	}
-	if err != nil {
-		return nil, receipt, false, err
-	}
-	i, err := record.Decode[storedLaunch](raw)
-	if err != nil {
-		return nil, receipt, false, err
-	}
-	var claimed bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE task_id=? AND run_id=? AND kind='runtime_run_owner')`,
-		b.Task.ID, b.RunID).Scan(&claimed); err != nil {
-		return nil, receipt, false, err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_launch_settled' ORDER BY id DESC LIMIT 1`,
-		b.Task.ID, b.RunID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return &i, receipt, claimed, nil
-	}
-	if err == nil {
-		receipt, err = record.Decode[ports.LaunchReceipt](raw)
-	}
-	return &i, receipt, claimed, err
-}
-
 func launchEvidence(i ports.LaunchIntent) (storedLaunch, error) {
 	request, err := requestBinding(i.Run.Task.ID, i.Request)
 	return storedLaunch{i.Token, i.Spec, i.Launcher, i.Run.Owner, i.Run.OwnerEpoch, request}, err

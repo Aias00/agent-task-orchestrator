@@ -27,6 +27,7 @@ type TaskRecord struct {
 type TaskRows interface {
 	Task(context.Context, TaskID) (TaskRecord, error)
 	Tasks(context.Context, *RepoKey) ([]TaskRecord, error)
+	ActiveRunID(context.Context, TaskID) (*RunID, error)
 	Run(context.Context, RunID) (RunRecord, error)
 	Runs(context.Context, TaskID) ([]RunRecord, error)
 	Events(context.Context, TaskID, *EventID, int) ([]Event, error)

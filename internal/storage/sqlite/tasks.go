@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -155,6 +154,13 @@ func (s *Local) Tasks(ctx context.Context, repo *ports.RepoKey) (out []ports.Tas
 	return
 }
 
+func (s *Local) ActiveRunID(ctx context.Context, id ports.TaskID) (run *ports.RunID, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT active_run_id FROM tasks WHERE id=?", id).Scan(&run)
+	})
+	return
+}
+
 const runColumns = `id,kind,phase,pid,pid_identity,child_pid,child_pid_identity,outcome,error_code,created_at,settled_at,timeout_seconds`
 
 func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
@@ -206,29 +212,6 @@ func (s *Local) run(ctx context.Context, tx *sql.Tx, t taskRow, id ports.RunID) 
 	return r, err
 }
 
-func readRunEvidence(ctx context.Context, tx *sql.Tx, r *ports.RunRecord) error {
-	var raw string
-	err := tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_prepared' ORDER BY id DESC LIMIT 1`,
-		r.Binding.Task.ID, r.Binding.RunID).Scan(&raw)
-	if err == nil {
-		mode, e := record.Decode[ports.RunPreparationMode](raw)
-		if e != nil {
-			return e
-		}
-		r.Preparation = &mode
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	intent, receipt, claimed, err := readLaunch(ctx, tx, *r)
-	if intent != nil {
-		b := r.Binding
-		b.Owner, b.OwnerEpoch = intent.Owner, intent.Epoch
-		r.Launch = &ports.LaunchObservation{Intent: ports.LaunchIntent{Run: b, Spec: intent.Spec, Token: intent.Token, Launcher: intent.Launcher},
-			Receipt: receipt, Claimed: claimed}
-	}
-	return err
-}
-
 func (s *Local) Run(ctx context.Context, id ports.RunID) (out ports.RunRecord, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		var taskID ports.TaskID
@@ -255,8 +238,8 @@ func (s *Local) Runs(ctx context.Context, id ports.TaskID) (out []ports.RunRecor
 		if e != nil {
 			return e
 		}
-		for i := range runs {
-			if e := readRunEvidence(ctx, tx, &runs[i]); e != nil {
+		if len(runs) > 0 {
+			if e := readRunListEvidence(ctx, tx, id, runs); e != nil {
 				return e
 			}
 		}
