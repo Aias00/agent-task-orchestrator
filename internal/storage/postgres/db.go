@@ -124,14 +124,10 @@ func (s *Store) tx(ctx context.Context, readOnly, check bool, fn func(pgx.Tx) er
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
-	for _, set := range []string{
-		"SET LOCAL lock_timeout='5s'",
-		"SET LOCAL statement_timeout='15s'",
-		"SET LOCAL idle_in_transaction_session_timeout='180s'",
-	} {
-		if _, err = tx.Exec(ctx, set); err != nil {
-			return mapError(err)
-		}
+	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout='5s';
+		SET LOCAL statement_timeout='15s';
+		SET LOCAL idle_in_transaction_session_timeout='180s'`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		return mapError(err)
 	}
 	if check {
 		if !readOnly {

@@ -37,9 +37,8 @@ func Transport(ctx context.Context, fallback string) string {
 func journalContext(ctx context.Context, principal ports.PrincipalID) (context.Context, context.CancelFunc) {
 	limit := 100 * time.Millisecond
 	if principal != "" {
-		// Leave room for the authenticated attempt to get through SQLite's
-		// 500 ms busy wait and commit its audit record.
-		limit = time.Second
+		// Allow for SQLite writer contention and remote PostgreSQL round trips.
+		limit = 5 * time.Second
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), limit)
 }

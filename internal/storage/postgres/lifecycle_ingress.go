@@ -45,27 +45,27 @@ func (s *Store) StartIngress(ctx context.Context, a ports.IngressAttempt) error 
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(817263024, $1)", bucket); err != nil {
 			return err
 		}
-		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ato_cluster.lifecycle_ingress WHERE principal=$1 AND authority=$2
-			AND started>=clock_timestamp()-interval '1 minute'`, a.Principal, a.Authority).Scan(&count); err != nil {
-			return err
-		}
-		if count >= limit {
-			return record.Error(ports.ErrBusy)
-		}
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$1`, attributed).Scan(&count); err != nil {
-			return err
-		}
-		if count >= retained {
-			if err := changed(ctx, tx, ports.ErrBusy, `DELETE FROM ato_cluster.lifecycle_ingress WHERE seq=(
-				SELECT seq FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$1 AND finished IS NOT NULL ORDER BY seq LIMIT 1
-			)`, attributed); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO ato_cluster.lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome)
-			VALUES($1,$2,$3,$4,$5,$6,'pending')`, a.ID, a.Transport, a.Operation, a.Principal, a.Authority, a.Repository)
-		return err
+		// Take the admission snapshot after the lock wait so it includes the
+		// preceding writer's commit. A full bucket needs a successful eviction.
+		return changed(ctx, tx, ports.ErrBusy, `WITH quota AS (
+			SELECT count(*) < $7 AS within_quota FROM ato_cluster.lifecycle_ingress
+			WHERE principal=$4 AND authority=$5 AND started>=clock_timestamp()-interval '1 minute'
+		), admission AS (
+			SELECT within_quota, CASE WHEN within_quota THEN (
+				SELECT count(*) FROM ato_cluster.lifecycle_ingress WHERE (principal <> '')=$9
+			) >= $8 ELSE false END AS bucket_full FROM quota
+		), evicted AS (
+			DELETE FROM ato_cluster.lifecycle_ingress WHERE seq=(
+				SELECT seq FROM ato_cluster.lifecycle_ingress
+				WHERE (principal <> '')=$9 AND finished IS NOT NULL
+				  AND (SELECT within_quota AND bucket_full FROM admission)
+				ORDER BY seq LIMIT 1
+			) RETURNING seq
+		)
+		INSERT INTO ato_cluster.lifecycle_ingress(id,transport,operation,principal,authority,repo,outcome)
+		SELECT $1,$2,$3,$4,$5,$6,'pending' FROM admission
+		WHERE within_quota AND (NOT bucket_full OR EXISTS (SELECT 1 FROM evicted))`,
+			a.ID, a.Transport, a.Operation, a.Principal, a.Authority, a.Repository, limit, retained, attributed)
 	})
 }
 
