@@ -61,6 +61,15 @@ report `PROVIDER_EXECUTABLE_MISMATCH`. Failed capability probes report
 `PROVIDER_PROBE_FAILED` or `PROVIDER_PROBE_TIMEOUT`. Probes send no task prompt.
 Authentication failures are reported by the selected provider during execution.
 
+Codex batch loop-guard and provider-turn interruptions are recorded as typed
+termination diagnostics. The task remains `EXECUTION_UNKNOWN` because a
+submitted turn does not prove whether a tool side effect completed. Inspect
+the `worker_finished` and `worker_failure_evidence` trace entries for the
+redacted termination reason, runtime, and bounded stdout/stderr context.
+Retries are not marked safe unless the adapter includes an explicit
+no-side-effect witness. Ordinary malformed output continues to report
+`INVALID_PROTOCOL`.
+
 DSH requires explicit CLI and Node paths, a compatible package fingerprint, a
 configured model and credential, and a verified sandbox mode. See
 [DSH worker setup](zh/dsh-worker.md).

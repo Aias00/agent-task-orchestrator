@@ -200,6 +200,8 @@ const (
 	ErrRuntimeHandoverIncompatible ErrorCode = "RUNTIME_HANDOVER_INCOMPATIBLE"
 	ErrRuntimeDraining             ErrorCode = "RUNTIME_DRAINING"
 	ErrExecutionUnknown            ErrorCode = "EXECUTION_UNKNOWN"
+	ErrWorkerLoopDetected          ErrorCode = "WORKER_LOOP_DETECTED"
+	ErrProviderTurnInterrupted     ErrorCode = "PROVIDER_TURN_INTERRUPTED"
 	ErrInputDeliveryUnknown        ErrorCode = "INPUT_DELIVERY_UNKNOWN"
 	ErrCodexAppUnsupported         ErrorCode = "CODEX_APP_UNSUPPORTED"
 	ErrBusy                        ErrorCode = "BUSY"

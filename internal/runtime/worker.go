@@ -22,6 +22,7 @@ type workerDecision struct {
 	retry          bool
 	retryAfter     time.Duration
 	evidence       *failureEvidence
+	diagnostic     *ports.WorkerTerminationDiagnostic
 	changedProduct ports.ProductID
 }
 
@@ -51,6 +52,14 @@ func classifyWorker(w ports.WorkerResult, runErr error, launched bool) workerDec
 	}
 	_ = json.Unmarshal(w.Metadata, &metadata)
 	f := metadata.Failure
+	if w.Termination != nil {
+		d := workerDecision{reason: ports.ErrExecutionUnknown, effect: ports.EffectUnknown, diagnostic: w.Termination, evidence: f}
+		if w.Termination.NoSideEffect && w.Termination.Execution == "none" && w.Termination.SideEffects == "none" {
+			d.reason = w.Termination.Code
+			d.effect = ports.EffectNotIssued
+		}
+		return d
+	}
 	if f != nil && f.Phase == "pre_execution" && f.Execution == "none" && f.SideEffects == "none" {
 		reason := f.Code
 		if reason == "" {
@@ -245,6 +254,9 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	receipt := map[string]any{"attempt": r.binding.Attempt, "status": result.Status, "dispatch_id": intent.Ref.ID,
 		"reported": result.Reported, "failure_code": result.FailureCode, "exit_code": result.ExitCode}
+	if result.Termination != nil {
+		receipt["diagnostic"] = result.Termination
+	}
 	if decision.effect == ports.EffectApplied && result.Reported {
 		r.workerDispatch = intent.Ref
 		var suggestions []string
@@ -305,6 +317,10 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 	if d.evidence != nil {
 		f = *d.evidence
 	}
+	if d.diagnostic != nil {
+		f.Source, f.Code, f.Category = d.diagnostic.Source, d.diagnostic.Code, "termination"
+		f.Phase, f.Execution, f.SideEffects = "submitted", d.diagnostic.Execution, d.diagnostic.SideEffects
+	}
 	if d.effect == ports.EffectNotIssued {
 		f.Phase, f.Execution, f.SideEffects = "pre_execution", "none", "none"
 	}
@@ -333,23 +349,27 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 	detail := r.preExecutionDiagnostic(d, result)
 	return r.event(ctx, "worker_failure_evidence", struct {
 		failureEvidence
-		Provider    ports.ProviderKind    `json:"provider"`
-		Runtime     ports.WorkerTransport `json:"runtime"`
-		Fingerprint ports.SHA256          `json:"fingerprint"`
-		Attempt     ports.Attempt         `json:"attempt"`
-		Dispatch    ports.EventID         `json:"dispatch_id"`
-		SafeToRetry bool                  `json:"safe_to_retry"`
-		Detail      string                `json:"detail,omitempty"`
-		Cause       ports.FailureCause    `json:"failure_cause,omitempty"`
-		Binding     ports.SHA256          `json:"failure_binding_sha256,omitempty"`
-	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, detail, cause, binding})
+		Provider    ports.ProviderKind                 `json:"provider"`
+		Runtime     ports.WorkerTransport              `json:"runtime"`
+		Fingerprint ports.SHA256                       `json:"fingerprint"`
+		Attempt     ports.Attempt                      `json:"attempt"`
+		Dispatch    ports.EventID                      `json:"dispatch_id"`
+		SafeToRetry bool                               `json:"safe_to_retry"`
+		Detail      string                             `json:"detail,omitempty"`
+		Cause       ports.FailureCause                 `json:"failure_cause,omitempty"`
+		Binding     ports.SHA256                       `json:"failure_binding_sha256,omitempty"`
+		Diagnostic  *ports.WorkerTerminationDiagnostic `json:"diagnostic,omitempty"`
+	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, detail, cause, binding, d.diagnostic})
 }
 
 func (r *execution) preExecutionDiagnostic(d workerDecision, result ports.WorkerResult) string {
-	if d.effect != ports.EffectNotIssued {
-		return ""
+	if d.diagnostic != nil {
+		return r.text(d.diagnostic.Reason, 2000)
 	}
-	return r.text(result.PreExecutionDiagnostic, 2000)
+	if d.effect == ports.EffectNotIssued {
+		return r.text(result.PreExecutionDiagnostic, 2000)
+	}
+	return ""
 }
 
 func (r *execution) resolveWorker(ctx context.Context, intent ports.DispatchIntent, state ports.EffectState, reason *ports.ErrorCode) error {

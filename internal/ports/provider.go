@@ -50,6 +50,7 @@ const (
 )
 
 type WorkerResult struct {
+	Termination           *WorkerTerminationDiagnostic
 	FailureCause          FailureCause // Normalized from the adapter's terminal evidence.
 	FailureBinding        SHA256       // Digest of the witnessed provider and model selection.
 	Quota                 *ProviderQuota
@@ -68,6 +69,23 @@ type WorkerResult struct {
 	BlockerDetails        *WorkerBlockerDetails
 
 	PreExecutionDiagnostic string // Adapter-authored public text, independent of worker output.
+}
+
+// WorkerTerminationDiagnostic records an adapter-witnessed provider/runtime
+// termination. It is deliberately separate from ordinary worker prose so the
+// runtime can keep execution safety unknown unless an adapter proves that no
+// side effect was issued.
+type WorkerTerminationDiagnostic struct {
+	Code         ErrorCode       `json:"code"`
+	Reason       string          `json:"reason"`
+	Source       string          `json:"source"`
+	Runtime      WorkerTransport `json:"runtime"`
+	Execution    string          `json:"execution"`
+	SideEffects  string          `json:"side_effects"`
+	ExitCode     *int            `json:"exit_code,omitempty"`
+	Stdout       string          `json:"stdout,omitempty"`
+	Stderr       string          `json:"stderr,omitempty"`
+	NoSideEffect bool            `json:"no_side_effect,omitempty"`
 }
 
 type FailureCause string

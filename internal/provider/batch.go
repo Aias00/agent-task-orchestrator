@@ -183,6 +183,20 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	if leaked {
 		return workerFailure(status, "SECRET_IN_WORKER_OUTPUT", "Worker result contained a credential.", result.ExitCode), nil
 	}
+	if kind == ports.ProviderCodex {
+		if termination := codexTerminationDiagnostic(Redact(payload, secrets), stdout, stderr, req.Agent.Transport); termination != nil {
+			termination.ExitCode = result.ExitCode
+			out := workerFailure(status, termination.Code, termination.Reason, result.ExitCode)
+			out.Termination = termination
+			out.Metadata = jsonData(map[string]any{
+				"termination": termination,
+				"runtime":     req.Agent.Transport,
+				"stdout":      termination.Stdout,
+				"stderr":      termination.Stderr,
+			})
+			return out, nil
+		}
+	}
 	var auth string
 	if code == processError && authLine.MatchString(diagnostic) {
 		auth = "stderr"
@@ -246,6 +260,64 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	}
 	out.ExitCode, out.Metadata = result.ExitCode, metadata
 	return out, nil
+}
+
+// codexTerminationDiagnostic accepts only the provider/runtime's stable
+// termination prefixes. Ordinary worker prose that happens to mention tools
+// or interruptions remains an INVALID_PROTOCOL result.
+func codexTerminationDiagnostic(payload, stdout, stderr []byte, runtime ports.WorkerTransport) *ports.WorkerTerminationDiagnostic {
+	for _, raw := range [][]byte{payload, stderr} {
+		for _, line := range bytes.Split(raw, []byte("\n")) {
+			if diagnostic := codexTerminationLine(string(line), runtime); diagnostic != nil {
+				diagnostic.Stdout, diagnostic.Stderr = boundedTermination(string(stdout)), boundedTermination(string(stderr))
+				return diagnostic
+			}
+		}
+	}
+	for _, line := range bytes.Split(stdout, []byte("\n")) {
+		if diagnostic := codexTerminationLine(string(line), runtime); diagnostic != nil {
+			diagnostic.Stdout, diagnostic.Stderr = boundedTermination(string(stdout)), boundedTermination(string(stderr))
+			return diagnostic
+		}
+	}
+	return nil
+}
+
+func codexTerminationLine(value string, runtime ports.WorkerTransport) *ports.WorkerTerminationDiagnostic {
+	text := strings.TrimSpace(value)
+	lower := strings.ToLower(text)
+	code := ports.ErrorCode("")
+	switch {
+	case strings.HasPrefix(lower, "worker terminated by loop guard:") &&
+		(strings.Contains(lower, "write_stdin") || strings.Contains(lower, "repeated tool call")):
+		code = ports.ErrWorkerLoopDetected
+	case strings.HasPrefix(lower, "worker terminated after repeated tool call:") && strings.Contains(lower, "write_stdin"):
+		code = ports.ErrWorkerLoopDetected
+	case strings.HasPrefix(lower, "worker loop detected:") &&
+		(strings.Contains(lower, "write_stdin") || strings.Contains(lower, "repeated tool call")):
+		code = ports.ErrWorkerLoopDetected
+	case strings.HasPrefix(lower, "loop detected:") && strings.Contains(lower, "write_stdin"):
+		code = ports.ErrWorkerLoopDetected
+	case strings.HasPrefix(lower, "provider turn interrupted:"):
+		code = ports.ErrProviderTurnInterrupted
+	case strings.HasPrefix(lower, "turn interrupted by provider:"):
+		code = ports.ErrProviderTurnInterrupted
+	}
+	if code == "" {
+		return nil
+	}
+	return &ports.WorkerTerminationDiagnostic{
+		Code: code, Reason: boundedTermination(text), Source: "codex_batch", Runtime: runtime,
+		Execution: "unknown", SideEffects: "unknown",
+	}
+}
+
+func boundedTermination(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 2048 {
+		return value[:2048]
+	}
+	return value
 }
 
 func redactLines(data []byte, secrets []string) []byte {
