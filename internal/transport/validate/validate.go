@@ -9,6 +9,8 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -184,6 +186,35 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		optionalTask(out, "parent_task_id")
 		optionalTask(out, "cursor")
 		optionalIntRange(out, "limit", 1, 100)
+	case ports.OpTaskSurface:
+		if _, err := requireTask(out, "task_id"); err != nil {
+			return nil, err
+		}
+		if _, ok := out["child_task_id"]; ok {
+			if _, err := requireTask(out, "child_task_id"); err != nil {
+				return nil, err
+			}
+		}
+		if v, ok := out["details"]; ok {
+			if _, valid := v.(bool); !valid {
+				return nil, usage()
+			}
+		}
+		if _, ok := out["cursor"]; ok {
+			if _, err := requireIntRange(out, "cursor", 0, math.MaxInt64); err != nil {
+				return nil, err
+			}
+		}
+		for key := range out {
+			switch key {
+			case "task_id", "child_task_id", "details", "cursor":
+			default:
+				return nil, usage()
+			}
+		}
+		if _, paging := out["cursor"]; paging && out["details"] != true {
+			return nil, usage()
+		}
 	case ports.OpStatus:
 		if _, err := requireTask(out, "task_id"); err != nil {
 			return nil, err
@@ -318,6 +349,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		_, runPresent := out["run_id"]
 		_, genPresent := out["generation"]
 		_, inputPresent := out["input_sha256"]
+		if note, present := out["evidence"]; present {
+			text, ok := note.(string)
+			if !ok || len(text) > 8192 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+				return nil, usage()
+			}
+		}
 		if productPresent || runPresent || genPresent || inputPresent {
 			reference, ok := out["product_id"].(string)
 			if !ok || !product.MatchString(reference) {
@@ -379,8 +416,10 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
-		"foreground":      op == ports.OpSubmit || op == ports.OpResume,
-		"local_repo_path": localCLI && op == ports.OpList,
+		"details":          op == ports.OpTaskSurface,
+		"expected_binding": op == ports.OpResume,
+		"foreground":       op == ports.OpSubmit || op == ports.OpResume,
+		"local_repo_path":  localCLI && op == ports.OpList,
 	}
 	return common[field]
 }

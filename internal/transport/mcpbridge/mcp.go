@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -45,13 +46,14 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
 	for op, meta := range catalog.LocalOperations {
-		if meta.MCPTool == "" || !principal.HasScope(op) {
+		_, collaboration := catalog.WorkbenchFields[op]
+		if meta.MCPTool == "" || !principal.HasScope(op) || collaboration && gw.Backend.Projects == nil {
 			continue
 		}
 		tool := &mcpsdk.Tool{
 			Name:        meta.MCPTool,
 			Description: meta.Description,
-			InputSchema: &jsonschema.Schema{Type: "object"},
+			InputSchema: operationSchema(op),
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
 				DestructiveHint: &meta.Mutation,
@@ -78,6 +80,30 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		})
 	}
 	return srv
+}
+
+func operationSchema(op ports.Operation) *jsonschema.Schema {
+	schema := &jsonschema.Schema{Type: "object"}
+	fields, ok := catalog.WorkbenchFields[op]
+	if !ok {
+		return schema
+	}
+	schema.Properties = map[string]*jsonschema.Schema{}
+	for _, field := range strings.Fields(fields) {
+		kind := "string"
+		switch field {
+		case "items", "mentions", "attachments", "repositories", "selected":
+			kind = "array"
+		case "active", "primary", "share", "dispatch", "include_snoozed":
+			kind = "boolean"
+		case "revision", "limit":
+			kind = "integer"
+		case "arguments", "patch", "draft", "template", "view", "spec":
+			kind = "object"
+		}
+		schema.Properties[field] = &jsonschema.Schema{Type: kind}
+	}
+	return schema
 }
 
 func mustMarshal(v any) []byte {
