@@ -1,5 +1,7 @@
 import { CircleDot, MoveRight } from 'lucide-react';
 import { phaseInfo, type Card } from '@/board-model';
+import { responsibleLabel } from '@/board-data';
+import { useDisplay } from '@/display-store';
 import { cn } from '@/lib/utils';
 
 interface IssueGridProps {
@@ -20,7 +22,12 @@ export function PhaseBadge({ phase }: { phase: string }) {
 
 export function IssueGrid({ card, onPeek, list }: IssueGridProps) {
    const title = card.kind === 'final' ? '最终验收 · ' + card.title : card.title;
-   const project = card.project_id;
+   const properties = useDisplay((state) => state.properties);
+   const fields = [
+      properties.includes('project') && card.project_id,
+      properties.includes('node') && card.node,
+      properties.includes('responsible') && card.responsible && responsibleLabel(card.responsible),
+   ].filter(Boolean);
    const waiting = card.waiting_for?.map((edge) => edge.upstream_key || edge.upstream_task_id).filter(Boolean).join('、');
    return (
       <button type="button" aria-haspopup="dialog" aria-label={'预览 ' + title}
@@ -30,15 +37,13 @@ export function IssueGrid({ card, onPeek, list }: IssueGridProps) {
             list ? 'border-b px-4 py-2 flex items-center gap-3' : 'p-3 bg-background rounded-md shadow-xs border border-border/70',
          )}>
          <span className={cn('flex items-center gap-2 justify-between', list ? 'shrink-0' : 'mb-2')}>
-            <span className="max-w-36 truncate text-xs text-muted-foreground font-medium">{card.task_id}</span>
+            {properties.includes('id') && <span className="max-w-36 truncate text-xs text-muted-foreground font-medium">{card.task_id}</span>}
             <PhaseBadge phase={card.display_phase} />
          </span>
          <span className={cn('min-w-0 text-sm font-semibold', list ? 'flex-1 truncate' : 'block line-clamp-2')}>{title}</span>
-         {project && (
-            <span className={cn('inline-flex max-w-full text-xs text-muted-foreground border rounded px-1.5 py-0.5', list ? 'hidden md:inline-flex' : 'mt-2')}>
-               <span className="truncate">{project}</span>
-            </span>
-         )}
+         {fields.length > 0 && <span className={cn('truncate text-xs text-muted-foreground', list ? 'hidden md:inline' : 'mt-2 block')}>
+            {fields.join(' · ')}
+         </span>}
          {waiting && <span className="block truncate text-xs text-muted-foreground">等待 {waiting}</span>}
          {card.next_step && !list && (
             <span className="mt-2 flex gap-1.5 items-start text-xs text-muted-foreground">

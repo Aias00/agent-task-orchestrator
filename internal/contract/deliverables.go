@@ -79,25 +79,45 @@ func ParentDependencyGraph(parent ports.ParentDefinition) (ports.JSONDocument, e
 			node["execution_node_id"] = *child.Execution
 		}
 		nodes = append(nodes, node)
-		declared := make(map[string]bool, len(child.Consumes))
-		for _, ref := range child.Consumes {
-			declared[ref.ChildKey] = true
-			row := object{"provider_child_key": ref.ChildKey, "consumer_child_key": child.Name, "deliverable": ref.Deliverable}
-			if slices.Contains(deliverables[ref.ChildKey], ref.Deliverable) {
-				row["status"], row["available_when"] = "declared", "provider_passed"
-			} else {
-				row["status"], row["available_when"] = "unassigned", nil
-				row["hint"] = "Declare the required ID in the provider's deliverables or correct the consumes reference."
+		for _, planned := range ChildPlannedHandoffs(child, deliverables) {
+			row := object{"provider_child_key": planned.Provider, "consumer_child_key": planned.Consumer,
+				"deliverable": planned.Deliverable, "available_when": planned.AvailableWhen, "status": planned.Status}
+			if planned.Hint != "" {
+				row["hint"] = planned.Hint
 			}
 			handoffs = append(handoffs, row)
 		}
-		for _, dep := range child.DependsOn {
-			if !declared[dep] {
-				handoffs = append(handoffs, object{"provider_child_key": dep, "consumer_child_key": child.Name,
-					"deliverable": nil, "status": "coarse", "available_when": "provider_passed",
-					"hint": "Declare a deliverable and consumes reference if this dependency waits for a specific interface or artifact."})
-			}
-		}
 	}
 	return Encode(object{"nodes": nodes, "handoffs": handoffs})
+}
+
+// ChildPlannedHandoffs describes the frozen plan using only visible producers.
+// A present key with no declarations still represents a visible producer.
+func ChildPlannedHandoffs(child ports.ChildDefinition, visible map[string][]string) []ports.PlannedHandoff {
+	var handoffs []ports.PlannedHandoff
+	passed := "provider_passed"
+	declared := make(map[string]bool, len(child.Consumes))
+	for _, ref := range child.Consumes {
+		outputs, allowed := visible[ref.ChildKey]
+		if !allowed {
+			continue
+		}
+		declared[ref.ChildKey] = true
+		row := ports.PlannedHandoff{Provider: ref.ChildKey, Consumer: child.Name, Deliverable: &ref.Deliverable}
+		if slices.Contains(outputs, ref.Deliverable) {
+			row.Status, row.AvailableWhen = "declared", &passed
+		} else {
+			row.Status = "unassigned"
+			row.Hint = "Declare the required ID in the provider's deliverables or correct the consumes reference."
+		}
+		handoffs = append(handoffs, row)
+	}
+	for _, dep := range child.DependsOn {
+		if _, allowed := visible[dep]; allowed && !declared[dep] {
+			handoffs = append(handoffs, ports.PlannedHandoff{Provider: dep, Consumer: child.Name,
+				Status: "coarse", AvailableWhen: &passed,
+				Hint: "Declare a deliverable and consumes reference if this dependency waits for a specific interface or artifact."})
+		}
+	}
+	return handoffs
 }

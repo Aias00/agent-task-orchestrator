@@ -21,11 +21,12 @@ export default function HeaderNav({ title, search, onSearch }: {
             onSubmit={(event) => { event.preventDefault(); onSearch(draft.trim()); }}>
             <Search aria-hidden="true" className="absolute left-2 text-muted-foreground size-4" />
             <Input type="search" aria-label="搜索任务" value={draft}
+               title="支持 task:、run:、product:、error: 限定搜索"
                onChange={(event) => setDraft(event.target.value)}
                onKeyDown={(event) => {
                   if (event.key === 'Escape') { setDraft(''); onSearch(''); }
                }}
-               placeholder="搜索任务，按回车提交" className="pl-8 h-8 text-sm" />
+               placeholder="任务、运行、产物或错误码" className="pl-8 h-8 text-sm" />
          </form>
       </div>
    );

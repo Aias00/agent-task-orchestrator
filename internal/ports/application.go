@@ -268,17 +268,18 @@ const (
 )
 
 type EvidenceRequest struct {
-	Target        TaskTarget
-	Section       *EvidenceSection
-	Run           *RunID // Optional exact history selection for EvidenceRunUsage.
-	Cursor        *int64
-	Limit         *int
-	Stat          bool
-	CheckHistory  bool
-	GroupID       *int64
-	ReviewID      *int64
-	MemberID      *string
-	ReviewSection *ReviewSection
+	Target         TaskTarget
+	Section        *EvidenceSection
+	Run            *RunID // Optional exact history selection for EvidenceRunUsage.
+	Cursor         *int64
+	Limit          *int
+	Stat           bool
+	CheckHistory   bool
+	GroupID        *int64
+	ReviewID       *int64
+	MemberID       *string
+	ReviewSection  *ReviewSection
+	ParentSpecOnly bool `json:"-"` // Local selector for the parent contract rather than aggregate member evidence.
 
 	Timeline *TimelineQuery `json:",omitempty"`
 	// RunEnvironment selects execution environment evidence for an exact run.

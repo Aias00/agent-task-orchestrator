@@ -18,7 +18,8 @@ func saveBoardObservations(ctx context.Context, tx pgx.Tx, o ports.NodeObservati
 		if !contract.ValidID(string(sample.TaskID), "task") || seen[sample.TaskID] || sample.RunID == nil ||
 			!contract.ValidID(string(*sample.RunID), "run") || sample.Revision < 1 || sample.Cursor < 0 ||
 			sample.Generation != nil && *sample.Generation < 0 ||
-			sample.ExecutionCount < 1 || len(sample.Questions) > ports.BoardQuestionLimit {
+			sample.ExecutionCount < 1 || sample.WorkerStarts != nil && *sample.WorkerStarts < 0 ||
+			len(sample.Questions) > ports.BoardQuestionLimit {
 			return record.Error(ports.ErrInvalidEvidence)
 		}
 		seen[sample.TaskID] = true

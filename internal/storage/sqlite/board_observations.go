@@ -26,6 +26,7 @@ func (s *Local) BoardObservations(ctx context.Context, after ports.TaskID) (out 
 			SELECT t.id,t.active_run_id,t.revision,
 				coalesce((SELECT max(ev.id) FROM events ev WHERE ev.task_id=t.id),0),
 				(SELECT count(*) FROM runs r WHERE r.task_id=t.id),
+				`+boardWorkerStartsSQL+`,
 				coalesce(json_extract(t.stage_json,'$.stage_id'),''),
 				coalesce(r.kind='recheck' OR EXISTS(
 					SELECT 1 FROM events ev WHERE ev.task_id=t.id AND ev.run_id=r.id AND ev.kind='run_prepared'
@@ -126,7 +127,7 @@ func scanBoardObservation(row scanner) (out ports.BoardObservation, product bool
 	var sampled, changed *float64
 	var activity string
 	var child ports.ProcessDisposition
-	err = row.Scan(&out.TaskID, &out.RunID, &out.Revision, &out.Cursor, &out.ExecutionCount, &out.Stage,
+	err = row.Scan(&out.TaskID, &out.RunID, &out.Revision, &out.Cursor, &out.ExecutionCount, &out.WorkerStarts, &out.Stage,
 		&out.ChecksOnly, &changed, &sampled, &activity, &child, &product, &out.Generation)
 	if sampled != nil {
 		at := record.Time(*sampled).UTC()

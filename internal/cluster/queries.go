@@ -786,6 +786,13 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
 			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, err
+		case "spec":
+			if q.ParentSpecOnly {
+				view, err := presentation.New().SpecEvidence(publicTask(b), p.Definition.Spec, p.Definition.Digest)
+				view.Document = publicDocument(view.Document)
+				return view, err
+			}
+			return s.aggregateEvidence(ctx, c, *p, q, section)
 		case "usage", "incidents", "run_usage", "execution_timeline", "checks":
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:

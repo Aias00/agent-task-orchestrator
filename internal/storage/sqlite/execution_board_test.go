@@ -63,6 +63,20 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 		t.Fatalf("queued %+v", queued)
 	}
 	f.claim(t, r2Run)
+	if err := f.write(ctx, func(tx *sql.Tx) error {
+		for _, event := range []struct {
+			kind     string
+			dispatch int
+		}{{"worker_started", 1}, {"worker_process_observed", 1}, {"worker_process_observed", 1},
+			{"worker_finished", 1}, {"worker_started", 2}, {"worker_finished", 2}} {
+			if _, err := f.event(ctx, tx, binding.ID, &f.run.Binding.RunID, event.kind, map[string]int{"dispatch_id": event.dispatch}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	saveStage := func(stage string) {
 		t.Helper()
 		if err := f.SaveProgress(ctx, ports.RunProgress{Run: f.run.Binding, Stage: json.RawMessage(stage)}); err != nil {
@@ -72,7 +86,7 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 	saveStage(`{"stage_id":"implement","step":1}`)
 	running := read()
 	if running.DisplayPhase != ports.PhaseRunning || running.PhaseSince == nil || !running.PhaseSince.After(*queued.PhaseSince) ||
-		running.ActiveWorker != nil || len(running.MissingSources) == 0 {
+		running.ActiveWorker != nil || len(running.MissingSources) == 0 || running.WorkerStarts == nil || *running.WorkerStarts != 1 {
 		t.Fatalf("running %+v", running)
 	}
 	saveStage(`{"stage_id":"implement","step":2}`)
@@ -123,6 +137,15 @@ func TestBoardLocalProjectionRunProofAndObserverAcrossReopen(t *testing.T) {
 		verified.ChecksPassedAt.Before(*verified.PhaseSince) || verified.ProductID != expected.ID || verified.ActiveWorker != nil ||
 		!record.Equal(verified.LastObservedAt, card.LastObservedAt) {
 		t.Fatalf("verified %+v", verified)
+	}
+	for _, search := range []string{"task:" + string(binding.ID), "run:" + string(r2Run), "product:" + string(expected.ID)} {
+		page := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{Search: search})
+		if len(page.Groups) != 1 || !page.Groups[0].RootMatched {
+			t.Fatalf("qualified search %q did not match the authorized binding: %+v", search, page)
+		}
+	}
+	if page := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{Search: "error:" + string(expected.ID)}); len(page.Groups) != 0 {
+		t.Fatalf("error search matched an unrelated product: %+v", page)
 	}
 	// A new check dispatch and save use a distinct attempt on the same run.
 	f.run.Binding.Attempt++
@@ -226,7 +249,7 @@ func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
 	parent, err := p.CreateParent(ctx, ports.ParentAdmission{
 		Definition: ports.ParentDefinition{Document: record.Document(`{"base_commit":"fixture-base","max_parallel":2,"order":["one","two","secret"],
 			"parent":{"worker_contract":{"acceptance":[]}},"nodes":[
-			{"id":"one","depends_on":["secret"],"spec":{"worker_contract":{"acceptance":[]}}},
+			{"id":"one","depends_on":["two","secret"],"spec":{"worker_contract":{"acceptance":[]}}},
 			{"id":"two","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}},
 			{"id":"secret","depends_on":[],"spec":{"worker_contract":{"acceptance":[]}}}]}`)},
 		Request: ports.RequestIntent{Caller: boardCaller, Operation: ports.OpSubmit, Key: "board-parent", Digest: "board-fixture"},
@@ -258,6 +281,13 @@ func TestBoardLocalProjectionParentRootMemberPaginationAndStop(t *testing.T) {
 	wire, _ := json.Marshal(second)
 	if strings.Contains(string(wire), string(secret.Task.ID)) || strings.Contains(string(wire), "secret") {
 		t.Fatal("hidden child entered the visible projection")
+	}
+	projected := boardTestPage(t, ctx, b, ports.ExecutionBoardQuery{RootTaskID: &root, Search: "task:" + string(one.Task.ID)})
+	if len(projected.Groups) != 1 || len(projected.Groups[0].Members) != 1 {
+		t.Fatalf("member search: %+v", projected)
+	}
+	if got := projected.Groups[0].Members[0].PlannedHandoffs; len(got) != 1 || got[0].Provider != "two" || got[0].Status != "coarse" {
+		t.Fatalf("authorized preflight rows %+v", got)
 	}
 	query.Cursor, query.RootTaskID, query.MemberCursor = "", &root, *g.NextMemberCursor
 	continuation := boardTestPage(t, ctx, b, query)

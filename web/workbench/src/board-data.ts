@@ -1,5 +1,6 @@
 import { phaseInfo, type BoardPage, type Card, type Filters, type Gap, type Target } from './board-model.ts';
 import { filterParams } from './board-routes.ts';
+import type { EffectiveUsagePage, FrozenInstructions, InputPage, SavedView, ValidationPreview, ViewPage } from './insights-data.ts';
 
 export type BoardResult = { page: BoardPage; etag?: string } | { notModified: true };
 
@@ -12,6 +13,7 @@ export interface BoardQuery {
 interface WireGroup {
    project_id: string | null;
    root: Card;
+   root_matched?: boolean;
    summary: BoardPage['groups'][number]['summary'];
    members: Card[];
    final_acceptance: Card | null;
@@ -32,14 +34,16 @@ interface WirePage extends Omit<BoardPage, 'groups' | 'filters'> {
 export class BoardRequestError extends Error {
    readonly status: number;
    readonly code?: string;
+   readonly serverMessage?: string;
 
-   constructor(status: number, code?: string) {
+   constructor(status: number, code?: string, serverMessage?: string) {
       super(status === 401 || status === 403 ? '请登录或核对执行工作台权限。'
          : status === 404 ? '该任务或证据不可访问。'
          : status === 409 ? '任务状态已变化，或请求需要等待对账。' : '暂时无法完成工作台请求。');
       this.name = 'BoardRequestError';
       this.status = status;
       this.code = code;
+      this.serverMessage = serverMessage;
    }
 }
 
@@ -60,7 +64,8 @@ interface Envelope {
 async function unwrap<T>(response: Response): Promise<T> {
    if (!response.ok) {
       const body = await response.json().catch(() => undefined);
-      throw new BoardRequestError(response.status, body?.error?.code);
+      const message = body?.error?.message;
+      throw new BoardRequestError(response.status, body?.error?.code, typeof message === 'string' ? message.slice(0, 320) : undefined);
    }
    const envelope: Envelope = await response.json();
    if (envelope?.schema_version !== 1 || envelope.ok !== true || !envelope.data || typeof envelope.data !== 'object') {
@@ -147,6 +152,7 @@ export function normalizeBoard(wire: WirePage): BoardPage {
          const members = group.final_acceptance ? [...group.members, group.final_acceptance] : group.members;
          return {
             root_task_id: root.task_id, title: root.title, root, kind: parent ? 'parent' : 'standalone',
+            root_matched: group.root_matched ?? true,
             cards: parent ? members.map(card) : [root],
             summary: group.summary, next_member_cursor: group.next_member_cursor,
             missing_sources: group.missing_sources,
@@ -171,18 +177,35 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
       });
    }
 
-   async function post(target: Target, path: string, body: object, key: string, signal: AbortSignal) {
-      const response = await request(apiBase + taskPath(target) + path, {
+   async function post<T>(path: string, body: object, signal: AbortSignal, key?: string) {
+      const headers = new Headers({ Accept: 'application/json', 'Content-Type': 'application/json' });
+      if (key) headers.set('Idempotency-Key', key);
+      return unwrap<T>(await request(apiBase + path, {
          method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
-         headers: new Headers({ Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': key }),
-         body: JSON.stringify({ ...childSelector(target), ...body }),
-      });
-      const receipt = await unwrap<ControlReceipt>(response);
+         headers, body: JSON.stringify(body),
+      }));
+   }
+
+   async function control(target: Target, path: string, body: object, key: string, signal: AbortSignal) {
+      const receipt = await post<ControlReceipt>(taskPath(target) + path, { ...childSelector(target), ...body }, signal, key);
       if (receipt.Task?.ID !== target.task_id || !['prepared', 'applied'].includes(receipt.State)) {
          throw new Error('接口返回了其他任务或无法识别的操作结果。');
       }
       return receipt;
    }
+
+   async function readTaskData<T extends { task_id?: string }>(
+      target: Target, path: '' | '/trace' | '/evidence' | '/inbox' | '/inputs',
+      query: Record<string, string>, signal: AbortSignal,
+   ): Promise<T> {
+      const params = new URLSearchParams({ ...query, ...childSelector(target) });
+      const response = await get(taskPath(target) + path, params, new Headers({ Accept: 'application/json' }), signal);
+      const data = await unwrap<T>(response);
+      if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new Error('接口返回了其他任务的数据。');
+      return data;
+   }
+
+   const viewPath = (project: string) => 'projects/' + encodeURIComponent(project) + '/views';
 
    return {
       async readBoard(filters: Filters, query: BoardQuery, etag: string | undefined, signal: AbortSignal): Promise<BoardResult> {
@@ -196,20 +219,47 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          if (result.status === 304 && etag) return { notModified: true };
          return { page: normalizeBoard(await unwrap<WirePage>(result)), etag: result.headers.get('ETag') ?? undefined };
       },
-      async readTaskData<T extends { task_id?: string }>(
-         target: Target, path: '' | '/trace' | '/evidence' | '/inbox',
-         query: Record<string, string>, signal: AbortSignal,
-      ): Promise<T> {
-         const params = new URLSearchParams(query);
-         if (target.task_id !== target.root_task_id) params.set('child_task_id', target.task_id);
-         const response = await get(taskPath(target) + path,
-            params, new Headers({ Accept: 'application/json' }), signal);
-         const data = await unwrap<T>(response);
-         if (data.task_id !== target.task_id && !(path === '/inbox' && data.task_id === target.root_task_id)) throw new Error('接口返回了其他任务的数据。');
-         return data;
+      readTaskData,
+      async readViews(project: string, signal: AbortSignal, cursor?: string) {
+         const params = new URLSearchParams(cursor ? { cursor } : {});
+         const page = await unwrap<ViewPage>(await get(viewPath(project), params, new Headers({ Accept: 'application/json' }), signal));
+         if (page.items?.some((view) => view.project_id !== project)) throw new Error('接口返回了其他项目的视图。');
+         return page;
+      },
+      async saveView(view: SavedView, key: string, signal: AbortSignal) {
+         const saved = await post<SavedView>(viewPath(view.project_id), { view }, signal, key);
+         if (saved.project_id !== view.project_id || !saved.id || view.id && saved.id !== view.id ||
+             !Number.isSafeInteger(saved.revision) || saved.revision !== (view.revision ?? 0) + 1) {
+            throw new Error('接口返回了不匹配的视图修订。');
+         }
+         return saved;
+      },
+      validateSpec(spec: object, repo: string, node: string, signal: AbortSignal) {
+         return post<ValidationPreview>('validate', { spec, ...(repo && { repo }), ...(node && { node }) }, signal);
+      },
+      async readInstructions(target: Target, signal: AbortSignal) {
+         type Spec = { worker_contract?: FrozenInstructions };
+         const result = await readTaskData<{ task_id: string; spec?: Spec; document?: { spec?: Spec } }>(
+            target, '/evidence', { section: 'spec' }, signal);
+         return (result.spec ?? result.document?.spec)?.worker_contract;
+      },
+      readInputs(target: Target, signal: AbortSignal, cursor?: number) {
+         return readTaskData<InputPage>(target, '/inputs', { limit: '20', ...(cursor != null && { cursor: String(cursor) }) }, signal);
+      },
+      async addInput(target: Target, body: { text?: string; withdraw_input_id?: string; supersedes_input_id?: string }, key: string, signal: AbortSignal) {
+         const record = await post<{ TaskID: string; ID: string; Revision: number }>(
+            taskPath(target) + '/inputs', { ...childSelector(target), ...body }, signal, key);
+         if (record.TaskID !== target.task_id || !record.ID || !Number.isSafeInteger(record.Revision) || record.Revision < 1) {
+            throw new Error('接口返回了不匹配的输入修订。');
+         }
+         return record;
+      },
+      readEffectiveUsage(target: Target, signal: AbortSignal, cursor?: number) {
+         return readTaskData<EffectiveUsagePage>(target, '/evidence',
+            { section: 'usage', limit: '20', ...(cursor != null && { cursor: String(cursor) }) }, signal);
       },
       async answer(target: Target, question: QuestionRef, answer: string, key: string, signal: AbortSignal) {
-         const receipt = await post(target, '/questions/' + encodeURIComponent(question.id) + '/answer',
+         const receipt = await control(target, '/questions/' + encodeURIComponent(question.id) + '/answer',
             { answer, occurrence_id: question.occurrenceId }, key, signal);
          if (receipt.State === 'prepared') return undefined;
          if (!receipt.Detail?.decision) throw new Error('答复缺少决定回执。');
@@ -221,7 +271,7 @@ export function createHTTPData(apiBase: string, request: typeof fetch = fetch) {
          return checkReceipt(await unwrap<DecisionReceipt>(response), target, question);
       },
       resume(target: Target, key: string, signal: AbortSignal) {
-         return post(target, '/resume', {}, key, signal);
+         return control(target, '/resume', {}, key, signal);
       },
    };
 }

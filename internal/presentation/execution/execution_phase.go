@@ -26,9 +26,10 @@ func ProjectExecutionPhase(root ports.TaskID, f ports.ExecutionPhaseFacts) ports
 		Kind: f.Kind, Title: f.Title, ChildKey: f.ChildKey, Node: f.Node,
 		RawStatus: f.RawStatus, RawReason: f.RawReason, DisplayPhase: phase, Responsible: responsible,
 		Reason: reason, NextStep: next, Review: executionReview(f),
-		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt,
+		Activity: f.Activity, ActiveWorker: f.ActiveWorker, ActiveWorkerAt: f.ActiveWorkerAt, WorkerStarts: f.WorkerStarts,
 		PhaseSince: f.PhaseSince, LastObservedAt: f.LastObservedAt, ChecksPassedAt: f.ChecksPassedAt,
 		Dependencies: f.Dependencies, WaitingFor: f.WaitingFor, Reconciliation: f.Reconciliation, Questions: questions, AssignedToMe: answerable,
+		Deliverables: f.Deliverables, PlannedHandoffs: f.PlannedHandoffs,
 		MissingSources: append(append([]ports.ActionItemGap{}, f.MissingSources...), questionGaps...),
 		AllowedActions: []string{},
 	}

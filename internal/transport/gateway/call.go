@@ -643,6 +643,10 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if v, ok := args["section"].(string); ok {
 		s := ports.EvidenceSection(v)
 		req.Section = &s
+		req.ParentSpecOnly = boardRequest(ctx) && s == ports.EvidenceSpec && req.Target.ChildTaskID == nil
+		if s == ports.EvidenceRunUsage && req.Timeline != nil {
+			req.Run, req.Timeline = req.Timeline.RunID, nil
+		}
 		if s == ports.EvidenceExecution && req.Timeline != nil && req.Timeline.RunID != nil {
 			req.RunEnvironment = &ports.RunEnvironmentSelector{RunID: *req.Timeline.RunID, SourceInstance: req.Timeline.SourceInstance}
 			req.Timeline = nil
@@ -677,6 +681,21 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	view, err := g.Backend.Queries.Evidence(ctx, caller, req)
 	if err != nil {
 		return nil, err
+	}
+	if boardRequest(ctx) && view.Section == ports.EvidenceRunUsage && g.projector() != nil {
+		var page ports.RunUsagePage
+		if err := json.Unmarshal(view.Document, &page); err != nil {
+			return nil, contract.Error(ports.ErrInvalidEvidence, nil)
+		}
+		estimates := make(map[ports.RunID]*insightEstimate)
+		for _, run := range page.Runs {
+			if estimate := estimateRun(run, g.Backend.Pricing); estimate != nil {
+				estimates[run.Run] = estimate
+			}
+		}
+		doc := g.projector().Evidence(view)
+		doc["price_estimates"] = estimates
+		return doc, nil
 	}
 	return g.presentEvidence(view), nil
 }

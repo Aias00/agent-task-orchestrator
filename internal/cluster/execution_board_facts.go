@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -94,7 +95,7 @@ func (v boardView) standalone(row ports.ClusterTask) ports.ExecutionBoardGroupSn
 		row.Status != "reconciling" && row.Fault == nil
 	count := v.observe(&f, row.Placement.Node, row.Placement.LocalTaskID, questionsCurrent, row.Spec.Reviewer, "")
 	v.authorityPhase(&f)
-	return ports.ExecutionBoardGroupSnapshot{Root: f, Summary: ports.ExecutionGroupSummary{TotalCount: 1, ExecutionCount: count}}
+	return ports.ExecutionBoardGroupSnapshot{Root: f, Summary: ports.ExecutionGroupSummary{TotalCount: 1, ExecutionCount: count, WorkerStarts: f.WorkerStarts}}
 }
 
 func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnapshot {
@@ -151,13 +152,20 @@ func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnaps
 		seen[ch.Task.ID] = true
 	}
 	clear(seen)
+	visibleDeliverables := make(map[string][]string, len(byKey))
+	for name := range byKey {
+		visibleDeliverables[name] = frozen[name].Deliverables
+	}
 	for _, ch := range append(slices.Clone(p.Children), p.Final) {
 		f := byKey[ch.Task.ChildName]
 		if f == nil || f.TaskID != ch.Task.ID || seen[ch.Task.ID] {
 			continue
 		}
 		seen[ch.Task.ID] = true
-		v.dependencies(f, frozen[ch.Task.ChildName], ch.Manifest, byKey)
+		def := frozen[ch.Task.ChildName]
+		f.Deliverables = def.Deliverables
+		f.PlannedHandoffs = contract.ChildPlannedHandoffs(def, visibleDeliverables)
+		v.dependencies(f, def, ch.Manifest, byKey)
 		v.authorityPhase(f)
 		if f.Kind == ports.FinalTask || f.ChildKey == "__final__" {
 			group.FinalAcceptance = f
@@ -169,7 +177,13 @@ func (v boardView) parent(p ports.ParentSnapshot) ports.ExecutionBoardGroupSnaps
 		group.Summary.ActiveWorkers = &active
 	}
 	group.Summary.Passed, group.Summary.ChildCount = presentation.ExecutionChildProgress(p.Definition, group.Members)
-	group.Summary.TotalCount = len(group.Members)
+	observed := group.Members
+	group.Summary.TotalCount = 1 + len(group.Members)
+	if group.FinalAcceptance != nil {
+		group.Summary.TotalCount++
+		observed = append(slices.Clone(observed), *group.FinalAcceptance)
+	}
+	group.Summary.WorkerStarts = execution.ExecutionWorkerStarts(observed)
 	return group
 }
 
@@ -322,7 +336,13 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 	}
 	if present && sample.Node == node && sample.TaskID == local &&
 		(f.Generation == nil || sample.Generation != nil && *sample.Generation <= *f.Generation) {
+		if bound {
+			f.WorkerStarts = sample.WorkerStarts
+		}
 		return sample.ExecutionCount
+	}
+	if f.Generation != nil && *f.Generation == 0 && f.RunID == nil {
+		f.WorkerStarts = new(int)
 	}
 	return 0
 }

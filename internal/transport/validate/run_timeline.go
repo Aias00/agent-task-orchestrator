@@ -15,6 +15,13 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 	_, page := args["page_cursor"]
 	_, cursor := args["cursor"]
 	_, limit := args["limit"]
+	if op == ports.OpEvidence && args["section"] == "run_usage" && run {
+		if version || event || source || page || cursor {
+			return usage()
+		}
+		_, err := requireRun(args, "run_id")
+		return err
+	}
 	if op == ports.OpEvidence && args["section"] == "execution" && (run || source) {
 		if !run || version || event || page || cursor || limit {
 			return usage()

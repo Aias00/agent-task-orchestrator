@@ -20,6 +20,7 @@ type boardLocalRow struct {
 	run       *ports.ExecutionRunObservation
 	settled   bool
 	runs      int
+	starts    *int
 	manifest  boardManifest
 	sample    boardSample
 	phase     record.BoardPhase
@@ -78,10 +79,18 @@ type boardReview struct {
 
 const boardLocalOrigins = "origin_kind NOT IN ('cluster','cluster_host_git','cluster_workflow','workflow')"
 
+// A dispatch may be canceled after worker_started and before the adapter
+// starts. Count the process witness once per dispatch when it is available.
+const boardWorkerStartsSQL = `(SELECT CASE WHEN EXISTS(SELECT 1 FROM events
+	WHERE task_id=t.id AND kind='worker_started' AND json_extract(detail_json,'$.dispatch_id') IS NULL)
+	THEN NULL ELSE count(DISTINCT json_extract(detail_json,'$.dispatch_id')) END
+	FROM events WHERE task_id=t.id AND kind='worker_process_observed')`
+
 // These scalar lookups use the existing task, run and event indexes. Only
 // current-run arguments and receipt bindings enter the projection query.
 const boardMetadataSQL = `SELECT t.id,
 	(SELECT count(*) FROM runs WHERE task_id=t.id),
+	` + boardWorkerStartsSQL + `,
 	r.phase,r.kind,r.settled_at,
 	(SELECT detail_json FROM events WHERE task_id=t.id AND run_id=r.id AND kind='run_prepared' ORDER BY id DESC LIMIT 1),
 	(SELECT detail_json FROM events WHERE task_id=t.id AND kind='dependency_manifest'
@@ -125,17 +134,18 @@ func (s *Local) boardRows(ctx context.Context) (out map[ports.TaskID]boardLocalR
 		for metadata.Next() {
 			var id ports.TaskID
 			var runs int
+			var starts *int
 			var phase *ports.RunState
 			var kind *ports.RunKind
 			var settled, sampled, changed *float64
 			var prepared, manifest, anchor, check, review *string
 			var sample boardSample
-			if err := metadata.Scan(&id, &runs, &phase, &kind, &settled, &prepared, &manifest, &sample.run,
+			if err := metadata.Scan(&id, &runs, &starts, &phase, &kind, &settled, &prepared, &manifest, &sample.run,
 				&sample.revision, &sampled, &sample.witnessed, &sample.detail, &anchor, &check, &review, &changed); err != nil {
 				return err
 			}
 			row := out[id]
-			row.runs, row.sample = runs, sample
+			row.runs, row.starts, row.sample = runs, starts, sample
 			row.sample.at = boardTime(sampled)
 			row.updated = row.Summary.Updated
 			if at := boardTime(changed); at != nil && at.After(row.updated) {

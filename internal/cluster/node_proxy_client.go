@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -177,12 +178,27 @@ func (c *NodeProxyClient) BindNodeHeartbeat(ctx context.Context, o ports.NodeObs
 	if subtle.ConstantTimeCompare([]byte(digest), []byte(contract.SHA256([]byte(c.token)))) != 1 {
 		return contract.Error(ports.ErrForbidden, nil)
 	}
-	_, err := callNodeAuthority[struct{}](ctx, c, o.Binding, opBindHeartbeat, proxyHeartbeat{o, repos})
-	return err
+	return c.sendHeartbeat(ctx, opBindHeartbeat, proxyHeartbeat{o, repos})
 }
 
 func (c *NodeProxyClient) RecordNodeHeartbeat(ctx context.Context, o ports.NodeObservation) error {
-	_, err := callNodeAuthority[struct{}](ctx, c, o.Binding, opRecordHeartbeat, proxyHeartbeat{Observation: o})
+	return c.sendHeartbeat(ctx, opRecordHeartbeat, proxyHeartbeat{Observation: o})
+}
+
+func (c *NodeProxyClient) sendHeartbeat(ctx context.Context, op string, heartbeat proxyHeartbeat) error {
+	observation := &heartbeat.Observation
+	_, err := callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	// Older controllers reject unknown fields while decoding the heartbeat,
+	// before recording any observation. Preserve the existing report on retry.
+	if record.Is(err, ports.ErrInvalidJSON) && slices.ContainsFunc(observation.Board, func(sample ports.BoardObservation) bool {
+		return sample.WorkerStarts != nil
+	}) {
+		observation.Board = slices.Clone(observation.Board)
+		for i := range observation.Board {
+			observation.Board[i].WorkerStarts = nil
+		}
+		_, err = callNodeAuthority[struct{}](ctx, c, observation.Binding, op, heartbeat)
+	}
 	return err
 }
 

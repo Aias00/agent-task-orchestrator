@@ -913,6 +913,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 	}
 	if parent != nil && child == nil {
+		if section == ports.EvidenceSpec && req.ParentSpecOnly {
+			return presentation.New().SpecEvidence(binding, parent.Definition.Spec, parent.Definition.Digest)
+		}
 		if section == ports.EvidenceChecks || section == ports.EvidenceUsage || section == ports.EvidenceIncidents || section == ports.EvidenceRunUsage || section == ports.EvidenceTimeline {
 			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &binding.ID)
 		}

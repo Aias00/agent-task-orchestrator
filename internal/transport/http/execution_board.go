@@ -25,9 +25,9 @@ var executionBoardRoute = catalog.Route{Method: http.MethodGet, Path: "/api/v1/e
 func boardTaskOperation(op ports.Operation, actions bool) bool {
 	switch op {
 	case ports.OpExecutionBoard, ports.OpBoardNotificationRead, ports.OpStatus, ports.OpInbox, ports.OpTrace, ports.OpEvidence,
-		ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpInputList, ports.OpDecisionReceipt:
+		ports.OpDiff, ports.OpReviews, ports.OpActionItems, ports.OpInputList, ports.OpDecisionReceipt, catalog.ViewList, catalog.ViewSave:
 		return true
-	case ports.OpAnswer, ports.OpResume, ports.OpStop, ports.OpInputAdd:
+	case ports.OpAnswer, ports.OpResume, ports.OpStop, ports.OpInputAdd, ports.OpValidate:
 		return actions
 	}
 	return false
@@ -117,7 +117,14 @@ func (b *taskBrowser) serveBoard(w http.ResponseWriter, r *http.Request) {
 		Mount, API, Entry, Message string
 		Preload, CSS               []string
 		Actions                    bool
-	}{Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, Actions: cfg.ExecutionBoardActions}
+		ReadViews, SaveViews       bool
+		Validate                   bool
+	}{
+		Mount: mount, API: b.basePath + workbenchAPIPath, Message: message, Actions: cfg.ExecutionBoardActions,
+		ReadViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewList),
+		SaveViews: b.service.Gateway.Backend.Projects != nil && p.HasScope(catalog.ViewSave),
+		Validate:  cfg.ExecutionBoardActions && p.HasScope(ports.OpValidate) && b.service.Ops[ports.OpValidate].Operation != "",
+	}
 	if status == http.StatusOK {
 		assets := b.service.ExecutionBoardAssets
 		if assets == nil {

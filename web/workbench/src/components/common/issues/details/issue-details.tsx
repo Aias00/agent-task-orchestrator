@@ -6,6 +6,9 @@ import type { TaskDetail } from '@/task-data';
 import { RunEvidence, timeLabel } from './run-evidence';
 import { Button } from '@/components/ui/button';
 import { PhaseBadge } from '../issue-grid';
+import { Assignment, ParentAssignments } from './assignment';
+import { PlannedHandoffs } from './preflight';
+import { EffectiveUsage } from './usage-details';
 
 export function CardProperties({ card }: { card: Card }) {
    const review = { not_applicable: '不适用', pending: '待完成', passed: '已通过', unknown: '未知' };
@@ -67,6 +70,7 @@ export function Handoffs({ detail, linkFor }: { detail: TaskDetail; linkFor: (ta
    return (
       <section className="space-y-2">
          <h3 className="font-medium">依赖与交接</h3>
+         <PlannedHandoffs rows={card.planned_handoffs ?? []} outputs={card.deliverables} />
          {historical && <p className="text-xs text-muted-foreground">以下计划和等待状态来自当前任务快照。所选历史运行的交接产物不可用。</p>}
          {card.reconciliation?.reason && <p className="text-xs">对账原因 {card.reconciliation.reason}</p>}
          {dependencies.length ? <ul className="divide-y">
@@ -111,12 +115,14 @@ export function DetailNotices({ detail, preview }: { detail: TaskDetail; preview
    </>;
 }
 
-export default function IssueDetails({ detail, data, target, linkFor, onDenied }: {
+export default function IssueDetails({ detail, data, target, linkFor, onDenied, actions, refresh }: {
    detail: TaskDetail;
    data: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
    onDenied: (error: unknown) => void;
+   actions: boolean;
+   refresh: () => void;
 }) {
    const { card, selectedRun } = detail;
    return (
@@ -125,11 +131,15 @@ export default function IssueDetails({ detail, data, target, linkFor, onDenied }
             <h2 className="text-3xl font-semibold leading-tight text-balance break-words">{card.title}</h2>
             {card.next_step && <p className="text-sm text-muted-foreground">{card.next_step}</p>}
             <DetailNotices detail={detail} />
+            {detail.parentLane && <ParentAssignments lane={detail.parentLane} data={data} linkFor={linkFor}
+               actions={actions} refresh={refresh} onDenied={onDenied} />}
+            <Assignment card={card} data={data} progress={detail.inputProgress} selectedRevision={detail.executionHandoff?.selected_revision}
+               actions={actions && (!selectedRun || selectedRun === card.run_id)} refresh={refresh} onDenied={onDenied} />
             {card.kind !== 'parent' && <>
                <Handoffs detail={detail} linkFor={linkFor} />
                <section aria-label="运行证据" className="border-t pt-3 text-sm">
                   {selectedRun ? <RunEvidence detail={detail} data={data} target={target} linkFor={linkFor} onDenied={onDenied} />
-                     : <p className="text-xs text-muted-foreground">暂无可选运行</p>}
+                     : <EffectiveUsage data={data} target={target} onDenied={onDenied} />}
                </section>
             </>}
          </article>
