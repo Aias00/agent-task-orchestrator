@@ -1482,6 +1482,9 @@ func schedulerRuntime(t *testing.T, f *localFixture, codec contract.Codec) local
 		if err != nil {
 			return ports.WorkerResult{}, err
 		}
+		if _, err := os.Stat(filepath.Join(f.root, "worker-blocked")); err == nil {
+			return ports.WorkerResult{Status: ports.WorkerBlocked, Reported: true, Blocker: "fixture blocked", NextStep: "Inspect the fixture evidence."}, nil
+		}
 		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			if _, e := os.Stat(filepath.Join(f.root, "hold")); os.IsNotExist(e) {

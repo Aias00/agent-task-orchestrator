@@ -7,6 +7,8 @@ runtime evidence. The steps below also support a separately configured
 SQLite controller. For multiple controller hosts use one PostgreSQL
 authority with `dsn_env`.
 
+[Offline migration and rollback for existing installations](zh/single-control-migration.md)
+
 ## Ordinary task commands
 
 On a desktop with an enrolled peer, use the alias granted on the chosen

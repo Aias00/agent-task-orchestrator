@@ -34,9 +34,16 @@ func NewClusterGateway(service cluster.Service, pricing ports.InsightPricing, in
 	if service.LocalSite != nil {
 		defaultNode = service.LocalSite.Binding.Node
 	}
+	var resolveLink func(context.Context, string, ports.TaskID) (ports.TaskID, bool, error)
+	if links, ok := service.Authority.(interface {
+		ResolveMigrationLink(context.Context, string, ports.TaskID) (ports.TaskID, bool, error)
+	}); ok {
+		resolveLink = links.ResolveMigrationLink
+	}
 	return &gateway.Gateway{Backend: gateway.Backend{
-		DefaultNode: defaultNode,
-		Commands:    service, Queries: service, Health: service, Authorizer: service.Auth,
+		DefaultNode:     defaultNode,
+		ResolveTaskLink: resolveLink,
+		Commands:        service, Queries: service, Health: service, Authorizer: service.Auth,
 		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: pricing, Ingress: ingress,
 		Board: application.ExecutionBoard{Reader: service}, Notification: notifications,
 		OriginPolicy:     layout.submissionOriginPolicy,

@@ -88,11 +88,27 @@ func (r LocalNodeRuntime) localTask(ctx context.Context, t ports.ClusterTask) (p
 	if err != nil {
 		return found, err
 	}
-	if found.Summary.Task.Kind != ports.StandaloneTask ||
-		found.Origin.Kind != "cluster" && found.Origin.Kind != "cluster_host_git" && found.Origin.Kind != "api" ||
-		found.Origin.SessionID != nil || found.Spec.Digest != t.Spec.Digest || found.Spec.Base != t.Spec.Base ||
-		found.Summary.Task.Repository.Root != t.Spec.Repo.Root || found.Summary.Task.Repository.Key != t.Spec.Repo.Key ||
-		found.Worktree == nil || found.Worktree.Path != filepath.Join(r.Git.WorktreesDir, string(t.Placement.LocalTaskID)) {
+	if found.Summary.Task.Kind != ports.StandaloneTask || found.Spec.Digest != t.Spec.Digest || found.Spec.Base != t.Spec.Base ||
+		found.Summary.Task.Repository.Root != t.Spec.Repo.Root || found.Summary.Task.Repository.Key != t.Spec.Repo.Key {
+		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	if t.MigratedHistory {
+		store, ok := r.Store.(interface {
+			MigratedExecutionOwner(context.Context, ports.TaskBinding) (ports.PrincipalID, error)
+		})
+		if !ok {
+			return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		owner, err := store.MigratedExecutionOwner(ctx, localBinding(t))
+		if err != nil {
+			return ports.TaskRecord{}, err
+		}
+		if owner == "" || owner != t.Task.Owner {
+			return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+	} else if found.Origin.Kind != "cluster" && found.Origin.Kind != "cluster_host_git" && found.Origin.Kind != "api" ||
+		found.Origin.SessionID != nil || found.Worktree == nil ||
+		found.Worktree.Path != filepath.Join(r.Git.WorktreesDir, string(t.Placement.LocalTaskID)) {
 		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 	}
 	return found, nil

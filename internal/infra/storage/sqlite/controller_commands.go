@@ -64,8 +64,15 @@ func (s *Controller) LifecycleRunTask(ctx context.Context, run ports.RunID) (id 
 		return "", record.Error(ports.ErrInvalidID)
 	}
 	err = s.transaction(ctx, false, func(tx controllerTx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT task FROM commands
-			WHERE state=? AND json_extract(body,'$.Result.data.run_id')=? LIMIT 2`, ports.CommandAcknowledged, run)
+		query := `SELECT task FROM commands WHERE state=?1 AND json_extract(body,'$.Result.data.run_id')=?2`
+		migrated, err := migrationTableExists(ctx, tx.Tx, "legacy_run_bindings")
+		if err != nil {
+			return err
+		}
+		if migrated {
+			query += " UNION SELECT task FROM legacy_run_bindings WHERE run=?2"
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT task FROM ("+query+") LIMIT 2", ports.CommandAcknowledged, run)
 		if err != nil {
 			return err
 		}

@@ -420,7 +420,8 @@ func (p Parent) DecodeTransition(change ports.ParentTransition) (Parent, []ports
 	if err != nil {
 		return state, nil, err
 	}
-	if state.Mirror != p.Mirror || state.Backend != p.Backend || state.Cluster != p.Cluster || !SameParentOrigin(p, state) {
+	if state.Mirror != p.Mirror || state.Backend != p.Backend || state.Cluster != p.Cluster || !SameParentOrigin(p, state) ||
+		Get[int](state.State, LegacyLocalGraphRevisions) != Get[int](p.State, LegacyLocalGraphRevisions) {
 		return state, nil, Error(ports.ErrBindingChanged)
 	}
 	additions, err := GraphAdditions(p, state)

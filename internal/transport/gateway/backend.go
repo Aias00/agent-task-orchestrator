@@ -16,6 +16,7 @@ type Backend struct {
 	// CheckTaskSession rechecks the pinned controller policy after the node
 	// session has been released, including while finishing transport ingress.
 	CheckTaskSession func(context.Context) error
+	ResolveTaskLink  func(context.Context, string, ports.TaskID) (ports.TaskID, bool, error)
 	ProjectCommands  ports.ProjectCommands
 	ProjectQueries   ports.ProjectQueries
 	Workbench        ports.ProjectWorkbenchService

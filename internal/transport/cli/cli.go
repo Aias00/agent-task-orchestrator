@@ -197,7 +197,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var selected, node string
 	registry := os.Getenv(sourcesEnv)
 	control := catalog.SourceControl(mapCommand(argv[0]))
-	if control || argv[0] == "decision-receipt" || argv[0] == "receipts" || registry != "" && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
+	if control || argv[0] == "decision-receipt" || argv[0] == "receipts" || (registry != "" || opts.Gateway.Backend.ResolveTaskLink != nil) && (argv[0] == "list" || argv[0] == "status" || argv[0] == "inbox") {
 		controlSelector(fs, "source", "configured task source ID", &selected)
 	}
 	if argv[0] == "list" || argv[0] == "inbox" {
@@ -434,6 +434,21 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "Select a configured task source.", nil))
 	}
 	explicitSource := flags["source"] || strings.Contains(taskID, ":") || strings.Contains(childID, ":") || strings.Contains(parentID, ":")
+	if explicitSource && opts.Gateway.Backend.ResolveTaskLink != nil {
+		if flags["source"] {
+			args["source"] = selected
+		}
+		native, err := opts.Gateway.MigratedTaskLink(ctx, args)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if native != nil {
+			if err := sources.CheckControlBinding(op, native); err != nil {
+				return emit(opts, envelope.FromError(err))
+			}
+			args, explicitSource = native, false
+		}
+	}
 	if catalog.SourceControl(op) && (explicitSource || registry != "" && opts.Gateway.Backend.OpenTasks == nil && catalog.SourceControlNeedsSelector(op)) {
 		if flags["source"] {
 			args["source"] = selected
@@ -535,6 +550,8 @@ func runSystem(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "control-migration":
+		return runControlMigration(ctx, opts, argv[1:])
 	case "upgrade-preflight":
 		return runUpgradePreflight(ctx, opts, argv[1:])
 	case "worktree-storage":

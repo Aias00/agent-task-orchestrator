@@ -117,6 +117,9 @@ type ClusterTask struct {
 	ObservedAt *time.Time
 	Fault      *ErrorCode
 	PublishRun *RunID
+	// MigratedHistory allows the bound node to retain the original local
+	// submission origin and checkout instead of recreating that task.
+	MigratedHistory bool `json:",omitempty"`
 }
 
 type ClusterAdmission struct {

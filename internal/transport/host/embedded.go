@@ -79,7 +79,12 @@ func InitializeDesktop(ctx context.Context, l Layout) (any, error) {
 		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
-		for _, path := range []string{l.NodeJournalDB, l.RequestsDB, sqlite.ParentPath(l.TasksDB)} {
+		legacy := filepath.Join(l.Home, "tasks.db")
+		for _, path := range []string{
+			l.NodeJournalDB, l.RequestsDB, sqlite.ParentPath(l.TasksDB), sqlite.ProjectPath(l.TasksDB),
+			sqlite.RequestPath(legacy), sqlite.ParentPath(legacy), sqlite.ProjectPath(legacy),
+			filepath.Join(l.Home, "cluster-node", "node-journal.db"), filepath.Join(l.Home, "local-controller"),
+		} {
 			if _, err := os.Lstat(path); err == nil {
 				return nil, contract.Error(ports.ErrBindingChanged, nil)
 			} else if !os.IsNotExist(err) {

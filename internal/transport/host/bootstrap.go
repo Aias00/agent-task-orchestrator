@@ -65,7 +65,10 @@ func BootstrapSourceReadOnly(ctx context.Context) (*Services, error) {
 }
 
 func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
-	layout := LayoutFromEnv()
+	layout, err := migrationExecutionLayout(LayoutFromEnv())
+	if err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(layout.TasksDB); err != nil {
 		if os.IsNotExist(err) {
 			return nil, contract.Error(ports.ErrLocalSchemaMismatch, nil)
@@ -90,7 +93,7 @@ func bootstrapReadOnly(ctx context.Context, source bool) (*Services, error) {
 	if err != nil || instance != "" && !layout.Embedded() {
 		return nil, errors.Join(contract.Error(ports.ErrBindingChanged, nil), err, s.Close())
 	}
-	trust := LocalTrust{Rows: store, WorkspaceDir: filepath.Join(root, "task-workspaces")}
+	trust := LocalTrust{Rows: store, WorkspaceDir: layout.workspaceDirectory(root)}
 	if source {
 		trust.Repos, err = repositoriesFromEnv(ctx, codec)
 		if err != nil {
@@ -193,6 +196,9 @@ func taskRepository(layout Layout, root string, nodeStore bool, codec contract.C
 		},
 	}
 	if !nodeStore || layout.Embedded() {
+		if layout.executionRoot != "" {
+			root = layout.executionRoot
+		}
 		git.WorktreesDir = filepath.Join(root, "worktrees")
 		git.LocalStorage = localWorktreeStorage(root)
 	}
@@ -201,7 +207,10 @@ func taskRepository(layout Layout, root string, nodeStore bool, codec contract.C
 
 // Bootstrap wires local services against an initialized task and request ledger.
 func Bootstrap(ctx context.Context) (*Services, error) {
-	layout := LayoutFromEnv()
+	layout, err := migrationExecutionLayout(LayoutFromEnv())
+	if err != nil {
+		return nil, err
+	}
 	proj := presentation.New()
 	codec := contract.Codec{Exec: platform.Executor{}, ATOHome: layout.Home}
 	services := &Services{Layout: layout, Gateway: &gateway.Gateway{Backend: gateway.Backend{Projector: proj, Codec: codec}}}
@@ -251,7 +260,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 	}
 
 	git := taskRepository(layout, root, nodeStore, codec, store)
-	workspaces := filepath.Join(root, "task-workspaces")
+	workspaces := layout.workspaceDirectory(root)
 	auth := LocalTrust{Rows: store, Repos: repos, WorkspaceDir: workspaces}
 	app := &application.Local{
 		ActionPolicy: cfg.actionPolicy, Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
@@ -337,6 +346,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		services.Gateway.Backend.OpenTasks = services.openDeployment
 		services.Gateway.Backend.DefaultNode = binding.Node
 		services.Gateway.Backend.CheckTaskSession = db.Session().CheckSession
+		services.Gateway.Backend.ResolveTaskLink = db.ResolveMigrationLink
 		services.waitLedgers = []string{layout.controllerPath()}
 	}
 	if err := services.openProjects(ctx); err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/sources"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
@@ -43,6 +44,14 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	}
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = g.FinishResponse(ctx, attempt, op, result) }()
+	if native, err := g.MigratedTaskLink(ctx, args); err != nil {
+		return envelope.FromError(err)
+	} else if native != nil {
+		if err := sources.CheckControlBinding(op, native); err != nil {
+			return envelope.FromError(err)
+		}
+		return g.callNative(ctx, caller, op, native)
+	}
 	if res, used := g.sourceControl(ctx, caller, op, args); used {
 		return res
 	}

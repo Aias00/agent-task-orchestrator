@@ -52,7 +52,13 @@ func (h *RuntimeHost) ApplyControl(ctx context.Context, b ports.TaskBinding, kin
 		return empty, err
 	}
 	if row.Origin.Kind != "cluster" && row.Origin.Kind != "cluster_host_git" && row.Origin.Kind != "child_task" && row.Origin.Kind != "api" {
-		return empty, contract.Error(ports.ErrBindingChanged, &b.ID)
+		owner, err := h.Queries.Store.MigratedExecutionOwner(ctx, b)
+		if err != nil {
+			return empty, err
+		}
+		if owner == "" || owner != b.Owner {
+			return empty, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	intent, err := nodeControlIntent(b, op, id, actor, payload)
 	if err != nil {

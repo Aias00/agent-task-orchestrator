@@ -264,6 +264,26 @@ func (s Service) journalLifecycle(ctx context.Context, c ports.Caller, q ports.L
 	if q.Source == "dag" && p == nil || q.Source == "controller" && p != nil {
 		return view, contract.Error(ports.ErrNotFound, nil)
 	}
+	if p != nil && (q.Source == "" || q.Source == "dag") {
+		if history, ok := s.Authority.(interface {
+			MigratedDAGHistory(context.Context, ports.TaskID, ports.TaskID, *ports.RunID, int64, int) (ports.LifecyclePage, bool, error)
+		}); ok {
+			var member ports.TaskID
+			if b.Kind != ports.ParentTask {
+				member = b.ID
+			}
+			page, found, err := history.MigratedDAGHistory(ctx, p.Task.ID, member, q.RunID, q.Cursor, q.Limit)
+			if err != nil {
+				return view, err
+			}
+			if found {
+				view.Sources["dag"] = page
+				if q.Source == "dag" {
+					return view, nil
+				}
+			}
+		}
+	}
 	if q.Source == "" || q.Source == "commands" || q.Source == "controller" || q.Source == "dag" {
 		page, err := s.lifecycleCommands(ctx, b, p, q)
 		if err != nil {

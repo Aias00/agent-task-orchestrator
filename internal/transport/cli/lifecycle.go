@@ -61,7 +61,26 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 		}
 	})
 	caller := auth.LocalCaller()
-	if opts.Gateway.Backend.OpenTasks != nil && !visitedFlag(fs, "task-source") && !strings.Contains(task, ":") && !strings.Contains(child, ":") {
+	qualified := visitedFlag(fs, "task-source") || strings.Contains(task, ":") || strings.Contains(child, ":")
+	if qualified && opts.Gateway.Backend.ResolveTaskLink != nil {
+		address := map[string]any{"task_id": task}
+		if child != "" {
+			address["child_task_id"] = child
+		}
+		if authority != "" {
+			address["source"] = authority
+		}
+		native, err := opts.Gateway.MigratedTaskLink(ctx, address)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if native != nil {
+			task, _ = native["task_id"].(string)
+			child, _ = native["child_task_id"].(string)
+			qualified = false
+		}
+	}
+	if opts.Gateway.Backend.OpenTasks != nil && !qualified {
 		b, closeSession, err := opts.Gateway.Backend.OpenTasks(ctx, caller, ports.OpTrace, nil)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -70,7 +89,7 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 		opts.Gateway = &gateway.Gateway{Backend: b}
 		caller.Authority = ports.ClusterAuthority
 	}
-	if visitedFlag(fs, "task-source") || strings.Contains(task, ":") || strings.Contains(child, ":") || visitedFlag(fs, "child-task-id") && caller.Authority != ports.ClusterAuthority {
+	if qualified || visitedFlag(fs, "child-task-id") && caller.Authority != ports.ClusterAuthority {
 		if id != "" || source != "" || consumer != "" || *full || task == "" ||
 			visitedFlag(fs, "task-source") && authority == "" {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))

@@ -324,7 +324,7 @@ func (tx controllerTx) request(i ports.RequestIntent) ([]byte, error) {
 	var data []byte
 	err := tx.QueryRowContext(tx.ctx, "SELECT digest,data FROM receipts WHERE principal=? AND operation=? AND key=?", i.Caller.Principal, i.Operation, i.Key).Scan(&digest, &data)
 	if err == sql.ErrNoRows {
-		return nil, nil
+		return nil, tx.rejectMigratedRequestKey(i)
 	}
 	if err == nil && digest != i.Digest {
 		return nil, record.Error(ports.ErrRequestConflict)

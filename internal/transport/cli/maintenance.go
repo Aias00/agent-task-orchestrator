@@ -73,6 +73,9 @@ func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool)
 		return 0, false
 	}
 	group, action := argv[0], argv[1]
+	if group == "system" && action == "control-migration" {
+		return runControlMigration(ctx, opts, argv[2:]), true
+	}
 	if op, ok := workerVersionOperation(action); group == "agent" && ok {
 		return runLocalWorkerVersion(ctx, opts, op, argv[2:]), true
 	}
