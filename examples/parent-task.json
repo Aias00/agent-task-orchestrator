@@ -41,6 +41,7 @@
         "objective": "创建 examples/task-demo/alpha.txt，包含 alpha。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "validation_scope": "focused",
         "agent": {
           "kind": "codex"
         },
@@ -71,6 +72,7 @@
         "objective": "创建 examples/task-demo/beta.txt，包含 beta。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "validation_scope": "focused",
         "agent": {
           "kind": "codex"
         },
@@ -101,6 +103,7 @@
         "objective": "创建 examples/task-demo/gamma.txt，包含 gamma。",
         "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "validation_scope": "focused",
         "agent": {
           "kind": "codex"
         },

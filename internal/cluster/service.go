@@ -169,13 +169,7 @@ func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Op
 		return out, nil, err
 	}
 	out.Parent = &d
-	bindings := make(map[ports.NodeID]map[string]ports.RepoAlias, len(ids))
-	for _, id := range ids {
-		bindings[id] = map[string]ports.RepoAlias{"repo": source.RepoAlias}
-	}
-	out.Preview, err = contract.Encode(map[string]any{"valid": true, "role": "parent", "backend": "cluster", "repo": source.RepoAlias,
-		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel, "bindings": bindings,
-		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	out.Preview, err = contract.ParentValidationPreview(d)
 	return out, nil, err
 }
 

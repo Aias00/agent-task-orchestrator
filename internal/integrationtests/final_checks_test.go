@@ -30,8 +30,9 @@ func (w *graphWorker) RunWorker(_ context.Context, req ports.WorkerRequest) (por
 }
 
 type graphChild struct {
-	name      string
-	dependsOn []string
+	name            string
+	dependsOn       []string
+	validationScope ports.ValidationScope
 }
 
 type gitGraphFixture struct {
@@ -64,8 +65,12 @@ func newGitGraph(t *testing.T, maxParallel int, finalCommand string, children ..
 	}
 	nodes := make([]map[string]any, 0, len(children))
 	for _, child := range children {
+		worker := workerContract("test -f " + child.name + ".txt")
+		if child.validationScope != "" {
+			worker["validation_scope"] = child.validationScope
+		}
 		nodes = append(nodes, map[string]any{"child_key": child.name, "depends_on": append([]string{}, child.dependsOn...),
-			"worker_contract": workerContract("test -f " + child.name + ".txt")})
+			"worker_contract": worker})
 	}
 	raw, err := contract.Encode(map[string]any{
 		"schema_version": 1, "repo": f.repo.Alias, "base_ref": f.base, "max_parallel": maxParallel,
