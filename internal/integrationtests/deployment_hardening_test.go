@@ -86,8 +86,8 @@ func TestDeploymentHardeningStatelessMultiControllerAndColocation(t *testing.T) 
 			cookieCluster.Name, cookieCluster.Path, cookieA.Name, cookieA.Path)
 	}
 	if w := get(handlerCluster, "/cluster/workbench", cookieA, cookieCluster); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), `src="/cluster/workbench/ui.js"`) ||
-		!strings.Contains(w.Body.String(), `data-base-path="/cluster"`) {
+		strings.Contains(w.Body.String(), `href="/cluster/workbench/board/"`) ||
+		!strings.Contains(w.Body.String(), `action="/cluster/workbench"`) {
 		t.Fatalf("mounted cluster workbench missing /cluster prefix: %d %s", w.Code, w.Body)
 	}
 	if w := get(handlerCluster, "/cluster/tasks/"+string(taskOne), cookieCluster); w.Code != http.StatusOK ||
