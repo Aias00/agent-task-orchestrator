@@ -74,22 +74,12 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		return err
 	}
 	n = c.Notice
-	var p ports.NotificationPolicy
-	if parentAuthority {
-		p, err = o.d.ParentPolicy(read, n.Repository)
-	} else {
-		p, err = o.NotificationPolicy(read, &n.Repository.Key)
-	}
+	p, err := o.currentNoticePolicy(read, n, parentAuthority)
 	if err != nil {
 		return o.release(read, box, *c, err)
 	}
-	for _, key := range p.Muted {
-		if key == n.Repository.Key {
-			return o.dispose(read, box, *c, ports.NoticeMuted, "REPOSITORY_MUTED")
-		}
-	}
-	if !p.Enabled {
-		return o.dispose(read, box, *c, ports.NoticeMuted, "NOTIFICATIONS_DISABLED")
+	if reason := noticeMuteReason(p, n); reason != "" {
+		return o.dispose(read, box, *c, ports.NoticeMuted, reason)
 	}
 	if n.Target == nil || !uuid.MatchString(*n.Target) {
 		return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
@@ -130,10 +120,13 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	default:
 		return o.dispose(read, box, *c, ports.NoticeUnsupported, "UNSUPPORTED_NOTICE_KIND")
 	}
-	if n.Kind == ports.NoticeProgress {
-		subject, interval := ports.ProgressSubject(n.DedupeKey, time.Now())
-		if subject == "" || interval != p.ProgressInterval {
-			return o.dispose(read, box, *c, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
+	if expiredProgress(n, p) {
+		return o.dispose(read, box, *c, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
+	}
+	if n.Kind == ports.NoticeWatchdog && p.Mode == ports.NotificationQuiet {
+		state, err := o.watchdogNoticeState(read, n, p.Mode)
+		if state != ports.NoticeClaimed || err != nil {
+			return o.disposeWatchdog(read, box, *c, state, err)
 		}
 	}
 	if o.d.Sender == nil || p.Sender.Available != nil && !*p.Sender.Available {
@@ -155,15 +148,6 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 	}
-	if n.Kind == ports.NoticeWatchdog {
-		state, err := o.watchdogNoticeState(read, n)
-		if err != nil || state == ports.NoticePending {
-			return o.release(read, box, *c, err)
-		}
-		if state == ports.NoticeCancelled {
-			return o.dispose(read, box, *c, state, "WATCHDOG_ALERT_INACTIVE")
-		}
-	}
 	release, ready, err := slots.acquire(read, o.d.Sender, *n.Target)
 	if err != nil {
 		return o.release(read, box, *c, err)
@@ -173,6 +157,25 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		return err
 	}
 	defer release()
+	p, err = o.currentNoticePolicy(read, n, parentAuthority)
+	if err != nil {
+		return o.release(read, box, *c, err)
+	}
+	if reason := noticeMuteReason(p, n); reason != "" {
+		return o.dispose(read, box, *c, ports.NoticeMuted, reason)
+	}
+	if expiredProgress(n, p) {
+		return o.dispose(read, box, *c, ports.NoticeCancelled, "PROGRESS_WINDOW_EXPIRED")
+	}
+	if n.Kind == ports.NoticeWatchdog {
+		state, err := o.watchdogNoticeState(read, n, p.Mode)
+		if state != ports.NoticeClaimed || err != nil {
+			return o.disposeWatchdog(read, box, *c, state, err)
+		}
+	}
+	if p.Sender.Available != nil && !*p.Sender.Available {
+		return o.release(read, box, *c, nil)
+	}
 	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
 		return err
@@ -196,6 +199,54 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 	}
 	o.count(ports.NoticeSent)
 	return nil
+}
+
+func (o *Observer) currentNoticePolicy(ctx context.Context, n ports.Notification, parentAuthority bool) (ports.NotificationPolicy, error) {
+	if parentAuthority {
+		return o.d.ParentPolicy(ctx, n.Repository)
+	}
+	return o.NotificationPolicy(ctx, &n.Repository.Key)
+}
+
+func noticeMuteReason(p ports.NotificationPolicy, n ports.Notification) ports.ErrorCode {
+	for _, key := range p.Muted {
+		if key == n.Repository.Key {
+			return "REPOSITORY_MUTED"
+		}
+	}
+	if !p.Enabled {
+		return "NOTIFICATIONS_DISABLED"
+	}
+	switch n.Kind {
+	case ports.NoticeProgress:
+		if p.Mode == ports.NotificationQuiet || p.Mode == ports.NotificationNormal && ports.ProgressMilestone(n.DedupeKey) == "" {
+			return ports.NotificationModeSuppressed
+		}
+	case ports.NoticeParentUnknown:
+		if p.Mode == ports.NotificationQuiet {
+			return ports.NotificationModeSuppressed
+		}
+	}
+	return ""
+}
+
+func expiredProgress(n ports.Notification, p ports.NotificationPolicy) bool {
+	if n.Kind != ports.NoticeProgress {
+		return false
+	}
+	subject, interval := ports.ProgressSubject(n.DedupeKey, time.Now())
+	return subject == "" || interval != p.ProgressInterval
+}
+
+func (o *Observer) disposeWatchdog(ctx context.Context, box ports.Outbox, c ports.NoticeClaim, state ports.NoticeState, err error) error {
+	switch {
+	case err != nil || state == ports.NoticePending:
+		return o.release(ctx, box, c, err)
+	case state == ports.NoticeMuted:
+		return o.dispose(ctx, box, c, state, ports.NotificationModeSuppressed)
+	default:
+		return o.dispose(ctx, box, c, state, "WATCHDOG_ALERT_INACTIVE")
+	}
 }
 
 func (o *Observer) release(ctx context.Context, box ports.Outbox, c ports.NoticeClaim, cause error) error {

@@ -47,8 +47,8 @@ func TestParentActivitySummary(t *testing.T) {
 			render := func(snapshot ports.ParentSnapshot, _ time.Time) string {
 				return "checkpoint " + snapshot.Children[0].State
 			}
-			if !p.ProgressDue(created, now, interval) || !p.CaptureProgress(created, now, interval, render, s) ||
-				p.ProgressDue(created, now, interval) || p.CaptureProgress(created, now, interval, render, s) {
+			if !p.ProgressDue(created, now, interval, ports.NotificationVerbose) || !p.CaptureProgress(created, now, interval, ports.NotificationVerbose, render, s) ||
+				p.ProgressDue(created, now, interval, ports.NotificationVerbose) || p.CaptureProgress(created, now, interval, ports.NotificationVerbose, render, s) {
 				t.Fatal("one capture per window required")
 			}
 			store := &activityNoticeStore{parent: &p, now: now, allow: true}

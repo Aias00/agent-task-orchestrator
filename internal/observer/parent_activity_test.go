@@ -49,7 +49,7 @@ func TestParentActivitySummary(t *testing.T) {
 				d: Dependencies{
 					ParentOutbox: box,
 					ParentProgress: func(context.Context) error {
-						p.CaptureProgress(created, time.Now().UTC(), interval, nil, sample)
+						p.CaptureProgress(created, time.Now().UTC(), interval, ports.NotificationVerbose, nil, sample)
 						return nil
 					},
 					ParentPolicy: func(context.Context, ports.Repository) (ports.NotificationPolicy, error) {

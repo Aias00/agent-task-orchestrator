@@ -114,6 +114,8 @@ type NoticeSender interface {
 }
 
 type NotificationPolicy struct {
+	Mode             NotificationMode
+	ModeSource       string
 	ProgressInterval time.Duration
 	StallInterval    time.Duration
 	Enabled          bool
