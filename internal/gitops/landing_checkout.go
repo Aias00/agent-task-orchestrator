@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -21,12 +23,31 @@ func withCheckoutHead(ctx context.Context, root string, env []string, update fun
 	if err != nil {
 		return err
 	}
+	return withPreparedHead(ctx, root, env, fmt.Sprintf("verify HEAD %s\n", head), func(*os.File) error {
+		branch, err := checkoutBranch(ctx, root)
+		if err != nil {
+			return err
+		}
+		return update(branch, head)
+	})
+}
+
+func withPreparedHead(ctx context.Context, root string, env []string, verify string, run func(*os.File) error) error {
+	return withPreparedRefs(ctx, root, env, verify, nil, func(input *os.File, _ func() error) error {
+		return run(input)
+	})
+}
+
+func withPreparedRefs(ctx context.Context, root string, env []string, updates string, held []*os.File, run func(*os.File, func() error) error) (err error) {
 	cmd := gitCommand(ctx, root, env, "update-ref", "--stdin")
-	input, err := cmd.StdinPipe()
+	cmd.ExtraFiles = held
+	source, input, err := os.Pipe()
 	if err != nil {
 		return err
 	}
+	defer source.Close()
 	defer input.Close()
+	cmd.Stdin = source
 	// EOF lets Git roll back its prepared locks even on timeout.
 	cmd.Cancel = input.Close
 	cmd.WaitDelay = time.Second
@@ -37,27 +58,36 @@ func withCheckoutHead(ctx context.Context, root string, env []string, update fun
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	source.Close()
+	committed := false
 	defer func() {
-		input.Close() // EOF aborts the prepared, read-only transaction.
-		cmd.Wait()
+		input.Close() // EOF aborts a transaction that has not committed.
+		if waitErr := cmd.Wait(); committed {
+			err = errors.Join(err, waitErr)
+		}
 	}()
-	if _, err := fmt.Fprintf(input, "start\nverify HEAD %s\nprepare\n", head); err != nil {
+	if _, err := fmt.Fprintf(input, "start\n%sprepare\n", updates); err != nil {
 		return err
 	}
 	lines := bufio.NewScanner(output)
 	if !lines.Scan() || lines.Text() != "start: ok" || !lines.Scan() || lines.Text() != "prepare: ok" {
-		return failure(ports.ErrHostGitConflict, "primary checkout changed before synchronization")
+		return failure(ports.ErrHostGitConflict, "unable to prepare the Git reference transaction for landing")
 	}
-	branch, err := checkoutBranch(ctx, root)
-	if err != nil {
-		return err
-	}
-	return update(branch, head)
+	return run(input, func() error {
+		if _, err := input.WriteString("commit\n"); err != nil {
+			return err
+		}
+		if !lines.Scan() || lines.Text() != "commit: ok" {
+			return failure(ports.ErrHostGitConflict, "unable to commit the Git reference transaction for landing")
+		}
+		committed = true
+		return nil
+	})
 }
 
 type checkoutIndex struct {
-	dir                 *os.File
-	index, input, ready string
+	dir                            *os.File
+	index, input, ready, lockOwner string
 }
 
 // Serialize the pending-marker check and ref CAS with checkout recovery.
@@ -72,29 +102,237 @@ func withCheckoutLock(ctx context.Context, root string, env []string, t landingT
 		return err
 	}
 	defer dir.Close()
+	return withCheckoutIndex(dir, index, t, run)
+}
+
+func withCheckoutIndex(dir *os.File, index string, t landingTarget, run func(checkoutIndex) error) error {
 	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return failure(ports.ErrHostGitConflict, "primary checkout synchronization is busy")
 	}
-	input := index + ".ato-" + sha([]byte(t.syncRef))
-	return run(checkoutIndex{dir: dir, index: index, input: input, ready: input + ".ready"})
+	digest := sha([]byte(t.syncRef))
+	input := index + ".ato-" + digest
+	return run(checkoutIndex{dir: dir, index: index, input: input, ready: input + ".ready", lockOwner: t.indexLockOwner()})
+}
+
+const landingIndexLockPrefix = "index.ato-landing-"
+const candidateIndexLockPrefix = landingIndexLockPrefix + "candidate-"
+
+// Keep the owner in the lock itself so it is recoverable even before a
+// landing witness exists and after the selected target changes.
+func (t landingTarget) indexLockOwner() string {
+	candidate := t.candidate
+	if candidate == "" {
+		suffix := strings.TrimPrefix(t.syncRef, "refs/worktree/ato-pending-sync/")
+		oid, _, _ := strings.Cut(suffix, "/")
+		candidate = ports.GitOID(oid)
+	}
+	return candidateIndexLockPrefix + string(candidate)
 }
 
 // Git takes index.lock to stage paths or switch branches. A recognizable
-// symlink lets the next host reclaim our lock under the directory flock.
+// symlink identifies this landing's lock during recovery.
 func (f checkoutIndex) withIndexLock(run func() error) (err error) {
-	lock := f.index + ".lock"
-	name := filepath.Base(f.index) + ".ato-landing"
-	owner, _ := os.Readlink(lock)
-	if owner != name && owner != filepath.Base(f.input) {
-		if err := os.Symlink(name, lock); err != nil {
+	dir := int(f.dir.Fd())
+	lock := filepath.Base(f.index) + ".lock"
+	buf := make([]byte, 256)
+	n, _ := unix.Readlinkat(dir, lock, buf)
+	var owner string
+	if n > 0 {
+		owner = string(buf[:n])
+	}
+	if owner != f.lockOwner {
+		if owner == "index.ato-landing" || owner == filepath.Base(f.input) {
+			if err := unix.Unlinkat(dir, lock, 0); err != nil {
+				return err
+			}
+		}
+		if err := unix.Symlinkat(f.lockOwner, dir, lock); err != nil {
 			return failure(ports.ErrHostGitConflict, "primary checkout index is locked")
 		}
 	}
-	defer func() { err = errors.Join(err, os.Remove(lock)) }()
+	defer func() { err = errors.Join(err, unix.Unlinkat(dir, lock, 0)) }()
 	return run()
 }
 
-func syncLanding(ctx context.Context, root string, env []string, t landingTarget, check func(context.Context) error) error {
+// A host may die while holding index locks before or after the ref CAS.
+// Consult the admin directories even if a linked checkout has since moved.
+func recoverLandingIndexes(common string, owners ...string) error {
+	dirs, err := landingIndexDirectories(common)
+	if err != nil {
+		return err
+	}
+	for _, path := range dirs {
+		if err := recoverLandingIndex(path, owners); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func landingIndexDirectories(common string) ([]string, error) {
+	registry := filepath.Join(common, "worktrees")
+	dirs := []string{common}
+	entries, err := os.ReadDir(registry)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(registry, entry.Name()))
+		}
+	}
+	return dirs, nil
+}
+
+func landingIndexesNeedRecovery(common, owner string) (bool, error) {
+	dirs, err := landingIndexDirectories(common)
+	if err != nil {
+		return false, err
+	}
+	for _, path := range dirs {
+		target, err := os.Readlink(filepath.Join(path, "index.lock"))
+		if target == owner {
+			return true, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.EINVAL) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func recoverLandingIndex(path string, owners []string) error {
+	lock := filepath.Join(path, "index.lock")
+	target, err := os.Readlink(lock)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EINVAL) {
+		return nil
+	}
+	if err != nil || !slices.Contains(owners, target) {
+		return err
+	}
+	dir, err := openArchiveDir(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return failure(ports.ErrHostGitConflict, "landing index recovery is busy")
+	}
+	name := make([]byte, len(target)+1)
+	n, err := unix.Readlinkat(fd, "index.lock", name)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EINVAL) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if string(name[:n]) == target {
+		return unix.Unlinkat(fd, "index.lock", 0)
+	}
+	return nil
+}
+
+// Hold each linked checkout's index and HEAD through the target ref CAS.
+// Checkout uses the index before replacing HEAD, and commands such as
+// symbolic-ref can update HEAD without taking the index lock.
+func (r *Repository) withLandingWorktrees(ctx context.Context, root, common string, target landingTarget, run func([]*os.File, func() error) error) error {
+	identity, err := readLandingRefIdentity(ctx, root, common, target.ref, false)
+	if err != nil {
+		return err
+	}
+	return withLandingRegistry(common, func(registry *os.File) error {
+		paths, err := r.landingWorktrees(ctx, root, identity)
+		if err != nil {
+			return err
+		}
+		worktrees := make([]linkedLandingCheckout, 0, len(paths))
+		registrations := make(map[string]struct{}, len(paths))
+		for _, path := range paths {
+			w, err := openLinkedLandingCheckout(path, registry)
+			if err != nil {
+				return err
+			}
+			defer w.close()
+			id := filepath.Base(w.admin.Name())
+			if _, duplicate := registrations[id]; duplicate {
+				return registryConflict()
+			}
+			registrations[id] = struct{}{}
+			worktrees = append(worktrees, w)
+		}
+		if err := checkLandingRegistry(registry, registrations); err != nil {
+			return err
+		}
+		verify := func() error {
+			if !sameLandingDirectory(registry, registry.Name()) {
+				return registryConflict()
+			}
+			if err := unix.Faccessat(int(registry.Fd()), ".", unix.W_OK, unix.AT_EACCESS); !errors.Is(err, unix.EACCES) {
+				return registryConflict()
+			}
+			if err := checkLandingRegistry(registry, registrations); err != nil {
+				return err
+			}
+			current, err := r.landingWorktrees(ctx, root, identity)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(paths, current) {
+				return registryConflict()
+			}
+			for _, w := range worktrees {
+				if err := w.verify(registry); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		var lockNext func(int, []*os.File) error
+		lockNext = func(i int, held []*os.File) error {
+			if i == len(worktrees) {
+				// The CAS child keeps the registry flock if the host dies.
+				return run(append(held, registry), verify)
+			}
+			w := worktrees[i]
+			return w.withLocks(ctx, root, registry, target, func(input *os.File) error {
+				// The CAS child retains the flock and prepared HEAD
+				// transaction if the host dies while the CAS is running.
+				return lockNext(i+1, append(held, w.admin, input))
+			})
+		}
+		return lockNext(0, nil)
+	})
+}
+
+func (w linkedLandingCheckout) withLocks(ctx context.Context, root string, registry *os.File, target landingTarget, run func(*os.File) error) error {
+	if !sameLandingDirectory(w.admin, w.admin.Name()) {
+		return registryConflict()
+	}
+	if err := w.verify(registry); err != nil {
+		return err
+	}
+	index := filepath.Join(w.admin.Name(), "index")
+	return withCheckoutIndex(w.admin, index, target, func(files checkoutIndex) error {
+		return files.withIndexLock(func() error {
+			// Keep Git in the original repository even if the worktree
+			// moves or its old path is reused after validation.
+			env := append(slices.Clone(gitEnvironment), "GIT_DIR="+w.admin.Name(), "GIT_COMMON_DIR="+filepath.Dir(registry.Name()))
+			head, err := optionalOIDWithEnv(ctx, root, env, "HEAD")
+			if err != nil {
+				return err
+			}
+			// Dereferencing HEAD could lock the shared target branch.
+			verify := fmt.Sprintf("option no-deref\nverify HEAD %s\n", head)
+			return withPreparedHead(ctx, root, env, verify, run)
+		})
+	})
+}
+
+func (r *Repository) syncLanding(ctx context.Context, root string, env []string, t landingTarget, check func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return withCheckoutLock(ctx, root, env, t, func(files checkoutIndex) error {
@@ -108,8 +346,32 @@ func syncLanding(ctx context.Context, root string, env []string, t landingTarget
 		}
 		err = files.withIndexLock(func() error {
 			return withCheckoutHead(ctx, root, env, func(branch string, head ports.GitOID) error {
+				common, err := gitText(ctx, root, env, "rev-parse", "--path-format=absolute", "--git-common-dir")
+				if err != nil {
+					return err
+				}
+				identity, err := readLandingRefIdentity(ctx, root, common, t.ref, false)
+				if err != nil {
+					return err
+				}
+				if _, err := r.landingWorktrees(ctx, root, identity); err != nil {
+					return err
+				}
 				if branch != t.ref {
-					return nil
+					if t.pending != t.witness {
+						return nil
+					}
+					// A previous unpack may have touched files. A branch
+					// switch can only clear that marker once those paths
+					// agree with the current checkout's index and HEAD.
+					changes, _, err := t.syncChanges(ctx, root, env)
+					if err != nil {
+						return err
+					}
+					if head == "" {
+						return failure(ports.ErrHostGitConflict, "checkout changed during landing synchronization")
+					}
+					return changedPathsClean(ctx, root, env, head, changes)
 				}
 				return files.sync(ctx, root, env, &t, head, check)
 			})
@@ -138,21 +400,26 @@ func removeSyncFile(path string) error {
 	return err
 }
 
-func (f checkoutIndex) sync(ctx context.Context, root string, env []string, t *landingTarget, head ports.GitOID, check func(context.Context) error) error {
+func (t landingTarget) syncChanges(ctx context.Context, root string, env []string) ([]ports.DiffFile, ports.GitOID, error) {
 	parent := t.syncBase
 	if parent == "" {
 		parentText, err := gitText(ctx, root, env, "rev-parse", string(t.witness)+"^")
 		if err != nil {
-			return err
+			return nil, "", err
 		}
 		parent = ports.GitOID(parentText)
 	} else if yes, err := ancestor(ctx, root, parent, t.witness); err != nil || !yes {
-		return failure(ports.ErrInvalidEvidence, "repair landing does not descend from the checkout sync base")
+		return nil, "", failure(ports.ErrInvalidEvidence, "repair landing does not descend from the checkout sync base")
 	}
 	if t.pending != t.witness && t.pending != parent {
-		return failure(ports.ErrInvalidEvidence, "checkout sync marker differs from the landing and its parent")
+		return nil, "", failure(ports.ErrInvalidEvidence, "checkout sync marker differs from the landing and its parent")
 	}
 	changes, err := landingDelta(ctx, root, env, parent, t.witness)
+	return changes, parent, err
+}
+
+func (f checkoutIndex) sync(ctx context.Context, root string, env []string, t *landingTarget, head ports.GitOID, check func(context.Context) error) error {
+	changes, parent, err := t.syncChanges(ctx, root, env)
 	if err != nil {
 		return err
 	}

@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"golang.org/x/sys/unix"
 )
 
 // The artifact records the exact ref and head observed at push time. Scope
@@ -48,75 +50,160 @@ func (r *Repository) PushReceipt(c ports.GitCandidate) (*ports.LandingReceipt, e
 		return nil, err
 	}
 	var receipt ports.LandingReceipt
-	if json.Unmarshal(data, &receipt) != nil || !strings.HasPrefix(receipt.Target, "refs/heads/") ||
-		!oidPattern.MatchString(string(receipt.Head)) || (receipt.Push != "pushed" && receipt.Push != "failed") {
+	if json.Unmarshal(data, &receipt) != nil || !contract.ValidLandingBranchRef(receipt.Target) ||
+		!oidPattern.MatchString(string(receipt.Head)) ||
+		(receipt.Push != "pushed" && receipt.Push != "observed" && receipt.Push != "failed" && receipt.Push != "not_sent" && receipt.Push != "skipped") ||
+		receipt.Push == "observed" && receipt.Intent == "" ||
+		receipt.NonFastForward && receipt.Push != "failed" ||
+		receipt.Intent != "" && !contract.ValidSHA(receipt.Intent) {
 		return nil, failure(ports.ErrInvalidEvidence, "invalid publication push receipt")
 	}
 	return &receipt, nil
 }
 
-// Resolve the receipt again after checkout synchronization. Pin the observed
-// target tip so a concurrent branch switch cannot change what gets sent.
-func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, mainOnly, push bool) (ports.LandingReceipt, error) {
+func (r *Repository) emptyLanding(ctx context.Context, wt ports.Worktree, c ports.GitCandidate) (bool, error) {
+	if c.Commit == c.Expected {
+		return true, nil
+	}
+	baseline := c.Product.Base
+	plan, err := r.candidateLandingRepair(wt, c)
+	if err != nil {
+		return false, err
+	}
+	if plan != nil {
+		baseline = plan.Target
+	}
+	root := wt.Task.Repository.Root
+	before, err := gitText(ctx, root, nil, "rev-parse", "--verify", string(baseline)+"^{tree}")
+	if err != nil {
+		return false, err
+	}
+	after, err := gitText(ctx, root, nil, "rev-parse", "--verify", string(c.Commit)+"^{tree}")
+	return before == after, err
+}
+
+// Resolve only the original witness after checkout synchronization. When
+// the product made no change, there is no commit to send.
+func (r *Repository) landingReceipt(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, mainOnly bool) (ports.LandingReceipt, error) {
+	empty, err := r.emptyLanding(ctx, wt, c)
+	if err != nil {
+		return ports.LandingReceipt{}, err
+	}
+	if empty {
+		return ports.LandingReceipt{Head: c.Commit, Push: "skipped"}, nil
+	}
 	t, err := r.readLanding(ctx, wt, c, mainOnly)
 	if err != nil {
 		return ports.LandingReceipt{}, err
 	}
-	containsProduct := t.landed || c.Commit == c.Expected && t.head == c.Commit
-	if !containsProduct || t.pending != "" || t.ref == "" {
-		return ports.LandingReceipt{}, failure(ports.ErrHostGitConflict, "target no longer contains the verified product")
+	if !t.landed || !t.witnessed || t.pending != "" || t.ref == "" {
+		return ports.LandingReceipt{}, failure(ports.ErrHostGitConflict, "target no longer contains the witnessed landing")
 	}
-	receipt := ports.LandingReceipt{Target: t.ref, Head: t.head}
-	plan, err := r.candidateLandingRepair(wt, c)
+	receipt := ports.LandingReceipt{Target: t.ref, Head: t.witness}
+	noOp, err := optionalOID(ctx, wt.Task.Repository.Root, t.noOpRef)
 	if err != nil {
 		return receipt, err
 	}
-	var origin ports.SHA256
-	if plan != nil {
-		origin = plan.Origin
-		// A subsequent local commit does not inherit this task's checks.
-		receipt.Head = t.witness
-	}
-	if push {
-		race, err := pushLanding(ctx, wt.Task.Repository, receipt, origin)
-		if err != nil {
-			receipt.Push = "failed"
-			receipt.NonFastForward = race
-			return receipt, err
+	if noOp != "" {
+		if noOp != t.witness {
+			return receipt, failure(ports.ErrInvalidEvidence, "unchanged landing marker differs from the witness")
 		}
-		receipt.Push = "pushed"
+		receipt.Push = "skipped"
 	}
 	return receipt, nil
 }
 
-// Push through a temporary bare repository with an exact refspec and a
-// literal endpoint. Git's porcelain status distinguishes a client
-// non-fast-forward rejection from a remote policy or transport failure.
+func (r *Repository) prepareLandingPush(ctx context.Context, wt ports.Worktree, c ports.GitCandidate, mainOnly bool) (ports.LandingReceipt, *ports.LandingPush, error) {
+	receipt, err := r.landingReceipt(ctx, wt, c, mainOnly)
+	if err != nil || receipt.Push == "skipped" {
+		return receipt, nil, err
+	}
+	repo := wt.Task.Repository
+	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
+	if err != nil {
+		return receipt, nil, failure(ports.ErrHostPushFailed, "origin is unavailable")
+	}
+	origin := landingOrigin(repo, address, protocol)
+	plan, err := r.candidateLandingRepair(wt, c)
+	if err != nil {
+		return receipt, nil, err
+	}
+	if plan != nil && plan.Origin != "" && plan.Origin != origin {
+		return receipt, nil, failure(ports.ErrBindingChanged, "origin changed after landing verification")
+	}
+	return receipt, &ports.LandingPush{Target: receipt.Target, Head: receipt.Head, Remote: origin}, nil
+}
+
+// pushLanding is also used by the local Git fixtures.
 func pushLanding(ctx context.Context, repo ports.Repository, receipt ports.LandingReceipt, origin ports.SHA256) (bool, error) {
+	out, err := sendLanding(ctx, repo, ports.LandingPush{Target: receipt.Target, Head: receipt.Head, Remote: origin}, nil)
+	return out.NonFastForward, err
+}
+
+func sendLanding(ctx context.Context, repo ports.Repository, p ports.LandingPush, held *os.File) (ports.LandingReceipt, error) {
+	receipt := ports.LandingReceipt{Target: p.Target, Head: p.Head}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
 	if err != nil {
-		return false, failure(ports.ErrHostPushFailed, "origin is unavailable")
+		receipt.Push = "not_sent" // Git was never started.
+		return receipt, failure(ports.ErrHostPushFailed, "origin is unavailable")
 	}
-	if origin != "" && origin != landingOrigin(repo, address, protocol) {
-		return false, failure(ports.ErrBindingChanged, "origin changed after landing verification")
+	if p.Remote != "" && p.Remote != landingOrigin(repo, address, protocol) {
+		receipt.Push = "not_sent"
+		return receipt, failure(ports.ErrBindingChanged, "origin changed after landing verification")
 	}
-	root, err := initLandingRemote(ctx, receipt.Head)
+	root, err := initLandingRemote(ctx, p.Head)
 	if err != nil {
-		return false, err
+		receipt.Push = "not_sent"
+		return receipt, err
 	}
 	defer os.RemoveAll(root)
 	env := append(deliveryEnvironment(protocol), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strconv.Quote(filepath.Join(string(repo.Key), "objects")))
-	if _, err = git(ctx, root, env, nil, "update-ref", receipt.Target, string(receipt.Head)); err != nil {
-		return false, err
+	if _, err = git(ctx, root, env, nil, "update-ref", p.Target, string(p.Head)); err != nil {
+		receipt.Push = "not_sent"
+		return receipt, err
 	}
-	out, _, err := gitLimit(ctx, root, env, nil, 16<<10, "-c", "remote.origin.url="+address, "-c", "http.followRedirects=false",
-		"push", "--porcelain", "origin", receipt.Target+":"+receipt.Target)
-	if err != nil {
-		return nonFastForwardPush(out, receipt.Target), failure(ports.ErrHostPushFailed, "unable to push the landed branch to origin")
+	cmd := gitCommand(ctx, root, env, "-c", "remote.origin.url="+address, "-c", "http.followRedirects=false",
+		"push", "--porcelain", "origin", p.Target+":"+p.Target)
+	if held != nil {
+		cmd.ExtraFiles = []*os.File{held}
 	}
-	return false, nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := unix.Kill(-cmd.Process.Pid, unix.SIGKILL); !errors.Is(err, unix.ESRCH) {
+			return err
+		}
+		return os.ErrProcessDone
+	}
+	cmd.WaitDelay = 2 * time.Second
+	out := boundedBuffer{limit: 16 << 10, cancel: cancel}
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		receipt.Push = "not_sent"
+		return receipt, err
+	}
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() == nil && !out.exceeded && rejectedPush(out.buf.Bytes(), p.Target) {
+			receipt.Push = "failed"
+			receipt.NonFastForward = nonFastForwardPush(out.buf.Bytes(), p.Target)
+			return receipt, failure(ports.ErrHostPushFailed, "origin rejected the landed branch")
+		}
+		return receipt, failure(ports.ErrRequestUnresolved, "the push outcome is unknown")
+	}
+	receipt.Push = "pushed"
+	return receipt, nil
+}
+
+func rejectedPush(raw []byte, ref string) bool {
+	for line := range strings.Lines(string(raw)) {
+		parts := strings.Split(line, "	")
+		if len(parts) == 3 && parts[0] == "!" && parts[1] == ref+":"+ref {
+			// "remote failure" includes lost acknowledgements.
+			return strings.HasPrefix(parts[2], "[rejected] ") || strings.HasPrefix(parts[2], "[remote rejected] ")
+		}
+	}
+	return false
 }
 
 func nonFastForwardPush(raw []byte, ref string) bool {
@@ -208,6 +295,9 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	var empty ports.LandingReceipt
 	task := row.Summary.Task
 	p := row.Product
+	if row.HostGit != nil && row.HostGit.PushPending {
+		return empty, failure(ports.ErrBusy, "the original automatic push requires reconciliation")
+	}
 	override := q.ForceReview && (row.Summary.State == "stopped" || row.Summary.State == "blocked") && row.WorktreeState == "present"
 	if task.Kind != ports.StandaloneTask || (!override && (row.Summary.State != "completed" || row.Stop || row.Summary.Blocker != nil)) || row.Summary.ForegroundClosure != nil || row.LegacyAdvisoryCompletion || p == nil || p.Base != row.Spec.Base || p.Run.Task.ID != task.ID || p.Run.RunID == "" || check == nil {
 		return empty, failure(ports.ErrChecksRequired, "a verified standalone product is required")
@@ -271,6 +361,9 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	if !descends {
 		return empty, failure(ports.ErrInvalidEvidence, "retained commit does not descend from the frozen base")
 	}
+	if err := directRef(ctx, task.Repository.Root, c.Ref); err != nil {
+		return empty, err
+	}
 	head, err := optionalOID(ctx, task.Repository.Root, c.Ref)
 	if err != nil {
 		return empty, err
@@ -281,11 +374,173 @@ func (r *Repository) LandProduct(ctx context.Context, row ports.TaskRecord, q po
 	if err := check(ctx); err != nil {
 		return empty, err
 	}
+	emptyProduct, err := r.emptyLanding(ctx, wt, c)
+	if err != nil {
+		return empty, err
+	}
+	if emptyProduct {
+		// An empty product still needs an eligible manual target.
+		target, err := r.readLanding(ctx, wt, ports.GitCandidate{}, true)
+		if err != nil {
+			return empty, err
+		}
+		root := task.Repository.Root
+		if err := verifyLandingBase(ctx, root, p.Base, target.head); err != nil {
+			return empty, err
+		}
+		identity, err := readLandingRefIdentity(ctx, root, string(task.Repository.Key), target.ref, false)
+		if err != nil {
+			return empty, err
+		}
+		if _, err := r.landingWorktrees(ctx, root, identity); err != nil {
+			return empty, err
+		}
+		if err := check(ctx); err != nil {
+			return empty, err
+		}
+		return ports.LandingReceipt{Head: c.Commit, Push: "skipped"}, nil
+	}
+	prior, err := r.readManualLanding(wt, c)
+	if err != nil {
+		return empty, err
+	}
+	if prior != nil {
+		if prior.Commit != c.Commit {
+			if row.WorktreeState != "removed" || row.Spec.Contract.CommitOnCompletion {
+				return empty, failure(ports.ErrInvalidEvidence, "original manual landing uses a different commit")
+			}
+			c, err = recoverManualCandidate(ctx, wt, c, prior.Commit)
+			if err != nil {
+				return empty, err
+			}
+		}
+		target, err := r.readLanding(ctx, wt, c, true)
+		if err != nil {
+			return empty, err
+		}
+		if !target.witnessed || !target.landed || target.ref != prior.Target || target.witness != prior.Head {
+			return empty, failure(ports.ErrHostGitConflict, "original manual landing could not be verified")
+		}
+	}
+	if row.Spec.Contract.CommitOnCompletion && published {
+		// An intact automatic fallback permits a first main landing.
+		modern, err := r.hasLandingProtocol(wt, c)
+		if err != nil {
+			return empty, err
+		}
+		if !modern {
+			msg, err := gitText(ctx, task.Repository.Root, nil, "show", "-s", "--no-show-signature", "--format=%B", string(c.Commit))
+			if err != nil {
+				return empty, err
+			}
+			modern = strings.HasSuffix(strings.TrimSpace(msg), "\n"+landingTrailer)
+		}
+		if modern {
+			automatic, err := r.readLanding(ctx, wt, c, false)
+			if err != nil {
+				return empty, err
+			}
+			original := row.HostGit.Landing
+			if !automatic.witnessed || automatic.ref == "refs/heads/main" && !automatic.landed ||
+				original != nil && original.Target != "" &&
+					(original.Target != automatic.ref || original.Head != automatic.witness) {
+				return empty, failure(ports.ErrHostGitConflict, "original automatic landing could not be verified")
+			}
+		}
+	}
 	if err := r.landProduct(ctx, wt, c, row.Spec.Guardrails, true, check); err != nil {
 		return empty, err
 	}
 	if err := check(ctx); err != nil {
 		return empty, err
 	}
-	return r.landingReceipt(ctx, wt, c, true, q.Push)
+	receipt, err := r.landingReceipt(ctx, wt, c, true)
+	if err != nil {
+		return empty, err
+	}
+	if prior == nil {
+		if err := r.saveManualLanding(wt, c, receipt); err != nil {
+			return empty, err
+		}
+	}
+	if !q.Push || receipt.Push == "skipped" {
+		return receipt, nil
+	}
+	_, push, err := r.prepareLandingPush(ctx, wt, c, true)
+	if err != nil {
+		return empty, err
+	}
+	if push == nil || push.Head != receipt.Head || push.Target != receipt.Target {
+		return empty, failure(ports.ErrHostGitConflict, "manual push differs from the original landing")
+	}
+	return r.deliverManualLanding(ctx, wt, c, *push, check)
+}
+
+// DeliverPublication either executes a newly committed claim or observes the
+// original one. The push process inherits the task artifact directory flock.
+func (r *Repository) DeliverPublication(ctx context.Context, c ports.GitCandidate, p ports.PublicationPush, start bool) (*ports.LandingReceipt, error) {
+	original := c
+	original.Run.RunID = p.Run
+	dir, err := r.artifactDirectory(taskID(c.Run.Task), true)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := openArchiveDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return nil, failure(ports.ErrRequestUnresolved, "publication send is still active")
+	}
+	saved, err := r.PushReceipt(original)
+	if err != nil {
+		return nil, err
+	}
+	if saved != nil {
+		if saved.Intent != p.ID || saved.Target != p.Target || saved.Head != p.Head || saved.Push == "skipped" {
+			return nil, failure(ports.ErrInvalidEvidence, "push receipt differs from the original send")
+		}
+		return saved, nil
+	}
+	repo := c.Run.Task.Repository
+	if !start {
+		receipt, err := observeLandingPush(ctx, repo, p.LandingPush)
+		if err != nil {
+			return nil, err
+		}
+		receipt.Intent = p.ID
+		if err := r.savePushReceipt(original, receipt); err != nil {
+			return nil, err
+		}
+		return &receipt, nil
+	}
+	_, err = r.ObservePublicationLanding(ctx, c, &ports.LandingReceipt{Target: p.Target, Head: p.Head})
+	var landing ports.LandingReceipt
+	if err != nil {
+		// This process has not sent anything. Preserve the disposition so
+		// the same original attempt can be settled after a database failure.
+		landing = ports.LandingReceipt{Target: p.Target, Head: p.Head, Push: "not_sent"}
+	} else {
+		landing, err = sendLanding(ctx, repo, p.LandingPush, lock)
+	}
+	if landing.Push == "" {
+		return nil, err
+	}
+	landing.Intent = p.ID
+	if err := r.savePushReceipt(original, landing); err != nil {
+		return nil, err
+	}
+	return &landing, nil
+}
+
+func observeLandingPush(ctx context.Context, repo ports.Repository, p ports.LandingPush) (ports.LandingReceipt, error) {
+	address, protocol, err := remoteDeliveryEndpoint(ctx, repo)
+	if err != nil || landingOrigin(repo, address, protocol) != p.Remote {
+		return ports.LandingReceipt{}, failure(ports.ErrRequestUnresolved, "original publication endpoint is unavailable")
+	}
+	if observeRemoteDelivery(ctx, filepath.Join(string(repo.Key), "objects"), address, protocol, p.Head, p.Target).State != "verified" {
+		return ports.LandingReceipt{}, failure(ports.ErrRequestUnresolved, "unable to confirm the original push")
+	}
+	return ports.LandingReceipt{Target: p.Target, Head: p.Head, Push: "observed"}, nil
 }

@@ -460,7 +460,7 @@ func TestPublishCheckoutInterruption(t *testing.T) {
 				"GIT_CONFIG_KEY_0=filter.interrupt.smudge", "GIT_CONFIG_VALUE_0=test \"$(cat hello.txt)\" != verified && cat",
 				"GIT_CONFIG_KEY_1=filter.interrupt.required", "GIT_CONFIG_VALUE_1=true")
 		}
-		err = syncLanding(t.Context(), root, env, target, func(ctx context.Context) error {
+		err = (&Repository{}).syncLanding(t.Context(), root, env, target, func(ctx context.Context) error {
 			pending, err := optionalOID(ctx, root, target.syncRef)
 			if err != nil || pending != commit {
 				return err

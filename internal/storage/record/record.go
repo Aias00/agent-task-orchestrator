@@ -103,14 +103,19 @@ func WithClusterFence(ctx context.Context, lease ports.TaskLease, binding ports.
 }
 
 func ClusterFenceMatches(ctx context.Context, local ports.RunBinding) bool {
+	_, ok := ClusterPublicationLease(ctx, local)
+	return ok
+}
+
+func ClusterPublicationLease(ctx context.Context, local ports.RunBinding) (ports.TaskLease, bool) {
 	value, ok := ctx.Value(publicationFenceKey{}).(struct {
 		lease   ports.TaskLease
 		binding ports.RunBinding
 	})
 	if !ok || value.binding.RunID != local.RunID || value.binding.Task.Node == nil || local.Task.Node == nil ||
 		*local.Task.Node != *value.binding.Task.Node || value.lease.TaskID != value.binding.Task.ID {
-		return false
+		return ports.TaskLease{}, false
 	}
 	expected := value.binding.Task.LocalTaskID
-	return expected != nil && *expected == local.Task.ID
+	return value.lease, expected != nil && *expected == local.Task.ID
 }

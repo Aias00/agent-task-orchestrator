@@ -225,6 +225,9 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			return out, err
 		}
 	}
+	if p.Kind != ports.RunHostGit && publicationSendPending(t) {
+		return out, record.Error(ports.ErrBusy)
+	}
 	var workerRecovery *ports.VerificationRecheckEvidence
 	switch p.Kind {
 	case ports.RunInitial:
@@ -276,7 +279,16 @@ func (s *Local) prepareRunWithHandoff(ctx context.Context, tx *sql.Tx, p ports.R
 			VALUES(?,?,?,'settled',?,?,'blocked',?,?,?) ON CONFLICT(id) DO NOTHING`, p.RunID, p.Task.ID, p.Kind, identity.PID, identity.Birth, ports.ErrHostFinalizationPending, now, now); e != nil {
 			return out, e
 		}
-		h.Run, h.State, h.Reason = p.RunID, "pending", nil
+		legacySend := !h.PushProtocol && h.Commit != "" && (h.State == "pending" ||
+			h.Reason != nil && *h.Reason == ports.ErrHostPushFailed)
+		if t.Spec.PushEnabled() && legacySend && h.LegacyPushRun == "" {
+			h.LegacyPushRun = h.Run
+		}
+		if !legacySend {
+			h.LegacyPushRun = ""
+			h.PushProtocol = t.Spec.PushEnabled()
+		}
+		h.Run, h.State, h.Reason, h.Landing = p.RunID, "pending", nil, nil
 		product, e := productWithReceipt(*t.Product, h)
 		if e != nil {
 			return out, e

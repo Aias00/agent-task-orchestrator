@@ -10,6 +10,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task/publication"
 )
 
 var _ ports.GitFinalizationTx = (*Local)(nil)
@@ -17,19 +18,23 @@ var _ ports.GitPublicationFence = (*Local)(nil)
 var _ ports.LocalPublicationTx = (*Local)(nil)
 
 type hostReceipt struct {
-	State     string           `json:"state"`
-	Run       ports.RunID      `json:"run_id"`
-	Verified  ports.RunID      `json:"verified_run_id"`
-	Spec      ports.SHA256     `json:"spec_sha256"`
-	Branch    string           `json:"branch"`
-	Base      ports.GitOID     `json:"base_commit"`
-	Product   ports.ProductID  `json:"product_id"`
-	Reviewer  ports.SHA256     `json:"reviewer_sha256"`
-	Expected  ports.GitOID     `json:"expected_ref,omitempty"`
-	Tree      ports.GitOID     `json:"tree,omitempty"`
-	Commit    ports.GitOID     `json:"candidate_commit,omitempty"`
-	Published *ports.GitOID    `json:"commit,omitempty"`
-	Reason    *ports.ErrorCode `json:"error_code,omitempty"`
+	State         string                `json:"state"`
+	Run           ports.RunID           `json:"run_id"`
+	Verified      ports.RunID           `json:"verified_run_id"`
+	Spec          ports.SHA256          `json:"spec_sha256"`
+	Branch        string                `json:"branch"`
+	Base          ports.GitOID          `json:"base_commit"`
+	Product       ports.ProductID       `json:"product_id"`
+	Reviewer      ports.SHA256          `json:"reviewer_sha256"`
+	Expected      ports.GitOID          `json:"expected_ref,omitempty"`
+	Tree          ports.GitOID          `json:"tree,omitempty"`
+	Commit        ports.GitOID          `json:"candidate_commit,omitempty"`
+	Published     *ports.GitOID         `json:"commit,omitempty"`
+	Reason        *ports.ErrorCode      `json:"error_code,omitempty"`
+	PushProtocol  bool                  `json:"push_protocol,omitempty"`
+	LegacyPushRun ports.RunID           `json:"legacy_push_run_id,omitempty"`
+	Landing       *ports.LandingReceipt `json:"landing,omitempty"`
+	Send          *publicationSend      `json:"send,omitempty"`
 }
 
 func branchName(ref string) string { return strings.TrimPrefix(ref, "refs/heads/") }
@@ -297,6 +302,7 @@ func (s *Local) OpenPublication(ctx context.Context, c ports.GitCandidate, i por
 			return nil
 		}
 		h.Expected, h.Tree, h.Commit = c.Expected, c.Tree, c.Commit
+		h.PushProtocol = t.Spec.PushEnabled()
 		p, e := productWithReceipt(*t.Product, h)
 		if e != nil {
 			return e
@@ -396,6 +402,30 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	if o.ExpectedRevision != t.Revision {
 		return record.Error(ports.ErrBusy)
 	}
+	var previousSendRun ports.RunID
+	if h.Send != nil && !h.Send.Settled {
+		if t.Origin.Kind == "cluster_host_git" {
+			lease, ok := record.ClusterPublicationLease(ctx, c.Run)
+			if !ok || !h.Send.acceptsLease(&lease) {
+				return record.Error(ports.ErrLeaseLost)
+			}
+		}
+		result, e := decidePushResult(t, h, c, o.ExpectedInputs, p.Landing)
+		if e != nil {
+			return e
+		}
+		if result.Send == publication.Rejected || result.Send == publication.NotSent {
+			code := ports.ErrHostPushFailed
+			if result.Rejection == publication.NonFastForward || result.Rejection == publication.FetchFirst {
+				code = ports.ErrLandingRepairRequired
+			}
+			p.State, p.Reason = ports.EffectRejected, &code
+		} else if p.State != ports.EffectApplied {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		h.Send.Settled = true
+		previousSendRun = h.Send.Push.Run
+	}
 	state := "blocked"
 	switch p.State {
 	case ports.EffectApplied:
@@ -416,6 +446,7 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	default:
 		return record.Error(ports.ErrRequestUnresolved)
 	}
+	h.Landing = p.Landing
 	saved, e := productWithReceipt(*t.Product, h)
 	if e != nil {
 		return e
@@ -428,6 +459,13 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET outcome=?,error_code=?,settled_at=? WHERE id=? AND phase='settled' AND error_code=?`,
 		state, p.Reason, now, c.Run.RunID, ports.ErrHostFinalizationPending); e != nil {
 		return e
+	}
+	if previousSendRun != "" && previousSendRun != c.Run.RunID {
+		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET outcome=?,error_code=?,settled_at=?
+            WHERE id=? AND task_id=? AND phase='settled' AND error_code=?`,
+			state, p.Reason, now, previousSendRun, t.Summary.Task.ID, ports.ErrHostFinalizationPending); e != nil {
+			return e
+		}
 	}
 	if _, e = s.event(ctx, tx, t.Summary.Task.ID, &h.Run, "host_git_finalization", h); e != nil {
 		return e

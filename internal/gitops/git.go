@@ -276,7 +276,11 @@ func privateDir(path string) error {
 }
 
 func readRegular(path string, max int64) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	return readRegularAt(unix.AT_FDCWD, path, max)
+}
+
+func readRegularAt(dir int, path string, max int64) ([]byte, error) {
+	fd, err := unix.Openat(dir, path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}

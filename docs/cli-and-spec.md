@@ -198,6 +198,8 @@ A standalone spec can authorize a host commit by setting
 After verification, the host commits the product to `refs/heads/ato/<task_id>`
 and lands it on local `main`. If `main` is absent, the host uses the branch
 checked out in the primary repository. An empty product diff creates no commit.
+The target must contain the frozen base. A target checked out in another
+worktree requires the operator to release that checkout before retrying.
 If the target advances during automatic finalization, the host prepares the
 latest target and the task delta in the task worktree. The configured worker
 receives the original objective, authorization and staged text conflicts. The
@@ -216,17 +218,33 @@ original task ref for recheck.
 Set `worker_contract.push_on_completion` to `true` with `commit_on_completion: true`
 to push the landed branch to the execution host's validated `origin`. Push defaults
 to `false`. The host pushes the exact verified landing with an ordinary
-fast-forward push. A non-fast-forward rejection schedules a worker continuation
+fast-forward push. Empty products and landings with no tree change skip the push.
+The host records the target ref, landed commit and endpoint before sending.
+A slow push leaves other tasks free to write to SQLite. While the send is
+unresolved, the publishing task rejects STOP, new inputs, and reviewer changes.
+The cluster controller returns busy for STOP while it holds the automatic push
+reservation, so a replacement lease can reconcile the original send.
+Retrying checks the original receipt or whether the original remote target
+contains the landed commit. Before completing, the host checks the task ref,
+landing witness, checkout synchronization and verified product again. If the
+checkout has drifted, the host retains the remote result for retry after the
+original ref and product are restored. This also applies to a historical push
+receipt recovered after an upgrade. If the task ref update cannot be witnessed,
+retry leaves the original publication pending.
+A non-fast-forward rejection schedules a worker continuation
 under the original contract. The host fetches the current target again and
 preserves remote commits. Repairs have a durable limit of three or
 `max_attempts`, whichever is lower. A non-text conflict, unresolved markers,
-or an exhausted budget reports `LANDING_REPAIR_BLOCKED`. Authentication,
-transport, and protected-branch rejections report `HOST_PUSH_FAILED`.
+or an exhausted budget reports `LANDING_REPAIR_BLOCKED`. A confirmed rejection
+such as a protected-branch rejection reports `HOST_PUSH_FAILED`. A connection
+failure with no definitive receipt leaves the send pending.
 
 
 For an already completed standalone task, run `ato project land TASK_ID` or
 `ato project land TASK_ID --push`. The operator command requires an existing
-`main`. The cluster interface is `ato cluster land --config CONFIG --task-id TASK_ID [--push]`
+`main` that contains the frozen base, including for an empty product. After
+cleanup, `--push` still sends the original witnessed landing.
+The cluster interface is `ato cluster land --config CONFIG --task-id TASK_ID [--push]`
 or `POST /api/v1/tasks/{task_id}/land` with an idempotency key and optional
 boolean `push`. It requires `maintain` and the task's repository and node grant.
 The controller queues the command for the execution node and binds it to the verified run.

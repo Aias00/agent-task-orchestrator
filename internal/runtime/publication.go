@@ -137,7 +137,55 @@ func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFenc
 		return pub, err
 	}
 	settle := func(ctx context.Context) (ports.GitPublication, error) {
-		return tx.PublishAndFinish(ctx, c, outcome, effect)
+		if !t.Spec.PushEnabled() {
+			return tx.PublishAndFinish(ctx, c, outcome, effect)
+		}
+		pushes, ok := r.engine.Publication.(ports.PublicationPushTx)
+		git, gitOK := r.engine.Products.(ports.PublicationDelivery)
+		if !ok || !gitOK {
+			return ports.GitPublication{}, invalid(ports.ErrUnsupportedCapability)
+		}
+		observe := func(ctx context.Context, receipt *ports.LandingReceipt) (ports.GitPublication, error) {
+			if err := r.observeProduct(ctx, c.Product); err != nil {
+				return ports.GitPublication{}, err
+			}
+			return git.ObservePublicationLanding(ctx, c, receipt)
+		}
+		intent, start, revision, err := pushes.BeginPublicationPush(ctx, c, outcome, func(ctx context.Context, legacy ports.RunID) (ports.GitPublication, *ports.LandingPush, error) {
+			local, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			fresh := open.State == ports.EffectPrepared
+			pub, push, err := git.PreparePublicationPush(local, c, legacy, fresh)
+			if err == nil && !fresh && legacy != "" && push == nil && pub.State == ports.EffectApplied {
+				// A historical receipt proves the original send, while the
+				// selected product must still match before SQLite settles it.
+				pub, err = observe(local, pub.Landing)
+			}
+			return pub, push, err
+		})
+		if err != nil || intent.ID == "" {
+			return ports.GitPublication{}, err
+		}
+		receipt, err := git.DeliverPublication(ctx, c, intent, start)
+		if err != nil {
+			return ports.GitPublication{}, err
+		}
+		outcome.ExpectedRevision = revision
+		if receipt == nil {
+			return ports.GitPublication{}, invalid(ports.ErrInvalidEvidence)
+		}
+		pub := ports.GitPublication{Candidate: c, Landing: receipt}
+		if receipt.Push == "pushed" || receipt.Push == "observed" {
+			// The task lease spans this observation and SQLite settlement.
+			// Reading the full worktree does not need the SQLite writer.
+			local, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			pub, err = observe(local, receipt)
+			if err != nil {
+				return ports.GitPublication{}, err
+			}
+		}
+		return pub, r.engine.Publication.FinishPublication(ctx, pub, outcome)
 	}
 	if fence != nil {
 		_, err = fence(call, r.binding, snap, settle)

@@ -309,7 +309,25 @@ func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
 	if candidate.Expected == "" {
 		candidate.Expected = p.Base
 	}
-	receipt, err := r.engine.Products.ReconcileRef(ctx, candidate)
+	var receipt ports.GitPublication
+	var err error
+	landing := saved.Landing
+	if landing != nil && (landing.Intent != "" || landing.Push == "skipped") {
+		git, ok := r.engine.Products.(ports.PublicationDelivery)
+		if !ok {
+			return invalid(ports.ErrUnsupportedCapability)
+		}
+		receipt, err = git.ObservePublicationLanding(ctx, candidate, landing)
+	} else {
+		if saved.LegacyPushRun != "" {
+			candidate.Run.RunID = saved.LegacyPushRun
+			candidate.Product.Run = candidate.Run
+		}
+		receipt, err = r.engine.Products.ReconcileRef(ctx, candidate)
+		if err == nil && landing != nil && (receipt.Landing == nil || *receipt.Landing != *landing) {
+			return invalid(ports.ErrInvalidEvidence)
+		}
+	}
 	if err != nil {
 		return err
 	}

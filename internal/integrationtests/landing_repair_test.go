@@ -19,12 +19,12 @@ type repairRaceRepository struct {
 	beforeFirstPush func()
 }
 
-func (r *repairRaceRepository) PublishRefCAS(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
-	if before := r.beforeFirstPush; before != nil {
+func (r *repairRaceRepository) DeliverPublication(ctx context.Context, c ports.GitCandidate, p ports.PublicationPush, start bool) (*ports.LandingReceipt, error) {
+	if before := r.beforeFirstPush; start && before != nil {
 		r.beforeFirstPush = nil
 		before()
 	}
-	return r.Repository.PublishRefCAS(ctx, c)
+	return r.Repository.DeliverPublication(ctx, c, p, start)
 }
 
 func landingRepairAdapter(t *testing.T, root string, worker func(ports.ExecRequest)) provider.Adapter {

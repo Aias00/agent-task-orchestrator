@@ -495,19 +495,35 @@ type GitCandidate struct {
 	Commit   GitOID
 }
 
+// LandingPush binds a send to the exact landed commit and the original endpoint.
+type LandingPush struct {
+	Target string
+	Head   GitOID
+	Remote SHA256
+}
+
+type PublicationPush struct {
+	LandingPush
+	Run RunID
+	ID  SHA256
+}
+
 type LandingReceipt struct {
 	Target         string `json:"target_ref"`
 	Head           GitOID `json:"target_commit"`
 	Push           string `json:"push,omitempty"`
 	NonFastForward bool   `json:"non_fast_forward,omitempty"`
+	Intent         SHA256 `json:"intent,omitempty"`
 }
 
 type GitPublication struct {
-	Landing   *LandingReceipt `json:",omitempty"`
-	Candidate GitCandidate
-	State     EffectState
-	RefHead   *GitOID
-	Reason    *ErrorCode
+	Landing       *LandingReceipt `json:",omitempty"`
+	PushPending   bool            `json:",omitempty"`
+	LegacyPushRun RunID           `json:"-"`
+	Candidate     GitCandidate
+	State         EffectState
+	RefHead       *GitOID
+	Reason        *ErrorCode
 }
 
 type Worktrees interface {
@@ -525,6 +541,12 @@ type Products interface {
 	PrepareCommit(context.Context, Worktree, GitCandidate) (GitCandidate, error)
 	PublishRefCAS(context.Context, GitCandidate) (GitPublication, error)
 	ReconcileRef(context.Context, GitCandidate) (GitPublication, error)
+}
+
+type PublicationDelivery interface {
+	PreparePublicationPush(context.Context, GitCandidate, RunID, bool) (GitPublication, *LandingPush, error)
+	DeliverPublication(context.Context, GitCandidate, PublicationPush, bool) (*LandingReceipt, error)
+	ObservePublicationLanding(context.Context, GitCandidate, *LandingReceipt) (GitPublication, error)
 }
 
 type FullProductDiff interface {

@@ -448,6 +448,9 @@ func (s *Local) SetReviewer(ctx context.Context, expected ports.TaskRecord, cfg 
 		if t.Revision != expected.Revision {
 			return record.Error(ports.ErrBusy)
 		}
+		if publicationSendPending(t) {
+			return record.Error(ports.ErrBusy)
+		}
 		if e = s.idle(ctx, tx, t); e != nil {
 			return e
 		}

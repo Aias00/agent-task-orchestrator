@@ -34,6 +34,9 @@ func RemoteDeliveryOrigin(ctx context.Context, repo ports.Repository) (ports.SHA
 	dir := string(repo.Key)
 	fingerprint := landingOrigin(repo, address, protocol)
 	return fingerprint, func(ctx context.Context, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
+		if !contract.ValidRemoteDeliveryRef(ref) {
+			return ports.RemoteDeliveryObservation{State: "proof_unavailable", At: time.Now().UTC()}
+		}
 		return observeRemoteDelivery(ctx, filepath.Join(dir, "objects"), address, protocol, source, ref)
 	}, nil
 }
@@ -98,7 +101,7 @@ func deliveryAddress(root, address string) (string, string) {
 
 func observeRemoteDelivery(ctx context.Context, objects, address, protocol string, source ports.GitOID, ref string) ports.RemoteDeliveryObservation {
 	result := ports.RemoteDeliveryObservation{State: "remote_unavailable", At: time.Now().UTC()}
-	if !contract.ValidOID(source) || !contract.ValidRemoteDeliveryRef(ref) {
+	if !contract.ValidOID(source) || !contract.ValidLandingBranchRef(ref) {
 		result.State = "proof_unavailable"
 		return result
 	}
@@ -118,7 +121,7 @@ func observeRemoteDelivery(ctx context.Context, objects, address, protocol strin
 	}
 	env := deliveryEnvironment(protocol)
 	settings := []string{"-c", "http.followRedirects=false", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
-	seen, code, err := gitLimit(ctx, root, env, nil, 1024, append(settings, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
+	seen, code, err := gitLimit(ctx, root, env, nil, 8192, append(settings, "ls-remote", "--exit-code", "--refs", "--", address, ref)...)
 	result.At = time.Now().UTC()
 	if code == 2 {
 		result.State = "target_absent"

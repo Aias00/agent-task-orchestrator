@@ -378,14 +378,24 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		if pushEnabled {
 			finalization["push"], finalization["push_state"] = push, push
 		}
-		if pushEnabled && q.Git != nil && h.Candidate.Commit != "" {
-			receipt, err := q.Git.PushReceipt(h.Candidate)
-			if err != nil {
-				return ports.StatusView{}, err
+		if pushEnabled {
+			receipt := h.Landing
+			if receipt == nil && !h.PushPending && q.Git != nil && h.Candidate.Commit != "" {
+				var err error
+				receipt, err = q.Git.PushReceipt(h.Candidate)
+				if err != nil {
+					return ports.StatusView{}, err
+				}
 			}
-			if receipt != nil {
+			if receipt == nil && h.State == ports.EffectApplied && h.Candidate.Commit != "" &&
+				(h.Candidate.Commit == h.Candidate.Expected || h.Candidate.Expected == "" && h.Candidate.Commit == h.Candidate.Product.Base) {
+				receipt = &ports.LandingReceipt{Push: "skipped", Head: h.Candidate.Commit}
+			}
+			if receipt != nil && receipt.Push != "" {
 				finalization["push"], finalization["push_state"] = receipt.Push, receipt.Push
-				finalization["target_ref"], finalization["target_commit"] = receipt.Target, receipt.Head
+				if receipt.Target != "" {
+					finalization["target_ref"], finalization["target_commit"] = receipt.Target, receipt.Head
+				}
 				if receipt.NonFastForward {
 					finalization["push_rejection"] = "non_fast_forward"
 				}

@@ -152,6 +152,12 @@ type LocalPublicationTx interface {
 	PublishAndFinish(context.Context, GitCandidate, RunOutcome, func(context.Context) (GitPublication, error)) (GitPublication, error)
 }
 
+// PublicationPushTx claims a send under the local authority. The callback
+// performs local Git work only. A previously claimed send can only be observed.
+type PublicationPushTx interface {
+	BeginPublicationPush(context.Context, GitCandidate, RunOutcome, func(context.Context, RunID) (GitPublication, *LandingPush, error)) (PublicationPush, bool, Revision, error)
+}
+
 type RunRequestLookup interface {
 	PreparedRequestRun(context.Context, TaskBinding, RequestIntent) (RunRecord, error)
 }

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -17,6 +18,8 @@ type landingTarget struct {
 	head, witness, pending ports.GitOID
 	syncBase               ports.GitOID
 	receiptRef, syncRef    string
+	noOpRef                string
+	candidate              ports.GitOID
 	landed, witnessed      bool
 }
 
@@ -29,7 +32,11 @@ func checkoutBranch(ctx context.Context, root string) (string, error) {
 }
 
 func optionalOID(ctx context.Context, root, ref string) (ports.GitOID, error) {
-	out, code, err := gitLimit(ctx, root, nil, nil, 1024, "rev-parse", "--verify", "--quiet", ref)
+	return optionalOIDWithEnv(ctx, root, nil, ref)
+}
+
+func optionalOIDWithEnv(ctx context.Context, root string, env []string, ref string) (ports.GitOID, error) {
+	out, code, err := gitLimit(ctx, root, env, nil, 1024, "rev-parse", "--verify", "--quiet", ref)
 	if code == 1 {
 		return "", nil
 	}
@@ -41,6 +48,7 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 	if err := verifyRoot(ctx, root, wt.Task.Repository.Key); err != nil {
 		return t, err
 	}
+	t.candidate = c.Commit
 	t.checkout, err = checkoutBranch(ctx, root)
 	if err != nil {
 		return t, err
@@ -106,6 +114,13 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 			return t, failure(ports.ErrInvalidEvidence, "invalid primary landing receipt")
 		}
 		t.witness = ports.GitOID(oid)
+		contains, err := landingAncestor(ctx, root, c.Product.Base, t.witness)
+		if err != nil {
+			return t, err
+		}
+		if !contains {
+			return t, failure(ports.ErrHostGitConflict, "recorded landing does not contain the frozen base")
+		}
 	}
 	t.head, err = optionalOID(ctx, root, t.ref)
 	if err != nil {
@@ -121,6 +136,12 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 	if t.head == "" {
 		return t, failure(ports.ErrHostGitConflict, "primary branch head is unavailable")
 	}
+	if !contract.ValidLandingBranchRef(t.ref) {
+		return t, failure(ports.ErrHostGitConflict, "primary branch name cannot be preserved in a landing receipt")
+	}
+	if err := verifyLandingRefName(ctx, root, t.ref); err != nil {
+		return t, err
+	}
 	if err := directRef(ctx, root, t.ref); err != nil {
 		return t, err
 	}
@@ -129,6 +150,7 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 	}
 	t.receiptRef = prefix + t.ref
 	t.syncRef = "refs/worktree/ato-pending-sync/" + string(c.Commit) + "/" + t.ref
+	t.noOpRef = "refs/ato/landing-noop/" + strings.TrimPrefix(t.receiptRef, "refs/ato/")
 	t.pending, err = optionalOID(ctx, root, t.syncRef)
 	if err != nil {
 		return t, err
@@ -136,8 +158,8 @@ func (r *Repository) readLanding(ctx context.Context, wt ports.Worktree, c ports
 	if t.pending != "" && record == "" {
 		return t, failure(ports.ErrInvalidEvidence, "checkout sync does not match the landing receipt")
 	}
-	if t.head != c.Expected {
-		t.landed, err = ancestor(ctx, root, t.witness, t.head)
+	if t.witnessed || t.head != c.Expected {
+		t.landed, err = landingAncestor(ctx, root, t.witness, t.head)
 	}
 	return t, err
 }
@@ -265,6 +287,26 @@ func (files checkoutIndex) checkLandingCheckout(ctx context.Context, root string
 	return nil
 }
 
+// Reject grafted or shallow history before using it to construct a landing.
+func landingAncestor(ctx context.Context, root string, before, after ports.GitOID) (bool, error) {
+	shallow, err := gitText(ctx, root, nil, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return false, err
+	}
+	grafts, err := gitText(ctx, root, nil, "rev-parse", "--path-format=absolute", "--git-path", "info/grafts")
+	if err != nil {
+		return false, err
+	}
+	st, err := os.Lstat(grafts)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if shallow != "false" || st != nil && (!st.Mode().IsRegular() || st.Size() != 0) {
+		return false, failure(ports.ErrHostGitConflict, "primary branch history cannot be verified for landing")
+	}
+	return ancestor(ctx, root, before, after)
+}
+
 func landingCommit(ctx context.Context, root string, env []string, head ports.GitOID, c ports.GitCandidate) (ports.GitOID, error) {
 	if head == c.Expected {
 		return c.Commit, nil
@@ -295,6 +337,19 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 	if err != nil {
 		return err
 	}
+	if err := verifyRoot(ctx, root, wt.Task.Repository.Key); err != nil {
+		return err
+	}
+	common := string(wt.Task.Repository.Key)
+	if err := check(ctx); err != nil {
+		return err
+	}
+	if err := recoverLandingRegistry(common); err != nil {
+		return err
+	}
+	if err := recoverLandingIndexes(common, (landingTarget{candidate: c.Commit}).indexLockOwner()); err != nil {
+		return err
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		t, err := r.readLanding(ctx, wt, c, mainOnly)
 		if err != nil {
@@ -302,6 +357,15 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		}
 		if plan != nil && plan.Ref == t.ref {
 			t.syncBase = plan.Local
+		}
+		if t.landed && t.witnessed && t.ref == "" {
+			return nil // Legacy task-ref-only completion.
+		}
+		if err := verifyLandingBase(ctx, root, c.Product.Base, t.head); err != nil {
+			return err
+		}
+		if t.witnessed && !t.landed {
+			return failure(ports.ErrHostGitConflict, "primary branch no longer contains the recorded landing")
 		}
 		if t.landed && t.witnessed && t.pending == "" {
 			return nil
@@ -317,7 +381,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 			if err := check(ctx); err != nil {
 				return err
 			}
-			return syncLanding(ctx, root, env, t, check)
+			return r.syncLanding(ctx, root, env, t, check)
 		}
 		commit, witness := t.head, t.witness
 		baseline := t.head
@@ -350,7 +414,7 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 		if err := check(ctx); err != nil {
 			return err
 		}
-		if err := updateLandingRefs(ctx, root, env, t, c, commit, witness, changes); err != nil {
+		if err := r.updateLandingRefs(ctx, wt.Task.Repository, env, t, c, commit, witness, changes, check); err != nil {
 			if errors.Is(err, errLandingMoved) {
 				continue
 			}
@@ -365,21 +429,33 @@ func (r *Repository) landProduct(ctx context.Context, wt ports.Worktree, c ports
 			}
 			continue
 		}
-		if commit != t.head {
+		if commit != t.head && t.checkout == t.ref {
 			if err := check(ctx); err != nil {
 				return err
 			}
 			t.witness, t.pending = commit, t.head
-			return syncLanding(ctx, root, env, t, check)
+			return r.syncLanding(ctx, root, env, t, check)
 		}
 		return nil
 	}
 	return failure(ports.ErrHostGitConflict, "primary branch moved repeatedly during landing")
 }
 
+func verifyLandingBase(ctx context.Context, root string, base, head ports.GitOID) error {
+	contains, err := landingAncestor(ctx, root, base, head)
+	if err != nil {
+		return err
+	}
+	if !contains {
+		return failure(ports.ErrHostGitConflict, fmt.Sprintf("primary branch %s does not contain frozen base %s", head, base))
+	}
+	return nil
+}
+
 var errLandingMoved = errors.New("landing target moved")
 
-func updateLandingRefs(ctx context.Context, root string, env []string, t landingTarget, c ports.GitCandidate, commit, witness ports.GitOID, changes []ports.DiffFile) error {
+func (r *Repository) updateLandingRefs(ctx context.Context, repo ports.Repository, env []string, t landingTarget, c ports.GitCandidate, commit, witness ports.GitOID, changes []ports.DiffFile, check func(context.Context) error) error {
+	root := repo.Root
 	return withCheckoutLock(ctx, root, env, t, func(files checkoutIndex) error {
 		// The marker was created atomically with the preceding target CAS.
 		// Its publisher must finish synchronizing before another can land.
@@ -401,9 +477,11 @@ func updateLandingRefs(ctx context.Context, root string, env []string, t landing
 			if branch != t.checkout {
 				return errLandingMoved
 			}
-			updates := fmt.Sprintf("option no-deref\nverify %s %s\noption no-deref\nupdate %s %s %s\noption no-deref\nupdate %s %s\n", c.Ref, c.Commit, t.ref, commit, t.head, t.receiptRef, witness)
-			if commit != t.head {
+			updates := fmt.Sprintf("option no-deref\nverify %s %s\noption no-deref\nupdate %s %s %s\noption no-deref\ncreate %s %s\n", c.Ref, c.Commit, t.ref, commit, t.head, t.receiptRef, witness)
+			if commit != t.head && branch == t.ref {
 				updates += fmt.Sprintf("option no-deref\ncreate %s %s\n", t.syncRef, t.head)
+			} else if commit == t.head && !t.landed {
+				updates += fmt.Sprintf("option no-deref\ncreate %s %s\n", t.noOpRef, witness)
 			}
 			if branch != t.ref {
 				// Dereference HEAD for this verification. An unborn branch has
@@ -418,10 +496,82 @@ func updateLandingRefs(ctx context.Context, root string, env []string, t landing
 					return err
 				}
 			}
-			cmd := gitCommand(ctx, root, env, "update-ref", "--stdin")
-			cmd.Stdin = strings.NewReader(updates)
-			cmd.ExtraFiles = []*os.File{files.dir}
-			return cmd.Run()
+			return r.withLandingWorktrees(ctx, root, string(repo.Key), t, func(held []*os.File, verify func() error) error {
+				return withPreparedRefs(ctx, root, env, updates, append(held, files.dir), func(_ *os.File, commitRefs func() error) error {
+					current, err := checkoutBranch(ctx, root)
+					if err != nil {
+						return err
+					}
+					if current != branch {
+						return errLandingMoved
+					}
+					if err := check(ctx); err != nil {
+						return err
+					}
+					if err := verify(); err != nil {
+						return err
+					}
+					if err := r.verifyPreparedLandingRef(ctx, root, string(repo.Key), t.ref); err != nil {
+						return err
+					}
+					if err := verifyRoot(ctx, root, repo.Key); err != nil {
+						return err
+					}
+					return commitRefs()
+				})
+			})
 		})
 	})
+}
+
+func (r *Repository) landingWorktrees(ctx context.Context, root string, target landingRefIdentity) ([]landingPath, error) {
+	list, err := git(ctx, root, nil, nil, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	var linked []landingPath
+	for record := range strings.SplitSeq(string(list), "\x00\x00") {
+		var checkout, branch string
+		for field := range strings.SplitSeq(record, "\x00") {
+			if path, ok := strings.CutPrefix(field, "worktree "); ok {
+				checkout = path
+			}
+			if name, ok := strings.CutPrefix(field, "branch "); ok {
+				branch = name
+			}
+		}
+		if checkout == "" {
+			continue
+		}
+		if err := target.rejectAlias(branch); err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(checkout)
+		if err == nil && os.SameFile(rootInfo, info) {
+			continue
+		}
+		if branch == target.name {
+			return nil, failure(ports.ErrHostGitConflict, "target branch is checked out in another worktree")
+		}
+		path := landingPath{root: checkout}
+		if err != nil {
+			// An ATO task can keep its worktree on a disconnected volume.
+			// Only its stored placement and Git lock prove which registration
+			// to fence without following a checkout on the missing volume.
+			fact, _ := parseWorktreeFact(record)
+			id := ports.TaskID(filepath.Base(checkout))
+			wt := ports.Worktree{Task: ports.TaskBinding{ID: id, Repository: ports.Repository{Root: root, Key: ports.RepoKey(target.common)}}, Path: checkout}
+			if !errors.Is(err, os.ErrNotExist) || branch != "refs/heads/"+branchName(id) || !fact.Locked || !r.matchesStorageLock(wt, fact.lockReason) {
+				return nil, failure(ports.ErrHostGitConflict, "a registered worktree could not be verified for landing")
+			}
+			path.offline = true
+		}
+		linked = append(linked, path)
+	}
+	sort.Slice(linked, func(i, j int) bool { return linked[i].root < linked[j].root })
+	return linked, nil
 }

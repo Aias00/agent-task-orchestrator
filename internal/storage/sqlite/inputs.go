@@ -121,6 +121,9 @@ func (s *Local) AppendInput(ctx context.Context, b ports.TaskBinding, actor port
 		}
 		records := inputRecords(rows)
 		r, created, e := record.AppendInput(s.codec, records, b.ID, actor, origin, req, func() error {
+			if publicationSendPending(t) {
+				return record.Error(ports.ErrBusy)
+			}
 			if p := req.ExpectedProduct; p != nil {
 				if b.Kind != ports.StandaloneTask || t.Summary.Task.Kind != ports.StandaloneTask {
 					return record.Error(ports.ErrUsage)
@@ -202,6 +205,9 @@ func (s *Local) SyncInputs(ctx context.Context, b ports.RunBinding, incoming []p
 		}
 		if len(incoming) < len(rows) || len(incoming) > 64 {
 			return record.Error(ports.ErrBindingChanged)
+		}
+		if len(incoming) > len(rows) && publicationSendPending(t) {
+			return record.Error(ports.ErrBusy)
 		}
 		total := 0
 		for i, r := range incoming {

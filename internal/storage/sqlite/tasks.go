@@ -123,6 +123,9 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 			state := ports.EffectUnknown
 			switch h.State {
 			case "completed":
+				if !completedLandingMatches(t, h) {
+					return t, record.Error(ports.ErrInvalidEvidence)
+				}
 				state = ports.EffectApplied
 			case "blocked":
 				state = ports.EffectRejected
@@ -132,7 +135,8 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 				}
 			}
 			t.HostGit = &ports.GitPublication{Candidate: ports.GitCandidate{Run: ports.RunBinding{Task: t.Summary.Task, RunID: h.Run}, Product: *t.Product, Ref: "refs/heads/" + h.Branch,
-				Expected: h.Expected, Tree: h.Tree, Commit: h.Commit}, State: state, RefHead: h.Published, Reason: h.Reason}
+				Expected: h.Expected, Tree: h.Tree, Commit: h.Commit}, State: state, RefHead: h.Published, Reason: h.Reason,
+				Landing: h.Landing, LegacyPushRun: h.LegacyPushRun, PushPending: h.Send != nil && !h.Send.Settled}
 		}
 	}
 	if acceptance != nil && *acceptance != "null" {

@@ -17,6 +17,9 @@ func (s *Local) RequestStop(ctx context.Context, req ports.StopRequest) (out por
 		if (req.RequireExpectedRun || req.ExpectedRun != nil) && !record.Equal(req.ExpectedRun, t.active) {
 			return record.Error(ports.ErrBindingChanged)
 		}
+		if publicationSendPending(t) {
+			return record.Error(ports.ErrBusy)
+		}
 		if !t.Stop && t.Summary.State != "completed" {
 			if _, e = tx.ExecContext(ctx, "UPDATE questions SET state='superseded' WHERE task_id=? AND kind=? AND state='open'", req.TaskID, ports.ReviewBudgetQuestion); e != nil {
 				return e

@@ -238,14 +238,8 @@ func completedTaskReceipt(c ports.GitCandidate) bool {
 		r.Run == c.Run.RunID && "refs/heads/"+r.Branch == c.Ref
 }
 
-func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
+func (r *Repository) reconcileLocalPublication(ctx context.Context, wt ports.Worktree, c ports.GitCandidate) (ports.GitPublication, error) {
 	pub := ports.GitPublication{Candidate: c, State: ports.EffectUnknown}
-	// Cleanup can retire the checkout after a known publication. Reconciliation
-	// still requires the original checkout binding until settlement.
-	wt, spec, err := r.candidate(ctx, c)
-	if err != nil {
-		return pub, err
-	}
 	head, err := r.branchHead(ctx, wt)
 	if err != nil {
 		return pub, err
@@ -262,23 +256,13 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 				pub.State = ports.EffectPrepared
 				return pub, nil
 			}
-		}
-		if spec.PushEnabled() {
-			pub.Landing, err = r.PushReceipt(c)
+			recover, err := landingIndexesNeedRecovery(string(wt.Task.Repository.Key), target.indexLockOwner())
 			if err != nil {
 				return pub, err
 			}
-			if pub.Landing == nil {
+			if recover {
 				pub.State = ports.EffectPrepared
 				return pub, nil
-			}
-			if pub.Landing.Push == "failed" {
-				code := ports.ErrHostPushFailed
-				if pub.Landing.NonFastForward {
-					code = ports.ErrLandingRepairRequired
-				}
-				pub.State, pub.Reason = ports.EffectRejected, &code
-				return pub, failure(code, "the publication push failed")
 			}
 		}
 		pub.State = ports.EffectApplied
@@ -292,6 +276,67 @@ func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (po
 	return pub, nil
 }
 
+func (r *Repository) ReconcileRef(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
+	wt, spec, err := r.candidate(ctx, c)
+	if err != nil {
+		return ports.GitPublication{Candidate: c, State: ports.EffectUnknown}, err
+	}
+	pub, err := r.reconcileLocalPublication(ctx, wt, c)
+	if err != nil || pub.State != ports.EffectApplied || !spec.PushEnabled() || c.Commit == c.Expected {
+		return pub, err
+	}
+	pub.Landing, err = r.PushReceipt(c)
+	if err != nil {
+		return pub, err
+	}
+	if pub.Landing == nil {
+		pub.State = ports.EffectPrepared
+		return pub, nil
+	}
+	current, err := r.landingReceipt(ctx, wt, c, false)
+	if err != nil || current.Target != pub.Landing.Target || current.Head != pub.Landing.Head {
+		pub.Landing = nil
+		return pub, failure(ports.ErrRequestUnresolved, "push receipt differs from the witnessed landing")
+	}
+	if pub.Landing.Push == "failed" || pub.Landing.Push == "not_sent" {
+		code := ports.ErrHostPushFailed
+		if pub.Landing.NonFastForward {
+			code = ports.ErrLandingRepairRequired
+		}
+		pub.State, pub.Reason = ports.EffectRejected, &code
+		return pub, failure(code, "the publication push failed")
+	}
+	return pub, nil
+}
+
+// ObservePublicationLanding rechecks the actual local effect independently of
+// how the remote result was obtained or which host run settled it.
+func (r *Repository) ObservePublicationLanding(ctx context.Context, c ports.GitCandidate, receipt *ports.LandingReceipt) (ports.GitPublication, error) {
+	wt, spec, err := r.candidate(ctx, c)
+	if err != nil {
+		return ports.GitPublication{}, err
+	}
+	pub, err := r.reconcileLocalPublication(ctx, wt, c)
+	if err != nil {
+		return pub, err
+	}
+	if pub.State != ports.EffectApplied {
+		return pub, failure(ports.ErrHostGitConflict, "original local publication is no longer current")
+	}
+	if !spec.PushEnabled() || receipt == nil {
+		return pub, failure(ports.ErrInvalidEvidence, "publication delivery evidence is missing")
+	}
+	current, err := r.landingReceipt(ctx, wt, c, false)
+	if err != nil {
+		return pub, err
+	}
+	if current.Target != receipt.Target || current.Head != receipt.Head || (current.Push == "skipped") != (receipt.Push == "skipped") {
+		return pub, failure(ports.ErrHostGitConflict, "delivery receipt differs from the witnessed landing")
+	}
+	pub.Landing = receipt
+	return pub, nil
+}
+
 func (r *Repository) PublishRefCAS(ctx context.Context, c ports.GitCandidate) (ports.GitPublication, error) {
 	return r.PublishWithFence(ctx, c, func(context.Context) error { return nil })
 }
@@ -299,6 +344,64 @@ func (r *Repository) PublishRefCAS(ctx context.Context, c ports.GitCandidate) (p
 // PublishWithFence is called inside the durable owner, STOP and input fence.
 // check revalidates that fence around the bounded ref effect.
 func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate, check func(context.Context) error) (ports.GitPublication, error) {
+	return r.publishLocal(ctx, c, check, true, true)
+}
+
+// PreparePublicationPush performs only local effects under the SQLite fence.
+func (r *Repository) PreparePublicationPush(ctx context.Context, c ports.GitCandidate, legacy ports.RunID, fresh bool) (ports.GitPublication, *ports.LandingPush, error) {
+	if !fresh && c.Commit != c.Expected {
+		original := c
+		if legacy != "" {
+			original.Run.RunID, original.Product.Run.RunID = legacy, legacy
+		}
+		prior, err := r.ReconcileRef(ctx, original)
+		prior.Candidate = c
+		if legacy != "" {
+			// Historical generic failures included transport errors. Only
+			// an exact success or non-fast-forward receipt can settle.
+			if prior.Landing != nil && prior.Landing.Intent == "" &&
+				(prior.State == ports.EffectApplied || prior.State == ports.EffectRejected && prior.Landing.NonFastForward) {
+				return prior, nil, err
+			}
+			prior.State, prior.Reason = ports.EffectUnknown, nil
+			return prior, nil, failure(ports.ErrRequestUnresolved, "historical push has no decisive bound receipt")
+		}
+		if prior.State == ports.EffectRejected {
+			return prior, nil, err
+		}
+		if err != nil || prior.State != ports.EffectPrepared || prior.RefHead == nil || *prior.RefHead != c.Commit || prior.Landing != nil {
+			return prior, nil, failure(ports.ErrRequestUnresolved, "the original local publication remains unresolved")
+		}
+	}
+	check := func(ctx context.Context) error { return ctx.Err() }
+	pub, err := r.publishLocal(ctx, c, check, false, fresh)
+	if err != nil || pub.State != ports.EffectApplied {
+		return pub, nil, err
+	}
+	if c.Commit == c.Expected {
+		pub.Landing = &ports.LandingReceipt{Head: c.Commit, Push: "skipped"}
+		return pub, nil, nil
+	}
+	wt, spec, err := r.candidate(ctx, c)
+	if err != nil {
+		return pub, nil, err
+	}
+	if !spec.PushEnabled() {
+		return pub, nil, failure(ports.ErrInvalidEvidence, "push was not enabled by the frozen contract")
+	}
+	receipt, send, err := r.prepareLandingPush(ctx, wt, c, false)
+	pub.Landing = &receipt
+	if err != nil {
+		var api *ports.APIError
+		if errors.As(err, &api) && (api.Code == ports.ErrHostPushFailed || api.Code == ports.ErrHostGitConflict || api.Code == ports.ErrBindingChanged) {
+			pub.State, pub.Reason = ports.EffectRejected, &api.Code
+			return pub, nil, nil
+		}
+	}
+	return pub, send, err
+}
+
+func (r *Repository) publishLocal(ctx context.Context, c ports.GitCandidate, check func(context.Context) error, directPush, allowTaskCAS bool) (ports.GitPublication, error) {
 	pub := ports.GitPublication{Candidate: c, State: ports.EffectUnknown}
 	if check == nil {
 		return pub, failure(ports.ErrInvalidEvidence, "publication fence callback is unavailable")
@@ -316,6 +419,9 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 		code := ports.ErrHostGitConflict
 		pub.State, pub.Reason = ports.EffectRejected, &code
 		return pub, failure(code, "task branch moved outside the publication intent")
+	}
+	if head != c.Commit && !allowTaskCAS {
+		return pub, failure(ports.ErrRequestUnresolved, "the original task reference update was not witnessed")
 	}
 	verify := func() error {
 		snapshot, err := r.publicationRaw(ctx, wt, spec.SharedEnvironmentLinks, false, nil)
@@ -387,16 +493,19 @@ func (r *Repository) PublishWithFence(ctx context.Context, c ports.GitCandidate,
 			return pub, err
 		}
 	}
-	if spec.PushEnabled() {
-		receipt, err := r.landingReceipt(ctx, wt, c, false, true)
+	if directPush && spec.PushEnabled() {
+		receipt, push, err := r.prepareLandingPush(ctx, wt, c, false)
+		if err == nil && push != nil {
+			receipt, err = sendLanding(ctx, wt.Task.Repository, *push, nil)
+		}
 		pub.Landing = &receipt
-		if receipt.Push != "" && ctx.Err() == nil {
+		if receipt.Push == "pushed" || receipt.Push == "failed" || receipt.Push == "not_sent" {
 			if saveErr := r.savePushReceipt(c, receipt); saveErr != nil {
 				return pub, saveErr
 			}
 		}
 		if err != nil {
-			if ctx.Err() == nil && receipt.Push == "failed" {
+			if receipt.Push == "failed" || receipt.Push == "not_sent" {
 				code := ports.ErrHostPushFailed
 				if receipt.NonFastForward {
 					code = ports.ErrLandingRepairRequired
