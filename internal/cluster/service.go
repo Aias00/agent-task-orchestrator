@@ -1,0 +1,421 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+type ServiceAuthority interface {
+	ports.ClusterAuthorityTx
+	ports.ClusterParentTx
+	ports.ParentAuthority
+	ports.ServiceHealth
+}
+
+type ParentIndex interface {
+	// ParentIDs is a task-ID keyset over all visible and historical parent
+	// identities. It must include completed, stopped and blocked parents.
+	ParentIDs(context.Context, *ports.TaskID, int) ([]ports.TaskID, error)
+}
+
+type Service struct {
+	Authority       ServiceAuthority
+	Auth            ports.Authorizer
+	NodesRPC        ports.NodeRPC
+	RPCTimeout      time.Duration
+	Index           ParentIndex
+	ProtectedValues []string
+}
+
+var _ ports.TaskCommands = Service{}
+var _ ports.TaskQueries = Service{}
+var _ ports.ServiceHealth = Service{}
+
+func (s Service) request(caller ports.Caller, op ports.Operation, key *ports.RequestKey, id *ports.TaskID, args map[string]any) (ports.RequestIntent, error) {
+	var i ports.RequestIntent
+	if caller.Authority != ports.ClusterAuthority || caller.Principal == "" || key == nil || !contract.ValidRequestKey(string(*key)) {
+		return i, contract.Error(ports.ErrUsage, id)
+	}
+	raw, err := contract.Encode(args)
+	if err != nil {
+		return i, err
+	}
+	canon, digest, err := contract.ClusterRequestDigest(raw)
+	return ports.RequestIntent{Caller: caller, Operation: op, Key: *key, TaskID: id, Arguments: canon, Digest: digest}, err
+}
+
+func (s Service) authorize(ctx context.Context, caller ports.Caller, op ports.Operation, target *ports.TaskTarget, repo *ports.RepoAlias, node *ports.NodeID) (ports.AuthorizedScope, error) {
+	if caller.Authority != ports.ClusterAuthority {
+		return ports.AuthorizedScope{}, contract.Error(ports.ErrForbidden, nil)
+	}
+	return s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: caller, Operation: op, Task: target, Repo: repo, Node: node})
+}
+
+func (s Service) healthNode(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource, id ports.NodeID) (ports.NodeObservation, error) {
+	if _, err := s.authorize(ctx, caller, op, nil, &source.RepoAlias, &id); err != nil {
+		return ports.NodeObservation{}, err
+	}
+	remote := RemoteBackend{Inventory: s.Authority}
+	node, err := remote.node(ctx, id)
+	if err != nil {
+		return node, err
+	}
+	if !node.Ready || !node.Current {
+		return node, contract.Error(ports.ErrNodeUnavailable, nil)
+	}
+	if node.Runtime == nil || node.Runtime.Declaration.Policy != ports.ObserverOnly {
+		return node, contract.Error(ports.ErrRuntimeHandoverIncompatible, nil)
+	}
+	return node, nil
+}
+
+func (s Service) normalize(ctx context.Context, caller ports.Caller, op ports.Operation, source ports.SpecSource) (ports.ValidationReceipt, *ports.NodeBinding, error) {
+	var out ports.ValidationReceipt
+	if source.RepoAlias == "" || source.LocalRepoPath != "" || source.SpecDirectory != "" ||
+		len(source.RawSpec) == 0 || s.RPCTimeout <= 0 {
+		return out, nil, contract.Error(ports.ErrInvalidSpec, nil)
+	}
+	isParent, err := contract.IsParentSpec(source.RawSpec)
+	if err != nil {
+		return out, nil, err
+	}
+	if !isParent {
+		if source.Node == nil {
+			return out, nil, contract.Error(ports.ErrUsage, nil)
+		}
+		node, err := s.healthNode(ctx, caller, op, source, *source.Node)
+		if err != nil {
+			return out, nil, err
+		}
+		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
+		defer cancel()
+		v, err := s.NodesRPC.Validate(c, node.Binding, source)
+		if err != nil {
+			return out, nil, err
+		}
+		if v.Spec.Repo.Alias != source.RepoAlias || v.Spec.Repo.Root == "" || v.Spec.Repo.Key == "" {
+			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		out.Spec, out.Preview = &v.Spec, v.Preview
+		return out, &node.Binding, nil
+	}
+	placement, err := contract.ClusterParentPlacement(source)
+	if err != nil {
+		return out, nil, err
+	}
+	sites := map[ports.NodeID]ports.ParentDefinition{}
+	caps := map[ports.NodeID]ports.JSONDocument{}
+	var ids []ports.NodeID
+	for _, ch := range placement.Children {
+		ids = append(ids, *ch.Execution)
+	}
+	ids = append(ids, *placement.Integration, *placement.FinalExecution)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	// Resolve grants on every selected site before issuing any node request.
+	for _, id := range ids {
+		if _, err = s.authorize(ctx, caller, op, nil, &source.RepoAlias, &id); err != nil {
+			return out, nil, err
+		}
+	}
+	for _, id := range ids {
+		node, err := s.healthNode(ctx, caller, op, source, id)
+		if err != nil {
+			return out, nil, err
+		}
+		c, cancel := context.WithTimeout(ctx, s.RPCTimeout)
+		v, err := s.NodesRPC.ValidateParent(c, node.Binding, source)
+		cancel()
+		if err != nil {
+			return out, nil, err
+		}
+		if v.Runtime.Binding == nil || *v.Runtime.Binding != node.Binding || v.Repository != v.Definition.Spec.Repo {
+			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		checked, err := contract.ReadNodeParent(v.Definition.Document, v.Repository, placement)
+		if err != nil || checked.Digest != v.Definition.Digest {
+			return out, nil, contract.Error(ports.ErrBindingChanged, nil)
+		}
+		sites[id] = checked
+		caps[id], err = canonicalStruct(map[string]any{"runtime": map[string]any{"execution_policy": v.Runtime.Declaration.Policy,
+			"role": v.Runtime.Declaration.Role, "schema_version": v.Runtime.Declaration.Schema, "handover_protocol": v.Runtime.Declaration.Handover,
+			"version": v.Runtime.Declaration.Version}, "instance_id": node.Binding.Instance, "ato_capability_witness_v1": v.Capabilities})
+		if err != nil {
+			return out, nil, err
+		}
+	}
+	d, err := contract.AssembleClusterParent(source.RepoAlias, placement, sites, caps)
+	if err != nil {
+		return out, nil, err
+	}
+	out.Parent = &d
+	out.Preview, err = contract.Encode(map[string]any{"valid": true, "role": "parent", "backend": "cluster", "repo": source.RepoAlias,
+		"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel, "execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	return out, nil, err
+}
+
+func (s Service) Validate(ctx context.Context, caller ports.Caller, source ports.SpecSource) (ports.ValidationReceipt, error) {
+	v, _, err := s.normalize(ctx, caller, ports.OpValidate, source)
+	if err != nil {
+		return v, err
+	}
+	// Preview is the public contract. Normalized documents are private to PG
+	// and may contain checkout and repository paths.
+	return ports.ValidationReceipt{Preview: v.Preview}, nil
+}
+
+func (s Service) Submit(ctx context.Context, caller ports.Caller, q ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+	var out ports.SubmissionReceipt
+	if _, err := s.authorize(ctx, caller, ports.OpSubmit, nil, nil, nil); err != nil {
+		return out, err
+	}
+	isParent, err := contract.IsParentSpec(q.RawSpec)
+	if err != nil {
+		return out, err
+	}
+	if q.Foreground || q.LocalRepoPath != "" || q.SpecDirectory != "" || (q.Node == nil) != isParent {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	for _, value := range s.ProtectedValues {
+		if value != "" && documentHas(q.RawSpec, value) {
+			return out, contract.Error(ports.ErrInvalidSpec, nil)
+		}
+	}
+	args := map[string]any{"repo": q.RepoAlias, "spec": q.RawSpec}
+	if q.Node != nil {
+		args["node"] = *q.Node
+	}
+	intent, err := s.request(caller, ports.OpSubmit, q.Key, nil, args)
+	if err != nil {
+		return out, err
+	}
+	if isParent {
+		p, err := s.Authority.FindParentRequest(ctx, intent)
+		if err != nil {
+			return out, err
+		}
+		if p != nil {
+			t := ports.TaskTarget{TaskID: p.Task.ID}
+			if _, err = s.authorize(ctx, caller, ports.OpSubmit, &t, nil, nil); err != nil {
+				return out, err
+			}
+			return parentSubmission(*p), nil
+		}
+	} else {
+		if _, err = s.authorize(ctx, caller, ports.OpSubmit, nil, &q.RepoAlias, q.Node); err != nil {
+			return out, err
+		}
+		prior, err := s.Authority.FindClusterRequest(ctx, intent)
+		if err != nil {
+			return out, err
+		}
+		if prior != nil {
+			return submission(*prior), nil
+		}
+	}
+	v, node, err := s.normalize(ctx, caller, ports.OpSubmit, q.SpecSource)
+	if err != nil {
+		return out, err
+	}
+	if isParent {
+		p, err := s.Authority.CreateParent(ctx, ports.ParentAdmission{Definition: *v.Parent, Request: intent, Origin: ports.SubmissionOrigin{Kind: string(caller.Origin)}})
+		if err != nil {
+			return out, err
+		}
+		return parentSubmission(p), nil
+	}
+	id, err := record.ID("task")
+	if err != nil {
+		return out, err
+	}
+	b := ports.TaskBinding{ID: ports.TaskID(id), Kind: ports.StandaloneTask, Repository: v.Spec.Repo, Node: node, Owner: caller.Principal}
+	f := ports.ClusterTask{Task: b, Placement: ports.Placement{Node: *node, Repo: q.RepoAlias, LocalTaskID: b.ID, Reserved: true}, Spec: *v.Spec, RawSpec: q.RawSpec}
+	r, err := s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: ports.CommandSubmit, Task: b, Frozen: &f})
+	if err != nil {
+		return out, err
+	}
+	return submission(r), nil
+}
+
+func documentHas(raw ports.JSONDocument, secret string) bool {
+	var parsed any
+	if json.Unmarshal(raw, &parsed) != nil {
+		return true
+	}
+	return contains(parsed, secret)
+}
+
+func submission(r ports.AdmissionReceipt) ports.SubmissionReceipt {
+	return ports.SubmissionReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, Detail: publicDocument(r.Data)}
+}
+
+func parentSubmission(p ports.ParentSnapshot) ports.SubmissionReceipt {
+	f := publicTask(p.Final.Task)
+	out := ports.SubmissionReceipt{Task: publicTask(p.Task), Final: &f}
+	for _, ch := range p.Children {
+		out.Children = append(out.Children, publicTask(ch.Task))
+	}
+	return out
+}
+
+func (s Service) target(ctx context.Context, caller ports.Caller, op ports.Operation, t ports.TaskTarget, section string) (ports.TaskBinding, *ports.ParentSnapshot, *ports.ChildSnapshot, error) {
+	scope, err := s.authorize(ctx, caller, op, &t, nil, nil)
+	if err != nil {
+		return ports.TaskBinding{}, nil, nil, err
+	}
+	if scope.Task == nil {
+		return ports.TaskBinding{}, nil, nil, contract.Error(ports.ErrNotFound, nil)
+	}
+	b := *scope.Task
+	if b.Kind == ports.StandaloneTask {
+		if t.ChildTaskID != nil || b.ID != t.TaskID {
+			return b, nil, nil, contract.Error(ports.ErrUsage, nil)
+		}
+		return b, nil, nil, nil
+	}
+	id := b.ID
+	if b.ParentID != nil {
+		id = *b.ParentID
+	}
+	p, err := s.Authority.Parent(ctx, id)
+	if err != nil {
+		return b, nil, nil, err
+	}
+	ch, err := task.ParentTarget(p, op, t, section)
+	if err != nil {
+		return b, nil, nil, err
+	}
+	if b.ParentID != nil && (ch == nil || ch.Task.ID != b.ID) {
+		return b, nil, nil, contract.Error(ports.ErrForbidden, nil)
+	}
+	if ch == nil {
+		return p.Task, &p, nil, nil
+	}
+	return ch.Task, &p, ch, nil
+}
+
+func (s Service) control(ctx context.Context, caller ports.Caller, op ports.Operation, m ports.Mutation, args map[string]any) (ports.ControlReceipt, error) {
+	var out ports.ControlReceipt
+	b, p, ch, err := s.target(ctx, caller, op, m.Target, "")
+	if err != nil {
+		return out, err
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	args["task_id"] = m.Target.TaskID
+	if m.Target.ChildTaskID != nil {
+		args["child_task_id"] = *m.Target.ChildTaskID
+	}
+	intent, err := s.request(caller, op, m.Key, &b.ID, args)
+	if err != nil {
+		return out, err
+	}
+	kind := ports.CommandKind(op)
+	var r ports.AdmissionReceipt
+	if p != nil {
+		var name *string
+		if ch != nil {
+			name = &ch.Task.ChildName
+		}
+		r, err = s.Authority.EnqueueParentControl(ctx, ports.ParentControlAdmission{Request: intent, ParentID: p.Task.ID, ChildName: name, Kind: kind, Arguments: intent.Arguments})
+	} else {
+		if op == ports.OpResolve {
+			return out, contract.Error(ports.ErrTaskControlUnsupported, &b.ID)
+		}
+		if op == ports.OpAccept {
+			if _, found := args["product_id"]; found {
+				return out, contract.Error(ports.ErrUsage, &b.ID)
+			}
+		}
+		r, err = s.Authority.AdmitCommand(ctx, ports.ClusterAdmission{Request: intent, Kind: kind, Task: b})
+	}
+	if err != nil {
+		return out, err
+	}
+	return ports.ControlReceipt{Task: publicTask(r.Task), Command: &r.Command.ID, State: ports.EffectPrepared, Detail: publicDocument(r.Data)}, nil
+}
+
+func (s Service) Stop(ctx context.Context, c ports.Caller, q ports.Mutation) (ports.ControlReceipt, error) {
+	return s.control(ctx, c, ports.OpStop, q, nil)
+}
+func (s Service) Resume(ctx context.Context, c ports.Caller, q ports.ResumeRequest) (ports.ControlReceipt, error) {
+	if q.Foreground {
+		return ports.ControlReceipt{}, contract.Error(ports.ErrUsage, nil)
+	}
+	args := map[string]any{}
+	if q.LegacyTimeoutSeconds != nil {
+		args["timeout_seconds"] = *q.LegacyTimeoutSeconds
+	}
+	return s.control(ctx, c, ports.OpResume, q.Mutation, args)
+}
+func (s Service) Answer(ctx context.Context, c ports.Caller, q ports.AnswerRequest) (ports.ControlReceipt, error) {
+	return s.control(ctx, c, ports.OpAnswer, q.Mutation, map[string]any{"question_id": q.QuestionID, "answer": q.Answer})
+}
+func (s Service) Recover(ctx context.Context, c ports.Caller, q ports.RecoverRequest) (ports.ControlReceipt, error) {
+	return s.control(ctx, c, ports.OpRecover, q.Mutation, map[string]any{"run_id": q.RunID, "recovery_token": q.RecoveryToken, "evidence_sha256": q.EvidenceSHA256})
+}
+func (s Service) Accept(ctx context.Context, c ports.Caller, q ports.AcceptRequest) (ports.ControlReceipt, error) {
+	args := map[string]any{"evidence": string(q.Note)}
+	if q.Binding != nil {
+		args["product_id"], args["run_id"], args["generation"], args["input_sha256"] = q.Binding.ProductID, q.Binding.RunID, q.Binding.Generation, q.Binding.InputSHA256
+	}
+	return s.control(ctx, c, ports.OpAccept, q.Mutation, args)
+}
+func (s Service) Resolve(ctx context.Context, c ports.Caller, q ports.ResolveRequest) (ports.ControlReceipt, error) {
+	return s.control(ctx, c, ports.OpResolve, q.Mutation, map[string]any{"commit": q.Commit})
+}
+func (s Service) InputAdd(ctx context.Context, c ports.Caller, q ports.InputAddRequest) (ports.InputRecord, error) {
+	b, p, _, err := s.target(ctx, c, ports.OpInputAdd, q.Target, "")
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	payload, err := task.InputPayload(q, s.ProtectedValues)
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	intent, err := s.request(c, ports.OpInputAdd, q.Key, &b.ID, map[string]any{"task_id": b.ID, "input": payload})
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	if p != nil {
+		return s.Authority.AppendParentInput(ctx, b, intent, q)
+	}
+	return s.Authority.AppendClusterInput(ctx, b, intent, q)
+}
+func (s Service) ReceiptAck(ctx context.Context, c ports.Caller, q ports.ReceiptAckRequest) (ports.ConsumerPosition, error) {
+	return (parent.Service{Authority: s.Authority, Auth: s.Auth}).ReceiptAck(ctx, c, q)
+}
+func (s Service) SetDrain(ctx context.Context, c ports.Caller, q ports.DrainRequest) (ports.RuntimeReport, error) {
+	if _, err := s.authorize(ctx, c, ports.OpRuntimeDrain, nil, nil, nil); err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	intent, err := s.request(c, ports.OpRuntimeDrain, q.Key, nil, map[string]any{"mode": q.Mode})
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	return s.Authority.CommitClusterDrain(ctx, intent, q.Mode)
+}
+func (s Service) Recheck(_ context.Context, _ ports.Caller, q ports.RecheckRequest) (ports.ControlReceipt, error) {
+	return ports.ControlReceipt{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
+}
+func (s Service) Cleanup(_ context.Context, _ ports.Caller, q ports.CleanupRequest) (ports.ControlReceipt, error) {
+	return ports.ControlReceipt{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
+}
+func (s Service) Ask(_ context.Context, _ ports.Caller, q ports.AskRequest) (ports.Question, error) {
+	return ports.Question{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
+}
+func (s Service) SetReviewer(_ context.Context, _ ports.Caller, q ports.ReviewerRequest) (ports.ControlReceipt, error) {
+	return ports.ControlReceipt{}, contract.Error(ports.ErrTaskControlUnsupported, &q.TaskID)
+}
+func (s Service) Health(ctx context.Context, c ports.Caller) (ports.HealthView, error) {
+	return s.Authority.Health(ctx, c)
+}
