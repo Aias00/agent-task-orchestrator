@@ -89,3 +89,15 @@ PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache \
 Go HTTP 与 MCP 竞态测试也在同一沙箱运行，包含使用临时 SQLite 和回环 HTTP 的现有 Chromium smoke。监听前执行了 worker 环境回环预检，结果为 `ok: true`，退出码为 0。
 
 本次浏览器验收未覆盖真实厂商登录、模型或配额、实际 CLI 版本与磁盘探测、线上集群、多宿主协议传输，以及 Linux 沙箱。厂商和协议行为及既有 DSH 实测记录见 [Workers and reviewers](../../docs/workers.md#worker-evidence-in-the-execution-workbench)。独立宿主可使用相同合成夹具复验。
+
+## 审阅证据回放
+
+任务详情的「审阅详情」从已授权的 `GET tasks/{task_id}/reviews` 读取。单人审阅按运行、产物与轮次核对 `legacy` 列表，再用 `review_id` 读原文。多人审阅按 `group_id` 绑定聚合记录，可按 `member_id` 读取成员原始或修订后的发现。列表按审阅 ID 续页，明细按数组偏移续页。旧记录无法唯一匹配时显示未知。[阅读步骤与证据缺口](../../docs/zh/go/execution-workbench.md#逐项阅读审阅发现) · [English guide](../../docs/go/execution-workbench.md)
+
+配置已有的 `ATO_BOARD_PLAYWRIGHT` 和 `PLAYWRIGHT_BROWSERS_PATH` 后，从仓库根目录运行：
+
+```sh
+node --test --test-reporter=tap web/workbench/tests/review-evidence-browser.test.mjs
+```
+
+回放拦截构建包的网络请求，使用合成子任务与审阅回执。覆盖中英文、窄屏键盘操作、两条阻塞和四条建议、预算暂缓、单人和多人分页、历史和不完整记录、产物切换与绑定冲突。回放还验证跨产物后续轮次、目标来源、上轮原文的阻塞数量、只读预算说明及历史栏 404。比对返回 401 或 404 时，回放核对整页清除预算正文、草稿和操作入口。404 后用原任务 GET 核对权限，区分任务隐藏和仅历史记录缺失。单人和多人回放也核对新运行的较高记录 ID、状态重读期间保留的原文，以及旧运行较低 ID 的对照。独立宿主验收要求本文件有实际通过的用例且零跳过。
