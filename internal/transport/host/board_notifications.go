@@ -4,13 +4,22 @@ import (
 	"context"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
+
+func (l Layout) codexRouteReady(ctx context.Context, target string) bool {
+	if (provider.Adapter{}).ResolveExecutable(ports.ProviderCodex) == "" {
+		return false
+	}
+	ok, err := (codexNoticeSender{layout: l}).VerifyTarget(ctx, target)
+	return ok && err == nil
+}
 
 func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, ports.Caller, ports.TaskID, ports.BoardNoticeKind) (ports.ErrorCode, error) {
 	return func(ctx context.Context, c ports.Caller, id ports.TaskID, kind ports.BoardNoticeKind) (ports.ErrorCode, error) {
@@ -27,7 +36,11 @@ func (l Layout) boardDeliveryMute(a ports.Authorizer) func(context.Context, port
 			if err != nil {
 				return "", err
 			}
-			if scope.Task != nil && cfg.muted(scope.Task.Repository.Root) {
+			repo := scope.Repo
+			if repo == nil && scope.Task != nil {
+				repo = &scope.Task.Repository
+			}
+			if repo == nil || cfg.muted(repo.Root) {
 				return "REPOSITORY_MUTED", nil
 			}
 		}
@@ -60,7 +73,6 @@ func (l Layout) BoardCodexPoll(g *gateway.Gateway, config func() auth.Config, fa
 				continue
 			}
 			w := s
-			w.DeliveryMute = l.boardDeliveryMute(g.Backend.Authorizer)
 			call := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
 			reauth := func(ctx context.Context) context.Context {
 				current := config()

@@ -42,9 +42,10 @@ type BoardVerifiedProduct struct {
 }
 
 type BoardQuestion struct {
-	ID         RequestID           `json:"question_id"`
-	Occurrence *DecisionOccurrence `json:"occurrence,omitempty"`
-	OpenedAt   *time.Time          `json:"opened_at,omitempty"`
+	ReviewBudget bool                `json:"review_budget,omitempty"`
+	ID           RequestID           `json:"question_id"`
+	Occurrence   *DecisionOccurrence `json:"occurrence,omitempty"`
+	OpenedAt     *time.Time          `json:"opened_at,omitempty"`
 }
 
 const (

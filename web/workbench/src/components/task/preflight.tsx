@@ -1,4 +1,4 @@
-import { errorNotice, notice, type MessageKey, type Notice } from '@/i18n/locale';
+import { errorNotice, localizedLabel, notice, type MessageKey, type Notice } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { useEffect, useRef, useState } from 'react';
 import { BoardRequestError, isIssueConflict, type WorkbenchData } from '@/data/board-data';
@@ -15,6 +15,7 @@ import {
    type PreflightAgentCheck,
    type PreflightSummary,
 } from '@/model/worker-evidence';
+import { deliveryDestinations, deliveryReasons, deliveryStatuses, type SubmissionNotice } from '@/model/board-model';
 import { WorkerEnvironment } from './worker-environment';
 
 export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]; outputs?: string[] }) {
@@ -31,6 +32,21 @@ export function PlannedHandoffs({ rows, outputs = [] }: { rows: PlannedHandoff[]
          </li>)}
       </ul>}
    </>;
+}
+
+export function SubmissionDestination({ receipt, preview = false }: { receipt: SubmissionNotice; preview?: boolean }) {
+   const { t } = useLocale();
+   const destination = receipt.intervention_destination;
+   if (!destination) return null;
+   const warning = receipt.intervention_submitter_warning ?? receipt.intervention_origin_warning ?? destination.reason;
+   return <p role="status" className="my-2 text-xs text-muted-foreground">
+      {[
+         t(preview ? 'projectedDestination' : 'submissionDestination'), localizedLabel(deliveryDestinations, destination.destination, t),
+         destination.state === 'available' ? t('noticeEligible') : localizedLabel(deliveryStatuses, destination.state, t),
+         warning && Object.hasOwn(deliveryReasons, warning) && localizedLabel(deliveryReasons, warning, t),
+      ].filter(Boolean).join(' · ')}
+      {destination.state === 'unsupported' && <span className="block">{t('workbenchFallback')}</span>}
+   </p>;
 }
 
 interface PreflightProps {
@@ -100,7 +116,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       <label className="block text-xs">{t('clusterExecutionNode')}
          <Input value={node} disabled={busy} onChange={(event) => { const v = event.target.value; if (draft) draft.node = v; setNode(v); setResult(undefined); }} />
       </label>
-      <WorkerEnvironment data={data} cluster={cluster} node={node} repo={repo}
+      <WorkerEnvironment data={data} cluster={cluster || node.includes(':')} node={node} repo={repo}
          refreshVersion={refreshVersion} snapshotSequence={snapshotSequence} />
       <label className="block text-xs">{t('taskSpecJSON')}
          <textarea className="mt-1 w-full rounded border bg-background p-2 font-mono" rows={5} required value={spec}
@@ -115,6 +131,7 @@ function PreviewForm({ data, refresh, cluster, refreshVersion, snapshotSequence,
       </p>}
       {result && <section className="space-y-2 text-xs">
          <h3 className="font-medium">{result.valid ? t('specValid') : t('specInvalid')}</h3>
+         <SubmissionDestination receipt={result} preview />
          {result.preflight && <PreflightSummaryPanel summary={result.preflight} />}
          {result.dependency_graph && <>
             <ul>{result.dependency_graph.nodes.map((row) => <li className="break-words" key={row.child_key}>

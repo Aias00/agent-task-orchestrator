@@ -12,6 +12,10 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
+type parentCheckSiteAuthority interface {
+	VerifyParentHostCheckSite(context.Context, ports.ParentFence, ports.NodeBinding, ports.NodeBinding, ports.PrincipalID, ports.RepoAlias) (ports.Repository, error)
+}
+
 func verifyCheckSite(ctx context.Context, a NodeAuthority, pn *ParentNode, destination ports.NodeBinding, q checkSiteRequest) error {
 	return verifyCheckSiteRecords(ctx, a, pn, destination, q, nil)
 }
@@ -164,7 +168,13 @@ func verifyCheckSiteRecords(ctx context.Context, a NodeAuthority, pn *ParentNode
 		if !ok {
 			return contract.Error(ports.ErrUnsupportedCapability, &k.Task)
 		}
-		repo, err = grants.VerifyHostCheckSite(ctx, k.Source, destination, owner, target.Spec.Repo.Alias)
+		// A single-controller store can restrict standalone dispatch to the
+		// source while allowing a workflow to use its other frozen placements.
+		if scoped, ok := a.(parentCheckSiteAuthority); ok && f.Member != nil {
+			repo, err = scoped.VerifyParentHostCheckSite(ctx, *f.Member, k.Source, destination, owner, target.Spec.Repo.Alias)
+		} else {
+			repo, err = grants.VerifyHostCheckSite(ctx, k.Source, destination, owner, target.Spec.Repo.Alias)
+		}
 	}
 	if errorCode(err) == ports.ErrNotFound || err == nil && pinned.Alias != "" && pinned != repo {
 		return bindingChanged

@@ -10,8 +10,8 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type ParentSchedulerAuthority interface {
@@ -188,7 +188,9 @@ func (s *ParentScheduler) member(ctx context.Context, l ports.TaskLease, p ports
 		n := contract.SHA256([]byte("null"))
 		manifest = &n
 	}
-	if f.ControlEpoch != cmd.Target.ControlEpoch || f.Generation != cmd.Target.Generation || !record.Equal(f.RunID, cmd.Target.RunID) ||
+	reconcile := cmd.State != ports.CommandPending
+	epochMatches := f.ControlEpoch == cmd.Target.ControlEpoch || reconcile && f.ControlEpoch > cmd.Target.ControlEpoch
+	if !epochMatches || f.Generation != cmd.Target.Generation || !record.Equal(f.RunID, cmd.Target.RunID) ||
 		!record.Equal(manifest, cmd.Target.ManifestSHA) {
 		return nil, contract.Error(ports.ErrStaleRequest, &p.Task.ID)
 	}
@@ -202,7 +204,7 @@ func (s *ParentScheduler) member(ctx context.Context, l ports.TaskLease, p ports
 	}
 	defer cancel()
 	var receipt ports.ControlReceipt
-	if cmd.State != ports.CommandPending {
+	if reconcile {
 		reconciler, ok := s.Backend.Nodes.(MemberCommandReconciler)
 		if !ok {
 			return nil, contract.Error(ports.ErrRequestUnresolved, &p.Task.ID)
@@ -214,10 +216,13 @@ func (s *ParentScheduler) member(ctx context.Context, l ports.TaskLease, p ports
 		receipt, err = s.Backend.Nodes.RecoverChild(c, node, f, cmd.ID)
 	}
 	if err != nil {
+		if reconcile && (ports.Is(err, ports.ErrBindingChanged) || ports.Is(err, ports.ErrInvalidEvidence) || ports.Is(err, ports.ErrNotFound)) {
+			return nil, contract.Error(ports.ErrRequestUnresolved, &ex.Child.Task.ID)
+		}
 		return nil, err
 	}
 	if receipt.Task.ID != ex.Child.Task.ID || !matchesMemberControlRun(receipt, f, cmd.Kind, cmd.Arguments) {
-		return nil, contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
+		return nil, contract.Error(ports.ErrRequestUnresolved, &p.Task.ID)
 	}
 	switch receipt.State {
 	case ports.EffectApplied:

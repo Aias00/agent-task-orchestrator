@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type checkGrant func(ports.PrincipalID, ports.NodeID, ports.RepoAlias) bool
@@ -172,6 +172,22 @@ func (s *Scheduler) advanceStandaloneHostCheck(ctx context.Context, t ports.Clus
 	owner, err := hostCheckOwner(ctx, s.Authority, t)
 	if err != nil {
 		return empty, err
+	}
+	// Preparing a transfer consumes a source lease. A single-host
+	// authority must exclude other sites before probing or preparing.
+	if scope, ok := s.Authority.(interface {
+		hostCheckSiteAuthority
+		StandaloneChecksOnSourceOnly() bool
+	}); ok && scope.StandaloneChecksOnSourceOnly() {
+		source := t.Placement.Node
+		repo, e := scope.VerifyHostCheckSite(ctx, source, source, owner, t.Placement.Repo)
+		if e != nil {
+			return empty, e
+		}
+		if repo != t.Spec.Repo {
+			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		nodes = slices.DeleteFunc(slices.Clone(nodes), func(n ports.NodeObservation) bool { return n.Binding != source })
 	}
 	target := hostCheckTarget{Spec: t.Spec, Task: t.Placement.LocalTaskID}
 	if snapshot.Run != nil {

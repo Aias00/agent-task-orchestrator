@@ -64,6 +64,21 @@ type ResumeBinding struct {
 	Epoch         *Epoch      `json:"control_epoch"`
 }
 
+// Matches checks the same fenced run and generation at command admission
+// and when the parent authority applies the command.
+func (expected ResumeBinding) Matches(parent ParentSnapshot, member *ChildSnapshot) bool {
+	if expected.OnlyIfBlocked && (parent.Stop || member == nil && parent.Status != "blocked" || member != nil && member.State != "blocked") {
+		return false
+	}
+	if expected.Epoch == nil || *expected.Epoch != parent.Epoch {
+		return false
+	}
+	if member == nil {
+		return expected.Run == nil && expected.Generation == nil
+	}
+	return Equal(expected.Run, member.RunID) && Equal(expected.Generation, &member.Generation)
+}
+
 type RecoverRequest struct {
 	Mutation
 	RunID          RunID
@@ -162,12 +177,13 @@ type DrainRequest struct {
 }
 
 type SubmissionReceipt struct {
-	Task     TaskBinding
-	RunID    *RunID
-	Command  *CommandID
-	Children []TaskBinding
-	Final    *TaskBinding
-	Detail   JSONDocument // Versioned transport-specific data such as foreground completion.
+	Task                   TaskBinding
+	RunID                  *RunID
+	Command                *CommandID
+	Children               []TaskBinding
+	Final                  *TaskBinding
+	Detail                 JSONDocument // Versioned transport-specific data such as foreground completion.
+	InterventionRepository *Repository  `json:"-"`
 }
 
 type ControlReceipt struct {
@@ -197,6 +213,8 @@ type TaskCommands interface {
 }
 
 type ListRequest struct {
+	// Internal credential binding for unified list pagination.
+	ViewBinding   SHA256 `json:"-"`
 	HistoryView   TaskHistoryView
 	Repo          *RepoAlias
 	LocalRepoPath *string // CLI only
@@ -207,6 +225,8 @@ type ListRequest struct {
 }
 
 type TaskList struct {
+	Authority  Authority `json:"-"`
+	ViewDigest SHA256    `json:"-"`
 	Tasks      []TaskSummary
 	NextCursor *TaskID
 	HasMore    bool
@@ -219,6 +239,10 @@ type StatusRequest struct {
 	Surface      bool `json:"-"` // Includes the frozen parent and member bindings for task surfaces.
 	Commands     InputPage
 	Overview     bool `json:"-"` // Parent checkpoint projection on the controller.
+	// Workbench restriction applied before projecting remote command history.
+	HideAnswers bool `json:"-"`
+	// A personal workbench may have narrower recovery permissions than its peer.
+	HideRecovery bool `json:"-"`
 	// Bound by the local REST gateway to its authenticated principal.
 	ResultBinding string `json:"-"`
 	// Set by the authorized host, never by public status request parsing.
@@ -491,19 +515,19 @@ type SubmissionOrigin struct {
 const ReviewBudgetQuestion = "review_budget"
 
 type Question struct {
-	ID           RequestID
-	TaskID       TaskID
-	Command      *CommandID `json:",omitempty"`
-	RunID        *RunID
-	Kind         string
-	Text         string
-	Reason       string
-	State        string
-	Continuation *string
-	PurposeRef   *string
-	Answer       *string
-	OpenedAt     time.Time
-	ResolvedAt   *time.Time
+	ID            RequestID
+	TaskID        TaskID
+	Command       *CommandID `json:",omitempty"`
+	RunID         *RunID
+	Kind          string
+	Text          string
+	Reason        string
+	State         string
+	Continuation  *string
+	PurposeRef    *string
+	Answer        *string
+	OpenedAt      time.Time
+	ResolvedAt    *time.Time
 	Occurrence    *DecisionOccurrence  `json:",omitempty"`
 	Decision      *DecisionReceipt     `json:",omitempty"`
 	Clarification *ClarificationPrompt `json:"clarification,omitempty"`
@@ -563,9 +587,10 @@ type ServiceHealth interface {
 }
 
 type ValidationReceipt struct {
-	Spec    *FrozenSpec
-	Parent  *ParentDefinition
-	Preview JSONDocument // Existing authorized preview per surface and topology.
+	Spec                   *FrozenSpec
+	Parent                 *ParentDefinition
+	Preview                JSONDocument // Existing authorized preview per surface and topology.
+	ParentOriginRepository *Repository  `json:"-"` // Private policy lookup for a redacted parent preview.
 }
 
 const OpDecisionReceipt Operation = "decision_receipt"

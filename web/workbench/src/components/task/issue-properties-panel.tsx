@@ -2,7 +2,7 @@ import { localizedLabel, type MessageKey } from '@/i18n/locale';
 import { useLocale } from '@/i18n/locale-provider';
 import { Box } from 'lucide-react';
 import { responsibleLabel } from '@/data/board-data';
-import { hostCheckProgress, type Card } from '@/model/board-model';
+import { deliveryDestinations, deliveryReasons, deliveryStatuses, hostCheckProgress, type Card } from '@/model/board-model';
 import { PhaseBadge } from '../board/issue-grid';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -16,21 +16,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 const reviewStatuses: Partial<Record<string, MessageKey>> = {
    not_applicable: 'notApplicable', pending: 'pending', passed: 'phasePassed', unknown: 'unknown',
-};
-
-const deliveryStatuses: Partial<Record<string, MessageKey>> = {
-   pending: 'noticeQueued', claimed: 'noticeQueued', sent: 'noticeSent', unknown: 'noticeUnknown',
-   unsupported: 'noticeUnavailable', muted: 'noticeMuted', cancelled: 'noticeCancelled', available: 'noticeAvailable', not_queued: 'noticeNotQueued',
-};
-const deliveryDestinations: Partial<Record<string, MessageKey>> = {
-   origin_codex: 'noticeOriginCodex', codex: 'noticeBoundCodex', feishu: 'noticeFeishu',
-   workbench: 'inbox', workbench_inbox: 'inbox',
-};
-const deliveryReasons: Partial<Record<string, MessageKey>> = {
-   NO_ORIGIN_DESTINATION: 'noticeNoOrigin', INVALID_NOTICE_TARGET: 'noticeInvalidTarget',
-   NOTIFICATIONS_DISABLED: 'noticeDisabled', REPOSITORY_MUTED: 'noticeRepositoryMuted',
-   ORIGIN_PREFERRED: 'noticeOriginPreferred', NOTICE_NOT_QUEUED: 'noticeNotQueued',
-   AWAITING_OBSERVER: 'noticeAwaitingObserver',
+   reviewing: 'reviewInProgress', awaiting_review_budget: 'awaitingReviewBudget',
 };
 
 export function CardProperties({ card, parentHref }: { card: Card; parentHref?: string }) {
@@ -38,6 +24,7 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
    const host = hostCheckProgress(card, t, formatList);
    const notice = card.intervention_notice;
    const fields = [
+      [t('taskSource'), card.task_source],
       [t('responsible'), card.responsible && responsibleLabel(card.responsible, t)], [t('taskNode'), card.node],
       [t('task'), card.task_id], [t('rawStatus'), card.raw_status],
       [t('run'), card.run_id], [t('generation'), card.generation], [t('product'), card.product_id],
@@ -80,6 +67,8 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
                      {route_id && <div className="font-mono text-muted-foreground" title={route_id}>{route_id.slice(0, 12)}</div>}
                   </div>
                ))}
+               {notice.deliveries.length > 0 && notice.deliveries.every(({ state }) => state === 'unsupported') &&
+                  <p>{t('workbenchFallback')}</p>}
                {notice.next_step && <p>{t(notice.deliveries.some(({ state }) => state === 'muted') ? 'noticeCheckPolicy' :
                   notice.deliveries.some(({ reason }) => reason === 'AWAITING_OBSERVER') ? 'noticeCheckObserver' : 'noticeBindDestination')}</p>}
             </dd>

@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/sqlite"
@@ -132,6 +132,12 @@ func migrateLocalCollaboration(ctx context.Context, opts Options, argv []string)
 }
 
 func openClusterProjects(ctx context.Context, cfg controllerConfig, service cluster.Service, scheduler cluster.Scheduler, required bool) (*application.Projects, error) {
+	if cfg.Local != nil {
+		if required {
+			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		return nil, nil
+	}
 	repo, err := cfg.Store.OpenProjects(ctx, false)
 	if err != nil {
 		var e *ports.APIError
@@ -166,7 +172,10 @@ func runClusterCollaboration(ctx context.Context, opts Options, argv []string) i
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	defer cfg.Store.Pool.Close()
+	defer cfg.close()
+	if cfg.Local != nil {
+		return emit(opts, envelope.Fail(ports.ErrUnsupportedCapability, "", nil))
+	}
 	action, rest := argv[2], argv[3:]
 	if action == "migrate" {
 		if len(rest) != 0 {

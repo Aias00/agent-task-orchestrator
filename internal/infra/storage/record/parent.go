@@ -48,7 +48,6 @@ type Parent struct {
 	SpecDoc       json.RawMessage
 	SpecDigest    ports.SHA256
 	Backend       string
-	Mirror        bool
 	Cluster       ports.ClusterID
 	Nodes         map[string]Object
 	Notifications map[ports.NoticeID]ParentNotification

@@ -30,7 +30,7 @@ var describeOperations = contract.Operations
 func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) (http.Handler, error) {
 	servers := map[ports.PrincipalID]*mcpsdk.Server{}
 	for name, principal := range cfg.Principals {
-		server, err := newServerForTransport(gw, principal, ingress.MCPHTTP, cluster)
+		server, err := configuredServer(gw, principal, ingress.MCPHTTP, cluster, cfg.ExecutionBoardEnabled)
 		if err != nil {
 			return nil, fmt.Errorf("build MCP HTTP server for %q: %w", name, err)
 		}
@@ -57,7 +57,8 @@ type toolWriteDeadline struct{}
 
 // RunStdio serves MCP over stdio for one configured principal.
 func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) error {
-	server, err := newServerForTransport(gw, principal, ingress.MCPStdio, cluster)
+	cfg, _ := auth.ConfigFromContext(ctx)
+	server, err := configuredServer(gw, principal, ingress.MCPStdio, cluster, cfg.ExecutionBoardEnabled)
 	if err != nil {
 		return err
 	}
@@ -65,6 +66,10 @@ func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal
 }
 
 func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool) (*mcpsdk.Server, error) {
+	return configuredServer(gw, principal, transport, cluster, false)
+}
+
+func configuredServer(gw *gateway.Gateway, principal auth.Principal, transport string, cluster, board bool) (*mcpsdk.Server, error) {
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
@@ -79,11 +84,21 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	schemas := make(map[ports.Operation]json.RawMessage, len(descriptions))
 	for _, description := range descriptions {
 		schemas[description.Operation] = description.Schema
+		if principal.TaskSources != nil {
+			schemas[description.Operation] = catalog.SourceSchema(description.Operation, description.Schema)
+		}
 	}
 	denied := make(map[string]ports.Operation)
 	allowedTools := make(map[string]ports.Operation)
 	hasResources := gw.ProjectResourceBackend() != nil
-	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil) {
+	operations := catalog.ServerOperations(principal.Authority, gw.Backend.Automation != nil)
+	if principal.TaskSources != nil && board {
+		meta := operations[ports.OpExecutionBoard]
+		meta.MCPTool = "ato_execution_board"
+		operations[ports.OpExecutionBoard] = meta
+		schemas[ports.OpExecutionBoard] = catalog.SourceSchema(ports.OpExecutionBoard, nil)
+	}
+	for op, meta := range operations {
 		_, workbench := catalog.WorkbenchFields[op]
 		_, historical := catalog.HistoricalOperations[op]
 		if meta.MCPTool == "" || (workbench || historical || catalog.Collaboration(op)) && !gw.Backend.WorkbenchConfigured() ||
@@ -106,13 +121,14 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			},
 		}
 		var input *jsonschema.Resolved
-		if schema := schemas[op]; schema != nil && op != ports.OpActionItems {
+		validateFilters := op == ports.OpActionItems || op == ports.OpExecutionBoard
+		if schema := schemas[op]; schema != nil && !validateFilters {
 			// Publish the shared schema for discovery. Nested validation of
 			// stored requests belongs after replay checks in the backend.
 			tool.InputSchema = schema
 		} else {
 			var schema *jsonschema.Schema
-			if op == ports.OpActionItems {
+			if validateFilters {
 				schema = new(jsonschema.Schema)
 				if err := json.Unmarshal(schemas[op], schema); err != nil {
 					return nil, fmt.Errorf("load %s input schema: %w", meta.MCPTool, err)

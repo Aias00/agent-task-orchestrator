@@ -300,6 +300,12 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 		}
 		if !owned {
 			if entry.State == ports.EffectApplied && entry.RunID != nil {
+				var receipt struct {
+					Run ports.RunID `json:"run_id"`
+				}
+				if json.Unmarshal(entry.Receipt, &receipt) != nil || receipt.Run != *entry.RunID {
+					return "", contract.Error(ports.ErrLaunchFailed, &ex.Child.Task.ID)
+				}
 				return *entry.RunID, nil
 			}
 			return "", contract.Error(ports.ErrRequestUnresolved, &ex.Child.Task.ID)
@@ -339,6 +345,14 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 			}
 			entry.RunID = &run
 			launched, e := n.Parent.Backend.Launcher.Launch(c, prep)
+			if launched.State == ports.EffectNotIssued || launched.State == ports.EffectRejected {
+				if finishErr := n.finishMemberLaunch(c, entry, false); finishErr != nil {
+					return finishErr
+				}
+				if e == nil {
+					e = contract.Error(ports.ErrLaunchFailed, &current.Child.Task.ID)
+				}
+			}
 			if e != nil {
 				return e
 			}
@@ -350,11 +364,7 @@ func (n *Node) launchChild(ctx context.Context, b ports.NodeBinding, f ports.Par
 		if err != nil {
 			return "", err
 		}
-		entry.Receipt, err = contract.Encode(map[string]any{"run_id": run})
-		if err != nil {
-			return "", err
-		}
-		if err = n.Journal.FinishCommand(ctx, entry); err != nil {
+		if err = n.finishMemberLaunch(ctx, entry, true); err != nil {
 			return "", err
 		}
 		return run, nil
@@ -425,40 +435,31 @@ func (n *Node) QueryChild(ctx context.Context, b ports.NodeBinding, f ports.Pare
 		}
 		prior := record.Get[ports.RunID](fields, "resume_from")
 		kind := childLaunchKind(fields)
+		j, err := n.memberLaunchEntry(ctx, ex, kind, fields)
+		if err != nil {
+			return empty, err
+		}
 		absent := r.State == "absent" || r.State == "prepared"
 		old := kind != ports.RunInitial && r.Run != nil && r.Run.Binding.RunID == prior && r.Run.State == ports.RunSettled && r.State != "unknown"
-		if !absent && !old {
+		switch {
+		case j != nil && !absent && !old:
+			return n.reconcileMemberLaunch(ctx, ex, *j, r)
+		case !absent && !old:
 			return r, nil
-		}
-		cmd, nf, err := launchCommand(ex, kind)
-		if err != nil {
-			return empty, err
-		}
-		j, err := n.Journal.ReadCommand(ctx, nf, cmd)
-		if err != nil {
-			return empty, err
-		}
-		unknown := j != nil && j.RunID != nil
-		if j == nil {
-			unknown, err = n.memberDispatchUncertain(ctx, ex.Child, r.Run == nil)
-			if err != nil {
-				return empty, err
+		case j == nil:
+			uncertain, e := n.memberDispatchUncertain(ctx, ex.Child, r.Run == nil)
+			if e != nil {
+				return empty, e
 			}
-		}
-		if unknown {
-			r.State = "unknown"
-			r.Document, err = contract.Encode(map[string]any{"state": r.State, "error": ports.ErrExecutionUnknown})
-			return r, err
-		}
-		// The bound host lock excludes a concurrent launcher, and the exact
-		// journal/row pair proves this attempt never passed its admission fence.
-		// Record negative evidence for the original attempt before a new one.
-		if j != nil && j.State != ports.EffectApplied {
-			j.Receipt, err = contract.Encode(map[string]any{"dispatch_not_issued": true})
-			if err == nil {
-				err = n.Journal.FinishCommand(ctx, *j)
+			if uncertain {
+				return unknownDispatch(r)
 			}
-			if err != nil {
+		case j.RunID != nil || !record.Equal(j.PreviousRunID, ex.Child.RunID):
+			return unknownDispatch(r)
+		case j.State != ports.EffectApplied:
+			// The lock excludes a concurrent prepare. The row is still absent
+			// or on the exact preceding settled run.
+			if err = n.finishMemberLaunch(ctx, *j, false); err != nil {
 				return empty, err
 			}
 		}
@@ -500,6 +501,17 @@ func (n *Node) StopChild(ctx context.Context, b ports.NodeBinding, f ports.Paren
 			return contract.Error(ports.ErrStaleRequest, &c.Child.Task.ID)
 		}); err != nil {
 			return err
+		}
+		// A prepared worktree with no run needs no task-level STOP. A
+		// controller STOP still has to retire the original reservation.
+		if ex.Manifest.Base != "" && ex.Child.RunID == nil {
+			report, err := n.Parent.Backend.QueryChild(ctx, ex)
+			if err != nil {
+				return err
+			}
+			if report.State == "absent" || report.State == "prepared" {
+				return nil // QueryChild settles the reservation under the same host lock.
+			}
 		}
 		if err := n.Parent.Backend.StopChild(ctx, ex); err != nil {
 			return err
@@ -719,11 +731,20 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 		if err != nil {
 			return out, err
 		}
-		if err = verifyParentCommand(cmd, ex, kind); err != nil {
+		// A settled effect retains its original identity across STOP. Check
+		// every binding except the advanced epoch against today's snapshot.
+		target := ex
+		if reconcile && cmd.Target.ControlEpoch < f.ControlEpoch {
+			target.Control.ControlEpoch = cmd.Target.ControlEpoch
+		}
+		if err = verifyParentCommand(cmd, target, kind); err != nil {
 			return out, err
 		}
 		nf := ports.NodeFence{Binding: b, TaskID: ex.Child.Task.ID, Epoch: f.Fence, Version: int64(f.ControlEpoch) + 1}
-		cr := ports.CommandRecord{ID: cmd.ID, TaskID: nf.TaskID, Kind: kind, Version: nf.Version, Payload: cmd.Arguments}
+		cr := ports.CommandRecord{ID: cmd.ID, TaskID: nf.TaskID, Kind: kind, Version: int64(cmd.Target.ControlEpoch) + 1, Payload: cmd.Arguments}
+		if cr.Version < nf.Version {
+			cr.State = ports.CommandUnknown
+		}
 		cr.Digest, err = contract.ClusterCommandDigest(cr.TaskID, string(kind), cr.Version, cr.Payload)
 		if err != nil {
 			return out, err
@@ -733,28 +754,33 @@ func (n *Node) memberControl(ctx context.Context, b ports.NodeBinding, f ports.P
 		err = n.withChild(ctx, f, false, true, !reconcile, func(c context.Context, _ ports.ParentSnapshot, _ ports.ChildExecution) error {
 			var e error
 			j, e = n.Journal.ReadCommand(c, nf, cr)
-			if e != nil || j != nil || reconcile {
+			if e != nil || j != nil {
 				return e
 			}
 			entry, e := n.Journal.ReserveCommand(c, ports.JournalEntry{Command: cr, Fence: nf, LocalTaskID: cr.TaskID, PreviousRunID: f.RunID})
 			if e == nil {
 				j = &entry
-				issue = true
+				issue = !reconcile
 			}
 			return e
 		})
 		if err != nil {
 			return out, err
 		}
-		if j == nil {
+		if !record.Equal(j.PreviousRunID, f.RunID) {
 			return out, contract.Error(ports.ErrRequestUnresolved, &ex.Child.Task.ID)
 		}
 		if j.State == ports.EffectApplied {
 			if json.Unmarshal(j.Receipt, &out) != nil {
 				return out, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
 			}
+			if out.Task.ID != ex.Child.Task.ID || !matchesMemberControlRun(out, f, kind, cmd.Arguments) {
+				return out, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+			}
 			return out, nil
 		}
+		// A reconciliation also reserves an absent ID under the current fence.
+		// Its negative receipt prevents a delayed first RPC from issuing later.
 		if issue {
 			out, err = n.Parent.Runtime.ApplyMemberControl(ctx, ex, cmd)
 		} else {

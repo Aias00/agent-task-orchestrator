@@ -48,15 +48,15 @@ export function InputDeliverySummary({ progress, stored, selected }: {
    </>;
 }
 
-export function InputReceiptHistory({ data, target, run, generation, current, active, refreshVersion, snapshotSequence, revision }: {
+export function InputReceiptHistory({ data, target, run, generation, current, active, refreshVersion, snapshotSequence, revision, open, onOpenChange }: {
+   open: boolean; onOpenChange: (open: boolean) => void;
    data: WorkbenchData; target: Target; run: string; generation?: number | null; current: boolean; active: boolean;
    refreshVersion: number; snapshotSequence?: number; revision: number;
 }) {
    const { t, formatTime } = useLocale();
-   const [open, setOpen] = useState(false);
    const [trail, setTrail] = useState<number[]>([]);
    const cursor = trail.at(-1);
-   const request = JSON.stringify([target.root_task_id, target.task_id, run, generation, current, revision, refreshVersion, snapshotSequence, cursor]);
+   const request = JSON.stringify([target.task_source, target.root_task_id, target.task_id, run, generation, current, revision, refreshVersion, snapshotSequence, cursor]);
    const [result, setResult] = useState<{ data: WorkbenchData; request: string; page?: InputReceiptSurface; error?: MessageKey }>();
    useEffect(() => {
       if (!open || !active) return;
@@ -89,7 +89,7 @@ export function InputReceiptHistory({ data, target, run, generation, current, ac
    const next = details?.next_cursor;
    const canContinue = positiveInt(next) && next > (cursor ?? 0);
    return <details className="min-w-0 rounded border p-2 text-xs [overflow-wrap:anywhere]"
-      onToggle={(event) => setOpen(event.currentTarget.open)}>
+      open={open} onToggle={event => onOpenChange(event.currentTarget.open)}>
       <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('inputReceiptHistory')}</summary>
       <div className="space-y-2 pt-2">
          <p>{t('inputReceiptRun', { run })}</p>

@@ -4,14 +4,18 @@ import (
 	"context"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 func (g *Gateway) parentAllowed(ctx context.Context, caller ports.Caller) func(ports.ActionHint) bool {
 	cache := map[ports.ActionHint]bool{}
 	return func(action ports.ActionHint) bool {
+		if access, board := auth.BoardAccessFrom(ctx); board && !access.Answer &&
+			(action.Operation == ports.OpAnswer || action.Operation == ports.OpInbox) {
+			return false
+		}
 		action.Reason = ""
 		if allowed, known := cache[action]; known {
 			return allowed

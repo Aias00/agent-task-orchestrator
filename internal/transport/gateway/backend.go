@@ -4,8 +4,8 @@ package gateway
 import (
 	"context"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 )
 
 // Backend is the injected application surface. Nil fields remain unimplemented until DI wires them.
@@ -21,7 +21,10 @@ type Backend struct {
 	Queries          ports.TaskQueries
 	Board            ports.ExecutionBoardService
 	Notification     ports.BoardNotificationService
-	SubmissionOrigin func(context.Context, ports.TaskID) (ports.SubmissionOrigin, error)
+	SubmissionOrigin func(context.Context, ports.TaskBinding) (ports.SubmissionOrigin, error)
+	FailureMuted     func(context.Context, ports.TaskID) (bool, error)
+	PreviewOrigin    func(context.Context, ports.Caller) (ports.SubmissionOrigin, error)
+	OriginPolicy     func(context.Context, ports.Caller, ports.Repository, ports.SubmissionOrigin) ports.InterventionDelivery
 	Health           ports.ServiceHealth
 	Authorizer       ports.Authorizer
 	Ingress          ports.IngressStore

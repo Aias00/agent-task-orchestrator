@@ -53,6 +53,14 @@ func (s *Store) saveParentSlots(ctx context.Context, tx pgx.Tx, p clusterParent,
 	desired := map[childSlot]bool{}
 	for name, n := range after.Nodes {
 		state := record.Get[string](n, "state")
+		// Gate only a new reservation or dispatch checkpoint. Observation,
+		// uncertainty and STOP transitions must still persist during drain.
+		if state != record.Get[string](p.Nodes[name], "state") &&
+			(state == "reserved" || state == "launching" || state == "resuming") {
+			if err := requireAdmission(ctx, tx); err != nil {
+				return err
+			}
+		}
 		switch state {
 		case "reserved", "preparing", "launching", "running", "unknown", "resuming", "invalidating", "resetting":
 		default:

@@ -182,3 +182,52 @@ func (s *Local) exceptionKey(ctx context.Context, tx *sql.Tx, p record.Parent, c
 	}
 	return fmt.Sprintf("%s:%s:%s:%d:%s:%d:%d", kind, p.Task.ID, child.Task.ID, child.Generation, *child.RunID, p.Epoch, rev), nil
 }
+
+// ParentBlockerDelivery also checks the execution ledger for observed local
+// runs. Only a currently eligible exception can still be sampled by Observer.
+func (s LocalOutbox) ParentBlockerDelivery(ctx context.Context, root ports.TaskID, binding ports.ExecutionBinding, target string, actor ports.PrincipalID) (out ports.InterventionDelivery, err error) {
+	err = s.Parents.read(ctx, func(tx *sql.Tx) error {
+		p, e := s.Parents.parent(ctx, tx, root)
+		if e != nil {
+			return e
+		}
+		var child *ports.ChildSnapshot
+		out, child = p.BlockerDelivery(binding, target, actor)
+		if child == nil {
+			return nil
+		}
+		return s.Local.read(ctx, func(tasks *sql.Tx) error {
+			prefix := fmt.Sprintf("%s:%s:%s:%d:%s:%d:", ports.NoticeParentBlocked, root, child.Task.ID, child.Generation, *child.RunID, p.Epoch)
+			out.Destination = "origin_codex"
+			var reason *ports.ErrorCode
+			var at float64
+			key, err := s.exceptionKey(ctx, tasks, p, *child, ports.NoticeParentBlocked)
+			if err != nil {
+				return err
+			}
+			// Settled and ambiguous effects survive later revisions. Otherwise
+			// prefer the currently eligible row above an obsolete claim.
+			err = tasks.QueryRowContext(ctx, `SELECT state,error,updated_at FROM notifications
+				WHERE task_id=? AND target_session=? COLLATE NOCASE AND substr(dedupe_key,1,length(?))=?
+				ORDER BY CASE WHEN state='sent' THEN 0 WHEN state='unknown' THEN 1
+					WHEN state='muted' THEN 2 WHEN dedupe_key=? THEN 3 ELSE 4 END,created_at DESC LIMIT 1`,
+				child.Task.ID, target, prefix, prefix, key).Scan(&out.State, &reason, &at)
+			if errors.Is(err, sql.ErrNoRows) {
+				if key != "" {
+					out.State, out.Reason = ports.NoticePending, "AWAITING_OBSERVER"
+				}
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			out.At = new(record.Time(at))
+			out.Reason = interventionError(out.State, reason)
+			if key == "" && (out.State == ports.NoticePending || out.State == ports.NoticeClaimed) {
+				out.State, out.Reason = ports.NoticeCancelled, "NOTICE_NOT_CURRENT"
+			}
+			return nil
+		})
+	})
+	return
+}

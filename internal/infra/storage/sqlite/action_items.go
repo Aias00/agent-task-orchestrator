@@ -5,8 +5,8 @@ import (
 	"database/sql"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 type ActionItemTask struct {
@@ -47,6 +47,9 @@ func (s *Local) ActionItemTasks(ctx context.Context) (rows []ActionItemTask, err
 				for _, q := range questions {
 					if !record.Equal(q.RunID, t.active) {
 						continue
+					}
+					if q.Kind == ports.ReviewBudgetQuestion {
+						obs.ReviewBudgetID = q.ID
 					}
 					task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, id, id)
 				}

@@ -42,13 +42,19 @@ export function phaseInfo(phase: string) {
 }
 
 export interface Target {
+   task_source?: string;
+   task_ref?: string;
+   root_task_ref?: string;
    root_task_id: string;
    task_id: string;
    run_id?: string | null;
+   generation?: number | null;
    occurrence_id?: string;
 }
 
 export interface Gap {
+   task_source?: string;
+   task_ref?: string;
    source: string;
    code: string;
    task_id: string;
@@ -134,6 +140,28 @@ export function hostCheckProgress(card: Card, t: Translate, formatList: (items: 
    };
 }
 
+export const deliveryStatuses: Partial<Record<string, MessageKey>> = {
+   pending: 'noticeQueued', claimed: 'noticeQueued', sent: 'noticeSent', unknown: 'noticeUnknown',
+   unsupported: 'noticeUnavailable', muted: 'noticeMuted', cancelled: 'noticeCancelled', available: 'noticeAvailable', not_queued: 'noticeNotQueued',
+};
+export const deliveryDestinations: Partial<Record<string, MessageKey>> = {
+   origin_codex: 'noticeOriginCodex', codex: 'noticeBoundCodex', feishu: 'noticeFeishu',
+   workbench: 'inbox', workbench_inbox: 'inbox', origin_dsh_inbox: 'inbox',
+};
+export const deliveryReasons: Partial<Record<string, MessageKey>> = {
+   ORIGIN_ON_SUBMITTING_HOST: 'noticeHostOrigin', ORIGIN_SESSION_UNVERIFIED: 'noticeUnverifiedOrigin',
+   ORIGIN_UNAVAILABLE: 'noticeNoOrigin', NO_ORIGIN_DESTINATION: 'noticeNoOrigin', INVALID_NOTICE_TARGET: 'noticeInvalidTarget',
+   NOTIFICATIONS_DISABLED: 'noticeDisabled', REPOSITORY_MUTED: 'noticeRepositoryMuted',
+   ORIGIN_PREFERRED: 'noticeOriginPreferred', NOTICE_NOT_QUEUED: 'noticeNotQueued',
+   AWAITING_OBSERVER: 'noticeAwaitingObserver',
+};
+
+export interface SubmissionNotice {
+   intervention_destination?: InterventionNotice['deliveries'][number];
+   intervention_origin_warning?: string;
+   intervention_submitter_warning?: string;
+}
+
 export interface InterventionNotice {
    task_id: string;
    run_id: string | null;
@@ -203,6 +231,8 @@ export interface LaneSummary {
 }
 
 export interface Lane {
+   task_source?: string;
+   root_task_ref?: string;
    root_task_id: string;
    title: string;
    kind: 'parent' | 'standalone';
@@ -220,6 +250,7 @@ export interface Option {
 }
 
 export interface Filters {
+   board_source?: string;
    project_id?: string;
    display_phase?: string;
    responsible?: string;
@@ -230,6 +261,11 @@ export interface Filters {
 }
 
 export interface BoardPage {
+   sources?: string[];
+   node_sources?: Record<string, string[]>;
+   source_errors?: { task_source: string; code: string }[];
+   partial?: boolean;
+   view_digest?: string;
    groups: Lane[];
    next_cursor: string | null;
    snapshot_sequence: number;
@@ -301,8 +337,8 @@ export function gapReason(code: string, t: Translate) {
    return localizedLabel(gapReasons, code, t);
 }
 
-export function gapText({ source, task_id, code, observed_at }: Gap, t: Translate, formatTime: (value: string) => string) {
-   return [source, task_id, gapReason(code, t), observed_at && formatTime(observed_at)].filter(Boolean).join(' · ');
+export function gapText({ source, task_id, task_ref, code, observed_at }: Gap, t: Translate, formatTime: (value: string) => string) {
+   return [source, task_ref ?? task_id, gapReason(code, t), observed_at && formatTime(observed_at)].filter(Boolean).join(' · ');
 }
 
 export function visibleGroups(page: BoardPage | undefined, view: string) {
@@ -347,5 +383,5 @@ export function boardColumn(card: Card): BoardColumn | null {
 }
 
 export function sameTask(a: Target, b: Target) {
-   return a.root_task_id === b.root_task_id && a.task_id === b.task_id;
+   return a.task_source === b.task_source && a.root_task_id === b.root_task_id && a.task_id === b.task_id;
 }

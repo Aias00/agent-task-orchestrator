@@ -32,11 +32,7 @@ var runtimeDDL string
 //go:embed execution_board.sql
 var executionBoardDDL string
 
-type NodeConfig struct {
-	Capacity     int               `json:"capacity"`
-	Repositories []ports.RepoAlias `json:"repositories"`
-	TokenSHA     ports.SHA256      `json:"token_sha256"`
-}
+type NodeConfig = record.ClusterNodeConfig
 
 type Store struct {
 	Pool         *pgxpool.Pool

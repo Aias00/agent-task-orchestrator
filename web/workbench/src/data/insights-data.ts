@@ -1,5 +1,5 @@
 import type { Translate } from '../i18n/locale.ts';
-import { isTemporalSort, type BoardSort, type Card, type Filters, type TemporalSort } from '../model/board-model.ts';
+import { isTemporalSort, type BoardSort, type Card, type SubmissionNotice, type Filters, type TemporalSort } from '../model/board-model.ts';
 import type { View } from '../model/board-routes.ts';
 import type { PreflightSummary } from '../model/worker-evidence.ts';
 
@@ -97,7 +97,7 @@ export interface PlannedHandoff {
    hint?: string;
 }
 
-export interface ValidationPreview {
+export interface ValidationPreview extends SubmissionNotice {
    valid: boolean;
    role?: string;
    dependency_graph?: {

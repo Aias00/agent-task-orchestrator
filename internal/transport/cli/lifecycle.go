@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"flag"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -29,14 +30,16 @@ func isFullTrace(argv []string) bool {
 func traceFlags(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("trace", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var task, id, run, source, consumer string
+	var task, child, id, run, source, consumer, authority string
 	if len(argv) != 0 && !strings.HasPrefix(argv[0], "-") {
 		task, argv = argv[0], argv[1:]
 	}
 	fs.StringVar(&task, "task-id", task, "")
+	fs.StringVar(&child, "child-task-id", "", "member of the selected parent task")
 	fs.StringVar(&id, "ingress", "", "")
 	fs.StringVar(&run, "run-id", "", "")
 	fs.StringVar(&source, "source", "", "")
+	fs.StringVar(&authority, "task-source", "", "configured task authority")
 	fs.StringVar(&consumer, "consumer", "", "")
 	var kinds []string
 	fs.Func("event-kind", "Filter the structured timeline by comma-separated event kinds. Repeat to add kinds.", func(value string) error {
@@ -57,6 +60,20 @@ func traceFlags(ctx context.Context, opts Options, argv []string) int {
 			args[strings.ReplaceAll(f.Name, "-", "_")] = f.Value.(flag.Getter).Get()
 		}
 	})
+	if visitedFlag(fs, "task-source") || strings.Contains(task, ":") || strings.Contains(child, ":") || visitedFlag(fs, "child-task-id") {
+		if id != "" || source != "" || consumer != "" || *full || task == "" ||
+			visitedFlag(fs, "task-source") && authority == "" {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		args["task_id"] = task
+		if visitedFlag(fs, "child-task-id") {
+			args["child_task_id"] = child
+		}
+		if len(kinds) != 0 {
+			args["event_kinds"] = kinds
+		}
+		return querySources(ctx, opts, os.Getenv(sourcesEnv), authority, ports.OpTrace, args, false)
+	}
 	if len(kinds) != 0 || args["page_cursor"] != nil {
 		if id != "" || source != "" || consumer != "" || *full {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))

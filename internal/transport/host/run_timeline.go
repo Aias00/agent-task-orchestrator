@@ -82,7 +82,15 @@ func (q *LocalQueries) allowsWorkerBlocker(receipt *ports.WorkerBlockerReceipt) 
 // RejectWorkerBlockerDetails uses the local material guard, including the
 // current credential history when the listener supports reload.
 func (q *LocalQueries) RejectWorkerBlockerDetails(raw ports.JSONDocument) bool {
-	return q.App == nil || q.App.RejectMaterial == nil || q.App.RejectMaterial(raw)
+	guard := q.MaterialGuard()
+	return guard == nil || guard(raw)
+}
+
+func (q *LocalQueries) MaterialGuard() func([]byte) bool {
+	if q.App == nil {
+		return nil
+	}
+	return q.App.RejectMaterial
 }
 
 func (h *RuntimeHost) readTimeline(ctx context.Context, local ports.TaskID, req ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {

@@ -25,7 +25,7 @@ function LaneHeader({ lane, collapsed, toggle, onPeek, showGaps }: {
    return (
       <div className="flex flex-wrap items-center gap-2 border-b bg-container px-3 py-1.5 text-xs text-muted-foreground">
          <Button aria-expanded={!collapsed} size="xs" variant="ghost" onClick={toggle} className="text-foreground">
-            <Chevron aria-hidden="true" /> {lane.title}
+            <Chevron aria-hidden="true" /> {lane.task_source && <span className="text-muted-foreground">{lane.task_source} ·</span>} {lane.title}
          </Button>
          <PhaseBadge phase={root.display_phase} />
          <span>{root.raw_status && executionStatus(root.raw_status, t)}</span>
@@ -52,8 +52,8 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    pageLoaded: boolean;
    expandPassedTasks: () => void;
    onPeek: IssueProps['onPeek'];
-   onMembers: (root: string, next?: string) => void;
-   memberPage?: { root: string; loading: boolean; error?: Notice };
+   onMembers: (lane: Lane, next?: string) => void;
+   memberPage?: { source?: string; root: string; loading: boolean; error?: Notice };
 }) {
    const { t, locale, formatNotice } = useLocale();
    const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -69,10 +69,10 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
       column, name: t(name), issues: shown.filter((card) => boardColumn(card) === column),
    })), [shown, t]);
    const endedCards = useMemo(() => (flat ? shown : sections.flatMap(({ lane, cards }) =>
-      !inbox && lane?.kind === 'parent' && collapsed.has(lane.root_task_id) ? [] : cards))
+      !inbox && lane?.kind === 'parent' && collapsed.has(lane.root_task_ref ?? lane.root_task_id) ? [] : cards))
       .filter((card) => boardColumn(card) === 'ended'), [flat, shown, sections, inbox, collapsed]);
    const ended = useMemo(() => endedColumn(endedCards, endedExpanded), [endedCards, endedExpanded]);
-   const visibleEnded = useMemo(() => new Set(ended.visible.map(({ task_id }) => task_id)), [ended.visible]);
+   const visibleEnded = useMemo(() => new Set(ended.visible.map(card => card.task_ref ?? card.task_id)), [ended.visible]);
    const endedToggle = ended.overflow > 0 && <Button type="button" size="xs" variant="ghost"
       aria-expanded={endedExpanded} onClick={() => setEndedExpanded((expanded) => !expanded)}>
       {t(endedExpanded ? 'collapseEnded' : 'expandEnded', { count: ended.overflow })}
@@ -89,8 +89,8 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
       card.display_phase === 'notifying' || inbox && boardColumn(card) === null);
    const outsideShown = useMemo(() => shown.filter((card) =>
       card.display_phase === 'notifying' || inbox && boardColumn(card) === null), [shown, inbox]);
-   const memberPages = showMembers ? ordered.filter((lane) => lane.next_member_cursor || memberPage?.root === lane.root_task_id) : [];
-   const sectionLanes = new Set(sections.flatMap(({ lane }) => lane ? [lane.root_task_id] : []));
+   const memberPages = showMembers ? ordered.filter((lane) => lane.next_member_cursor || memberPage?.root === lane.root_task_id && memberPage.source === lane.task_source) : [];
+   const sectionLanes = new Set(sections.flatMap(({ lane }) => lane ? [lane.root_task_ref ?? lane.root_task_id] : []));
    const endedCounts = (passed > 0 || stopped > 0) &&
       <span className="shrink-0 text-xs text-muted-foreground">{t('endedCounts', { passed, stopped })}</span>;
    const cardAction = (card: Card) => inbox ? undefined : actionLink(card);
@@ -101,9 +101,9 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    function renderLines(cards: Card[]) {
       return cards.map((card) => {
          const action = cardAction(card);
-         return <div key={card.task_id} className="flex items-center">
+         return <div key={card.task_ref ?? card.task_id} className="flex items-center">
             <IssueLine card={card} onPeek={onPeek} display={display} />
-            {action && <a href={action.href} className="shrink-0 px-2 text-xs underline underline-offset-2">{action.label}</a>}
+            {action && <a href={action.href} className="max-w-2/5 break-words px-2 text-xs underline underline-offset-2">{action.label}</a>}
          </div>;
       });
    }
@@ -114,14 +114,14 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
    }
 
    function renderMemberNavigation(lane: Lane, showTitle = true) {
-      const member = memberPage?.root === lane.root_task_id ? memberPage : undefined;
+      const member = memberPage?.root === lane.root_task_id && memberPage.source === lane.task_source ? memberPage : undefined;
       const title = laneLabel(lane);
       return (
          <nav aria-label={t('memberPagination', { title })} className="flex flex-wrap items-center gap-2 px-3 py-2">
             {showTitle && <span className="text-xs">{title}</span>}
-            {member && <Button size="xs" variant="outline" onClick={() => onMembers(lane.root_task_id)}>{t('previousMembers')}</Button>}
+            {member && <Button size="xs" variant="outline" onClick={() => onMembers(lane)}>{t('previousMembers')}</Button>}
             {lane.next_member_cursor && <Button size="xs" variant="outline" disabled={member?.loading}
-               onClick={() => onMembers(lane.root_task_id, lane.next_member_cursor!)}>{t('nextMembers')}</Button>}
+               onClick={() => onMembers(lane, lane.next_member_cursor!)}>{t('nextMembers')}</Button>}
             {member?.error && <p role="status" className="text-xs">{formatNotice(member.error)}</p>}
          </nav>
       );
@@ -153,7 +153,7 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
                </div>
             )}</BoardSelection>
             {memberPages.length > 0 && <div className="max-h-24 shrink-0 overflow-y-auto border-t">
-               {memberPages.map((lane) => <div key={lane.root_task_id}>{renderMemberNavigation(lane)}</div>)}
+               {memberPages.map((lane) => <div key={lane.root_task_ref ?? lane.root_task_id}>{renderMemberNavigation(lane)}</div>)}
             </div>}
          </div>
       );
@@ -193,18 +193,18 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
             {sections.map(({ key, lane, cards }) => {
                const name = key !== null ? sectionName(key, lane) : undefined;
                const parent = lane?.kind === 'parent' && !inbox ? lane : undefined;
-               const closed = parent && collapsed.has(parent.root_task_id);
+               const closed = parent && collapsed.has(parent.root_task_ref ?? parent.root_task_id);
                return (
-                  <section key={lane?.root_task_id ?? key ?? 'flat'} aria-label={name}>
+                  <section key={lane?.root_task_ref ?? lane?.root_task_id ?? key ?? 'flat'} aria-label={name}>
                      {parent ? <LaneHeader showGaps={showGaps} lane={parent} collapsed={Boolean(closed)}
-                        toggle={() => toggleLane(parent.root_task_id)} onPeek={onPeek} /> : name &&
+                        toggle={() => toggleLane(parent.root_task_ref ?? parent.root_task_id)} onPeek={onPeek} /> : name &&
                         <h3 className="border-b bg-container px-3 py-2 text-xs font-medium">{name}</h3>}
                      {!closed && (board ? <>
                         {renderLines(outsideColumns(cards))}
                         {cards.some(boardColumn) && <div className="flex gap-3 px-2">
                            {boardColumns.map(([column]) => <div className="w-64 shrink-0" key={column}>
                               <IssueGridList issues={cards.filter((card) => boardColumn(card) === column &&
-                                 (column !== 'ended' || visibleEnded.has(card.task_id)))}
+                                 (column !== 'ended' || visibleEnded.has(card.task_ref ?? card.task_id)))}
                                  onPeek={onPeek} actionLink={cardAction} display={display} parentSummaries={parentSummaries} />
                            </div>)}
                         </div>}
@@ -213,8 +213,8 @@ export function GroupedIssuesView({ groups, projects, display, selectedPhase, in
                   </section>
                );
             })}
-            {memberPages.filter(({ root_task_id }) => !sectionLanes.has(root_task_id)).map((lane) => (
-               <div key={lane.root_task_id}>{renderMemberNavigation(lane)}</div>
+            {memberPages.filter(lane => !sectionLanes.has(lane.root_task_ref ?? lane.root_task_id)).map((lane) => (
+               <div key={lane.root_task_ref ?? lane.root_task_id}>{renderMemberNavigation(lane)}</div>
             ))}
          </div>
       </div>
