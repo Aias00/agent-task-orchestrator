@@ -197,6 +197,7 @@ type TaskCommands interface {
 }
 
 type ListRequest struct {
+	HistoryView   TaskHistoryView
 	Repo          *RepoAlias
 	LocalRepoPath *string // CLI only
 	ParentTaskID  *TaskID
@@ -353,6 +354,8 @@ type TaskState string
 type RunState string
 
 type TaskSummary struct {
+	History           *TaskHistorySummary `json:"history,omitempty"`
+	PendingAcceptance bool                `json:"pending_acceptance,omitempty"`
 	Task              TaskBinding
 	State             TaskState
 	Blocker           *ErrorCode

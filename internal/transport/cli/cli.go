@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,6 +59,12 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 	if argv[0] == "--version" || (len(argv) == 1 && argv[0] == "version") {
 		_, _ = fmt.Fprintf(opts.Out, "ato %s\n", host.Version)
 		return 0
+	}
+	if argv[0] == "goal" {
+		return runTaskGoal(ctx, opts, argv[1:])
+	}
+	if slices.Contains(historyCommands, argv[0]) {
+		return runTaskHistory(ctx, opts, argv[0], argv[1:])
 	}
 	switch argv[0] {
 	case "--help", "-h", "help":
@@ -123,6 +130,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var generation int64
 	var foreground, checkHistory, details, overview, force bool
 	var aggregate, inboxCursorSet, receiptSet bool
+	var historyView ports.TaskHistoryView
 	var statusConfig string
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
@@ -193,6 +201,15 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
+		for _, view := range []ports.TaskHistoryView{ports.HistoryOnly, ports.HistoryArchived, ports.HistoryAll, ports.HistoryPendingAcceptance} {
+			fs.BoolFunc(string(view), "select the "+string(view)+" task view", func(value string) error {
+				if value != "true" || historyView != ports.HistoryDefault {
+					return fmt.Errorf("select a single task view")
+				}
+				historyView = view
+				return nil
+			})
+		}
 	} else if argv[0] == "inbox" {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
 		fs.Func("cursor", "", func(s string) error {
@@ -218,6 +235,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		listCursor = ""
 	}
 	args := map[string]any{}
+	if historyView != ports.HistoryDefault {
+		args["history_view"] = string(historyView)
+	}
 	if op == ports.OpArtifactRead {
 		args["artifact_id"], args["offset"] = artifactID, offset
 	}
@@ -690,8 +710,9 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|watch|status|wait|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <web|run|list|trace|watch|status|wait|withdraw|supersede|archive|restore|history|goal|retire|prune|task-surface|artifact|artifact-read|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
 	_, _ = fmt.Fprintln(w, "Watch a task with ato watch TASK_ID [--json] [--interval 1s].\nOpen the execution workbench in your browser with ato web.")
+	_, _ = fmt.Fprintln(w, "List archived tasks with ato list --archived or read receipts with ato history TASK_ID.")
 	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 	_, _ = fmt.Fprintln(w, "Archive a terminal local worktree with ato project archive --help.\nConfigure local placement with ato system worktree-storage get, set ABSOLUTE_PATH, or reset.")
 	_, _ = fmt.Fprintln(w, "Check the candidate against local state with ato system upgrade-preflight [--closeout FILE --sha256 DIGEST].")

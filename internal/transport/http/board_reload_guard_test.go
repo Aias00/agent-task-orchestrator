@@ -38,6 +38,11 @@ func (q boardReloadQueries) ActionItems(ctx context.Context, _ ports.Caller, _ p
 	return ports.ActionItemsPage{}, nil
 }
 
+func (q boardReloadQueries) TaskGoal(ctx context.Context, _ ports.Caller, id ports.TaskID) (ports.TaskGoalView, error) {
+	q.read(ctx, ports.OpTaskGoal)
+	return ports.TaskGoalView{Task: id}, nil
+}
+
 func TestBoardReadRejectsConfigReloadDuringQuery(t *testing.T) {
 	const taskPath = "tasks/task-00000000000000000000000000000001/"
 	for _, tc := range []struct {
@@ -45,6 +50,7 @@ func TestBoardReadRejectsConfigReloadDuringQuery(t *testing.T) {
 		path      string
 	}{
 		{ports.OpTrace, taskPath + "trace"},
+		{ports.OpTaskGoal, taskPath + "goal"},
 		{ports.OpDiff, taskPath + "diff"},
 		{ports.OpReviews, taskPath + "reviews"},
 		{ports.OpActionItems, "action-items"},

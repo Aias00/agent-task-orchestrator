@@ -15,8 +15,22 @@ import (
 
 func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListRequest) (ports.TaskList, error) {
 	var out ports.TaskList
+	if !task.ValidHistoryView(req.HistoryView) || req.Cursor != nil && !contract.ValidID(string(*req.Cursor), "task") {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	if req.HistoryView != ports.HistoryDefault && q.App != nil && q.App.NodeStore {
+		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
 	if err := q.authorize(ctx, c, ports.OpList, nil, req.Repo); err != nil {
 		return out, err
+	}
+	paged := req.Limit != nil || req.Cursor != nil || req.HistoryView != ports.HistoryDefault
+	limit := 50
+	if req.Limit != nil {
+		limit = *req.Limit
+	}
+	if limit < 1 || limit > 100 {
+		return out, contract.Error(ports.ErrUsage, nil)
 	}
 	var key *ports.RepoKey
 	if req.Repo != nil {
@@ -34,11 +48,12 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		key = &repo.Key
 	}
 	out.Tasks = []ports.TaskSummary{}
-	appendTask := func(row ports.TaskSummary) error {
-		if key != nil && row.Task.Repository.Key != *key {
+	appendTask := func(row ports.TaskSummary, standalone *ports.TaskRecord) error {
+		id := row.Task.ID
+		if key != nil && row.Task.Repository.Key != *key || req.Cursor != nil && id <= *req.Cursor ||
+			paged && len(out.Tasks) > limit && id >= out.Tasks[limit].Task.ID {
 			return nil
 		}
-		id := row.Task.ID
 		err := q.authorize(ctx, c, ports.OpList, &ports.TaskTarget{TaskID: id}, req.Repo)
 		if err != nil {
 			var api *ports.APIError
@@ -49,7 +64,7 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		}
 		if req.Repo != nil {
 			row.Task.Repository.Alias = *req.Repo
-		} else if c == auth.LocalCaller() {
+		} else if c == auth.LocalCaller() && req.HistoryView == ports.HistoryDefault {
 			row.Task.Repository.Alias = ports.RepoAlias(row.Task.Repository.Root)
 		} else {
 			principal, _ := auth.PrincipalFromContext(ctx)
@@ -60,26 +75,64 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 				}
 			}
 		}
-		if c == auth.LocalCaller() && row.Task.Kind == ports.StandaloneTask {
+		row.History, err = q.historySummary(ctx, c, row.Task)
+		if err != nil {
+			return err
+		}
+		if standalone != nil && req.HistoryView == ports.HistoryPendingAcceptance && task.ManualActionPending(*standalone) {
+			run, err := q.Store.ActiveRunID(ctx, id)
+			if err != nil {
+				return err
+			}
+			row.PendingAcceptance = run != nil && *run == standalone.Product.Run.RunID && contract.ValidProduct(standalone.Product.ID)
+		}
+		if !task.MatchesHistoryView(row, req.HistoryView) {
+			return nil
+		}
+		if c == auth.LocalCaller() && q.App != nil && req.HistoryView == ports.HistoryDefault && row.Task.Kind == ports.StandaloneTask {
 			row.Followup, err = q.Store.Followup(ctx, id, q.App.FollowupVersion)
 			if err != nil {
 				return err
 			}
 		}
-		out.Tasks = append(out.Tasks, row)
+		if !paged {
+			out.Tasks = append(out.Tasks, row)
+			return nil
+		}
+		pos, _ := slices.BinarySearchFunc(out.Tasks, id, func(row ports.TaskSummary, id ports.TaskID) int {
+			return cmp.Compare(row.Task.ID, id)
+		})
+		out.Tasks = slices.Insert(out.Tasks, pos, row)
+		if len(out.Tasks) > limit+1 {
+			out.Tasks = out.Tasks[:limit+1]
+		}
 		return nil
 	}
 	if req.ParentTaskID == nil {
-		rows, err := q.Store.Tasks(ctx, key)
-		if err != nil {
-			return out, err
-		}
-		for _, row := range rows {
-			if row.Summary.Task.Kind == ports.StandaloneTask {
-				if err := appendTask(row.Summary); err != nil {
-					return out, err
+		after := req.Cursor
+		for {
+			const batch = 100
+			var rows []ports.TaskRecord
+			var err error
+			if paged {
+				rows, err = q.Store.StandaloneTaskPage(ctx, key, after, batch)
+			} else {
+				rows, err = q.Store.Tasks(ctx, key)
+			}
+			if err != nil {
+				return out, err
+			}
+			for _, row := range rows {
+				if row.Summary.Task.Kind == ports.StandaloneTask {
+					if err := appendTask(row.Summary, &row); err != nil {
+						return out, err
+					}
 				}
 			}
+			if !paged || len(rows) < batch || len(out.Tasks) > limit {
+				break
+			}
+			after = &rows[len(rows)-1].Summary.Task.ID
 		}
 	}
 	if q.Parent != nil {
@@ -87,27 +140,24 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 		if !ok {
 			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 		}
-		ids := []ports.TaskID{}
-		if req.ParentTaskID != nil {
-			if err := q.authorize(ctx, c, ports.OpList, &ports.TaskTarget{TaskID: *req.ParentTaskID}, req.Repo); err != nil {
-				return out, err
+		appendParent := func(id ports.TaskID) error {
+			var repo *ports.RepoAlias
+			if req.ParentTaskID != nil {
+				repo = req.Repo
 			}
-			ids = append(ids, *req.ParentTaskID)
-		} else {
-			var err error
-			ids, err = parents.LocalParentIDs(ctx)
-			if err != nil {
-				return out, err
+			if err := q.authorize(ctx, c, ports.OpList, &ports.TaskTarget{TaskID: id}, repo); err != nil {
+				if req.ParentTaskID == nil && contract.PublicError(err).Code == ports.ErrNotFound {
+					return nil
+				}
+				return err
 			}
-		}
-		for _, id := range ids {
 			p, err := parents.Parent(ctx, id)
 			if err != nil {
-				return out, err
+				return err
 			}
 			if req.ParentTaskID == nil {
-				if err := appendTask(ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}); err != nil {
-					return out, err
+				if err := appendTask(ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, nil); err != nil {
+					return err
 				}
 			}
 			members := make(map[string]ports.TaskID, len(p.Children))
@@ -124,15 +174,40 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 			}
 			for _, ch := range append(slices.Clone(p.Children), p.Final) {
 				if err := appendTask(ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated,
-					Dependencies: dependencies[ch.Task.ChildName]}); err != nil {
+					Dependencies:      dependencies[ch.Task.ChildName],
+					PendingAcceptance: req.HistoryView == ports.HistoryPendingAcceptance && !p.Stop && task.ParentAwaitingAcceptance(ch) && task.ParentActionObservation(ch).ProductID != ""}, nil); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if req.ParentTaskID != nil {
+			if err := appendParent(*req.ParentTaskID); err != nil {
+				return out, err
+			}
+		} else {
+			var after ports.TaskID
+			for {
+				const batch = 100
+				ids, err := parents.LocalParentIDPage(ctx, after, batch)
+				if err != nil {
 					return out, err
 				}
+				for _, id := range ids {
+					if err := appendParent(id); err != nil {
+						return out, err
+					}
+				}
+				if len(ids) < batch {
+					break
+				}
+				after = ids[len(ids)-1]
 			}
 		}
 	} else if req.ParentTaskID != nil {
 		return out, contract.Error(ports.ErrNotFound, nil)
 	}
-	if req.Cursor == nil && req.Limit == nil {
+	if !paged {
 		slices.SortFunc(out.Tasks, func(a, b ports.TaskSummary) int {
 			if updated := b.Updated.Compare(a.Updated); updated != 0 {
 				return updated
@@ -140,23 +215,6 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 			return cmp.Compare(a.Task.ID, b.Task.ID)
 		})
 		return out, nil
-	}
-	limit := 50
-	if req.Limit != nil {
-		limit = *req.Limit
-	}
-	if limit < 1 || limit > 100 {
-		return out, contract.Error(ports.ErrUsage, nil)
-	}
-	slices.SortFunc(out.Tasks, func(a, b ports.TaskSummary) int { return cmp.Compare(a.Task.ID, b.Task.ID) })
-	if req.Cursor != nil {
-		start, found := slices.BinarySearchFunc(out.Tasks, *req.Cursor, func(row ports.TaskSummary, id ports.TaskID) int {
-			return cmp.Compare(row.Task.ID, id)
-		})
-		if found {
-			start++
-		}
-		out.Tasks = out.Tasks[start:]
 	}
 	if len(out.Tasks) > limit {
 		out.Tasks = out.Tasks[:limit]

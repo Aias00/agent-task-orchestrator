@@ -479,12 +479,13 @@ func (s *Local) RecordRemoval(ctx context.Context, expected ports.TaskRecord, he
 }
 
 type removalRecord struct {
-	Revision ports.Revision        `json:"revision"`
-	Path     string                `json:"path"`
-	Ref      string                `json:"ref"`
-	Base     ports.GitOID          `json:"base_commit"`
-	Product  *ports.ProductID      `json:"product_id"`
-	Witness  *ports.RemovalWitness `json:"witness"`
+	Retirement *ports.TaskRetirementConfirmation `json:"retirement,omitempty"`
+	Revision   ports.Revision                    `json:"revision"`
+	Path       string                            `json:"path"`
+	Ref        string                            `json:"ref"`
+	Base       ports.GitOID                      `json:"base_commit"`
+	Product    *ports.ProductID                  `json:"product_id"`
+	Witness    *ports.RemovalWitness             `json:"witness"`
 }
 
 func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, effect ports.WorktreeRemoval) error {
@@ -511,10 +512,10 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 		if removed {
 			return nil
 		}
-		if err = s.removable(ctx, tx, t, expected); err != nil {
+		if err = s.reviewRemoval(ctx, tx, t, expected, effect.Retirement != nil); err != nil {
 			return err
 		}
-		intent = removalRecord{Revision: t.Revision, Path: t.Worktree.Path, Ref: t.Worktree.Ref, Base: t.Worktree.Base}
+		intent = removalRecord{Retirement: effect.Retirement, Revision: t.Revision, Path: t.Worktree.Path, Ref: t.Worktree.Ref, Base: t.Worktree.Base}
 		if t.Product != nil {
 			intent.Product = &t.Product.ID
 		}
@@ -525,7 +526,7 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 			if err = effect.Validate(ctx, *t.Worktree); err != nil {
 				return err
 			}
-			_, err = s.event(ctx, tx, id, t.active, "worktree_removal_intent", intent)
+			_, err = s.event(ctx, tx, id, t.active, ports.WorktreeRemovalIntentEvent, intent)
 			return err
 		}
 		if err != nil {
@@ -537,6 +538,20 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 		}
 		witness := saved.Witness
 		saved.Witness = nil
+		if saved.Retirement != nil && intent.Retirement != nil && *saved.Retirement != *intent.Retirement {
+			// A replacement review can supersede an interrupted retirement
+			// only while the exact ledger binding still owns a checkout. The
+			// new token is checked under the same lease as the original effect.
+			saved.Retirement = intent.Retirement
+			if !reflect.DeepEqual(saved, intent) {
+				return record.Error(ports.ErrRequestUnresolved)
+			}
+			if err := effect.Validate(ctx, *t.Worktree); err != nil {
+				return err
+			}
+			_, err = s.event(ctx, tx, id, t.active, ports.WorktreeRemovalIntentEvent, intent)
+			return err
+		}
 		if !reflect.DeepEqual(saved, intent) {
 			return record.Error(ports.ErrRequestUnresolved)
 		}
@@ -552,7 +567,7 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 			if err != nil {
 				return err
 			}
-			if err = s.removable(ctx, tx, t, expected); err != nil {
+			if err = s.reviewRemoval(ctx, tx, t, expected, effect.Retirement != nil); err != nil {
 				return err
 			}
 			witness, err := effect.Retain(ctx, *t.Worktree)
@@ -564,7 +579,7 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 				return record.Error(ports.ErrInvalidEvidence)
 			}
 			intent.Witness = &witness
-			_, err = s.event(ctx, tx, id, t.active, "worktree_removal_prepared", intent)
+			_, err = s.event(ctx, tx, id, t.active, ports.WorktreeRemovalPreparedEvent, intent)
 			return err
 		})
 		if err != nil {
@@ -576,7 +591,7 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 		if err != nil {
 			return err
 		}
-		if err = s.removable(ctx, tx, t, expected); err != nil {
+		if err = s.reviewRemoval(ctx, tx, t, expected, effect.Retirement != nil); err != nil {
 			return err
 		}
 		if intent.Witness.Head == nil || *intent.Witness.Head == "" {
@@ -585,7 +600,13 @@ func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, 
 		if err = effect.Remove(ctx, *t.Worktree, *intent.Witness); err != nil {
 			return err
 		}
-		return s.finishRemoval(ctx, tx, t, *intent.Witness.Head)
+		if err := s.finishRemoval(ctx, tx, t, *intent.Witness.Head); err != nil {
+			return err
+		}
+		if effect.Retirement != nil {
+			_, err = writeTaskHistory(ctx, tx, effect.Retirement.Actor, retirementHistoryRequest(id, *effect.Retirement))
+		}
+		return err
 	})
 }
 

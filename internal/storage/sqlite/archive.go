@@ -47,12 +47,16 @@ type archiveRecord struct {
 // OpenArchiveLocal accepts the prior local schemas (7, 6 and 5) without migrating
 // them. Archive uses columns and events shared across these formats.
 func OpenArchiveLocal(ctx context.Context, path string, codec ports.ContractCodec, inspector ports.ProcessInspector) (*Local, error) {
-	s, err := OpenLocal(ctx, path, codec, "local", false, inspector)
+	return openCompatibleLocal(ctx, path, codec, false, inspector)
+}
+
+func openCompatibleLocal(ctx context.Context, path string, codec ports.ContractCodec, readonly bool, inspector ports.ProcessInspector) (*Local, error) {
+	s, err := OpenLocal(ctx, path, codec, "local", readonly, inspector)
 	if !record.Is(err, ports.ErrLocalSchemaMismatch) {
 		return s, err
 	}
 	for _, legacy := range []int{7, notificationRollbackSchema, 5} {
-		db, err := open(ctx, path, legacy, ports.ErrLocalSchemaMismatch, false)
+		db, err := open(ctx, path, legacy, ports.ErrLocalSchemaMismatch, readonly)
 		if err == nil {
 			return &Local{database: db, codec: codec, instance: "local", inspector: inspector}, nil
 		}

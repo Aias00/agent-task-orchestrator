@@ -258,6 +258,9 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			return nil, missing("TaskQueries")
 		}
 		req := ports.ListRequest{}
+		if v, ok := args["history_view"].(string); ok {
+			req.HistoryView = ports.TaskHistoryView(v)
+		}
 		if v, ok := args["repo"].(string); ok {
 			r := ports.RepoAlias(v)
 			req.Repo = &r
@@ -284,6 +287,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.presentList(list), nil
 	case ports.OpActivity:
 		return g.queryActivity(ctx, caller, args)
+	case ports.OpTaskGoal:
+		reader, ok := g.Backend.Queries.(ports.TaskGoalReader)
+		if !ok {
+			return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		return reader.TaskGoal(ctx, caller, targetFromArgs(args).TaskID)
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
 	case ports.OpTaskSurface:
