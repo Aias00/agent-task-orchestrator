@@ -1,0 +1,16 @@
+{
+  "verification_plan": {
+    "version": 1,
+    "items": [
+      {
+        "criterion_id": "docs.links",
+        "kind": "command",
+        "state": "pending",
+        "reason": "snapshot_mismatch",
+        "mode": "shadow",
+        "planned": "execute",
+        "eligibility": "not_applicable"
+      }
+    ]
+  }
+}

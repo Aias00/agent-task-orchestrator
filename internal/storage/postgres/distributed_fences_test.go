@@ -1,0 +1,170 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+var _ cluster.NodeAuthority = (*Store)(nil)
+
+func fixtureInputFence(t *testing.T) (*Store, context.Context, ports.ClusterAdmission, ports.LeaseCommand) {
+	t.Helper()
+	s, ctx := testAuthority(t)
+	a := fixtureAdmission("first", "task-00000000000000000000000000000001")
+	r, err := s.AdmitCommand(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := s.ClaimTask(ctx, "fixture-owner", time.Minute)
+	if err != nil || lease == nil {
+		t.Fatalf("claim %v, %v", lease, err)
+	}
+	return s, ctx, a, ports.LeaseCommand{Lease: *lease, Node: a.Frozen.Placement.Node, Command: r.Command.ID, Version: r.Command.Version}
+}
+
+func appendFixtureInput(ctx context.Context, s *Store, b ports.TaskBinding, key ports.RequestKey) (ports.InputRecord, error) {
+	return s.AppendClusterInput(ctx, b, ports.RequestIntent{Operation: ports.OpInputAdd, Caller: ports.Caller{Principal: "fixture", Origin: ports.OriginCLI},
+		Key: key, Digest: ports.SHA256(key)}, ports.InputAddRequest{Mutation: ports.Mutation{Key: &key}, Text: string(key)})
+}
+
+func stopFixtureInputTask(ctx context.Context, s *Store, b ports.TaskBinding) error {
+	_, err := s.AdmitCommand(ctx, ports.ClusterAdmission{Task: b, Kind: ports.CommandStop,
+		Request: ports.RequestIntent{Operation: ports.OpStop, Caller: ports.Caller{Principal: "fixture"}, Key: "stop", Digest: "stop-digest"}})
+	return err
+}
+
+func TestTaskCommandInputsSerializesAppendAndStop(t *testing.T) {
+	s, ctx, a, f := fixtureInputFence(t)
+	first, err := appendFixtureInput(ctx, s, a.Task, "input-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan []ports.InputRecord, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unlock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+	launch := make(chan error, 1)
+	go func() {
+		launch <- s.WithTaskCommandInputs(ctx, f, func(_ context.Context, _ ports.ClusterTask, _ ports.CommandRecord, inputs []ports.InputRecord) error {
+			started <- inputs
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case inputs := <-started:
+		if len(inputs) != 1 || inputs[0].Revision != 1 || inputs[0].Digest != first.Digest {
+			t.Fatalf("launch prefix %v", inputs)
+		}
+	case err := <-launch:
+		t.Fatalf("launch did not enter callback: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var id ports.TaskID
+	err = s.Pool.QueryRow(ctx, "SELECT task_id FROM ato_cluster.tasks WHERE task_id=$1 FOR UPDATE NOWAIT", a.Task.ID).Scan(&id)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("append/STOP task row was not locked: %v", err)
+	}
+	appendDone, stopDone := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := appendFixtureInput(ctx, s, a.Task, "input-two"); appendDone <- err }()
+	go func() { stopDone <- stopFixtureInputTask(ctx, s, a.Task) }()
+	unlock()
+	for _, done := range []<-chan error{launch, appendDone, stopDone} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.WithStandaloneInputs(ctx, f.Lease, f.Node, func(_ context.Context, task ports.ClusterTask, inputs []ports.InputRecord) error {
+		if task.Desired != "stop" || task.Version != f.Version+1 || len(inputs) != 2 || inputs[1].Text != "input-two" {
+			t.Fatalf("reconciliation saw task %+v, prefix %v", task, inputs)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithTaskCommandInputs(ctx, f, func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error {
+		t.Fatal("superseded launch ran after STOP")
+		return nil
+	}); !record.Is(err, ports.ErrStopped) {
+		t.Fatalf("STOP before launch returned %v", err)
+	}
+}
+
+func TestInputFenceRejectsStaleOwnerInstanceAndPrefix(t *testing.T) {
+	s, ctx, a, f := fixtureInputFence(t)
+	check := func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error {
+		t.Fatal("invalid launch authorized")
+		return nil
+	}
+	stale := f
+	stale.Lease.Epoch++
+	if err := s.WithTaskCommandInputs(ctx, stale, check); !record.Is(err, ports.ErrLeaseLost) {
+		t.Fatalf("wrong epoch returned %v", err)
+	}
+	stale = f
+	stale.Version++
+	if err := s.WithTaskCommandInputs(ctx, stale, check); !record.Is(err, ports.ErrLeaseLost) {
+		t.Fatalf("wrong command version returned %v", err)
+	}
+	stale = f
+	stale.Node.Instance = "retired-instance"
+	if err := s.WithTaskCommandInputs(ctx, stale, check); !record.Is(err, ports.ErrNodeIdentityMismatch) {
+		t.Fatalf("wrong incarnation returned %v", err)
+	}
+	if _, err := appendFixtureInput(ctx, s, a.Task, "input-one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.task_inputs SET revision=2 WHERE task_id=$1`, a.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithTaskCommandInputs(ctx, f, check); !record.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("revision gap returned %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE ato_cluster.task_inputs SET revision=1,record=jsonb_set(record,'{text}','"tampered"') WHERE task_id=$1`, a.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithTaskCommandInputs(ctx, f, check); !record.Is(err, ports.ErrBindingChanged) {
+		t.Fatalf("tampered prefix returned %v", err)
+	}
+}
+
+func TestInputFenceCallbackErrorKeepsUnknownCapacity(t *testing.T) {
+	s, ctx, a, f := fixtureInputFence(t)
+	cmd, err := s.PendingCommand(ctx, a.Task.ID)
+	if err != nil || cmd == nil {
+		t.Fatalf("pending command %v, %v", cmd, err)
+	}
+	cmd.State = ports.CommandUnknown
+	if err := s.SettleCommand(ctx, ports.ClusterSettlement{Lease: f.Lease, Command: cmd}); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if err := s.WithTaskCommandInputs(ctx, f, func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error {
+		called = true
+		return record.Error(ports.ErrExecutionUnknown)
+	}); !called || !record.Is(err, ports.ErrExecutionUnknown) {
+		t.Fatalf("callback error returned %v, called=%v", err, called)
+	}
+	if got, err := s.PendingCommand(ctx, a.Task.ID); err != nil || got == nil || got.ID != f.Command || got.State != ports.CommandUnknown {
+		t.Fatalf("original command was lost: %v, %v", got, err)
+	}
+	second := fixtureAdmission("second", "task-00000000000000000000000000000002")
+	if _, err := s.AdmitCommand(ctx, second); !record.Is(err, ports.ErrNodeCapacity) {
+		t.Fatalf("unknown effect released capacity: %v", err)
+	}
+}

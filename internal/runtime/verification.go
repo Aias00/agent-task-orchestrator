@@ -1,0 +1,262 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+func (r *execution) check(ctx context.Context) (ports.Product, ports.CheckSet, error) {
+	var set ports.CheckSet
+	call, cancel := short(ctx)
+	p, err := r.engine.Products.Snapshot(call, r.wt)
+	cancel()
+	if err != nil {
+		return p, set, err
+	}
+	if r.prep.Kind == ports.RunRecheck && r.task.HostGit != nil {
+		if r.task.Product == nil || r.task.Product.ID != p.ID {
+			return p, set, invalid(ports.ErrProductChanged)
+		}
+		call, cancel := short(ctx)
+		err = r.observeRecheck(call, p)
+		cancel()
+	} else {
+		err = r.verifyProduct(ctx, p)
+	}
+	if err != nil {
+		return p, set, err
+	}
+	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
+		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec}
+	call, cancel = short(ctx)
+	ref, err := r.engine.Verify.OpenCheckDispatch(call, req)
+	cancel()
+	if err != nil {
+		return p, set, err
+	}
+	r.verificationDispatch, r.verificationUnissued = &ref, true
+	req.Dispatch = &ref
+	set, err = r.engine.Checks.RunChecks(ctx, req)
+	if cleanupErr := r.cleanup(ctx); cleanupErr != nil {
+		return p, set, cleanupErr
+	}
+	if err != nil {
+		return p, set, err
+	}
+	if err = r.requireRunning(ctx); err != nil {
+		return p, set, err
+	}
+	if observedErr := r.verifyProduct(ctx, p); observedErr != nil {
+		code := codeOf(observedErr, "")
+		if code == ports.ErrProductChanged || code == ports.ErrGuardrailViolation {
+			set.Passed, set.Failure = false, &code
+		} else if set.Failure == nil {
+			return p, set, observedErr
+		}
+	}
+	call, cancel = short(ctx)
+	err = r.engine.Verify.SaveChecks(call, set)
+	cancel()
+	if err != nil {
+		return p, set, err
+	}
+	r.verificationDispatch = nil
+	if set.Failure != nil {
+		return p, set, invalid(*set.Failure)
+	}
+	ids := make([]string, 0, len(set.Receipts))
+	for _, row := range set.Receipts {
+		ids = append(ids, row.Proof.ReceiptID)
+	}
+	p.Run = r.binding
+	p.ChecksSHA256, err = contract.ProductChecksDigest(ids)
+	if err != nil {
+		return p, set, err
+	}
+	if r.prep.Kind != ports.RunRecheck || r.inputs.Revision == 0 {
+		p.InputRevision, p.InputSHA256 = &r.inputs.Revision, &r.inputs.Digest
+	} else if old := r.task.Product; old != nil && old.ID == p.ID {
+		p.InputRevision, p.InputSHA256 = old.InputRevision, old.InputSHA256
+	}
+	p.Document, err = productDocument(p)
+	return p, set, err
+}
+
+func productDocument(p ports.Product) (ports.JSONDocument, error) {
+	doc := map[string]any{"product_id": p.ID, "run_id": p.Run.RunID, "base": p.Base,
+		"branch": strings.TrimPrefix(p.Branch, "refs/heads/"), "checks_sha256": p.ChecksSHA256}
+	if p.InputRevision != nil && p.InputSHA256 != nil {
+		doc["task_input"] = map[string]any{"revision": *p.InputRevision, "sha256": *p.InputSHA256, "run_id": p.Run.RunID}
+	}
+	if p.Tree != nil {
+		doc["tree"] = p.Tree
+	}
+	if p.Commit != nil {
+		doc["commit"] = p.Commit
+	}
+	return document(doc)
+}
+
+func (r *execution) verifyProduct(ctx context.Context, p ports.Product) error {
+	call, cancel := short(ctx)
+	defer cancel()
+	violations, err := r.productObservation(call, p)
+	if len(violations) > 0 {
+		_ = r.event(ctx, "guardrail_violation", map[string]any{"attempt": r.binding.Attempt, "violations": violations})
+	}
+	return err
+}
+
+func productDiff(ctx context.Context, products ports.Products, wt ports.Worktree) (ports.DiffView, error) {
+	if full, ok := products.(ports.FullProductDiff); ok {
+		return full.FullDiff(ctx, wt)
+	}
+	return products.Diff(ctx, wt, false)
+}
+
+func (r *execution) observeProduct(ctx context.Context, p ports.Product) error {
+	_, err := r.productObservation(ctx, p)
+	return err
+}
+
+func (r *execution) productObservation(ctx context.Context, p ports.Product) ([]task.GuardrailViolation, error) {
+	diff, err := productDiff(ctx, r.engine.Products, r.wt)
+	if err != nil {
+		return nil, err
+	}
+	violations := task.GuardrailViolations(r.task.Spec.Guardrails, diff.Files)
+	if len(violations) > 0 {
+		return violations, invalid(ports.ErrGuardrailViolation)
+	}
+	current, err := r.engine.Products.Snapshot(ctx, r.wt)
+	if err != nil {
+		return nil, err
+	}
+	if p.Base != current.Base || p.ID != current.ID {
+		return nil, invalid(ports.ErrProductChanged)
+	}
+	return nil, nil
+}
+
+func checkFeedback(set ports.CheckSet) string {
+	var out strings.Builder
+	out.WriteString("Failed independent checks:\n")
+	for _, c := range set.Receipts {
+		if c.State != "passed" {
+			out.WriteString(c.Criterion + "\n" + bounded(c.Excerpt, 1000) + "\n")
+		}
+	}
+	return bounded(out.String(), 6000)
+}
+
+func (r *execution) checkRecheckCoverage(ctx context.Context, p ports.Product) error {
+	if r.prep.Kind != ports.RunRecheck || r.inputs.Revision == 0 {
+		return nil
+	}
+	if p.InputRevision == nil || p.InputSHA256 == nil || *p.InputRevision != r.inputs.Revision || *p.InputSHA256 != r.inputs.Digest {
+		return invalid(ports.ErrInputPending)
+	}
+	return r.requireRunning(ctx)
+}
+
+func (r *execution) readReviewInitials(ctx context.Context, group ports.ReviewGroup, member string) (json.RawMessage, []ports.Finding, error) {
+	if r.engine.Proof == nil {
+		return nil, nil, invalid(ports.ErrUnsupportedCapability)
+	}
+	call, cancel := short(ctx)
+	defer cancel()
+	saved, err := r.engine.Proof.ReadReviewGroup(call, r.binding.Task.ID, &group.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if saved == nil || saved.ID != group.ID || saved.Binding.ConfigSHA != group.Binding.ConfigSHA || saved.Binding.Product != group.Binding.Product {
+		return nil, nil, invalid(ports.ErrBindingChanged)
+	}
+	initials := map[string]any{"group_id": saved.ID, "product_id": saved.Binding.Product, "config_sha256": saved.Binding.ConfigSHA}
+	var peer []ports.Finding
+	for _, m := range saved.Members {
+		if m.Binding.Phase != ports.ReviewInitial {
+			continue
+		}
+		if !m.Result.OK || m.Binding.MemberID == nil || m.Result.Verdict == nil {
+			return nil, nil, invalid(ports.ErrInvalidEvidence)
+		}
+		item := map[string]any{"member_id": *m.Binding.MemberID, "verdict": wireVerdict(m.Result.Verdict)}
+		if *m.Binding.MemberID == member {
+			initials["own"] = item
+		} else {
+			initials["peer"] = item
+			peer = m.Result.Verdict.Findings
+		}
+	}
+	if initials["own"] == nil || initials["peer"] == nil {
+		return nil, nil, invalid(ports.ErrInvalidEvidence)
+	}
+	doc, err := document(initials)
+	return doc, peer, err
+}
+
+func wireVerdict(v *ports.ReviewVerdict) map[string]any {
+	findings := make([]any, 0, len(v.Findings))
+	for _, f := range v.Findings {
+		if len(f.Document) > 0 {
+			findings = append(findings, f.Document)
+			continue
+		}
+		findings = append(findings, map[string]string{"id": f.ID, "severity": f.Severity, "category": f.Category, "file": f.File,
+			"lines": f.Lines, "title": f.Title, "evidence": f.Evidence, "required_fix": f.RequiredFix})
+	}
+	verdict := map[string]any{"verdict": v.Verdict, "summary": v.Summary, "findings": findings,
+		"checked_items": v.CheckedItems, "residual_risks": v.Risks}
+	if v.Assessments != nil {
+		a := v.Assessments
+		verdict["assessments"] = map[string]any{"requirements": map[string]string{"conclusion": a.Requirements.Conclusion, "summary": a.Requirements.Summary},
+			"code_quality": map[string]string{"conclusion": a.CodeQuality.Conclusion, "summary": a.CodeQuality.Summary}, "missing_evidence": a.MissingEvidence}
+	}
+	return verdict
+}
+
+func (r *execution) finishChecksOnly(ctx context.Context, p ports.Product) error {
+	if err := r.verifyProduct(ctx, p); err != nil {
+		return err
+	}
+	if err := r.checkRecheckCoverage(ctx, p); err != nil {
+		return err
+	}
+	err := r.settle(ctx, "completed", nil, "", nil)
+	if codeOf(err, "") == "REVIEW_REQUIRED" {
+		return r.block(ctx, "REVIEW_REQUIRED", "Run recheck with the configured reviewer.")
+	}
+	return err
+}
+
+// observeRecheck runs inside the settlement fence. It only observes the
+// checkout and, for published products, the original ref and candidate.
+func (r *execution) observeRecheck(ctx context.Context, p ports.Product) error {
+	if err := r.observeProduct(ctx, p); err != nil {
+		return err
+	}
+	saved := r.task.HostGit
+	if saved == nil {
+		return nil
+	}
+	candidate := publicationCandidate(r.binding, r.wt, *saved)
+	candidate.Run.RunID = saved.Candidate.Run.RunID
+	candidate.Product.Run = candidate.Run
+	if candidate.Expected == "" {
+		candidate.Expected = p.Base
+	}
+	receipt, err := r.engine.Products.ReconcileRef(ctx, candidate)
+	if err != nil {
+		return err
+	}
+	if receipt.State != ports.EffectApplied || receipt.RefHead == nil || !equal(receipt.RefHead, saved.RefHead) {
+		return invalid(ports.ErrHostGitConflict)
+	}
+	return nil
+}

@@ -1,0 +1,12 @@
+{
+  "fixture_scope": "temporary SQLite and synthetic runner, no provider probes",
+  "cases": [
+    {"id":"UP07A-legacy", "setup":"v2.4 checks rows with absent dispatch binding and a legacy checks-only review", "expect":"readable original rows, unchanged historical gate, missing dispatch binding in shadow, no synthesized input proof"},
+    {"id":"UP07A-row-id", "setup":"two runs and equal business receipt digests, different actual row IDs", "expect":"source lookup binds only exact task, run, attempt and row; older rows remain historical"},
+    {"id":"UP07A-drift", "setup":"three criteria, one intra-criterion failure or a changed product", "expect":"three criteria are invoked subject to the original per-criterion short circuit; preview invokes zero; drift cannot prove the changed product"},
+    {"id":"UP07A-crash", "setup":"dispatch open, interrupted before settlement", "expect":"no receipt; replay of identical settled batch preserves row and event IDs; changed replay or stale owner is rejected"},
+    {"id":"UP07A-inputs", "setup":"new material arrives after a bound check batch", "expect":"old rows remain enumerable and input binding mismatch prevents current applicability"},
+    {"id":"UP07A-human-review", "setup":"human acceptance, reviewer approval, tripwire failure and model waiver on the same task", "expect":"manual and command sources remain independent; tripwire and original review gate apply; waiver proves no check"},
+    {"id":"UP08A-receipt", "setup":"trusted host persists a matched native input ACK or matched accepted ACP result; alter launch, authority epoch, or node incarnation", "expect":"only the original operation receipt yields a run-bound witness; no raw native identifiers or installation paths in node report"}
+  ]
+}

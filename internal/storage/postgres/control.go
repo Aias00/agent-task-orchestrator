@@ -1,0 +1,508 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s *Store) ClaimTask(ctx context.Context, owner ports.OwnerID, duration time.Duration) (out *ports.TaskLease, err error) {
+	if owner == "" || duration <= 0 {
+		return nil, record.Error(ports.ErrUsage)
+	}
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		lease := ports.TaskLease{Owner: owner}
+		e := tx.QueryRow(ctx, `WITH candidate AS (
+			SELECT t.task_id FROM ato_cluster.tasks t
+			WHERE (lease_until IS NULL OR lease_until<=clock_timestamp()) AND (reserved OR EXISTS (SELECT 1 FROM ato_cluster.commands c
+			 WHERE c.task_id=t.task_id AND c.state IN ('pending','dispatch_unknown')))
+			ORDER BY (EXISTS(SELECT 1 FROM ato_cluster.commands c WHERE c.task_id=t.task_id AND c.kind='stop' AND c.state IN ('pending','dispatch_unknown'))
+			 AND (t.error IS NULL OR t.updated_at<clock_timestamp()-interval '2 seconds')) DESC,t.updated_at,t.task_id FOR UPDATE SKIP LOCKED LIMIT 1)
+			UPDATE ato_cluster.tasks t SET owner_id=$1,epoch=t.epoch+1,lease_until=clock_timestamp()+$2::double precision*interval '1 second'
+			FROM candidate c WHERE t.task_id=c.task_id RETURNING t.task_id,t.epoch,t.lease_until`, owner, duration.Seconds()).Scan(&lease.TaskID, &lease.Epoch, &lease.Until)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return nil
+		}
+		if e == nil {
+			out = &lease
+		}
+		return e
+	})
+	return
+}
+
+func (s *Store) RenewTask(ctx context.Context, l ports.TaskLease, duration time.Duration) (out ports.TaskLease, err error) {
+	if duration <= 0 {
+		return out, record.Error(ports.ErrUsage)
+	}
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		out = l
+		e := tx.QueryRow(ctx, `UPDATE ato_cluster.tasks SET lease_until=clock_timestamp()+$1::double precision*interval '1 second'
+			WHERE task_id=$2 AND owner_id=$3 AND epoch=$4 AND lease_until>clock_timestamp() RETURNING lease_until`, duration.Seconds(), l.TaskID, l.Owner, l.Epoch).Scan(&out.Until)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return record.Error(ports.ErrLeaseLost)
+		}
+		return e
+	})
+	return
+}
+
+func (s *Store) ReleaseLease(ctx context.Context, l ports.TaskLease) error {
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, `UPDATE ato_cluster.tasks SET lease_until=NULL,updated_at=clock_timestamp() WHERE task_id=$1 AND owner_id=$2 AND epoch=$3`, l.TaskID, l.Owner, l.Epoch)
+		return e
+	})
+}
+
+func (s *Store) fence(ctx context.Context, tx pgx.Tx, l ports.TaskLease, node *ports.NodeBinding) (clusterRow, error) {
+	t, e := s.task(ctx, tx, l.TaskID, true)
+	if e != nil {
+		return t, e
+	}
+	if t.Lease == nil || l.Owner == "" || t.Lease.Owner != l.Owner || t.Lease.Epoch != l.Epoch || (node != nil && (node.Instance == "" || *node != t.Placement.Node)) {
+		return t, record.Error(ports.ErrLeaseLost)
+	}
+	var valid bool
+	if e = tx.QueryRow(ctx, "SELECT $1::timestamptz>clock_timestamp()", t.Lease.Until).Scan(&valid); e != nil {
+		return t, e
+	}
+	if !valid {
+		return t, record.Error(ports.ErrLeaseLost)
+	}
+	return t, nil
+}
+
+func (s *Store) FenceTask(ctx context.Context, l ports.TaskLease, node *ports.NodeBinding) (out ports.ClusterTask, err error) {
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		t, e := s.fence(ctx, tx, l, node)
+		out = t.ClusterTask
+		return e
+	})
+	return
+}
+
+func (s *Store) SettleCommand(ctx context.Context, w ports.ClusterSettlement) error {
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		t, e := s.fence(ctx, tx, w.Lease, nil)
+		if e != nil {
+			return e
+		}
+		if w.Command != nil {
+			c := w.Command
+			prior, e := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE command_id=$1 AND task_id=$2 FOR UPDATE", c.ID, t.Task.ID))
+			if e != nil {
+				return e
+			}
+			if c.TaskID != t.Task.ID || c.Version != prior.Version || c.Kind != prior.Kind || c.Digest != prior.Digest {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			switch c.State {
+			case ports.CommandUnknown, ports.CommandAcknowledged, ports.CommandFailed:
+			default:
+				return record.Error(ports.ErrUsage)
+			}
+			if prior.State == ports.CommandPending || prior.State == ports.CommandUnknown {
+				if e = changed(ctx, tx, ports.ErrLeaseLost, `UPDATE ato_cluster.commands SET state=$1,result=$2::jsonb WHERE command_id=$3 AND state=$4`, c.State, record.Value(c.Result), c.ID, prior.State); e != nil {
+					return e
+				}
+			} else {
+				if c.State != prior.State {
+					return record.Error(ports.ErrBindingChanged)
+				}
+				var equal bool
+				if e = tx.QueryRow(ctx, "SELECT $1::jsonb IS NOT DISTINCT FROM $2::jsonb", record.Value(c.Result), record.Value(prior.Result)).Scan(&equal); e != nil {
+					return e
+				}
+				if !equal {
+					return record.Error(ports.ErrRequestConflict)
+				}
+			}
+		}
+		if w.Snapshot == nil {
+			if w.Fault == nil && w.Command == nil {
+				return record.Error(ports.ErrUsage)
+			}
+			state := "reconciling"
+			if w.Command != nil && w.Command.State == ports.CommandUnknown {
+				state = "dispatch_unknown"
+			}
+			if t.Desired == "stop" {
+				state = "stop_requested"
+			}
+			_, e = tx.Exec(ctx, "UPDATE ato_cluster.tasks SET status=$1,error=$2 WHERE task_id=$3", state, w.Fault, t.Task.ID)
+			return e
+		}
+		if w.Snapshot.Task.Task.ID != t.Placement.LocalTaskID && w.Snapshot.Task.Task.ID != t.Task.ID {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		var snapshot observed
+		doc := w.Snapshot.Document
+		if !json.Valid(doc) || json.Unmarshal(doc, &snapshot) != nil || snapshot.Status == "" {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		idle := snapshot.Execution.State == "idle" && snapshot.Execution.Verified
+		var command *ports.CommandState
+		e = tx.QueryRow(ctx, `SELECT state FROM ato_cluster.commands WHERE task_id=$1 AND kind IN ('submit','resume','stop')
+			AND state IN ('pending','dispatch_unknown') ORDER BY seq LIMIT 1`, t.Task.ID).Scan(&command)
+		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+			return e
+		}
+		var revision ports.Revision
+		if e = tx.QueryRow(ctx, "SELECT coalesce(max(revision),0) FROM ato_cluster.task_inputs WHERE task_id=$1", t.Task.ID).Scan(&revision); e != nil {
+			return e
+		}
+		if idle && snapshot.Status == "completed" && revision > snapshot.Input.Covered {
+			fields, e := record.Decode[map[string]json.RawMessage](string(doc))
+			if e != nil {
+				return e
+			}
+			reason := ports.ErrInputPending
+			snapshot.Status = "blocked"
+			if t.Desired == "stop" && snapshot.Execution.Stop {
+				reason, snapshot.Status = ports.ErrStopped, "stopped"
+			}
+			snapshot.Reason = &reason
+			state, _ := record.JSON(snapshot.Status)
+			why, _ := record.JSON(reason)
+			fields["node_reported_status"] = json.RawMessage(`"completed"`)
+			fields["status"], fields["reason"] = record.Document(state), record.Document(why)
+			delete(fields, "explanation")
+			value, e := record.JSON(fields)
+			if e != nil {
+				return e
+			}
+			doc = record.Document(value)
+		}
+		gitPending := t.Desired == "run" && snapshot.Reason != nil && *snapshot.Reason == ports.ErrHostFinalizationPending
+		clear := t.PublishRun != nil && idle && record.Equal(t.PublishRun, snapshot.Execution.Run) &&
+			(snapshot.Reason == nil || *snapshot.Reason != ports.ErrHostFinalizationPending)
+		release := idle && command == nil && !gitPending && (t.PublishRun == nil || clear) && (t.Desired != "stop" || snapshot.Execution.Stop)
+		status := snapshot.Status
+		if gitPending || (t.PublishRun != nil && !clear) || snapshot.Execution.State == "unknown" {
+			status = "reconciling"
+		}
+		if command != nil && t.Desired == "run" {
+			status = "queued"
+			if *command == ports.CommandUnknown {
+				status = "dispatch_unknown"
+			}
+		}
+		if t.Desired == "stop" && (!idle || !snapshot.Execution.Stop) {
+			status = "stop_requested"
+		}
+		_, e = tx.Exec(ctx, `UPDATE ato_cluster.tasks SET snapshot=$1::jsonb,observed_at=clock_timestamp(),status=$2,
+			reserved=CASE WHEN $3 THEN false ELSE reserved END,error=$4,input_publish_run=CASE WHEN $5 THEN NULL ELSE input_publish_run END,
+			updated_at=clock_timestamp() WHERE task_id=$6`, string(doc), status, release, w.Fault, clear, t.Task.ID)
+		return e
+	})
+}
+
+func clusterInputs(ctx context.Context, tx pgx.Tx, id ports.TaskID) ([]ports.InputRecord, error) {
+	rows, e := tx.Query(ctx, "SELECT record FROM ato_cluster.task_inputs WHERE task_id=$1 ORDER BY revision", id)
+	if e != nil {
+		return nil, e
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.InputRecord, error) {
+		var doc string
+		if e := row.Scan(&doc); e != nil {
+			return ports.InputRecord{}, e
+		}
+		return record.DecodeInput(doc)
+	})
+}
+
+func (s *Store) ClusterInputs(ctx context.Context, id ports.TaskID) (out []ports.InputRecord, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error { out, err = clusterInputs(ctx, tx, id); return err })
+	return
+}
+
+func (s *Store) AppendClusterInput(ctx context.Context, b ports.TaskBinding, i ports.RequestIntent, req ports.InputAddRequest) (out ports.InputRecord, err error) {
+	if i.Operation != "input_add" || req.Key == nil || *req.Key != i.Key || (i.TaskID != nil && *i.TaskID != b.ID) {
+		return out, record.Error(ports.ErrBindingChanged)
+	}
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		if e := s.requestLock(ctx, tx, i); e != nil {
+			return e
+		}
+		doc, e := s.request(ctx, tx, i)
+		if e != nil {
+			return e
+		}
+		if doc != nil {
+			out, e = record.DecodeInput(string(doc))
+			if e == nil && out.TaskID != b.ID {
+				return record.Error(ports.ErrRequestConflict)
+			}
+			return e
+		}
+		t, e := s.task(ctx, tx, b.ID, true)
+		if e != nil {
+			return e
+		}
+		if (b.Node != nil && *b.Node != t.Placement.Node) || (b.Repository.Key != "" && b.Repository.Key != t.Task.Repository.Key) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		rows, e := clusterInputs(ctx, tx, b.ID)
+		if e != nil {
+			return e
+		}
+		r, created, e := record.AppendInput(s.Codec, rows, b.ID, i.Caller.Principal, i.Caller.Origin, req, func() error {
+			if t.Status == "completed" {
+				return record.Error(ports.ErrInputTaskCompleted)
+			}
+			if t.PublishRun != nil {
+				return record.Error(ports.ErrBusy)
+			}
+			return nil
+		})
+		if e != nil {
+			return e
+		}
+		data, e := record.EncodeInput(r)
+		if e != nil {
+			return e
+		}
+		if created {
+			if _, e = tx.Exec(ctx, "INSERT INTO ato_cluster.task_inputs(task_id,revision,record) VALUES($1,$2,$3::jsonb)", r.TaskID, r.Revision, data); e != nil {
+				return e
+			}
+		}
+		if e = s.saveRequest(ctx, tx, i, data); e != nil {
+			return e
+		}
+		out = r
+		return nil
+	})
+	return
+}
+
+var _ ports.ClusterGitFence = (*Store)(nil)
+
+func (s *Store) BeginInputPublication(ctx context.Context, l ports.TaskLease, r ports.RunBinding, i ports.InputSnapshot) error {
+	if r.RunID == "" || r.Task.Node == nil || i.Digest == "" || i.Revision < 0 || r.Task.ID != l.TaskID {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		t, e := s.fence(ctx, tx, l, r.Task.Node)
+		if e != nil {
+			return e
+		}
+		if t.Desired != "run" || !t.Placement.Reserved {
+			return record.Error(ports.ErrStopped)
+		}
+		if t.PublishRun != nil && *t.PublishRun != r.RunID {
+			return record.Error(ports.ErrLeaseLost)
+		}
+		var current ports.Revision
+		var stored json.RawMessage
+		if e = tx.QueryRow(ctx, `SELECT count(*),COALESCE(jsonb_agg(record ORDER BY revision),'[]'::jsonb)
+			FROM ato_cluster.task_inputs WHERE task_id=$1`, t.Task.ID).Scan(&current, &stored); e != nil {
+			return e
+		}
+		if i.Revision != current {
+			return record.Error(ports.ErrInputPending)
+		}
+		if s.Codec == nil {
+			return record.Error(ports.ErrInvalidJSON)
+		}
+		data, e := s.Codec.CanonicalJSON(stored)
+		if e != nil {
+			return e
+		}
+		if record.Digest(data) != i.Digest {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		_, e = tx.Exec(ctx, "UPDATE ato_cluster.tasks SET input_publish_run=$1 WHERE task_id=$2", r.RunID, t.Task.ID)
+		return e
+	})
+}
+
+func (s *Store) WithInputPublication(ctx context.Context, l ports.TaskLease, r ports.RunBinding, update func(context.Context) (ports.GitPublication, error)) (out ports.GitPublication, err error) {
+	if update == nil || r.Task.Node == nil || r.Task.ID != l.TaskID {
+		return out, record.Error(ports.ErrUsage)
+	}
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		t, e := s.fence(ctx, tx, l, r.Task.Node)
+		if e != nil {
+			return e
+		}
+		if t.Desired != "run" || !t.Placement.Reserved {
+			return record.Error(ports.ErrStopped)
+		}
+		if t.PublishRun == nil || *t.PublishRun != r.RunID {
+			return record.Error(ports.ErrLeaseLost)
+		}
+		binding := r
+		binding.Task = t.Task
+		out, e = update(record.WithClusterFence(ctx, l, binding))
+		return e
+	})
+	return
+}
+
+func (s *Store) RecordNodeHeartbeat(ctx context.Context, o ports.NodeObservation) error {
+	if o.Binding.Cluster != s.Cluster || o.Binding.Node == "" || o.Binding.Instance == "" {
+		return record.Error(ports.ErrNodeIdentityMismatch)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		var instance *ports.InstanceID
+		var repos []ports.RepoAlias
+		var bound bool
+		var capacity int
+		e := tx.QueryRow(ctx, `SELECT instance_id,repositories,binding IS NOT NULL,capacity FROM ato_cluster.nodes WHERE node_id=$1 FOR UPDATE`, o.Binding.Node).Scan(&instance, &repos, &bound, &capacity)
+		if e != nil {
+			return e
+		}
+		if !bound || instance == nil || *instance != o.Binding.Instance || capacity != o.Capacity || !sameAliases(repos, o.Repositories) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		return s.saveHeartbeat(ctx, tx, o)
+	})
+}
+
+func (s *Store) NodeInventory(ctx context.Context) (out []ports.NodeObservation, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		rows, e := tx.Query(ctx, `SELECT n.node_id,n.instance_id,n.heartbeat,n.capacity,n.repositories,n.capabilities,
+			coalesce(n.heartbeat>clock_timestamp()-interval '90 seconds',false),
+			(SELECT count(*) FROM ato_cluster.tasks t WHERE t.node_id=n.node_id AND t.reserved)+
+			(SELECT count(*) FROM ato_cluster.workflow_slots w WHERE w.node_id=n.node_id) FROM ato_cluster.nodes n ORDER BY n.node_id`)
+		if e != nil {
+			return e
+		}
+		out, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.NodeObservation, error) {
+			o := ports.NodeObservation{Binding: ports.NodeBinding{Cluster: s.Cluster}, State: ports.ObservationUnknown}
+			var instance *ports.InstanceID
+			var raw json.RawMessage
+			e := row.Scan(&o.Binding.Node, &instance, &o.Heartbeat, &o.Capacity, &o.Repositories, &raw, &o.Current, &o.Reservations)
+			if e != nil {
+				return o, e
+			}
+			o.ObservedAt = o.Heartbeat
+			if instance != nil {
+				o.Binding.Instance = *instance
+			}
+			if o.Current {
+				o.State = ports.ObservationWitnessed
+			}
+			if e = applyNodeCapabilities(&o, raw); e != nil {
+				return o, e
+			}
+			return o, nil
+		})
+		return e
+	})
+	return
+}
+
+func (s *Store) CommitClusterDrain(ctx context.Context, i ports.RequestIntent, mode ports.DrainMode) (out ports.RuntimeReport, err error) {
+	if mode != ports.Drain && mode != ports.Open {
+		return out, record.Error(ports.ErrUsage)
+	}
+	err = s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		if e := s.requestLock(ctx, tx, i); e != nil {
+			return e
+		}
+		d, e := s.request(ctx, tx, i)
+		if e != nil {
+			return e
+		}
+		if d != nil {
+			return json.Unmarshal(d, &out)
+		}
+		out.Draining = mode == "drain"
+		if _, e = tx.Exec(ctx, `UPDATE ato_cluster.meta SET draining=$1,maintenance_changed_at=clock_timestamp() WHERE singleton AND draining<>$1`, out.Draining); e != nil {
+			return e
+		}
+		doc, e := record.JSON(map[string]bool{"draining": out.Draining})
+		if e != nil {
+			return e
+		}
+		return s.saveRequest(ctx, tx, i, doc)
+	})
+	return
+}
+
+// RecordRuntime persists scheduler observations in the existing authority.
+func (s *Store) RecordRuntime(ctx context.Context, id ports.InstanceID, doc ports.JSONDocument) error {
+	if id == "" || !json.Valid(doc) {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, `INSERT INTO ato_cluster.runtime_instances(instance_id,report,observed_at) VALUES($1,$2::jsonb,clock_timestamp())
+			ON CONFLICT(instance_id) DO UPDATE SET report=excluded.report,observed_at=excluded.observed_at`, id, string(doc))
+		return e
+	})
+}
+
+func (s *Store) RuntimeInventory(ctx context.Context) (out ports.RuntimeReport, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		var raw string
+		if e := tx.QueryRow(ctx, `SELECT draining,jsonb_build_object(
+			'maintenance',jsonb_build_object('draining',draining,'maintenance_changed_at',maintenance_changed_at,'version',version),
+			'node_protocol',1,
+			'tasks',(SELECT jsonb_build_object(
+				'reserved',count(*) FILTER(WHERE reserved),
+				'unsettled',count(*) FILTER(WHERE status IN ('queued','dispatch_unknown','reconciling','stop_requested')),
+				'waiting_human',count(*) FILTER(WHERE status='waiting_input'),
+				'unknown',count(*) FILTER(WHERE snapshot->'execution'->>'state'='unknown'),
+				'active',count(*) FILTER(WHERE snapshot->'execution'->>'state'='active')) FROM ato_cluster.tasks),
+			'workflows',(SELECT jsonb_build_object(
+				'unsettled',count(*) FILTER(WHERE state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
+					OR (stop_requested AND state->>'status'<>'stopped')),
+				'waiting_human',count(*) FILTER(WHERE state->>'status' IN ('waiting_input','awaiting_acceptance'))) FROM ato_cluster.workflows),
+			'workflow_slots',(SELECT count(*) FROM ato_cluster.workflow_slots),
+			'unsettled_commands',(SELECT count(*) FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown'))+
+				(SELECT count(*) FROM ato_cluster.workflow_commands WHERE state IN ('pending','executing','unknown')),
+			'scheduler_observations',coalesce((SELECT jsonb_agg(to_jsonb(o) ORDER BY o.observed_at DESC) FROM
+				(SELECT instance_id,report,observed_at FROM ato_cluster.runtime_instances
+				WHERE observed_at>clock_timestamp()-interval '90 seconds' ORDER BY observed_at DESC LIMIT 50)o),'[]'::jsonb)
+			) FROM ato_cluster.meta WHERE singleton`).Scan(&out.Draining, &raw); e != nil {
+			return e
+		}
+		out.Document = record.Document(raw)
+		rows, e := tx.Query(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown') ORDER BY seq LIMIT 50")
+		if e != nil {
+			return e
+		}
+		out.PendingCommands, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ports.CommandRecord, error) { return scanCommand(row) })
+		return e
+	})
+	return
+}
+
+// WithTaskCommandFence keeps the command and task bound while the execution
+// host records its local intent. The caller acquires its node task flock first.
+func (s *Store) WithTaskCommandFence(ctx context.Context, l ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
+	if fn == nil || l.Command == "" || l.Version < 1 {
+		return record.Error(ports.ErrUsage)
+	}
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		t, e := s.fence(ctx, tx, l.Lease, &l.Node)
+		if e != nil {
+			return e
+		}
+		c, e := scanCommand(tx.QueryRow(ctx, "SELECT "+commandFields+" FROM ato_cluster.commands WHERE task_id=$1 AND command_id=$2 FOR UPDATE", t.Task.ID, l.Command))
+		if e != nil {
+			return e
+		}
+		if c.Version != l.Version || (c.State != ports.CommandPending && c.State != ports.CommandUnknown && c.State != ports.CommandAcknowledged) {
+			return record.Error(ports.ErrLeaseLost)
+		}
+		switch c.Kind {
+		case ports.CommandSubmit, ports.CommandResume:
+			if t.Desired != "run" || t.Version != c.Version || !t.Placement.Reserved {
+				return record.Error(ports.ErrStopped)
+			}
+		case ports.CommandStop:
+			if t.Desired != "stop" || t.Version != c.Version {
+				return record.Error(ports.ErrLeaseLost)
+			}
+		}
+		return fn(ctx, t.ClusterTask, c)
+	})
+}
