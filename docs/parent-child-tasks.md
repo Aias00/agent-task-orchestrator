@@ -108,6 +108,55 @@ STOP in place. Unknown execution retains its blocking state and capacity until
 reconciled. A child rebuild retains old evidence, invalidates affected
 approvals and re-verifies downstream inputs and the final product.
 
+## Local conflict repair
+
+The Python workflow driver and the Go local parent driver can resolve a
+dependency conflict before the affected child or final verifier has a run.
+Enable repair in the **driver's** environment on macOS with a functioning
+`sandbox-exec`. Set `ATO_CONFLICT_REPAIR_PARENTS` to the comma-separated IDs of
+explicitly authorized parents and `ATO_CONFLICT_REPAIR_WORKER` to the absolute
+path of a trusted, self-contained local executable. The frozen parent and
+affected node must share nonempty authorization, permit workspace writes and
+have no additional writable roots. Cluster integration and other local hosts
+retain explicit resolve.
+
+The worker reads one UTF-8 JSON object from stdin and writes one JSON object to
+stdout. The request has `version: 1`, `request_key`, `objective`, `scope`, and
+`files`. Each file maps its relative path to the text of `base`, `ours` and
+`theirs`. Return `{"status":"resolved","files":{"path":"resolved text"}}` with
+the exact input file keys, or `{"status":"needs_input"}` when the two changes
+need a human decision. The worker has no repository checkout, provider
+credentials or network access. It has two minutes to produce a proposal.
+
+The host replays Git's conflict in a separate checkout. Automatic repair covers
+up to 32 regular UTF-8 modify/modify conflicts, at most 32 KiB per file and
+512 KiB on the wire. The host checks the allowed paths, rejects conflict
+markers, creates a commit with both original parents and reruns the
+dependencies' frozen command criteria with restricted local access and no
+network. The checks have a combined one-minute budget and must work against a
+read-only checkout with private scratch storage. The DAG then records resolve
+and continues the original node. Inspect `conflict_repair` in status and the
+integration manifest in evidence. Actionable exceptions use the verified
+Codex origin and the parent exception outbox. An ambiguous send remains
+`unknown` and is never replayed.
+
+To upgrade an instance, quiesce its driver and observer, retain the task and
+workflow databases and the integration worktrees, then start the matching
+release against the same ATO home. Repair records are additive checkpoints
+and require no schema migration. For an existing conflict, preserve the
+conflicted index and checkout and include the existing parent ID in the
+allowlist before starting the driver. A previously unapproved conflict can
+enter repair when it is explicitly enabled. A failed, ambiguous or uncertain
+attempt keeps its request key and requires operator resolution. Use the
+manifest and the normal `ato resolve` command after completing and committing
+the merge in the authority worktree.
+
+To disable new repair work, remove the parent ID from the allowlist. Before
+rolling back the runtime, quiesce the driver and observer and settle any
+`running` or `ready` repair with the current release. Preserve the repair and
+notification history. A pre-feature binary can use explicit resolve on the
+retained conflict worktree.
+
 The parent reaches `completed` after every required child and the final
 verifier pass for the current products. Use the final verifier's status and
 evidence to inspect independent checks, review and any human acceptance.

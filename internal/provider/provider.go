@@ -81,7 +81,8 @@ func Environment(env, credentialNames, credentialValues []string) []string {
 	names := map[string]bool{
 		"CODEX_THREAD_ID": true, "ANTIGRAVITY_CONVERSATION_ID": true,
 		"ATO_SUBMISSION_KIND": true, "ATO_ACTOR_FILE": true, "CLAUDE_CODE_SESSION_ID": true,
-		"DEEPSEEK_API_KEY": true,
+		"DEEPSEEK_API_KEY":           true,
+		"ATO_CONFLICT_REPAIR_WORKER": true, "ATO_CONFLICT_REPAIR_PARENTS": true,
 	}
 	for _, name := range credentialNames {
 		names[name] = true

@@ -10,7 +10,7 @@ from ato import config, inbox, runtime_control, task_material, worktree
 from ato.spec import (MAX_CHILD_GENERATION, NODE_OBSERVATION_ERRORS, TaskError, canonical_json,
                       normalize_repository, require, sha256_bytes)
 from ato.workflows.backend import LocalBackend
-from ato.workflows import collaboration, products
+from ato.workflows import collaboration, conflict_repair, products
 from ato.workflows.spec import FINAL, digest, normalize, require_local_dsh_workers
 from ato.workflows.store import WorkflowStore
 
@@ -58,7 +58,8 @@ class Engine:
         if state["status"] == "notifying":
             state["status"] = "completed"
         if workflow["stop_requested"]:
-            state["status"] = "stopping" if any(n["state"] in CAPACITY | {"resetting"} for n in state["nodes"].values()) else "stopped"
+            state["status"] = "stopping" if state["status"] == "stopping" or any(
+                n["state"] in CAPACITY | {"resetting"} for n in state["nodes"].values()) else "stopped"
         return {"task_id": workflow["id"], "repo": workflow["spec"]["repo_root"],
                 "schema_version": 1, "spec_sha256": workflow["spec_digest"],
                 "base_commit": workflow["spec"]["base_commit"], "max_parallel": workflow["spec"]["max_parallel"],
@@ -240,9 +241,11 @@ class Engine:
             node = workflow["state"]["nodes"][child]
             previous = {key: deepcopy(node.get(key)) for key in
                         ("generation", "run_id", "manifest", "artifact", "acceptance", "state", "error",
-                         "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error")}
+                         "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error",
+                         "conflict_repairs")}
             node["history"].append(previous)
             node.pop("launch_attempts", None)
+            node.pop("conflict_repairs", None)
             node.update(generation=node["generation"] + 1, state="resetting", run_id=None, manifest=None,
                         artifact=None, acceptance=None, error=None, replace=True, input_revision=None,
                         input_material_sha256=None, observed_product_id=None, run_outcome=None, run_error=None)
@@ -302,6 +305,10 @@ class Engine:
             if state["status"] == "completed" and not workflow["stop_requested"] and (
                     self.tasks is None or not return_status):
                 return self.status(identity) if return_status else None
+            if self.tasks is not None and isinstance(self.backend, LocalBackend) and not workflow["stop_requested"]:
+                for name in nodes:
+                    if not conflict_repair.recover(self, workflow, name):
+                        return self.status(identity) if return_status else None
             self._finish_invalidations(workflow)
             if not self._finish_resets(workflow):
                 state.update(status="reconciling", reason="CLEANUP_BLOCKED")
@@ -360,6 +367,18 @@ class Engine:
             node = nodes[name]
             if self.store.is_stop_requested(identity):
                 break
+            if (node["state"] == "integration_conflict" and self.tasks is not None
+                    and isinstance(self.backend, LocalBackend)):
+                deps = self._dependencies(workflow, name)
+                for dep in deps:
+                    if dep not in verified:
+                        reconcile(dep)
+                if node["state"] == "integration_conflict" and all(
+                        nodes[dep]["state"] == "passed"
+                        and next((d for d in node["manifest"]["dependencies"] if d["node"] == dep), None)
+                        == {"node": dep, **nodes[dep]["artifact"]} for dep in deps):
+                    conflict_repair.drive(self, workflow, name)
+                continue
             if node["state"] == "retry_pending":
                 if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
                     continue
@@ -474,6 +493,12 @@ class Engine:
     def _propagate_stop(self, workflow):
         error = None
         self._finish_invalidations(workflow)
+        for name in workflow["state"]["nodes"]:
+            try:
+                if not conflict_repair.recover(self, workflow, name, stopped=True):
+                    error = error or TaskError("CLEANUP_BLOCKED")
+            except (TaskError, OSError, ValueError, subprocess.TimeoutExpired):
+                error = error or TaskError("CLEANUP_BLOCKED")
         for name, node in workflow["state"]["nodes"].items():
             if node["state"] in {"pending", "passed", "awaiting_acceptance", "invalidated", "integration_conflict",
                                  "blocked", "waiting_input", "stopped"}:
@@ -518,7 +543,8 @@ class Engine:
         for node in workflow["state"]["nodes"].values():
             if node["state"] != "launching":
                 node.pop("launch_attempts", None)
-        workflow["state"]["status"] = "stopping" if any(n["state"] in CAPACITY | {"resetting"} for n in workflow["state"]["nodes"].values()) else "stopped"
+        workflow["state"]["status"] = "stopping" if error or any(
+            n["state"] in CAPACITY | {"resetting"} for n in workflow["state"]["nodes"].values()) else "stopped"
         self._save(workflow)
         return error
 
@@ -619,6 +645,7 @@ class Engine:
         node = workflow["state"]["nodes"].get(node_id)
         require(node is not None, "NOT_FOUND")
         require(node["state"] == "integration_conflict", "NOT_RESUMABLE")
+        require((conflict_repair.current(workflow, node) or {}).get("state") != "running", "BUSY")
         manifest = node["manifest"]
         expected = products.binding(workflow["spec"], products.stable_task_id(
             workflow["id"], f"input/{node_id}/{node['generation']}"), workflow["spec"]["base_commit"])

@@ -307,9 +307,29 @@ func (s *Parents) ActiveParents(ctx context.Context, cursor *ports.TaskID, limit
 	if limit < 1 || limit > 100 {
 		return nil, record.Error(ports.ErrUsage)
 	}
+	allowed := record.RepairParents()
+	args := []any{cursor, cursor}
+	reopen := ""
+	if len(allowed) > 0 {
+		reopen = " OR (json_extract(r.value,'$.reason')='REPAIR_NOT_AUTHORIZED' AND workflows.id IN (?" +
+			strings.Repeat(",?", len(allowed)-1) + "))"
+		for _, id := range allowed {
+			args = append(args, id)
+		}
+	}
+	args = append(args, limit)
+	conflict := `status IN ('blocked','waiting_input') AND stop_requested=0
+		AND coalesce(json_extract(state_json, '$.cluster_mirror'),0)=0
+		AND EXISTS (SELECT 1 FROM json_each(state_json,'$.nodes') n
+			LEFT JOIN json_each(n.value,'$.conflict_repairs') r ON r.key =
+				'parent-conflict:' || workflows.id || ':' || json_extract(n.value,'$.task_id') || ':' ||
+				json_extract(n.value,'$.generation') || ':' || json_extract(n.value,'$.manifest.conflict.previous_head') ||
+				':' || json_extract(n.value,'$.manifest.conflict.commit')
+			WHERE json_extract(n.value,'$.state')='integration_conflict'
+			AND (r.value IS NULL OR json_extract(r.value,'$.state') IN ('running','ready')` + reopen + "))"
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		out, err = readRows(ctx, tx, func(row scanner) (ports.TaskID, error) { var id ports.TaskID; e := row.Scan(&id); return id, e },
-			"SELECT id FROM workflows WHERE id LIKE 'task-%' AND (? IS NULL OR id>?) AND "+activeParents+" ORDER BY id LIMIT ?", cursor, cursor, limit)
+			"SELECT id FROM workflows WHERE id LIKE 'task-%' AND (? IS NULL OR id>?) AND (("+activeParents+") OR ("+conflict+")) ORDER BY id LIMIT ?", args...)
 		return err
 	})
 	return
@@ -342,7 +362,7 @@ func (s *Parents) saveParent(ctx context.Context, tx *sql.Tx, p record.Parent) e
 	if e := p.Capture(s.codec); e != nil {
 		return e
 	}
-	p.CaptureParentNotifications(time.Now().UTC())
+	p.CaptureParentNotifications(s.codec, time.Now().UTC())
 	doc, e := p.EncodeState()
 	if e != nil {
 		return e
@@ -356,49 +376,85 @@ func (s *Parents) SaveTransition(ctx context.Context, change ports.ParentTransit
 		return record.Error(ports.ErrBindingChanged)
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		p, e := s.parent(ctx, tx, change.Before.Task.ID)
-		if e != nil {
-			return e
-		}
-		if p.Epoch != change.Before.Epoch || p.Stop != change.Before.Stop || (p.Stop && !change.After.Stop && change.After.Epoch != p.Epoch+1) {
-			return record.Error(ports.ErrBusy)
-		}
-		if !p.Stop && change.After.Stop {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		same, e := p.SameState(s.codec, change.Before.Document)
-		if e != nil {
-			return e
-		}
-		if !same {
-			return record.Error(ports.ErrBusy)
-		}
-		oldMirror, oldBackend := p.Mirror, p.Backend
-		state, e := record.DecodeParent(p.Task.ID, p.Task.Owner, string(p.SpecDoc), p.SpecDigest, string(change.After.Document), p.Stop, p.Epoch, record.Now())
-		if e != nil {
-			return e
-		}
-		if state.Mirror != oldMirror || state.Backend != oldBackend || len(p.Nodes) != len(state.Nodes) ||
-			!record.SameParentOrigin(p, state) {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		for name, n := range p.Nodes {
-			if record.Get[ports.TaskID](n, "task_id") != record.Get[ports.TaskID](state.Nodes[name], "task_id") {
-				return record.Error(ports.ErrBindingChanged)
-			}
-		}
-		state.Notifications = p.Notifications
-		if e = s.saveParent(ctx, tx, state); e != nil {
-			return e
-		}
-		if err := s.traceParent(ctx, tx, p.Task.ID, record.ParentTrace(change.Before, change.After)); err != nil {
+		return s.saveTransition(ctx, tx, change)
+	})
+}
+
+// ApplyLocalConflict keeps STOP and owner/generation changes outside the Git
+// publication and its authority checkpoint. The Git effect is replayable.
+func (s *Parents) ApplyLocalConflict(ctx context.Context, before ports.ParentSnapshot, apply func() (ports.ParentSnapshot, error)) error {
+	var effectErr error
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, before.Task.ID)
+		if err != nil {
 			return err
 		}
-		if p.Stop && !change.After.Stop {
-			return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE workflows SET stop_requested=0,control_epoch=control_epoch+1 WHERE id=? AND control_epoch=? AND stop_requested=1", p.Task.ID, p.Epoch)
+		if p.Stop {
+			return record.Error(ports.ErrStopped)
 		}
-		return nil
+		same, err := p.SameState(s.codec, before.Document)
+		if err != nil {
+			return err
+		}
+		if p.Mirror || p.Backend != "local" || !same || p.Task.Owner != before.Task.Owner || p.Epoch != before.Epoch {
+			return record.Error(ports.ErrStaleRequest)
+		}
+		var after ports.ParentSnapshot
+		after, effectErr = apply()
+		if effectErr != nil {
+			return effectErr
+		}
+		return s.saveTransition(ctx, tx, ports.ParentTransition{Before: before, After: after})
 	})
+	if effectErr != nil {
+		return effectErr
+	}
+	return err
+}
+
+func (s *Parents) saveTransition(ctx context.Context, tx *sql.Tx, change ports.ParentTransition) error {
+	p, e := s.parent(ctx, tx, change.Before.Task.ID)
+	if e != nil {
+		return e
+	}
+	if p.Epoch != change.Before.Epoch || p.Stop != change.Before.Stop || (p.Stop && !change.After.Stop && change.After.Epoch != p.Epoch+1) {
+		return record.Error(ports.ErrBusy)
+	}
+	if !p.Stop && change.After.Stop {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	same, e := p.SameState(s.codec, change.Before.Document)
+	if e != nil {
+		return e
+	}
+	if !same {
+		return record.Error(ports.ErrBusy)
+	}
+	oldMirror, oldBackend := p.Mirror, p.Backend
+	state, e := record.DecodeParent(p.Task.ID, p.Task.Owner, string(p.SpecDoc), p.SpecDigest, string(change.After.Document), p.Stop, p.Epoch, record.Now())
+	if e != nil {
+		return e
+	}
+	if state.Mirror != oldMirror || state.Backend != oldBackend || len(p.Nodes) != len(state.Nodes) ||
+		!record.SameParentOrigin(p, state) {
+		return record.Error(ports.ErrBindingChanged)
+	}
+	for name, n := range p.Nodes {
+		if record.Get[ports.TaskID](n, "task_id") != record.Get[ports.TaskID](state.Nodes[name], "task_id") {
+			return record.Error(ports.ErrBindingChanged)
+		}
+	}
+	state.Notifications = p.Notifications
+	if e = s.saveParent(ctx, tx, state); e != nil {
+		return e
+	}
+	if err := s.traceParent(ctx, tx, p.Task.ID, record.ParentTrace(change.Before, change.After)); err != nil {
+		return err
+	}
+	if p.Stop && !change.After.Stop {
+		return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE workflows SET stop_requested=0,control_epoch=control_epoch+1 WHERE id=? AND control_epoch=? AND stop_requested=1", p.Task.ID, p.Epoch)
+	}
+	return nil
 }
 
 func (s *Parents) RequestParentStop(ctx context.Context, id ports.TaskID, epoch ports.Epoch) error {

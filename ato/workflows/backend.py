@@ -112,7 +112,8 @@ class LocalBackend:
         if run["phase"] != "launching" or self.workflows.is_stop_requested(workflow["id"]):
             return
         # Duplicated Popen attempts for the SAME run are safe: runner has a durable one-shot gate.
-        env = execution_environment(self.child_env)
+        env = {key: value for key, value in execution_environment(self.child_env).items()
+               if not key.startswith("ATO_CONFLICT_REPAIR_")}
         env.update(ATO_HOME=str(config.ato_home()), CODEX_HOME=str(config.codex_home()))
         directory = config.ensure_private_dir(config.runtime_dir() / run["task_id"] / run["id"])
         with (directory / "runner.log").open("ab") as log:

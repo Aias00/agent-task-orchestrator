@@ -20,6 +20,7 @@ type Engine struct {
 	Backend     ports.ChildBackend
 	Integration ports.ParentIntegration
 	Completion  func(context.Context, ports.ParentSnapshot) (string, error)
+	repair      *conflictRepair
 }
 
 func (e *Engine) TickLocal(ctx context.Context, id ports.TaskID) error {
@@ -51,6 +52,11 @@ func (e *Engine) tick(ctx context.Context, id ports.TaskID, lease *ports.TaskLea
 		return nil
 	}
 
+	for _, name := range c.order {
+		if ready, err := e.recoverConflict(ctx, c, name, false); err != nil || !ready {
+			return err
+		}
+	}
 	verified := map[string]bool{}
 	for _, name := range c.order {
 		if err = ctx.Err(); err != nil {
@@ -356,6 +362,9 @@ func uncertain(err error) bool {
 func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verified map[string]bool) error {
 	ch := c.child(name)
 	state := ch.State
+	if state == "integration_conflict" {
+		return e.driveConflict(ctx, c, name, verified)
+	}
 	if state == "pending" || state == "retry_pending" {
 		facts := map[string]task.DependencyFact{}
 		for _, d := range c.definitions[name].DependsOn {

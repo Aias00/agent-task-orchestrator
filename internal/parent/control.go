@@ -76,6 +76,11 @@ func (e *Engine) RequestStop(ctx context.Context, id ports.TaskID) error {
 func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 	unsettled := false
 	for _, name := range c.order {
+		cleaned, err := e.recoverConflict(ctx, c, name, true)
+		if err != nil {
+			return err
+		}
+		unsettled = unsettled || !cleaned
 		ex, err := c.execution(name)
 		if err != nil {
 			return err
@@ -198,24 +203,12 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 		if c.snapshot.Stop {
 			return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
 		}
-		if ch.State != "integration_conflict" || ch.Manifest == nil {
-			return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+		if record.CurrentConflictRepair(c.snapshot.Task.ID, ch, c.nodes[name]).State == "running" {
+			return contract.Error(ports.ErrBusy, &ch.Task.ID)
 		}
-		ex, err := c.execution(name)
-		if err != nil {
+		if err := e.resolveConflict(ctx, c, name, ctl.Resolution); err != nil {
 			return err
 		}
-		ex.Control.ManifestSHA = &ex.Manifest.Digest
-		m, err := e.Integration.ResolveIntegration(ctx, ex, ctl.Resolution)
-		if err != nil {
-			return err
-		}
-		if !samePlan(ex.Manifest, m) || m.Resolution == nil || *m.Resolution != ctl.Resolution {
-			return contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
-		}
-		_ = c.nodes[name].Set("manifest", m.Document)
-		c.set(name, "pending", "")
-		c.status("queued", nil)
 	default:
 		return contract.Error(ports.ErrTaskControlUnsupported, &c.snapshot.Task.ID)
 	}
@@ -294,6 +287,28 @@ func (e *Engine) resume(ctx context.Context, c *checkpoint, name string) error {
 	return nil
 }
 
+func (e *Engine) resolveConflict(ctx context.Context, c *checkpoint, name string, commit ports.GitOID) error {
+	ch := c.child(name)
+	if ch.State != "integration_conflict" || ch.Manifest == nil {
+		return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+	}
+	ex, err := c.execution(name)
+	if err != nil {
+		return err
+	}
+	m, err := e.Integration.ResolveIntegration(ctx, ex, commit)
+	if err != nil {
+		return err
+	}
+	if !samePlan(ex.Manifest, m) || m.Resolution == nil || *m.Resolution != commit {
+		return contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
+	}
+	_ = c.nodes[name].Set("manifest", m.Document)
+	c.set(name, "pending", "")
+	c.status("queued", nil)
+	return nil
+}
+
 func (c *checkpoint) rebuild(name string) error {
 	names := c.descendants(name)
 	for _, n := range names {
@@ -306,7 +321,7 @@ func (c *checkpoint) rebuild(name string) error {
 		ch := c.child(n)
 		node := c.nodes[n]
 		previous := record.Object{}
-		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error"} {
+		for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error", "conflict_repairs"} {
 			previous[key] = node[key]
 			if key != "generation" {
 				_ = node.Set(key, nil)
@@ -416,7 +431,7 @@ func (e *Engine) RecheckFinalLocal(ctx context.Context, id ports.TaskID, checksO
 	history := record.Get[[]record.Object](n, "history")
 	entry := record.Object{}
 	for _, key := range []string{"generation", "run_id", "manifest", "artifact", "acceptance", "state", "error", "input_revision",
-		"input_material_sha256", "observed_product_id", "run_outcome", "run_error"} {
+		"input_material_sha256", "observed_product_id", "run_outcome", "run_error", "conflict_repairs"} {
 		entry[key] = n[key]
 	}
 	_ = n.Set("history", append(history, entry))

@@ -65,6 +65,10 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
         except Exception:
             pass  # The attempt is already durable. Never replay an ambiguous send.
         stats["unknown"] += 1
+    from ato.workflows import conflict_notice
+
+    if isinstance(store.db_file, Path):
+        conflict_notice.dispatch(store, send_fn, stats)
     return stats
 
 

@@ -200,6 +200,7 @@ func (p Parent) Child(name string) (ports.ChildSnapshot, error) {
 		}
 		child.Manifest.Integrated = bundle(Get[Object](m, "integrated_bundle"))
 	}
+	child.ConflictRepair = PublicConflictRepair(p.Task.ID, child, n)
 	if a := Get[Object](n, "artifact"); a != nil {
 		v := dependency(a, name, gen)
 		child.Artifact = &v

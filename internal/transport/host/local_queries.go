@@ -3,6 +3,7 @@ package host
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -246,7 +247,14 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
 					return ports.StatusView{}, err
 				}
-				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}}, nil
+				view := ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}}
+				if ch.ConflictRepair != nil {
+					view.Document, err = json.Marshal(map[string]any{"conflict_repair": ch.ConflictRepair})
+					if err != nil {
+						return ports.StatusView{}, err
+					}
+				}
+				return view, nil
 			}
 			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
 				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {

@@ -413,7 +413,7 @@ func (s *Store) saveParent(ctx context.Context, tx pgx.Tx, p clusterParent) erro
 	if e := p.Capture(s.Codec); e != nil {
 		return e
 	}
-	p.CaptureParentNotifications(time.Now().UTC())
+	p.CaptureParentNotifications(s.Codec, time.Now().UTC())
 	doc, e := p.EncodeState()
 	if e != nil {
 		return e

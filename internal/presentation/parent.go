@@ -55,6 +55,14 @@ func childSnapshot(p *Projector, parent *ports.ParentSnapshot, c ports.ChildSnap
 	out := p.Status(view)
 	out["run_id"], out["parent_status"] = nullableRunID(c.RunID), parent.Status
 	out["stop_requested"] = parent.Stop
+	if repair := c.ConflictRepair; repair != nil {
+		out["conflict_repair"] = repair
+		if repair.Reason == "REPAIR_CLEANUP_UNVERIFIED" {
+			out["next_step"] = "Inspect the unverified repair process before resolving the conflict."
+		} else if repair.State == "running" || repair.State == "ready" {
+			out["next_step"] = "The host is processing this conflict."
+		}
+	}
 	return out, runtime
 }
 

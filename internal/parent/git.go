@@ -112,10 +112,7 @@ func (g GitIntegration) ResolveIntegration(ctx context.Context, ex ports.ChildEx
 	if !contract.ValidOID(prior) || !contract.ValidOID(source) || !contract.ValidOID(commit) {
 		return m, invalid
 	}
-	saved := record.Get[record.Object](fields, "integration")
-	wt := ports.Worktree{Task: ports.TaskBinding{ID: record.StableTaskID(ex.Parent, fmt.Sprintf("input/%s/%d", ex.Child.Task.ChildName, ex.Child.Generation)), Repository: ex.Frozen.Repo},
-		Path: record.Get[string](saved, "worktree_path"), Ref: record.Get[string](saved, "branch"), Base: initial}
-	wt, err = g.Git.Verify(ctx, wt)
+	wt, err := g.boundIntegration(ctx, ex, initial, fields)
 	if err != nil || wt.Head == nil || *wt.Head != commit {
 		return m, invalid
 	}
@@ -138,6 +135,20 @@ func (g GitIntegration) ResolveIntegration(ctx context.Context, ex ports.ChildEx
 	delete(fields, "base_commit")
 	delete(fields, "input_tree")
 	return manifestFrom(fields)
+}
+
+func (g GitIntegration) boundIntegration(ctx context.Context, ex ports.ChildExecution, initial ports.GitOID, fields record.Object) (ports.Worktree, error) {
+	saved := record.Get[record.Object](fields, "integration")
+	wt := ports.Worktree{Task: ports.TaskBinding{ID: record.StableTaskID(ex.Parent, fmt.Sprintf("input/%s/%d", ex.Child.Task.ChildName, ex.Child.Generation)), Repository: ex.Frozen.Repo},
+		Path: record.Get[string](saved, "worktree_path"), Ref: record.Get[string](saved, "branch"), Base: initial}
+	if record.Get[ports.TaskID](saved, "id") != wt.Task.ID ||
+		record.Get[string](saved, "repo_root") != wt.Task.Repository.Root ||
+		record.Get[ports.RepoKey](saved, "repo_key") != wt.Task.Repository.Key ||
+		record.Get[ports.GitOID](saved, "base_commit") != initial ||
+		record.Get[string](saved, "worktree_state") != "present" {
+		return wt, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+	}
+	return g.Git.Verify(ctx, wt)
 }
 
 func localGit(ctx context.Context, root string, args ...string) (string, error) {
