@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/ingress"
@@ -105,6 +105,10 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 		}
 		if s, ok := value.(string); ok {
 			switch name {
+			case "run_id":
+				if s == "" && args["section"] == string(ports.EvidenceStallDiagnosis) {
+					return envelope.Fail(ports.ErrUsage, "", nil)
+				}
 			case "limit", "attempt":
 				n, err := strconv.Atoi(s)
 				if err != nil || n < 1 || name == "limit" && n > 200 {
@@ -125,6 +129,18 @@ func (g *Gateway) workbench(ctx context.Context, c ports.Caller, op ports.Operat
 	if !decodeArguments(normalized, &q) || len(q.Cursor) > 128 || q.Limit < 0 || q.Limit > 200 ||
 		catalog.RequiresRequestKey(op) && !contract.ValidRequestKey(string(q.Key)) {
 		return envelope.Fail(ports.ErrUsage, "", nil)
+	}
+	if q.Section == ports.EvidenceStallDiagnosis {
+		if op != catalog.IssueTaskRead || q.Operation != ports.OpEvidence {
+			return envelope.Fail(ports.ErrUsage, "", nil)
+		}
+		for name := range normalized {
+			switch name {
+			case "issue_id", "root_task_id", "child_task_id", "operation", "section", "run_id":
+			default:
+				return envelope.Fail(ports.ErrUsage, "", nil)
+			}
+		}
 	}
 	if q.Expected != nil {
 		if _, duplicate := normalized["revision"]; duplicate {
@@ -484,7 +500,11 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 	}
 	args := map[string]any{"task_id": string(q.Root)}
 	if q.Child != nil {
-		args["task_id"] = string(*q.Child)
+		if q.Section == ports.EvidenceStallDiagnosis {
+			args["child_task_id"] = string(*q.Child)
+		} else {
+			args["task_id"] = string(*q.Child)
+		}
 	}
 	switch q.Operation {
 	case "", ports.OpTaskSurface:
@@ -495,7 +515,7 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
 	if q.Section != "" {
-		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
+		if q.Operation != ports.OpEvidence || (q.Section != ports.EvidenceStallDiagnosis && q.Section != ports.EvidenceRunUsage && q.Section != ports.EvidenceTimeline &&
 			q.Section != ports.EvidenceHistory && q.Section != ports.EvidenceDiff && q.Section != ports.EvidenceAttempts && q.Section != ports.EvidenceVersionDiff && q.Section != ports.EvidenceManifest && q.Section != ports.EvidenceReviews && q.Section != ports.EvidenceUsage && q.Section != ports.EvidenceIncidents && q.Section != ports.EvidenceExecution) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
@@ -507,7 +527,11 @@ func (g *Gateway) issueTask(ctx context.Context, c ports.Caller, op ports.Operat
 		}
 		args["limit"] = q.Limit
 	}
-	if q.Run != "" || q.Attempt != nil {
+	if q.Section == ports.EvidenceStallDiagnosis && q.Attempt == nil {
+		if q.Run != "" {
+			args["run_id"] = string(q.Run)
+		}
+	} else if q.Run != "" || q.Attempt != nil {
 		if q.Run == "" || q.Attempt == nil || q.Operation != ports.OpDiff && (q.Operation != ports.OpEvidence || q.Section != ports.EvidenceDiff) {
 			return nil, contract.Error(ports.ErrUsage, nil)
 		}
