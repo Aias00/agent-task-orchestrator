@@ -1,0 +1,14 @@
+{
+  "task_id": "task-00000000000000000000000000000001",
+  "status": "pending",
+  "blocked_by": ["task-00000000000000000000000000000002"],
+  "progress": {
+    "version": 1,
+    "phase": "dependency_wait",
+    "reason_code": "DEPENDENCIES_PENDING",
+    "blocked_by": ["task-00000000000000000000000000000002"],
+    "dependency_details": [
+      {"task_id": "task-00000000000000000000000000000002", "state": "running", "reason": "WORKER_RUNNING"}
+    ]
+  }
+}

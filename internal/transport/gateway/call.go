@@ -144,7 +144,11 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			n := int(v)
 			req.Limit = &n
 		}
-		return g.Backend.Queries.List(ctx, caller, req)
+		list, err := g.Backend.Queries.List(ctx, caller, req)
+		if err != nil {
+			return nil, err
+		}
+		return g.presentList(list), nil
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
 	case ports.OpDiff:
@@ -165,7 +169,20 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
 		}
-		return g.Backend.Queries.Nodes(ctx, caller)
+		nodes, err := g.Backend.Queries.Nodes(ctx, caller)
+		if err != nil {
+			return nil, err
+		}
+		return g.presentNodes(nodes), nil
+	case ports.OpBinding:
+		if g.Backend.Queries == nil {
+			return nil, missing("TaskQueries")
+		}
+		b, err := g.Backend.Queries.Binding(ctx, caller, ports.TaskID(args["task_id"].(string)))
+		if err != nil {
+			return nil, err
+		}
+		return g.presentBinding(b), nil
 	case ports.OpArtifact:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")
@@ -290,7 +307,11 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
 	}
-	return g.Backend.Queries.Status(ctx, caller, req)
+	view, err := g.Backend.Queries.Status(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentStatus(view), nil
 }
 
 func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -301,7 +322,11 @@ func (g *Gateway) queryDiff(ctx context.Context, caller ports.Caller, args map[s
 	if v, ok := args["stat"].(bool); ok {
 		req.Stat = v
 	}
-	return g.Backend.Queries.Diff(ctx, caller, req)
+	view, err := g.Backend.Queries.Diff(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentDiff(view, req.Target.TaskID), nil
 }
 
 func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -317,7 +342,11 @@ func (g *Gateway) queryTrace(ctx context.Context, caller ports.Caller, args map[
 		n := int(v)
 		req.Limit = &n
 	}
-	return g.Backend.Queries.Trace(ctx, caller, req)
+	view, err := g.Backend.Queries.Trace(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentTrace(view), nil
 }
 
 func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -345,7 +374,11 @@ func (g *Gateway) queryReviews(ctx context.Context, caller ports.Caller, args ma
 		n := int(v)
 		req.Page.Limit = &n
 	}
-	return g.Backend.Queries.Reviews(ctx, caller, req)
+	page, err := g.Backend.Queries.Reviews(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentReviews(page), nil
 }
 
 func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -370,7 +403,11 @@ func (g *Gateway) queryEvidence(ctx context.Context, caller ports.Caller, args m
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
 	}
-	return g.Backend.Queries.Evidence(ctx, caller, req)
+	view, err := g.Backend.Queries.Evidence(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentEvidence(view), nil
 }
 
 func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -385,7 +422,11 @@ func (g *Gateway) queryInputList(ctx context.Context, caller ports.Caller, args 
 		n := int(v)
 		req.Page.Limit = &n
 	}
-	return g.Backend.Queries.InputList(ctx, caller, req)
+	view, err := g.Backend.Queries.InputList(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentInputList(view), nil
 }
 
 func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -403,7 +444,11 @@ func (g *Gateway) queryReceipts(ctx context.Context, caller ports.Caller, args m
 		n := int(v)
 		req.Page.Limit = &n
 	}
-	return g.Backend.Queries.Receipts(ctx, caller, req)
+	view, err := g.Backend.Queries.Receipts(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentReceipts(view), nil
 }
 
 func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[string]any) (any, error) {
@@ -422,5 +467,9 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 		n := int(v)
 		req.Page.Limit = &n
 	}
-	return g.Backend.Queries.Inbox(ctx, caller, req)
+	page, err := g.Backend.Queries.Inbox(ctx, caller, req)
+	if err != nil {
+		return nil, err
+	}
+	return g.presentInbox(page), nil
 }

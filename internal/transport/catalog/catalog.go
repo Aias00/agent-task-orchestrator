@@ -79,6 +79,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpNodes:         {ports.OpNodes, ports.ScopeRead, "List execution nodes visible to this principal.", false, "ato_nodes"},
 	ports.OpArtifact:      {ports.OpArtifact, ports.ScopeRead, "Read artifact manifest for a cluster task.", false, "ato_artifact"},
 	ports.OpArtifactRead:  {ports.OpArtifactRead, ports.ScopeRead, "Read artifact bytes for a cluster task.", false, "ato_artifact_read"},
+	ports.OpBinding:       {ports.OpBinding, ports.ScopeRead, "Read agent binding witnessed for a task.", false, "ato_binding"},
 }
 
 // Mutations lists operations with durable idempotency keys on the network.
