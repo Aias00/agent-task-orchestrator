@@ -1,0 +1,379 @@
+package ports
+
+import (
+	"context"
+	"time"
+)
+
+type MaterialRef struct {
+	Path   *string
+	Commit *GitOID
+}
+
+type SourceRef struct {
+	Version       int
+	System        string
+	Project       string
+	Scope         string
+	Locator       string
+	Checksum      string
+	Applicability string
+	Witness       string
+	ExcerptSHA256 SHA256
+}
+
+type InputAddRequest struct {
+	Mutation
+	Text      string
+	Materials []MaterialRef
+	SourceRef *SourceRef // UP-03 versioned extension; absent in baseline requests.
+}
+
+type InputListRequest struct {
+	Target TaskTarget
+	Page   InputPage
+}
+
+type InputListView struct {
+	TaskID         TaskID
+	StoredRevision Revision
+	Page[InputRecord]
+}
+
+type InputRecord struct {
+	ID        string
+	TaskID    TaskID
+	Revision  Revision
+	Actor     PrincipalID
+	Origin    Origin
+	Key       RequestKey
+	At        time.Time
+	Text      string
+	Materials []MaterialRef
+	SourceRef *SourceRef
+	Digest    SHA256
+	Bytes     int
+}
+
+type InputSnapshot struct {
+	Revision Revision
+	Digest   SHA256
+	Records  []InputRecord
+	Ref      *EventRef
+}
+
+type InputProgress struct {
+	Stored    Revision
+	Selected  *Revision
+	Prepared  *Revision
+	NativeAck *Revision
+	Consumed  *Revision
+	Covered   *Revision
+	Pending   bool
+}
+
+type ContextItem struct {
+	Kind     string
+	Required bool
+	Included bool
+	Ref      *EventRef
+	Digest   *SHA256
+	Reason   string
+}
+
+type ContextAssembly struct {
+	Version int
+	Items   []ContextItem
+}
+
+type Handoff struct {
+	Version  int
+	Producer string
+	Subtype  string
+	Status   string
+	Binding  RunBinding
+	Dispatch *EventRef
+	Inputs   InputSnapshot
+	Covered  *Revision
+	Evidence []EventRef
+	Facts    JSONDocument
+	FactsSHA *SHA256
+}
+
+type Worktree struct {
+	Task TaskBinding
+	Path string
+	Ref  string
+	Base GitOID
+	Head *GitOID
+}
+
+type DiffFile struct {
+	Path    string // May carry unnormalized Git path bytes internally.
+	Status  string
+	Added   *int
+	Deleted *int
+	Binary  *bool
+}
+
+type DiffView struct {
+	Base      GitOID
+	Files     []DiffFile
+	Patch     []byte
+	Truncated bool
+	Summary   JSONDocument
+}
+
+type Product struct {
+	ID             ProductID
+	Run            RunBinding
+	Base           GitOID
+	Tree           *GitOID
+	Commit         *GitOID
+	Branch         string
+	ChecksSHA256   SHA256
+	InputRevision  *Revision
+	InputSHA256    *SHA256
+	RetainedCommit *GitOID
+	Document       JSONDocument
+}
+
+type ProofSource string
+
+const (
+	ProofHostCheck ProofSource = "host_check"
+	ProofReviewer  ProofSource = "reviewer"
+	ProofHuman     ProofSource = "human_acceptance"
+)
+
+type ProofBinding struct {
+	TaskID     TaskID
+	RunID      *RunID
+	Attempt    *Attempt
+	ProductID  *ProductID
+	Base       *GitOID
+	Input      *InputSnapshot
+	Generation *Generation
+	ConfigSHA  *SHA256
+}
+
+type ProofRef struct {
+	Source    ProofSource
+	Instance  InstanceID
+	RowID     *int64
+	Event     *EventRef
+	ReceiptID string
+	Binding   ProofBinding
+}
+
+type CriterionEvidence struct {
+	Criterion Criterion
+	State     string
+	Reason    *string
+	Source    *ProofRef
+}
+
+type CheckInvocation struct {
+	Argv     []string `json:"argv"`
+	ExitCode int      `json:"returncode"`
+	Passed   bool     `json:"passed"`
+}
+
+type CheckDiagnostic struct {
+	CommandIndex int       `json:"command_index"`
+	Code         ErrorCode `json:"code"`
+	ExitCode     int       `json:"returncode"`
+}
+
+type CheckReceipt struct {
+	Proof       ProofRef
+	Criterion   string
+	State       string
+	Invocations []CheckInvocation
+	Diagnostic  *CheckDiagnostic
+	// Preserve legacy diagnostic bytes, including missing fields. Typed
+	// projection must not manufacture successful invocations for old rows.
+	RawDiagnostic JSONDocument
+	Excerpt       string
+	Superseded    bool
+}
+
+type CheckSet struct {
+	Run            RunBinding
+	Binding        ProofBinding
+	Dispatch       *EventRef
+	Receipts       []CheckReceipt
+	Passed         bool
+	Failure        *ErrorCode // Batch failure independent of individual command results.
+	ExpectedInputs InputSnapshot
+}
+
+type CheckRequest struct {
+	Binding  RunBinding
+	Worktree Worktree
+	Criteria []Criterion
+	Snapshot *ProductID
+	Inputs   InputSnapshot
+	Hooks    ExecHooks
+	Dispatch *EventRef // The caller owns persistence when it opened the dispatch.
+}
+
+type HostChecks interface {
+	RunChecks(context.Context, CheckRequest) (CheckSet, error)
+}
+
+type ReviewReceipt struct {
+	Proof      ProofRef
+	Binding    ReviewerRequestBinding
+	Adapter    ProviderKind
+	Result     ReviewResult
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	Tripwire   *MutationWitness
+}
+
+type MutationWitness struct {
+	Before SHA256
+	After  *SHA256
+	State  Observation
+}
+
+type ReviewGroup struct {
+	ID      int64
+	Binding ReviewerRequestBinding
+	Config  ReviewerConfig
+	State   string
+	Members []ReviewReceipt
+	Verdict *ReviewVerdict
+}
+
+// ReviewSettlementWitness is collected by the host, never from reviewer
+// prose. Verify the product and task revision inside the settlement fence.
+type ReviewSettlementWitness struct {
+	Product              Product
+	ExpectedTaskRevision Revision
+}
+
+type GroupFinish struct {
+	Group     ReviewGroup
+	AbortCode *ErrorCode
+	MemberID  *string
+	Result    *ReviewResult
+	// Required for a successful cross-review aggregate; abort remains
+	// possible without a new product witness and grants no approval.
+	Witness *ReviewSettlementWitness
+}
+
+type VerificationTx interface {
+	OpenCheckDispatch(context.Context, CheckRequest) (EventRef, error)
+	SaveChecks(context.Context, CheckSet) error
+	SaveReview(context.Context, ReviewReceipt) (ProofRef, error)
+	BeginReviewGroup(context.Context, ReviewGroup) (ReviewGroup, error)
+	StartReviewMember(context.Context, ReviewerRequestBinding) error
+	SaveReviewMember(context.Context, ReviewReceipt) error
+	FinishReviewGroup(context.Context, GroupFinish) (ReviewGroup, error)
+}
+
+// VerificationExitTx closes an interrupted dispatch without granting approval.
+// The store verifies process exit against the original dispatch and owner.
+type VerificationExitTx interface {
+	PendingVerification(context.Context, RunBinding) (*EventRef, Attempt, error)
+	SettleVerificationExit(context.Context, VerificationExit) error
+}
+
+type VerificationExit struct {
+	Run      RunBinding
+	Dispatch EventRef
+	Executor ProcessIdentity
+	Reason   ErrorCode
+	Unissued bool // Current owner observed that the adapter was never invoked.
+}
+
+type VerificationRecheckTx interface {
+	SettleRecheck(context.Context, RunOutcome, func(context.Context) error) (RunRecord, error)
+}
+
+type ProofReader interface {
+	CurrentChecks(context.Context, TaskID, *RunID) ([]CheckReceipt, error)
+	CheckHistory(context.Context, TaskID) ([]CheckReceipt, error)
+	ReadReviewGroup(context.Context, TaskID, *int64) (*ReviewGroup, error)
+	ReadReviews(context.Context, TaskID, ReviewsRequest) (ReviewPage, error)
+}
+
+type ReviewPackage struct {
+	Binding   ReviewerRequestBinding
+	Worktree  Worktree
+	Diff      DiffView
+	Contract  FrozenSpec
+	Inputs    InputSnapshot
+	Checks    []CheckReceipt
+	Previous  []Finding
+	Responses []FindingResponse
+	Assembly  ContextAssembly
+}
+
+type ReviewPackages interface {
+	PrepareReview(context.Context, ReviewPackage) (ReviewRequest, MutationWitness, error)
+	VerifyReadOnly(context.Context, Worktree, MutationWitness) (MutationWitness, error)
+}
+
+type ArtifactReadRequest struct {
+	TaskID     TaskID
+	ArtifactID SHA256
+	Offset     int64
+}
+
+type ArtifactManifest struct {
+	ID       SHA256
+	Task     TaskID
+	Product  ProductID
+	Base     GitOID
+	Bytes    int64
+	PatchSHA SHA256
+	Document JSONDocument
+}
+
+type ArtifactChunk struct {
+	Manifest   ArtifactManifest
+	Offset     int64
+	Data       []byte
+	ChunkSHA   SHA256
+	NextOffset *int64
+}
+
+type GitCandidate struct {
+	Run      RunBinding
+	Product  Product
+	Ref      string
+	Expected GitOID
+	Tree     GitOID
+	Commit   GitOID
+}
+
+type GitPublication struct {
+	Candidate GitCandidate
+	State     EffectState
+	RefHead   *GitOID
+	Reason    *ErrorCode
+}
+
+type Worktrees interface {
+	Create(context.Context, TaskBinding, FrozenSpec) (Worktree, error)
+	Verify(context.Context, Worktree) (Worktree, error)
+	Remove(context.Context, Worktree) error
+	ResetForRebuild(context.Context, Worktree, GitOID) (Worktree, error)
+}
+
+type Products interface {
+	Diff(context.Context, Worktree, bool) (DiffView, error)
+	Snapshot(context.Context, Worktree) (Product, error)
+	ExportArtifact(context.Context, Worktree, Product) (ArtifactManifest, error)
+	ReadArtifact(context.Context, ArtifactReadRequest) (ArtifactChunk, error)
+	PrepareCommit(context.Context, Worktree, GitCandidate) (GitCandidate, error)
+	PublishRefCAS(context.Context, GitCandidate) (GitPublication, error)
+	ReconcileRef(context.Context, GitCandidate) (GitPublication, error)
+}
+
+type FullProductDiff interface {
+	FullDiff(context.Context, Worktree) (DiffView, error)
+}
