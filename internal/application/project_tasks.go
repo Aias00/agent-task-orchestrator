@@ -139,29 +139,29 @@ func (a *Projects) linkCandidates(ctx context.Context, caller ports.Caller, issu
 	return out, err
 }
 
-func (a *Projects) authorizeLink(ctx context.Context, caller ports.Caller, link ports.IssueTaskLink, target ports.TaskTarget, op ports.Operation) error {
+func (a *Projects) authorizeLink(ctx context.Context, caller ports.Caller, link ports.IssueTaskLink, target ports.TaskTarget, op ports.Operation) (context.Context, error) {
 	if a.Tasks == nil {
-		return api(ports.ErrNotFound)
+		return ctx, api(ports.ErrNotFound)
 	}
 	binding, err := a.Tasks.AuthorizeTask(ctx, caller, target, op)
 	if err == nil && bindingForTarget(binding, target) {
-		return nil
+		return ctx, nil
 	}
 	if err != nil && !accessDenied(err) {
-		return err
+		return ctx, err
 	}
 	if link.Shared {
 		if delegated, ok := a.Tasks.(ProjectEvidenceGrant); ok {
 			binding, err = delegated.AuthorizeSharedTask(ctx, caller, link, target, op)
 			if err == nil && bindingForTarget(binding, target) {
-				return nil
+				return ports.WithProjectEvidence(ctx, caller, link), nil
 			}
 			if err != nil && !accessDenied(err) {
-				return err
+				return ctx, err
 			}
 		}
 	}
-	return api(ports.ErrNotFound)
+	return ctx, api(ports.ErrNotFound)
 }
 
 func accessDenied(err error) bool {
@@ -175,7 +175,7 @@ func (a *Projects) IssueTaskLinks(ctx context.Context, caller ports.Caller, issu
 	}
 	checked := make(map[ports.IssueTaskLink]bool, len(links))
 	for _, link := range links {
-		err := a.authorizeLink(ctx, caller, link, ports.TaskTarget{TaskID: link.Root}, ports.OpStatus)
+		_, err := a.authorizeLink(ctx, caller, link, ports.TaskTarget{TaskID: link.Root}, ports.OpStatus)
 		if err == nil {
 			checked[link] = true
 		} else if !accessDenied(err) {
@@ -198,29 +198,35 @@ func (a *Projects) IssueTaskLinks(ctx context.Context, caller ports.Caller, issu
 }
 
 func (a *Projects) AuthorizeIssueTask(ctx context.Context, caller ports.Caller, issue ports.IssueID, target ports.TaskTarget, op ports.Operation) error {
+	_, err := a.IssueTaskContext(ctx, caller, issue, target, op)
+	return err
+}
+
+func (a *Projects) IssueTaskContext(ctx context.Context, caller ports.Caller, issue ports.IssueID, target ports.TaskTarget, op ports.Operation) (context.Context, error) {
 	if !projectEvidenceOperation(op) {
-		return api(ports.ErrForbidden)
+		return ctx, api(ports.ErrForbidden)
 	}
 	links, err := a.linkCandidates(ctx, caller, issue)
 	if err != nil {
-		return err
+		return ctx, err
 	}
 	for _, link := range links {
 		if link.Root != target.TaskID {
 			continue
 		}
-		if err = a.authorizeLink(ctx, caller, link, target, op); err != nil {
-			return err
+		authorized, err := a.authorizeLink(ctx, caller, link, target, op)
+		if err != nil {
+			return ctx, err
 		}
 		current, err := a.linkCandidates(ctx, caller, issue)
 		if err != nil {
-			return err
+			return ctx, err
 		}
 		for _, candidate := range current {
 			if candidate == link {
-				return nil
+				return authorized, nil
 			}
 		}
 	}
-	return api(ports.ErrNotFound)
+	return ctx, api(ports.ErrNotFound)
 }

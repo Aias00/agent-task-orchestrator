@@ -50,21 +50,25 @@ func (a *Projects) CreateIssue(ctx context.Context, caller ports.Caller, q ports
 			return err
 		}
 		out, err = projectRequest(tx, caller, q.Key, "issue.create", q, func() (ports.Issue, error) {
-			id, err := contract.NewID("issue")
-			if err != nil {
-				return ports.Issue{}, err
-			}
-			i := ports.Issue{ID: ports.IssueID(id), Project: q.Project, Title: q.Title, Objective: q.Objective,
-				Stage: ports.IssueTriage, CreatedBy: caller.Principal, Revision: 1, Labels: []string{}}
-			if err := tx.InsertIssue(i); err != nil {
-				return ports.Issue{}, err
-			}
-			return i, tx.AppendEvent(ports.IssueEvent{Issue: i.ID, Revision: i.Revision,
-				Actor: caller.Principal, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
+			return insertIssue(tx, caller, q)
 		})
 		return err
 	})
 	return out, err
+}
+
+func insertIssue(tx ports.ProjectWriteTx, c ports.Caller, q ports.CreateIssue) (ports.Issue, error) {
+	id, err := contract.NewID("issue")
+	if err != nil {
+		return ports.Issue{}, err
+	}
+	i := ports.Issue{ID: ports.IssueID(id), Project: q.Project, Title: q.Title, Objective: q.Objective,
+		Stage: ports.IssueTriage, CreatedBy: c.Principal, Revision: 1, Labels: []string{}}
+	if err := tx.InsertIssue(i); err != nil {
+		return ports.Issue{}, err
+	}
+	return i, tx.AppendEvent(ports.IssueEvent{Issue: i.ID, Revision: i.Revision,
+		Actor: c.Principal, Kind: "issue.created", At: time.Now().UTC(), Fields: []string{"objective", "stage", "title"}})
 }
 
 func changeIssue[T any](a *Projects, tx ports.ProjectWriteTx, caller ports.Caller, q ports.IssueMutation, access ports.ProjectAccess,
@@ -307,6 +311,27 @@ func (a *Projects) IssueTimeline(ctx context.Context, caller ports.Caller, issue
 		out.Items = []ports.IssueEvent{}
 		out.HasMore = len(events) > limit
 		for _, event := range events[:min(len(events), limit)] {
+			if event.Event.Related != "" {
+				if _, err := a.AuthorizeIssueIn(tx, caller, event.Event.Related, ports.IssueRead); err != nil {
+					if !accessDenied(err) {
+						return err
+					}
+					after = event.Position
+					continue
+				}
+			}
+			if event.Event.Dispatch != "" {
+				d, err := tx.Dispatch(event.Event.Dispatch)
+				if err != nil {
+					return err
+				}
+				if d.Caller.Principal != caller.Principal {
+					event.Event.Dispatch = ""
+				}
+			}
+			if event.Event.Effect != nil && event.Event.Actor != caller.Principal {
+				event.Event.Effect = nil
+			}
 			out.Items = append(out.Items, event.Event)
 			after = event.Position
 		}

@@ -348,20 +348,34 @@ func (c *checkpoint) rebuild(name string) error {
 	return nil
 }
 
-func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
-	ch := c.child(name)
-	if c.snapshot.Stop {
-		return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+// CheckAcceptanceBinding verifies the observed product and manual input
+// before a command is journaled and again inside the DAG transition.
+func CheckAcceptanceBinding(p ports.ParentSnapshot, ch *ports.ChildSnapshot, binding *ports.AcceptanceBinding, note []byte) error {
+	if p.Stop {
+		return contract.Error(ports.ErrStopped, &p.Task.ID)
 	}
-	if ch.Artifact == nil || ch.Manifest == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") ||
-		ctl.Acceptance == nil || len(ctl.Note) > 8192 || !utf8.Valid(ctl.Note) || bytes.IndexByte(ctl.Note, 0) >= 0 ||
-		strings.TrimSpace(string(ctl.Note)) == "" || ctl.Actor == "" {
-		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
+	if ch == nil || ch.Artifact == nil || ch.Manifest == nil ||
+		(ch.State != "passed" && ch.State != "awaiting_acceptance") ||
+		binding == nil || len(note) > 8192 || !utf8.Valid(note) || bytes.IndexByte(note, 0) >= 0 ||
+		strings.TrimSpace(string(note)) == "" {
+		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 	}
 	want := ports.AcceptanceBinding{ProductID: ch.Artifact.ProductID, RunID: ch.Artifact.RunID, Generation: ch.Generation, InputSHA256: ch.Manifest.Digest}
-	if want != *ctl.Acceptance {
+	if want != *binding {
 		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
 	}
+	return nil
+}
+
+func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
+	ch := c.child(name)
+	if ctl.Actor == "" {
+		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
+	}
+	if err := CheckAcceptanceBinding(c.snapshot, &ch, ctl.Acceptance, ctl.Note); err != nil {
+		return err
+	}
+	want := *ctl.Acceptance
 	ex, err := c.execution(name)
 	if err != nil {
 		return err

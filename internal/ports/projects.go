@@ -132,15 +132,19 @@ type ProjectPage[T any] struct {
 }
 
 type IssueEvent struct {
-	Issue    IssueID     `json:"issue_id"`
-	Revision Revision    `json:"revision"`
-	Kind     string      `json:"kind"`
-	Actor    PrincipalID `json:"actor"`
-	At       time.Time   `json:"at"`
-	Fields   []string    `json:"fields,omitempty"`
-	From     PrincipalID `json:"from,omitempty"`
-	To       PrincipalID `json:"to,omitempty"`
-	Reason   string      `json:"reason,omitempty"`
+	Issue    IssueID          `json:"issue_id"`
+	Revision Revision         `json:"revision"`
+	Kind     string           `json:"kind"`
+	Actor    PrincipalID      `json:"actor"`
+	At       time.Time        `json:"at"`
+	Fields   []string         `json:"fields,omitempty"`
+	From     PrincipalID      `json:"from,omitempty"`
+	To       PrincipalID      `json:"to,omitempty"`
+	Reason   string           `json:"reason,omitempty"`
+	Comment  *IssueComment    `json:"comment,omitempty"`
+	Related  IssueID          `json:"related_issue_id,omitempty"`
+	Dispatch DispatchID       `json:"dispatch_id,omitempty"`
+	Effect   *IssueTaskEffect `json:"task_effect,omitempty"`
 }
 
 type ProjectAccess string

@@ -9,6 +9,8 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -347,6 +349,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		_, runPresent := out["run_id"]
 		_, genPresent := out["generation"]
 		_, inputPresent := out["input_sha256"]
+		if note, present := out["evidence"]; present {
+			text, ok := note.(string)
+			if !ok || len(text) > 8192 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+				return nil, usage()
+			}
+		}
 		if productPresent || runPresent || genPresent || inputPresent {
 			reference, ok := out["product_id"].(string)
 			if !ok || !product.MatchString(reference) {

@@ -14,8 +14,9 @@ import (
 // Projects serves project collaboration through one repository and one task
 // control authority. Use the same instance across REST, MCP, CLI and channels.
 type Projects struct {
-	Repository ports.ProjectRepository
-	Tasks      ProjectTaskAuthority
+	Repository        ports.ProjectRepository
+	Tasks             ProjectTaskAuthority
+	ResolveAttachment func(context.Context, ports.Caller, ports.GitAttachment) (string, error)
 }
 
 var (
@@ -331,4 +332,35 @@ func (a *Projects) DefaultLocalProject(ctx context.Context, caller ports.Caller,
 		return tx.InsertProject(out)
 	})
 	return out, err
+}
+
+// EnrollConfigured records a configured login on first installation. A
+// subsequent migration preserves identity bindings and principal revocations.
+func (a ProjectIdentityAdmin) EnrollConfigured(ctx context.Context, id ports.PrincipalID, personal bool) error {
+	if !contract.ValidRequestKey(string(id)) {
+		return api(ports.ErrUsage)
+	}
+	kind := ports.ServicePrincipal
+	if personal {
+		kind = ports.HumanPrincipal
+	}
+	return a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
+		p, err := tx.Principal(id)
+		if err == nil {
+			if p.Kind != kind {
+				return api(ports.ErrBindingChanged)
+			}
+			return nil
+		}
+		if !isCode(err, ports.ErrNotFound) {
+			return err
+		}
+		if err := tx.PutPrincipal(ports.ProjectPrincipal{ID: id, Kind: kind, Active: true}); err != nil {
+			return err
+		}
+		if personal {
+			return tx.PutIdentity(ports.VerifiedIdentity{Issuer: "ato-config", Subject: string(id)}, id, true)
+		}
+		return nil
+	})
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"errors"
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -39,9 +41,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	parentNotices := fs.Bool("parent-notifications", false, "deliver parent exceptions from this controller host")
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
+	jsonArgs := fs.String("args", "{}", "collaboration arguments as JSON or @file")
 	expected := fs.String("expected-policy-sha256", "", "")
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
-	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
+	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -49,7 +52,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	args := map[string]any{}
 	for _, name := range []string{"repo", "spec", "node", "task_id", "child_task_id", "parent_task_id", "cursor", "limit",
 		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "consumer", "receipt_id", "mode", "text",
-		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
+		"product_id", "generation", "input_sha256", "evidence", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
@@ -67,6 +70,19 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer cfg.Store.Pool.Close()
+	if action == "project-migrate" {
+		if !*confirm {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		if err := cfg.Store.MigrateProjects(ctx); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		repo, err := cfg.Store.OpenProjects(ctx, false)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		return emitValue(opts, map[string]int{"schema_version": ports.ProjectSchemaVersion}, host.EnrollProjects(ctx, repo, cfg.Auth))
+	}
 	switch action {
 	case "init":
 		report, err := cfg.Store.Initialize(ctx)
@@ -94,20 +110,35 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.ProtectedValues = cfg.Secrets
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	_, isWorkbench := catalog.WorkbenchFields[op]
+	if action == "serve" || action == "mcp" || action == "scheduler" || isWorkbench {
+		repo, err := cfg.Store.OpenProjects(ctx, false)
+		if err == nil {
+			gw.Backend.Projects = &application.Projects{Repository: repo, Tasks: application.NativeProjectTasks{Authorizer: service.Auth, Backend: service}}
+		} else {
+			var api *ports.APIError
+			if !errors.As(err, &api) || (api.Code != ports.ErrUnsupportedVersion && api.Code != ports.ErrClusterSchemaMismatch) {
+				return emit(opts, envelope.FromError(err))
+			}
+		}
+	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
+		defer startWorkbenchWorker(ctx, gw)()
 		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
+		defer startWorkbenchWorker(ctx, gw)()
 		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
 	case "scheduler":
+		defer startWorkbenchWorker(ctx, gw)()
 		if *parentNotices {
 			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
@@ -139,6 +170,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
+	}
+	if _, enabled := catalog.WorkbenchFields[op]; enabled {
+		args, err = workbenchJSON(*jsonArgs)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
 	}
 	if path, ok := args["spec"].(string); ok {
 		info, err := os.Stat(path)

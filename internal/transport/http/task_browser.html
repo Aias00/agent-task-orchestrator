@@ -44,6 +44,19 @@ button{padding:.35rem .75rem;border:1px solid var(--line);border-radius:.35rem;b
 </form>
 {{end}}
 {{end}}
+{{if action .View.Task "accept"}}
+<form method="post" action="{{taskPath .ID}}">
+<input type="hidden" name="request_id" value="{{.Key}}-accept">
+{{with .View.Task.Acceptance}}
+<input type="hidden" name="product_id" value="{{.Product}}">
+<input type="hidden" name="run_id" value="{{.Run}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+<input type="hidden" name="input_sha256" value="{{.Input}}">
+{{end}}
+<label>验收说明 <textarea name="evidence" rows="3" maxlength="8192" required></textarea></label>
+<button name="action" value="accept">确认验收当前产物</button>
+</form>
+{{end}}
 {{if action .View.Task "resume"}}
 <form method="post" action="{{taskPath .ID}}">
 <input type="hidden" name="request_id" value="{{.Key}}-resume">

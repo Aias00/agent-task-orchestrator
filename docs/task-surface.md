@@ -6,6 +6,8 @@ Go 本机服务和集群控制端提供下列入口。任务查询沿用现有�
 - REST 使用 `GET /api/v1/tasks/{task_id}/surface?details=true`。MCP 使用 `ato_task_surface`，参数为 `task_id` 和可选的 `details`、`child_task_id`、`cursor`。省略 `details` 返回摘要。传入 `details: true` 可读当前问题、输入修订和运行回执；按 `details.next_cursor` 翻页。
 - 浏览器访问 `/tasks/{task_id}`。父任务页的子任务和最终验收链接使用各自的任务 ID。飞书通过相同路径定位到任务或问题。
 
+需要项目、事项与个人待办时，启用[项目工作台](issue-workbench.md)。
+
 ## 浏览器登录和操作
 
 在 `ato serve` 或 `ato cluster serve` 配置中，为用户的 ATO principal 设置 `"personal": true`，并授予所需仓库及 scope。读取需要 `read`，回答需要 `human`，恢复和补充需要 `control`。同一个个人 principal 可以配置 `read`、`human` 和 `control`。集群中的恢复仍须具备该任务的原有控制授权。飞书服务 principal 使用原有 scopes。

@@ -16,50 +16,62 @@ const (
 )
 
 func (a *Projects) QueueIssueDispatch(ctx context.Context, caller ports.Caller, q ports.QueueIssueDispatch) (out ports.DispatchReceipt, err error) {
-	if !contract.ValidAlias(string(q.Repository)) || !validText(q.Purpose, 256, true) ||
-		len(q.Spec) > 1024*1024 || q.Node != nil && !contract.ValidToken(string(*q.Node)) {
-		return out, api(ports.ErrUsage)
-	}
-	doc, err := (contract.Codec{}).StrictObject(q.Spec, ports.ErrInvalidSpec)
+	q, err = normalizeIssueDispatch(caller, q)
 	if err != nil {
 		return out, err
-	}
-	q.Spec, err = contract.CanonicalJSON(doc)
-	if err != nil {
-		return out, err
-	}
-	parent, err := contract.IsParentSpec(q.Spec)
-	if err != nil {
-		return out, err
-	}
-	if caller.Authority == ports.LocalAuthority && q.Node != nil ||
-		caller.Authority == ports.ClusterAuthority && (q.Node == nil) != parent {
-		return out, api(ports.ErrUsage)
 	}
 	err = a.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
 		out, err = changeIssue(a, tx, caller, q.IssueMutation, ports.IssueWrite, "issue.dispatch_queued", q,
 			func(i *ports.Issue, event *ports.IssueEvent) (ports.DispatchReceipt, error) {
-				p, err := tx.Project(i.Project)
-				if err != nil {
-					return ports.DispatchReceipt{}, err
-				}
-				if !slices.Contains(p.Repositories, q.Repository) {
-					return ports.DispatchReceipt{}, api(ports.ErrForbidden)
-				}
-				id, err := contract.NewID("dispatch")
-				if err != nil {
-					return ports.DispatchReceipt{}, err
-				}
-				receipt := ports.DispatchReceipt{ID: ports.DispatchID(id), Issue: i.ID, State: ports.DispatchPending}
-				key := ports.RequestKey(id)
-				intent := ports.ProjectDispatchIntent{Receipt: receipt, Caller: caller, Purpose: q.Purpose, Share: q.Share,
-					Request: ports.SubmitRequest{Key: &key, SpecSource: ports.SpecSource{RepoAlias: q.Repository, Node: q.Node, RawSpec: q.Spec}}}
-				event.Fields = []string{"dispatches"}
-				return receipt, tx.InsertDispatch(intent)
+				return insertIssueDispatch(tx, caller, i.ID, i.Project, event, q)
 			})
 		return err
 	})
 	return out, err
+}
+
+func normalizeIssueDispatch(caller ports.Caller, q ports.QueueIssueDispatch) (ports.QueueIssueDispatch, error) {
+	if !contract.ValidAlias(string(q.Repository)) || !validText(q.Purpose, 256, true) ||
+		len(q.Spec) > 1024*1024 || q.Node != nil && !contract.ValidToken(string(*q.Node)) {
+		return q, api(ports.ErrUsage)
+	}
+	doc, err := (contract.Codec{}).StrictObject(q.Spec, ports.ErrInvalidSpec)
+	if err != nil {
+		return q, err
+	}
+	q.Spec, err = contract.CanonicalJSON(doc)
+	if err != nil {
+		return q, err
+	}
+	parent, err := contract.IsParentSpec(q.Spec)
+	if err != nil {
+		return q, err
+	}
+	if caller.Authority == ports.LocalAuthority && q.Node != nil ||
+		caller.Authority == ports.ClusterAuthority && (q.Node == nil) != parent {
+		return q, api(ports.ErrUsage)
+	}
+	return q, nil
+}
+
+func insertIssueDispatch(tx ports.ProjectWriteTx, caller ports.Caller, id ports.IssueID, project ports.ProjectID, event *ports.IssueEvent, q ports.QueueIssueDispatch) (ports.DispatchReceipt, error) {
+	p, err := tx.Project(project)
+	if err != nil {
+		return ports.DispatchReceipt{}, err
+	}
+	if !slices.Contains(p.Repositories, q.Repository) {
+		return ports.DispatchReceipt{}, api(ports.ErrForbidden)
+	}
+	dispatchID, err := contract.NewID("dispatch")
+	if err != nil {
+		return ports.DispatchReceipt{}, err
+	}
+	receipt := ports.DispatchReceipt{ID: ports.DispatchID(dispatchID), Issue: id, State: ports.DispatchPending}
+	key := ports.RequestKey(dispatchID)
+	intent := ports.ProjectDispatchIntent{Receipt: receipt, Caller: caller, Purpose: q.Purpose, Share: q.Share,
+		Request: ports.SubmitRequest{Key: &key, SpecSource: ports.SpecSource{RepoAlias: q.Repository, Node: q.Node, RawSpec: q.Spec}}}
+	event.Fields, event.Dispatch = []string{"dispatches"}, receipt.ID
+	return receipt, tx.InsertDispatch(intent)
 }
 
 func (a *Projects) readIssueDispatch(ctx context.Context, caller ports.Caller, issue ports.IssueID, id ports.DispatchID) (out ports.DispatchReceipt, err error) {
@@ -284,7 +296,7 @@ func (a *Projects) finishDispatch(ctx context.Context, d ports.ProjectDispatchIn
 				return err
 			}
 			event := ports.IssueEvent{Issue: out.Issue, Revision: issue.Revision, Actor: current.Caller.Principal,
-				Kind: "issue.dispatch_" + string(out.State), At: time.Now().UTC()}
+				Kind: "issue.dispatch_" + string(out.State), Dispatch: out.ID, At: time.Now().UTC()}
 			if linkAdded {
 				issue.Revision++
 				if err := tx.UpdateIssue(issue, event.Revision); err != nil {

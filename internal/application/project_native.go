@@ -55,10 +55,13 @@ func (a NativeProjectTasks) AuthorizeTask(ctx context.Context, caller ports.Call
 }
 
 func (a NativeProjectTasks) AuthorizeSharedTask(ctx context.Context, caller ports.Caller, grant ports.IssueTaskLink, target ports.TaskTarget, op ports.Operation) (ports.TaskBinding, error) {
-	if a.SharedRead == nil {
+	if a.SharedRead != nil {
+		return a.SharedRead.AuthorizeSharedTask(ctx, caller, grant, target, op)
+	}
+	if !ports.PermittedProjectEvidence(op) || !grant.Shared || !grant.Primary || grant.Root != target.TaskID {
 		return ports.TaskBinding{}, api(ports.ErrNotFound)
 	}
-	return a.SharedRead.AuthorizeSharedTask(ctx, caller, grant, target, op)
+	return a.AuthorizeTask(ports.WithProjectEvidence(ctx, caller, grant), caller, target, op)
 }
 
 func (a NativeProjectTasks) taskContext(ctx context.Context, c ports.Caller) (context.Context, error) {

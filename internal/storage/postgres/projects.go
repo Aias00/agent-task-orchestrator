@@ -50,6 +50,13 @@ func (s *Store) OpenProjects(ctx context.Context, readonly bool) (ports.ProjectR
 				return record.Error(ports.ErrForbidden)
 			}
 			return s.tx(ctx, !write, true, func(tx pgx.Tx) error {
+				var exists bool
+				if err := tx.QueryRow(ctx, "SELECT to_regclass('ato_collaboration.collab_meta') IS NOT NULL").Scan(&exists); err != nil {
+					return err
+				}
+				if !exists {
+					return record.Error(ports.ErrClusterSchemaMismatch)
+				}
 				if err := projectSearchPath(ctx, tx); err != nil {
 					return err
 				}
@@ -70,10 +77,13 @@ func (s *Store) MigrateProjects(ctx context.Context) error {
 			return err
 		}
 		if !exists {
-			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema); err != nil {
+			if err := execDDL(ctx, tx, "CREATE SCHEMA ato_collaboration", projectsql.Schema, projectsql.WorkbenchSchema); err != nil {
 				return err
 			}
 			return projectsql.Seed(ctx, projectTx{Tx: tx}, s.projectControl())
+		}
+		if err := projectsql.UpgradeWorkbench(ctx, projectTx{Tx: tx}, s.projectControl()); err != nil {
+			return err
 		}
 		return projectsql.ChangeMode(ctx, projectTx{Tx: tx}, s.projectControl(), ports.ProjectsActive, false)
 	})

@@ -24,7 +24,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
 )
 
-const browserCookie = "ato_task_session"
+const browserCookie = "ato_personal_session"
 const browserLifetime = 8 * time.Hour
 
 type browserSession struct {
@@ -139,7 +139,7 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 			if id := r.PostForm.Get("question_id"); contract.ValidID(id, "request") {
 				page.Question = ports.RequestID(id)
 			}
-			p, err := cfg.AuthenticateBearer("Bearer " + r.PostForm.Get("credential"))
+			p, err := b.authenticate(r.Context(), r.PostForm.Get("credential"))
 			if err != nil || !p.Personal || !p.HasScope(ports.OpTaskSurface) {
 				page.Message = "个人凭据无效。"
 				renderTaskPage(w, http.StatusUnauthorized, page)
@@ -159,7 +159,7 @@ func (b *taskBrowser) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.PostForm.Get("action") == "logout" {
 			b.remove(session)
-			http.SetCookie(w, &http.Cookie{Name: browserCookie, Path: presentation.TaskWebPrefix, MaxAge: -1,
+			http.SetCookie(w, &http.Cookie{Name: browserCookie, Path: "/", MaxAge: -1,
 				HttpOnly: true, Secure: strings.HasPrefix(origin[0], "https://"), SameSite: http.SameSiteLaxMode})
 			http.Redirect(w, r, presentation.TaskWebPath(page.ID), http.StatusSeeOther)
 			return
@@ -214,6 +214,15 @@ func (b *taskBrowser) mutate(ctx context.Context, w http.ResponseWriter, r *http
 			return
 		}
 		args["expected_binding"] = binding
+	case "accept":
+		op = ports.OpAccept
+		if note := r.PostForm.Get("evidence"); note != "" {
+			args["evidence"] = note
+		}
+		if product := r.PostForm.Get("product_id"); product != "" {
+			args["product_id"], args["run_id"] = product, r.PostForm.Get("run_id")
+			args["generation"], args["input_sha256"] = r.PostForm.Get("generation"), r.PostForm.Get("input_sha256")
+		}
 	case "input_add":
 		op = ports.OpInputAdd
 		args["text"] = r.PostForm.Get("text")
@@ -277,6 +286,9 @@ func (b *taskBrowser) principal(r *http.Request) (auth.Principal, ports.SHA256) 
 		contract.SHA256([]byte(p.Token)) != s.token {
 		return auth.Principal{}, key
 	}
+	if !b.activeSession(r.Context(), p) {
+		return auth.Principal{}, key
+	}
 	return p, key
 }
 
@@ -303,7 +315,7 @@ func (b *taskBrowser) login(w http.ResponseWriter, p auth.Principal, secure bool
 	}
 	expires := now.Add(browserLifetime)
 	b.sessions[contract.SHA256([]byte(value))] = browserSession{p.Name, contract.SHA256([]byte(p.Token)), expires}
-	http.SetCookie(w, &http.Cookie{Name: browserCookie, Value: value, Path: presentation.TaskWebPrefix, Expires: expires,
+	http.SetCookie(w, &http.Cookie{Name: browserCookie, Value: value, Path: "/", Expires: expires,
 		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
 	return true
 }

@@ -242,6 +242,10 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "migrate":
+		return migrateWorkbench(ctx, opts, argv[1:])
+	case "call":
+		return callWorkbench(ctx, opts, argv[1:])
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -388,6 +392,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
+	defer startWorkbenchWorker(ctx, opts.Gateway)()
 	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
 }
 
@@ -415,6 +420,7 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
+	defer startWorkbenchWorker(ctx, opts.Gateway)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}

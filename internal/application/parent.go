@@ -100,6 +100,9 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 		return ports.ControlReceipt{}, err
 	}
 	preflight := func(context.Context) error {
+		if ctl.Kind == ports.CommandAccept {
+			return parent.CheckAcceptanceBinding(p, ch, ctl.Acceptance, ctl.Note)
+		}
 		if expected := ctl.ExpectedResume; expected != nil && !parent.ResumeMatches(*expected, p.Epoch, ch) {
 			return api(ports.ErrStaleRequest)
 		}

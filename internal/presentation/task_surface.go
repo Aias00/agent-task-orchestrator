@@ -31,9 +31,23 @@ type TaskSurface struct {
 	Task    TaskSurfaceRow   `json:"task"`
 	Members []TaskSurfaceRow `json:"members,omitempty"`
 	Details *TaskDetails     `json:"details,omitempty"`
+	Edges   []TaskEdge       `json:"edges,omitempty"`
+}
+
+type TaskEdge struct {
+	From ports.TaskID `json:"from"`
+	To   ports.TaskID `json:"to"`
+}
+
+type SurfaceAcceptance struct {
+	Product    ports.ProductID  `json:"product_id"`
+	Run        ports.RunID      `json:"run_id"`
+	Generation ports.Generation `json:"generation"`
+	Input      ports.SHA256     `json:"input_sha256"`
 }
 
 type TaskSurfaceRow struct {
+	Acceptance  *SurfaceAcceptance  `json:"acceptance,omitempty"`
 	ID          ports.TaskID        `json:"task_id"`
 	Parent      *ports.TaskID       `json:"parent_task_id"`
 	Kind        ports.TaskKind      `json:"kind"`
@@ -175,6 +189,18 @@ func TaskSurfaceProjection(view ports.StatusView, inbox *ports.Page[ports.Questi
 			out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, member), inbox, false))
 		}
 		out.Members = append(out.Members, surfaceRow(MemberSurfaceView(*p, p.Final), inbox, false))
+		members := make(map[string]ports.TaskID, len(p.Children))
+		for _, child := range p.Children {
+			members[child.Task.ChildName] = child.Task.ID
+			out.Edges = append(out.Edges, TaskEdge{From: child.Task.ID, To: p.Final.Task.ID})
+		}
+		for _, child := range p.Definition.Children {
+			for _, dependency := range child.DependsOn {
+				if source, target := members[dependency], members[child.Name]; source != "" && target != "" {
+					out.Edges = append(out.Edges, TaskEdge{From: source, To: target})
+				}
+			}
+		}
 	}
 	return out
 }
@@ -205,6 +231,9 @@ func surfaceRow(view ports.StatusView, inbox *ports.Page[ports.Question], includ
 		if p := m.Artifact; p != nil && m.RunID != nil && p.RunID == *m.RunID && p.Generation == m.Generation &&
 			p.TaskID == b.ID && m.State != "invalidated" && m.State != "invalidating" && m.State != "resetting" {
 			out.Product = &TaskSurfaceProduct{ID: p.ProductID, Commit: p.Commit}
+			if m.Manifest != nil && contract.ValidSHA(m.Manifest.Digest) {
+				out.Acceptance = &SurfaceAcceptance{Product: p.ProductID, Run: p.RunID, Generation: m.Generation, Input: m.Manifest.Digest}
+			}
 		}
 	}
 	if inbox != nil && b.Kind != ports.ParentTask {

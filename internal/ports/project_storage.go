@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-const ProjectSchemaVersion = 1
+const ProjectSchemaVersion = 2
 
 type ProjectMode string
 
@@ -61,6 +61,8 @@ type ProjectReadTx interface {
 	Dispatch(DispatchID) (ProjectDispatchIntent, error)
 	ReadyDispatches(int) ([]DispatchID, error)
 	Now() (time.Time, error)
+	WorkbenchRecord(kind, scope, id string, revision Revision) (WorkbenchRecord, error)
+	WorkbenchRecords(kind, scope, after string, limit int) ([]WorkbenchRecord, error)
 }
 
 type PositionedIssueEvent struct {
@@ -84,5 +86,6 @@ type ProjectWriteTx interface {
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
 	InsertDispatch(ProjectDispatchIntent) error
+	PutWorkbenchRecord(record WorkbenchRecord, previous Revision) error
 	UpdateDispatch(ProjectDispatchIntent, int64) error
 }

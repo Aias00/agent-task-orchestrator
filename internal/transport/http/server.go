@@ -32,6 +32,9 @@ type Service struct {
 
 // NewHandler returns the authenticated HTTP handler including MCP when configured.
 func (s *Service) NewHandler() http.Handler {
+	if s.Gateway.Backend.Projects == nil {
+		s.Ops = catalog.WithoutWorkbench(s.Ops)
+	}
 	s.routes = catalog.RoutesFor(s.Ops)
 	var inner http.Handler = http.HandlerFunc(s.dispatch)
 	if s.MCPPath != "" {
@@ -40,6 +43,10 @@ func (s *Service) NewHandler() http.Handler {
 	api := &auth.Boundary{Config: s.Config, Handler: inner}
 	browser := taskBrowser{service: s, sessions: make(map[ports.SHA256]browserSession)}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Gateway.Backend.Projects != nil && (r.URL.Path == workbenchPath || strings.HasPrefix(r.URL.Path, workbenchPath+"/")) {
+			browser.serveWorkbench(w, r)
+			return
+		}
 		if s.Ops[ports.OpTaskSurface].Operation == ports.OpTaskSurface && strings.HasPrefix(r.URL.Path, presentation.TaskWebPrefix) {
 			browser.serve(w, r)
 			return
@@ -116,7 +123,8 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 	if r.Method == "GET" {
 		seen := map[string]bool{}
 		query := r.URL.Query()
-		if rt.Operation == ports.OpTaskSurface {
+		_, collaboration := catalog.WorkbenchFields[rt.Operation]
+		if rt.Operation == ports.OpTaskSurface || collaboration {
 			var err error
 			query, err = url.ParseQuery(r.URL.RawQuery)
 			if _, overridesTask := query["task_id"]; err != nil || overridesTask {
@@ -124,11 +132,11 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			}
 		}
 		for key, vals := range query {
-			if len(vals) != 1 || seen[key] {
+			if _, positional := vars[key]; len(vals) != 1 || seen[key] || collaboration && positional {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			seen[key] = true
-			if vals[0] == "true" || vals[0] == "false" {
+			if !collaboration && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]
