@@ -11,13 +11,55 @@
 
 合成回归覆盖 0 项通过时三 worker 的六轮可归属采样、失败传递范围、子项已有证据而最终待验、断联与旧运行证据、权限差异及 CLI、工作台和通知的投影一致性。版本差异测试在临时 Git 仓库比较两棵固定树。
 
+## 看懂父图的自动并发
+
+支持自动并发的 Go 版本沿用 `schema_version: 1`。在新父规格顶层显式写
+`"max_parallel": "auto"`。整数 1 至 16 继续使用原有调度顺序和并发上限，
+其中 1 串行，16 也属于数字模式。旧图沿用冻结值。配置数字时要用 JSON 整数，
+字符串 `"3"`、`"AUTO"` 和小数都会被拒绝。旧的整数读取器无法读入自动图，
+集群需要提交端、控制器和参与节点都支持此模式。用对应版本的本机或集群
+`validate` 核对 `max_parallel` 为 `"auto"` 且返回 `parallel_plan`。
+
+在[本机示例](../../../examples/parent-task.json)的同目录副本中把
+`"max_parallel": 3` 换成 `"max_parallel": "auto"`。让 `alpha`、`beta`、
+`gamma` 分别写各自的文件，`join` 只读 `alpha.txt` 并写 README，因此只声明
+`"depends_on": ["alpha"]`。如果还需要 `beta` 的内容，就把它也列为依赖。
+预检给出理论宽度 3 和建议值 2。假设子任务耗时相同且资源充足，先做
+`alpha` 和 `beta`，再做 `gamma` 和 `join`，两个名额就能在两轮完成。
+实际调度可以先安排三个独立子项，优先考虑关键路径长、影响下游多的候选。
+读写范围提示有助于错开共享文件的修改。拆得过细会增加工作树开销、重复检查
+和集成冲突的风险，重型检查可选较低的数字上限。
+
+在父任务普通状态和概览的 JSON 中查看 `summary.parallelism`。只有具备所有成员
+和最终验收状态权限、且自动图检查点完整时，才返回这组汇总。CLI 概览同步显示
+检查点估算。下表沿用示例图，假设 `alpha` 正在运行，`beta` 状态为 `unknown`，
+`gamma` 待调度，`join` 在等待 `alpha`。
+
+| 字段 | 此时的值和含义 |
+| --- | --- |
+| `width`、`recommended` | 理论宽度 3，等时模拟建议 2。两者只算子图，最终验收单列 |
+| `occupied`、`graph_limit` | 2 个名额已占用，图内上限为 3。状态待核实的启动仍占位。图内上限取理论宽度与 16 的较小值 |
+| `waiting_dependencies`、`dependency_unknown` | 1 个子项等待上游完成，0 个等待核实。上游已登记通过但缺少本轮核验时，后者会计入下游 |
+| `ready`、`capacity_limited`、`additional_upper_bound` | 1 个子项通过可核对的依赖门槛，0 个被已知容量挡住，从这组候选中最多再容纳 1 个。实际派发以调度器的确认和预留为准 |
+| `resource_status`、`unknown_signals` | 状态读取缺少可信实时资源观测，显示 `unknown`。有候选时按信号种类列出缺口。待调度项的 `last_node_capacity`、`last_node_unavailable` 记录上次预留遇到的节点问题 |
+| `final_gate` | `waiting_dependencies` 表示最终验收还在等子项。子项全部通过后，缺少本轮核验时显示 `dependency_unknown`。验收启动后占用一个图内名额 |
+
+个人行动来源失联时，成员可能显示为 `unknown`。占位和依赖等待仍按父图检查点
+计算。例如，检查点中等待输入或等待人工验收的成员占用 0 个名额，检查点中
+已登记为 `unknown` 的成员占用 1 个名额。
+
+本机按调度进程的 Go 运行时并行上限收紧名额。集群按执行节点的新鲜容量和
+已有预留计算余量。某节点已满时，其他节点的就绪项仍有机会补位。可信的
+工作树存储故障或执行器配额耗尽也会限制新预留。观测缺失或过期时，调度器
+沿用其余已知限制，由预留事务复核。资源下降时，已占位的任务继续按原流程收尾。
+
 ## 从概览核对交接
 
 先运行 `ato status "$PARENT_ID" --overview` 查看人读摘要。需要结构化字段时，用已有权限读取 `GET /api/v1/tasks/{parent_id}?overview=true`。普通状态去掉 `overview`，其中的 `acceptance_detail` 用于交叉核对。两次读取得到的任务来源、父任务、`control_epoch`、状态或 STOP 标志不一致时，重新读取。控制代次相同仍须核对成员的 `task_id`、`run_id`、`generation` 和 `product_id`。
 
 | 概览字段 | 怎样解读 |
 | --- | --- |
-| `graph_capacity.occupied / max_parallel` | 检查点上占用的图内名额，含仍占位的 `unknown`、`resetting` 和最终验收。图不完整时省略。执行节点的可用名额另查 |
+| `graph_capacity.occupied / max_parallel` | 检查点上占用的图内名额，含仍占位的 `unknown`、`resetting` 和最终验收。自动模式分母取 `graph_limit`，数字模式分母取原设置值。图不完整时省略。执行节点的可用名额另查 |
 | `children[].handoff.wait` | `review` 等审阅，`waiting_parent_checkpoint_registration` 等父登记，`input_pending` 缺少最新材料覆盖。`graph_capacity`、`node_capacity` 和 `node_unavailable` 区分图内名额与节点问题。`observation_unknown` 表示缺少可信观测 |
 | `handoff.stage / child_process / observed_at` | 只取本次运行和代次的活动采样。处于审阅阶段也可能缺少进程证据 |
 | `handoff.pins[]` | 按实际整合顺序列出有权读取的直接输入。`matched` 表示与本检查点的上游版本匹配。`changed` 或 `unknown` 时不沿用旧提交。继续从提供者反查祖先材料 |

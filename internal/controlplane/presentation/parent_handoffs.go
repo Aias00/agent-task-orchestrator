@@ -84,7 +84,12 @@ func (o *ParentOverview) ApplyHandoffs(p ports.ParentSnapshot, allowed func(port
 	can := func(op ports.Operation, id ports.TaskID) bool {
 		return id != "" && allowed(ports.ActionHint{Operation: op, Target: ports.TaskTarget{TaskID: id}})
 	}
-	if count, complete := parent.CheckpointSlots(p); complete {
+	if p.Definition.AutoParallel {
+		if o.Summary != nil && o.Summary.Parallelism != nil {
+			v := o.Summary.Parallelism
+			o.Capacity = &GraphCapacity{Occupied: v.Occupied, Limit: v.GraphLimit}
+		}
+	} else if count, complete := parent.CheckpointSlots(p); complete {
 		o.Capacity = &GraphCapacity{Occupied: count, Limit: p.Definition.MaxParallel}
 	}
 	rows := make(map[ports.TaskID]*MemberOverview, len(o.Children)+1)
@@ -144,7 +149,7 @@ func (o *ParentOverview) ApplyHandoffs(p ports.ParentSnapshot, allowed func(port
 		if sample, ok := stages[id]; ok && child.RunID != nil && sample.Run == *child.RunID && sample.Generation == child.Generation {
 			h.Stage, h.Process, h.ObservedAt = sample.Stage, sample.ChildProcess, &sample.ObservedAt
 		}
-		h.Wait = o.handoffWait(*row, child)
+		h.Wait = o.handoffWait(*row, child, p)
 		if product := checkpointProduct(child); product != nil && contract.ValidOID(product.Tree) {
 			h.Tree = product.Tree
 		}
@@ -178,7 +183,7 @@ func (o *ParentOverview) ApplyHandoffs(p ports.ParentSnapshot, allowed func(port
 	}
 }
 
-func (o *ParentOverview) handoffWait(row MemberOverview, child ports.ChildSnapshot) string {
+func (o *ParentOverview) handoffWait(row MemberOverview, child ports.ChildSnapshot, p ports.ParentSnapshot) string {
 	switch {
 	case o.StopRequested:
 		return "stopped"
@@ -192,6 +197,8 @@ func (o *ParentOverview) handoffWait(row MemberOverview, child ports.ChildSnapsh
 		return "review"
 	case row.Status == "running" && row.Handoff.Process != "running":
 		return "observation_unknown"
+	case o.Summary != nil && o.Summary.Parallelism != nil && parallelGate(p, child) == "dependency_unknown":
+		return "dependency_unknown"
 	case row.Category == "waiting_dependencies":
 		return "dependencies"
 	case row.Reason == string(ports.ErrNodeCapacity):

@@ -30,7 +30,9 @@ both `repo` fields. A standalone task uses the existing single-worker spec.
   `reviewer` and `guardrails`.
 - Give each of the 1–64 children a unique `child_key`, lists of sibling keys in
   `depends_on`, a `worker_contract`, and optionally a `reviewer`. The graph
-  must be acyclic. `max_parallel` is an integer from 1 through 16.
+  must be acyclic. Set the parent's `max_parallel` to an integer from 1 through
+  16 for a fixed ceiling or to the exact JSON string `"auto"` for adaptive
+  scheduling.
 - A child can declare `deliverables` as a list of interface or artifact IDs.
   A consumer can declare `consumes` as a list of objects such as
   `{"child_key":"generate","deliverable":"api_schema"}`. Each list allows up to
@@ -83,6 +85,99 @@ array identifies the `provider_child_key`, `consumer_child_key`, `deliverable`,
   The authority accepts the graph with a hint to complete or correct the declaration.
 - `coarse` identifies a direct `depends_on` edge without a matching `consumes`
   entry. The edge is valid and its `deliverable` is `null`.
+
+## Automatic parallelism
+
+Use schema version 1 with Go builds that support automatic parallelism.
+Check the submitting client and controller with `validate`. For a cluster,
+upgrade every participating node before submitting an auto graph. The validation
+response for a supported auto spec includes `"max_parallel":"auto"` and
+`parallel_plan`. Older integer-only readers reject the frozen auto value.
+Existing parents keep their frozen mode. Numeric `1` serializes new child
+work and numeric `16` keeps the fixed scheduler and its original ceiling.
+Only the parent accepts this setting. Quoted numbers and `"AUTO"` fail validation.
+
+To try the [local example](../examples/parent-task.json), change just the
+top-level field in a copy alongside the original, then validate the copy.
+
+```json
+{ "max_parallel": "auto" }
+```
+
+The example starts with three independent files. Give each of `alpha`,
+`beta` and `gamma` a separate writer. Keep `join.depends_on` equal to
+`["alpha"]` because the README needs only that file. A dependency on all
+three would hold the join until the slowest file finished. Keep genuine
+prerequisites explicit. Independent worktrees can still conflict at merge
+time. Shared writes, undeclared paths and duplicated full-suite checks can
+increase integration and resource costs.
+
+For this graph, `parallel_plan.width` is 3 and `recommended` is 2. The
+simulator can finish in two equal-duration rounds with two slots, first
+`alpha` and `beta`, then `gamma` and `join`. The recommendation assumes
+no contention. At runtime the scheduler can admit all three roots. It favors
+long dependency chains, then larger downstream sets, with frozen order for
+ties. Declared path overlaps influence priority. Each reservation triggers a
+fresh capacity check. Automatic scheduling respects the smaller of the DAG
+width and 16. The final verifier runs separately after all child products
+have been rechecked.
+
+### Read the checkpoint
+
+Both parent status and overview expose `summary.parallelism` in the JSON
+envelope's `data`. The CLI overview includes the same estimate. This field
+requires a complete visible auto graph, including the verifier. Numeric and
+older graphs omit it. A possible checkpoint for the example has `alpha`
+running, `beta` in `unknown`, `gamma` pending and `join` waiting for `alpha`.
+
+```json
+{
+  "mode": "auto",
+  "source": "checkpoint_estimate",
+  "width": 3,
+  "recommended": 2,
+  "graph_limit": 3,
+  "occupied": 2,
+  "waiting_dependencies": 1,
+  "dependency_unknown": 0,
+  "ready": 1,
+  "capacity_limited": 0,
+  "additional_upper_bound": 1,
+  "resource_status": "unknown",
+  "unknown_signals": ["load", "runtime_parallelism", "worker_quota", "worktree_storage"],
+  "final_gate": "waiting_dependencies"
+}
+```
+
+- `occupied` uses the graph's reservation count. It includes uncertain
+  launches, cleanup that still holds a slot and the final verifier. The
+  overview reports the same numerator and effective graph ceiling in
+  `graph_capacity.occupied` and `graph_capacity.max_parallel`. A lost action
+  source can make a member display `unknown`. The checkpoint still determines
+  slot use and dependency waits. For example, a member waiting for input holds
+  zero slots, while a member recorded as `unknown` holds one.
+- `waiting_dependencies` counts pending children with a known unfinished
+  prerequisite. A saved pass or matching pin still needs a current upstream
+  observation. `dependency_unknown` counts candidates awaiting that evidence.
+  `final_gate` reports the verifier's dependency wait separately.
+- `ready` counts candidates that clear the observable dependency gate,
+  including candidates with zero remaining slots. `capacity_limited` counts
+  those already excluded by a known bound. `additional_upper_bound` applies
+  only to this ready set. In the example, one more child could fit the graph.
+  The scheduler must still verify placement and reserve a slot before launch.
+- `resource_status` is `unknown` on a checkpoint read. `unknown_signals` lists
+  missing observations for candidates. `last_node_capacity` and
+  `last_node_unavailable` count recorded placement errors on those candidates.
+  Confirm actual starts from member status and run bindings.
+
+The local scheduler uses its own Go runtime limit. In a cluster, a current
+node inventory accounts for existing reservations, including work on other
+graphs. A full site can delay its candidates while another site proceeds.
+Fresh storage failures or a confirmed worker quota can also restrict starts.
+With missing or stale samples the scheduler uses the remaining known bounds
+and rechecks admission on reservation. Reducing capacity preserves existing
+reservations. Choose a fixed integer when heavy checks or shared write paths
+require a predictable lower ceiling.
 
 ## Observe and control
 

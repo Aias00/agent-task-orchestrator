@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
@@ -42,19 +42,21 @@ func (g *Gateway) taskSurface(ctx context.Context, caller ports.Caller, args map
 	}
 	allowed := g.parentAllowed(ctx, caller)
 	var personal *presentation.ParentPersonalActions
+	var summary *presentation.ParentSummary
 	var visibleOnly bool
 	if view.Parent != nil {
 		p := presentation.VisibleParent(*view.Parent, allowed)
 		visibleOnly = len(p.Children) != len(view.Parent.Children)
 		page := g.parentActions(ctx, caller, p.Task.ID)
 		personal = presentation.PersonalActions(p, page, allowed)
-		p = presentation.ParentSourceStatus(p, page)
-		view.Parent = &p
+		overview, display := presentation.OverviewWithSourcesAt(p, page, allowed, time.Now())
+		summary = overview.Summary
+		view.Parent = &display
 	}
 	out := presentation.TaskSurfaceProjection(view, inbox, details)
 	if view.Parent != nil {
 		out.AcceptanceProgress.VisibleOnly = visibleOnly
-		out.Summary = presentation.OverviewAt(*view.Parent, allowed, time.Now()).Summary
+		out.Summary = summary
 		out.Personal = personal
 		out.AcceptanceDetail = presentation.AcceptanceDetail(*view.Parent, allowed)
 	}

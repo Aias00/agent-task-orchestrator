@@ -73,6 +73,15 @@ func Overview(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool) 
 }
 
 func OverviewAt(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool, now time.Time) ParentOverview {
+	out, _ := OverviewWithSourcesAt(parent, nil, allowed, now)
+	return out
+}
+
+// OverviewWithSourcesAt returns the overview and the member states to display
+// for the same authorized checkpoint. A missing action source can make a row
+// unknown, but only the checkpoint determines reservations and dependency gates.
+func OverviewWithSourcesAt(checkpoint ports.ParentSnapshot, page *ports.ActionItemsPage, allowed func(ports.ActionHint) bool, now time.Time) (ParentOverview, ports.ParentSnapshot) {
+	parent := ParentSourceStatus(checkpoint, page)
 	out := ParentOverview{
 		TaskID: parent.Task.ID, ControlEpoch: parent.Epoch, Status: coalesce(string(parent.Status), "unknown"),
 		Reason: checkpointCode(stringField(parent.Document, "reason")), StopRequested: parent.Stop,
@@ -110,7 +119,8 @@ func OverviewAt(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool
 		out.FinalAcceptance = &final
 	}
 	out.Summary = parentSummary(parent, out, allowed, now)
-	return out
+	out.Summary.Parallelism = parentParallelism(checkpoint, allowed, now)
+	return out, parent
 }
 
 func overviewIdentity(child ports.ChildSnapshot) OverviewMemberStatus {
