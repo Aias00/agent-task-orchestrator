@@ -68,7 +68,10 @@ func classifyWorker(w ports.WorkerResult, runErr error, launched bool) workerDec
 		}
 		return d
 	}
-	if !launched && slices.Contains([]ports.ErrorCode{"EXECUTABLE_UNAVAILABLE", "SANDBOX_UNAVAILABLE", ports.ErrCodexAppUnsupported, ports.ErrUnsupportedCapability}, code) {
+	if !launched && slices.Contains([]ports.ErrorCode{
+		ports.ErrProviderExecutableMismatch, ports.ErrProviderProbeFailed, ports.ErrProviderProbeTimeout,
+		"EXECUTABLE_UNAVAILABLE", "SANDBOX_UNAVAILABLE", ports.ErrCodexAppUnsupported, ports.ErrUnsupportedCapability,
+	}, code) {
 		return workerDecision{reason: code, effect: ports.EffectNotIssued}
 	}
 	if runErr == nil && w.Reported && slices.Contains([]ports.WorkerStatus{ports.WorkerCompleted, ports.WorkerBlocked, ports.WorkerNeedsInput, ports.WorkerFailed}, w.Status) {
@@ -292,7 +295,7 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 		f = *d.evidence
 	}
 	if d.effect == ports.EffectNotIssued {
-		f.Execution, f.SideEffects = "none", "none"
+		f.Phase, f.Execution, f.SideEffects = "pre_execution", "none", "none"
 	}
 	if d.reason == "AUTH_BLOCKED" && result.AuthWitness != nil {
 		f.Source, f.Category = *result.AuthWitness, "auth"
@@ -316,6 +319,10 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 			binding = result.FailureBinding
 		}
 	}
+	detail := ""
+	if r.agent.Kind == ports.ProviderCursor && d.effect == ports.EffectNotIssued {
+		detail = r.text(result.NextStep, 2000)
+	}
 	return r.event(ctx, "worker_failure_evidence", struct {
 		failureEvidence
 		Provider    ports.ProviderKind    `json:"provider"`
@@ -324,9 +331,10 @@ func (r *execution) workerFailure(ctx context.Context, d workerDecision, result 
 		Attempt     ports.Attempt         `json:"attempt"`
 		Dispatch    ports.EventID         `json:"dispatch_id"`
 		SafeToRetry bool                  `json:"safe_to_retry"`
+		Detail      string                `json:"detail,omitempty"`
 		Cause       ports.FailureCause    `json:"failure_cause,omitempty"`
 		Binding     ports.SHA256          `json:"failure_binding_sha256,omitempty"`
-	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, cause, binding})
+	}{f, r.agent.Kind, r.agent.Transport, fingerprint, r.binding.Attempt, intent.Ref.ID, d.retry, detail, cause, binding})
 }
 
 func (r *execution) resolveWorker(ctx context.Context, intent ports.DispatchIntent, state ports.EffectState, reason *ports.ErrorCode) error {

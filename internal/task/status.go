@@ -296,7 +296,7 @@ func reasonCategory(code string) string {
 	case oneOf(code, "INVALID_PROTOCOL", "SESSION_MISMATCH", "DSH_INVALID_FINAL_RESULT", "DSH_NOT_COMPLETED", "ACPX_BRIDGE_FAILED",
 		"ACPX_PROTOCOL_ERROR", "UNSUPPORTED_PROTOCOL", "NODE_PROTOCOL_ERROR", "NODE_IDENTITY_MISMATCH") || strings.HasPrefix(code, "DSH_INVALID_"):
 		return "protocol"
-	case code == "EXECUTABLE_UNAVAILABLE":
+	case oneOf(code, "EXECUTABLE_UNAVAILABLE", string(ports.ErrProviderExecutableMismatch), string(ports.ErrProviderProbeFailed)):
 		return "executable"
 	case oneOf(code, "UNSUPPORTED_CAPABILITY", "SANDBOX_UNAVAILABLE"):
 		return "capability"

@@ -578,7 +578,11 @@ func (r *execution) drive(ctx context.Context) error {
 				continue
 			}
 			if decision.reason != "" {
-				return r.block(ctx, decision.reason, "Inspect the worker dispatch and failure evidence.")
+				next := "Inspect the worker dispatch and failure evidence."
+				if r.agent.Kind == ports.ProviderCursor && decision.effect == ports.EffectNotIssued && w.NextStep != "" {
+					next = r.text(w.NextStep, 2000)
+				}
+				return r.block(ctx, decision.reason, next)
 			}
 			failedTransport = 0
 			switch w.Status {

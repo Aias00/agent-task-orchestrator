@@ -31,12 +31,19 @@ func cursorWorkerSpec(worker map[string]any) {
 }
 
 func TestProviderMigrationCursorTaskOutcomes(t *testing.T) {
-	for _, mode := range []string{"answer", "malformed", "nonzero", "auth", "quota", "missing"} {
+	for _, mode := range []string{"answer", "malformed", "nonzero", "auth", "quota", "missing", "mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newReviewRegression(t, nil, nil, cursorWorkerSpec)
 			binary := filepath.Join(r.root, "cursor-agent")
 			if mode != "missing" {
-				must(t, os.WriteFile(binary, nil, 0700))
+				help := "Start the Cursor Agent\n--print --output-format stream-json --workspace --sandbox --mode --trust --force"
+				target := binary
+				if mode == "mismatch" {
+					help = "Grok Build TUI"
+					target = filepath.Join(r.root, "agent-host")
+					must(t, os.Symlink(target, binary))
+				}
+				must(t, os.WriteFile(target, []byte("#!/bin/sh\nprintf '%s\\n' '"+help+"'\n"), 0700))
 			}
 			executor := platform.Executor{}
 			r.process.children = platform.Inspector{}
@@ -82,11 +89,22 @@ func TestProviderMigrationCursorTaskOutcomes(t *testing.T) {
 				return executor.Run(r.ctx, cmd, hooks)
 			}}}
 			expected := map[string]ports.ErrorCode{"malformed": ports.ErrExecutionUnknown, "nonzero": ports.ErrExecutionUnknown, "auth": "AUTH_BLOCKED",
-				"quota": ports.ErrExecutionUnknown, "missing": "EXECUTABLE_UNAVAILABLE"}
+				"quota": ports.ErrExecutionUnknown, "missing": "EXECUTABLE_UNAVAILABLE", "mismatch": ports.ErrProviderExecutableMismatch}
 			if mode != "answer" {
 				r.run(t, "blocked", expected[mode])
+				if mode == "mismatch" {
+					status := r.gw.Call(r.ctx, auth.LocalCaller(), ports.OpStatus, map[string]any{"task_id": string(taskOne)})
+					requireReply(t, status, "")
+					doc := decode[struct {
+						Reason   ports.ErrorCode `json:"reason"`
+						NextStep string          `json:"next_step"`
+					}](t, status.Data)
+					if doc.Reason != ports.ErrProviderExecutableMismatch || !strings.Contains(doc.NextStep, "ATO_CURSOR_BIN") {
+						t.Fatalf("missing actionable status: %+v", doc)
+					}
+				}
 				want := 1
-				if mode == "missing" {
+				if mode == "missing" || mode == "mismatch" {
 					want = 0
 				}
 				row, err := r.store.Run(r.ctx, r.prep.RunID)

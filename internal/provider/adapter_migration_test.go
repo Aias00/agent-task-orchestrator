@@ -34,7 +34,9 @@ func batchAdapter(t *testing.T, kind ports.ProviderKind, stdout, stderr string, 
 		code = processError
 	}
 	s := &batchSandboxFixture{process: ports.ProcessResult{Stdout: []byte(stdout), Stderr: []byte(stderr), ExitCode: &exit, Code: code, Cleanup: ports.ProcessExited}}
-	return Adapter{Exec: recordedExec{}, Sandbox: s, Config: Config{Env: []string{"HOME=" + t.TempDir()}, Executables: map[ports.ProviderKind]string{kind: fixtureExecutable(t)}}}, s
+	return Adapter{Exec: recordedExec{run: func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error) {
+		return successfulCursorHelp(cursorHelpFixture), nil
+	}}, Sandbox: s, Config: Config{Env: []string{"HOME=" + t.TempDir()}, Executables: map[ports.ProviderKind]string{kind: fixtureExecutable(t)}}}, s
 }
 
 func TestPiBatchLifecycle(t *testing.T) {

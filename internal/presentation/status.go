@@ -34,6 +34,12 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		"checks":      checkSummaries(view.Checks),
 		"review":      reviewSummary(view.Review),
 	}
+	if facts.Task.State == "blocked" && !facts.Stop {
+		switch explanation.Reason {
+		case string(ports.ErrProviderExecutableMismatch), string(ports.ErrProviderProbeFailed), string(ports.ErrProviderProbeTimeout):
+			doc["next_step"] = "Run ato agent doctor on the execution host. Correct PATH or set ATO_CURSOR_BIN to the Cursor CLI."
+		}
+	}
 	if view.Execution.HostCheck != nil {
 		doc["host_check_execution"] = view.Execution.HostCheck
 	}

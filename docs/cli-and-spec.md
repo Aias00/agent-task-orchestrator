@@ -147,8 +147,15 @@ The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.m
 Cursor is supported only as a worker (`"agent": {"kind": "cursor"}`), with no
 Cursor coordinator/controller or reviewer. Executable lookup uses `ATO_CURSOR_BIN`,
 then `CTASK_CURSOR_BIN`, then `cursor-agent` on PATH or in the managed CLI directory;
-it does not select a generic `agent` binary or shell alias. Set
-`ATO_SUBMISSION_KIND=cursor` for Cursor submissions to suppress ambient Codex origin IDs.
+it does not select a generic `agent` binary or shell alias. The worker and
+`ato agent doctor` check Cursor identity and batch support using `--help`. If the
+resolved executable identifies another provider, the task blocks before prompt
+delivery with `PROVIDER_EXECUTABLE_MISMATCH`. Correct PATH on the execution host
+or set `ATO_CURSOR_BIN` to the Cursor CLI. Unavailable executables report
+`EXECUTABLE_UNAVAILABLE`. Unverified or timed-out probes report
+`PROVIDER_PROBE_FAILED` or `PROVIDER_PROBE_TIMEOUT`.
+
+Set `ATO_SUBMISSION_KIND=cursor` for Cursor submissions to suppress ambient Codex origin IDs.
 Optional model names support parameter lists, for example
 `claude-opus-4-8[context=1m,effort=high,fast=false]` (maximum 256 characters,
 no whitespace, quotes, control characters, or leading `-`).

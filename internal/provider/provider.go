@@ -388,7 +388,13 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 		return a.runDSH(ctx, req)
 	}
 	exe := a.ResolveExecutable(req.Agent.Kind)
-	if exe == "" {
+	if req.Agent.Kind == ports.ProviderCursor {
+		if code, detail := a.cursorPreflight(ctx, exe); code != ok {
+			out := workerFailure(ports.WorkerBlocked, code, detail, nil)
+			out.NextStep = detail
+			return out, nil
+		}
+	} else if exe == "" {
 		return workerFailure(ports.WorkerBlocked, noExecutable, "Worker executable is unavailable.", nil), nil
 	}
 	if req.Agent.Kind == ports.ProviderCodex {

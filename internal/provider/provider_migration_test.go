@@ -326,7 +326,6 @@ func TestProviderMigrationCursorProcessGroup(t *testing.T) {
 				defer deadlineCancel()
 			}
 			a, _ := batchAdapter(t, ports.ProviderCursor, "", "", 0)
-			a.Exec = executor
 			a.Sandbox = migrationSandbox{runWithHooks: func(_ ports.SandboxRequest, cmd ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 				cmd.Argv = []string{"/bin/sh", "-c", `trap '' TERM; /bin/sleep 20 & pid=$!; printf '%s\n' "$pid" > ready; wait "$pid"`}
 				return executor.Run(ctx, cmd, hooks)
@@ -379,11 +378,14 @@ func TestProviderMigrationCursorExecutableAndDoctor(t *testing.T) {
 	probes := 0
 	a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		probes++
+		if slices.Equal(cmd.Argv, []string{current, "--help"}) {
+			return successfulCursorHelp(cursorHelpFixture), nil
+		}
 		if cmd.Role != ports.ProcessProbe || !slices.Equal(cmd.Argv, []string{current, "--version"}) {
 			t.Fatalf("unexpected version command: %+v", cmd)
 		}
 		exit := 0
-		return ports.ProcessResult{Code: ok, ExitCode: &exit, Cleanup: ports.ProcessExited, Stdout: []byte("cursor-fixture 1.0\n")}, nil
+		return ports.ProcessResult{Code: ok, ExitCode: &exit, Cleanup: ports.ProcessExited, Stdout: []byte("2026.12.10-012abcd\n")}, nil
 	}}
 	a.Sandbox = migrationSandbox{diagnose: func(req ports.SandboxRequest) ports.CapabilityDiagnostic {
 		available := req.Provider == ports.ProviderCursor && req.Role == ports.ProcessWorker
@@ -413,11 +415,11 @@ func TestProviderMigrationCursorExecutableAndDoctor(t *testing.T) {
 			cursor++
 			if entry.Declaration.Role != ports.ProcessWorker || entry.Declaration.Protocol != "batch" ||
 				entry.Installed == nil || *entry.Installed != configured || entry.Available == nil || *entry.Available != configured ||
-				configured && (entry.Version == nil || *entry.Version != "cursor-fixture 1.0" || entry.Path == nil || *entry.Path != current) {
+				configured && (entry.Version == nil || *entry.Version != "2026.12.10-012abcd" || entry.Path == nil || *entry.Path != current) {
 				t.Fatalf("Cursor diagnostic: %+v", entry)
 			}
 		}
-		if cursor != 1 || probes != 1 || !pi || len(reviewers) != 4 || !reviewers[ports.ProviderCodex] || !reviewers[ports.ProviderClaude] ||
+		if cursor != 1 || probes != 2 || !pi || len(reviewers) != 4 || !reviewers[ports.ProviderCodex] || !reviewers[ports.ProviderClaude] ||
 			!reviewers[ports.ProviderAGY] || !reviewers[ports.ProviderACPX] {
 			t.Fatalf("declarations: %v, Cursor=%d, probes=%d, Pi=%v", reviewers, cursor, probes, pi)
 		}

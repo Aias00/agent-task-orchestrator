@@ -25,10 +25,10 @@ var declarations = []ports.CapabilityDeclaration{
 }
 
 func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.DoctorReport, error) {
-	return a.diagnose(ctx, req, declarations)
+	return a.diagnose(ctx, req, declarations, true)
 }
 
-func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration) (ports.DoctorReport, error) {
+func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected []ports.CapabilityDeclaration, probeIdentity bool) (ports.DoctorReport, error) {
 	out := ports.DoctorReport{Declarations: append([]ports.CapabilityDeclaration(nil), selected...),
 		Diagnostics: []ports.CapabilityDiagnostic{}, Witnesses: []ports.CapabilityWitness{}}
 	versions := map[string]*string{}
@@ -83,6 +83,14 @@ func (a Adapter) diagnose(ctx context.Context, req ports.DoctorRequest, selected
 		}
 		installed := exe != ""
 		report.Installed = &installed
+		if d.Provider == ports.ProviderCursor && probeIdentity {
+			if code, detail := a.cursorPreflight(ctx, exe); code != ok {
+				available := false
+				report.Available, report.Reason, report.Detail = &available, &code, detail
+				out.Diagnostics = append(out.Diagnostics, report)
+				continue
+			}
+		}
 		if !installed {
 			reason := noExecutable
 			if d.Provider == ports.ProviderACPX || d.Provider == ports.ProviderDSH {
@@ -247,7 +255,7 @@ func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, v
 			if verified[decl] {
 				return nil
 			}
-			report, err := a.diagnose(ctx, ports.DoctorRequest{}, []ports.CapabilityDeclaration{decl})
+			report, err := a.diagnose(ctx, ports.DoctorRequest{}, []ports.CapabilityDeclaration{decl}, false)
 			if err != nil {
 				return err
 			}
