@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -147,21 +148,54 @@ func fixtureExecutable(t *testing.T) string {
 	return file
 }
 
+func fixtureWorkerCodexHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	doc := `[mcp_servers."present"]
+command = 'synthetic-mcp'
+[mcp_servers."present".env]
+TEST_TOKEN = "synthetic-config-token"
+
+[mcp_servers.inline-example.env]
+TEST_TOKEN = "synthetic-config-token"
+
+[unrelated]
+example = '''
+[mcp_servers.missing]
+'''
+`
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
 func TestCodexBatchUsesFrozenRoleAndFlags(t *testing.T) {
 	req := workerRequest(t, ports.ProviderCodex, ports.WorkerBatch)
 	req.ControllerArgs = []string{"-c", `model="synthetic-selected"`, "-c", `approval_policy="always"`, "-c", `mcp_servers.fake.enabled=true`}
 	var calls int
 	a := Adapter{Config: Config{Env: []string{"SECRET_NAME=synthetic-secret"}, TransportCredentialNames: []string{"SECRET_NAME"},
-		Executables:      map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)},
-		CodexDisabledMCP: []string{"present", "missing"}, CodexConfiguredMCP: map[string]bool{"present": true}}}
+		Executables:       map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)},
+		CodexHome:         fixtureWorkerCodexHome(t),
+		CodexDisabledMCP:  []string{"present", "missing", "inline-example", "injected.enabled"},
+		CodexLocalSockets: []string{}}}
+	network := false
+	req.Sandbox.NetworkAccess = &network
+	modelFlag := `model="synthetic-selected"`
 	a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
 		calls++
 		flags := strings.Join(cmd.Argv, " ")
 		if cmd.Role != ports.ProcessWorker || !cmd.NewSession || string(cmd.Stdin) != req.Prompt ||
 			!strings.Contains(flags, "--sandbox workspace-write") || !strings.Contains(flags, `approval_policy="never"`) ||
-			!strings.Contains(flags, `model="synthetic-selected"`) || !strings.Contains(flags, "mcp_servers.present.enabled=false") ||
-			strings.Contains(flags, "missing") || strings.Contains(flags, "fake") || strings.Contains(strings.Join(cmd.Env, " "), "synthetic-secret") {
+			!strings.Contains(flags, modelFlag) || !strings.Contains(flags, "mcp_servers.present.enabled=false") ||
+			!strings.Contains(flags, "mcp_servers.inline-example.enabled=false") ||
+			!strings.Contains(flags, "sandbox_workspace_write.network_access=false") || strings.Contains(flags, "--strict-config") ||
+			strings.Contains(flags, "missing") || strings.Contains(flags, "fake") || strings.Contains(flags, "injected") ||
+			strings.Contains(flags, "synthetic-config-token") || strings.Contains(strings.Join(cmd.Env, " "), "synthetic-secret") {
 			t.Fatalf("incorrect frozen execution: %+v", cmd)
+		}
+		if modelFlag != `model="synthetic-selected"` && slices.Contains(cmd.Argv, `model="synthetic-selected"`) {
+			t.Fatalf("controller selection leaked through: %q", cmd.Argv)
 		}
 		if err := os.WriteFile(cmd.Argv[slices.Index(cmd.Argv, "-o")+1], []byte(completed), 0600); err != nil {
 			t.Fatal(err)
@@ -173,17 +207,29 @@ func TestCodexBatchUsesFrozenRoleAndFlags(t *testing.T) {
 	if err != nil || result.Status != ports.WorkerCompleted || !result.Reported || calls != 1 {
 		t.Fatalf("worker result: %+v (%v), calls=%d", result, err, calls)
 	}
+	a.Config.CodexDefaultModel = "host-model"
+	modelFlag = "--model host-model"
+	if result, err = a.RunWorker(t.Context(), req); err != nil || result.Status != ports.WorkerCompleted || calls != 2 {
+		t.Fatalf("worker did not apply the host model: %+v (%v)", result, err)
+	}
+	explicit := "explicit-model"
+	req.Agent.Model, req.Dispatch.Worker.Model = &explicit, &explicit
+	modelFlag = "--model explicit-model"
+	if result, err = a.RunWorker(t.Context(), req); err != nil || result.Status != ports.WorkerCompleted || calls != 3 {
+		t.Fatalf("worker did not preserve the explicit model: %+v (%v)", result, err)
+	}
 	req.Prompt += "modified"
-	if _, err = a.RunWorker(context.Background(), req); err == nil || calls != 1 {
+	if _, err = a.RunWorker(context.Background(), req); err == nil || calls != 3 {
 		t.Fatal("unbound prompt reached a provider")
 	}
 }
 
 type appChild struct {
 	ports.ChildProcess
-	work   string
-	stdout *bytes.Buffer
-	writes []string
+	work         string
+	stdout       *bytes.Buffer
+	writes       []string
+	threadParams object
 }
 
 func (c *appChild) Group() ports.ProcessGroup {
@@ -203,6 +249,7 @@ func (c *appChild) Write(_ context.Context, data []byte) error {
 		replies = []any{map[string]any{"id": row["id"], "result": map[string]string{
 			"codexHome": "/synthetic/home", "platformFamily": "unix", "platformOs": "synthetic", "userAgent": "fixture"}}}
 	case "thread/start":
+		c.threadParams = field[object](row, "params")
 		replies = []any{map[string]any{"id": row["id"], "result": map[string]any{"cwd": c.work, "approvalPolicy": "never",
 			"sandbox": map[string]string{"type": "workspaceWrite"}, "thread": map[string]string{"id": "thread-native"}}}}
 	case "turn/start":
@@ -260,21 +307,43 @@ func TestAppServerTerminalBeforeReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := &appChild{work: work, stdout: &bytes.Buffer{}}
+	req.ControllerArgs = []string{"-c", `model="controller-model"`, "-c", `model_reasoning_effort="high"`}
 	var events []ports.ProviderEvent
 	req.Hooks.Event = func(_ context.Context, event ports.ProviderEvent) error {
 		events = append(events, event)
 		return nil
 	}
+	var shortTmp string
 	a := Adapter{Exec: recordedExec{start: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ChildProcess, error) {
-		if !slices.Equal(cmd.Argv[1:], []string{"app-server", "--listen", "stdio://"}) {
+		if cmd.Argv[1] != "app-server" || !slices.Equal(cmd.Argv[len(cmd.Argv)-2:], []string{"--listen", "stdio://"}) ||
+			!slices.Contains(cmd.Argv, "mcp_servers.present.enabled=false") || strings.Contains(strings.Join(cmd.Argv, " "), "synthetic-config-token") {
 			t.Fatalf("unexpected transport argv: %v", cmd.Argv)
 		}
+		if runtime.GOOS == "darwin" {
+			shortTmp = envValue(cmd.Env, "TMPDIR")
+			if !strings.HasPrefix(shortTmp, "/private/tmp/ato-w-") || !slices.Contains(cmd.Argv, "--strict-config") ||
+				!slices.Contains(cmd.Argv, "sandbox_workspace_write.network_access=true") ||
+				!slices.Contains(cmd.Argv, `shell_environment_policy.set.GOCACHE="`+filepath.Join(shortTmp, "go-build")+`"`) {
+				t.Fatalf("native worker did not receive the local proxy settings: %v", cmd.Argv)
+			}
+		} else if slices.Contains(cmd.Argv, "--strict-config") {
+			t.Fatal("macOS socket settings were applied on another OS")
+		}
 		return child, nil
-	}}, Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}}}
+	}}, Inspector: noSignals{}, Config: Config{Env: []string{}, Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)},
+		CodexHome: fixtureWorkerCodexHome(t), CodexDefaultModel: "host-native", CodexDisabledMCP: []string{"present"}, CodexLocalSockets: []string{}}}
 	out, err := a.RunWorker(context.Background(), req)
 	if err != nil || out.Status != ports.WorkerCompleted || out.Native == nil || out.Native.TurnID != "turn-native" || len(events) != 2 ||
 		!slices.Equal(child.writes, []string{"initialize", "initialized", "thread/start", "turn/start"}) {
 		t.Fatalf("unexpected native evidence: %+v, events %+v, writes %v, error %v", out, events, child.writes, err)
+	}
+	if field[string](child.threadParams, "model") != "host-native" || field[object](child.threadParams, "config")["model_reasoning_effort"] != nil {
+		t.Fatalf("native model precedence was not applied: %v", child.threadParams)
+	}
+	if shortTmp != "" {
+		if _, err := os.Stat(shortTmp); !os.IsNotExist(err) {
+			t.Fatalf("native worker temporary directory was not removed: %v", err)
+		}
 	}
 }
 

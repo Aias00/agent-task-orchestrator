@@ -1,0 +1,58 @@
+package host
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func TestQueueBinaryAndObserverEnvironment(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	t.Setenv("CODEX_HOME", root)
+	t.Setenv("ATO_HOME", root)
+	t.Setenv("PATH", root)
+	t.Setenv("ATO_TEST_PRIVATE", "fixture-private-value")
+	for _, name := range []string{"configured-queue", "ato-queue", "legacy-queue", "ato-codex", "legacy-codex", "codex"} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := []string{"ATO_QUEUE_BIN", "CTASK_QUEUE_BIN", "ATO_CODEX_BIN", "CTASK_CODEX_BIN"}
+	values := []string{"ato-queue", "legacy-queue", "ato-codex", "legacy-codex"}
+	for i, key := range keys {
+		t.Setenv(key, values[i])
+	}
+	env := observerEnvironment()
+	for i, key := range keys {
+		if !slices.Contains(env, key+"="+values[i]) {
+			t.Fatalf("observer spawn dropped %s", key)
+		}
+	}
+	if slices.Contains(env, "ATO_TEST_PRIVATE=fixture-private-value") {
+		t.Fatal("observer spawn inherited an unrelated environment variable")
+	}
+	check := func(configured, want string) {
+		t.Helper()
+		if got, err := queueBinary(configured); err != nil || got != filepath.Join(root, want) {
+			t.Fatalf("queue binary = %q, %v, want %q", got, err, want)
+		}
+	}
+	check("configured-queue", "configured-queue")
+	if sender, err := queueSender(Layout{StateRoot: root}); err != nil || sender == nil {
+		t.Fatalf("ATO_QUEUE_BIN did not configure the sender: %v", err)
+	}
+	for i, key := range keys {
+		check("", values[i])
+		t.Setenv(key, "")
+	}
+	check("", "codex")
+	t.Setenv("ATO_QUEUE_BIN", "missing-queue")
+	if got, err := queueBinary(""); err == nil || got != "" {
+		t.Fatal("an invalid queue override should fail without selecting a different binary")
+	}
+}

@@ -54,7 +54,7 @@ func (a Adapter) RunReview(ctx context.Context, req ports.ReviewRequest) (ports.
 
 func (a Adapter) runCLIReview(ctx context.Context, req ports.ReviewRequest) (ports.ReviewResult, error) {
 	kind := req.Agent.Kind
-	exe := a.resolve(kind)
+	exe := a.ResolveExecutable(kind)
 	if exe == "" {
 		return reviewFailure(noExecutable), nil
 	}

@@ -2,10 +2,12 @@ package host
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,19 +19,24 @@ import (
 )
 
 func verifyCodexSession(ctx context.Context, home, id string) (bool, error) {
+	path, err := findCodexRollout(ctx, home, id)
+	return path != "", err
+}
+
+func findCodexRollout(ctx context.Context, home, id string) (string, error) {
 	root, err := filepath.EvalSymlinks(home)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	paths, err := filepath.Glob(filepath.Join(root, "state_*.sqlite"))
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	slices.Reverse(paths)
 	var unavailable error
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return "", err
 		}
 		if !regularUnder(root, path) {
 			continue
@@ -51,10 +58,10 @@ func verifyCodexSession(ctx context.Context, home, id string) (bool, error) {
 			continue
 		}
 		if regularUnder(root, rollout) && codexHeaderMatches(rollout, id) {
-			return true, nil
+			return rollout, nil
 		}
 	}
-	return false, unavailable
+	return "", unavailable
 }
 
 func regularUnder(root, path string) bool {
@@ -91,6 +98,57 @@ func codexHeaderMatches(path, id string) bool {
 }
 
 var submissionUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func codexSessionSelection(ctx context.Context, home, id string) []string {
+	if !submissionUUID.MatchString(id) {
+		return nil
+	}
+	path, err := findCodexRollout(ctx, home, id)
+	if err != nil || path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	const maxTail = 16 << 20
+	offset := max(0, info.Size()-maxTail)
+	tail, err := io.ReadAll(io.NewSectionReader(f, offset, maxTail))
+	if err != nil {
+		return nil
+	}
+	for len(tail) > 0 {
+		i := bytes.LastIndexByte(tail, '\n')
+		line := tail[i+1:]
+		// The first line of a truncated tail may start inside a record.
+		if i < 0 && offset != 0 {
+			break
+		}
+		tail = tail[:max(i, 0)]
+		var record struct {
+			Type    string                     `json:"type"`
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal(line, &record) != nil || record.Type != "turn_context" || record.Payload == nil {
+			continue
+		}
+		var args []string
+		for _, names := range [][2]string{{"model", "model"}, {"effort", "model_reasoning_effort"}} {
+			var value string
+			if raw := record.Payload[names[0]]; json.Unmarshal(raw, &value) == nil && value != "" && !strings.ContainsRune(value, 0) {
+				encoded, _ := json.Marshal(value)
+				args = append(args, "-c", names[1]+"="+string(encoded))
+			}
+		}
+		return args
+	}
+	return nil
+}
 
 func SubmissionOrigin(ctx context.Context, caller ports.Caller) (ports.SubmissionOrigin, error) {
 	origin := ports.SubmissionOrigin{Kind: string(caller.Origin)}

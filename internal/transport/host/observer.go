@@ -14,6 +14,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/observer"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -229,7 +230,8 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 
 func observerEnvironment() []string {
 	env := []string{}
-	for _, key := range []string{"HOME", "ATO_HOME", "CODEX_HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"} {
+	for _, key := range []string{"HOME", "ATO_HOME", "CODEX_HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR",
+		"ATO_QUEUE_BIN", "CTASK_QUEUE_BIN", "ATO_CODEX_BIN", "CTASK_CODEX_BIN"} {
 		if value, ok := os.LookupEnv(key); ok {
 			env = append(env, key+"="+value)
 		}
@@ -239,15 +241,11 @@ func observerEnvironment() []string {
 
 func queueSender(layout Layout) (ports.NoticeSender, error) {
 	cfg, err := readSettings(layout)
-	if err != nil || cfg.QueueBin == "" {
-		return nil, err
-	}
-	binary, err := exec.LookPath(cfg.QueueBin)
 	if err != nil {
 		return nil, err
 	}
-	binary, err = filepath.Abs(binary)
-	if err != nil {
+	binary, err := queueBinary(cfg.QueueBin)
+	if err != nil || binary == "" {
 		return nil, err
 	}
 	env := []string{}
@@ -260,6 +258,20 @@ func queueSender(layout Layout) (ports.NoticeSender, error) {
 		Exec: platform.Executor{Inspector: platform.Inspector{}}, Binary: binary, Directory: layout.StateRoot,
 		CodexHome: privateHome("CODEX_HOME", ".codex"), Environment: env, VerifySession: verifyCodexSession,
 	})
+}
+
+func queueBinary(configured string) (string, error) {
+	for _, candidate := range []string{configured, os.Getenv("ATO_QUEUE_BIN"), os.Getenv("CTASK_QUEUE_BIN")} {
+		if candidate == "" {
+			continue
+		}
+		path, err := exec.LookPath(candidate)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Abs(path)
+	}
+	return (provider.Adapter{}).ResolveExecutable(ports.ProviderCodex), nil
 }
 
 func (l Layout) parentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {

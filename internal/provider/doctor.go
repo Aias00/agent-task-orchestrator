@@ -75,7 +75,7 @@ func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.D
 				}
 			}
 		default:
-			exe = a.resolve(d.Provider)
+			exe = a.ResolveExecutable(d.Provider)
 		}
 		installed := exe != ""
 		report.Installed = &installed

@@ -48,6 +48,7 @@ func RequireID(value, kind string) error {
 func ValidAlias(s string) bool          { return aliasRE.MatchString(s) }
 func ValidRequestKey(s string) bool     { return keyRE.MatchString(s) }
 func ValidToken(s string) bool          { return tokenRE.MatchString(s) }
+func ValidModel(s string) bool          { return len(s) <= 256 && modelRE.MatchString(s) }
 func ValidOID(oid ports.GitOID) bool    { return oidRE.MatchString(string(oid)) }
 func ValidSHA(digest ports.SHA256) bool { return shaRE.MatchString(string(digest)) }
 func ValidProduct(id ports.ProductID) bool {
