@@ -44,7 +44,8 @@ func NewParentScheduler(a ParentSchedulerAuthority, inventory interface {
 		_, err := a.RenewParent(ctx, l, leaseDuration)
 		return err
 	}}
-	s.Engine = &parent.Engine{Authority: a, Backend: s.Backend, Integration: s.Backend}
+	s.Engine = &parent.Engine{Authority: a, Backend: s.Backend, Integration: s.Backend,
+		Resources: parent.ParallelResourceSource{Inventory: inventory}}
 	return s
 }
 

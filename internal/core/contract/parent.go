@@ -42,12 +42,21 @@ func ParentValidationPreview(d ports.ParentDefinition) (ports.JSONDocument, erro
 		return nil, err
 	}
 	preview["dependency_graph"] = graph
-	if hints := CompareChildren(d.Children); len(hints) > 0 {
+	hints := CompareChildren(d.Children)
+	if len(hints) > 0 {
 		raw, err := json.Marshal(hints)
 		if err != nil {
 			return nil, err
 		}
 		preview["scope_comparisons"] = json.RawMessage(raw)
+	}
+	if d.AutoParallel {
+		plan, err := parallelPlanPreview(d, hints)
+		if err != nil {
+			return nil, err
+		}
+		preview["max_parallel"] = ports.ParentParallelAuto
+		preview["parallel_plan"] = plan
 	}
 	if d.Integration == nil {
 		order := make([]string, 0, len(d.Children))
@@ -224,10 +233,18 @@ func finalizeParentChildren(out *ports.ParentDefinition, items []any, cluster, a
 	return validateParentCoverage(*out, invalidSpec)
 }
 
-func parentLimits(raw object, childrenKey string) (int, []any, bool) {
-	parallel, ok := inRange(raw["max_parallel"], 1, 16)
+func parentLimits(out *ports.ParentDefinition, raw object, childrenKey string) ([]any, bool) {
+	parallel, ok := inRange(raw["max_parallel"], 1, ports.ParentParallelLimit)
+	auto := raw["max_parallel"] == ports.ParentParallelAuto
+	if auto {
+		parallel, ok = ports.ParentParallelLimit, true
+	}
 	children, list := raw[childrenKey].([]any)
-	return int(parallel), children, ok && list && len(children) > 0 && len(children) <= 64
+	if !ok || !list || len(children) == 0 || len(children) > 64 {
+		return nil, false
+	}
+	out.MaxParallel, out.AutoParallel = int(parallel), auto
+	return children, true
 }
 
 func submittedParent(raw object, cluster, allowCheckFiles bool) (ports.ParentDefinition, []any, error) {
@@ -247,11 +264,10 @@ func submittedParent(raw object, cluster, allowCheckFiles bool) (ports.ParentDef
 	if !versionOne(raw["schema_version"]) {
 		return out, nil, Error(ports.ErrUnsupportedVersion, nil)
 	}
-	parallel, children, ok := parentLimits(raw, "children")
+	children, ok := parentLimits(&out, raw, "children")
 	if !ok {
 		return out, nil, bad
 	}
-	out.MaxParallel = parallel
 	if cluster {
 		integration, intOK := nodeID(raw["integration_node_id"])
 		final, finalOK := nodeID(raw["final_node_id"])
@@ -375,6 +391,11 @@ func orderChildren(children []ports.ChildDefinition) ([]ports.ChildDefinition, e
 }
 
 func parentObject(parent ports.ParentDefinition) object {
+	// Keep the mode in the digest and make integer-only readers reject auto.
+	var parallel any = parent.MaxParallel
+	if parent.AutoParallel {
+		parallel = ports.ParentParallelAuto
+	}
 	order := make([]string, 0, len(parent.Children))
 	nodes := make([]object, 0, len(parent.Children))
 	for _, child := range parent.Children {
@@ -396,7 +417,7 @@ func parentObject(parent ports.ParentDefinition) object {
 		nodes = append(nodes, node)
 	}
 	return object{"schema_version": 1, "repo_root": parent.Spec.Repo.Root, "repo_key": parent.Spec.Repo.Key,
-		"base_commit": parent.Spec.Base, "parent": parent.Spec.Document, "max_parallel": parent.MaxParallel,
+		"base_commit": parent.Spec.Base, "parent": parent.Spec.Document, "max_parallel": parallel,
 		"failure_policy": "continue_independent", "order": order, "nodes": nodes}
 }
 
@@ -467,7 +488,7 @@ func AssembleClusterParent(alias ports.RepoAlias, definition ports.ParentDefinit
 }
 
 func sameParentPlan(a, b ports.ParentDefinition) bool {
-	if a.Spec.Base != b.Spec.Base || a.MaxParallel != b.MaxParallel ||
+	if a.Spec.Base != b.Spec.Base || a.MaxParallel != b.MaxParallel || a.AutoParallel != b.AutoParallel ||
 		len(a.Children) != len(b.Children) || a.Integration == nil || b.Integration == nil ||
 		a.FinalExecution == nil || b.FinalExecution == nil ||
 		*a.Integration != *b.Integration || *a.FinalExecution != *b.FinalExecution ||
@@ -575,14 +596,13 @@ func readFrozenParent(data ports.JSONDocument, expected ports.SHA256, repo ports
 	if cluster {
 		required = append(required, "repo_alias", "integration_node_id", "final_node_id", "bindings", "capabilities")
 	}
-	parallel, items, ok := parentLimits(raw, "nodes")
+	items, ok := parentLimits(&out, raw, "nodes")
 	order, ordered := textList(raw["order"], 64, ValidToken, true)
 	base, _ := raw["base_commit"].(string)
 	if !hasFields(raw, required, nil) || !ok || !ordered || len(items) != len(order) ||
 		raw["failure_policy"] != "continue_independent" || !ValidOID(ports.GitOID(base)) {
 		return out, bad
 	}
-	out.MaxParallel = parallel
 
 	if cluster {
 		out.Integration, out.FinalExecution, out.NodeRepositories, err = readSiteBindings(raw, repo.Alias)
