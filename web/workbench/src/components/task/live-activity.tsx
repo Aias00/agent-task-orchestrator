@@ -15,7 +15,8 @@ export function LiveActivity({ data, target }: { data: WorkbenchData; target: Ta
       setPage(next); setError(false);
    }, denied => { setError(true); if (denied) setPage(undefined); }), [data, root_task_id, task_id]);
    useEffect(() => { if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [page]);
-   const summary = page?.summary;
+   const bound = target.run_id && page?.summary.run_id !== target.run_id ? undefined : page;
+   const summary = bound?.summary;
    const idle = summary?.idle_seconds;
    const live = summary && !['completed', 'blocked', 'failed', 'stopped'].includes(summary.status);
    const actors = { worker: 'worker', reviewer: 'reviewer', host_check: 'activityCheck', orchestrator: 'activityOrchestrator' } as const;
@@ -36,11 +37,11 @@ export function LiveActivity({ data, target }: { data: WorkbenchData; target: Ta
          'R' + r.round + ' (' + r.finding_count + ', ' + verdict(r.verdict) + ')').join(' → ')}</p>}
       <ol ref={list} aria-label={t('activityEvents')} className="mt-2 max-h-64 overflow-y-auto divide-y text-xs"
          onScroll={e => { const n = e.currentTarget; follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 24; }}>
-         {page?.events.map(e => <li key={e.cursor} className="flex flex-wrap gap-x-2 py-1">
+         {bound?.events.map(e => <li key={e.cursor} className="flex flex-wrap gap-x-2 py-1">
             <time className="tabular-nums text-muted-foreground" dateTime={e.ts}>{formatTime(e.ts)}</time>
             <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/80">{t(actors[e.actor])}</span><span className="break-all">{e.summary}</span>
          </li>)}
       </ol>
-      {!error && !page?.events.length && <p className="text-xs text-muted-foreground">{t('activityWaiting')}</p>}
+      {!error && !bound?.events.length && <p className="text-xs text-muted-foreground">{t('activityWaiting')}</p>}
    </details>;
 }

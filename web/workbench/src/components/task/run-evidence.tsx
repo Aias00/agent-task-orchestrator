@@ -8,6 +8,7 @@ import { readTimeline, readUsage, type TaskDetail, type Timeline, type TraceEven
 import { Button } from '@/components/ui/button';
 import { money } from '@/data/insights-data';
 import { EffectiveUsage } from './usage-details';
+import type { TakeoverSession } from './takeover-evidence';
 import { WorkerContext } from './worker-context';
 
 import { ActivityFeed } from './activity-feed';
@@ -15,8 +16,11 @@ import { ContentBlocks } from './content-blocks';
 
 export function CheckEvidence({ detail }: { detail: TaskDetail }) {
    const { t, formatTime, formatList } = useLocale();
-   const { card, checks, selectedRun, registeredReceipt } = detail;
+   const { card, checks, selectedRun, registeredReceipt, verifyAttempt, priorCheck, timeline } = detail;
    const current = selectedRun && selectedRun === card.run_id;
+   const priorEvent = priorCheck?.result && timeline?.events?.find(event =>
+      event.kind === 'checks_finished' && event.id === priorCheck.result?.event_id &&
+      event.id === event.evidence_ref.event_id && event.evidence_ref.source_instance === priorCheck.source_instance);
    return (
       <section className="space-y-2">
          <h3 className="font-medium">{t('hostChecksAndRegistration')}</h3>
@@ -28,7 +32,12 @@ export function CheckEvidence({ detail }: { detail: TaskDetail }) {
             ].filter(Boolean).join(' · ')}</li>
             {checks.result && <li>Trace #{checks.result.event_id} · {formatList(checks.result.receipt_ids ?? [])}</li>}
          </ul> : <p className="text-xs text-muted-foreground">{t('checkReceiptUnavailable')}</p>}
-         {current && card.checks_passed_at && <p className="text-xs">{t('checksPassedTime', { time: formatTime(card.checks_passed_at) })}</p>}
+         {priorCheck?.result && <p className="break-words text-xs">
+            {t(verifyAttempt === null ? 'unboundCheckReceipt' : 'priorCheckReceipt', { attempt: priorCheck.attempt, result: t(priorCheck.result.passed ? 'passed' : 'failed') })}
+            {' · '}{[priorCheck.source_instance, priorCheck.check_id, 'Trace #' + priorCheck.result.event_id,
+               ...(priorCheck.result.receipt_ids ?? []), formatTime(priorEvent?.created_at)].filter(Boolean).join(' · ')}
+         </p>}
+         {current && verifyAttempt === undefined && card.checks_passed_at && <p className="text-xs">{t('checksPassedTime', { time: formatTime(card.checks_passed_at) })}</p>}
          {registeredReceipt ? <p className="text-xs break-all">
             {t('parentReceipt', {
                receipt: registeredReceipt.receipt_id, time: formatTime(registeredReceipt.at), product: registeredReceipt.product_id,
@@ -71,9 +80,10 @@ interface TraceState {
    keepContinuation: boolean;
 }
 
-export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
+export function RunEvidence({ run, detail, data, target, linkFor, onDenied, session }: {
    run: string;
    detail: TaskDetail;
+   session: TakeoverSession;
    data: WorkbenchData;
    target: Target;
    linkFor: (target: Target) => string;
@@ -168,6 +178,8 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
       }
    }
 
+   const sourceChanged = timeline?.resync_required || Boolean(detail.timeline?.source_instance && timeline?.source_instance &&
+      !sameTraceSource(detail.timeline, timeline));
    const history = runs.get(run);
    const status = history?.outcome || history?.state;
    const current = detail.card.run_id === run;
@@ -197,7 +209,9 @@ export function RunEvidence({ run, detail, data, target, linkFor, onDenied }: {
          </nav>
          {status && <p className="text-xs">{t('runStatus', { status: executionStatus(status, t) })}</p>}
          <CheckEvidence detail={detail} />
-         {current && <WorkerContext key={detail.card.generation} data={data} card={detail.card} />}
+         {current && session && (sourceChanged ? <p id="takeover-evidence" role="status">{t('runBindingChanged')}</p> : <WorkerContext key={JSON.stringify([detail.card.node, detail.card.generation,
+            detail.card.product_id, detail.timeline?.source_instance, session.control, session.answer])}
+            data={data} detail={{ ...detail, timeline: timeline && { ...timeline, events } }} session={session} />)}
          <ActivityFeed timeline={timeline} events={events}>
             <Button size="xs" variant="outline" disabled={pending} onClick={() => void load('timeline')}>
                {continuation?.resync_required ? t('reloadTrace') : continuation?.next_cursor ? t('moreEvents') : t('refreshTrace')}

@@ -104,6 +104,10 @@ async function checkTaskControls(scenario) {
             if (pathname.endsWith('/inputs')) return ok({ TaskID: task, ID: 'input', Revision: 1 });
             return ok(control);
          }
+         if (pathname.endsWith('/board/capabilities')) {
+            const allowed = enabled && !permissionRevoked;
+            return ok({ can_act: allowed, can_control: allowed, can_answer: allowed, can_submit: allowed });
+         }
          if (pathname.endsWith('/execution-board')) {
             const card = { task_id: task, root_task_id: task, run_id: runID, title: 'Browser fixture', kind: 'standalone',
                raw_status: state, display_phase: question ? 'needs_input' : state === 'completed' ? 'passed' : state,

@@ -252,6 +252,60 @@ test('targeted member reads keep planned inputs, authorized pins, usage and chec
    assert.equal(calls.at(-1).url.searchParams.get('cursor'), '20');
 });
 
+test('host check receipts and running observations belong to the selected product', async t => {
+   const receipt = { ...checks, product_id: 'A', attempt: 3, result: { event_id: 11, passed: true } };
+   const row = card(child, 'verifying', { run_id: run, generation: 2 });
+   async function read({ member = row, statusProduct = 'B', evidence = { task_id: child }, progress }) {
+      const { data, calls } = mockRead({
+         board: { ...wirePage, groups: [{ ...group, members: member ? [member] : [] }] },
+         status: { task_id: child, role: 'child', parent_task_id: root, generation: 2, run_id: run,
+            status: 'running', stage: { stage_id: 'verify', turn: 3 },
+            product: statusProduct && { run_id: run, product_id: statusProduct }, host_check_progress: progress },
+         checks: evidence,
+      });
+      const detail = await readTask(data, target, signal);
+      assert.ok(calls.every(({ request }) => request.method === 'GET'));
+      return detail;
+   }
+   await t.test('status product excludes another product’s same-attempt receipt when the row omits product', async () => {
+      const detail = await read({ evidence: receipt });
+      assert.equal(detail.verifyAttempt, 3);
+      assert.equal(detail.checks, undefined);
+   });
+   await t.test('status product excludes the same receipt when the member row is absent', async () => {
+      const detail = await read({ member: null, evidence: receipt });
+      assert.equal(detail.verifyAttempt, 3);
+      assert.equal(detail.checks, undefined);
+   });
+   await t.test('current progress for another product cannot establish a running check', async () => {
+      const current = { ...receipt, state: 'running', result: undefined };
+      const detail = await read({ progress: { current } });
+      assert.equal(detail.checks, undefined);
+      assert.equal(detail.checkSource, undefined);
+   });
+   await t.test('last settled progress for another product supplies neither current nor earlier receipts', async () => {
+      for (const attempt of [3, 2]) {
+         const detail = await read({ progress: { last_settled: { ...receipt, attempt } } });
+         assert.equal(detail.checks, undefined);
+         assert.equal(detail.priorCheck, undefined);
+      }
+   });
+   await t.test('board product binds receipts and conflicts with a different status product', async () => {
+      const member = { ...row, product_id: 'A' };
+      assert.deepEqual((await read({ member, statusProduct: null, evidence: receipt })).checks, receipt);
+      assert.equal((await read({ member, statusProduct: null, evidence: { ...receipt, product_id: 'B' } })).checks, undefined);
+      const conflict = await read({ member, evidence: receipt });
+      assert.deepEqual(conflict.unavailable, ['runBindingChanged']);
+      assert.equal(conflict.checks, undefined);
+   });
+   await t.test('a matching same-run status product admits the current receipt', async () => {
+      const matching = { ...receipt, product_id: 'B' };
+      const detail = await read({ evidence: matching });
+      assert.deepEqual(detail.checks, matching);
+      assert.equal(detail.checkSource, 'evidence / checks');
+   });
+});
+
 test('historical run deep links keep filters and never use current-check or current-question evidence', async () => {
    const route = { view: 'board', filters: { display_phase: 'running', search: 'release' }, target: { ...target, run_id: oldRun } };
    assert.deepEqual(readRoute(new URL(routeHref(base, route), origin), base), route);
