@@ -1,0 +1,17 @@
+{
+  "status": "not_run",
+  "request": {
+    "operation": "submit",
+    "arguments": "{\"repo\":\"demo\",\"request_id\":\"fixture:req-1\",\"spec\":{\"worker_contract\":{\"timeout_seconds\":600},\"unevaluated\":[9223372036854775808,-0.0,null]}}",
+    "root": "/fixture/示例 repo",
+    "key": "/fixture/repository.git",
+    "canonical_arguments": "{\"repo\":\"demo\",\"repository_binding\":{\"key\":\"/fixture/repository.git\",\"root\":\"/fixture/示例 repo\"},\"spec\":{\"unevaluated\":[9223372036854775808,-0.0,null],\"worker_contract\":{\"timeout_seconds\":600}}}",
+    "canonical_digest_input": "{\"arguments\":{\"repo\":\"demo\",\"repository_binding\":{\"key\":\"/fixture/repository.git\",\"root\":\"/fixture/示例 repo\"},\"spec\":{\"unevaluated\":[9223372036854775808,-0.0,null],\"worker_contract\":{\"timeout_seconds\":600}}},\"operation\":\"submit\"}"
+  },
+  "jsonb_history": {
+    "original": "  { \"x\": -0.0 }\n",
+    "canonical": "{\"x\":-0.0}",
+    "has_original_meaning": "{\"x\":-0.000e2}",
+    "lost_negative_zero": "{\"x\":0.0}"
+  }
+}
