@@ -69,6 +69,9 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 	decode func(ports.JSONDocument) (T, error)) (T, error) {
 	var zero T
 	replay := func(ctx context.Context, r ports.RequestRecord) (T, error) {
+		if err := contract.CheckWritePolicy(ctx); err != nil {
+			return zero, err
+		}
 		if attempt := ports.Ingress(ctx); attempt != nil {
 			attempt.Duplicate = true
 			if r.Intent.TaskID != nil {
@@ -109,6 +112,9 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 			}
 			return zero, err
 		}
+	}
+	if err := contract.CheckWritePolicy(ctx); err != nil {
+		return zero, err
 	}
 	if i == nil {
 		contract.NoteUnkeyed(ctx)

@@ -6,10 +6,10 @@ import (
 	"strconv"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 )
 
 var privateStatusText = regexp.MustCompile(`://[^/\s]+@|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----`)
@@ -22,12 +22,33 @@ func PublicStatusText(s string) bool {
 
 // Status projects an authorized StatusView into the shared CLI/REST/MCP document.
 func (p *Projector) Status(view ports.StatusView) map[string]any {
+	return p.status(view, false)
+}
+
+// StatusWithoutAnswers preserves the verified phase and responsibility,
+// but does not disclose decisions available only to an answerer.
+func (p *Projector) StatusWithoutAnswers(view ports.StatusView) map[string]any {
+	return p.status(view, true)
+}
+
+func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]any {
 	fields := publicObject(view.Document)
 	stage := publicStage(view, fields)
 	facts := factsFromView(view, fields, stage)
 	meta := p.progressMetaFromView(view, fields, facts.BlockedBy)
 	facts.Task.State = ports.TaskState(displayStatus(view))
 	explanation := task.Explain(facts)
+	if hideAnswers {
+		// Both projections below pair the operations with their public names.
+		actions, names := explanation.NextActions[:0], explanation.ActionNames[:0]
+		for i, name := range explanation.ActionNames {
+			if name != "answer" && name != "inspect_inbox" {
+				actions = append(actions, explanation.NextActions[i])
+				names = append(names, name)
+			}
+		}
+		explanation.NextActions, explanation.ActionNames = actions, names
+	}
 	guidance := view.HostCheckHandoff
 	hostCheckActive := guidance != nil && guidance.Phase != "" && !facts.Stop &&
 		explanation.Phase != "waiting_human" && explanation.Phase != "completed"
@@ -140,7 +161,7 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["review_receipt"] = reviewSummary(view.Review)
 	}
 	if view.Parent != nil {
-		parent := p.ParentSnapshot(view.Parent)
+		parent := p.parentSnapshot(view.Parent, hideAnswers)
 		doc["parent"] = parent
 		for _, key := range []string{"children", "final_acceptance", "control_epoch", "stop_requested", "runtime_evidence", "integration_node_id", "final_node_id", "activity"} {
 			if value, exists := parent[key]; exists {
@@ -187,6 +208,12 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 		doc["watchdog"] = publicWatchdog(raw, view.Run, view.Intervention)
 	}
 	mergeLegacyDocument(doc, fields)
+	if facts.QuestionsKnown {
+		doc["pending_current"] = true
+	} else if fields["pending"] != nil || fields["pending_current"] != nil || facts.Source == "parent_checkpoint" && facts.Task.State == "waiting_input" {
+		delete(doc, "pending")
+		doc["pending_current"] = false
+	}
 	failedCompletion := task.CompletedWithFailedChecks(view.Task)
 	if failedCompletion {
 		doc["legacy_advisory_completion"] = true
@@ -206,6 +233,12 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 			doc["product"] = product
 		}
 	}
+	if explanation.Review == "awaiting_review_budget" {
+		doc["review_state"] = explanation.Review
+		if doc["next_step"] == nil {
+			doc["next_step"] = "Review the findings, grant 1–50 more rounds and resume, or stop the task."
+		}
+	}
 	if doc["next_step"] == nil && facts.Task.State == "blocked" && !facts.Stop {
 		switch explanation.Reason {
 		case string(ports.ErrProviderExecutableMismatch), string(ports.ErrProviderProbeFailed), string(ports.ErrProviderProbeTimeout):
@@ -222,7 +255,16 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	if view.AcceptanceOccurrence != nil && !failedCompletion {
 		doc["acceptance_occurrence"] = view.AcceptanceOccurrence
 	}
-	if len(view.ParentExceptionInbox) > 0 {
+	if hideAnswers {
+		delete(doc, "pending")
+		if facts.QuestionsKnown {
+			doc["pending_restricted"] = true
+		}
+		if facts.OpenQuestions > 0 || explanation.Review == "awaiting_review_budget" {
+			delete(doc, "next_step")
+		}
+	}
+	if !hideAnswers && len(view.ParentExceptionInbox) > 0 {
 		doc["parent_exception_inbox"] = view.ParentExceptionInbox
 	}
 	return doc
@@ -269,9 +311,29 @@ func factsFromView(view ports.StatusView, fields, stage map[string]json.RawMessa
 		f.StageID = stringValue(stage["stage_id"])
 		_ = json.Unmarshal(stage["no_progress_streak"], &f.NoProgressStreak)
 	}
-	var pending []json.RawMessage
-	if raw := fields["pending"]; len(raw) > 0 && json.Unmarshal(raw, &pending) == nil && pending != nil {
+	var pending []struct {
+		ID         ports.RequestID           `json:"request_id"`
+		Task       ports.TaskID              `json:"task_id"`
+		Kind       string                    `json:"kind"`
+		Reason     ports.ErrorCode           `json:"reason"`
+		Occurrence *ports.DecisionOccurrence `json:"occurrence"`
+	}
+	currentQuestions := f.Current && f.Source != "cluster_snapshot" &&
+		(f.Source != "node_read" || string(fields["pending_current"]) == "true")
+	if raw := fields["pending"]; currentQuestions && json.Unmarshal(raw, &pending) == nil && pending != nil {
 		f.QuestionsKnown, f.OpenQuestions = true, len(pending)
+		for _, row := range pending {
+			if row.Kind != ports.ReviewBudgetQuestion {
+				continue
+			}
+			o := row.Occurrence
+			if row.Reason == "REVIEW_CHANGES_REQUESTED" &&
+				row.Task == f.Task.Task.ID && f.RunID != nil && o != nil && o.Kind == ports.CommandAnswer &&
+				o.TaskID == row.Task && o.QuestionID == row.ID && task.ValidOccurrence(o.ID) &&
+				ports.Equal(o.RunID, f.RunID) && ports.Equal(o.Generation, f.Task.Task.Generation) {
+				f.ReviewBudgetOpen = true
+			}
+		}
 	}
 	f.ReportedState = view.Execution.Explanation.State
 	if view.Execution.Explanation.State == "" {

@@ -31,6 +31,19 @@ type ParentDefinition struct {
 	Digest           SHA256
 }
 
+// NotificationRepository resolves policy against the frozen placement. The
+// public cluster binding contains only the alias and must stay redacted.
+func (d ParentDefinition) NotificationRepository(member string) Repository {
+	node := d.Placement(member, false)
+	if member == "" && d.Integration != nil {
+		node = *d.Integration
+	}
+	if repo, ok := d.NodeRepositories[node]; ok {
+		return repo
+	}
+	return d.Spec.Repo
+}
+
 // Placement returns the node assigned to the requested child or final stage.
 func (d ParentDefinition) Placement(name string, integration bool) NodeID {
 	var node *NodeID
@@ -97,6 +110,8 @@ type ChildSnapshot struct {
 }
 
 type ParentSnapshot struct {
+	// Mirror marks a worker's retained controller snapshot, including its members.
+	Mirror     bool                          `json:"-"`
 	Graph      []GraphRevision               `json:"-"`
 	Activity   *ParentActivitySummary        `json:"-"`
 	CreatedAt  *time.Time                    `json:"-"`

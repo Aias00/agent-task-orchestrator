@@ -1,3 +1,4 @@
+import { trackActivity } from '../src/data/live-activity.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -10,6 +11,7 @@ import * as boardData from '../src/data/board-data.ts';
 import * as boardModel from '../src/model/board-model.ts';
 import * as locale from '../src/i18n/locale.ts';
 import * as taskData from '../src/data/task-data.ts';
+import { readRoute } from '../src/model/board-routes.ts';
 import * as standaloneDelivery from '../src/model/standalone-delivery.ts';
 import * as workerEvidence from '../src/model/worker-evidence.ts';
 import { fourQuestions } from '../src/model/four-questions-model.ts';
@@ -142,10 +144,12 @@ test('detail summary attributes checkpoint waits, authorized dependents and regi
    assert.equal(historical[3].values[0].text, 'Unknown');
 });
 
-function mountAnswer(question) {
+function mountAnswer(question, t = localeContext.t) {
    return mount((hooks) => {
       const react = { ...hooks, useEffect: stub, useRef: () => ({ current: null }), useState: () => [[], stub] };
-      const { TaskActions } = loadDetail('task-actions', { react });
+      const { TaskActions } = loadDetail('task-actions', {
+         react, '@/i18n/locale-provider': { useLocale: () => ({ ...localeContext, t }) },
+      });
       const tree = TaskActions({ detail: { questions: [question] }, actions: true, ready: true, target });
       const answer = find(tree, 'div', ({ children }) => isValidElement(children) && children.type.name === 'Answer').props.children;
       Object.assign(react, hooks);
@@ -276,13 +280,13 @@ test('parent detail binds continuation requests and pagination state to the curr
       '@/hooks/use-board': { useBoard: (...args) => { calls.push(args); return {}; } }, '../board/issue-grid': {},
       '../issue-grid': { PhaseBadge: stub },
    });
-   const { default: IssueDetails } = loadDetail('issue-details', {
-      './assignment': assignment,
+   const IssueDetails = mount(react => loadDetail('issue-details', {
+      react, './assignment': assignment,
       './live-activity': { LiveActivity: stub },
       './issue-properties-panel': { IssuePropertiesPanel: stub },
       './run-evidence': { RunEvidence: stub },
       '@/model/execution-labels': {},
-   });
+   }).default);
    let hooks;
    const mountAssignments = () => mount((state) => (props) => {
       hooks = state;
@@ -307,6 +311,10 @@ test('parent detail binds continuation requests and pagination state to the curr
    assert.equal(expandedAfterRefresh.key, expanded.key);
    assert.equal(expandedAfterRefresh.props.active, true);
    assert.equal(expandedAfterRefresh.props.refreshVersion, 4);
+   const nextRun = { ...first.props, lane: { ...first.props.lane, cards: [{ ...member, run_id: 'next-run' }] } };
+   assert.notEqual(editor(render(nextRun)).key, expanded.key);
+   const nextGeneration = { ...first.props, lane: { ...first.props.lane, cards: [{ ...member, generation: 2 }] } };
+   assert.notEqual(editor(render(nextGeneration)).key, expanded.key);
    button(render(first.props), 'nextMembers').onClick();
    const awaitingPage = editor(render(first.props));
    assert.equal(awaitingPage.type, expanded.type);
@@ -328,6 +336,100 @@ test('parent detail binds continuation requests and pagination state to the curr
    button(firstPage, 'nextMembers').onClick();
    renderReordered(reordered.props);
    assert.deepEqual(calls.at(-1), [data, { sort: 'updated_asc' }, { root: target.task_id, memberCursor: 'member-updated_asc' }, 4]);
+});
+
+test('expanded and direct member inputs reuse their request after a 409 and an unavailable board', async () => {
+   // Match React's identity for the parts of the tree that own the transaction.
+   function child() {
+      let type, key, render;
+      return (element, create) => {
+         assert.ok(element);
+         if (element.type !== type || element.key !== key) {
+            ({ type, key } = element);
+            render = create(type);
+         }
+         return render(element.props);
+      };
+   }
+   const reviewStates = [
+      { raw_status: 'blocked', review: 'awaiting_review_budget', display_phase: 'blocked' },
+      { raw_status: 'waiting_input', review: 'awaiting_review_budget', display_phase: 'needs_input' },
+      { raw_status: 'running', review: 'reviewing', display_phase: 'verifying' },
+   ];
+   for (const review of reviewStates) for (const expanded of [false, true]) {
+      const root = { ...target, task_source: 'desk', kind: 'parent' };
+      const member = { ...root, task_id: 'task-member', kind: 'child', title: 'Member', run_id: 'current-run', generation: 3,
+         ...review, allowed_actions: ['input_add'] };
+      const lane = { ...root, summary: {}, cards: [member] };
+      const stored = new Map();
+      const writes = [];
+      const data = {
+         async readInputs() { return { inputs: [], stored_revision: stored.size }; },
+         async addInput(_target, body, key) {
+            writes.push({ key, body });
+            if (!stored.has(key)) stored.set(key, { Revision: stored.size + 1 });
+            if (writes.length === 1) throw new boardData.BoardRequestError(409, 'REQUEST_UNRESOLVED');
+            return stored.get(key);
+         },
+      };
+      let assignmentHooks;
+      const assignment = loadDetail('assignment', {
+         react: {
+            useState: (...args) => assignmentHooks.useState(...args),
+            useRef: (...args) => assignmentHooks.useRef(...args),
+            useEffect: (...args) => assignmentHooks.useEffect(...args),
+         },
+         '@/hooks/use-board': { useBoard: () => ({}) }, '../board/issue-grid': { PhaseBadge: stub },
+      });
+      const details = mount(react => loadDetail('issue-details', {
+         react, './assignment': assignment, './live-activity': { LiveActivity: stub },
+         './issue-properties-panel': { IssuePropertiesPanel: stub }, './run-evidence': { RunEvidence: stub },
+         '@/model/execution-labels': {},
+      }).default);
+      const wrapper = child();
+      const input = child();
+      const create = type => mount(hooks => props => {
+         assignmentHooks = hooks;
+         return type(props);
+      }, true);
+      const common = { target: expanded ? root : member, parent: expanded, actionKey: 'stable-binding',
+         data, linkFor, actions: true, refresh: stub, onDenied: assert.fail };
+      const activeDetail = { card: expanded ? root : member, runs: [], unavailable: [], parentLane: expanded ? lane : undefined };
+      const wrapperType = expanded ? assignment.ParentAssignments : assignment.Assignment;
+      function controls(detail, version, expand = false) {
+         const assignmentTree = find(details({ ...common, detail, inputReady: Boolean(detail), refreshVersion: version }), wrapperType);
+         let view = wrapper(assignmentTree, create);
+         if (expand) {
+            button(view, 'instructionsAndInputs').onClick();
+            view = wrapper(assignmentTree, create);
+         }
+         const editor = find(view, undefined, props => typeof props.active === 'boolean' &&
+            props.target?.task_id === member.task_id);
+         return input(editor, create);
+      }
+      controls(activeDetail, 0, expanded);
+      await setImmediate();
+      const text = () => find(controls(activeDetail, 0), 'textarea');
+      text().props.onChange({ target: { value: 'same input' } });
+      find(controls(activeDetail, 0), 'form').props.onSubmit({ preventDefault: stub });
+      await setImmediate();
+      assert.ok(button(controls(activeDetail, 0), 'retryRequest'));
+      // The parent status still identifies the task when its board returns 503.
+      const unavailable = expanded ? { ...activeDetail, parentLane: undefined } : {
+         ...activeDetail, card: { ...member, display_phase: 'unknown', allowed_actions: undefined },
+      };
+      assert.equal(find(controls(unavailable, 1), 'textarea'), undefined);
+      assert.equal(writes.length, 1);
+      controls(activeDetail, 2);
+      await setImmediate();
+      const recovered = controls(activeDetail, 2);
+      assert.equal(find(recovered, 'textarea').props.value, 'same input');
+      find(recovered, 'form').props.onSubmit({ preventDefault: stub });
+      await setImmediate();
+      assert.deepEqual(writes, [writes[0], writes[0]]);
+      assert.equal(stored.size, 1);
+      assert.equal(find(controls(activeDetail, 2), 'textarea').props.value, '');
+   }
 });
 
 test('run evidence refresh replaces stale first-page data and preserves explicit trace pagination', async () => {
@@ -556,4 +658,465 @@ test('execution result renders bilingual text, missing evidence and escaped agen
   assert.match(html, language === 'zh-CN' ? /检查记录已截断/ : /Check records truncated/);
   assert.match(html, language === 'zh-CN' ? /未提供/ : /Not provided/);
  }
+});
+
+test('peek shows only the resolved status card and hides old instructions during refresh and access loss', () => {
+   const content = ({ children }) => children;
+   const { Peek } = loadDetail('peek', {
+      '@/model/execution-labels': { executionNextStep: step => step },
+      '@/components/layout/language-selector': { LanguageSelector: stub },
+      '@/components/ui/sheet': { Sheet: content, SheetContent: content, SheetDescription: content, SheetHeader: content, SheetTitle: content },
+      './run-evidence': { CheckEvidence: stub },
+      './issue-properties-panel': { CardProperties: ({ card }) => card.review ?? card.responsible },
+      './issue-details': { CopyLink: stub, DetailNotices: stub, Handoffs: stub },
+   });
+   const card = { ...target, title: 'Task', review: 'awaiting_review_budget', next_step: 'Grant more stale rounds' };
+   const detail = { card: { ...target, responsible: 'operator', next_step: 'Inspect the blocker' } };
+   const render = (props) => renderToStaticMarkup(createElement(Peek, { card, detail, linkFor, ...props }));
+   assert.match(render({}), /Inspect the blocker.*operator/);
+   assert.doesNotMatch(render({}), /Grant more stale rounds|awaiting_review_budget/);
+   for (const props of [{ loading: true }, { error: { key: 'taskLoadFailed' } }]) {
+      assert.doesNotMatch(render(props), /Grant more stale rounds|awaiting_review_budget|Inspect the blocker/);
+   }
+});
+
+function loadBoardHook(react, doc, schedule) {
+   const source = readFileSync(new URL('../src/hooks/use-board.ts', import.meta.url), 'utf8');
+   const { outputText } = ts.transpileModule(source, { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+   } });
+   const imports = { react, '../data/board-data': boardData, '../i18n/locale': locale,
+      '../model/board-model': boardModel, '../model/board-routes': { filterParams: () => new URLSearchParams() } };
+   const hooks = {};
+   new Function('require', 'exports', 'document', 'setTimeout', 'clearTimeout', outputText)(
+      id => imports[id], hooks, doc, schedule, () => {});
+   return hooks;
+}
+
+test('board validators and cards belong to one client and authority, even while paused', async () => {
+   const requests = [];
+   const client = () => ({ readBoard(filters, _query, etag, signal) {
+      const request = Promise.withResolvers();
+      requests.push({ ...request, filters, etag, signal });
+      return request.promise;
+   } });
+   const render = mount(react => {
+      const { useBoard } = loadBoardHook(react, undefined, () => {});
+      return ({ data, source }) => useBoard(data, { board_source: source }, {}, 0, 0, true);
+   }, true);
+   const first = client(), second = client();
+   const initial = { data: first, source: 'team' };
+   render(initial);
+   const privatePage = { sources: ['team'], snapshot_sequence: 1 };
+   requests[0].resolve({ page: privatePage, etag: 'first-client' });
+   await setImmediate();
+   assert.equal(render(initial).page, privatePage);
+   assert.equal(render({ data: second, source: 'team' }).page, undefined);
+   assert.equal(requests[1].etag, undefined);
+   assert.equal(render({ data: second, source: 'desk' }).page, undefined);
+   assert.ok(requests[1].signal.aborted);
+   requests[2].resolve({ page: { sources: ['desk'], snapshot_sequence: 2 }, etag: 'desk' });
+   requests[1].resolve({ page: privatePage, etag: 'late' });
+   await setImmediate();
+   assert.deepEqual(render({ data: second, source: 'desk' }).page.sources, ['desk']);
+   render({});
+   assert.equal(render({ data: second, source: 'desk' }).page, undefined);
+   assert.equal(requests[3].etag, undefined);
+   render({});
+});
+
+for (const deniedBy of ['member', 'activity']) test(deniedBy + ' denial retires aggregate, continuation and detail reads before a delayed 200 or 304', async () => {
+   for (const status of [401, 403, 404]) for (const conditional of [false, true]) {
+      const requests = [];
+      const data = { readBoard(_filters, query, etag, signal) {
+         const request = Promise.withResolvers();
+         requests.push({ ...request, query, etag, signal });
+         return request.promise;
+      } };
+      const render = mount(react => {
+         const { useBoard } = loadBoardHook(react, undefined, () => {});
+         const { useTask } = loadTaskHook(react, async (_data, _target, signal) => {
+            const request = Promise.withResolvers();
+            requests.push({ ...request, query: { detail: true }, signal });
+            return request.promise;
+         });
+         return (version) => {
+            const first = useBoard(data, {}, { source: 'all' }, version);
+            const more = useBoard(first.page ? data : undefined, {}, { source: 'team', root: 'parent', memberCursor: 'next' }, version);
+            const detail = useTask(data, first.page ? { ...target, task_source: 'team' } : undefined, version, true);
+            return { first, more, detail };
+         };
+      }, true);
+      const page = (title) => ({ sources: ['team'], snapshot_sequence: 1, groups: [{ root_task_id: 'parent', task_source: 'team', title }] });
+      render(0);
+      requests[0].resolve({ page: page('initial'), etag: 'old' });
+      await setImmediate();
+      render(0);
+      requests[1].resolve({ page: page('member'), etag: 'continued' });
+      requests[2].resolve({ card: { title: 'private' } });
+      await setImmediate();
+      const loaded = render(0);
+      assert.equal(loaded.more.page.groups[0].title, 'member');
+      assert.equal(loaded.detail.detail.card.title, 'private');
+      // A different authority with the same native ID is affected only by
+      // loss of the session. Keep its board paused as in an open detail.
+      const desk = mount(react => {
+         const { useBoard } = loadBoardHook(react, undefined, () => {});
+         return () => useBoard(data, {}, { source: 'desk' }, 0, 0, true);
+      }, true);
+      desk();
+      const local = requests.pop();
+      local.resolve({ page: { sources: ['desk'], groups: [], snapshot_sequence: 1 }, etag: 'desk' });
+      await setImmediate();
+      assert.deepEqual(desk().page.sources, ['desk']);
+      render(1);
+      assert.equal(requests[3].etag, 'old');
+      assert.equal(requests[4].etag, 'continued');
+      const denial = new boardData.BoardRequestError(status);
+      if (deniedBy === 'activity') {
+         let stream;
+         const previous = globalThis.EventSource;
+         const scopes = [];
+         const unsubscribe = boardData.watchBoardAccess(data, (_, source) => scopes.push(source));
+         globalThis.EventSource = class {
+            constructor() { stream = this; }
+            addEventListener() {}
+            close() { this.closed = true; }
+         };
+         const activity = boardData.createHTTPData('/api/', async path => {
+            const url = new URL(path, 'https://fixture.invalid');
+            assert.equal(url.pathname, '/api/tasks/' + target.root_task_id + '/activity');
+            assert.equal(url.searchParams.get('source'), 'team');
+            return new Response(null, { status });
+         });
+         data.activityStream = activity.activityStream;
+         data.readActivity = activity.readActivity;
+         const stop = trackActivity(data, { ...target, task_source: 'team' }, assert.fail, denied => assert.equal(denied, true));
+         try {
+            stream.onerror();
+            await setImmediate();
+            assert.equal(stream.closed, true);
+            assert.deepEqual(scopes, [status === 401 ? undefined : 'team']);
+         } finally {
+            stop();
+            unsubscribe();
+            if (previous) globalThis.EventSource = previous;
+            else delete globalThis.EventSource;
+         }
+      } else requests[4].reject(denial);
+      await setImmediate();
+      assert.ok(requests.slice(3).every(r => r.signal.aborted));
+      requests[3].resolve(conditional ? { notModified: true } : { page: page('late'), etag: 'late' });
+      requests[5].resolve({ card: { title: 'late' } });
+      await setImmediate();
+      const revoked = render(1);
+      assert.equal(revoked.first.accessDenied, true);
+      assert.equal(revoked.first.page, undefined);
+      assert.equal(revoked.more.page, undefined);
+      assert.equal(revoked.detail.detail, undefined);
+      assert.equal(local.signal.aborted, status === 401);
+      assert.equal(desk().page?.sources[0], status === 401 ? undefined : 'desk');
+      render(2);
+      assert.equal(requests[6].etag, undefined);
+      requests[6].resolve({ page: page('fresh') });
+      await setImmediate();
+      assert.equal(render(2).first.page.groups[0].title, 'fresh');
+      assert.equal(requests[7].etag, undefined);
+   }
+});
+
+function loadTaskHook(react, readTask, doc) {
+   const source = readFileSync(new URL('../src/hooks/use-task.ts', import.meta.url), 'utf8');
+   const { outputText } = ts.transpileModule(source, { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+   } });
+   const imports = { react, '../data/board-data': boardData, '../i18n/locale': locale, '../data/task-data': { readTask } };
+   const hooks = {};
+   new Function('require', 'exports', 'document', 'setTimeout', 'clearTimeout', outputText)(id => imports[id], hooks, doc, stub, stub);
+   return hooks;
+}
+
+test('automatic and manual detail refresh retire a conflict receipt after answer access is narrowed', async () => {
+   for (const automatic of [true, false]) {
+      const question = { id: 'question', occurrenceId: 'occurrence', text: 'Current question', runId: 'current-run' };
+      const expected = { version: 1, kind: 'answer', task_id: target.task_id,
+         run_id: question.runId, question_id: question.id, occurrence_id: question.occurrenceId };
+      const caps = () => ({ can_act: permitted, can_answer: permitted, can_control: false, can_submit: false });
+      const writes = [];
+      let permitted = true;
+      let visible;
+      const doc = { hidden: false, addEventListener: (_, fn) => { visible = fn; }, removeEventListener: stub };
+      const data = boardData.createHTTPData('/api/', async (path, init) => {
+         const headers = { 'ATO-Board-Session': 'same-login' };
+         const ok = (data) => Response.json({ schema_version: 1, ok: true, data }, { headers });
+         if (path.endsWith('/board/capabilities')) return ok(caps());
+         if (init.method === 'POST') {
+            writes.push(init.headers.get('Idempotency-Key'));
+            return Response.json({ ok: false, error: { code: 'DECISION_CONFLICT' } }, { headers, status: 409 });
+         }
+         assert.ok(path.includes('/decisions/'));
+         if (!permitted) return new Response(null, { headers, status: 403 });
+         return ok({ version: 1, receipt_id: 'private-receipt', state: 'recorded', occurrence: expected });
+      }, 'same-login');
+      let liveCaps;
+      let answerVersion = 0;
+      const stop = data.watchCapabilities(value => {
+         if (!value.can_answer && liveCaps?.can_answer) answerVersion++;
+         liveCaps = value;
+      });
+      const renderTask = mount(react => {
+         const { useTask } = loadTaskHook(react, async () => ({
+            card: { ...target, run_id: question.runId }, guidanceEvidence: {},
+            questions: permitted ? [question] : [],
+         }), doc);
+         return version => useTask(data, target, version, false);
+      }, true);
+      const renderActions = mount(react => loadDetail('task-actions', { react }).TaskActions, true);
+      // Locate the keyed question wrapper so the test observes unmounts and
+      // fresh transaction identity on re-authorization.
+      const questionWrapper = state => find(renderActions({
+         detail: state.detail, target, data, actions: true, canAnswer: liveCaps?.can_answer, answerVersion,
+         ready: !state.loading, refresh: stub, onDenied: assert.fail,
+      }), 'div', ({ children }) => isValidElement(children) && children.type.name === 'Answer');
+      const receiptText = (key, values) => key === 'answerConflictReceipt' ? values.receipt : key;
+      let version = 0;
+      renderTask(version);
+      await setImmediate();
+      const wrapper = questionWrapper(renderTask(version));
+      const renderAnswer = mountAnswer(question, receiptText);
+      const renderConflict = () => renderAnswer(wrapper.props.children.props);
+      find(renderConflict(), 'textarea').props.onChange({ target: { value: 'old draft' } });
+      await find(renderConflict(), 'form').props.onSubmit({ preventDefault: stub });
+      renderConflict();
+      await setImmediate();
+      const receipt = find(renderConflict(), 'p', ({ children }) => children === 'private-receipt');
+      assert.equal(receipt.props.role, 'status');
+      assert.equal(find(renderConflict(), 'textarea').props.value, 'old draft');
+      assert.equal(writes.length, 1);
+      permitted = false;
+      if (automatic) {
+         await data.readCapabilities(new AbortController().signal); // The page focus check uses this same data client.
+         visible();
+      } else version++;
+      renderTask(version);
+      await setImmediate();
+      assert.equal(liveCaps.can_answer, false);
+      assert.equal(questionWrapper(renderTask(version)), undefined);
+      assert.equal(writes.length, 1);
+
+      permitted = true;
+      if (automatic) visible();
+      else version++;
+      renderTask(version);
+      await setImmediate();
+      const restored = questionWrapper(renderTask(version));
+      assert.ok(restored);
+      assert.notEqual(restored.key, wrapper.key);
+      const fresh = mountAnswer(question, receiptText)(restored.props.children.props);
+      assert.equal(find(fresh, 'textarea').props.value, '');
+      assert.equal(find(fresh, 'p', ({ children }) => children === 'private-receipt'), undefined);
+      assert.equal(writes.length, 1);
+      stop();
+   }
+});
+
+test('answer identity survives a transient refresh but retires on a new binding or revocation', async () => {
+   const requests = [];
+   const data = {};
+   const render = mount(react => {
+      const { useTask } = loadTaskHook(react, () => {
+         const pending = Promise.withResolvers();
+         requests.push(pending);
+         return pending.promise;
+      });
+      return version => useTask(data, { ...target, task_source: 'team' }, version, false);
+   }, true);
+   const detail = { card: { ...target, run_id: 'first', generation: 1 }, guidanceEvidence: {} };
+   render(0);
+   requests[0].resolve(detail);
+   await setImmediate();
+   const original = render(0).actionKey;
+   assert.ok(original);
+   assert.equal(render(1).detail, undefined);
+   assert.equal(render(1).actionKey, original);
+   requests[1].reject(new boardData.BoardRequestError(503));
+   await setImmediate();
+   assert.equal(render(1).actionKey, original);
+   assert.equal(render(1).detail, undefined);
+   render(2);
+   requests[2].resolve(detail);
+   await setImmediate();
+   assert.equal(render(2).actionKey, original);
+   render(3);
+   requests[3].resolve({ ...detail, card: { ...detail.card, generation: 2 } });
+   await setImmediate();
+   const changed = render(3).actionKey;
+   assert.ok(changed && changed !== original);
+   boardData.invalidateBoardAccess(data, new boardData.BoardRequestError(403), 'desk');
+   assert.equal(render(3).actionKey, changed);
+   boardData.invalidateBoardAccess(data, new boardData.BoardRequestError(401), 'desk');
+   assert.equal(render(3).actionKey, undefined);
+   assert.equal(render(3).detail, undefined);
+});
+
+test('live activity keeps the authority when identical task IDs change sources', () => {
+   const observed = [];
+   const render = mount(react => {
+      const { LiveActivity } = loadDetail('live-activity', { react,
+         '@/data/live-activity': { trackActivity(_data, task) {
+            observed.push(task);
+            return () => observed.push('closed');
+         } },
+      });
+      return LiveActivity;
+   }, true);
+   const data = {};
+   const member = { ...target, task_id: 'task-child' };
+   render({ data, target: { ...member, task_source: 'team' } });
+   render({ data, target: { ...member, task_source: 'desk' } });
+   assert.deepEqual(observed, [{ ...member, task_source: 'team' }, 'closed', { ...member, task_source: 'desk' }]);
+});
+
+test('overlapping board polls retire delayed success, conditional and failed reads after revocation', async () => {
+   for (const status of [200, 401, 403]) {
+      const requests = [];
+      const data = { readBoard(_filters, _query, etag, signal) {
+         const pending = Promise.withResolvers();
+         requests.push({ ...pending, etag, signal });
+         return pending.promise;
+      } };
+      let publish, cleanup, cache, visibility;
+      let scheduled = 0;
+      const react = {
+         useState(init) {
+            if (typeof init === 'function') return [cache = init()];
+            return [init, value => { publish = value; }];
+         },
+         useEffect(setup) { cleanup = setup(); },
+      };
+      const doc = {
+         visibilityState: 'visible',
+         addEventListener(_name, handler) { visibility = handler; },
+         removeEventListener() { visibility = undefined; },
+      };
+      const hooks = loadBoardHook(react, doc, () => ++scheduled);
+      hooks.useBoard(data, {}, { source: 'all' }, 0);
+      try {
+         const initial = { sources: ['desk','team'], snapshot_sequence: 9, view_digest: 'old' };
+         requests[0].resolve({ page: initial, etag: 'old' });
+         await setImmediate();
+         assert.equal(publish.page, initial);
+         visibility();
+         visibility();
+         visibility();
+         visibility();
+         assert.equal(requests.length, 5);
+         const partial = { partial: true, sources: ['desk','team'], groups: [], snapshot_sequence: 12, view_digest: 'lost' };
+         if (status === 200) requests[4].resolve({ page: partial });
+         else requests[4].reject(new boardData.BoardRequestError(status));
+         await setImmediate();
+         const authorized = publish;
+         const timers = scheduled;
+         requests[1].resolve({ page: { ...initial, snapshot_sequence: 11 }, etag: 'secret' });
+         requests[2].resolve({ notModified: true });
+         requests[3].reject(new Error('timeout'));
+         await setImmediate();
+         assert.equal(publish, authorized);
+         assert.equal(cache.etag, undefined);
+         assert.equal(cache.page, status === 200 ? partial : undefined);
+         assert.equal(publish.page, cache.page);
+         assert.equal(scheduled, timers);
+         if (status !== 200) {
+            visibility();
+            assert.equal(requests.length, 5);
+            assert.equal(publish.accessDenied, true);
+         }
+      } finally { cleanup(); }
+   }
+});
+
+test('a qualified local activity 404 retires native, local and aggregate validators', async () => {
+   for (const source of [undefined, 'desk', 'all']) for (const lateStatus of [200, 304]) {
+      const base = '/workbench/board/';
+      const url = new URL(base + 'tasks/' + target.task_id + '?source=desk', 'https://fixture.invalid');
+      if (source) url.searchParams.set('board_source', source);
+      const route = readRoute(url, base);
+      const delayed = Promise.withResolvers();
+      const requests = [];
+      const row = { ...target, ...source && { task_source: 'desk' }, kind: 'standalone', title: 'private title' };
+      const page = { groups: [{ root: row, task_source: row.task_source, members: [], summary: {} }], filters: {},
+         snapshot_sequence: 1, assigned_count: 0 };
+      const reply = (data, etag) => Response.json({ schema_version: 1, ok: true, data }, { headers: etag && { ETag: etag } });
+      const client = boardData.createHTTPData('/api/', async (path, init) => {
+         const requested = new URL(path, url);
+         if (requested.pathname.endsWith('/board/capabilities')) return reply({ task_sources: ['desk', 'team'], can_answer: true });
+         if (requested.pathname.endsWith('/activity')) return new Response(null, { status: 404 });
+         assert.equal(requested.pathname, '/api/execution-board');
+         assert.equal(requested.searchParams.get('source'), source ?? null);
+         requests.push(init);
+         if (requests.length === 1) return reply(page, '"old"');
+         if (requests.length === 2) return delayed.promise;
+         return new Response(null, { status: 503 });
+      });
+      await client.readCapabilities(new AbortController().signal);
+      const render = mount(react => {
+         const { useBoard } = loadBoardHook(react, undefined, () => {});
+         return (version) => useBoard(client, route.filters, {}, version, 0, true);
+      }, true);
+      render(0);
+      await setImmediate();
+      assert.equal(render(0).page.groups[0].root.title, 'private title');
+      render(1);
+      assert.equal(requests[1].headers.get('If-None-Match'), '"old"');
+      let rechecks = 0;
+      const stop = trackActivity(client, route.target, assert.fail, denied => assert.equal(denied, true), () => rechecks++);
+      await setImmediate();
+      assert.equal(rechecks, 1);
+      assert.equal(requests[1].signal.aborted, true);
+      delayed.resolve(lateStatus === 304 ? new Response(null, { status: 304 }) : reply({
+         ...page, groups: [{ ...page.groups[0], root: { ...row, title: 'late title' } }],
+      }, '"late"'));
+      await setImmediate();
+      assert.equal(render(1).page, undefined);
+      assert.equal(render(1).accessDenied, true);
+      render(2); // The operator returns to the collection and the next read fails.
+      assert.equal(requests[2].headers.get('If-None-Match'), null);
+      await setImmediate();
+      assert.equal(render(2).page, undefined);
+      stop();
+   }
+});
+
+test('missing activity restores detail only after a successful same-source status recheck', async () => {
+   const LiveActivity = () => null;
+   const task = { ...target, task_source: 'desk' };
+   const paths = [];
+   let visible = false;
+   const data = boardData.createHTTPData('/api/', async path => {
+      paths.push(path);
+      if (!visible) return new Response(null, { status: 404 });
+      return Response.json({ schema_version: 1, ok: true, data: task });
+   });
+   let restored = 0;
+   const props = { target: task, data, linkFor, refresh: () => restored++ };
+   const detail = { card: { ...task, kind: 'standalone', title: 'Authorized detail' }, runs: [] };
+   const render = mount(react => loadDetail('issue-details', {
+      react, './assignment': { Assignment: stub }, './live-activity': { LiveActivity },
+      './issue-properties-panel': { IssuePropertiesPanel: stub }, './run-evidence': { RunEvidence: stub },
+      '@/model/execution-labels': {},
+   }).default, true);
+   find(render({ ...props, detail }), LiveActivity).props.onMissing();
+   render(props);
+   await setImmediate();
+   assert.equal(restored, 0);
+   assert.equal(find(render(props), 'h1'), undefined);
+   visible = true;
+   find(render({ ...props, detail }), LiveActivity).props.onMissing();
+   render(props);
+   await setImmediate();
+   assert.equal(restored, 1);
+   const refreshed = render({ ...props, detail });
+   assert.equal(find(refreshed, 'h1').props.children, 'Authorized detail');
+   assert.equal(find(refreshed, LiveActivity), undefined);
+   assert.deepEqual(paths, Array(2).fill('/api/tasks/' + task.task_id + '?source=desk'));
 });

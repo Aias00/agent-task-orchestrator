@@ -248,12 +248,54 @@ func (s NotificationLedger) AdvanceBoardNotice(ctx context.Context, old, next po
 			if err != nil || n == 0 {
 				return err
 			}
+			if next.Incident != "" {
+				route, err := scanNotificationRoute(q.Row("SELECT "+routeColumns+" FROM notification_routes WHERE id=?", old.RouteID))
+				if err != nil {
+					return err
+				}
+				// This internal row shares the outbox primary key so two
+				// authorities processing separate subscriptions cannot both
+				// claim the same incident for this destination. It commits
+				// with the uncertain attempt and is never a delivery receipt.
+				n, err := q.Exec(`INSERT INTO notification_outbox(`+noticeColumns+`)
+					VALUES(?,?,?,'cancelled','','') ON CONFLICT(id) DO NOTHING`,
+					boardIncidentKey(route, next.Incident), old.RouteID, old.ID)
+				if err != nil {
+					return err
+				}
+				if n == 0 {
+					return Error(ports.ErrRequestConflict)
+				}
+			}
 		}
 		changed, err := q.Exec(`UPDATE notification_outbox SET state=?,attempt=?,receipt=?,event=?
 			WHERE id=? AND route_id=? AND state=? AND attempt=? AND receipt=?`,
 			next.State, next.Attempt, next.Receipt, doc, old.ID, old.RouteID, old.State, old.Attempt, old.Receipt)
 		ok = changed == 1
+		if err == nil && !ok && next.State == ports.BoardNoticeUncertain && next.Incident != "" {
+			return Error(ports.ErrRequestConflict)
+		}
 		return err
+	})
+	if ports.Is(err, ports.ErrRequestConflict) {
+		return false, nil
+	}
+	return
+}
+
+func boardIncidentKey(route ports.NotificationRoute, incident ports.SHA256) string {
+	target := route.Target
+	if route.Channel == ports.ChannelCodex {
+		target = strings.ToLower(target)
+	}
+	key, _ := json.Marshal([]string{string(route.Channel), target, string(incident)})
+	return "incident-" + string(Digest(key))
+}
+
+func (s NotificationLedger) BoardIncidentClaimed(ctx context.Context, route ports.NotificationRoute, event ports.BoardNotice) (claimed bool, err error) {
+	err = s.Run(ctx, false, func(q NotificationQuery) error {
+		return q.Row("SELECT EXISTS(SELECT 1 FROM notification_outbox WHERE id=? AND event<>?)",
+			boardIncidentKey(route, event.Incident), event.ID).Scan(&claimed)
 	})
 	return
 }

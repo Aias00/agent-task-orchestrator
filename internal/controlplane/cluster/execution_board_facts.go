@@ -8,9 +8,9 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task/execution"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 )
 
 type boardView struct {
@@ -384,8 +384,12 @@ func (v boardView) observe(f *ports.ExecutionPhaseFacts, node ports.NodeBinding,
 				if occurrence != nil && q.OpenedAt != nil && !q.OpenedAt.After(eventCutoff) && (opened == nil || q.OpenedAt.Before(*opened)) {
 					opened = q.OpenedAt
 				}
+				var kind string
+				if q.ReviewBudget {
+					kind = ports.ReviewBudgetQuestion
+				}
 				f.Questions = append(f.Questions, ports.ExecutionQuestion{
-					Item: ports.ActionItem{Type: ports.ActionQuestion, ID: string(q.ID), TaskID: f.TaskID,
+					Item: ports.ActionItem{QuestionKind: kind, Type: ports.ActionQuestion, ID: string(q.ID), TaskID: f.TaskID,
 						RunID: f.RunID, Generation: f.Generation, Source: string(node.Node), SourceInstance: node.Instance,
 						ObservedAt: f.LastObservedAt, Freshness: "current", Occurrence: occurrence},
 					CanAnswer: v.grant.Scopes[ports.ScopeHuman],

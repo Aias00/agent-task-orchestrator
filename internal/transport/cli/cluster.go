@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/cluster"
-	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/controlplane/observer"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -292,6 +292,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		args["request_id"] = key
 	}
 	service.Origin = host.SubmissionOrigin
+	gw.Backend.PreviewOrigin = host.SubmissionOrigin
 	gw.Backend.Commands = service
 	gw.Backend.Queries = service
 	if overview {

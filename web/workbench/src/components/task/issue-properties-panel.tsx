@@ -16,6 +16,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 const reviewStatuses: Partial<Record<string, MessageKey>> = {
    not_applicable: 'notApplicable', pending: 'pending', passed: 'phasePassed', unknown: 'unknown',
+   reviewing: 'reviewInProgress', awaiting_review_budget: 'awaitingReviewBudget',
 };
 
 const deliveryStatuses: Partial<Record<string, MessageKey>> = {
@@ -38,6 +39,7 @@ export function CardProperties({ card, parentHref }: { card: Card; parentHref?: 
    const host = hostCheckProgress(card, t, formatList);
    const notice = card.intervention_notice;
    const fields = [
+      [t('taskSource'), card.task_source],
       [t('responsible'), card.responsible && responsibleLabel(card.responsible, t)], [t('taskNode'), card.node],
       [t('task'), card.task_id], [t('rawStatus'), card.raw_status],
       [t('run'), card.run_id], [t('generation'), card.generation], [t('product'), card.product_id],
