@@ -2,43 +2,32 @@ package application_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 func TestHistoricalBusinessHandoffAndDelivery(t *testing.T) {
 	f := projectSetup(t)
 	issue, native := triggerLinkedIssue(t, f)
-	f.app.TriggerGrantCurrent = func(_ ports.Caller, repo ports.RepoAlias, _ ports.Scope) bool { return repo == "demo" }
+	f.app.RepositoryGrant = func(_ context.Context, _ ports.Caller, repo ports.RepoAlias, _ ports.Scope) bool {
+		return repo == "demo"
+	}
 	rule := ports.TriggerRule{Project: issue.Project, ID: "legacy", Version: 1, Repository: "demo", Source: "manual", Action: "resume", Root: native.binding.ID, Issue: issue.ID}
 	trigger := ports.TriggerReceipt{ID: "historical-trigger", Project: issue.Project, Rule: rule.ID, Version: 1, Issue: issue.ID, State: "pending", At: time.Now()}
 	vcs := ports.VCSReceipt{ID: "historical-delivery", State: "unknown", Subject: ports.VCSSubject{Project: issue.Project, Issue: issue.ID, Root: native.binding.ID, Remote: "retired"}}
-	projectMust(t, f.app.Repository.Write(t.Context(), func(tx ports.ProjectWriteTx) error {
-		if err := tx.InsertTriggerVersion(ports.TriggerVersion{Rule: rule, Caller: operator}); err != nil {
-			return err
-		}
-		if err := tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: trigger}); err != nil {
-			return err
-		}
-		return tx.InsertVCSIntent(ports.VCSIntent{Receipt: vcs, Caller: operator, Issued: true, Marker: "historical-marker"})
-	}))
-	_, err := f.app.PutTriggerRule(t.Context(), operator, application.TriggerAdminRequest{Rule: rule}, "")
-	projectCode(t, err, ports.ErrUnsupportedCapability)
-	_, err = f.app.FireTrigger(t.Context(), operator, issue.Project, rule.ID, ports.TriggerDelivery{Source: "manual", ID: "next"})
-	projectCode(t, err, ports.ErrUnsupportedCapability)
-	projectCode(t, f.app.AdvanceTriggers(t.Context()), ports.ErrUnsupportedCapability)
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedTriggerVersion(t, tx, ports.TriggerVersion{Rule: rule, Caller: operator})
+		seedTriggerRecord(t, tx, ports.TriggerRecord{Receipt: trigger})
+		seedVCSIntent(t, tx, ports.VCSIntent{Receipt: vcs, Caller: operator, Issued: true, Marker: "historical-marker"})
+	})
 	receipt, err := f.app.ReconcileTrigger(t.Context(), operator, issue.Project, rule.ID, trigger.ID)
 	projectMust(t, err)
-	if receipt.State != "skipped" || receipt.Reason != "external_handoff" || native.resumes != 0 {
-		t.Fatalf("unexpected reconciliation: %+v, resumes=%d", receipt, native.resumes)
+	if receipt.State != "skipped" || receipt.Reason != "external_handoff" {
+		t.Fatalf("unexpected reconciliation: %+v", receipt)
 	}
-	_, err = f.app.CreateVCS(t.Context(), operator, application.VCSWriteRequest{})
-	projectCode(t, err, ports.ErrUnsupportedCapability)
-	_, err = f.app.RefreshVCS(t.Context(), operator, vcs.ID)
-	projectCode(t, err, ports.ErrUnsupportedCapability)
 	results, err := f.app.IssueVCS(t.Context(), operator, issue.ID)
 	projectMust(t, err)
 	if len(results) != 1 || results[0].ID != vcs.ID {
@@ -73,7 +62,9 @@ func TestHistoricalTriggerDispatchReconcilesWithoutSubmitting(t *testing.T) {
 	f := projectSetup(t)
 	issue := f.issue(t, "historical-trigger-issue", "Existing triggered issue")
 	rule := ports.TriggerRule{Project: issue.Project, ID: "legacy-create", Version: 1, Repository: "demo", Source: "schedule", Action: "create"}
-	f.app.TriggerGrantCurrent = func(_ ports.Caller, repo ports.RepoAlias, _ ports.Scope) bool { return repo == "demo" }
+	f.app.RepositoryGrant = func(_ context.Context, _ ports.Caller, repo ports.RepoAlias, _ ports.Scope) bool {
+		return repo == "demo"
+	}
 	root := ports.TaskBinding{ID: "task-11111111111111111111111111111111", Kind: ports.StandaloneTask, Owner: operator.Principal}
 	lookups := 0
 	f.app.Tasks = projectDispatchFixture{
@@ -94,9 +85,6 @@ func TestHistoricalTriggerDispatchReconcilesWithoutSubmitting(t *testing.T) {
 	issued := pending
 	issued.ID, issued.Dispatch, issued.State = "legacy-issued", "dispatch-22222222222222222222222222222222", "in_flight"
 	projectMust(t, f.app.Repository.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		if err := tx.InsertTriggerVersion(ports.TriggerVersion{Rule: rule, Caller: operator}); err != nil {
-			return err
-		}
 		for _, r := range []ports.TriggerReceipt{pending, issued} {
 			d := ports.ProjectDispatchIntent{Receipt: ports.DispatchReceipt{ID: r.Dispatch, Issue: issue.ID, State: ports.DispatchPending},
 				Caller: operator, Purpose: "historical fixture", Trigger: &r, Request: ports.SubmitRequest{
@@ -111,12 +99,15 @@ func TestHistoricalTriggerDispatchReconcilesWithoutSubmitting(t *testing.T) {
 					return err
 				}
 			}
-			if err := tx.InsertTriggerRecord(ports.TriggerRecord{Receipt: r}); err != nil {
-				return err
-			}
 		}
 		return nil
 	}))
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedTriggerVersion(t, tx, ports.TriggerVersion{Rule: rule, Caller: operator})
+		for _, r := range []ports.TriggerReceipt{pending, issued} {
+			seedTriggerRecord(t, tx, ports.TriggerRecord{Receipt: r})
+		}
+	})
 	ready, err := f.app.ReadyProjectDispatches(ctx, 10)
 	projectMust(t, err)
 	if len(ready) != 0 {

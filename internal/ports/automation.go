@@ -35,14 +35,11 @@ type TriggerVersion struct {
 }
 
 type TriggerDelivery struct {
-	Source        string    `json:"source"`
-	ID            string    `json:"delivery_id,omitempty"`
-	Version       int64     `json:"version,omitempty"`
-	Occurrence    time.Time `json:"occurrence_at,omitzero"`
-	Event         string    `json:"event,omitempty"`
-	ObservedBody  SHA256    `json:"-"` // derived from a verified webhook
-	SourceBinding SHA256    `json:"-"`
-	Self          bool      `json:"-"` // derived from authenticated source metadata
+	Source     string    `json:"source"`
+	ID         string    `json:"delivery_id,omitempty"`
+	Version    int64     `json:"version,omitempty"`
+	Occurrence time.Time `json:"occurrence_at,omitzero"`
+	Event      string    `json:"event,omitempty"`
 }
 
 type TriggerReceipt struct {

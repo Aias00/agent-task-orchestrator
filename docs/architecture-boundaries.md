@@ -85,7 +85,7 @@ tags, so a platform-specific file cannot bypass the boundary.
 The guarded Core set is `ports`, `contract`, `task`, `parent`, `runtime`, and
 `application`. The existing execution support packages `verification` and
 `gitops` remain guarded as well. Core files cannot add direct imports of
-transport, concrete storage, provider, webhook, chatbot, presentation, or
+transport, concrete storage, provider, webhook, presentation, or
 control-plane packages. Contract keeps its stricter rule against importing
 runtime and other Core implementations.
 

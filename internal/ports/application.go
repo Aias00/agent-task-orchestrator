@@ -50,7 +50,7 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
-	Automatic  bool // Internal trigger path. A durable STOP is never cleared.
+	Automatic  bool // Internal repair and historical replay. A durable STOP is never cleared.
 	Force      bool // Local operator explicitly reopens a parked host-check worker.
 	Foreground bool
 	Expected   *ResumeBinding

@@ -279,7 +279,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	var args map[string]any
 	var err error
-	if board && catalog.Mutations[rt.Operation] && !principal.HasScope(rt.Operation) {
+	if board && catalog.RequiresRequestKey(rt.Operation) && !principal.HasScope(rt.Operation) {
 		err = &ports.APIError{Code: ports.ErrForbidden}
 	} else {
 		args, err = s.parseRequest(r, rt, matched.vars)
@@ -289,7 +289,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 			err = &ports.APIError{Code: ports.ErrUsage}
 		}
 	}
-	if err == nil && board && (catalog.Mutations[rt.Operation] && (len(r.Header.Values("Idempotency-Key")) != 1 || r.Header.Get("Idempotency-Key") == "") ||
+	if err == nil && board && (catalog.RequiresRequestKey(rt.Operation) && (len(r.Header.Values("Idempotency-Key")) != 1 || r.Header.Get("Idempotency-Key") == "") ||
 		rt.Operation == ports.OpAnswer && args["occurrence_id"] == nil) {
 		err = &ports.APIError{Code: ports.ErrUsage}
 	}
@@ -325,7 +325,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		call = s.Gateway.CallBoard
 	}
 	res := call(ctx, caller, rt.Operation, args)
-	if res.OK && board && !catalog.Mutations[rt.Operation] &&
+	if res.OK && board && !catalog.RequiresRequestKey(rt.Operation) &&
 		s.currentConfig().Generation() != s.requestConfig(r.Context()).Generation() {
 		res = envelope.Fail(ports.ErrStaleRequest, "", nil)
 	}
@@ -340,7 +340,7 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		return
 	}
 	status := envelope.HTTPStatus(res)
-	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume || rt.Operation == catalog.OpTriggerFire || ports.CommandKind(rt.Operation).StandaloneMaintenance() {
+	if rt.Operation == ports.OpSubmit || rt.Operation == ports.OpResume || ports.CommandKind(rt.Operation).StandaloneMaintenance() {
 		if res.OK {
 			status = 202
 		}
@@ -362,7 +362,14 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			return nil, &ports.APIError{Code: ports.ErrUsage}
 		}
 		for key, vals := range query {
-			if _, bound := vars[key]; len(vals) != 1 || bound {
+			if _, bound := vars[key]; bound {
+				return nil, &ports.APIError{Code: ports.ErrUsage}
+			}
+			if key == "event_kinds" && (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) {
+				args[key] = vals
+				continue
+			}
+			if len(vals) != 1 {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
 			value := vals[0]
@@ -371,7 +378,7 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			case (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit"):
 				args[key] = json.Number(value)
 			case value == "true" || value == "false":
-				if contract.BooleanOperationField(rt.Operation, key) || rt.Operation == ports.OpTaskBrief && key == "expand" {
+				if contract.BooleanOperationField(rt.Operation, key) {
 					args[key] = value == "true"
 				}
 			}
@@ -524,7 +531,7 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 	}
 	paths := map[string]any{}
 	for _, rt := range catalog.RoutesFor(ops) {
-		if _, worker := catalog.WorkerVersionOperations[rt.Operation]; worker && !cluster {
+		if catalog.IsWorkerVersionOperation(rt.Operation) && !cluster {
 			continue
 		}
 		entry := map[string]any{
@@ -538,16 +545,15 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 				parameters = append(parameters, openAPIParameter(part[1:len(part)-1], "path"))
 			}
 		}
-		if catalog.Mutations[rt.Operation] {
+		if catalog.RequiresRequestKey(rt.Operation) {
 			parameters = append(parameters, openAPIParameter("Idempotency-Key", "header"))
 		}
 		if len(parameters) > 0 {
 			entry["parameters"] = parameters
 		}
-		switch rt.Operation {
-		case ports.OpSubmit, ports.OpValidate, ports.OpResume, ports.OpWorkerVersionUpgrade:
+		if wireSchema := schemas[rt.Operation]; wireSchema != nil && rt.Method == http.MethodPost {
 			var body map[string]json.RawMessage
-			if err := json.Unmarshal(schemas[rt.Operation], &body); err != nil {
+			if err := json.Unmarshal(wireSchema, &body); err != nil {
 				return nil, err
 			}
 			var props map[string]json.RawMessage
@@ -571,7 +577,11 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			required = slices.DeleteFunc(required, func(k string) bool { return props[k] == nil })
 			body["required"], _ = json.Marshal(required)
 			body["properties"], _ = json.Marshal(props)
-			entry["requestBody"] = map[string]any{"required": len(required) > 0, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
+			if len(props) > 0 {
+				entry["requestBody"] = map[string]any{"required": len(required) > 0, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
+			}
+		}
+		switch rt.Operation {
 		case ports.OpBoardNotificationRead:
 			switch {
 			case strings.HasSuffix(rt.Path, "/{delivery_id}"):
@@ -588,23 +598,23 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 				entry["operationId"] = "create_board_notification_route"
 				entry["parameters"] = append(parameters, openAPIParameter("Idempotency-Key", "header"))
 			}
-		case ports.OpActivity, ports.OpReviews, ports.OpReceipts, ports.OpWorkerVersions, ports.OpWorkerVersionPreview, ports.OpWorkerVersionStatus:
-			if rt.Operation == ports.OpActivity {
-				name := "activity"
-				if strings.HasSuffix(rt.Path, "/stream") {
-					name += "_stream"
-					entry["responses"] = map[string]any{"200": map[string]any{"description": "Incremental activity pages", "content": map[string]any{"text/event-stream": map[string]any{"schema": map[string]string{"type": "string"}}}}}
-				}
-				if strings.HasPrefix(rt.Path, "/v1/") {
-					name += "_v1"
-				}
-				entry["operationId"] = name
+		case ports.OpActivity:
+			name := "activity"
+			if strings.HasSuffix(rt.Path, "/stream") {
+				name += "_stream"
+				entry["responses"] = map[string]any{"200": map[string]any{"description": "Incremental activity pages", "content": map[string]any{"text/event-stream": map[string]any{"schema": map[string]string{"type": "string"}}}}}
 			}
+			if strings.HasPrefix(rt.Path, "/v1/") {
+				name += "_v1"
+			}
+			entry["operationId"] = name
+		}
+		if wireSchema := schemas[rt.Operation]; wireSchema != nil && rt.Method == http.MethodGet {
 			var schema struct {
 				Properties map[string]json.RawMessage
 				Required   []string
 			}
-			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
+			if err := json.Unmarshal(wireSchema, &schema); err != nil {
 				return nil, err
 			}
 			names := make([]string, 0, len(schema.Properties))
@@ -618,9 +628,11 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 				if strings.Contains(rt.Path, "{"+name+"}") {
 					location = "path"
 				}
-				params = append(params, map[string]any{"name": name, "in": location, "required": slices.Contains(schema.Required, name), "schema": schema.Properties[name]})
+				params = append(params, map[string]any{"name": name, "in": location, "required": location == "path" || slices.Contains(schema.Required, name), "schema": schema.Properties[name]})
 			}
-			entry["parameters"] = params
+			if len(params) > 0 {
+				entry["parameters"] = params
+			}
 		}
 		method := strings.ToLower(rt.Method)
 		if block, ok := paths[rt.Path].(map[string]any); ok {

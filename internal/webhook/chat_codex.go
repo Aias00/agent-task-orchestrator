@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"errors"
@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/pelletier/go-toml/v2"
 	"golang.org/x/sys/unix"
 )
@@ -54,11 +53,11 @@ func (s *chatSettings) authorizeCodex(req *http.Request) error {
 	}
 	p := cfg.Providers[cfg.Provider]
 	if p.Wire != "responses" || strings.TrimSuffix(p.Base, "/")+"/responses" != s.endpoint ||
-		!webhook.Visible(p.Token, 8192) || strings.ContainsRune(p.Token, ' ') {
+		!Visible(p.Token, 8192) || strings.ContainsRune(p.Token, ' ') {
 		return bad
 	}
 	for name, value := range p.Headers {
-		if !strings.EqualFold(name, "x-openai-actor-authorization") || !webhook.Visible(value, 8192) {
+		if !strings.EqualFold(name, "x-openai-actor-authorization") || !Visible(value, 8192) {
 			return bad
 		}
 		req.Header.Set(name, value)

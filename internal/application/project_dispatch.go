@@ -316,15 +316,6 @@ func dispatchTriggerProject(d ports.ProjectDispatchIntent) ports.ProjectID {
 }
 
 func (a *Projects) dispatchAllowed(tx ports.ProjectReadTx, d ports.ProjectDispatchIntent) error {
-	if d.Trigger != nil {
-		reason, err := a.currentTrigger(context.Background(), tx, *d.Trigger)
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			return api(ports.ErrForbidden)
-		}
-	}
 	i, err := a.AuthorizeIssueIn(tx, d.Caller, d.Receipt.Issue, ports.IssueWrite)
 	if err != nil {
 		return err

@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"context"
@@ -11,21 +11,20 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
-func isOperationCommand(s string) bool { _, _, ok := webhook.ChatOperationCommand(s); return ok }
+func isOperationCommand(s string) bool { _, _, ok := ChatOperationCommand(s); return ok }
 
 const operationUsage = `格式为「ATO 操作 操作名 {JSON 参数}」。例如 ATO 操作 list {"repo":"tetherd","limit":5}。发送「ATO 操作」查看目录。`
 
-func (w chatWorker) runChatOperation(ctx context.Context, c webhook.ChatTurnRecord, routes webhook.ChatRoutes, op ports.Operation, input string) error {
+func (w chatWorker) runChatOperation(ctx context.Context, c chatTurnRecord, routes projectGroup, op ports.Operation, input string) error {
 	finish := func(msg, code string) error {
-		return w.host.RecordReply(ctx, c.Key, w.runtime.Redact(msg), "done", code, w.now())
+		return w.host.RecordReply(ctx, c.Key, w.host.cfg.redactChat(msg), "done", code, w.now())
 	}
 	switch op {
 	case "", "help":
 		var names []string
-		for _, name := range webhook.ChatOperationNames() {
+		for _, name := range ChatOperationNames() {
 			names = append(names, string(name))
 		}
 		return finish(operationUsage+"\n"+strings.Join(names, "、")+"、cleanup_list", "operations_help")
@@ -33,15 +32,13 @@ func (w chatWorker) runChatOperation(ctx context.Context, c webhook.ChatTurnReco
 		args := map[string]any{}
 		if input != "" {
 			var err error
-			args, err = webhook.OperationArguments([]byte(input))
+			args, err = OperationArguments([]byte(input))
 			if err != nil {
 				return finish(operationUsage, "operation_arguments")
 			}
 		}
-		for _, key := range []string{"request_id", "local_repo_path", "result_key", "foreground", "spec", "node"} {
-			if _, ok := args[key]; ok {
-				return finish("该参数由接收器或 ATO 配置提供。", "operation_arguments")
-			}
+		if forbiddenChatArguments(args) {
+			return finish("该参数由接收器或 ATO 配置提供。", "operation_arguments")
 		}
 		repo, _ := args["repo"].(string)
 		route, allowed := routes[repo]
@@ -54,11 +51,11 @@ func (w chatWorker) runChatOperation(ctx context.Context, c webhook.ChatTurnReco
 		case "cleanup_list":
 			return w.cleanupList(ctx, c, routes, repo)
 		case ports.OpSubmit:
-			if !w.runtime.chat.actions {
+			if !w.host.cfg.chat.actions {
 				return finish("当前会话已关闭写操作。", "operation_disabled")
 			}
 			material, _ := args["request"].(string)
-			if !allowed || !webhook.ValidMaterial(material, maxTaskBytes) {
+			if !allowed || !ValidMaterial(material, maxTaskBytes) {
 				return finish("请提供任务材料；有仓库的模板还需要 repo。", "operation_arguments")
 			}
 			if len(args) > 2 || len(args) == 2 && args["repo"] == nil {
@@ -86,8 +83,8 @@ func (w chatWorker) runChatOperation(ctx context.Context, c webhook.ChatTurnReco
 		return finish(taskUnavailable, code)
 	case "operation_personal":
 		msg := "请使用个人 ATO 身份在工作台执行 " + string(op) + "。"
-		if w.host.TaskWebURL() != "" {
-			msg += "\n" + w.host.TaskWebURL() + "/workbench"
+		if w.host.cfg.taskWebURL != "" {
+			msg += "\n" + w.host.cfg.taskWebURL + "/workbench"
 		}
 		return finish(msg, code)
 	case "operation_unconfirmed":
@@ -101,7 +98,7 @@ func (w chatWorker) runChatOperation(ctx context.Context, c webhook.ChatTurnReco
 
 // Feishu receives bounded public identifiers and state. Never post raw task
 // materials, diffs, commands, provider responses or absolute paths to a group.
-func operationReply(op ports.Operation, r webhook.ATOResult) string {
+func operationReply(op ports.Operation, r ATOResult) string {
 	var data any
 	if json.Unmarshal(r.Data, &data) != nil {
 		return "ATO 回执缺少可读数据。"
@@ -163,4 +160,13 @@ func operationReply(op ports.Operation, r webhook.ATOResult) string {
 		reply = reply[:cut] + "\n…"
 	}
 	return reply
+}
+
+func forbiddenChatArguments(args map[string]any) bool {
+	for _, key := range []string{"request_id", "local_repo_path", "result_key", "foreground", "spec", "node"} {
+		if _, found := args[key]; found {
+			return true
+		}
+	}
+	return false
 }

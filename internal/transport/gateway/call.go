@@ -28,9 +28,6 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 	if _, historical := catalog.HistoricalOperations[op]; historical {
 		return g.callAutomation(ctx, caller, op, args)
 	}
-	if _, automation := catalog.AutomationOperations[op]; automation && g.Backend.Automation != nil {
-		return g.callAutomation(ctx, caller, op, args)
-	}
 	if fields, ok := catalog.WorkbenchFields[op]; ok {
 		return g.workbench(ctx, caller, op, fields, args)
 	}
@@ -97,7 +94,7 @@ func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operat
 			ports.BindIngress(ctx, *scope.Task, nil, nil)
 		}
 	}
-	if catalog.Mutations[op] && caller.Origin != ports.OriginCLI {
+	if catalog.RequiresRequestKey(op) && caller.Origin != ports.OriginCLI {
 		if _, ok := normalized["request_id"]; !ok {
 			return envelope.Fail(ports.ErrUsage, "", nil)
 		}

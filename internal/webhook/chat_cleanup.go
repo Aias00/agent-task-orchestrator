@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"context"
@@ -8,10 +8,9 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
-func cleanupCount(text string) (int, bool) { return webhook.CleanupSelectionCount(text) }
+func cleanupCount(text string) (int, bool) { return CleanupSelectionCount(text) }
 
 type cleanupCandidate struct {
 	ID   string
@@ -23,10 +22,10 @@ type cleanupList struct {
 	Candidates []cleanupCandidate
 }
 
-func cleanupCandidates(facts webhook.WorktreeFacts) []cleanupCandidate {
+func cleanupCandidates(facts WorktreeFacts) []cleanupCandidate {
 	var result []cleanupCandidate
 	for _, f := range facts.Worktrees {
-		if !webhook.EligibleCleanupWorktree(f) {
+		if !EligibleCleanupWorktree(f) {
 			continue
 		}
 		result = append(result, cleanupCandidate{f.Name, f.Head})
@@ -34,11 +33,11 @@ func cleanupCandidates(facts webhook.WorktreeFacts) []cleanupCandidate {
 	return result
 }
 
-func (w chatWorker) cleanupList(ctx context.Context, c webhook.ChatTurnRecord, routes webhook.ChatRoutes, repo string) error {
+func (w chatWorker) cleanupList(ctx context.Context, c chatTurnRecord, routes projectGroup, repo string) error {
 	finish := func(text string) error {
 		return w.host.RecordReply(ctx, c.Key, text, "done", "cleanup_list_unavailable", w.now())
 	}
-	if _, ok := routes[repo]; !ok || !w.runtime.chat.worktrees[repo] {
+	if _, ok := routes[repo]; !ok || !w.host.cfg.chat.worktrees[repo] {
 		return finish("当前会话无法查询该仓库的工作树。")
 	}
 	facts, ok := w.inspect(ctx, c.Key, repo)
@@ -64,7 +63,7 @@ func (w chatWorker) cleanupList(ctx context.Context, c webhook.ChatTurnRecord, r
 	return w.host.RecordCleanupList(ctx, c.Key, raw, msg.String(), w.now())
 }
 
-func (w chatWorker) cleanupSelection(ctx context.Context, c webhook.ChatTurnRecord, routes webhook.ChatRoutes, count int) error {
+func (w chatWorker) cleanupSelection(ctx context.Context, c chatTurnRecord, routes projectGroup, count int) error {
 	finish := func(text, code string) error { return w.host.RecordReply(ctx, c.Key, text, "done", code, w.now()) }
 	raw, err := w.host.CleanupList(ctx, c)
 	if err != nil {
@@ -74,10 +73,10 @@ func (w chatWorker) cleanupSelection(ctx context.Context, c webhook.ChatTurnReco
 		return finish("请先查询或直接引用机器人发出的编号清理清单，以确定要处理的工作树。", "cleanup_list_missing")
 	}
 	var list cleanupList
-	if !webhook.DecodeObject(raw, &list) {
+	if !DecodeObject(raw, &list) {
 		return errors.New("invalid stored cleanup list")
 	}
-	if _, ok := routes[list.Repo]; !ok || !w.runtime.chat.actions || !w.runtime.chat.worktrees[list.Repo] {
+	if _, ok := routes[list.Repo]; !ok || !w.host.cfg.chat.actions || !w.host.cfg.chat.worktrees[list.Repo] {
 		return finish("当前仓库的操作配置已变更。", "cleanup_route_changed")
 	}
 	if count < 1 || count > len(list.Candidates) {
@@ -101,12 +100,12 @@ type cleanupBatch struct {
 	Results []string
 }
 
-func (w chatWorker) continueCleanup(ctx context.Context, c webhook.ChatTurnRecord, routes webhook.ChatRoutes) error {
+func (w chatWorker) continueCleanup(ctx context.Context, c chatTurnRecord, routes projectGroup) error {
 	var batch cleanupBatch
-	if !webhook.DecodeObject(c.CleanupProgress, &batch) || len(batch.Items) == 0 || len(batch.Results) > len(batch.Items) {
+	if !DecodeObject(c.CleanupProgress, &batch) || len(batch.Items) == 0 || len(batch.Results) > len(batch.Items) {
 		return errors.New("invalid cleanup progress")
 	}
-	if _, ok := routes[batch.Repo]; !ok || !w.runtime.chat.actions || !w.runtime.chat.worktrees[batch.Repo] {
+	if _, ok := routes[batch.Repo]; !ok || !w.host.cfg.chat.actions || !w.host.cfg.chat.worktrees[batch.Repo] {
 		return w.host.RecordReply(ctx, c.Key, "该仓库的操作配置已变更。", "done", "cleanup_route_changed", w.now())
 	}
 	save := func() error {
@@ -154,7 +153,7 @@ func (w chatWorker) removeCandidate(ctx context.Context, key, repo string, item 
 		return "ATO 返回 " + string(res.Error.Code)
 	}
 	var receipt ports.ControlReceipt
-	if ok && res.OK && webhook.DecodeObject(res.Data, &receipt) && string(receipt.Task.ID) == id && receipt.State == ports.EffectApplied {
+	if ok && res.OK && DecodeObject(res.Data, &receipt) && string(receipt.Task.ID) == id && receipt.State == ports.EffectApplied {
 		if receipt.Command != nil {
 			return "ATO 已受理，请查询命令状态"
 		}

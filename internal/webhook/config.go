@@ -38,7 +38,7 @@ type config struct {
 	Routes        map[string]routeConfig        `json:"routes,omitempty"`
 	ProjectGroups map[string]projectGroupConfig `json:"project_groups,omitempty"`
 	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
-	Conversation  json.RawMessage               `json:"conversation,omitempty"`
+	Conversation  *conversationConfig           `json:"conversation,omitempty"`
 	Telegram      *telegramConfig               `json:"telegram,omitempty"`
 }
 
@@ -76,9 +76,7 @@ type settings struct {
 	directRoutes       map[string]route
 	groups             map[string]projectGroup
 	openGroup          projectGroup
-	conversation       json.RawMessage
-	chat               ChatRuntime
-	chatAccess         chatAccess
+	chat               *chatSettings
 	hostSecrets        []string
 	telegram           *telegramSettings
 }
@@ -152,7 +150,7 @@ func compileSettings(cfg config) (settings, error) {
 		}
 		out.hostSecrets = append(out.hostSecrets, out.telegram.token)
 	}
-	if (len(cfg.Conversation) == 0 || bytes.Equal(cfg.Conversation, []byte("null"))) && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && out.telegram != nil {
+	if cfg.Conversation == nil && cfg.Feishu == (feishuConfig{}) && len(cfg.Routes)+len(cfg.ProjectGroups)+len(cfg.DirectRoutes) == 0 && out.telegram != nil {
 		return out, nil
 	}
 	if (cfg.Feishu.TenantKey != "" && !contract.ValidToken(cfg.Feishu.TenantKey)) || !feishuID(cfg.Feishu.AppID, "cli_") ||
@@ -220,7 +218,10 @@ func compileSettings(cfg config) (settings, error) {
 	adapter.acceptGroupText = cfg.Feishu.AcceptGroupText
 	adapter.openPrivate = open != nil
 	out.hostSecrets = append(out.hostSecrets, key, verify, appSecret)
-	out.conversation = cfg.Conversation
+	out.chat, err = compileChat(cfg.Conversation, appSecret != "")
+	if err != nil {
+		return settings{}, err
+	}
 	out.feishu, out.feishuSecret = adapter, appSecret
 	out.routes, out.directRoutes, out.groups, out.openGroup = routes, directRoutes, groups, open
 	return out, nil

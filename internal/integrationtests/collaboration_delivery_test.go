@@ -2,6 +2,7 @@ package integrationtests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -41,9 +42,9 @@ func deliveryReadback(t *testing.T, f *localFixture, app *application.Projects, 
 		Project: decode[ports.Issue](t, rest("GET", issuePath, "", nil)).Project, Issue: issue, Root: root,
 		Remote: "github", Head: "delivery", Commit: base, Base: "main",
 	}}
-	must(t, app.Repository.Write(f.ctx, func(tx ports.ProjectWriteTx) error {
-		return tx.InsertVCSIntent(ports.VCSIntent{Receipt: vcs, Caller: caller, Issued: true, Marker: "retained-marker"})
-	}))
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedVCSIntent(t, tx, ports.VCSIntent{Receipt: vcs, Caller: caller, Issued: true, Marker: "retained-marker"})
+	})
 	vcsPath := "/api/v1/vcs/" + string(vcs.ID)
 	if got := decode[ports.VCSReceipt](t, rest("GET", vcsPath, "", nil)); got.State != "unknown" || got.Correlation != "retained-marker" {
 		t.Fatalf("unsettled historical delivery: %+v", got)

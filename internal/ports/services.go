@@ -51,21 +51,18 @@ type ProjectWorkbenchService interface {
 	ProjectForInsights(context.Context, Caller, ProjectID) (Project, error)
 }
 
-// ProjectAutomationService owns external trigger and delivery orchestration.
-// It is optional and may be absent while Core remains fully available.
+// ProjectAutomationService reads and reconciles retained trigger and VCS records
+// and records caller-provided issue delivery outcomes.
 type ProjectAutomationService interface {
-	CurrentTriggerSource(ProjectID, string, string) SHA256
-	PutTriggerRule(context.Context, Caller, TriggerAdminRequest, SHA256) (TriggerRule, error)
 	GetTriggerRule(context.Context, Caller, ProjectID, string, int64) (TriggerRule, error)
 	TriggerRules(context.Context, Caller, ProjectID, string) (ProjectPage[TriggerRule], error)
 	TriggerReceipts(context.Context, Caller, ProjectID, string) ([]TriggerReceipt, error)
-	FireTrigger(context.Context, Caller, ProjectID, string, TriggerDelivery) (TriggerReceipt, error)
+
 	ReconcileTrigger(context.Context, Caller, ProjectID, string, RequestKey) (TriggerReceipt, error)
 	WakeupInbox(context.Context, Caller) ([]TriggerReceipt, error)
-	BindVCS(context.Context, Caller, RequestKey, VCSSubject, int64) (VCSReceipt, error)
-	CreateVCS(context.Context, Caller, VCSWriteRequest) (VCSReceipt, error)
+
 	ReconcileVCS(context.Context, Caller, RequestKey) (VCSReceipt, error)
-	RefreshVCS(context.Context, Caller, RequestKey) (VCSReceipt, error)
+
 	IssueVCS(context.Context, Caller, IssueID) ([]VCSReceipt, error)
 	TaskVCS(context.Context, Caller, TaskID) ([]VCSReceipt, error)
 	SettleHistoricalVCS(context.Context, Caller, RequestKey, RequestKey, ExternalDelivery) (VCSReceipt, error)

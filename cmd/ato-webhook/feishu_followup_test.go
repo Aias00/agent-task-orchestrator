@@ -8,13 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/chatbot"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
@@ -74,32 +71,6 @@ func postAssociation(t *testing.T, h http.Handler, token string, req association
 	return receipt
 }
 
-type passThroughFollowupRuntime struct {
-	webhook.ChatRuntime
-	observe func(webhook.ChatReply)
-}
-
-func (r passThroughFollowupRuntime) FollowupReply(_ context.Context, _ webhook.ChatHost, reply webhook.ChatReply) (string, error) {
-	r.observe(reply)
-	return reply.Text, nil
-}
-
-type inputDeliveryProbe struct {
-	webhook.ChatRuntime
-	observeControl func(context.Context, webhook.ChatHost, webhook.ChatControl)
-	observeReply   func(context.Context, webhook.ChatHost, webhook.ChatReply)
-}
-
-func (r inputDeliveryProbe) Followup(ctx context.Context, host webhook.ChatHost, c webhook.ChatControl, now time.Time) (webhook.ChatControl, webhook.ChatControlResult, error) {
-	r.observeControl(ctx, host, c)
-	return r.ChatRuntime.Followup(ctx, host, c, now)
-}
-
-func (r inputDeliveryProbe) FollowupReply(ctx context.Context, host webhook.ChatHost, reply webhook.ChatReply) (string, error) {
-	r.observeReply(ctx, host, reply)
-	return r.ChatRuntime.FollowupReply(ctx, host, reply)
-}
-
 func TestFeishuAppendOnlyReplyGetsItsOwnInputDelivery(t *testing.T) {
 	f := webhooktest.NewFollowup(t)
 	const taskURL = "http://127.0.0.1:8765/api/v1/tasks/" + webhooktest.TaskID
@@ -126,8 +97,11 @@ func TestFeishuAppendOnlyReplyGetsItsOwnInputDelivery(t *testing.T) {
 	}
 	unrelated := addInput("unrelated-input", map[string]string{"text": "FIXTURE_UNRELATED_MATERIAL"})
 	addInput("withdraw-unrelated", map[string]string{"withdraw_input_id": unrelated.ID})
-	var statusReads, surfaceReads, appendControls, formatted int
+	var statusReads, surfaceReads, accessReads int
 	fixture := newReceiverFixture(t, func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/tasks/"+webhooktest.TaskID+"/feishu-access" {
+			accessReads++
+		}
 		if req.Method == http.MethodGet && req.URL.String() == taskURL {
 			statusReads++
 			res := httptest.NewRecorder()
@@ -153,37 +127,7 @@ func TestFeishuAppendOnlyReplyGetsItsOwnInputDelivery(t *testing.T) {
 		res.Body = io.NopCloser(bytes.NewReader(raw))
 		return res, nil
 	})
-	assertNoStatus := func(ctx context.Context, host webhook.ChatHost) {
-		t.Helper()
-		if status, allowed := host.AssociatedStatus(ctx); allowed || !reflect.DeepEqual(status, webhook.TaskStatus{}) {
-			t.Fatalf("append-only runtime obtained task status: %+v, allowed %t", status, allowed)
-		}
-	}
-	h := fixture.openWithChat(t, func(cfg webhook.ChatConfig) (webhook.ChatRuntime, error) {
-		runtime, err := chatbot.New(cfg)
-		return inputDeliveryProbe{
-			ChatRuntime: runtime,
-			observeControl: func(ctx context.Context, host webhook.ChatHost, c webhook.ChatControl) {
-				if c.Kind == "input" {
-					appendControls++
-					assertNoStatus(ctx, host)
-				}
-			},
-			observeReply: func(ctx context.Context, host webhook.ChatHost, reply webhook.ChatReply) {
-				formatted++
-				delivery, err := host.AssociatedInputDelivery(ctx)
-				if err != nil || delivery != (webhook.ChatInputDelivery{Revision: 3}) || reply.InputRevision != delivery.Revision {
-					t.Fatalf("expected the acknowledged input's delivery facts: %+v, reply %+v, err %v", delivery, reply, err)
-				}
-				assertNoStatus(ctx, host)
-				payload, err := json.Marshal([]any{reply, delivery})
-				if err != nil || bytes.Contains(payload, []byte(unrelated.ID)) || bytes.Contains(payload, []byte(unrelated.Digest)) ||
-					bytes.Contains(payload, []byte(unrelated.Actor)) || bytes.Contains(payload, []byte(unrelated.Text)) {
-					t.Fatalf("extension obtained unrelated input metadata: %s (%v)", payload, err)
-				}
-			},
-		}, err
-	})
+	h := fixture.open(t)
 	webhooktest.SendConversation(t, h, "om_topic", "oc_example", "", "", "跟进 "+webhooktest.TaskID)
 	topic := statusFixture(t, fixture.dir)[0]
 	grant := postAssociation(t, h, webhooktest.OwnerToken, associationRequest{Action: "grant", RequestID: "delivery-append",
@@ -193,11 +137,20 @@ func TestFeishuAppendOnlyReplyGetsItsOwnInputDelivery(t *testing.T) {
 	}
 	before := len(fixture.replies)
 	webhooktest.SendConversation(t, h, "om_delivery", "oc_example", "om_topic", "om_topic", "补充 "+webhooktest.TaskID+" 输入内容")
-	if !webhooktest.Step(t, h.Step) || !webhooktest.Step(t, h.Step) || appendControls != 1 || statusReads != 1 || formatted != 1 || surfaceReads == 0 || len(fixture.replies) != before+1 ||
-		!strings.Contains(fixture.replies[before], "修订 3") || strings.Contains(fixture.replies[before], "撤回") {
-		t.Fatalf("unexpected append: controls %d, status reads %d, formatted %d, surface reads %d, replies %q",
-			appendControls, statusReads, formatted, surfaceReads, fixture.replies[before:])
+	if !webhooktest.Step(t, h.Step) {
+		t.Fatal("append did not settle")
 	}
+	accessReads = 0
+	if !webhooktest.Step(t, h.Step) || statusReads != 1 || surfaceReads != 1 || accessReads != 1 || len(fixture.replies) != before+1 {
+		t.Fatalf("unexpected append reply: status reads %d, surface reads %d, access reads %d, replies %q",
+			statusReads, surfaceReads, accessReads, fixture.replies[before:])
+	}
+	reply := fixture.replies[before]
+	if !strings.Contains(reply, "修订 3") || strings.Contains(reply, "撤回") || strings.Contains(reply, unrelated.Text) ||
+		strings.Contains(reply, unrelated.ID) || strings.Contains(reply, string(unrelated.Digest)) || strings.Contains(reply, string(unrelated.Actor)) {
+		t.Fatalf("append reply exposed unrelated input or lost its receipt: %q", reply)
+	}
+
 }
 
 func TestFeishuAuthorizedFollowupAssociation(t *testing.T) {
@@ -276,13 +229,9 @@ func TestFeishuAuthorizedFollowupAssociation(t *testing.T) {
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
-	disclosures := 0
-	h = fixture.openWithChat(t, func(cfg webhook.ChatConfig) (webhook.ChatRuntime, error) {
-		runtime, err := chatbot.New(cfg)
-		return passThroughFollowupRuntime{runtime, func(webhook.ChatReply) { disclosures++ }}, err
-	})
+	h = fixture.open(t)
 	before := len(fixture.replies)
-	if !webhooktest.Step(t, h.Step) || disclosures != 0 || !slices.Equal(fixture.replies[before:], []string{followupDenied}) {
+	if !webhooktest.Step(t, h.Step) || !slices.Equal(fixture.replies[before:], []string{followupDenied}) {
 		t.Fatalf("revoked grant disclosed its receipt: %+v", fixture.replies)
 	}
 	webhooktest.SendConversation(t, h, "om_after_revoke", "oc_example", "om_topic", "om_topic", "补充 "+webhooktest.TaskID+" 授权已撤销")
@@ -311,21 +260,32 @@ func TestFeishuAuthorizedFollowupAssociation(t *testing.T) {
 }
 
 func TestFeishuRevocationDuringFollowupFormatting(t *testing.T) {
+	t.Run("association", func(t *testing.T) { testFeishuRevocationDuringFollowupFormatting(t, false) })
+	t.Run("operator grant", func(t *testing.T) { testFeishuRevocationDuringFollowupFormatting(t, true) })
+}
+
+func testFeishuRevocationDuringFollowupFormatting(t *testing.T, revokeOperator bool) {
 	f := webhooktest.NewFollowup(t)
 	fixture := newReceiverFixture(t, f.RoundTrip)
-	var h *webhook.Receiver
+	h := fixture.open(t)
 	var grant association
 	formatted := 0
-	h = fixture.openWithChat(t, func(cfg webhook.ChatConfig) (webhook.ChatRuntime, error) {
-		runtime, err := chatbot.New(cfg)
-		return passThroughFollowupRuntime{runtime, func(reply webhook.ChatReply) {
-			if reply.Outcome != "followup_input_stored" || reply.InputRevision != 1 || !strings.Contains(reply.Text, "已保存补充材料") {
-				t.Fatalf("unexpected formatted receipt: %+v", reply)
-			}
+	fixture.transport = func(req *http.Request) (*http.Response, error) {
+		res, err := f.RoundTrip(req)
+		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/surface") {
 			formatted++
-			postAssociation(t, h, webhooktest.OwnerToken, associationRequest{Action: "revoke", ID: grant.ID}, http.StatusOK)
-		}}, err
-	})
+			if revokeOperator {
+				current := f.Config.Current()
+				owner := current.Principals["owner"]
+				owner.Scopes = map[ports.Scope]bool{ports.ScopeRead: true}
+				current.Principals["owner"] = owner
+				f.Config.Swap(current)
+			} else {
+				postAssociation(t, h, webhooktest.OwnerToken, associationRequest{Action: "revoke", ID: grant.ID}, http.StatusOK)
+			}
+		}
+		return res, err
+	}
 	webhooktest.SendConversation(t, h, "om_topic", "oc_example", "", "", "跟进 "+webhooktest.TaskID)
 	topic := statusFixture(t, fixture.dir)[0]
 	grant = postAssociation(t, h, webhooktest.OwnerToken, associationRequest{Action: "grant", RequestID: "format-append",
@@ -340,7 +300,15 @@ func TestFeishuRevocationDuringFollowupFormatting(t *testing.T) {
 	}
 }
 
-func TestCoreOnlyRestartReportsInterruptedFeishuAppendAsUncertain(t *testing.T) {
+func TestRestartReplaysInterruptedFeishuAppendUsingOriginalKey(t *testing.T) {
+	t.Run("task still accepts input", func(t *testing.T) { testRestartReplaysInterruptedFeishuAppend(t, false) })
+	t.Run("task stopped accepting input", func(t *testing.T) { testRestartReplaysInterruptedFeishuAppend(t, true) })
+}
+
+func testRestartReplaysInterruptedFeishuAppend(t *testing.T, stopBeforeRestart bool) {
+	t.Helper()
+	const taskURL = "http://127.0.0.1:8765/api/v1/tasks/" + webhooktest.TaskID
+	const material = "待核对"
 	f := webhooktest.NewFollowup(t)
 	fixture := newReceiverFixture(t, f.RoundTrip)
 	h := fixture.open(t)
@@ -355,42 +323,72 @@ func TestCoreOnlyRestartReportsInterruptedFeishuAppendAsUncertain(t *testing.T) 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	appends := 0
+	var appendKey string
 	fixture.transport = func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.String() != taskURL+"/inputs" {
+			return f.RoundTrip(req)
+		}
+		body, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		var args struct{ Text string }
+		if err != nil || json.Unmarshal(body, &args) != nil || args.Text != material {
+			t.Fatalf("append changed the original material: %s (%v)", body, err)
+		}
+		key := req.Header.Get("Idempotency-Key")
+		if key == "" || (appends > 0 && key != appendKey) {
+			t.Fatalf("append used key %q, original key %q", key, appendKey)
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
 		res, err := f.RoundTrip(req)
-		if req.Method == http.MethodPost && req.URL.Path == "/api/v1/tasks/"+webhooktest.TaskID+"/inputs" {
-			if err != nil || res.StatusCode < 200 || res.StatusCode >= 300 {
-				t.Fatalf("ATO did not commit the interrupted append: %v %v", res, err)
-			}
-			appends++
+		if err != nil || res.StatusCode != http.StatusOK {
+			t.Fatalf("ATO did not return the append receipt: %v %v", res, err)
+		}
+		appends++
+		if appends == 1 {
+			appendKey = key
 			cancel()
 		}
 		return res, err
 	}
-	webhooktest.SendConversation(t, h, "om_interrupted", "oc_example", "om_topic", "om_topic", "补充 "+webhooktest.TaskID+" 待核对")
+	webhooktest.SendConversation(t, h, "om_interrupted", "oc_example", "om_topic", "om_topic", "补充 "+webhooktest.TaskID+" "+material)
 	if _, err := h.Step(ctx); !errors.Is(err, context.Canceled) || appends != 1 {
 		t.Fatalf("expected cancellation after one committed append: %d %v", appends, err)
 	}
-	for _, row := range statusFixture(t, fixture.dir) {
-		if row.MessageID == "om_interrupted" && row.State != "in_flight" {
-			t.Fatalf("expected a reserved append on disk: %+v", row)
-		}
+	rows, err := webhook.ReadStatus(t.Context(), fixture.dir, appendKey)
+	if err != nil || len(rows) != 1 || rows[0].State != "in_flight" || rows[0].MessageID != "om_interrupted" {
+		t.Fatalf("expected a reserved append on disk: %+v (%v)", rows, err)
 	}
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h = fixture.openWithChat(t, nil)
-	if !webhooktest.Step(t, h.Step) || !webhooktest.Step(t, h.Step) || appends != 1 {
-		t.Fatal("core-only recovery did not settle and report the interrupted append once")
-	}
-	for _, row := range statusFixture(t, fixture.dir) {
-		if row.MessageID == "om_interrupted" {
-			if row.State != "uncertain" || !row.Ambiguous || row.TaskID != webhooktest.TaskID ||
-				row.Outcome != "followup_input_unconfirmed" || row.ReplyState != "sent" ||
-				!strings.Contains(fixture.replies[len(fixture.replies)-1], "无法确认补充材料是否已保存") {
-				t.Fatalf("core-only restart lost uncertainty: %+v, replies %q", row, fixture.replies)
-			}
-			return
+	if stopBeforeRestart {
+		req := httptest.NewRequest(http.MethodPost, taskURL+"/stop", strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+webhooktest.OwnerToken)
+		req.Header.Set("Idempotency-Key", "stop-before-replay")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		f.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("could not stop the task before replay: %d %s", rec.Code, rec.Body)
+		}
+		row, err := f.Core.Local.Task(t.Context(), webhooktest.TaskID)
+		if err != nil || row.Summary.State != "stopped" {
+			t.Fatalf("expected a stopped task before replay: %s (%v)", row.Summary.State, err)
 		}
 	}
-	t.Fatal("interrupted append is missing from status")
+	before := len(fixture.replies)
+	h = fixture.open(t)
+	if !webhooktest.Step(t, h.Step) || !webhooktest.Step(t, h.Step) || appends != 2 {
+		t.Fatalf("restart did not replay the append exactly once: %d total append requests", appends)
+	}
+	rows, err = webhook.ReadStatus(t.Context(), fixture.dir, appendKey)
+	if err != nil || len(rows) != 1 || rows[0].State != "done" || rows[0].Ambiguous || rows[0].TaskID != webhooktest.TaskID ||
+		rows[0].Outcome != "followup_input_stored" || rows[0].ReplyState != "sent" ||
+		len(fixture.replies) != before+1 || !strings.Contains(fixture.replies[before], "修订 1") {
+		t.Fatalf("restart failed to recover the stored input: %+v (%v), replies %q", rows, err, fixture.replies[before:])
+	}
+	inputs, err := f.Core.Local.StoredInputs(t.Context(), webhooktest.TaskID)
+	if err != nil || len(inputs) != 1 || inputs[0].Key != ports.RequestKey(appendKey) || inputs[0].Revision != 1 || inputs[0].Text != material {
+		t.Fatalf("replay did not retain exactly the original input: %+v (%v)", inputs, err)
+	}
 }

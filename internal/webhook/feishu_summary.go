@@ -1,4 +1,4 @@
-package chatbot
+package webhook
 
 import (
 	"context"
@@ -7,23 +7,21 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
-func (w chatWorker) feishuSummary(ctx context.Context, c webhook.ChatTurnRecord) (chatLine, error) {
-	if c.Conversation == "" {
+func (w chatWorker) feishuSummary(ctx context.Context, c chatTurnRecord) (chatLine, error) {
+	if c.conversation == "" {
 		return chatLine{}, nil
 	}
 	records, err := w.host.SummaryRecords(ctx, c, c.AdmittedAt.Add(-chatHistoryAge), chatHistoryTurns)
 	if err != nil {
 		return chatLine{}, err
 	}
-	var items []webhook.ChatSummaryItem
+	var items []chatSummaryItem
 	for _, record := range records {
 		items = append(items, record.Items...)
 		if record.TaskID != "" {
-			items = append(items, webhook.ChatSummaryItem{Kind: "task", MessageID: record.MessageID, Text: record.TaskID})
+			items = append(items, chatSummaryItem{Kind: "task", MessageID: record.MessageID, Text: record.TaskID})
 		}
 	}
 	if len(items) == 0 {
@@ -160,7 +158,7 @@ func referencedAlternative(text string) string {
 
 // Resolve the alternative from a unique original message in the current grant
 // scope. The provider and a generated summary cannot authorize a dispatch.
-func (w chatWorker) feishuAlternative(ctx context.Context, c webhook.ChatTurnRecord, label string) (id, line string, err error) {
+func (w chatWorker) feishuAlternative(ctx context.Context, c chatTurnRecord, label string) (id, line string, err error) {
 	sources, err := w.host.AlternativeSources(ctx, c, label)
 	if err != nil {
 		return "", "", err
@@ -181,8 +179,8 @@ func (w chatWorker) feishuAlternative(ctx context.Context, c webhook.ChatTurnRec
 
 // summarize indexes explicit public decisions, alternatives and actions by
 // source. In a shared topic free-form text remains in the original journal.
-func summarize(messageID, text string, private bool) []webhook.ChatSummaryItem {
-	var out []webhook.ChatSummaryItem
+func summarize(messageID, text string, private bool) []chatSummaryItem {
+	var out []chatSummaryItem
 	for line := range strings.SplitSeq(text, "\n") {
 		label, value, ok := strings.Cut(strings.TrimSpace(line), "：")
 		if !ok {
@@ -203,7 +201,7 @@ func summarize(messageID, text string, private bool) []webhook.ChatSummaryItem {
 		default:
 			continue
 		}
-		item := webhook.ChatSummaryItem{Kind: kind, MessageID: messageID, Label: label}
+		item := chatSummaryItem{Kind: kind, MessageID: messageID, Label: label}
 		if private {
 			runes := []rune(value)
 			item.Text = string(runes[:min(len(runes), 180)])

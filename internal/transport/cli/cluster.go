@@ -46,6 +46,17 @@ func bootstrapController(ctx context.Context, cfg controllerConfig) (cluster.Ser
 	return service, scheduler, err
 }
 
+func boolArgumentFlag(fs *flag.FlagSet, args map[string]any, name, usage string) {
+	fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), usage, func(value string) error {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return err
+		}
+		args[name] = parsed
+		return nil
+	})
+}
+
 func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if len(argv) == 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -119,8 +130,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			return nil
 		})
 		fs.Func("materials", "", func(value string) error {
-			var refs []any
-			if err := json.Unmarshal([]byte(value), &refs); err != nil {
+			refs, err := parseMaterials(value)
+			if err != nil {
 				return err
 			}
 			args["materials"] = refs
@@ -132,12 +143,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.Func("command-limit", "", func(v string) error { args["command_limit"] = v; return nil })
 	}
 	for _, name := range []string{"check_history", "stat", "checks_only", "details"} {
-		name := name
-		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
+		boolArgumentFlag(fs, args, name, "")
 	}
 	if op == ports.OpLand {
-		fs.BoolFunc("force-review", "Land a stopped or blocked product with passing command checks", func(v string) error { force, err := strconv.ParseBool(v); args["force_review"] = force; return err })
-		fs.BoolFunc("push", "Push the landed branch to origin", func(v string) error { push, err := strconv.ParseBool(v); args["push"] = push; return err })
+		boolArgumentFlag(fs, args, "force_review", "Land a stopped or blocked product with passing command checks")
+		boolArgumentFlag(fs, args, "push", "Push the landed branch to origin")
 	}
 	if fs.Parse(argv[1:]) != nil || fs.NArg() != 0 || *config == "" ||
 		*parentNotices && action != "scheduler" {

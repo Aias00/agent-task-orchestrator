@@ -129,33 +129,6 @@ func (a NativeProjectTasks) Lookup(ctx context.Context, c ports.Caller, request 
 	return a.Backend.LookupProjectSubmission(ctx, c, request)
 }
 
-func (a NativeProjectTasks) TriggerStatus(ctx context.Context, caller ports.Caller, target ports.TaskTarget) (ports.StatusView, error) {
-	if a.Queries == nil {
-		return ports.StatusView{}, api(ports.ErrUnsupportedCapability)
-	}
-	ctx, err := a.taskContext(ctx, caller)
-	if err != nil {
-		return ports.StatusView{}, err
-	}
-	if authority, ok := a.Backend.(interface {
-		TriggerStatus(context.Context, ports.Caller, ports.TaskTarget) (ports.StatusView, error)
-	}); ok {
-		return authority.TriggerStatus(ctx, caller, target)
-	}
-	return a.Queries.Status(ctx, caller, ports.StatusRequest{Target: target})
-}
-
-func (a NativeProjectTasks) TriggerResume(ctx context.Context, caller ports.Caller, request ports.ResumeRequest) (ports.ControlReceipt, error) {
-	if a.Commands == nil || !request.Automatic || request.Key == nil {
-		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
-	}
-	ctx, err := a.taskContext(ctx, caller)
-	if err != nil {
-		return ports.ControlReceipt{}, err
-	}
-	return a.Commands.Resume(ctx, caller, request)
-}
-
 func requireSubmissionRepository(actual ports.Repository, expected *ports.Repository) error {
 	if expected != nil && actual != *expected {
 		return api(ports.ErrBindingChanged)

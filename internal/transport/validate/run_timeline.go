@@ -1,8 +1,6 @@
 package validate
 
 import (
-	"math"
-
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -38,29 +36,17 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 				return usage()
 			}
 		}
-		if run {
-			err := requireID(args, "run_id", "run")
-			return err
-		}
 		return nil
 	}
 	if op == ports.OpEvidence && args["section"] == "run_usage" && run {
 		if version || event || source || page || cursor {
 			return usage()
 		}
-		err := requireID(args, "run_id", "run")
-		return err
+		return nil
 	}
 	if op == ports.OpEvidence && args["section"] == "execution" && (run || source) {
 		if !run || version || event || page || cursor || limit {
 			return usage()
-		}
-		if err := requireID(args, "run_id", "run"); err != nil {
-			return err
-		}
-		if source {
-			err := requireString(args, "source_instance", validSHA)
-			return err
 		}
 		return nil
 	}
@@ -73,39 +59,9 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 	}
 	for key := range args {
 		switch key {
-		case "task_id", "child_task_id", "section", "run_id", "source_instance", "page_cursor", "event_kinds":
-		case "trace_version":
-			if _, err := requireIntRange(args, key, 1, 1); err != nil {
-				return err
-			}
-		case "event_id":
-			if _, err := requireIntRange(args, key, 1, math.MaxInt64); err != nil {
-				return err
-			}
-		case "cursor":
-			if err := requireJSONIntRange(args, key, 0, math.MaxInt64); err != nil {
-				return err
-			}
-		case "limit":
-			if err := requireJSONIntRange(args, key, 1, contract.TracePageLimit); err != nil {
-				return err
-			}
+		case "task_id", "child_task_id", "section", "run_id", "source_instance", "page_cursor", "event_kinds",
+			"trace_version", "event_id", "cursor", "limit":
 		default:
-			return usage()
-		}
-	}
-	if run {
-		if err := requireID(args, "run_id", "run"); err != nil {
-			return usage()
-		}
-	}
-	if source {
-		if err := requireString(args, "source_instance", validSHA); err != nil {
-			return usage()
-		}
-	}
-	if page {
-		if token, err := requireText(args, "page_cursor"); err != nil || len(token) > ports.TimelineCursorMax {
 			return usage()
 		}
 	}

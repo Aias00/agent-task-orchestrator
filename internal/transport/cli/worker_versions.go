@@ -15,7 +15,7 @@ func workerVersionFlags(fs *flag.FlagSet, op ports.Operation, args map[string]an
 	switch op {
 	case ports.OpWorkerVersions:
 		if cluster {
-			fs.BoolFunc("refresh", "probe the selected node now", func(v string) error { args["refresh"] = v == "true"; return nil })
+			boolArgumentFlag(fs, args, "refresh", "probe the selected node now")
 		}
 	case ports.OpWorkerVersionPreview, ports.OpWorkerVersionUpgrade:
 		fs.Func("provider", "codex, claude, cursor or pi", func(v string) error { args["provider"] = v; return nil })
@@ -50,6 +50,6 @@ func runLocalWorkerVersion(ctx context.Context, opts Options, op ports.Operation
 
 func workerVersionOperation(name string) (ports.Operation, bool) {
 	op := ports.Operation(strings.ReplaceAll(name, "-", "_"))
-	_, ok := catalog.WorkerVersionOperations[op]
+	ok := catalog.IsWorkerVersionOperation(op)
 	return op, ok
 }

@@ -62,7 +62,7 @@ func (s submitter) callOperation(ctx context.Context, rt catalog.Route, args map
 			return result, false
 		}
 	}
-	if !catalog.Mutations[rt.Operation] {
+	if !catalog.RequiresRequestKey(rt.Operation) {
 		key = ""
 	}
 	resp, err := s.doATO(ctx, rt.Method, path, key, body)
@@ -113,20 +113,20 @@ func ChatOperationCommand(s string) (ports.Operation, string, bool) {
 
 var errChatScope = errors.New("operation outside the webhook conversation scope")
 
-func (h chatHost) authorizedTurn(ctx context.Context, key string) (ChatTurnRecord, projectGroup, error) {
+func (h chatHost) authorizedTurn(ctx context.Context, key string) (chatTurnRecord, projectGroup, error) {
 	if key == "" {
-		return ChatTurnRecord{}, nil, nil
+		return chatTurnRecord{}, nil, nil
 	}
 	turn, err := h.store.chatTurn(ctx, key)
 	if err != nil || turn.Key == "" {
 		return turn, nil, err
 	}
-	m := turn.ChatMessage.core()
+	m := turn.message
 	routes := h.cfg.chatRoutes(m)
 	if turn.Scope == "" || len(routes) == 0 {
 		return turn, nil, nil
 	}
-	if scope, err := h.cfg.chat.Scope(turn.ChatMessage, routes.forChat()); err != nil || scope != turn.Scope {
+	if scope, err := h.cfg.chat.scope(turn.message, routes); err != nil || scope != turn.Scope {
 		return turn, nil, nil
 	}
 	return turn, routes, nil
@@ -137,7 +137,7 @@ func (h chatHost) CompletionStatus(ctx context.Context, key string) (TaskStatus,
 		return TaskStatus{}, false
 	}
 	c, err := h.store.chatCompletion(ctx, key, time.Now())
-	if err != nil || c.Key == "" || !h.cfg.chatPlacementAllowed(c.ChatMessage.core(), c.Scope, c.Repo, c.Project, c.node) {
+	if err != nil || c.Key == "" || !h.cfg.chatPlacementAllowed(c.message, c.Scope, c.Repo, c.Project, c.node) {
 		return TaskStatus{}, false
 	}
 	var resultKey string
@@ -181,13 +181,13 @@ func (h chatHost) CallOperation(ctx context.Context, key string, op ports.Operat
 	if err != nil {
 		return empty, "", err
 	}
-	requested, raw, explicit := ChatOperationCommand(turn.Material)
+	requested, raw, explicit := ChatOperationCommand(turn.material)
 	rt, known := chatOperationRoutes[op]
-	if len(routes) == 0 || !known || !explicit || requested != op || !h.cfg.chatAccess.Operations || op == ports.OpSubmit || op == ports.OpRepositories {
+	if len(routes) == 0 || !known || !explicit || requested != op || !h.cfg.chat.operations || op == ports.OpSubmit || op == ports.OpRepositories {
 		return empty, "operation_unknown", nil
 	}
 	meta := catalog.LocalOperations[op]
-	if meta.Mutation && !h.cfg.chatAccess.Actions {
+	if meta.Mutation && !h.cfg.chat.actions {
 		return empty, "operation_disabled", nil
 	}
 	args := map[string]any{}
@@ -197,10 +197,8 @@ func (h chatHost) CallOperation(ctx context.Context, key string, op ports.Operat
 			return empty, "operation_arguments", nil
 		}
 	}
-	for _, field := range []string{"request_id", "local_repo_path", "result_key", "foreground", "spec", "node"} {
-		if _, found := args[field]; found {
-			return empty, "operation_arguments", nil
-		}
+	if forbiddenChatArguments(args) {
+		return empty, "operation_arguments", nil
 	}
 	repo, _ := args["repo"].(string)
 	if value, given := args["repo"]; given {
@@ -218,7 +216,7 @@ func (h chatHost) CallOperation(ctx context.Context, key string, op ports.Operat
 		ports.OpProjectResourceNodes, ports.OpProjectResourceList, ports.OpProjectResourceRevoke:
 		return empty, "operation_personal", nil
 	case ports.OpWorktreeFacts:
-		if len(args) != 1 || !slices.Contains(h.cfg.chatAccess.Worktrees, repo) {
+		if len(args) != 1 || !h.cfg.chat.worktrees[repo] {
 			return empty, "operation_repo", nil
 		}
 	case ports.OpCleanup:
@@ -232,7 +230,7 @@ func (h chatHost) CallOperation(ctx context.Context, key string, op ports.Operat
 			return empty, code, err
 		}
 	}
-	if code, err := h.authorizeNativeOperation(ctx, turn.ChatMessage.core(), routes, rt, args, repo); code != "" || err != nil {
+	if code, err := h.authorizeNativeOperation(ctx, turn.message, routes, rt, args, repo); code != "" || err != nil {
 		return empty, code, err
 	}
 	if meta.Mutation {
@@ -434,7 +432,7 @@ func (g projectGroup) allowsProject(project, repo string) bool {
 	return false
 }
 
-func freezeOperationTask(turn ChatTurnRecord, routes projectGroup, op ports.Operation, args map[string]any, repo string) (string, error) {
+func freezeOperationTask(turn chatTurnRecord, routes projectGroup, op ports.Operation, args map[string]any, repo string) (string, error) {
 	r, allowed := routes[repo]
 	material, _ := args["request"].(string)
 	if !allowed || !ValidMaterial(material, maxTaskBytes) {
@@ -447,7 +445,7 @@ func freezeOperationTask(turn ChatTurnRecord, routes projectGroup, op ports.Oper
 	if repo == "" {
 		delete(args, "repo")
 	}
-	m := turn.ChatMessage.core()
+	m := turn.message
 	m.kind, m.material = "", material
 	frozen, err := r.freeze(m)
 	if err != nil {
@@ -535,7 +533,7 @@ func (h chatHost) coversServiceRepos(ctx context.Context, routes projectGroup) b
 
 func (h chatHost) WorktreeFacts(ctx context.Context, key, alias string) (WorktreeFacts, bool) {
 	_, routes, err := h.authorizedTurn(ctx, key)
-	if _, allowed := routes[alias]; err != nil || !allowed || !slices.Contains(h.cfg.chatAccess.Worktrees, alias) {
+	if _, allowed := routes[alias]; err != nil || !allowed || !h.cfg.chat.worktrees[alias] {
 		return WorktreeFacts{}, false
 	}
 	return h.worktreeFacts(ctx, alias)
@@ -597,9 +595,9 @@ func EligibleCleanupWorktree(f WorktreeFact) bool {
 func (h chatHost) CleanupWorktree(ctx context.Context, key, repo, id, head string) (ATOResult, string) {
 	turn, routes, err := h.authorizedTurn(ctx, key)
 	r, allowed := routes[repo]
-	count, confirmed := CleanupSelectionCount(turn.Material)
-	if err != nil || !allowed || !confirmed || !h.cfg.chatAccess.Actions || len(turn.CleanupProgress) == 0 ||
-		!slices.Contains(h.cfg.chatAccess.Worktrees, repo) || !contract.ValidID(id, "task") {
+	count, confirmed := CleanupSelectionCount(turn.material)
+	if err != nil || !allowed || !confirmed || !h.cfg.chat.actions || len(turn.CleanupProgress) == 0 ||
+		!h.cfg.chat.worktrees[repo] || !contract.ValidID(id, "task") {
 		return ATOResult{}, "unavailable"
 	}
 	raw, err := h.CleanupList(ctx, turn)
@@ -613,7 +611,7 @@ func (h chatHost) CleanupWorktree(ctx context.Context, key, repo, id, head strin
 		}) {
 		return ATOResult{}, "unavailable"
 	}
-	m := turn.ChatMessage.core()
+	m := turn.message
 	if requiresTaskBinding(r, len(h.cfg.followupRoutes(m)) > 0) {
 		if ok, err := h.operationTaskAllowed(ctx, m, routes, repo, id, ports.OpCleanup); err != nil || !ok {
 			return ATOResult{}, "unavailable"

@@ -6,7 +6,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Aias00/agent-task-orchestrator/internal/chatbot"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 	"github.com/Aias00/agent-task-orchestrator/internal/webhook/webhooktest"
 )
@@ -39,11 +38,6 @@ func newReceiverFixture(t *testing.T, transport staticTransport) *receiverFixtur
 
 func (f *receiverFixture) open(t *testing.T) *webhook.Receiver {
 	t.Helper()
-	return f.openWithChat(t, chatbot.New)
-}
-
-func (f *receiverFixture) openWithChat(t *testing.T, chat webhook.ChatFactory) *webhook.Receiver {
-	t.Helper()
 	feishu := map[string]any{
 		"tenant_key": "tenant_example", "app_id": "cli_example", "bot_open_id": "ou_bot",
 		"encrypt_key_env": "ATO_WEBHOOK_TEST_KEY", "verification_token_env": "ATO_WEBHOOK_TEST_VERIFY",
@@ -61,7 +55,7 @@ func (f *receiverFixture) openWithChat(t *testing.T, chat webhook.ChatFactory) *
 	if err := os.WriteFile(f.file, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := webhook.OpenReceiver(t.Context(), f.file, webhook.ServeOptions{Chat: chat, Transport: webhooktest.ReplyTransport(t, func(req *http.Request) (*http.Response, error) {
+	h, err := webhook.OpenReceiver(t.Context(), f.file, webhook.ServeOptions{Transport: webhooktest.ReplyTransport(t, func(req *http.Request) (*http.Response, error) {
 		if f.transport == nil {
 			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
 		}

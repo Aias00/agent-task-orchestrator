@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -152,11 +153,17 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 
 	triggers := projectPath + "/trigger-rules"
 	// Seed historical data without publishing an active rule through the service.
-	must(services.ProjectStore.Write(ctx, func(tx ports.ProjectWriteTx) error {
-		return tx.InsertTriggerVersion(ports.TriggerVersion{Rule: ports.TriggerRule{
-			Project: project.ID, ID: "old", Version: 1, Repository: "demo", State: "active", Source: "manual", Action: "create",
-		}})
-	}))
+	db, err := sql.Open("sqlite", sqlite.ProjectPath(layout.TasksDB))
+	must(err)
+	defer db.Close()
+	rule := ports.TriggerVersion{Rule: ports.TriggerRule{
+		Project: project.ID, ID: "old", Version: 1, Repository: "demo", State: "active", Source: "manual", Action: "create",
+	}}
+	doc, err := json.Marshal(rule)
+	must(err)
+	_, err = db.ExecContext(ctx, `INSERT INTO collab_trigger_versions(project,rule,version,document) VALUES(?,?,?,?)`,
+		rule.Rule.Project, rule.Rule.ID, rule.Rule.Version, string(doc))
+	must(err)
 	if got := call(admin.Token, "GET", triggers, "", "", ""); !bytes.Contains(got, []byte(`"id":"old"`)) {
 		t.Fatalf("historical rule missing: %s", got)
 	}
@@ -196,7 +203,14 @@ func TestConflictIntegrationCollaborationHost(t *testing.T) {
 	must(json.Unmarshal(mcp.Body.Bytes(), &tools))
 	requiredFields := map[string]string{"ato_team_resources": "revision", "ato_trigger_receipts": "rule_id",
 		"ato_trigger_rule_list": "cursor", "ato_project_resource_nodes": "repo"}
+	retired := map[string]bool{
+		"ato_trigger_rule_put": true, "ato_trigger_fire": true,
+		"ato_vcs_create": true, "ato_vcs_bind": true, "ato_vcs_refresh": true,
+	}
 	for _, tool := range tools.Result.Tools {
+		if retired[tool.Name] {
+			t.Errorf("retired tool %s exposed to an administrator", tool.Name)
+		}
 		field, tracked := requiredFields[tool.Name]
 		if tracked && tool.InputSchema.Properties[field] != nil {
 			delete(requiredFields, tool.Name)

@@ -33,31 +33,8 @@ func (t *transaction) TriggerRules(project ports.ProjectID, after string, limit 
 		ORDER BY r.rule LIMIT $3`, project, after, limit)
 }
 
-func (t *transaction) InsertTriggerVersion(v ports.TriggerVersion) error {
-	doc, err := record.JSON(v)
-	if err != nil {
-		return err
-	}
-	return t.exec(`INSERT INTO collab_trigger_versions(project,rule,version,document) VALUES($1,$2,$3,$4)`,
-		v.Rule.Project, v.Rule.ID, v.Rule.Version, doc)
-}
-
 func (t *transaction) TriggerRecord(id ports.RequestKey) (ports.TriggerRecord, error) {
 	return readDocument[ports.TriggerRecord](t.row("SELECT document FROM collab_trigger_deliveries WHERE id=$1", id))
-}
-
-func (t *transaction) InsertTriggerRecord(d ports.TriggerRecord) error {
-	doc, err := record.JSON(d)
-	if err != nil {
-		return err
-	}
-	position, err := t.nextPosition()
-	if err != nil {
-		return err
-	}
-	r := d.Receipt
-	return t.exec(`INSERT INTO collab_trigger_deliveries(id,project,rule,version,position,at_ms,state,lease_until,document)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, r.ID, r.Project, r.Rule, r.Version, position, r.At.UnixMilli(), r.State, d.LeaseUntil.UnixMilli(), doc)
 }
 
 func (t *transaction) UpdateTriggerRecord(d ports.TriggerRecord) error {
@@ -78,33 +55,8 @@ func (t *transaction) RecentTriggers(project ports.ProjectID, rule string, limit
 		project, rule, limit)
 }
 
-func (t *transaction) ReadyTriggers(limit int) ([]ports.RequestKey, error) {
-	now, err := t.Now()
-	if err != nil {
-		return nil, err
-	}
-	return collect(t, func(row Row) (key ports.RequestKey, err error) {
-		err = row.Scan(&key)
-		return
-	}, `SELECT id FROM collab_trigger_deliveries WHERE (state IN ('pending','in_flight') OR (state='unknown' AND lease_until>0)) AND lease_until <= $1
-		AND EXISTS (SELECT 1 FROM collab_meta WHERE mode IN ('active','draining')) ORDER BY position LIMIT $2`, now.UnixMilli(), limit)
-}
-
 func (t *transaction) VCSIntent(id ports.RequestKey) (ports.VCSIntent, error) {
 	return readDocument[ports.VCSIntent](t.row("SELECT document FROM collab_vcs_intents WHERE id=$1", id))
-}
-
-func (t *transaction) InsertVCSIntent(d ports.VCSIntent) error {
-	doc, err := record.JSON(d)
-	if err != nil {
-		return err
-	}
-	position, err := t.nextPosition()
-	if err != nil {
-		return err
-	}
-	return t.exec(`INSERT INTO collab_vcs_intents(id,issue,position,state,lease_until,document,effect_key) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-		d.Receipt.ID, d.Receipt.Subject.Issue, position, d.Receipt.State, d.LeaseUntil.UnixMilli(), doc, d.EffectKey)
 }
 
 func (t *transaction) UpdateVCSIntent(d ports.VCSIntent) error {

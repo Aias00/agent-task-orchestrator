@@ -8,9 +8,8 @@ import (
 	"time"
 )
 
-// ServeOptions supplies optional conversation behavior and outbound transport.
+// ServeOptions supplies an optional outbound transport.
 type ServeOptions struct {
-	Chat      ChatFactory
 	Transport http.RoundTripper
 }
 
@@ -44,9 +43,13 @@ func ServeWithOptions(ctx context.Context, configPath string, options ServeOptio
 		go func() { noticeDone <- outbox.run(run) }()
 	}
 	var chatDone chan error
-	if cfg.chat != nil && cfg.chat.ModelEnabled() {
+	if cfg.chat != nil {
 		chatDone = make(chan error, 1)
-		go func() { chatDone <- cfg.chat.Run(run, receiver.ChatHost()) }()
+		model := newChatModel(cfg.chat)
+		defer model.client.CloseIdleConnections()
+		host := receiver.chatHost()
+		chat := chatWorker{host: host, decide: model.decide, inspect: host.WorktreeFacts, now: time.Now}
+		go func() { chatDone <- chat.run(run) }()
 	}
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- srv.Serve(listener) }()

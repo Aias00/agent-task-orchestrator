@@ -45,11 +45,11 @@ func TestRepositoryProvisionRemoteAndSchema(t *testing.T) {
 	if ManagedRepoAlias("operator-a", remote) == ManagedRepoAlias("operator-b", remote) {
 		t.Fatal("managed alias is shared by distinct principals")
 	}
-	raw := ports.JSONDocument(`{"node":"edge","remote":"https://example.invalid/team/p.git","request_id":"once"}`)
-	if _, err := ValidateArguments(ports.OpRepositoryProvision, raw, true); err != nil {
+	args := map[string]any{"node": "edge", "remote": "https://example.invalid/team/p.git", "request_id": "once"}
+	if err := CheckArguments(ports.OpRepositoryProvision, args, ArgumentSurface{Cluster: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ValidateArguments(ports.OpRepositoryProvision, raw, false); err == nil {
+	if err := CheckArguments(ports.OpRepositoryProvision, args, ArgumentSurface{}); err == nil {
 		t.Fatal("managed repository operation exposed locally")
 	}
 }

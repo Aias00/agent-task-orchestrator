@@ -13,12 +13,8 @@ import (
 
 // Preserve ordinary replies to legacy jobs, but never treat a response to a
 // conversational answer or its ATO action as implicit task input.
-func (h chatHost) AdmitTurn(ctx context.Context, policy ChatTurnAdmission) (legacy bool, err error) {
-	if h.inbound == nil {
-		return false, errChatScope
-	}
-	m, routes, now := h.inbound.message.forChat(), h.inbound.routes, h.inbound.now
-	key, err := m.core().key()
+func (h chatHost) admitTurn(ctx context.Context, m message, routes projectGroup, now time.Time, policy chatAdmissionPolicy) (legacy bool, err error) {
+	key, err := m.key()
 	if err != nil {
 		return false, err
 	}
@@ -27,7 +23,7 @@ func (h chatHost) AdmitTurn(ctx context.Context, policy ChatTurnAdmission) (lega
 		return false, err
 	}
 	defer tx.Rollback()
-	if m.Parent != "" && policy.LegacyParent {
+	if m.parent != "" && policy.LegacyParent {
 		if legacy, err := legacyChatParent(ctx, tx, m, routes); err != nil || legacy {
 			return legacy, err
 		}
@@ -37,11 +33,11 @@ func (h chatHost) AdmitTurn(ctx context.Context, policy ChatTurnAdmission) (lega
 	if err != nil {
 		return false, err
 	}
-	if !m.ChatFallback && previous == "" {
+	if !m.chatFallback && previous == "" {
 		return false, nil
 	}
 
-	a, err := (route{}).freeze(m.core())
+	a, err := (route{}).freeze(m)
 	if err != nil {
 		return false, err
 	}
@@ -49,7 +45,7 @@ func (h chatHost) AdmitTurn(ctx context.Context, policy ChatTurnAdmission) (lega
 	if err := insertAdmission(ctx, tx, a, now); err != nil {
 		return false, err
 	}
-	if len(policy.Summary) > 0 && m.Threaded && m.Kind == ChatTurn {
+	if len(policy.Summary) > 0 && m.threaded && m.kind == chatTurnKind {
 		items, err := json.Marshal(policy.Summary)
 		if err != nil {
 			return false, err
@@ -61,19 +57,19 @@ func (h chatHost) AdmitTurn(ctx context.Context, policy ChatTurnAdmission) (lega
 	}
 	// A conflict or redelivery never changes the first scope, input or link.
 	_, err = tx.ExecContext(ctx, `UPDATE jobs SET chat_scope=?,chat_previous=?,chat_prompt=?,request=X''
-		WHERE key=? AND kind='chat' AND chat_prompt=''`, policy.Scope, previous, m.Material, key)
+		WHERE key=? AND kind='chat' AND chat_prompt=''`, policy.Scope, previous, m.material, key)
 	if err != nil {
 		return false, err
 	}
 	return false, tx.Commit()
 }
 
-func legacyChatParent(ctx context.Context, tx *sql.Tx, m ChatMessage, routes projectGroup) (bool, error) {
+func legacyChatParent(ctx context.Context, tx *sql.Tx, m message, routes projectGroup) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT repo FROM jobs
 		WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND direct=? AND (?=0 OR sender_id=?)
 		AND chat_prompt='' AND kind<>'chat_completion' AND (`+referenceableJob+` OR kind='project_choice')
 		AND (message_id=? OR (reply_state='sent' AND reply_id=?))`,
-		m.Provider, m.Tenant, m.App, m.Chat, m.Direct, m.Direct, m.Sender, m.Parent, m.Parent)
+		m.provider, m.tenant, m.app, m.chat, m.direct, m.direct, m.sender, m.parent, m.parent)
 	if err != nil {
 		return false, err
 	}
@@ -90,16 +86,16 @@ func legacyChatParent(ctx context.Context, tx *sql.Tx, m ChatMessage, routes pro
 	return false, rows.Err()
 }
 
-func chatPredecessor(ctx context.Context, tx *sql.Tx, m ChatMessage, scope string, since time.Time) (string, error) {
+func chatPredecessor(ctx context.Context, tx *sql.Tx, m message, scope string, since time.Time) (string, error) {
 	var key string
 	cutoff := since.UnixMilli()
-	if m.Parent == "" && m.Root == "" {
-		if m.Threaded && !m.Direct {
+	if m.parent == "" && m.root == "" {
+		if m.threaded && !m.direct {
 			return "", nil
 		}
 		err := tx.QueryRowContext(ctx, `SELECT key FROM jobs WHERE chat_scope=? AND chat_prompt<>''
 			AND message_id<>? AND parent_id='' AND root_id='' AND admitted_at>=? ORDER BY rowid DESC LIMIT 1`,
-			scope, m.ID, cutoff).Scan(&key)
+			scope, m.id, cutoff).Scan(&key)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}
@@ -107,16 +103,16 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m ChatMessage, scope strin
 	}
 	// A delivered list belongs to its group. Any routed member may select
 	// from the exact quoted message, without sharing private chat history.
-	if !m.Direct && m.Parent != "" {
-		err := tx.QueryRowContext(ctx, `SELECT key FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND direct=0 AND kind='chat' AND outcome='cleanup_list' AND reply_state='sent' AND reply_id=? AND admitted_at>=?`, m.Provider, m.Tenant, m.App, m.Chat, m.Parent, cutoff).Scan(&key)
+	if !m.direct && m.parent != "" {
+		err := tx.QueryRowContext(ctx, `SELECT key FROM jobs WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND direct=0 AND kind='chat' AND outcome='cleanup_list' AND reply_state='sent' AND reply_id=? AND admitted_at>=?`, m.provider, m.tenant, m.app, m.chat, m.parent, cutoff).Scan(&key)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return key, err
 		}
 	}
-	if m.Threaded {
+	if m.threaded {
 		cutoff = 0
 	}
-	for _, ref := range []string{m.Parent, m.Root} {
+	for _, ref := range []string{m.parent, m.root} {
 		if ref == "" {
 			continue
 		}
@@ -124,7 +120,7 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m ChatMessage, scope strin
 			FROM jobs WHERE chat_scope=? AND admitted_at>=? AND message_id<>? AND
 			(chat_prompt<>'' OR kind='chat_completion') AND
 			(message_id=? OR (reply_id=? AND reply_state='sent'))
-			ORDER BY rowid DESC LIMIT 1`, scope, cutoff, m.ID, ref, ref).Scan(&key)
+			ORDER BY rowid DESC LIMIT 1`, scope, cutoff, m.id, ref, ref).Scan(&key)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return key, err
 		}
@@ -134,7 +130,7 @@ func chatPredecessor(ctx context.Context, tx *sql.Tx, m ChatMessage, scope strin
 	var sending bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE
 		provider=? AND tenant=? AND app=? AND chat_id=? AND direct=? AND (?=0 OR sender_id=?)
-		AND reply_state='in_flight')`, m.Provider, m.Tenant, m.App, m.Chat, m.Direct, m.Direct, m.Sender).Scan(&sending)
+		AND reply_state='in_flight')`, m.provider, m.tenant, m.app, m.chat, m.direct, m.direct, m.sender).Scan(&sending)
 	if err == nil && sending {
 		err = errors.New("reply binding in flight")
 	}
@@ -157,18 +153,18 @@ func (s *store) settleDisabledChat(ctx context.Context, now time.Time) (bool, er
 	return n > 0, err
 }
 
-func (h chatHost) NextTurn(ctx context.Context) (ChatTurnRecord, error) {
+func (h chatHost) NextTurn(ctx context.Context) (chatTurnRecord, error) {
 	return h.store.chatTurn(ctx, "")
 }
 
-func (s *store) chatTurn(ctx context.Context, key string) (ChatTurnRecord, error) {
-	var c ChatTurnRecord
+func (s *store) chatTurn(ctx context.Context, key string) (chatTurnRecord, error) {
+	var c chatTurnRecord
 	var admittedAt int64
 	var progress []byte
 	err := s.db.QueryRowContext(ctx, `SELECT key,chat_scope,chat_previous,provider,tenant,app,message_id,chat_id,sender_id,
 		direct,chat_prompt,admitted_at,request,conversation_id FROM jobs WHERE kind='chat' AND state='pending' AND (?='' OR key=?)`+feishuJobOrder+` ORDER BY rowid LIMIT 1`, key, key).
-		Scan(&c.Key, &c.Scope, &c.Previous, &c.Provider, &c.Tenant, &c.App, &c.ID, &c.Chat, &c.Sender,
-			&c.Direct, &c.Material, &admittedAt, &progress, &c.Conversation)
+		Scan(&c.Key, &c.Scope, &c.Previous, &c.provider, &c.tenant, &c.app, &c.id, &c.chat, &c.sender,
+			&c.direct, &c.material, &admittedAt, &progress, &c.conversation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, nil
 	}
@@ -181,10 +177,10 @@ func (s *store) chatTurn(ctx context.Context, key string) (ChatTurnRecord, error
 }
 
 // History selectors come from the same persisted turn as the row-order cutoff.
-func (s *store) chatHistoryTurn(ctx context.Context, key string) (ChatTurnRecord, error) {
-	var c ChatTurnRecord
+func (s *store) chatHistoryTurn(ctx context.Context, key string) (chatTurnRecord, error) {
+	var c chatTurnRecord
 	err := s.db.QueryRowContext(ctx, `SELECT key,conversation_id,chat_scope,chat_previous FROM jobs
-		WHERE key=? AND chat_prompt<>''`, key).Scan(&c.Key, &c.Conversation, &c.Scope, &c.Previous)
+		WHERE key=? AND chat_prompt<>''`, key).Scan(&c.Key, &c.conversation, &c.Scope, &c.Previous)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -193,24 +189,24 @@ func (s *store) chatHistoryTurn(ctx context.Context, key string) (ChatTurnRecord
 
 // RecentTurns returns newest-first history. Older journals without topics
 // retain the explicit predecessor chain.
-func (h chatHost) RecentTurns(ctx context.Context, turn ChatTurnRecord, since time.Time, limit int) ([]ChatExchange, error) {
+func (h chatHost) RecentTurns(ctx context.Context, turn chatTurnRecord, since time.Time, limit int) ([]chatExchange, error) {
 	c, err := h.store.chatHistoryTurn(ctx, turn.Key)
 	if err != nil || c.Key == "" {
 		return nil, err
 	}
-	var history []ChatExchange
+	var history []chatExchange
 	cutoff := since.UnixMilli()
-	if c.Conversation != "" {
+	if c.conversation != "" {
 		rows, err := h.store.db.QueryContext(ctx, `SELECT chat_prompt,chat_answer FROM jobs
 			WHERE conversation_id=? AND chat_scope=? AND chat_prompt<>'' AND chat_answer<>'' AND admitted_at>=?
 			AND rowid<(SELECT rowid FROM jobs WHERE key=?) ORDER BY rowid DESC LIMIT ?`,
-			c.Conversation, c.Scope, cutoff, c.Key, limit)
+			c.conversation, c.Scope, cutoff, c.Key, limit)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var t ChatExchange
+			var t chatExchange
 			if err := rows.Scan(&t.Prompt, &t.Answer); err != nil {
 				return nil, err
 			}
@@ -220,7 +216,7 @@ func (h chatHost) RecentTurns(ctx context.Context, turn ChatTurnRecord, since ti
 	}
 	previous := c.Previous
 	for i := 0; i < limit && previous != ""; i++ {
-		var t ChatExchange
+		var t chatExchange
 		err := h.store.db.QueryRowContext(ctx, `SELECT chat_prompt,chat_answer,chat_previous FROM jobs
 			WHERE key=? AND chat_scope=? AND chat_prompt<>'' AND admitted_at>=?`, previous, c.Scope, cutoff).
 			Scan(&t.Prompt, &t.Answer, &previous)
@@ -253,10 +249,10 @@ func (h chatHost) HandoffTask(ctx context.Context, key, repo, material, contextM
 	if err != nil {
 		return err
 	}
-	if !allowed || !h.cfg.chatAccess.Actions || !ValidMaterial(material, maxTaskBytes) {
+	if !allowed || !h.cfg.chat.actions || !ValidMaterial(material, maxTaskBytes) {
 		return errChatScope
 	}
-	if op, raw, explicit := ChatOperationCommand(c.Material); explicit && h.cfg.chatAccess.Operations {
+	if op, raw, explicit := ChatOperationCommand(c.material); explicit && h.cfg.chat.operations {
 		args, err := OperationArguments([]byte(raw))
 		requestedRepo, _ := args["repo"].(string)
 		if op != ports.OpSubmit || err != nil || args["request"] != material || requestedRepo != repo ||
@@ -264,7 +260,7 @@ func (h chatHost) HandoffTask(ctx context.Context, key, repo, material, contextM
 			return errChatScope
 		}
 	}
-	m := c.ChatMessage.core()
+	m := c.message
 	m.kind, m.material = "", material
 	a, err := r.freezeWithChatResult(m)
 	if err != nil {
@@ -283,7 +279,7 @@ func (h chatHost) reserveOperation(ctx context.Context, key string) error {
 	return expectOne(h.store.db.ExecContext(ctx, `UPDATE jobs SET request=? WHERE key=? AND kind='chat' AND state='pending' AND length(request)=0`, []byte(operationStarted), key))
 }
 
-func (h chatHost) SummaryRecords(ctx context.Context, turn ChatTurnRecord, since time.Time, limit int) ([]ChatSummaryRecord, error) {
+func (h chatHost) SummaryRecords(ctx context.Context, turn chatTurnRecord, since time.Time, limit int) ([]chatSummaryRecord, error) {
 	c, err := h.store.chatHistoryTurn(ctx, turn.Key)
 	if err != nil || c.Key == "" {
 		return nil, err
@@ -296,14 +292,14 @@ func (h chatHost) SummaryRecords(ctx context.Context, turn ChatTurnRecord, since
 		  AND latest.chat_scope=j.chat_scope AND latest.chat_prompt<>'' AND latest.admitted_at>=?
 		  AND latest.rowid<(SELECT rowid FROM jobs WHERE key=?) ORDER BY latest.rowid DESC LIMIT ?)
 		AND (f.items IS NOT NULL OR j.kind='' AND j.state IN ('submitted','dispatch_failed') AND j.task_id<>'')
-		ORDER BY j.rowid DESC LIMIT 12`, c.Conversation, c.Scope, c.Key, since.UnixMilli(), c.Key, limit)
+		ORDER BY j.rowid DESC LIMIT 12`, c.conversation, c.Scope, c.Key, since.UnixMilli(), c.Key, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var records []ChatSummaryRecord
+	var records []chatSummaryRecord
 	for rows.Next() {
-		var record ChatSummaryRecord
+		var record chatSummaryRecord
 		var items string
 		if err := rows.Scan(&items, &record.MessageID, &record.TaskID); err != nil {
 			return nil, err
@@ -316,7 +312,7 @@ func (h chatHost) SummaryRecords(ctx context.Context, turn ChatTurnRecord, since
 	return records, rows.Err()
 }
 
-func (h chatHost) AlternativeSources(ctx context.Context, turn ChatTurnRecord, label string) ([]ChatSource, error) {
+func (h chatHost) AlternativeSources(ctx context.Context, turn chatTurnRecord, label string) ([]chatSource, error) {
 	c, err := h.store.chatHistoryTurn(ctx, turn.Key)
 	if err != nil || c.Key == "" {
 		return nil, err
@@ -324,14 +320,14 @@ func (h chatHost) AlternativeSources(ctx context.Context, turn ChatTurnRecord, l
 	rows, err := h.store.db.QueryContext(ctx, `SELECT j.message_id,j.chat_prompt FROM jobs j JOIN feishu_summaries f ON f.key=j.key
 		WHERE j.conversation_id=? AND j.chat_scope=? AND j.rowid<(SELECT rowid FROM jobs WHERE key=?)
 		AND EXISTS (SELECT 1 FROM json_each(f.items) WHERE json_extract(value,'$.label')=?)
-		ORDER BY j.rowid DESC LIMIT 2`, c.Conversation, c.Scope, c.Key, label)
+		ORDER BY j.rowid DESC LIMIT 2`, c.conversation, c.Scope, c.Key, label)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var sources []ChatSource
+	var sources []chatSource
 	for rows.Next() {
-		var source ChatSource
+		var source chatSource
 		if err := rows.Scan(&source.MessageID, &source.Text); err != nil {
 			return nil, err
 		}
@@ -340,15 +336,15 @@ func (h chatHost) AlternativeSources(ctx context.Context, turn ChatTurnRecord, l
 	return sources, rows.Err()
 }
 
-func (h chatHost) DueCompletion(ctx context.Context, now time.Time) (ChatCompletionWatch, error) {
+func (h chatHost) DueCompletion(ctx context.Context, now time.Time) (chatCompletionWatch, error) {
 	c, err := h.store.chatCompletion(ctx, "", now)
 	if err == nil && c.Key != "" {
-		c.Authorized = h.cfg.chatPlacementAllowed(c.ChatMessage.core(), c.Scope, c.Repo, c.Project, c.node)
+		c.Authorized = h.cfg.chatPlacementAllowed(c.message, c.Scope, c.Repo, c.Project, c.node)
 	}
 	return c, err
 }
 
-func (s *store) chatCompletion(ctx context.Context, key string, now time.Time) (ChatCompletionWatch, error) {
+func (s *store) chatCompletion(ctx context.Context, key string, now time.Time) (chatCompletionWatch, error) {
 	watch, err := readCompletionWatch(ctx, s.db, `AND ((?='' AND j.next_at<=?) OR j.key=?)
 		AND NOT EXISTS (SELECT 1 FROM feishu_notice_receipts r WHERE r.task_id=j.task_id
 			AND r.target=j.tenant||'/'||j.app||'/'||CASE WHEN j.direct=1 THEN j.sender_id ELSE j.chat_id END
@@ -360,18 +356,18 @@ func (s *store) chatCompletion(ctx context.Context, key string, now time.Time) (
 	return watch, err
 }
 
-func readCompletionWatch(ctx context.Context, db rowReader, where string, args ...any) (ChatCompletionWatch, error) {
-	var c ChatCompletionWatch
+func readCompletionWatch(ctx context.Context, db rowReader, where string, args ...any) (chatCompletionWatch, error) {
+	var c chatCompletionWatch
 	var admittedAt int64
 	err := db.QueryRowContext(ctx, `SELECT j.key,j.provider,j.tenant,j.app,COALESCE(draft.message_id,j.message_id),
 		j.chat_id,j.sender_id,j.direct,j.chat_scope,j.repo,j.task_id,j.admitted_at,j.project_id,j.route_node,
 		COALESCE(draft.parent_id,j.parent_id),COALESCE(draft.root_id,j.root_id)
 		FROM jobs j LEFT JOIN jobs draft ON draft.kind='project_choice' AND draft.state='chosen' AND draft.explicit_id=j.key
 		WHERE j.completion_state='pending' AND j.reply_state NOT IN ('pending','in_flight') `+where, args...).
-		Scan(&c.Key, &c.Provider, &c.Tenant, &c.App, &c.ID, &c.Chat, &c.Sender, &c.Direct, &c.Scope, &c.Repo, &c.TaskID,
-			&admittedAt, &c.Project, &c.node, &c.Parent, &c.Root)
+		Scan(&c.Key, &c.provider, &c.tenant, &c.app, &c.id, &c.chat, &c.sender, &c.direct, &c.Scope, &c.Repo, &c.TaskID,
+			&admittedAt, &c.Project, &c.node, &c.parent, &c.root)
 	if err != nil {
-		return ChatCompletionWatch{}, err
+		return chatCompletionWatch{}, err
 	}
 	c.AdmittedAt = time.UnixMilli(admittedAt)
 	return c, nil
@@ -399,21 +395,21 @@ func (h chatHost) RecordCompletion(ctx context.Context, watchKey, reply string, 
 	}
 	state := "skipped"
 	if reply != "" {
-		if !h.cfg.chatPlacementAllowed(c.ChatMessage.core(), c.Scope, c.Repo, c.Project, c.node) {
+		if !h.cfg.chatPlacementAllowed(c.message, c.Scope, c.Repo, c.Project, c.node) {
 			return errChatScope
 		}
 		key, err := completionReplyKey(c.Key)
 		if err != nil {
 			return err
 		}
-		m := c.ChatMessage
-		m.Kind, m.Target = ChatCompletion, c.Key
-		if err := insertAdmission(ctx, tx, admission{key: key, fingerprint: key, message: m.core(), repo: c.Repo,
+		m := c.message
+		m.kind, m.target = chatCompletionKind, c.Key
+		if err := insertAdmission(ctx, tx, admission{key: key, fingerprint: key, message: m, repo: c.Repo,
 			chatScope: c.Scope, project: c.Project, node: c.node}, now); err != nil {
 			return err
 		}
 		if err := expectOne(tx.ExecContext(ctx, `UPDATE jobs SET state='done',task_id=?,reply_state='pending',reply_text=?
-			WHERE key=? AND kind=? AND state='pending'`, c.TaskID, reply, key, ChatCompletion)); err != nil {
+			WHERE key=? AND kind=? AND state='pending'`, c.TaskID, reply, key, chatCompletionKind)); err != nil {
 			return err
 		}
 		state = "queued"
@@ -438,7 +434,7 @@ func (h chatHost) RecordCleanupList(ctx context.Context, key string, list []byte
 		list, reply, reply, now.UnixMilli(), key))
 }
 
-func (h chatHost) CleanupList(ctx context.Context, c ChatTurnRecord) ([]byte, error) {
+func (h chatHost) CleanupList(ctx context.Context, c chatTurnRecord) ([]byte, error) {
 	var raw []byte
 	err := h.store.db.QueryRowContext(ctx, `SELECT list.request FROM jobs AS turn JOIN jobs AS list ON list.key=turn.chat_previous
 		WHERE turn.key=? AND turn.kind='chat' AND turn.chat_prompt<>''

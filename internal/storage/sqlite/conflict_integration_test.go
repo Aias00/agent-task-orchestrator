@@ -59,7 +59,7 @@ func TestConflictIntegrationUpgradeWorkbenchV2(t *testing.T) {
 		if _, err := tx.TeamResources(project.ID, ports.TeamSkill); err != nil {
 			return err
 		}
-		if _, err := tx.ReadyTriggers(1); err != nil {
+		if _, err := tx.RecentTriggers(project.ID, "fixture", 1); err != nil {
 			return err
 		}
 		_, err = tx.VCSReceipts("", 1)

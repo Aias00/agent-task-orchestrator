@@ -100,7 +100,7 @@ func (t *transaction) ReadyDispatches(limit int) ([]ports.DispatchID, error) {
 		err = row.Scan(&id)
 		return
 	}
-	// AdvanceTriggers owns dispatches associated with trigger deliveries.
+	// Retired trigger dispatches are reconciled explicitly from retained receipts.
 	return collect(t, scan, `SELECT id FROM collab_dispatch WHERE
 		state IN ('pending','in_flight','unknown') AND lease_until <= $1
 		AND NOT EXISTS (SELECT 1 FROM collab_trigger_deliveries WHERE id=collab_dispatch.request_key)

@@ -10,20 +10,6 @@ type IssueEffectRequest struct {
 	Arguments map[string]any
 }
 
-type TriggerAdminRequest struct {
-	Key      RequestKey  `json:"request_id"`
-	Expected int64       `json:"expected_version"`
-	Rule     TriggerRule `json:"rule"`
-	RunAs    PrincipalID `json:"run_as,omitempty"`
-}
-
-type VCSWriteRequest struct {
-	Key     RequestKey `json:"request_id"`
-	Subject VCSSubject `json:"subject"`
-	Title   string     `json:"title"`
-	Body    string     `json:"body,omitempty"`
-}
-
 type TaskDeliveryReport struct {
 	Source     string     `json:"source"`
 	Ref        string     `json:"ref"`

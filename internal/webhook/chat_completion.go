@@ -1,15 +1,13 @@
-package chatbot
+package webhook
 
 import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/Aias00/agent-task-orchestrator/internal/webhook"
 )
 
 func (w chatWorker) stepCompletion(ctx context.Context) (bool, error) {
-	if w.host.NotificationOutbox() {
+	if w.host.cfg.notificationOutbox {
 		return false, nil
 	}
 	c, err := w.host.DueCompletion(ctx, w.now())
@@ -42,9 +40,9 @@ func (w chatWorker) stepCompletion(ctx context.Context) (bool, error) {
 			}
 			var summary string
 			if c.Project == "" {
-				summary = w.runtime.Redact(status.Summary)
+				summary = w.host.cfg.redactChat(status.Summary)
 			}
-			if webhook.ValidMaterial(summary, 4096) {
+			if ValidMaterial(summary, 4096) {
 				text += "\n\n" + summary
 			} else {
 				text += "本次运行没有可分享的结果摘要。"

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
@@ -23,15 +25,19 @@ func (c *inputAddCapture) InputAdd(_ context.Context, _ ports.Caller, req ports.
 
 func TestInputAddSourceRef(t *testing.T) {
 	const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	const source = `{"version":1,"system":"fixture","project":"shared","scope":"project","locator":"note.md","checksum":"abc123","applicability":"v1","witness":"fixture-check","excerpt_sha256":"` + digest + `"}`
-	want := ports.SourceRef{Version: 1, System: "fixture", Project: "shared", Scope: "project", Locator: "note.md",
-		Checksum: "abc123", Applicability: "v1", Witness: "fixture-check", ExcerptSHA256: digest}
+	want := ports.SourceRef{Version: 1, System: "fixture", Project: strings.Repeat("项", 256), Scope: "project", Locator: "note.md",
+		Checksum: "abc123", Applicability: "v1", Witness: strings.Repeat("证", 100), ExcerptSHA256: digest}
+	source, err := json.Marshal(contract.SourceReferenceFields(&want))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		json string
 		ok   bool
 	}{
-		{"object", source, true},
+		{"multibyte object", string(source), true},
+		{"project exceeds character limit", strings.Replace(string(source), want.Project, want.Project+"项", 1), false},
 		{"malformed", `{"version":`, false},
 		{"array", `[]`, false},
 		{"null", `null`, false},

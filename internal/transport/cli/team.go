@@ -81,7 +81,7 @@ func runCollaboration(ctx context.Context, opts Options, c ports.Caller, argv []
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	if _, exists := args["request_id"]; !exists && catalog.Mutations[op] {
+	if _, exists := args["request_id"]; !exists && catalog.RequiresRequestKey(op) {
 		key, err := contract.NewID("request")
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
@@ -145,7 +145,7 @@ func openClusterProjects(ctx context.Context, cfg controllerConfig, service clus
 	resources := cluster.ProjectResources{Service: service, RPC: cfg.RPC}
 	return &application.Projects{Repository: repo, Tasks: native, TeamTasks: tasks, TeamAuthorization: service.Auth,
 		TeamNodes: service.Nodes, ResourceAuth: service.Auth, ResourceNode: resources, ResolveAttachment: resources.ReadAttachment,
-		TriggerGrantCurrent: host.ProjectTriggerGrant(cfg.Auth)}, nil
+		RepositoryGrant: host.ProjectRepositoryGrant(cfg.Auth)}, nil
 }
 
 func bindProjectBackend(gw *gateway.Gateway, app *application.Projects) {

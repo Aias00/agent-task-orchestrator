@@ -1,6 +1,7 @@
 package integrationtests
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -109,10 +110,10 @@ func TestCollaborationDeliveryBrowserReplaysUnconfirmedCreateAndDispatchAfterRef
 		Project: f.project.ID, Issue: replayed.ID, Root: taskOne,
 		Remote: "github", Head: "fixture", Commit: task.Spec.Base, Base: "main",
 	}}
-	must(t, f.projects.Repository.Write(f.ctx, func(tx ports.ProjectWriteTx) error {
-		return tx.InsertVCSIntent(ports.VCSIntent{Receipt: receipt, Issued: true, Marker: "fixture-marker",
+	seedHistoricalRows(t, f.path, func(tx *sql.Tx) {
+		seedVCSIntent(t, tx, ports.VCSIntent{Receipt: receipt, Issued: true, Marker: "fixture-marker",
 			Caller: auth.NetworkCaller(principal, ports.OriginREST, ports.LocalAuthority)})
-	}))
+	})
 
 	vcsPath := issuePath + "/vcs"
 	rows := decode[[]ports.VCSReceipt](t, call(http.MethodGet, vcsPath, "", nil))
