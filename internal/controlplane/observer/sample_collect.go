@@ -34,6 +34,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			return v, d, nil, errUnavailable
 		}
 		d.Stage, d.Elapsed, d.Attempt = stage.ID, stage.Elapsed, stage.Turn
+		d.Recovery = notice.TransportRecovery(run)
 		if reader, ok := o.d.Rows.(interface {
 			ReadCheckProgress(context.Context, ports.TaskID, ports.RunID) (ports.CheckProgress, error)
 		}); ok {

@@ -8,8 +8,8 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
-	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
 )
 
 var _ ports.GitFinalizationTx = (*Local)(nil)
@@ -493,6 +493,11 @@ func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPu
 	}
 	if _, e = s.event(ctx, tx, t.Summary.Task.ID, &h.Run, "host_git_finalization", h); e != nil {
 		return e
+	}
+	if state == "completed" && standaloneFollowThrough(t) {
+		if e = s.resolveNoticeFollowThrough(ctx, tx, t.Summary.Task.ID); e != nil {
+			return e
+		}
 	}
 	if e = s.markBoardPhase(ctx, tx, t.Summary.Task.ID); e != nil {
 		return e

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/storage/record"
@@ -290,6 +291,18 @@ func (s Service) parentActionItems(ctx context.Context, c ports.Caller, req port
 	if p.Status == "completed" || p.Status == "stopped" || req.Repo != nil && p.Task.Repository.Alias != *req.Repo {
 		return nil
 	}
+	follow, err := parent.ReadFollowThrough(ctx, s.Authority, c, *p)
+	if err != nil {
+		return err
+	}
+	if !req.QuestionsOnly {
+		for _, f := range follow {
+			if f.TaskID == p.Task.ID && req.Node == nil {
+				base := task.ActionItemBase(p.Task, p.Task.Repository.Alias, nil, ports.ActionObservation{ObservedAt: f.Since}, "current")
+				view.items = task.AppendFollowThroughItem(view.items, base, f)
+			}
+		}
+	}
 	spec := record.Get[record.Object](record.Object{"spec": p.Definition.Document}, "spec")
 	sites := record.Get[map[ports.NodeID]record.Object](spec, "capabilities")
 	for _, ch := range append(slices.Clone(p.Children), p.Final) {
@@ -321,13 +334,32 @@ func (s Service) parentActionItems(ctx context.Context, c ports.Caller, req port
 		unknown := task.UnknownActionState(ch.State, childSummary(ch, *p).Blocker)
 		changed := !unknown && task.ParentProductChanged(*p, ch)
 		waiting := !p.Stop && ch.State == "waiting_input"
-		if !changed && len(obs.Questions) == 0 && !manual && !unknown && !waiting && !task.HoldsChildSlot(ch.State) {
-			continue
-		}
 		node := view.nodes[nodeID].Binding
 		node.Node = nodeID
 		if pinned := record.Get[ports.InstanceID](sites[nodeID], "instance_id"); pinned != "" {
 			node.Instance = pinned
+		}
+		for _, f := range follow {
+			if !f.Current || f.TaskID != ch.Task.ID || unknown || manual || changed {
+				continue
+			}
+			// ReadFollowThrough fences the run, generation and epoch. Only
+			// acknowledged IDs can supersede a checkpoint's question list.
+			if len(f.AnsweredQuestions) != 0 {
+				obs.Questions = slices.DeleteFunc(obs.Questions, func(q ports.RequestID) bool {
+					return slices.Contains(f.AnsweredQuestions, q)
+				})
+				if f.Reason == "ANSWER_RECORDED" && len(obs.Questions) == 0 {
+					waiting = false
+				}
+			}
+			if !req.QuestionsOnly && len(obs.Questions) == 0 {
+				base := task.ActionItemBase(ch.Task, repo.Alias, &node, obs, "current")
+				view.items = task.AppendFollowThroughItem(view.items, base, f)
+			}
+		}
+		if !changed && len(obs.Questions) == 0 && !manual && !unknown && !waiting && !task.HoldsChildSlot(ch.State) {
+			continue
 		}
 		if changed {
 			// The parent owns this invalidation, independently of node liveness.

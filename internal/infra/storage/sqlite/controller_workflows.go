@@ -18,7 +18,12 @@ var _ ports.ClusterParentTx = (*Controller)(nil)
 const parentSelect = `SELECT id,owner,spec,spec_digest,state,stop_requested,control_epoch,updated_at,lease_owner,fence,lease_until,created_at FROM workflows`
 const workflowUnsettled = `(json_extract(w.state,'$.status') NOT IN ('completed','stopped','blocked','waiting_input')
 	OR (w.stop_requested AND json_extract(w.state,'$.status')<>'stopped'))`
-const parentActive = `(` + workflowUnsettled + ` OR EXISTS(SELECT 1 FROM workflow_commands c
+const parentActive = `(` + workflowUnsettled + `
+	OR (json_extract(w.state,'$.status')='blocked' AND EXISTS(SELECT 1 FROM json_each(w.state,'$.nodes') n
+		WHERE json_extract(n.value,'$.state')='blocked' AND json_extract(n.value,'$.artifact.product_id') IS NOT NULL
+		AND json_extract(n.value,'$.artifact.run_id')=json_extract(n.value,'$.run_id')
+		AND julianday(json_extract(n.value,'$.revalidation.next'))<=julianday('now')))
+	OR EXISTS(SELECT 1 FROM workflow_commands c
 	WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))`
 
 type clusterParent struct {
@@ -564,6 +569,17 @@ func (s *Controller) AcknowledgeReceipt(ctx context.Context, actor ports.Princip
 	err = s.transaction(ctx, true, func(tx controllerTx) error {
 		p, e := s.parent(ctx, tx, r.ParentID)
 		if e != nil {
+			return e
+		}
+		if r.FollowThrough != nil {
+			if e := checkClusterAnswers(ctx, tx, &p.Parent, ""); e != nil {
+				return e
+			}
+			pos, updated, e := p.AcknowledgeFollowThrough(actor, r, controllerTime())
+			out = pos
+			if e == nil && updated {
+				e = saveWorkflowOutbox(ctx, tx, &p.Parent)
+			}
 			return e
 		}
 		pos, updated, e := p.Acknowledge(s.Codec, actor, r)

@@ -59,6 +59,53 @@ omit the summary. Fixed templates omit question text, paths, logs and worker
 instructions. Missing or mismatched evidence leaves the relevant facts unknown.
 Handle member requests through their parent.
 
+## Controller follow-through
+
+Use `ato status TASK_ID` to read `notice_follow_through`. For a parent member,
+use the parent ID. `ato inbox --aggregate` also shows current controller work,
+including tasks whose origin cannot receive a push. The parent controller shows
+the same fields through its existing cluster status and inbox commands.
+
+A delivery receipt confirms the delivery attempt. Handling starts when the task
+owner records a claim for the current `occurrence_id`. Use the same occurrence
+to record the start of diagnosis. This receipt changes the handling record only.
+
+```sh
+ato receipt-ack TASK_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+ato receipt-ack TASK_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+```
+
+For a cluster parent, use `ato cluster receipt-ack --config FILE --task-id TASK_ID`
+with the same follow-through arguments.
+
+An unclaimed issue is `pending_confirmation`. Check `responsible` before
+claiming. A stale cluster observation can leave responsibility unconfirmed while
+the original delivery remains visible. An open question or pending manual
+acceptance is `waiting_user`. A recorded answer can return responsibility to the
+controller for explicit resume. A live host-check lease, authorized quota wait,
+or active conflict repair shows who is handling recovery. When a newer run
+replaces the old binding, a late acknowledgment returns `STALE_REQUEST`. The
+delivery receipt for an earlier message can still settle. A verified resolution
+keeps its original run and product binding through later standalone rechecks.
+
+A parent resume can exhaust its launch attempts before a new run is created.
+Status shows `LAUNCH_FAILED` as a separate occurrence linked to the source run,
+with the launch attempts consumed. Receipts for the earlier block remain tied
+to that earlier occurrence.
+
+The Observer uses `stall_notification_minutes` to space a reminder for an unclaimed
+issue and an escalation after a claim has gone quiet. The existing origin and
+delivery policy govern both. The Observer rechecks the interval before starting
+delivery. A late delivery of the initial notice can defer a queued reminder.
+Duplicate claims keep the original timestamp. The task failure mute also
+consumes unsent failure reminders. Active execution stall reminders follow the
+stall policy. The execution host uses its existing backoff and attempt limit for
+witnessed pre-execution transient failures. Once the retry is running, the
+Watchdog can still detect a stall. The parent scheduler can retry a read that
+revalidates a pinned product. Status shows the recorded retry and remaining
+limit. Exhaustion returns the issue to the controller. STOP, unresolved effects,
+manual approval and additional review rounds keep their existing controls.
+
 ## Compatibility and precedence
 
 An absent setting uses milestone summaries and reports `normal` from

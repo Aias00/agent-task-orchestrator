@@ -428,8 +428,12 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			return err
 		}
 		policy := cfg.noticePolicy()
+		var firstErr error
+		if follow, ok := store.(record.ParentFollowThroughSampler); ok && policy.Enabled && policy.StallInterval > 0 {
+			firstErr = sampleParentFollowThrough(ctx, follow, policy.StallInterval)
+		}
 		if !policy.ProgressEnabled() {
-			return nil
+			return firstErr
 		}
 		var sample ports.ParentActivityReader
 		if policy.Mode != ports.NotificationNormal && len(readers) > 0 && readers[0] != nil {
@@ -446,7 +450,6 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			}
 		}
 		var cursor *ports.TaskID
-		var firstErr error
 		for {
 			ids, err := store.ActiveParents(ctx, cursor, 100)
 			if err != nil {
@@ -462,6 +465,26 @@ func (l Layout) parentProgressSampler(store record.ParentProgressStore, render r
 			}
 			cursor = &ids[len(ids)-1]
 		}
+	}
+}
+
+func sampleParentFollowThrough(ctx context.Context, store record.ParentFollowThroughSampler, interval time.Duration) error {
+	var cursor *ports.TaskID
+	var firstErr error
+	for {
+		ids, err := store.FollowThroughParents(ctx, cursor)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := store.SampleParentFollowThrough(ctx, id, interval); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if len(ids) < 100 {
+			return firstErr
+		}
+		cursor = &ids[len(ids)-1]
 	}
 }
 

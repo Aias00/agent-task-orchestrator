@@ -391,6 +391,11 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if _, e = s.event(ctx, tx, id, t.active, "acceptance_recorded", event); e != nil {
 			return e
 		}
+		if standaloneFollowThrough(t) {
+			if e = s.resolveNoticeFollowThrough(ctx, tx, id); e != nil {
+				return e
+			}
+		}
 		out = ports.ControlReceipt{Task: t.Summary.Task, RunID: t.active, State: ports.EffectApplied, Detail: record.Document(doc)}
 		return s.markBoardPhase(ctx, tx, id)
 	})

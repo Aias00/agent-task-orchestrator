@@ -39,8 +39,15 @@ func (s *Parents) WithParentNotice(ctx context.Context, id ports.TaskID, notice 
 		if p.Mirror || p.Backend != "local" {
 			return record.Error(ports.ErrForbidden)
 		}
-		if _, ok := p.Notifications[notice]; !ok {
+		n, ok := p.Notifications[notice]
+		if !ok {
 			return nil
+		}
+		if n.Attempt == "" && (n.Notice.Kind == ports.NoticeParentFollowUp ||
+			n.Notice.Kind == ports.NoticeParentBlocked && p.ResumeLaunchFailures(n.Member, n.RunID) > 0) {
+			if err := s.checkLocalFollowThrough(ctx, &p); err != nil {
+				return err
+			}
 		}
 		if err := s.checkLocalAnswers(ctx, &p, notice); err != nil {
 			return err
@@ -128,6 +135,9 @@ func (s *Parents) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c 
 	err = s.read(ctx, func(tx *sql.Tx) error {
 		p, err := s.parent(ctx, tx, id)
 		if err == nil && !p.Mirror && p.Backend == "local" && p.Task.Owner == c.Principal {
+			if err := s.checkLocalFollowThrough(ctx, &p); err != nil {
+				return err
+			}
 			if err := s.checkLocalAnswers(ctx, &p, ""); err != nil {
 				return err
 			}

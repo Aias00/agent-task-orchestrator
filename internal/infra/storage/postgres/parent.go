@@ -595,6 +595,21 @@ func (s *Store) AcknowledgeReceipt(ctx context.Context, actor ports.PrincipalID,
 		if e != nil {
 			return e
 		}
+		if r.FollowThrough != nil {
+			if e := checkClusterAnswers(ctx, tx, &p.Parent, ""); e != nil {
+				return e
+			}
+			var now time.Time
+			if e := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); e != nil {
+				return e
+			}
+			pos, updated, e := p.AcknowledgeFollowThrough(actor, r, now.UTC())
+			out = pos
+			if e == nil && updated {
+				e = saveParentOutbox(ctx, tx, &p.Parent)
+			}
+			return e
+		}
 		pos, updated, e := p.Acknowledge(s.Codec, actor, r)
 		if e == nil && updated {
 			e = s.saveParent(ctx, tx, p.Parent)

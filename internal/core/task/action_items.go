@@ -114,6 +114,19 @@ func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports
 	return rows
 }
 
+func AppendFollowThroughItem(rows []ports.ActionItem, base ports.ActionItem, f ports.NoticeFollowThrough) []ports.ActionItem {
+	if !f.Current || base.TaskID != f.TaskID || !ports.Equal(base.RunID, f.RunID) || !ports.Equal(base.Generation, f.Generation) {
+		return rows
+	}
+	switch f.State {
+	case ports.FollowPending, ports.FollowClaimed, ports.FollowDiagnosing:
+		base.Type, base.ID, base.FollowThrough = ports.ActionNoticeFollowThrough, f.ID, &f
+		return append(rows, base)
+	default:
+		return rows
+	}
+}
+
 // The observation comes from the mutation authority. Keep its opaque ID
 // when translating from the authority's local task ID to the public task ID.
 func PublicActionOccurrence(o *ports.DecisionOccurrence, local, public ports.TaskID) *ports.DecisionOccurrence {

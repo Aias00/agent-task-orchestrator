@@ -207,6 +207,12 @@ func (e *Engine) observeCurrent(ctx context.Context, c *checkpoint, name string,
 		_ = n.Set("notice_check", check)
 	}
 	_ = n.Set("run_id", run.Binding.RunID)
+	delete(n, "notice_transport_recovery")
+	if recovery := notice.TransportRecovery(run); recovery != nil {
+		_ = n.Set("notice_transport_recovery", ports.MemberNoticeRecovery{
+			Run: run.Binding.RunID, Generation: ch.Generation, Receipt: *recovery,
+		})
+	}
 	archiveWorktreeResume(n)
 	delete(n, "notice_evidence")
 	if r.State == "blocked" {

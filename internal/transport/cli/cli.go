@@ -198,6 +198,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
 	var text, consumer, receipt, parentID, occurrence, evidence, artifactID string
+	var followThrough string
 	var offset int64
 	var withdraws, supersedes string
 	var materials []any
@@ -254,6 +255,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "receipt ID for detail or acknowledgment")
+	if argv[0] == "receipt-ack" {
+		fs.StringVar(&followThrough, "follow-through", "", "record claim or diagnose for the current notice occurrence")
+	}
 	fs.StringVar(&parentID, "parent-task-id", "", "")
 	if argv[0] == "resume" {
 		fs.Func("expected-binding", "JSON run, generation and control epoch fence", func(value string) error {
@@ -354,6 +358,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 		"product-id": product, "input-sha256": inputDigest, "run-id": run,
 		"recovery-token": recoverToken, "evidence-sha256": recoverDigest, "occurrence-id": occurrence,
 		"withdraw-input-id": withdraws, "supersedes-input-id": supersedes,
+		"follow-through": followThrough,
 	} {
 		if value != "" || flags[name] {
 			args[strings.ReplaceAll(name, "-", "_")] = value

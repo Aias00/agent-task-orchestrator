@@ -40,6 +40,7 @@ type stageFacts struct {
 
 type sampleDetail struct {
 	notice.ProgressObservation
+	Recovery         *ports.NoticeRecovery      `json:"transport_recovery,omitempty"`
 	MetricVersion    int                        `json:"metric_version,omitempty"`
 	PriorAt          *float64                   `json:"prior_sampled_at,omitempty"`
 	ObserverStarted  float64                    `json:"observer_started_at,omitempty"`
@@ -209,7 +210,8 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 	}
 	comparable := sameRun && detail.StallComparable && prior.StallComparable &&
 		detail.OwnerWitness == prior.OwnerWitness && (detail.Diff == "") == (prior.Diff == "")
-	if detail.Execution == "quiet" && comparable && !row.Stop {
+	if detail.Execution == "quiet" && comparable && !row.Stop &&
+		(detail.Recovery == nil || detail.Recovery.State != "scheduled") {
 		policy, err := o.d.Policy(ctx, &row.Summary.Task.Repository.Key)
 		if err != nil {
 			return err
@@ -271,6 +273,10 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 		return err
 	}
 	return o.syncAlerts(ctx, row, v.At)
+}
+
+func retryInProgress(recovery *ports.NoticeRecovery) bool {
+	return recovery != nil && (recovery.State == "scheduled" || recovery.State == "retrying")
 }
 
 func observeStall(d *sampleDetail, prior sampleDetail, previous, now time.Time, threshold time.Duration) {

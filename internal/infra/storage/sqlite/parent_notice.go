@@ -24,7 +24,7 @@ func parentException(kind ports.NoticeKind) bool {
 
 // Read the decision in the same transaction as sampling or the send fence.
 // A question for another run cannot justify a new prompt to the operator.
-func openDecision(ctx context.Context, tx *sql.Tx, id ports.TaskID, run *ports.RunID, kind string) (string, []ports.RequestID, error) {
+func openDecision(ctx context.Context, tx *sql.Tx, id ports.TaskID, run *ports.RunID, kind string, allowUnbound bool) (string, []ports.RequestID, error) {
 	questions, err := readRows(ctx, tx, scanQuestion, "SELECT "+questionFields+" FROM questions WHERE task_id=? AND state='open' AND (?='' OR kind=?)", id, kind, kind)
 	if err != nil {
 		return "", nil, err
@@ -32,7 +32,7 @@ func openDecision(ctx context.Context, tx *sql.Tx, id ports.TaskID, run *ports.R
 	var ids []ports.RequestID
 	var topic string
 	for _, q := range questions {
-		if record.Equal(q.RunID, run) || q.RunID == nil && kind == "" {
+		if record.Equal(q.RunID, run) || q.RunID == nil && allowUnbound {
 			ids = append(ids, q.ID)
 			topic = notice.DecisionTopic(q)
 		}
@@ -102,6 +102,11 @@ type parentExceptionSignal struct {
 	legacySince float64
 }
 
+func localMemberBlockCurrent(row taskRow, node record.Object) bool {
+	return record.Get[string](node, "run_outcome") != "blocked" ||
+		row.Summary.State == "blocked" && record.Equal(row.Summary.Blocker, record.Get[*ports.ErrorCode](node, "run_error"))
+}
+
 // parentExceptionNotice is used under the same authority fences for capture
 // and send intent. It compares the active facts from the execution ledger.
 func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.Parent, child ports.ChildSnapshot, kind ports.NoticeKind, target string) (parentExceptionSignal, error) {
@@ -126,9 +131,18 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 	var product ports.ProductID
 	switch child.State {
 	case "blocked":
+		if p.ResumeLaunchFailures(child.Task.ChildName, child.RunID) > 0 {
+			if opened := record.Get[*time.Time](node, "state_at"); opened != nil {
+				signal.legacySince = record.Unix(*opened)
+			}
+			break
+		}
 		row, err := s.task(ctx, tx, id)
 		if err != nil {
 			return signal, err
+		}
+		if !localMemberBlockCurrent(row, node) {
+			return signal, nil
 		}
 		if row.stage != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == code {
 			facts = notice.Settled(record.Document(*row.stage), child.RunID, code)
@@ -136,7 +150,7 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 		if row.Summary.Blocker != nil && *row.Summary.Blocker == "REVIEW_CHANGES_REQUESTED" {
 			// A reply closes this decision even while the run is still blocked
 			// awaiting explicit resume. A missing projection cannot reopen it.
-			_, questions, err = openDecision(ctx, tx, id, child.RunID, ports.ReviewBudgetQuestion)
+			_, questions, err = openDecision(ctx, tx, id, child.RunID, ports.ReviewBudgetQuestion, false)
 			if err != nil {
 				return signal, err
 			}
@@ -167,7 +181,7 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 			}
 		}
 	case "waiting_input":
-		facts.Decision, questions, err = openDecision(ctx, tx, id, child.RunID, "")
+		facts.Decision, questions, err = openDecision(ctx, tx, id, child.RunID, "", true)
 		if err != nil || len(questions) == 0 {
 			return signal, err
 		}
@@ -181,6 +195,7 @@ func (s *Local) parentExceptionNotice(ctx context.Context, tx *sql.Tx, p record.
 		signal.body += " " + guidance.Description()
 		input = append(input, notice.HostCheckSignal(*guidance)...)
 	}
+	signal.body += p.NoticeHandlingReference(child)
 	raw, err := record.JSON(input)
 	if err != nil {
 		return signal, err
@@ -249,14 +264,16 @@ func (s *Local) exceptionKey(ctx context.Context, tx *sql.Tx, p record.Parent, c
 	var rev ports.Revision
 	err := tx.QueryRowContext(ctx, `SELECT revision FROM tasks t WHERE id=? AND origin_kind='child_task' AND stop_requested=0
 		AND active_run_id=?
-		AND ((status=? AND ?='blocked')
+		AND CASE WHEN ? THEN EXISTS(
+			SELECT 1 FROM runs r WHERE r.id=t.active_run_id AND r.task_id=t.id AND r.phase='settled')
+		ELSE ((status=? AND ?='blocked')
 		  OR (status='waiting_input' AND ?='waiting_input' AND EXISTS(
 			SELECT 1 FROM questions q WHERE q.task_id=t.id AND q.state='open' AND COALESCE(
 				(SELECT e.run_id FROM events e WHERE e.task_id=q.task_id AND e.kind='question_opened'
 				 AND json_extract(e.detail_json,'$.request_id')=q.id ORDER BY e.id DESC LIMIT 1),t.active_run_id)=t.active_run_id))
 		  OR (?='awaiting_acceptance' AND status IN ('completed','awaiting_acceptance') AND EXISTS(
-			SELECT 1 FROM runs r WHERE r.id=t.active_run_id AND r.task_id=t.id AND r.phase='settled' AND r.outcome='completed')))`,
-		child.Task.ID, *child.RunID, expected, expected, expected, expected).Scan(&rev)
+			SELECT 1 FROM runs r WHERE r.id=t.active_run_id AND r.task_id=t.id AND r.phase='settled' AND r.outcome='completed'))) END`,
+		child.Task.ID, *child.RunID, p.ResumeLaunchFailures(child.Task.ChildName, child.RunID) > 0, expected, expected, expected, expected).Scan(&rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

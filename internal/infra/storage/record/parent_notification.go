@@ -23,22 +23,25 @@ var (
 )
 
 type ParentNotification struct {
-	Notice       ports.Notification
-	Owner        ports.PrincipalID
-	Member       string
-	MemberID     ports.TaskID
-	Generation   ports.Generation
-	RunID        *ports.RunID `json:",omitempty"`
-	Epoch        ports.Epoch
-	Token        string
-	Expires      time.Time
-	Attempt      string
-	Started      time.Time
-	Decision     string          `json:",omitempty"`
-	Signal       ports.SHA256    `json:",omitempty"`
-	answered     bool            // Transaction-local overlay. Never rewrite the scheduler observation.
-	RepairReason ports.ErrorCode `json:",omitempty"`
-	Progress     *ParentProgress `json:",omitempty"`
+	Notice         ports.Notification
+	Owner          ports.PrincipalID
+	Member         string
+	MemberID       ports.TaskID
+	Generation     ports.Generation
+	RunID          *ports.RunID `json:",omitempty"`
+	Epoch          ports.Epoch
+	Token          string
+	Expires        time.Time
+	Attempt        string
+	Started        time.Time
+	Decision       string          `json:",omitempty"`
+	Signal         ports.SHA256    `json:",omitempty"`
+	answered       bool            // Transaction-local overlay. Never rewrite the scheduler observation.
+	RepairReason   ports.ErrorCode `json:",omitempty"`
+	Progress       *ParentProgress `json:",omitempty"`
+	FollowThrough  string          `json:",omitempty"`
+	FollowPhase    string          `json:",omitempty"`
+	FollowInterval time.Duration   `json:",omitempty"`
 	// Bound once when an old aggregate receipt matches the current member facts.
 	ProgressBaseline ports.SHA256 `json:",omitempty"`
 }
@@ -89,6 +92,17 @@ func acceptedMember(c ports.ChildSnapshot) bool {
 		c.Approval.RunID == *c.RunID && c.Approval.Generation == c.Generation && c.Approval.InputSHA256 == c.Manifest.Digest
 }
 
+// ResumeLaunchFailures identifies a scheduler failure on the prior run's
+// checkpoint. The scheduler retains that run when no new dispatch was issued.
+func (p Parent) ResumeLaunchFailures(member string, run *ports.RunID) int {
+	node := p.Nodes[member]
+	if run == nil || !Equal(run, Get[*ports.RunID](node, "run_id")) || !Equal(run, Get[*ports.RunID](node, "resume_from")) ||
+		Get[string](node, "state") != "blocked" || Get[ports.ErrorCode](node, "error") != ports.ErrLaunchFailed {
+		return 0
+	}
+	return Get[int](node, "launch_attempts")
+}
+
 // Parent-owned blockers have no corresponding worker notification. Key them
 // by the checkpoint occurrence, including repeated failures on the same run.
 func (p Parent) memberNotice(c ports.ChildSnapshot) (ports.NoticeKind, string) {
@@ -135,17 +149,25 @@ func ParentSubmissionOrigin(p ports.ParentSnapshot) ports.SubmissionOrigin {
 	return ports.SubmissionOrigin{Kind: *origin[0], SessionID: origin[1]}
 }
 
-func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
+func (p Parent) noticeRouteCurrent(n ParentNotification) bool {
 	origin := p.noticeOrigin()
-	if p.Stop || p.Status == "completed" || p.Status == "stopped" || origin.SessionID == nil ||
-		!Equal(origin.SessionID, n.Notice.Target) || !Equal(origin.SessionID, n.Notice.Origin.SessionID) ||
-		n.Notice.Origin.Kind != origin.Kind || n.Notice.TaskID != p.Task.ID || n.Owner != p.Task.Owner ||
-		n.Epoch != p.Epoch || n.Notice.Repository != p.noticeRepository(n.Member) {
+	return !p.Stop && p.Status != "completed" && p.Status != "stopped" && origin.SessionID != nil &&
+		Equal(origin.SessionID, n.Notice.Target) && Equal(origin.SessionID, n.Notice.Origin.SessionID) &&
+		n.Notice.Origin.Kind == origin.Kind && n.Notice.TaskID == p.Task.ID && n.Owner == p.Task.Owner &&
+		n.Epoch == p.Epoch && n.Notice.Repository == p.noticeRepository(n.Member)
+}
+
+func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
+	if !p.noticeRouteCurrent(n) {
 		return false
 	}
 	if n.Notice.Kind == ports.NoticeProgress {
+		origin := p.noticeOrigin()
 		subject, _ := ports.ProgressSubject(n.Notice.DedupeKey, now)
-		return n.Member == "" && p.Status == "running" && origin.Kind == "codex" && subject == string(p.Task.ID)
+		return n.Member == "" && p.Status == "running" && origin.Kind == "codex" && subject == string(p.Task.ID) && !p.onlyRecoveringMembers()
+	}
+	if n.Notice.Kind == ports.NoticeParentFollowUp {
+		return p.currentFollowThroughNotice(n, now) != nil
 	}
 	if n.Member == "" {
 		// An aggregate notice is used only for a parent-level exception.
@@ -163,6 +185,9 @@ func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 	kind, key := p.memberNotice(child)
 	if child.Task.ID != n.MemberID || child.Generation != n.Generation ||
 		!Equal(child.RunID, n.RunID) || kind != n.Notice.Kind {
+		return false
+	}
+	if p.FollowThroughExcluded[child.Task.ID] && p.ResumeLaunchFailures(child.Task.ChildName, child.RunID) > 0 {
 		return false
 	}
 	if key != "" || strings.HasPrefix(n.Notice.DedupeKey, "parent-observation:") {
@@ -225,12 +250,19 @@ func (p *Parent) CheckNoticeAnswers(only ports.NoticeID, closed func(ParentNotif
 	return nil
 }
 
-func (p Parent) decisionObservation(name string, run *ports.RunID, generation ports.Generation, now time.Time) ports.ActionObservation {
+func (p Parent) boundDecisionObservation(name string, run *ports.RunID, generation ports.Generation) ports.ActionObservation {
 	node := p.Nodes[name]
 	var o ports.ActionObservation
 	if run == nil || *run == "" || json.Unmarshal(node["action_items"], &o) != nil ||
-		!Equal(o.RunID, run) || !Equal(o.Generation, &generation) || o.ObservedAt == nil ||
-		now.Before(*o.ObservedAt) || now.Sub(*o.ObservedAt) > ports.ActionObservationTTL {
+		!Equal(o.RunID, run) || !Equal(o.Generation, &generation) || o.ObservedAt == nil {
+		return ports.ActionObservation{}
+	}
+	return o
+}
+
+func (p Parent) decisionObservation(name string, run *ports.RunID, generation ports.Generation, now time.Time) ports.ActionObservation {
+	o := p.boundDecisionObservation(name, run, generation)
+	if o.ObservedAt == nil || now.Before(*o.ObservedAt) || now.Sub(*o.ObservedAt) > ports.ActionObservationTTL {
 		return ports.ActionObservation{}
 	}
 	return o
@@ -293,12 +325,13 @@ func (p Parent) exceptionEvidence(kind ports.NoticeKind, child ports.ChildSnapsh
 		}
 	}
 	code := ports.ErrorCode(reason)
+	launchExhausted := p.ResumeLaunchFailures(name, run) > 0
 	e := parentExceptionEvidence{phase: phase, code: code, opened: Get[*time.Time](node, "state_at"),
 		facts: MemberNoticeEvidence(node, run, gen, code)}
-	if observation {
+	if observation || launchExhausted {
 		e.facts = CheckpointFacts(node, phase, code)
 	}
-	if kind == ports.NoticeParentBlocked {
+	if kind == ports.NoticeParentBlocked && !launchExhausted {
 		if g := Get[*ports.HostCheckGuidance](node, "host_check_guidance"); g.BindsRun(run) && g.Phase != "" {
 			e.guidance = new(g.At(now))
 		}
@@ -324,8 +357,12 @@ func (p Parent) exceptionEvidence(kind ports.NoticeKind, child ports.ChildSnapsh
 }
 
 func (p Parent) conflictNoticeEligible(c ports.ChildSnapshot, repair ConflictRepair) bool {
-	if c.Manifest == nil || !repair.Terminal() && repair.Reason != RepairCleanupUnknown || repair.Epoch != p.Epoch || repair.Manifest != c.Manifest.Digest || repair.Owner != p.Task.Owner || repair.Spec != p.SpecDigest ||
-		repair.CanReopen(p.Task.ID) {
+	return (repair.Terminal() || repair.Reason == RepairCleanupUnknown) && !repair.CanReopen(p.Task.ID) && p.conflictRepairBound(c, repair)
+}
+
+func (p Parent) conflictRepairBound(c ports.ChildSnapshot, repair ConflictRepair) bool {
+	if c.Manifest == nil || c.Manifest.Digest == "" || repair.Key == "" || repair.Epoch != p.Epoch ||
+		repair.Manifest != c.Manifest.Digest || repair.Owner != p.Task.Owner || repair.Spec != p.SpecDigest {
 		return false
 	}
 	for _, pin := range c.Manifest.Dependencies {
@@ -482,6 +519,7 @@ func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.
 		if e.guidance != nil {
 			body += " " + e.guidance.Description()
 		}
+		body += p.NoticeHandlingReference(child)
 		if p.Notifications == nil {
 			p.Notifications = make(map[ports.NoticeID]ParentNotification)
 		}
@@ -531,7 +569,7 @@ func (p Parent) retainedLegacyConflictNotice(child ports.ChildSnapshot) bool {
 }
 
 func (p Parent) EncodeState() (string, error) {
-	if len(p.Notifications) == 0 && len(p.BoardPhases) == 0 && len(p.TaskTimes) == 0 {
+	if len(p.Notifications) == 0 && len(p.BoardPhases) == 0 && len(p.TaskTimes) == 0 && len(p.FollowThrough) == 0 {
 		return JSON(p.State)
 	}
 	state := make(Object, len(p.State))
@@ -541,7 +579,7 @@ func (p Parent) EncodeState() (string, error) {
 	outbox := Get[Object](state, "receipt_outbox")
 	if _, exists := state["receipt_outbox"]; !exists {
 		outbox = Object{}
-		if len(p.Notifications) != 0 {
+		if len(p.Notifications) != 0 || len(p.FollowThrough) != 0 {
 			// A progress notice may be due before the first child receipt.
 			outbox = Object{"events": Document("[]"), "keys": Document("{}"), "consumers": Document("{}")}
 		}
@@ -551,6 +589,11 @@ func (p Parent) EncodeState() (string, error) {
 	}
 	if len(p.Notifications) != 0 {
 		if err := outbox.Set(ParentNoticeField, p.Notifications); err != nil {
+			return "", err
+		}
+	}
+	if len(p.FollowThrough) != 0 {
+		if err := outbox.Set(parentFollowThroughField, p.FollowThrough); err != nil {
 			return "", err
 		}
 	}
@@ -576,6 +619,9 @@ func (n ParentNotification) binding() ports.SHA256 {
 	if n.RunID != nil {
 		fields = append(fields, n.RunID)
 	}
+	if n.Notice.RelatedKind != "" {
+		fields = append(fields, n.Notice.RelatedKind)
+	}
 	raw, _ := json.Marshal(fields)
 	return Digest(raw)
 }
@@ -588,7 +634,7 @@ type parentProgressWindow struct {
 
 func (p *Parent) progressWindow(created, now time.Time, interval time.Duration, mode ports.NotificationMode) (plan parentProgressWindow) {
 	origin := p.noticeOrigin()
-	if mode == ports.NotificationQuiet || origin.Kind != "codex" || p.Status != "running" || p.Stop {
+	if mode == ports.NotificationQuiet || origin.Kind != "codex" || p.Status != "running" || p.Stop || p.onlyRecoveringMembers() {
 		return plan
 	}
 	window := ports.ProgressKey(string(p.Task.ID), created, now, interval)
@@ -873,6 +919,20 @@ func (o ParentOutbox) Begin(ctx context.Context, c ports.NoticeClaim, _ *ports.P
 			p.Notifications[n.ID] = row
 			return true, nil
 		}
+		if row.Notice.Kind == ports.NoticeParentFollowUp {
+			interval := c.StallInterval
+			if interval == 0 && c.Mode == "" {
+				interval = row.FollowInterval
+			}
+			if current := p.currentFollowThroughNotice(row, now); current == nil ||
+				FollowThroughReminder(*current, now, interval) != row.FollowPhase {
+				// Delivery can start a later clock while the reminder is queued.
+				// Release the claim without consuming the occurrence's key.
+				row.setState(ports.NoticePending, now)
+				p.Notifications[n.ID] = row
+				return true, nil
+			}
+		}
 		attempt, err := ID("delivery")
 		if err != nil {
 			return false, err
@@ -978,7 +1038,7 @@ func (p Parent) ReadNoticeInbox(c ports.Caller) []ports.ParentExceptionNotice {
 		row := ports.ParentExceptionNotice{ID: n.Notice.ID, Kind: n.Notice.Kind, State: n.Notice.State, Epoch: n.Epoch,
 			Member: n.Member, MemberID: n.MemberID, RunID: n.RunID, Current: p.noticeCurrent(n, time.Now()),
 			Body: n.Notice.Body, Repository: n.Notice.Repository}
-		if !row.Current && (n.Notice.Kind == ports.NoticeParentInput || n.Decision == "budget" || n.Decision == "invalid") {
+		if !row.Current && (n.Notice.Kind == ports.NoticeParentInput || n.Notice.Kind == ports.NoticeParentFollowUp || n.Decision == "budget" || n.Decision == "invalid") {
 			row.Body = "该待办已过期或缺少当前状态证明。请核对父任务的最新待办和处理回执。"
 		}
 		if n.Member != "" {

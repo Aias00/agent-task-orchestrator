@@ -25,6 +25,7 @@ type workerDecision struct {
 	evidence       *failureEvidence
 	diagnostic     *ports.WorkerTerminationDiagnostic
 	changedProduct ports.ProductID
+	dispatch       ports.EventID
 }
 
 type failureEvidence struct {
@@ -69,7 +70,10 @@ func classifyWorker(w ports.WorkerResult, runErr error, launched bool) workerDec
 		d := workerDecision{reason: reason, effect: ports.EffectNotIssued, evidence: f}
 		// Only machine evidence for a pre-execution transient permits
 		// retry. Pipe errors, provider prose and absence prove no such fact.
-		if slices.Contains([]string{"network", "rate_limit", "overload", "provider_error"}, f.Category) {
+		if !w.Reported && w.Status != ports.WorkerBlocked && w.Status != ports.WorkerNeedsInput &&
+			!slices.Contains([]ports.ErrorCode{ports.ErrStopped, ports.ErrForbidden, ports.ErrExecutionUnknown,
+				ports.ErrInputDeliveryUnknown, ports.ErrACPXDeliveryUnknown, "AUTH_BLOCKED", "MANUAL_REQUIRED", "NEEDS_INPUT"}, reason) &&
+			slices.Contains([]string{"network", "rate_limit", "overload", "provider_error"}, f.Category) {
 			if f.RetryAfter == nil || *f.RetryAfter >= 0 && *f.RetryAfter <= 30 {
 				d.retry = true
 				if f.RetryAfter != nil {
@@ -226,12 +230,18 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	launched := r.launched
 	r.children.Unlock()
 	decision = classifyWorker(result, runErr, launched)
+	decision.dispatch = intent.Ref.ID
 	prior, current := before.Snapshot, after.Snapshot
 	if prior != nil && current != nil && prior.Base == r.wt.Base && current.Base == r.wt.Base &&
 		contract.ValidProduct(prior.Product) && contract.ValidProduct(current.Product) && prior.Product != current.Product &&
 		(r.task.Spec.Contract.CommitOnCompletion ||
 			contract.ValidOID(prior.Tree) && contract.ValidOID(current.Tree) && prior.Tree != current.Tree) {
 		decision.changedProduct = current.Product
+		if decision.retry {
+			decision.retry = false
+			decision.reason, decision.effect = ports.ErrExecutionUnknown, ports.EffectUnknown
+			decision.evidence = nil
+		}
 	}
 	var pendingInput bool
 	if req.LiveInput != nil {

@@ -172,7 +172,7 @@ func publicTraceDetail(event ports.Event) ports.JSONDocument {
 		body, _ := json.Marshal(mode)
 		return body
 	case "notification_enqueued", "notification_disposed", "notification_dispatch_intent", "notification_sent", "followup_queued",
-		"retry_failure_delivery", "retry_predecessor", "retry_replacement":
+		"retry_failure_delivery", "retry_predecessor", "retry_replacement", "notice_follow_through":
 		return nil
 	case ports.RemoteDeliveryIntentEvent, ports.RemoteDeliveryOpenedEvent, ports.RemoteDeliveryObservedEvent:
 		var detail struct {

@@ -192,12 +192,27 @@ func (o *Observer) syncAlerts(ctx context.Context, row ports.TaskRecord, at time
 		}
 	}
 	if err == nil && failureErr == nil && o.d.Policy != nil && row.Summary.State == "running" && row.Origin.Kind == "codex" &&
+		!retryInProgress(d.Recovery) &&
 		row.Summary.Task.ParentID == nil && row.Origin.SessionID != nil && uuid.MatchString(*row.Origin.SessionID) &&
 		run != nil && d.Phase == ports.RunRunning && d.StartedAt != nil {
 		err = o.sampleProgress(ctx, row, *run, at, d, history)
 	}
 	if failureErr != nil {
 		return failureErr
+	}
+	if err == nil && o.d.Role == LocalAuthority && row.Summary.Task.Kind == ports.StandaloneTask &&
+		row.Origin.Kind == "codex" && o.d.Policy != nil {
+		if source, ok := o.d.Outbox.(interface {
+			SampleNoticeFollowThrough(context.Context, ports.TaskRecord, time.Time, ports.NotificationPolicy) error
+		}); ok {
+			p, err := o.d.Policy(ctx, &row.Summary.Task.Repository.Key)
+			if err != nil {
+				return err
+			}
+			if p.Enabled && !slices.Contains(p.Muted, row.Summary.Task.Repository.Key) {
+				return source.SampleNoticeFollowThrough(ctx, row, at, p)
+			}
+		}
 	}
 	return err
 }

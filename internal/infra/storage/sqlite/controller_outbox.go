@@ -68,16 +68,30 @@ func (s *Controller) WithParentNotice(ctx context.Context, id ports.TaskID, noti
 }
 
 func checkClusterAnswers(ctx context.Context, tx controllerTx, p *record.Parent, id ports.NoticeID) error {
-	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
-		var answered bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workflow_commands
+	closed := func(n record.ParentNotification, q ports.RequestID) (bool, *time.Time, error) {
+		var answered *float64
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN json_type(result,'$.data.Detail.answered_at') IN ('real','integer')
+			THEN json_extract(result,'$.data.Detail.answered_at') END FROM workflow_commands
 			WHERE workflow_id=? AND operation='answer' AND state='acknowledged'
 			AND json_extract(arguments,'$.node_id')=? AND json_extract(arguments,'$._generation')=?
 			AND json_extract(arguments,'$._run_id')=? AND json_extract(arguments,'$.question_id')=?
+			AND COALESCE(json_extract(arguments,'$._control_epoch'),0)=?
 			AND json_extract(result,'$.data.Task.ID')=? AND json_extract(result,'$.data.RunID')=?
-			AND json_extract(result,'$.data.Detail.request_id')=?)`,
-			p.Task.ID, n.Member, n.Generation, *n.RunID, q, n.MemberID, *n.RunID, q).Scan(&answered)
-		return answered, err
+			AND json_extract(result,'$.data.Detail.request_id')=? ORDER BY seq DESC LIMIT 1`,
+			p.Task.ID, n.Member, n.Generation, *n.RunID, q, n.Epoch, n.MemberID, *n.RunID, q).Scan(&answered)
+		if err == sql.ErrNoRows {
+			return false, nil, nil
+		}
+		return err == nil, record.StoredTime(answered), err
+	}
+	if id == "" || p.Notifications[id].Notice.Kind == ports.NoticeParentFollowUp && p.Notifications[id].Attempt == "" {
+		if err := p.CheckFollowThroughAnswers(closed); err != nil {
+			return err
+		}
+	}
+	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
+		found, _, err := closed(n, q)
+		return found, err
 	})
 }
 
@@ -105,6 +119,53 @@ func (s *Controller) SampleParentProgress(ctx context.Context, id ports.TaskID, 
 			})
 		})
 	})
+}
+
+func (s *Controller) FollowThroughParents(ctx context.Context, cursor *ports.TaskID) (out []ports.TaskID, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		out, err = followThroughParentIDs(ctx, tx.Tx, cursor, "state", "cluster")
+		return err
+	})
+	return
+}
+
+func (s *Controller) SampleParentFollowThrough(ctx context.Context, id ports.TaskID, interval time.Duration) error {
+	return s.transaction(ctx, true, func(tx controllerTx) error {
+		p, err := s.parent(ctx, tx, id)
+		if err != nil || len(p.Definition.NodeRepositories) == 0 {
+			return err
+		}
+		for node := range p.Definition.NodeRepositories {
+			if err := s.requireWorkflowGrant(p.Task.Owner, node, p.Task.Repository.Alias); err != nil {
+				if record.Is(err, ports.ErrForbidden) {
+					return nil
+				}
+				return err
+			}
+		}
+		if err := checkClusterAnswers(ctx, tx, &p.Parent, ""); err != nil {
+			return err
+		}
+		if p.CaptureFollowThrough(controllerTime(), interval) {
+			return saveWorkflowOutbox(ctx, tx, &p.Parent)
+		}
+		return nil
+	})
+}
+
+func (s *Controller) ReadParentFollowThrough(ctx context.Context, id ports.TaskID, actor ports.PrincipalID) (out []ports.NoticeFollowThrough, err error) {
+	err = s.transaction(ctx, false, func(tx controllerTx) error {
+		p, e := s.parent(ctx, tx, id)
+		if e != nil || p.Task.Owner != actor || p.Mirror {
+			return e
+		}
+		if e := checkClusterAnswers(ctx, tx, &p.Parent, ""); e != nil {
+			return e
+		}
+		out = p.FollowThroughStatus(controllerTime())
+		return nil
+	})
+	return
 }
 
 func saveWorkflowOutbox(ctx context.Context, tx controllerTx, p *record.Parent) error {

@@ -3,6 +3,7 @@ package notice
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/core/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
@@ -23,7 +24,11 @@ func BlockerSignal(code ports.ErrorCode, facts ports.NoticeEvidence) ports.SHA25
 	if e == (ports.NoticeEvidence{}) && checkpoint == "" {
 		return ""
 	}
-	signal, _ := contract.Digest([]any{e.Worker, e.Checks, e.Policy, e.ReviewBudget, e.Landing, e.Repeat, checkpoint})
+	fields := []any{e.Worker, e.Checks, e.Policy, e.ReviewBudget, e.Landing, e.Repeat, checkpoint}
+	if e.RetryExhausted {
+		fields = append(fields, "transport_retries_exhausted")
+	}
+	signal, _ := contract.Digest(fields)
 	return signal
 }
 
@@ -97,7 +102,7 @@ func Settled(raw ports.JSONDocument, run *ports.RunID, reason ports.ErrorCode) p
 
 // Normalize removes unrelated facts before they cross the run boundary.
 func Normalize(f ports.NoticeEvidence) ports.NoticeEvidence {
-	out := ports.NoticeEvidence{Reason: f.Reason}
+	out := ports.NoticeEvidence{Reason: f.Reason, RetryExhausted: f.RetryExhausted}
 	switch f.Reason {
 	case ports.ErrForbidden:
 		if f.Policy == ports.PolicyHostCheck || f.Policy == ports.PolicyGitPublication {
@@ -130,9 +135,46 @@ func Normalize(f ports.NoticeEvidence) ports.NoticeEvidence {
 			out.Checks = f.Checks
 		}
 	default:
-		return ports.NoticeEvidence{}
+		if !out.RetryExhausted {
+			return ports.NoticeEvidence{}
+		}
 	}
 	return out
+}
+
+func TransportRecovery(run *ports.RunRecord) *ports.NoticeRecovery {
+	var d struct {
+		Run      ports.RunID           `json:"run_id"`
+		Recovery *ports.NoticeRecovery `json:"transport_recovery"`
+	}
+	if run == nil || run.Stop || json.Unmarshal(run.Stage, &d) != nil || d.Run != run.Binding.RunID ||
+		d.Recovery == nil || d.Recovery.Event <= 0 || d.Recovery.Failures < 1 || d.Recovery.Limit < d.Recovery.Failures {
+		return nil
+	}
+	switch d.Recovery.State {
+	case "scheduled":
+		if run.State != ports.RunRunning || d.Recovery.Next == nil || d.Recovery.Failures >= d.Recovery.Limit {
+			return nil
+		}
+	case "retrying":
+		if run.State != ports.RunRunning || d.Recovery.Failures >= d.Recovery.Limit {
+			return nil
+		}
+	case "exhausted":
+		if run.State != ports.RunSettled || d.Recovery.Failures != d.Recovery.Limit || run.Reason == nil || *run.Reason != d.Recovery.Reason {
+			return nil
+		}
+	case "resolved", "interrupted":
+	default:
+		return nil
+	}
+	d.Recovery.Remaining = d.Recovery.Limit - d.Recovery.Failures
+	if len(d.Recovery.Reason) > 80 || strings.ContainsFunc(string(d.Recovery.Reason), func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_')
+	}) {
+		d.Recovery.Reason = ""
+	}
+	return d.Recovery
 }
 
 // Observation carries only public enums across the DAG checkpoint.

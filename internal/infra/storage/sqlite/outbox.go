@@ -81,7 +81,7 @@ func enqueueConfirmedStop(ctx context.Context, tx *sql.Tx, t taskRow, state stri
 
 func knownNotice(kind ports.NoticeKind) bool {
 	switch kind {
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeFollowUp:
 		return true
 	}
 	return false
@@ -438,10 +438,26 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parentCurr
 		if muted {
 			return s.disposeNotice(ctx, tx, row, ports.NoticeMuted, new(ports.TaskFailureMuted))
 		}
+		if row.Kind == ports.NoticeFollowUp {
+			current, due, err := s.followThroughCurrent(ctx, tx, *row, now, c)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return s.disposeNotice(ctx, tx, row, ports.NoticeCancelled, new(ports.ErrorCode("NOTICE_NOT_CURRENT")))
+			}
+			if !due {
+				// The channel or policy moved the deadline. Keep this row
+				// eligible under its original deduplication key.
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='pending',error=NULL,updated_at=?,
+					delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		}
 		if row.Kind == ports.NoticeProgress {
 			var run ports.RunID
 			if e = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT r.id FROM tasks t JOIN runs r ON r.id=t.active_run_id AND r.task_id=t.id
-				WHERE t.id=? AND t.status='running' AND t.stop_requested=0 AND r.phase='running'), '')`, row.TaskID).Scan(&run); e != nil {
+				WHERE t.id=? AND t.status='running' AND t.stop_requested=0 AND r.phase='running'
+				AND COALESCE(json_extract(t.stage_json,'$.transport_recovery.state'),'') NOT IN ('scheduled','retrying')), '')`, row.TaskID).Scan(&run); e != nil {
 				return e
 			}
 			subject, _ := ports.ProgressSubject(row.DedupeKey, now)

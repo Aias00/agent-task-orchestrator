@@ -40,6 +40,19 @@ type quotaWait struct {
 	safe    bool
 }
 
+func (q *quotaWait) recovery(t taskRow, now time.Time) string {
+	if t.Stop {
+		return "stopped"
+	}
+	if t.Summary.State == "blocked" && q.safe && q.status.Authorization == "granted" {
+		if now.Before(*q.status.EarliestResume) {
+			return "waiting"
+		}
+		return "due"
+	}
+	return q.status.Recovery
+}
+
 func (s *Local) quotaEvidence(ctx context.Context, tx *sql.Tx, t taskRow, run ports.RunID) (*quotaWait, error) {
 	id := t.Summary.Task.ID
 	var event ports.EventID
@@ -152,14 +165,7 @@ func (s *Local) QuotaStatus(ctx context.Context, id ports.TaskID, expected *port
 			return err
 		}
 		if q != nil {
-			if t.Stop {
-				q.status.Recovery = "stopped"
-			} else if t.Summary.State == "blocked" && q.safe && q.status.Authorization == "granted" {
-				q.status.Recovery = "waiting"
-				if !now.Before(*q.status.EarliestResume) {
-					q.status.Recovery = "due"
-				}
-			}
+			q.status.Recovery = q.recovery(t, now)
 			out = &q.status
 			return nil
 		}

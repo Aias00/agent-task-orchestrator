@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -69,16 +70,30 @@ func (s *Store) WithParentNotice(ctx context.Context, id ports.TaskID, notice po
 }
 
 func checkClusterAnswers(ctx context.Context, tx pgx.Tx, p *record.Parent, id ports.NoticeID) error {
-	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
-		var answered bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ato_cluster.workflow_commands
+	closed := func(n record.ParentNotification, q ports.RequestID) (bool, *time.Time, error) {
+		var answered *float64
+		err := tx.QueryRow(ctx, `SELECT CASE WHEN jsonb_typeof(result#>'{data,Detail,answered_at}')='number'
+			THEN (result#>>'{data,Detail,answered_at}')::double precision END FROM ato_cluster.workflow_commands
 			WHERE workflow_id=$1 AND operation='answer' AND state='acknowledged'
 			AND arguments->>'node_id'=$2 AND arguments->>'_generation'=$3
 			AND arguments->>'_run_id'=$4 AND arguments->>'question_id'=$5
+			AND COALESCE(arguments->>'_control_epoch','0')=$7
 			AND result#>>'{data,Task,ID}'=$6 AND result#>>'{data,RunID}'=$4
-			AND result#>>'{data,Detail,request_id}'=$5)`,
-			p.Task.ID, n.Member, strconv.FormatInt(int64(n.Generation), 10), *n.RunID, q, n.MemberID).Scan(&answered)
-		return answered, err
+			AND result#>>'{data,Detail,request_id}'=$5 ORDER BY seq DESC LIMIT 1`,
+			p.Task.ID, n.Member, strconv.FormatInt(int64(n.Generation), 10), *n.RunID, q, n.MemberID, strconv.FormatInt(int64(n.Epoch), 10)).Scan(&answered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil, nil
+		}
+		return err == nil, record.StoredTime(answered), err
+	}
+	if id == "" || p.Notifications[id].Notice.Kind == ports.NoticeParentFollowUp && p.Notifications[id].Attempt == "" {
+		if err := p.CheckFollowThroughAnswers(closed); err != nil {
+			return err
+		}
+	}
+	return p.CheckNoticeAnswers(id, func(n record.ParentNotification, q ports.RequestID) (bool, error) {
+		found, _, err := closed(n, q)
+		return found, err
 	})
 }
 
@@ -107,6 +122,68 @@ func (s *Store) SampleParentProgress(ctx context.Context, id ports.TaskID, inter
 			})
 		})
 	})
+}
+
+func (s *Store) FollowThroughParents(ctx context.Context, cursor *ports.TaskID) (out []ports.TaskID, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		rows, e := tx.Query(ctx, `SELECT id FROM ato_cluster.workflows WHERE id LIKE 'task-%'
+			AND ($1::text IS NULL OR id>$1) AND NOT stop_requested
+			AND state->>'status' NOT IN ('completed','stopped','notifying') AND state->>'backend'='cluster'
+			AND state->'origin'->>0 IN ('codex','dsh') AND state->'origin'->>1 IS NOT NULL ORDER BY id LIMIT 100`, cursor)
+		if e != nil {
+			return e
+		}
+		out, e = pgx.CollectRows(rows, pgx.RowTo[ports.TaskID])
+		return e
+	})
+	return
+}
+
+func (s *Store) SampleParentFollowThrough(ctx context.Context, id ports.TaskID, interval time.Duration) error {
+	return s.tx(ctx, false, true, func(tx pgx.Tx) error {
+		p, err := s.parent(ctx, tx, id, true)
+		if err != nil || len(p.Definition.NodeRepositories) == 0 {
+			return err
+		}
+		for node := range p.Definition.NodeRepositories {
+			if err := requireParentGrant(ctx, tx, p.Task.Owner, node, p.Task.Repository.Alias); err != nil {
+				if record.Is(err, ports.ErrForbidden) {
+					return nil
+				}
+				return err
+			}
+		}
+		if err := checkClusterAnswers(ctx, tx, &p.Parent, ""); err != nil {
+			return err
+		}
+		var now time.Time
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			return err
+		}
+		if p.CaptureFollowThrough(now.UTC(), interval) {
+			return saveParentOutbox(ctx, tx, &p.Parent)
+		}
+		return nil
+	})
+}
+
+func (s *Store) ReadParentFollowThrough(ctx context.Context, id ports.TaskID, actor ports.PrincipalID) (out []ports.NoticeFollowThrough, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		p, e := s.parent(ctx, tx, id, false)
+		if e != nil || p.Task.Owner != actor || p.Mirror {
+			return e
+		}
+		if e := checkClusterAnswers(ctx, tx, &p.Parent, ""); e != nil {
+			return e
+		}
+		var now time.Time
+		if e := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); e != nil {
+			return e
+		}
+		out = p.FollowThroughStatus(now.UTC())
+		return nil
+	})
+	return
 }
 
 func saveParentOutbox(ctx context.Context, tx pgx.Tx, p *record.Parent) error {

@@ -106,16 +106,16 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 			_, err = box.Begin(read, *c, nil)
 			return err
 		}
-	case ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeParentUnknown:
+	case ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeParentUnknown, ports.NoticeParentFollowUp:
 		if parentAuthority {
 			if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 			}
-		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" || n.Kind == ports.NoticeParentUnknown {
+		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" || n.Kind == ports.NoticeParentUnknown || n.Kind == ports.NoticeParentFollowUp {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.
-	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
+	case ports.NoticeProgress, ports.NoticeCompletion, ports.NoticeCompletionSummary, ports.NoticeStopped, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeFollowUp:
 		if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
@@ -134,7 +134,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		valid, err := verifier.VerifyTarget(read, *n.Target)
 		if err != nil {
 			var capability *ports.APIError
-			if (n.Kind == ports.NoticeFailure || n.Kind == ports.NoticeWatchdog) &&
+			if (n.Kind == ports.NoticeFailure || n.Kind == ports.NoticeWatchdog || n.Kind == ports.NoticeFollowUp || n.Kind == ports.NoticeParentFollowUp) &&
 				errors.As(err, &capability) && capability.Code == ports.ErrUnsupportedCapability {
 				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 			}
@@ -177,6 +177,7 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		return err
 	}
 	c.ProgressModeSource = p.ModeSource
+	c.Mode, c.StallInterval = p.Mode, p.StallInterval
 	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
 		return err
@@ -293,6 +294,10 @@ func noticeMuteReason(p ports.NotificationPolicy, n ports.Notification) ports.Er
 		}
 	case ports.NoticeParentUnknown:
 		if p.Mode == ports.NotificationQuiet {
+			return ports.NotificationModeSuppressed
+		}
+	case ports.NoticeParentFollowUp:
+		if p.Mode == ports.NotificationQuiet && n.RelatedKind == ports.NoticeParentUnknown {
 			return ports.NotificationModeSuppressed
 		}
 	}

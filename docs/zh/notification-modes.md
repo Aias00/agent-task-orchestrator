@@ -51,6 +51,39 @@ Observer 恢复或继续轮询时，会将过期且未发送的完成通知标�
 兼容缺少摘要的旧列表。固定措辞省略原始问题、路径、日志和 Worker 建议。
 证据缺失或绑定不匹配时，通知会说明哪些情况尚待核实。父任务的成员待办通过父任务处理。
 
+## 主控接手与后续处理
+
+用 `ato status TASK_ID` 查看 `notice_follow_through`。成员问题使用父任务 ID。
+`ato inbox --aggregate` 也列出当前需要主控的事项，原会话无法接收通知时仍可查询。
+集群父任务沿用已有的集群 status 和 inbox 命令。
+
+渠道回执只确认本次投递。任务所有者用当前状态中的 `occurrence_id` 显式接手，再用同一
+实例记录开始诊断。两个命令只写处置回执。
+
+```sh
+ato receipt-ack TASK_ID --follow-through claim --occurrence-id OCCURRENCE --request-id claim-1
+ato receipt-ack TASK_ID --follow-through diagnose --occurrence-id OCCURRENCE --request-id diagnosis-1
+```
+
+集群父任务使用 `ato cluster receipt-ack --config FILE --task-id TASK_ID`，处置参数相同。
+
+`pending_confirmation` 表示尚无接手证据，接手前请核对 `responsible`。集群成员的观察
+过期时，仍可查看原投递回执，当前责任可能待核实。开放问题或人工验收显示
+`waiting_user`。答复记录提交后，可由主控显式恢复任务。有效宿主检查租约、已授权的配额
+等待和正在执行的冲突修复会显示当前处理方。成员进入新运行后，旧实例的迟到确认返回
+`STALE_REQUEST`。旧消息的渠道回执仍可独立结算。单机任务的解决记录保留首次验证的
+运行和产物绑定，供后续复查时核对。
+
+父任务恢复派发可能在创建新运行前耗尽次数。状态会单独列出绑定原运行的 `LAUNCH_FAILED`
+处置实例及已用派发次数。先前阻塞的回执仍归属原实例。
+
+Observer 沿用 `stall_notification_minutes`，对尚未接手和接手后无新进展各提醒一次。
+提醒遵循已有原会话绑定及投递策略，发送前会重新核对到期时间。初始通知迟到时，已经排队的
+提醒可以顺延。重复接手保留首次时间。任务失败静音会消费未发送的失败催办，运行中的停滞催办
+沿用停滞策略。执行宿主仅对有证据证明尚未执行、也没有副作用的临时故障使用原有退避和次数
+上限，重试实际运行后仍由 Watchdog 识别停滞。父任务调度器可重试对已固定产物的只读复核。
+状态显示重试回执和剩余次数，耗尽后由主控核实。停止、执行结果不确定、人工审批和追加轮次仍走各自原有入口。
+
 ## 默认进度和显式模式
 
 未设置 `notification_mode` 时，`ato system notification-policy` 显示 `normal`，

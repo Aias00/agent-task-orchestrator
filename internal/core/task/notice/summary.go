@@ -17,6 +17,9 @@ func Summary(code ports.ErrorCode, e ports.NoticeEvidence) string {
 	if e.Reason != code {
 		e = ports.NoticeEvidence{}
 	}
+	if e.RetryExhausted {
+		return "已用完本次运行允许的临时故障重试。执行暂停。请主控核对最新执行回执和重试余量，再判断后续处置。"
+	}
 	if fix := repairCauses[code]; fix != "" {
 		return "集成冲突修复暂停。" + fix + "（" + string(code) + "）"
 	}

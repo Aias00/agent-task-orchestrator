@@ -81,6 +81,7 @@ type execution struct {
 	executionResult      *ports.ExecutionResult
 	stage                string
 	retry                retryTrack
+	recovery             *ports.NoticeRecovery
 	group                *ports.ProcessGroup
 	children             sync.Mutex
 	descendants          descendantSampler // guarded by children
@@ -709,6 +710,9 @@ func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (sta
 	track := &r.retry
 	r.finalSummary = ""
 	r.executionResult = nil
+	if r.recovery != nil && r.recovery.State == "scheduled" {
+		r.recovery.State, r.recovery.Next = "retrying", nil
+	}
 	if err := r.progress(ctx, "implement"); err != nil {
 		return stageFinished, err
 	}
@@ -716,12 +720,28 @@ func (r *execution) runWorkerStage(ctx context.Context, s *executionStages) (sta
 	if err != nil {
 		return stageFinished, err
 	}
-	if decision.retry && s.failedTransport+1 < track.MaxAttempts {
+	if decision.retry {
 		s.failedTransport++
-		if err := r.backoff(ctx, s.failedTransport, decision.retryAfter); err != nil {
-			return stageFinished, err
+		r.recovery = &ports.NoticeRecovery{State: "exhausted", Reason: decision.reason,
+			Failures: s.failedTransport, Limit: track.MaxAttempts, Event: decision.dispatch}
+		if s.failedTransport < track.MaxAttempts {
+			delay := max(decision.retryAfter, min(30*time.Second, time.Second<<min(s.failedTransport, 5)))
+			until := time.Now().Add(delay)
+			r.recovery.State, r.recovery.Next = "scheduled", &until
+			if err := r.progress(ctx, "implement"); err != nil {
+				return stageFinished, err
+			}
+			if err := r.backoff(ctx, until); err != nil {
+				return stageFinished, err
+			}
+			return stageRetry, nil
 		}
-		return stageRetry, nil
+		r.noticeEvidence.RetryExhausted = true
+	} else if r.recovery != nil && r.recovery.State == "retrying" {
+		r.recovery.State = "interrupted"
+		if decision.reason == "" && w.Status == ports.WorkerCompleted {
+			r.recovery.State = "resolved"
+		}
 	}
 	if decision.reason != "" {
 		next := "Inspect the worker dispatch and failure evidence."
@@ -1031,9 +1051,7 @@ func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {
 	return r.settle(ctx, "waiting_input", &reason, "Answer "+string(q.ID)+" and explicitly resume the task.", nil)
 }
 
-func (r *execution) backoff(ctx context.Context, attempt int, after time.Duration) error {
-	delay := max(after, min(30*time.Second, time.Second<<min(attempt, 5)))
-	until := time.Now().Add(delay)
+func (r *execution) backoff(ctx context.Context, until time.Time) error {
 	for time.Now().Before(until) {
 		if err := r.requireRunning(ctx); err != nil {
 			return err

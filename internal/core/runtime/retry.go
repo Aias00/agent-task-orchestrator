@@ -178,6 +178,7 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 	return document(struct {
 		retryStage
 		Evidence  *ports.NoticeEvidence `json:"notice_evidence,omitempty"`
+		Recovery  *ports.NoticeRecovery `json:"transport_recovery,omitempty"`
 		Stage     string                `json:"stage_id"`
 		Turn      ports.Attempt         `json:"turn"`
 		Attempts  ports.Attempt         `json:"attempts"`
@@ -188,7 +189,7 @@ func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
 		Policy    string                `json:"execution_policy"`
 		Deadline  *float64              `json:"execution_deadline"`
 		GoTestKey []byte                `json:"go_test_activity_key,omitempty"`
-	}{stage, evidence, r.stage, r.binding.Attempt, r.binding.Attempt, state,
+	}{stage, evidence, r.recovery, r.stage, r.binding.Attempt, r.binding.Attempt, state,
 		[]map[string]any{{"stage_id": r.stage, "step_id": step, "state": state, "attempts": r.binding.Attempt}},
 		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil, activityKey})
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/core/parent/activity"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/core/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/core/task/notice"
 	"github.com/Aias00/agent-task-orchestrator/internal/infra/credential"
 )
 
@@ -266,6 +267,14 @@ func (p *Projector) status(view ports.StatusView, hideAnswers bool) map[string]a
 	}
 	if !hideAnswers && len(view.ParentExceptionInbox) > 0 {
 		doc["parent_exception_inbox"] = view.ParentExceptionInbox
+	}
+	if len(view.FollowThrough) > 0 {
+		doc["notice_follow_through"] = view.FollowThrough
+	}
+	if view.Run != nil && view.Run.Binding.Task.ID == binding.ID && ports.Equal(view.Run.Binding.Task.Generation, binding.Generation) {
+		if recovery := notice.TransportRecovery(view.Run); recovery != nil {
+			doc["transport_recovery"] = recovery
+		}
 	}
 	return doc
 }
