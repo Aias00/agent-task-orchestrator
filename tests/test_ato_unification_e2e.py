@@ -193,11 +193,13 @@ class InstalledATO(unittest.TestCase):
         self.registry(reference, dict(enabled=True, reference=reference, repo_key=repo_key,
                                      role=role, revisions=[revision]))
 
-    def submission(self, name, origin, interaction, *, reviewer=False, via_setup=False, host_handoff=False):
+    def submission(self, name, origin, interaction, *, reviewer=False, via_setup=False,
+                   host_handoff=False, ignore_runtime=True):
         repo = self.root / name
         repo.mkdir()
         git(repo, "init", "-q")
-        write(repo, ".gitignore", ".codex/tasks/\n")
+        if ignore_runtime:
+            write(repo, ".gitignore", ".codex/tasks/\n")
         write(repo, "source.txt", "fixture base\n")
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "fixture base")
@@ -610,7 +612,7 @@ class InstalledATO(unittest.TestCase):
         self.assertEqual(self.launcher.read_bytes(), release.launcher_bytes(self.source, self.python, source["seal"]))
         self.store = TaskStore(home, native_home=native, runtime_seal=source["seal"])
         self.profile()
-        repo, spec_file, origin = self.submission("rollback repo", "1", "2")
+        repo, spec_file, origin = self.submission("rollback repo", "1", "2", ignore_runtime=False)
         delivered = self.cli("run", "--repo", repo, "--spec", spec_file, "--foreground", actor=origin)
         self.assertEqual(delivered["status"], "needs_acceptance")
         task = self.store.load_task(delivered["task_id"])
@@ -625,10 +627,6 @@ class InstalledATO(unittest.TestCase):
         with self.assertRaisesRegex(release.Refused, "Task worktree requires its selected release"):
             release.rollback(journal, paths)
         self.assertEqual(self.launcher.read_bytes(), release.launcher_bytes(self.source, self.python, source["seal"]))
-        # Recheck this fixture's already committed product before accepting it.
-        git(artifact.parent, "add", "delivery.txt")
-        git(artifact.parent, "commit", "-qm", "fixture product")
-        delivered = self.cli("project", "recheck", delivered["task_id"], actor=origin)
         user = self.scoped(delivered["task_id"], "3", "user", agent_ref("2"), 1, "observe", "read", "accept")
         evidence = self.acceptance(delivered, "accept before rolling back")
         self.assertEqual(self.cli("accept", delivered["task_id"], "--evidence", evidence, actor=user)["status"],
@@ -637,6 +635,10 @@ class InstalledATO(unittest.TestCase):
             release.rollback(journal, paths)
         self.assertEqual(self.cli("project", "cleanup", delivered["task_id"], "--confirm", actor=origin)["status"],
                          "completed")
+        self.assertEqual(git(repo, "show", "-s", "--format=%an <%ae>", task["worktree"]["branch"]), "ATO Host <ato-host@local>")
+        self.assertEqual(git(repo, "ls-tree", "-r", "--name-only", task["worktree"]["branch"]),
+                         "delivery.txt\nsource.txt")
+        self.assertEqual(git(repo, "show", task["worktree"]["branch"] + ":delivery.txt"), "fixture output")
         task = self.store.load_task(delivered["task_id"])
         for _ in range(2):
             result = self.json_command(self.python, "-IB", script, "--rollback", *common)
