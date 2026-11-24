@@ -326,6 +326,15 @@ class InstalledATO(unittest.TestCase):
         evidence = self.acceptance(work, "enrollment acceptance")
         self.assertEqual(self.cli("accept", task, "--evidence", evidence, actor=user)["status"], "completed")
 
+    def test_observer_diagnostics_report_missing_and_configured_queue_executable(self):
+        self.install()
+        self.registry("observation", dict(enabled=True, transport_kinds=["codex"]))
+        for command in (("system", "status"), ("agent", "doctor")):
+            self.assertEqual(self.cli(*command)["observer"]["codex_queue"], "executable_unavailable")
+        self.profile()
+        for command in (("system", "status"), ("agent", "doctor")):
+            self.assertEqual(self.cli(*command)["observer"]["codex_queue"], "ready")
+
     def test_installed_host_handoff_requires_actual_attestation_and_continues_checks(self):
         self.install()
         self.profile(mode="host", via_setup=True)
@@ -611,14 +620,22 @@ class InstalledATO(unittest.TestCase):
         self.assertEqual(recorded["target"], dict(source, python_sha256=release.sha(self.python)))
         replacement = snapshot(self.root / "next source", executable=True, commit="d" * 40)
         self.addCleanup(unseal, replacement)
-        with self.assertRaisesRegex(release.Refused, "unfinished Task requires its selected release"):
+        with self.assertRaisesRegex(release.Refused, "Task worktree requires its selected release"):
             release.activate(replacement, "d" * 40, paths, self.root / "refused switch")
-        with self.assertRaisesRegex(release.Refused, "unfinished Task requires its selected release"):
+        with self.assertRaisesRegex(release.Refused, "Task worktree requires its selected release"):
             release.rollback(journal, paths)
         self.assertEqual(self.launcher.read_bytes(), release.launcher_bytes(self.source, self.python, source["seal"]))
+        # Recheck this fixture's already committed product before accepting it.
+        git(artifact.parent, "add", "delivery.txt")
+        git(artifact.parent, "commit", "-qm", "fixture product")
+        delivered = self.cli("project", "recheck", delivered["task_id"], actor=origin)
         user = self.scoped(delivered["task_id"], "3", "user", agent_ref("2"), 1, "observe", "read", "accept")
         evidence = self.acceptance(delivered, "accept before rolling back")
         self.assertEqual(self.cli("accept", delivered["task_id"], "--evidence", evidence, actor=user)["status"],
+                         "completed")
+        with self.assertRaisesRegex(release.Refused, "Task worktree requires its selected release"):
+            release.rollback(journal, paths)
+        self.assertEqual(self.cli("project", "cleanup", delivered["task_id"], "--confirm", actor=origin)["status"],
                          "completed")
         task = self.store.load_task(delivered["task_id"])
         for _ in range(2):
@@ -628,7 +645,8 @@ class InstalledATO(unittest.TestCase):
             self.assertEqual(old_state.read_text(), "old fixture evidence")
             self.assertEqual(new_state.read_text(), "new fixture evidence")
             self.assertEqual(self.store.load_task(delivered["task_id"]), task)
-            self.assertEqual(artifact.read_text(), "fixture output\n")
+            self.assertFalse(artifact.exists())
+            self.assertEqual(git(repo, "show", task["worktree"]["branch"] + ":delivery.txt"), "fixture output")
 
 
 if __name__ == "__main__":

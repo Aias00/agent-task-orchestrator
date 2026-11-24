@@ -14,6 +14,7 @@ from ato_host import Host
 from ato_private import delivery_candidates, render_notice
 from ato_task_store import TaskError, _directory, _locked_file, _publish, _read_json, _require, _save, _sha, _state_errors
 from message_bus import EndpointCredential, MailboxError
+from codex_session_adapter import queue_executable
 import transport
 
 
@@ -103,18 +104,30 @@ def _dispatch(host, bus, route, message_id, guard):
     kind = endpoint["kind"]
     if kind not in configured.get("transport_kinds", ()):
         return
+    override = None
+    if kind == "codex":
+        override = host.queue_executable(configured)
+        _require(override is not None, "UNSUPPORTED_CAPABILITY")
     import agents  # Register fixed local adapters before resolving a configured transport.
     adapter = agents.registry.get(kind, "transport")
     with ato_config.use_unified_kernel(host.store.kernel_root, host.store.native_home):
-        message = bus.message(message_id)
-        if _observe(host, bus, route, endpoint, adapter, message, guard) or message["state"] != "queued":
-            return
-        owner = bus.acquire_endpoint(route.target, owner="ato-observer:" + str(os.getpid()), lease_seconds=30)
+        token = queue_executable.set(override)
         try:
-            transport.dispatch_one(bus, route.target, owner, {kind: adapter},
-                                   message_id=message_id, guard=guard)
+            _dispatch_selected(host, bus, route, endpoint, adapter, message_id, guard)
         finally:
-            bus.release_endpoint(route.target, owner)
+            queue_executable.reset(token)
+
+
+def _dispatch_selected(host, bus, route, endpoint, adapter, message_id, guard):
+    message = bus.message(message_id)
+    if _observe(host, bus, route, endpoint, adapter, message, guard) or message["state"] != "queued":
+        return
+    owner = bus.acquire_endpoint(route.target, owner="ato-observer:" + str(os.getpid()), lease_seconds=30)
+    try:
+        transport.dispatch_one(bus, route.target, owner, {endpoint["kind"]: adapter},
+                               message_id=message_id, guard=guard)
+    finally:
+        bus.release_endpoint(route.target, owner)
 
 
 @_state_errors
