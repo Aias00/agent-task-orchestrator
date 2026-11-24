@@ -91,10 +91,21 @@ for inspection. Retain the journal and the sealed snapshots for recovery.
 Task and Run ledgers, STOP, attempt histories, worktrees and delivery claims
 remain available in their original namespaces. Before switching away from a
 unified release in either direction, use the selected release to clean up its
-Task worktrees, including completed Tasks. If a different release is already selected,
+Task worktrees, including completed Tasks. Run
+`ato project cleanup TASK_ID --confirm` after acceptance to verify the exact
+accepted manifest, retain any uncommitted accepted files on the task branch,
+and remove the isolated worktree. The cleanup record includes the retained
+branch head. A stopped task requires a clean worktree.
+
+If a different release is already selected,
 `ato status` reports `RUNTIME_MISMATCH` and `SELECT_TASK_RUNTIME` for the
 unfinished Task. Fixture qualification and source installation leave real
 activation and provider verification pending.
+
+The staging and cutover script share read-only snapshot, mailbox and launcher
+verification with `ato_release_lib.py`. See the
+[host setup guide](ato-host-setup.md) for authorized delivery reconciliation and
+the [module map](source-map.md) for the public and private runtime boundaries.
 
 Optional Skill installation is locked separately. Before upgrading a Skill,
 archive the current version outside its destination, then install from the
