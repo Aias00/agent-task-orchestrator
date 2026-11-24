@@ -10,10 +10,12 @@ import time
 import ato_config
 from agent_registry import SessionEvent, SessionIdentity
 import ato_process
+import failure_attention
+import notification_state
 from ato_host import Host
 from ato_private import delivery_candidates, render_notice
 from ato_task_store import TaskError, _directory, _locked_file, _publish, _read_json, _require, _save, _sha, _state_errors
-from message_bus import EndpointCredential, MailboxError
+from message_bus import EndpointCredential, MailboxError, TERMINAL
 from codex_session_adapter import queue_executable
 import transport
 
@@ -21,6 +23,7 @@ import transport
 _LIFECYCLE = {"message_received": "accepted", "response_completed": "responded",
               "turn_completed": "turn_completed"}
 _NOTICE = re.compile(r"\[ato handoff (handoff-[0-9a-f]{32})\]\n")
+_LEASE_SECONDS = 60
 
 
 def _ledger(host, key, row=None):
@@ -41,13 +44,13 @@ def _owner(host, bus, credential, message, *, queued):
         token = receipt["token"]
         if queued or token == message["claim_owner"]:
             try:
-                bus.renew_endpoint(credential, token, lease_seconds=30)
+                bus.renew_endpoint(credential, token, lease_seconds=_LEASE_SECONDS)
                 return token
             except MailboxError:
                 pass
     if not queued:
         return None  # Never adopt a previous attempt under a new endpoint fence.
-    token = bus.acquire_endpoint(credential, owner="ato-observer", lease_seconds=30)
+    token = bus.acquire_endpoint(credential, owner="ato-observer", lease_seconds=_LEASE_SECONDS)
     _ledger(host, key, {"token": token})
     return token
 
@@ -73,7 +76,7 @@ def _observe(host, bus, route, endpoint, adapter, message, guard):
             cursor = cursor_reader(identity.native_id, identity.project)
             _ledger(host, key, dict(scope=scope, cursor=cursor))
         transport.dispatch_one(bus, route.target, owner, {endpoint["kind"]: adapter},
-                               message_id=message["id"], guard=guard)
+                               message_id=message["id"], guard=guard, lease_seconds=_LEASE_SECONDS)
         return True
     if saved is None or not message["attempt_id"] or not _owner(host, bus, route.target, message, queued=False):
         return True
@@ -98,11 +101,11 @@ def _observe(host, bus, route, endpoint, adapter, message, guard):
     return True
 
 
-def _dispatch(host, bus, route, message_id, guard):
+def _dispatch(host, bus, route, message_id, guard, *, observe_only=False):
     configured = host.record("observation", {})
     endpoint = bus.authenticate(route.target)
     kind = endpoint["kind"]
-    if kind not in configured.get("transport_kinds", ()):
+    if kind not in configured.get("transport_kinds", ("codex", "pi_acp")):
         return
     override = None
     if kind == "codex":
@@ -113,30 +116,44 @@ def _dispatch(host, bus, route, message_id, guard):
     with ato_config.use_unified_kernel(host.store.kernel_root, host.store.native_home):
         token = queue_executable.set(override)
         try:
-            _dispatch_selected(host, bus, route, endpoint, adapter, message_id, guard)
+            _dispatch_selected(host, bus, route, endpoint, adapter, message_id, guard, observe_only=observe_only)
         finally:
             queue_executable.reset(token)
 
 
-def _dispatch_selected(host, bus, route, endpoint, adapter, message_id, guard):
+def _dispatch_selected(host, bus, route, endpoint, adapter, message_id, guard, *, observe_only=False):
     message = bus.message(message_id)
+    if (message["state"] == "queued") == observe_only:
+        return
     if _observe(host, bus, route, endpoint, adapter, message, guard) or message["state"] != "queued":
         return
-    owner = bus.acquire_endpoint(route.target, owner="ato-observer:" + str(os.getpid()), lease_seconds=30)
+    owner = bus.acquire_endpoint(route.target, owner="ato-observer:" + str(os.getpid()), lease_seconds=_LEASE_SECONDS)
     try:
         transport.dispatch_one(bus, route.target, owner, {endpoint["kind"]: adapter},
-                               message_id=message_id, guard=guard)
+                               message_id=message_id, guard=guard, lease_seconds=_LEASE_SECONDS)
     finally:
         bus.release_endpoint(route.target, owner)
 
 
 @_state_errors
-def _tick_task(host, service, task_id):
+def _tick_task(host, service, task_id, cache=None):
     task, spec, binding = service._task(task_id)
     if task["creation"]["runtime_seal"] != host.store.runtime_seal:
         return
+    if cache is not None and cache.get(task_id) == task["revision"]:
+        return
+    failure, settled = None, True
     for phase, correlation in delivery_candidates(service, task):
         try:
+            _, notice = service._reservation(task, correlation, phase)
+            if notice and (message := service._message(task, notice)) and message["state"] in TERMINAL:
+                if not message["busy"]:
+                    key = "message-" + _sha(message["id"].encode()) + ".json"
+                    try:
+                        with host.store._private(host.folder / "observer-ledger") as fd:
+                            os.unlink(key, dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
             _, _, notice = service._delivery_item(task, spec, correlation, phase)
             if notice and notice["binding_revision"] != binding["revision"]:
                 # A displaced reservation can be cancelled only by its
@@ -147,19 +164,37 @@ def _tick_task(host, service, task_id):
                                                    EndpointCredential(**old["mailbox"]))
                 if phase != "question":
                     continue
-            service.dispatch_delivery(task_id, correlation, phase)
+            result = service.dispatch_delivery(task_id, correlation, phase)
+            settled &= result in TERMINAL or result == "recorded_only"
         except TaskError as exc:
+            settled = False
+            if exc.code == "STALE_REQUEST":
+                try:
+                    _, stale = service._reservation(task, correlation, phase)
+                    if stale:
+                        old = host.record(stale["from_ref"], {})
+                        if old.get("mailbox"):
+                            service.cancel_unsent(task, stale, EndpointCredential(**old["mailbox"]))
+                except (TaskError, MailboxError) as cleanup_error:
+                    failure = failure or TaskError(getattr(cleanup_error, "code", "DELIVERY_UNKNOWN"))
             if exc.code not in {"BUSY", "STALE_REQUEST", "BINDING_CHANGED",
                                 "PRODUCT_CHANGED", "CHECKS_REQUIRED"}:
-                raise
+                failure = failure or exc
+    if failure:
+        raise failure
+    if settled and cache is not None:
+        cache[task_id] = task["revision"]
 
 
-def tick(host):
+def tick(host, cache=None):
     service = host.interaction
     failures = {}
     for task_id in service._task_ids():
         try:
-            _tick_task(host, service, task_id)
+            if cache is None:
+                _tick_task(host, service, task_id)
+            else:
+                _tick_task(host, service, task_id, cache)
         except TaskError as exc:
             failures[task_id] = exc.code
     return failures
@@ -168,7 +203,7 @@ def tick(host):
 def observe(seal):
     host = Host(seal=seal).compose(render_notice=render_notice)
     host.interaction.dispatch_envelope = partial(_dispatch, host)
-    host.interaction.observe_envelope = partial(_dispatch, host)
+    host.interaction.observe_envelope = partial(_dispatch, host, observe_only=True)
     state = host.store.kernel_root / "ctask-interaction" / "control"
     _require(host.mailbox() is not None, "FORBIDDEN")
     config = host.record("observation", {})
@@ -190,19 +225,27 @@ def observe(seal):
 def _watch(host, config, fd, seal, birth, stop):
     row = dict(pid=os.getpid(), pid_identity=birth, release=seal, consecutive_failures=0,
                failed_task_count=0, first_task_failure=None)
-    while not stop.is_set():
-        if host.record("observation") != config:
-            break
-        try:
-            task_failures = tick(host)
-        except (OSError, ValueError):
-            task_failures = None
-        failed = task_failures is None or bool(task_failures)
-        first = next(iter(task_failures.items())) if task_failures else None
-        row.update(heartbeat=time.time(), state="watching",
-                   consecutive_failures=row["consecutive_failures"] + 1 if failed else 0,
-                   failed_task_count=len(task_failures) if task_failures is not None else None,
-                   first_task_failure=dict(task_id=first[0], code=first[1]) if first else None)
-        _save(fd, "process.json", row)
-        stop.wait(2)
-    _save(fd, "process.json", dict(row, heartbeat=time.time(), state="stopped"))
+    cache = {}
+    policy = None
+    try:
+        while not stop.is_set() and host.record("observation") == config:
+            try:
+                with ato_config.use_unified_kernel(host.store.kernel_root, host.store.native_home):
+                    configured_policy = (notification_state.status(), notification_state.project_mutes(),
+                                         failure_attention.policy())
+                if configured_policy != policy:
+                    cache.clear()
+                    policy = configured_policy
+                task_failures = tick(host, cache)
+            except (OSError, ValueError):
+                task_failures = None
+            failed = task_failures is None or bool(task_failures)
+            first = next(iter(task_failures.items())) if task_failures else None
+            row.update(heartbeat=time.time(), state="watching",
+                       consecutive_failures=row["consecutive_failures"] + 1 if failed else 0,
+                       failed_task_count=len(task_failures) if task_failures is not None else None,
+                       first_task_failure=dict(task_id=first[0], code=first[1]) if first else None)
+            _save(fd, "process.json", row)
+            stop.wait(2)
+    finally:
+        _save(fd, "process.json", dict(row, heartbeat=time.time(), state="stopped"))

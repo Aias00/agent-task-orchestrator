@@ -22,12 +22,18 @@ def read_handoff(host, proof, ref):
     actor = host.store._principal(proof)
     service = host.interaction
     for task_id in service._task_ids():
-        if host.store._visible_scope(task_id, actor) is None:
-            continue
-        task, _, binding = service._task(task_id)
+        try:
+            if host.store._visible_scope(task_id, actor) is None:
+                continue
+            task, _, binding = service._task(task_id)
+            candidates = delivery_candidates(service, task)
+        except TaskError as exc:
+            if exc.code in {"STATE_CORRUPT", "SPEC_CHANGED", "BUSY", "CHECKS_REQUIRED", "PRODUCT_CHANGED"}:
+                continue
+            raise
         if task["creation"]["runtime_seal"] != host.store.runtime_seal:
             continue
-        for phase, correlation in delivery_candidates(service, task):
+        for phase, correlation in candidates:
             try:
                 _, item, notice = service._delivery_item(task, host.store.load_spec(task_id), correlation, phase)
                 target = binding["controller_ref" if phase == "answer" else "interaction_ref"]
@@ -73,6 +79,12 @@ def delivery_candidates(service, task):
         candidates.append(("question", ref))
         if row["answer"]:
             candidates.append(("answer", ref))
+    if not task["run_id"]:
+        return candidates
+    _, receipts = service.store._run(task, task["run_id"])
+    if not receipts or receipts[-1][1]["phase"] != "settled" or receipts[-1][1]["outcome"] not in {
+            "needs_acceptance", "blocked", "failed"}:
+        return candidates
     status, generation, manual = service._view(task, service.store.load_spec(task["task_id"]))
     if service.render_notice is not None and (failed := service.failure_item(task, status, generation)):
         candidates.append(("failure", failed[0]))
