@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
 import logging
-import re
 
 from ato import config
 from ato.spec import TaskError, require
@@ -24,16 +23,40 @@ def dependencies():
         raise TaskError("UNSUPPORTED_CAPABILITY", detail=INSTALL_HINT) from None
 
 
-def run(args):
-    dependencies()
-    cfg = ServerConfig.load(args.config)
+def quiet_logs(*extra):
     # Protocol/debug logging can contain request parameters. The supported launcher
     # disables these SDK logs and HTTP access logs; errors are returned as safe envelopes.
-    for name in ("mcp", "httpx", "httpx2", "httpcore"):
+    for name in ("mcp", "httpx", "httpx2", "httpcore", *extra):
         logger = logging.getLogger(name)
         logger.handlers = [logging.NullHandler()]
         logger.propagate = False
         logger.setLevel(logging.CRITICAL)
+
+
+def listener_port(args):
+    port = getattr(args, "port", "8765")
+    require(isinstance(port, str) and 1 <= len(port) <= 5 and port.isascii() and port.isdecimal()
+            and 1 <= int(port) <= 65535, "USAGE")
+    return int(port)
+
+
+def listener(app, args, *, port=None, tls=False):
+    import uvicorn
+    port = listener_port(args) if port is None else port
+    options = {}
+    if tls:
+        cert, key = getattr(args, "tls_cert", None), getattr(args, "tls_key", None)
+        require(bool(cert) == bool(key), "USAGE")
+        options.update(ssl_certfile=cert, ssl_keyfile=key)
+    uvicorn.run(app, host=getattr(args, "host", "127.0.0.1"), port=port, **options,
+                proxy_headers=False, access_log=False, log_level="critical", limit_concurrency=64,
+                timeout_keep_alive=5)
+
+
+def run(args):
+    dependencies()
+    cfg = ServerConfig.load(args.config)
+    quiet_logs()
     from ato.workflows.daemon import recover
     recover(config.db_path(), child_env=cfg.worker_environment())
     if args.operation == "mcp":
@@ -43,12 +66,8 @@ def run(args):
         service = Service(cfg, config.db_path())
         anyio.run(run_stdio, service, cfg.principals[cfg.stdio_principal])
         return None
-    import uvicorn
     from ato.server.http import create_app
-    port = getattr(args, "port", "8765")
-    require(re.fullmatch(r"[0-9]{1,5}", port) is not None and 1 <= int(port) <= 65535, "USAGE")
+    port = listener_port(args)
     service = Service(cfg, config.db_path())
-    uvicorn.run(create_app(service), host=getattr(args, "host", "127.0.0.1"), port=int(port),
-                proxy_headers=False, access_log=False, log_level="critical", limit_concurrency=64,
-                timeout_keep_alive=5)
+    listener(create_app(service), args, port=port)
     return None

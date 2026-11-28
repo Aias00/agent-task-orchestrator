@@ -7,6 +7,7 @@ import re
 from ato import executor, inbox, product, joint_review
 from ato.spec import (TaskError, canonical_json, new_id, normalize_inline_spec, normalize_repository,
                       require, require_id, result_envelope, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS)
+from ato.projections import diff_metadata, inbox_row, task_summary
 from ato.store import Store
 from ato.server.config import Principal, ServerConfig
 from ato.server.idempotency import Journal
@@ -200,17 +201,14 @@ class Service:
                     continue
                 alias = self._alias(principal, item)
                 if alias is not None:
-                    rows.append({"task_id": item["id"], "repo": alias,
-                                 "status": "blocked" if item["legacy_advisory_completion"] else item["status"],
-                                 "reason": item["reason"], "updated_at": item["updated_at"]})
+                    rows.append(task_summary(item, repo=alias))
             return {"tasks": rows}
         task_id = task["id"]
         if operation == "status":
             return {**executor.task_status_view(store, task_id, include_check_history=args["check_history"]),
                     "repo": self._alias(principal, task)}
         if operation == "diff":
-            return {"task_id": task_id, "base": task["base_commit"], "branch": task["branch"],
-                    "worktree_state": task["worktree_state"],
+            return {**diff_metadata(task),
                     **product.collect_diff(task, include_patch=not args["stat"])}
         if operation == "reviews":
             return joint_review.reviews(store, task_id, **{k: v for k, v in args.items() if k != "task_id"})
@@ -218,7 +216,5 @@ class Service:
             return {"task_id": task_id, "events": store.list_events(task_id)}
         if operation == "inbox":
             rows = store.list_questions(task_id, state="open")
-            return {"requests": [{"request_id": row["id"], "task_id": task_id,
-                                  **{key: row[key] for key in ("kind", "question", "reason", "continuation", "created_at")}}
-                                 for row in rows], "count": len(rows)}
+            return {"requests": [inbox_row(row, task_id=task_id) for row in rows], "count": len(rows)}
         raise TaskError("NOT_FOUND")

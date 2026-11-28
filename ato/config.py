@@ -69,8 +69,6 @@ def load_settings() -> dict:
         "notifications_enabled": True,
         "muted_repos": [],
         "codex_queue_bin": None,
-        "time_policy": "advisory",
-        "advisory_checks": True,
     }
     if not path.is_file():
         return defaults

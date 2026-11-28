@@ -12,7 +12,7 @@ import time
 
 from ato import config, process
 from ato.process import terminate_popen
-from ato.spec import TaskError, WORKER_RESULT_SCHEMA, require
+from ato.spec import TaskError, WORKER_RESULT_SCHEMA
 from ato.store import Store
 
 SENSITIVE_PATHS = (".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh", ".env")
@@ -75,6 +75,16 @@ class ReviewResult:
     session_id: str | None = None
     metadata: dict = field(default_factory=dict)
     detail: str = ""
+
+
+def prepare_runtime(runtime: Path) -> None:
+    runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (runtime / "tmp").mkdir(exist_ok=True)
+
+
+def record_worker_output(req: WorkerRequest, stdout: bytes, stderr: bytes) -> None:
+    (req.runtime_dir / "stdout.jsonl").write_bytes(stdout)
+    (req.runtime_dir / "stderr.log").write_bytes(stderr)
 
 
 def record_review_output(req: ReviewRequest, stdout: bytes, stderr: bytes) -> None:

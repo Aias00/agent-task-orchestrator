@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import platform
 import os
-from pathlib import Path
 
 from ato import config, executor, inbox, joint_review, product, worktree
 from ato.adapters.base import doctor_all
@@ -17,7 +16,7 @@ from ato.cluster.artifacts import Artifacts
 from ato.cluster.journal import NodeJournal
 from ato.cluster.store import ClusterStore, digest, packed
 from ato.spec import (COMMIT_RE, TaskError, canonical_json, normalize_inline_spec, normalize_repository,
-                      require, require_id, result_envelope, sha256_bytes)
+                      require, require_id, result_envelope)
 from ato.store import Store
 
 

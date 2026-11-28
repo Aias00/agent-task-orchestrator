@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from ato.server.config import Principal, ServerConfig, _NAME
+from ato.server.config import Principal, ServerConfig, _NAME, _TOKEN_ENV, boundary, token_secret
 from ato.spec import TaskError, canonical_json, normalize_repository, read_regular_file, require, strict_json
 
 
@@ -18,12 +18,7 @@ def name(value):
 
 
 def secret(env):
-    require(isinstance(env, str) and re.fullmatch(r"ATO_CLUSTER_[A-Z0-9_]+", env) is not None,
-            "INVALID_SERVER_CONFIG")
-    value = os.environ.get(env, "")
-    require(32 <= len(value) <= 4096 and value.isascii() and all(33 <= ord(c) <= 126 for c in value),
-            "INVALID_SERVER_CONFIG")
-    return value
+    return token_secret(env, re.compile(r"ATO_CLUSTER_[A-Z0-9_]+\Z"))
 
 
 def endpoint(value, allow_http=False):
@@ -44,20 +39,6 @@ def database(raw):
             "INVALID_SERVER_CONFIG")
     require(bool(os.environ.get(env)), "INVALID_SERVER_CONFIG")
     return os.environ[env], env
-
-
-def boundary(raw):
-    hosts = raw.get("allowed_hosts", ["localhost:8765", "127.0.0.1:8765"])
-    origins = raw.get("allowed_origins", [])
-    require(isinstance(hosts, list) and hosts and isinstance(origins, list), "INVALID_SERVER_CONFIG")
-    require(all(isinstance(h, str) and re.fullmatch(r"[a-z0-9.\-\[\]:]+", h) for h in hosts), "INVALID_SERVER_CONFIG")
-    for origin in origins:
-        p = urlsplit(origin)
-        require(p.scheme in {"https", "http"} and p.netloc in hosts and not p.path
-                and not p.query and not p.fragment and not p.username, "INVALID_SERVER_CONFIG")
-    limit = raw.get("max_body_bytes", 1024 * 1024)
-    require(type(limit) is int and 1024 <= limit <= 4 * 1024 * 1024, "INVALID_SERVER_CONFIG")
-    return frozenset(hosts), frozenset(origins), limit
 
 
 @dataclass(frozen=True)
@@ -106,10 +87,7 @@ class ClusterConfig(ServerConfig):
                 name(pid)
                 require(isinstance(item, dict) and set(item) == {"token_env", "grants", "scopes"}, "INVALID_SERVER_CONFIG")
                 token_env = item["token_env"]
-                require(isinstance(token_env, str) and re.fullmatch(r"ATO_SERVER_TOKEN_[A-Z0-9_]+", token_env), "INVALID_SERVER_CONFIG")
-                token = os.environ.get(token_env, "")
-                require(32 <= len(token) <= 4096 and token.isascii()
-                        and all(33 <= ord(c) <= 126 for c in token), "INVALID_SERVER_CONFIG")
+                token = token_secret(token_env, _TOKEN_ENV)
                 digest = hashlib.sha256(token.encode()).digest()
                 require(digest not in hashes.values()
                         and digest.hex() not in {n["token_sha256"] for n in node_policy.values()}, "INVALID_SERVER_CONFIG")

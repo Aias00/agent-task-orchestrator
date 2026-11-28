@@ -25,7 +25,7 @@
 | `ato/workflows/spec.py` | 规范、依赖检查、权限约束、显式 timeout、冻结摘要 |
 | `store.py` | 独立 SQLite v1、事务化整份节点状态、稳定 task ID、提交去重、STOP epoch、OS lease |
 | `engine.py` | 容量准入、对账、依赖就绪、状态汇总、停止恢复、失效传播、人工验收 |
-| `backend.py` | `ExecutionBackend` 契约、本机 Store/单 worker executor 适配、精确通过证据核对 |
+| `backend.py` | `LocalBackend` 本机 Store/单 worker executor 适配、精确通过证据核对（未使用的 Protocol 声明已移除） |
 | `runner.py` | 同 run 单次启动锁/标记、PID 身份、父 STOP 检查、无生成 worker 的最终验证 |
 | `products.py` | 独立输入集成工作树、祖先去重、保留冲突、精确快照与 Git refs |
 | `daemon.py` | 本机唯一 driver、循环调度、提交/控制唤醒、服务和 Observer 重启恢复 |

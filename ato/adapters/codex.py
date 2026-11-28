@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
+    prepare_runtime, record_worker_output,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
     record_review_output, review_environment, has_secret, run_bounded_subprocess, safe_review_detail, secret_values, validate_worker_result,
 )
@@ -70,8 +71,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     if not exe:
         return WorkerResult(status="blocked", summary="codex CLI is not installed",
                             blocker="EXECUTABLE_UNAVAILABLE", next_step="Install codex CLI and resume.")
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     schema_path = req.runtime_dir / "worker-schema.json"
     output_path = req.runtime_dir / "worker-result.json"
     schema_path.write_text(json.dumps(WORKER_RESULT_SCHEMA), encoding="utf-8")
@@ -81,8 +81,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         argv, cwd=req.worktree, env=_clean_env(req.runtime_dir),
         prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
     )
-    (req.runtime_dir / "stdout.jsonl").write_bytes(stdout)
-    (req.runtime_dir / "stderr.log").write_bytes(stderr)
+    record_worker_output(req, stdout, stderr)
     if code in ("STOPPED", "TIMEOUT"):
         return WorkerResult(status="blocked", summary=f"codex worker {code.lower()}", blocker=code, raw_exit=rc)
     if b"not logged in" in stderr.lower():
@@ -105,8 +104,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     exe = config.resolve_executable("codex")
     if not exe:
         return ReviewResult(ok=False, code="EXECUTABLE_UNAVAILABLE")
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     schema_path = req.runtime_dir / "review-schema.json"
     output_path = req.runtime_dir / "review-output.json"
     response = req.review_phase == "response"

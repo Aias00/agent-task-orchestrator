@@ -81,6 +81,20 @@ def _checks_next_step(task_id: str, checks: list[dict]) -> str:
     return f"{issues}, then run `ato project recheck {task_id}`."
 
 
+def _guardrail_diff(task: dict, spec: dict) -> tuple[dict, list]:
+    diff = product.collect_diff(task)
+    return diff, product.check_guardrails(task, spec, diff=diff)
+
+
+def _check_product(store: Store, task: dict, spec: dict, run_id: str, diff: dict, *,
+                   attempt: int, stop_check, on_child, **check_options) -> tuple[list[dict], bool, dict]:
+    rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child, **check_options)
+    if stop_check():
+        raise TaskError("STOPPED", task["id"])
+    store.save_checks(task["id"], run_id, rows, attempt=attempt, passed=passed)
+    return rows, passed, product.build_product(task, rows, diff_data=diff)
+
+
 def _is_run_live(run: dict | None) -> bool:
     if not run or run["phase"] == "settled":
         return False
@@ -448,8 +462,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             # Worker completion is only a claim; guardrails and host checks remain independent.
             task = store.get_task(task_id)
             store.update_task(task_id, stage=stage(stage_id="verify", step_id="checks"))
-            diff_data = product.collect_diff(task)
-            violations = product.check_guardrails(task, spec, diff=diff_data)
+            diff_data, violations = _guardrail_diff(task, spec)
             if violations:
                 verification_failures += 1
                 category = "verification_repair"
@@ -466,12 +479,9 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 continue
             phase_passed("guardrail")
 
-            check_rows, checks_passed = product.run_checks(task, spec, stop_check=stop_requested, on_child=on_child,
-                                                          timeout_per_cmd=check_timeout_seconds)
-            if stop_requested():
-                raise TaskError("STOPPED", task_id)
-            store.save_checks(task_id, run_id, check_rows, attempt=turn, passed=checks_passed)
-            prod = product.build_product(task, check_rows, diff_data=diff_data)
+            check_rows, checks_passed, prod = _check_product(
+                store, task, spec, run_id, diff_data, attempt=turn, stop_check=stop_requested,
+                on_child=on_child, timeout_per_cmd=check_timeout_seconds)
             if not checks_passed:
                 verification_failures += 1
                 category = "verification_repair"
@@ -748,22 +758,18 @@ def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_
         return task_status_view(store, task_id)
 
     prod = task["product"]
-    diff_data = product.collect_diff(task)
-    violations = product.check_guardrails(task, spec, diff=diff_data)
+    diff_data, violations = _guardrail_diff(task, spec)
     if violations:
         if not finish("GUARDRAIL_VIOLATION", f"Inspect violations with `ato project diff {task_id} --stat`."):
             return stopped()
         return task_status_view(store, task_id)
     try:
-        check_rows, passed = product.run_checks(task, spec, stop_check=stop_requested, on_child=on_child)
+        check_rows, passed, prod = _check_product(
+            store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child)
     except TaskError as exc:
         if exc.code != "STOPPED":
             raise
         return stopped()
-    if stop_requested():
-        return stopped()
-    store.save_checks(task_id, run_id, check_rows, attempt=1, passed=passed)
-    prod = product.build_product(task, check_rows, diff_data=diff_data)
     if not passed:
         if not finish("CHECKS_FAILED", _checks_next_step(task_id, check_rows),
                       notice=_failure_notice(task, run_id, "CHECKS_FAILED")):

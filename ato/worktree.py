@@ -1,7 +1,6 @@
 """Isolated Git worktree lifecycle, branch retention, and mutation tripwire."""
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import shutil
