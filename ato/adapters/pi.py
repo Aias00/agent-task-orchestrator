@@ -8,6 +8,7 @@ import sys
 
 from ato import config
 from ato.adapters.base import (
+    prepare_runtime, record_worker_output,
     SANDBOX_EXEC,
     WorkerRequest,
     WorkerResult,
@@ -72,8 +73,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
             blocker="UNSUPPORTED_CAPABILITY",
         )
 
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     profile = req.runtime_dir / "sandbox.sb"
     profile.write_text(
         worker_sandbox_profile(
@@ -135,8 +135,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         timeout=req.timeout_seconds,
         stop_check=req.stop_check, on_child=req.on_child,
     )
-    (req.runtime_dir / "stdout.jsonl").write_bytes(stdout)
-    (req.runtime_dir / "stderr.log").write_bytes(stderr)
+    record_worker_output(req, stdout, stderr)
     if code in ("STOPPED", "TIMEOUT"):
         return WorkerResult(status="blocked", summary=f"pi worker {code.lower()}", blocker=code, raw_exit=rc)
     if b"No API key found" in stderr:

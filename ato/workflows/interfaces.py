@@ -9,7 +9,7 @@ from ato.spec import TaskError, canonical_json, require, result_envelope
 from ato.server.spec_schema import ALIAS, array, integer, schema, task_spec_schema, text
 from ato.workflows import daemon
 from ato.workflows.engine import Engine
-from ato.workflows.spec import FINAL, digest, normalize
+from ato.workflows.spec import digest, normalize
 
 WF = {"type": "string", "pattern": "^workflow-[0-9a-f]{32}$"}
 NODE = {"type": "string", "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,127}|__final__)$"}

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import fcntl
-import logging
 import os
 import threading
 
@@ -13,27 +12,16 @@ from ato.cluster.node import NodeService
 from ato.cluster.scheduler import Scheduler
 from ato.cluster.service import ClusterService
 from ato.cluster.store import ClusterStore
+from ato.server.entrypoints import listener as serve_listener, quiet_logs as quiet_transport_logs
 from ato.spec import TaskError, read_regular_file, require, strict_json
 
 
 def quiet_logs():
-    for name in ("mcp", "httpx", "httpx2", "httpcore", "psycopg"):
-        logger = logging.getLogger(name)
-        logger.handlers = [logging.NullHandler()]
-        logger.propagate = False
-        logger.setLevel(logging.CRITICAL)
+    quiet_transport_logs("psycopg")
 
 
 def listener(app, args):
-    import uvicorn
-    port = getattr(args, "port", "8765")
-    require(isinstance(port, str) and 1 <= len(port) <= 5 and port.isascii() and port.isdecimal()
-            and 1 <= int(port) <= 65535, "USAGE")
-    cert, key = getattr(args, "tls_cert", None), getattr(args, "tls_key", None)
-    require(bool(cert) == bool(key), "USAGE")
-    uvicorn.run(app, host=getattr(args, "host", "127.0.0.1"), port=int(port),
-                ssl_certfile=cert, ssl_keyfile=key, proxy_headers=False, access_log=False,
-                log_level="critical", limit_concurrency=64, timeout_keep_alive=5)
+    serve_listener(app, args, tls=True)
 
 
 def node_app(service):

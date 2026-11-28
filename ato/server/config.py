@@ -16,6 +16,32 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _TOKEN_ENV = re.compile(r"ATO_SERVER_TOKEN_[A-Z0-9_]+\Z")
 
 
+def token_secret(env: str, pattern: re.Pattern) -> str:
+    require(isinstance(env, str) and pattern.fullmatch(env) is not None, "INVALID_SERVER_CONFIG")
+    value = os.environ.get(env, "")
+    require(32 <= len(value) <= 4096 and value.isascii() and all(33 <= ord(c) <= 126 for c in value),
+            "INVALID_SERVER_CONFIG")
+    return value
+
+
+def boundary(raw):
+    hosts = raw.get("allowed_hosts", ["127.0.0.1:8765", "localhost:8765"])
+    origins = raw.get("allowed_origins", [])
+    require(isinstance(hosts, list) and bool(hosts) and isinstance(origins, list), "INVALID_SERVER_CONFIG")
+    for host in hosts:
+        require(isinstance(host, str) and bool(host) and host == host.lower()
+                and re.fullmatch(r"[a-z0-9.\-\[\]:]+", host) is not None, "INVALID_SERVER_CONFIG")
+    for origin in origins:
+        require(isinstance(origin, str), "INVALID_SERVER_CONFIG")
+        parsed = urlsplit(origin)
+        require(parsed.scheme in {"http", "https"} and parsed.netloc in hosts
+                and not parsed.path and not parsed.query and not parsed.fragment
+                and not parsed.username and not parsed.password, "INVALID_SERVER_CONFIG")
+    limit = raw.get("max_body_bytes", 1024 * 1024)
+    require(type(limit) is int and 1024 <= limit <= 4 * 1024 * 1024, "INVALID_SERVER_CONFIG")
+    return frozenset(hosts), frozenset(origins), limit
+
+
 @dataclass(frozen=True)
 class Principal:
     name: str
@@ -52,10 +78,7 @@ class ServerConfig:
                 require(_NAME.fullmatch(name) is not None and isinstance(entry, dict)
                         and set(entry) == {"token_env", "repositories", "scopes"}, "INVALID_SERVER_CONFIG")
                 env = entry["token_env"]
-                require(isinstance(env, str) and _TOKEN_ENV.fullmatch(env) is not None, "INVALID_SERVER_CONFIG")
-                secret = os.environ.get(env, "")
-                require(32 <= len(secret) <= 4096 and secret.isascii()
-                        and all(33 <= ord(c) <= 126 for c in secret), "INVALID_SERVER_CONFIG")
+                secret = token_secret(env, _TOKEN_ENV)
                 require(isinstance(entry["repositories"], list) and isinstance(entry["scopes"], list),
                         "INVALID_SERVER_CONFIG")
                 aliases, scopes = frozenset(entry["repositories"]), frozenset(entry["scopes"])
@@ -68,20 +91,7 @@ class ServerConfig:
                 principals[name] = Principal(name, aliases, scopes)
                 hashes[name] = digest
                 envs.add(env)
-            hosts = raw.get("allowed_hosts", ["127.0.0.1:8765", "localhost:8765"])
-            origins = raw.get("allowed_origins", [])
-            require(isinstance(hosts, list) and bool(hosts) and isinstance(origins, list), "INVALID_SERVER_CONFIG")
-            for host in hosts:
-                require(isinstance(host, str) and bool(host) and host == host.lower()
-                        and re.fullmatch(r"[a-z0-9.\-\[\]:]+", host) is not None, "INVALID_SERVER_CONFIG")
-            for origin in origins:
-                require(isinstance(origin, str), "INVALID_SERVER_CONFIG")
-                parsed = urlsplit(origin)
-                require(parsed.scheme in {"http", "https"} and parsed.netloc in hosts
-                        and not parsed.path and not parsed.query and not parsed.fragment
-                        and not parsed.username and not parsed.password, "INVALID_SERVER_CONFIG")
-            limit = raw.get("max_body_bytes", 1024 * 1024)
-            require(type(limit) is int and 1024 <= limit <= 4 * 1024 * 1024, "INVALID_SERVER_CONFIG")
+            hosts, origins, limit = boundary(raw)
             local = raw.get("stdio_principal")
             require(local is None or local in principals, "INVALID_SERVER_CONFIG")
             return cls(MappingProxyType(repos), MappingProxyType(principals), MappingProxyType(hashes),

@@ -10,9 +10,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from ato import config, executor, observer, watchdog
+from ato import config, executor, observer, product, watchdog
 from ato.adapters.base import ReviewResult, WorkerResult
-from ato.spec import TaskError
+from ato.spec import TaskError, canonical_json, sha256_bytes
 from ato.store import SCHEMA_VERSION, Store
 from test_core_and_store import init_repo, make_spec
 from test_execution_and_cli import run_cli
@@ -75,13 +75,117 @@ class VerificationSettlementTests(unittest.TestCase):
         return self.cli("run", "--repo", str(self.repo), "--spec", str(self.spec), "--foreground",
                         worker=worker, review=review)
 
+    def test_run_and_recheck_keep_guardrails_checks_receipts_product_order(self):
+        self.configure()
+        steps, diffs = [], []
+        collect, guard, checks, save, build = (product.collect_diff, product.check_guardrails,
+                                             product.run_checks, self.store.save_checks, product.build_product)
+
+        def collect_diff(*args, **kwargs):
+            steps.append("diff")
+            result = collect(*args, **kwargs)
+            diffs.append(result)
+            return result
+
+        def guardrails(*args, **kwargs):
+            steps.append("guardrails")
+            self.assertIs(kwargs["diff"], diffs[-1])
+            return guard(*args, **kwargs)
+
+        def run_checks(*args, **kwargs):
+            steps.append("checks")
+            self.assertFalse(kwargs["stop_check"]())
+            if len(diffs) == 1:
+                self.assertEqual(kwargs["timeout_per_cmd"], 300)
+            else:
+                self.assertNotIn("timeout_per_cmd", kwargs)  # Recheck retains product's default.
+            return checks(*args, **kwargs)
+
+        def save_checks(*args, **kwargs):
+            steps.append("receipts")
+            self.assertEqual(kwargs["attempt"], 1)
+            return save(*args, **kwargs)
+
+        def build_product(*args, **kwargs):
+            steps.append("product")
+            self.assertIs(kwargs["diff_data"], diffs[-1])
+            return build(*args, **kwargs)
+
+        with patch("ato.executor.product.collect_diff", side_effect=collect_diff), \
+                patch("ato.executor.product.check_guardrails", side_effect=guardrails), \
+                patch("ato.executor.product.run_checks", side_effect=run_checks), \
+                patch.object(self.store, "save_checks", side_effect=save_checks), \
+                patch("ato.executor.product.build_product", side_effect=build_product):
+            initial = self.submit()
+            self.assertEqual(initial["status"], "completed")
+            tid = initial["task_id"]
+            self.assertEqual(steps, ["diff", "guardrails", "checks", "receipts", "product"])
+            steps.clear()
+            rechecked = self.cli("project", "recheck", tid, "--checks-only")
+            self.assertEqual(rechecked["status"], "completed")
+            self.assertEqual(steps, ["diff", "guardrails", "checks", "receipts", "product"])
+        self.assertEqual(len(diffs), 2)
+        self.assertIsNot(diffs[0], diffs[1])  # Each round collects current worktree facts.
+        for view in (initial, rechecked):
+            rows = self.store.latest_checks(tid, view["execution"]["run_id"])
+            self.assertTrue(rows)
+            self.assertEqual(view["product"]["checks_sha256"],
+                             sha256_bytes(canonical_json([r["receipt_id"] for r in rows])))
+
+    def test_guardrail_violation_blocks_both_paths_before_checks_or_product(self):
+        self.configure()
+        raw = json.loads(self.spec.read_text())
+        raw["guardrails"] = {"protected_paths": ["app.py"]}
+        self.spec.write_text(json.dumps(raw))
+
+        def worker(req):
+            (req.worktree / "app.py").write_text("# forbidden edit\n")
+            return complete(req)
+
+        with patch("ato.executor.product.run_checks", side_effect=AssertionError("Guardrail must run first")) as checks, \
+                patch("ato.executor.product.build_product", side_effect=AssertionError("No violating product")) as build:
+            initial = self.submit(worker=worker)
+            rechecked = self.cli("project", "recheck", initial["task_id"])
+            for view in (initial, rechecked):
+                self.assertEqual((view["status"], view["reason"]), ("blocked", "GUARDRAIL_VIOLATION"))
+                self.assertIsNone(view["product"])
+                self.assertEqual(view["checks"], [])
+            checks.assert_not_called()
+            build.assert_not_called()
+
+    def test_stop_during_checks_prevents_receipts_and_product_in_both_paths(self):
+        self.configure()
+
+        def stop_during_checks(task, spec, **kwargs):
+            self.store.update_task(task["id"], stop_requested=True)
+            return [], True
+
+        with patch("ato.executor.product.run_checks", side_effect=stop_during_checks), \
+                patch.object(self.store, "save_checks", side_effect=AssertionError("No receipts after STOP")) as save, \
+                patch("ato.executor.product.build_product", side_effect=AssertionError("No product after STOP")) as build:
+            initial = self.submit()
+            rechecked = self.cli("project", "recheck", initial["task_id"])
+            for view in (initial, rechecked):
+                self.assertEqual((view["status"], view["reason"]), ("stopped", "STOPPED"))
+                self.assertEqual(view["run_history"][-1]["outcome"], "stopped")
+                self.assertIsNone(view["product"])
+            save.assert_not_called()
+            build.assert_not_called()
+
     def test_frozen_check_rounds_failed_recheck_and_recovery(self):
         self.configure(attempts=2, criteria=[
             ("artifact", [["true"], ["test", "-f", "artifact"]]),
             ("gate", [self.gate_command()]),
         ])
-        config.save_settings({"advisory_checks": True})
-        self.assertTrue(self.cli("system", "status")["advisory_checks"])
+        self.assertNotIn("advisory_checks", config.load_settings())
+        self.assertNotIn("time_policy", config.load_settings())
+        config.save_settings({"advisory_checks": True, "time_policy": "advisory", "notifications_enabled": False})
+        self.assertTrue(config.load_settings()["advisory_checks"])  # Existing files remain readable.
+        self.assertFalse(config.load_settings()["notifications_enabled"])
+        system = self.cli("system", "status")
+        self.assertNotIn("advisory_checks", system)
+        self.assertNotIn("time_policy", system)
+        config.save_settings({"advisory_checks": True, "time_policy": "advisory"})
         frozen_bytes = self.spec.read_bytes()
         turns = []
 

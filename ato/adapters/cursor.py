@@ -8,6 +8,7 @@ import re
 
 from ato import config
 from ato.adapters.base import (
+    prepare_runtime,
     SANDBOX_EXEC, WorkerRequest, WorkerResult, has_secret, readonly_sandbox_profile,
     run_bounded_subprocess, secret_values, validate_worker_result, worker_sandbox_profile,
 )
@@ -107,8 +108,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Cursor arguments contain a secret",
                             blocker="SECRET_IN_ARGUMENTS")
 
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     native = (Path.home() / ".cursor",)
     if req.sandbox == "read-only":
         policy = readonly_sandbox_profile(req.runtime_dir, req.worktree, writable_native=native)

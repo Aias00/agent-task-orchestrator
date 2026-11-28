@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from ato.spec import TaskError, require, require_id, sha256_bytes
+from ato.projections import inbox_row
 from ato.store import Store
 
 
@@ -30,18 +31,7 @@ def ask_question(store: Store, task_id: str, *, kind: str, question: str, reason
 
 def list_inbox(store: Store) -> dict:
     rows = store.list_questions(state="open")
-    items = [
-        {
-            "request_id": r["id"],
-            "task_id": r["task_id"],
-            "kind": r["kind"],
-            "question": r["question"],
-            "reason": r["reason"],
-            "continuation": r["continuation"],
-            "created_at": r["created_at"],
-        }
-        for r in rows
-    ]
+    items = [inbox_row(row, task_id=row["task_id"]) for row in rows]
     return {"requests": items, "count": len(items)}
 
 

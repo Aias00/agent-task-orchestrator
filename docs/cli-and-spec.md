@@ -195,8 +195,10 @@ Historical advisory completions appear as `blocked` with
 `legacy_advisory_completion: true` while retaining their recorded Run outcomes
 and delivery history. Any previously recorded manual receipt is visible under
 `legacy_acceptance`. With the worktree present, recheck or resume to recover.
-`ato system status` still exposes the legacy `advisory_checks` setting for
-compatibility. New check failures block regardless of this setting.
+`time_policy` and `advisory_checks` are retired: they are no longer defaults or
+fields in `ato system status`. Existing settings files may still contain these
+keys; loading them remains supported, but neither key affects execution.
+Independent check failures block completion regardless of old settings.
 
 ## Querying an AGY-origin task
 

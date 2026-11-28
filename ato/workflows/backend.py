@@ -1,4 +1,4 @@
-"""Execution backend contract and the local adapter to the existing task executor.
+"""Local backend adapter to the existing task executor.
 
 Remote adapters must preserve stable task IDs, idempotent run admission, explicit
 unknown outcomes and exact content-addressed products. Never select local as fallback.
@@ -7,27 +7,15 @@ from __future__ import annotations
 
 import os
 import json
-from pathlib import Path
 import subprocess
 import sys
 import time
-from typing import Protocol
 
 from ato import config, executor, joint_review, process, product, worktree
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.workflows import products
 from ato.workflows.spec import FINAL, task_spec
 from ato.workflows.store import stable_task_id
-
-
-class ExecutionBackend(Protocol):
-    def prepare(self, workflow: dict, name: str) -> dict: ...
-    def submit(self, workflow: dict, name: str) -> str: ...
-    def query(self, workflow: dict, name: str) -> dict: ...
-    def stop(self, task_id: str) -> None: ...
-    def resume(self, workflow: dict, name: str) -> str: ...
-    def artifact(self, task_id: str) -> dict: ...
-    def evidence(self, task_id: str) -> dict: ...
 
 
 def execution_environment(source=None):

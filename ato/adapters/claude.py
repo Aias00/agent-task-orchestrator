@@ -8,6 +8,7 @@ import uuid
 
 from ato import config
 from ato.adapters.base import (
+    prepare_runtime, record_worker_output,
     SANDBOX_EXEC, ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
     record_review_output, review_environment, has_secret, readonly_sandbox_profile, run_bounded_subprocess, safe_review_detail, secret_values,
     validate_worker_result, worker_sandbox_profile,
@@ -43,8 +44,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     if not SANDBOX_EXEC.is_file():
         return WorkerResult(status="blocked", summary="macOS sandbox-exec unavailable", blocker="UNSUPPORTED_CAPABILITY")
 
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     profile = req.runtime_dir / "sandbox.sb"
     profile.write_text(
         worker_sandbox_profile(req.worktree, req.runtime_dir, req.sandbox, writable_native=_claude_writable_native()),
@@ -69,8 +69,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     rc, stdout, stderr, code = run_bounded_subprocess(
         argv, cwd=req.worktree, env=env, prompt=prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
     )
-    (req.runtime_dir / "stdout.jsonl").write_bytes(stdout)
-    (req.runtime_dir / "stderr.log").write_bytes(stderr)
+    record_worker_output(req, stdout, stderr)
     if code in ("STOPPED", "TIMEOUT"):
         return WorkerResult(status="blocked", summary=f"claude worker {code.lower()}", blocker=code, raw_exit=rc)
     terminal, output = _decode_stream(stdout)
@@ -100,8 +99,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     if req.session_mode == "require_resume":
         return ReviewResult(ok=False, code="RESUME_NOT_QUALIFIED")
 
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     profile = req.runtime_dir / "review.sb"
     profile.write_text(
         readonly_sandbox_profile(req.runtime_dir, req.worktree, writable_native=_claude_writable_native()),

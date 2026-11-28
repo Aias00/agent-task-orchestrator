@@ -15,6 +15,7 @@ from ato.spec import (
     TaskError, normalize_repository, normalize_spec, _normalize_reviewer,
     read_regular_file, require, require_id, result_envelope,
 )
+from ato.projections import diff_metadata, task_summary
 from ato.store import Store
 
 
@@ -183,9 +184,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         tasks = st.list_tasks(repo_key=repo_key)
         return {
             "tasks": [
-                {"task_id": t["id"], "repo": t["repo_root"],
-                 "status": "blocked" if t["legacy_advisory_completion"] else t["status"],
-                 "reason": t["reason"], "updated_at": t["updated_at"],
+                {**task_summary(t, repo=t["repo_root"]),
                  **({"legacy_advisory_completion": True} if t["legacy_advisory_completion"] else {})}
                 for t in tasks
             ]
@@ -216,11 +215,8 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             task = st.get_task(args.task_id)
             diff = product.collect_diff(task, include_patch=not getattr(args, "stat", False))
             return {
-                "task_id": task["id"],
+                **diff_metadata(task),
                 "status": "blocked" if task["legacy_advisory_completion"] else task["status"],
-                "base": task["base_commit"],
-                "branch": task["branch"],
-                "worktree_state": task["worktree_state"],
                 **diff,
             }
         if sub == "reviews":
@@ -289,13 +285,10 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
 
     if op == "system":
         if sub == "status":
-            settings = config.load_settings()
             return {
                 "schema_version": 2,
                 "version": __version__,
                 "state_dir": str(config.state_dir()),
-                "time_policy": settings.get("time_policy", "advisory"),
-                "advisory_checks": bool(settings.get("advisory_checks", True)),
                 "observer": observer.observer_status(),
                 "notifications": st.notification_counts(),
             }

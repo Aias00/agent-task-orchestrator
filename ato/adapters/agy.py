@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
+    prepare_runtime,
     SANDBOX_EXEC, ReviewRequest, ReviewResult,
     record_review_output, review_environment, has_secret, readonly_sandbox_profile, run_bounded_subprocess, safe_review_detail, secret_values,
 )
@@ -20,8 +21,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     if not SANDBOX_EXEC.is_file():
         return ReviewResult(ok=False, code="UNSUPPORTED_CAPABILITY")
 
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
+    prepare_runtime(req.runtime_dir)
     schema_path = req.runtime_dir / "review-schema.json"
     schema_path.write_text(json.dumps(REVIEW_VERDICT_SCHEMA), encoding="utf-8")
 

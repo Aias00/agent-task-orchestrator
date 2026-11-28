@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
-import json
 
 from ato.cluster import SCHEMA_VERSION
 from ato.spec import TaskError, canonical_json, new_id, require

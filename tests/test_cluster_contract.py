@@ -1,4 +1,5 @@
 """Offline cluster contract tests. Written for later execution; no live state/providers."""
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,50 @@ class ClusterContractTests(unittest.TestCase):
             with self.assertRaises(TaskError):
                 endpoint(value)
         self.assertEqual(endpoint("http://node.invalid", True), "http://node.invalid")
+
+    def test_shared_boundaries_keep_cluster_config_errors(self):
+        original = deepcopy(self.raw)
+        for change in ({"allowed_hosts": []}, {"allowed_hosts": ["UPPER"]},
+                       {"allowed_origins": ["https://localhost:8765/"]},
+                       {"allowed_origins": ["https://user:pass@localhost:8765"]},
+                       {"allowed_origins": [12]}, {"allowed_origins": [{}]},
+                       {"max_body_bytes": True},
+                       {"max_body_bytes": 1023}, {"max_body_bytes": 4194305}):
+            with self.subTest(change=change):
+                self.raw = {**original, **change}
+                with self.assertRaises(TaskError) as caught:
+                    self.load()
+                self.assertEqual(caught.exception.code, "INVALID_SERVER_CONFIG")
+        self.raw = {**original, "allowed_hosts": ["localhost:8765"],
+                    "allowed_origins": ["https://localhost:8765"], "max_body_bytes": 1024}
+        cfg = self.load()
+        self.assertEqual(cfg.allowed_origins, frozenset({"https://localhost:8765"}))
+        self.assertEqual(cfg.max_body_bytes, 1024)
+    def test_shared_token_validation_keeps_all_duplicate_and_namespace_checks(self):
+        for variable in ("ATO_CLUSTER_NODE_TOKEN", "ATO_SERVER_TOKEN_BOT"):
+            for value in ("short", "x" * 4097, "x" * 31 + " ", "x" * 31 + "é", "x" * 31 + "\n"):
+                with self.subTest(variable=variable, value_length=len(value)), patch.dict(os.environ, {variable: value}):
+                    with self.assertRaises(TaskError) as caught:
+                        self.load()
+                    self.assertEqual(caught.exception.code, "INVALID_SERVER_CONFIG")
+        original = deepcopy(self.raw)
+        for duplicate in ("node", "principal", "cross_role"):
+            with self.subTest(duplicate=duplicate):
+                self.raw = deepcopy(original)
+                if duplicate == "node":
+                    self.raw["nodes"]["node-b"] = deepcopy(self.raw["nodes"]["node-a"])
+                elif duplicate == "principal":
+                    self.raw["principals"]["bot-copy"] = deepcopy(self.raw["principals"]["bot"])
+                with patch.dict(os.environ, {"ATO_SERVER_TOKEN_BOT": os.environ["ATO_CLUSTER_NODE_TOKEN"]}
+                                if duplicate == "cross_role" else {}):
+                    with self.assertRaises(TaskError) as caught:
+                        self.load()
+                    self.assertEqual(caught.exception.code, "INVALID_SERVER_CONFIG")
+        self.raw = deepcopy(original)
+        self.raw["nodes"]["node-a"]["token_env"] = "ATO_SERVER_TOKEN_BOT"
+        with self.assertRaises(TaskError) as caught:
+            self.load()
+        self.assertEqual(caught.exception.code, "INVALID_SERVER_CONFIG")
 
     def test_cluster_schema_requires_node_and_fixed_commit_without_changing_local(self):
         self.assertNotIn("node", OPERATIONS["submit"][1]["properties"])

@@ -88,7 +88,7 @@ ato system observer-start
 ato system status
 ```
 
-## Optional distributed control plane (implementation awaiting tests)
+## Optional distributed control plane
 
 The default local SQLite mode remains unchanged. The optional `.[cluster]` extra
 adds a shared PostgreSQL authority, multiple independent task-lease schedulers,
@@ -102,8 +102,11 @@ requires a full fixed base commit. Cluster CLI, REST and MCP share task IDs,
 request idempotency, STOP/resume, human authority, review evidence and verifiable
 patch export. See the [implementation and limitations](docs/distributed-control-implementation.md)
 and [two-controller/two-node deployment templates](examples/cluster/README.md).
-This addition has not been run, deployed or provider-qualified; tests await an
-explicit user instruction.
+The [combined validation report](docs/combined-validation.md) records isolated
+PostgreSQL, synthetic-node and REST/MCP coverage of the merged implementation.
+It does not qualify real providers, multiple physical hosts, TLS deployment or
+PostgreSQL HA. The subsequent [code slimming changes](docs/code-slimming.md)
+remain untested pending separate authorization.
 
 ## Remote coordinator entrypoints
 
@@ -176,5 +179,7 @@ independent worktrees, exact dependency products, retained merge conflicts and
 final checks/review/manual acceptance. CLI, REST and MCP use the same workflow
 engine. See the [implementation and command reference](docs/multi-worker-implementation.md)
 and [three-branch join example](examples/workflow-spec.json).
-This first implementation has only been statically reviewed; execution validation
-awaits explicit authorization. Remote workflow backends are not connected.
+The [combined validation report](docs/combined-validation.md) records isolated
+local workflow and transport coverage of the merged implementation; it is not
+validation of later changes. The [code slimming changes](docs/code-slimming.md)
+remain untested. Remote workflow backends are not connected.
