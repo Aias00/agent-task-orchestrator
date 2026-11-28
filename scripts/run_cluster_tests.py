@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Opt-in synthetic PostgreSQL/SDK suite. Creates ONLY a private temporary database.
+
+Run only after explicit test authorization. This launcher never accepts a DSN,
+uses no containers/external services, and refuses inherited PostgreSQL settings.
+"""
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    if sys.version_info < (3, 12) or len(sys.argv) != 1:
+        print("Usage: python3.12 scripts/run_cluster_tests.py (requires PostgreSQL initdb/pg_ctl and .[cluster])")
+        return 2
+    commands = {name: shutil.which(name) for name in ("initdb", "pg_ctl", "createdb")}
+    if not all(commands.values()):
+        print("Install local PostgreSQL tools before explicitly authorizing this suite; no automatic installation.")
+        return 2
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+    import mcp
+    import httpx2
+    import starlette
+    with tempfile.TemporaryDirectory(prefix="ato-pg-", dir="/tmp") as folder:
+        root = Path(folder).resolve()
+        root.chmod(0o700)
+        (root / "isolated-cluster-test").write_text("ephemeral synthetic database only\n")
+        data = root / "data"
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root), "LC_ALL": "C",
+               "ATO_HOME": str(root / "ato"), "CODEX_HOME": str(root / "codex")}
+        # PostgreSQL listens only on a private Unix socket; this port identifies the socket name.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        def run(argv):
+            return subprocess.run(argv, env=env, check=True, capture_output=True, timeout=60)
+        run([commands["initdb"], "-D", str(data), "-A", "trust", "-U", "ato_test", "--no-locale"])
+        started = False
+        try:
+            run([commands["pg_ctl"], "-D", str(data), "-l", str(root / "postgres.log"), "-w", "-o",
+                 f"-h '' -k {root} -p {port} -c max_connections=30", "start"])
+            started = True
+            run([commands["createdb"], "-h", str(root), "-p", str(port), "-U", "ato_test", "ato_synthetic"])
+            dsn = make_conninfo(host=str(root), port=port, user="ato_test", dbname="ato_synthetic")
+            os.environ.clear()
+            os.environ.update(env, ATO_ISOLATED_TEST_DSN=dsn, ATO_ISOLATED_TEST_ROOT=str(root))
+            sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "tests" / "cluster")]
+            suite = unittest.TestLoader().discover(str(ROOT / "tests" / "cluster"), pattern="test_*.py")
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            return 0 if result.wasSuccessful() and result.testsRun and not result.skipped else 1
+        finally:
+            if started:
+                run([commands["pg_ctl"], "-D", str(data), "-w", "-m", "immediate", "stop"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

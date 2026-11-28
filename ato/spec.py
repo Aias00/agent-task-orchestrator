@@ -36,6 +36,14 @@ ERRORS: dict[int, dict[str, str]] = {
         "AUTH_REQUIRED": "A valid bearer credential is required.",
     },
     4: {
+        "CLUSTER_SCHEMA_MISMATCH": "Initialize or migrate the cluster schema explicitly with the matching release.",
+        "CLUSTER_UNAVAILABLE": "Shared authority is unavailable; new dispatch is closed.",
+        "LEASE_LOST": "The task lease or fencing epoch is no longer valid.",
+        "NODE_UNAVAILABLE": "The configured execution node is unavailable; execution may continue.",
+        "NODE_IDENTITY_MISMATCH": "The response does not match the configured cluster and node identity.",
+        "NODE_CAPACITY": "The selected node has no verified free capacity.",
+        "BASE_COMMIT_UNAVAILABLE": "The fixed base commit is not available in the node repository.",
+        "ARTIFACT_TOO_LARGE": "The complete artifact exceeds the export limit.",
         "BUSY": "The record is busy or its state changed concurrently.",
         "NOT_RESUMABLE": "The task cannot resume.",
         "STOPPED": "The run was stopped.",
@@ -166,7 +174,7 @@ def require_id(value: object, kind: str) -> str:
 
 
 def new_id(kind: str) -> str:
-    require(kind in ("task", "run", "request", "notice", "alert"), "INVALID_ID")
+    require(kind in ("task", "run", "request", "notice", "alert", "command", "controller", "node"), "INVALID_ID")
     return f"{kind}-{uuid.uuid4().hex}"
 
 

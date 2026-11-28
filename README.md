@@ -88,6 +88,23 @@ ato system observer-start
 ato system status
 ```
 
+## Optional distributed control plane (implementation awaiting tests)
+
+The default local SQLite mode remains unchanged. The optional `.[cluster]` extra
+adds a shared PostgreSQL authority, multiple independent task-lease schedulers,
+and explicitly selected HTTP(S) execution nodes. Each task's worker, host checks
+and all reviewers run on one node; controllers need no local repository mount.
+No Tailscale dependency is required.
+
+`ato cluster init/serve/mcp/scheduler` and `ato node serve` are separate launchers;
+`ato cluster submit --node NODE --repo ALIAS --spec FILE --request-id KEY --config FILE`
+requires a full fixed base commit. Cluster CLI, REST and MCP share task IDs,
+request idempotency, STOP/resume, human authority, review evidence and verifiable
+patch export. See the [implementation and limitations](docs/distributed-control-implementation.md)
+and [two-controller/two-node deployment templates](examples/cluster/README.md).
+This addition has not been run, deployed or provider-qualified; tests await an
+explicit user instruction.
+
 ## Remote coordinator entrypoints
 
 Optional HTTP REST (`/api/v1`) and official MCP Streamable HTTP (`/mcp`) share one

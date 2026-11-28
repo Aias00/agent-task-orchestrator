@@ -55,9 +55,10 @@ for _operation in ("validate", "submit"):
         "Validate previews effective settings without starting a worker; inspect timeout/source in receipts.")
 
 
-def validate_arguments(operation: str, arguments: dict) -> dict:
-    require(operation in OPERATIONS, "NOT_FOUND")
-    shape = OPERATIONS[operation][1]
+def validate_arguments(operation: str, arguments: dict, *, operations=None) -> dict:
+    operations = OPERATIONS if operations is None else operations
+    require(operation in operations, "NOT_FOUND")
+    shape = operations[operation][1]
     require(isinstance(arguments, dict) and set(shape["required"]) <= arguments.keys()
             <= shape["properties"].keys(), "USAGE")
     for key, value in arguments.items():

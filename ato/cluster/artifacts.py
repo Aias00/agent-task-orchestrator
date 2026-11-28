@@ -1,0 +1,113 @@
+"""Complete binary Git patch + manifest, bounded and addressed by content hash.
+
+A private temporary index prevents changes to the user's index or branch. No
+arbitrary path/download IDs are accepted. Export never commits, merges or pushes.
+"""
+from __future__ import annotations
+
+import base64
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+
+from ato import config, executor, worktree
+from ato.spec import canonical_json, require, sha256_bytes, strict_json
+
+MAX_ARTIFACT = 4 * 1024 * 1024
+CHUNK_BYTES = 192 * 1024
+
+
+class Artifacts:
+    def __init__(self, directory):
+        self.directory = config.ensure_private_dir(Path(directory))
+
+    def _dir(self, task_id):
+        from ato.spec import require_id
+        require_id(task_id, "task")
+        return config.ensure_private_dir(self.directory / task_id)
+
+    def export(self, store, task, logical):
+        with store._worktree_lease(task["id"]):
+            snapshot = executor.task_status_view(store, task["id"])
+            require(snapshot["execution"]["state"] == "idle" and snapshot["execution"]["verified"], "BUSY")
+            root = worktree.verify_worktree(task)
+            before = worktree.tree_fingerprint(root, ignored=worktree.shared_links_for(task))
+            env = worktree.checkout_env(root)
+            with tempfile.TemporaryDirectory(prefix="export-", dir=self.directory) as tmp:
+                env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
+                worktree.git_run(root, "read-tree", task["base_commit"], env=env)
+                excluded = [".codex/tasks", *sorted(worktree.shared_links_for(task))]
+                paths = [".", *[":(exclude,literal)" + p for p in excluded]]
+                worktree.git_run(root, "add", "-A", "--", *paths, env=env)
+                target_tree = worktree.git_text(root, "write-tree", env=env)
+                argv = worktree.git_argv(root, "diff", "--cached", "--binary", "--full-index", "--no-ext-diff",
+                                         "--no-textconv", "--no-renames", "--no-color", task["base_commit"], "--", *paths)
+                process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                timer = threading.Timer(30, process.kill)
+                timer.daemon = True
+                timer.start()
+                try:
+                    patch = process.stdout.read(MAX_ARTIFACT + 1)
+                    require(len(patch) <= MAX_ARTIFACT, "ARTIFACT_TOO_LARGE")
+                    require(process.wait(timeout=5) == 0, "BINDING_CHANGED")
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                    process.stdout.close()
+            require(worktree.tree_fingerprint(root, ignored=worktree.shared_links_for(task)) == before, "PRODUCT_CHANGED")
+            recorded_product = (task.get("product") or {}).get("product_id")
+            product_id = "product-" + before
+            manifest = {"format": "ato-git-patch-v1", "task_id": logical["task_id"], "node_id": logical["node_id"],
+                        "repo": logical["repo"], "local_task_id": task["id"], "base_commit": task["base_commit"],
+                        "source_commit": worktree.git_text(root, "rev-parse", "HEAD"),
+                        "target_tree": target_tree, "spec_sha256": logical["spec_sha256"],
+                        "product_id": product_id, "recorded_product_id": recorded_product,
+                        "recorded_product_matches": recorded_product == product_id,
+                        "fingerprint": before, "run_id": snapshot["execution"]["run_id"],
+                        "patch_sha256": sha256_bytes(patch), "patch_bytes": len(patch),
+                        "excluded": excluded, "acceptance": snapshot["acceptance"] if recorded_product == product_id
+                        else {"disposition": "not_recorded", "criteria": []}}
+            artifact_id = sha256_bytes(canonical_json(manifest))
+            directory = self._dir(logical["task_id"])
+            # Immutable, atomic files. A crash before manifest publication leaves no readable export.
+            for suffix, data in (("patch", patch), ("json", canonical_json(manifest))):
+                with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
+                    temp = Path(fh.name)
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(temp, directory / (artifact_id + "." + suffix))
+            directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+            return {"artifact_id": artifact_id, "manifest_sha256": artifact_id, "manifest": manifest,
+                    "chunk_bytes": CHUNK_BYTES}
+
+    def read(self, task_id, artifact_id, offset=0):
+        require(isinstance(artifact_id, str) and re.fullmatch(r"[0-9a-f]{64}", artifact_id), "USAGE")
+        require(type(offset) is int and 0 <= offset <= MAX_ARTIFACT, "USAGE")
+        directory = self._dir(task_id)
+        from ato.spec import read_regular_file
+        try:
+            manifest_bytes = read_regular_file(directory / (artifact_id + ".json"), limit=65536)[1]
+            require(sha256_bytes(manifest_bytes) == artifact_id, "INVALID_EVIDENCE")
+            manifest = strict_json(manifest_bytes)
+            patch = read_regular_file(directory / (artifact_id + ".patch"), limit=MAX_ARTIFACT)[1]
+        except OSError:
+            from ato.spec import TaskError
+            raise TaskError("NOT_FOUND") from None
+        require(manifest["task_id"] == task_id and manifest["patch_bytes"] == len(patch)
+                and manifest["patch_sha256"] == sha256_bytes(patch), "INVALID_EVIDENCE")
+        require(offset <= len(patch), "USAGE")
+        chunk = patch[offset:offset + CHUNK_BYTES]
+        end = offset + len(chunk)
+        return {"artifact_id": artifact_id, "offset": offset, "data_base64": base64.b64encode(chunk).decode(),
+                "chunk_sha256": sha256_bytes(chunk), "next_offset": end if end < len(patch) else None,
+                "manifest": manifest, "manifest_sha256": artifact_id}

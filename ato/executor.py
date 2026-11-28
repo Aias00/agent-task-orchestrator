@@ -158,7 +158,13 @@ def submit(store: Store, repo: str | Path, spec_file: str | Path, *,
 def submit_normalized(store: Store, norm: NormalizedSpec, *, foreground: bool = False,
                       worker_runner=None, reviewer_runner=None,
                       origin: tuple[str, str | None] | None = None,
-                      task_id: str | None = None, child_env: dict[str, str] | None = None) -> dict:
+                      task_id: str | None = None, child_env: dict[str, str] | None = None,
+                      on_prepared=None, run_kind: str = "initial", timeout_seconds: int | None = None) -> dict:
+    # A cluster task may have been stopped before it ever acquired a local worktree.
+    # Its first local preparation can still belong to a new logical resume attempt.
+    require(run_kind in {"initial", "resume"}, "USAGE")
+    require(timeout_seconds is None or (run_kind == "resume" and type(timeout_seconds) is int
+            and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS), "USAGE")
     task_id = task_id or new_id("task")
     origin_kind, origin_session = origin if origin is not None else config.detect_submission_origin()
     if origin_kind == "codex" and origin_session:
@@ -187,10 +193,16 @@ def submit_normalized(store: Store, norm: NormalizedSpec, *, foreground: bool = 
     )
     timeout = {"timeout_seconds": norm.document["worker_contract"]["timeout_seconds"],
                "timeout_source": norm.timeout_source}
-    run = store.create_run(task_id, "initial", **timeout)
-    store.append_event(task_id, "task_submitted", {"origin": origin_kind, "run_id": run["id"], **timeout},
+    if timeout_seconds is not None:
+        timeout = {"timeout_seconds": timeout_seconds, "timeout_source": "resume_override"}
+    run = store.create_run(task_id, run_kind, **timeout)
+    store.append_event(task_id, "task_submitted" if run_kind == "initial" else "task_resumed",
+                       {"origin": origin_kind, "run_id": run["id"], **timeout,
+                        **({"initial_preparation": True} if run_kind == "resume" else {})},
                        run_id=run["id"])
 
+    if on_prepared is not None:
+        on_prepared(run["id"])
     if foreground:
         execute_run(store, task_id, run["id"], worker_runner=worker_runner, reviewer_runner=reviewer_runner)
         return task_status_view(store, task_id)
@@ -644,7 +656,7 @@ def _stop_acpx_review(store: Store, task_id: str, run: dict, row: dict) -> dict:
 
 def resume(store: Store, task_id: str, *, foreground: bool = False,
            worker_runner=None, reviewer_runner=None, timeout_seconds: int | None = None,
-           child_env: dict[str, str] | None = None) -> dict:
+           child_env: dict[str, str] | None = None, on_prepared=None) -> dict:
     if timeout_seconds is not None:
         require(type(timeout_seconds) is int
                 and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS,
@@ -667,6 +679,8 @@ def resume(store: Store, task_id: str, *, foreground: bool = False,
         "run_id": run["id"], **timeout, "previous_timeout_seconds": previous_timeout,
         "timeout_overridden": timeout_seconds is not None,
     }, run_id=run["id"])
+    if on_prepared is not None:
+        on_prepared(run["id"])
     if foreground:
         execute_run(store, task_id, run["id"], worker_runner=worker_runner, reviewer_runner=reviewer_runner)
         return task_status_view(store, task_id)

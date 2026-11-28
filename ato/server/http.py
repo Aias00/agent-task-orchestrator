@@ -42,7 +42,9 @@ def http_status(result):
     return {2: 400, 3: 403, 4: 409, 5: 500}[error.exit_code]
 
 
-def openapi():
+def openapi(operations=None, routes=None):
+    operations = OPERATIONS if operations is None else operations
+    routes = ROUTES if routes is None else routes
     paths = {}
     envelope = {"type": "object", "required": ["schema_version", "ok", "data", "error"],
                 "properties": {"schema_version": {"const": 1}, "ok": {"type": "boolean"},
@@ -54,8 +56,8 @@ def openapi():
                                            (403, "Forbidden"), (404, "Unavailable record or route"),
                                            (405, "Method not allowed"), (409, "Conflict or unresolved intent"),
                                            (413, "Body too large"), (500, "Internal failure"))}
-    for method, path, operation in ROUTES:
-        scope, shape, description = OPERATIONS[operation]
+    for method, path, operation in routes:
+        scope, shape, description = operations[operation]
         params, body = [], {}
         for key, value in shape["properties"].items():
             if "{" + key + "}" in path:
@@ -74,7 +76,8 @@ def openapi():
                 "type": "object", "additionalProperties": False, "properties": body,
                 "required": [key for key in shape["required"] if key in body]}}}}
         paths.setdefault(path, {})[method.lower()] = entry
-    for path, description in (("/health", "Authenticated liveness only; does not check workers/providers"),
+    for path, description in (("/health", "Authenticated database/schema/policy readiness; does not check providers" if "nodes" in operations
+                              else "Authenticated liveness only; does not check workers/providers"),
                               ("/api/v1/openapi.json", "This authenticated OpenAPI schema")):
         paths[path] = {"get": {"description": description, "responses": {"200": {"description": description},
                                                                                "401": responses["401"]}}}
@@ -172,6 +175,13 @@ def create_app(service):
     from mcp.server.transport_security import TransportSecuritySettings
 
     cfg = service.config
+    operations = getattr(service, "operations", OPERATIONS)
+    routing = list(ROUTES)
+    if "nodes" in operations:
+        routing += [("GET", "/api/v1/nodes", "nodes"),
+                    ("POST", "/api/v1/tasks/{task_id}/accept", "accept"),
+                    ("GET", "/api/v1/tasks/{task_id}/artifact", "artifact"),
+                    ("GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", "artifact_read")]
     managers = {name: StreamableHTTPSessionManager(create_server(service, principal),
                 stateless=True, json_response=True,
                 security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=True,
@@ -195,7 +205,7 @@ def create_app(service):
                     require(len(pairs) == len(dict(pairs)), "USAGE")
                     for key, value in pairs:
                         require(key not in params, "USAGE")
-                        rule = OPERATIONS[operation][1]["properties"].get(key, {})
+                        rule = operations[operation][1]["properties"].get(key, {})
                         if rule.get("type") == "boolean":
                             require(value in {"true", "false"}, "USAGE")
                             value = value == "true"
@@ -210,7 +220,7 @@ def create_app(service):
                     # Path IDs and the header key have exactly one authoritative location in REST.
                     require(not set(payload) & (set(params) | {"request_id"}), "USAGE")
                     params.update(payload)
-                    if "request_id" in OPERATIONS[operation][1]["properties"]:
+                    if "request_id" in operations[operation][1]["properties"]:
                         params["request_id"] = request.headers.get("idempotency-key")
                 result = await anyio.to_thread.run_sync(
                     lambda: service.call(request.scope["ato.principal"], operation, params, origin="api"))
@@ -222,10 +232,14 @@ def create_app(service):
         return handle
 
     async def health(request):
-        return JSONResponse(result_envelope(data={"status": "ok"}))
+        try:
+            data = await anyio.to_thread.run_sync(service.health) if hasattr(service, "health") else {"status": "ok"}
+            return JSONResponse(result_envelope(data=data))
+        except TaskError as exc:
+            return JSONResponse(result_envelope(error=TaskError(exc.code)), status_code=503)
 
     async def schema_endpoint(request):
-        return JSONResponse(openapi())
+        return JSONResponse(openapi(operations, routing))
 
     async def error_handler(request, exc):
         code = "NOT_FOUND" if isinstance(exc, HTTPException) and exc.status_code == 404 else (
@@ -233,7 +247,7 @@ def create_app(service):
         result = result_envelope(error=TaskError(code))
         return JSONResponse(result, status_code=http_status(result))
 
-    routes = [Route(path, endpoint(operation, method), methods=[method]) for method, path, operation in ROUTES]
+    routes = [Route(path, endpoint(operation, method), methods=[method]) for method, path, operation in routing]
     routes += [Route("/health", health), Route("/api/v1/openapi.json", schema_endpoint)]
     rest = Starlette(routes=routes, lifespan=lifespan, exception_handlers={HTTPException: error_handler, Exception: error_handler})
     rest.router.redirect_slashes = False

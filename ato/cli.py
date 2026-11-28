@@ -72,6 +72,32 @@ def build_parser() -> _Parser:
     _opt(mcp, "config", required=True)
     _opt(mcp, "stdio", required=True, flag=True)
 
+    cluster = cmd(daily, "cluster", "Optional shared PostgreSQL control plane.")
+    csub = cluster.add_subparsers(dest="subcommand", required=True)
+    for name in ("init", "configure", "serve", "mcp", "scheduler"):
+        entry = cmd(csub, name, "Cluster " + name + "; uses explicit administrator configuration.")
+        _opt(entry, "config", required=True)
+        if name == "configure":
+            _opt(entry, "expected-policy-sha256", required=True)
+            _opt(entry, "confirm", required=True, flag=True)
+        if name == "serve":
+            for option in ("host", "port", "tls-cert", "tls-key"):
+                _opt(entry, option)
+    # This manifest contains stdlib schemas only; ordinary local commands do not import a database driver.
+    from ato.cluster.service import CLUSTER_OPERATIONS
+    for name, (_, shape, description) in CLUSTER_OPERATIONS.items():
+        entry = cmd(csub, name, description)
+        _opt(entry, "config", required=True)
+        for field, rule in shape["properties"].items():
+            _opt(entry, field.replace("_", "-"), required=field in shape["required"],
+                 flag=rule["type"] == "boolean")
+    node = cmd(daily, "node", "Run a persistent execution node with dedicated ATO_HOME/CODEX_HOME.")
+    nsub = node.add_subparsers(dest="subcommand", required=True)
+    entry = cmd(nsub, "serve", "Serve authenticated node protocol v1; does not migrate the database.")
+    _opt(entry, "config", required=True)
+    for option in ("host", "port", "tls-cert", "tls-key"):
+        _opt(entry, option)
+
     run = cmd(daily, "run", "Submit a task specification.")
     spec_opts(run)
     _opt(run, "foreground", flag=True)
@@ -126,6 +152,9 @@ def build_parser() -> _Parser:
 
 
 def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_runner=None):
+    if args.operation in {"cluster", "node"}:
+        from ato.cluster.entrypoints import run
+        return run(args)
     if args.operation in {"serve", "mcp"}:
         from ato.server.entrypoints import run
         return run(args)
@@ -279,15 +308,15 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
 def main(argv: list[str] | None = None, *, store: Store | None = None,
          worker_runner=None, reviewer_runner=None) -> int:
     command_args = sys.argv[1:] if argv is None else argv
-    mcp_command = bool(command_args) and command_args[0] == "mcp"
+    mcp_command = bool(command_args) and (command_args[0] == "mcp" or command_args[:2] == ["cluster", "mcp"])
     try:
         args = build_parser().parse_args(argv)
         if hasattr(args, "task_id"):
             require_id(args.task_id, "task")
-        if hasattr(args, "request_id"):
+        if hasattr(args, "request_id") and args.operation != "cluster":
             require_id(args.request_id, "request")
         data = dispatch(args, store=store, worker_runner=worker_runner, reviewer_runner=reviewer_runner)
-        if args.operation in {"serve", "mcp"}:
+        if args.operation in {"serve", "mcp", "node"} or (args.operation == "cluster" and args.subcommand in {"serve", "mcp", "scheduler"}):
             return 0
         output = json.dumps(result_envelope(data=data), ensure_ascii=False, allow_nan=False)
         code = 0

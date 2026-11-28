@@ -15,11 +15,11 @@ def create_server(service, principal):
     async def list_tools(context, params):
         return types.ListToolsResult(tools=[
             types.Tool(name="ato_" + name, description=description, inputSchema=shape,
-                       annotations=types.ToolAnnotations(readOnlyHint=name not in MUTATIONS,
-                                                         destructiveHint=name in MUTATIONS,
-                                                         idempotentHint=name not in MUTATIONS,
-                                                         openWorldHint=name in MUTATIONS))
-            for name, (scope, shape, description) in MCP_OPERATIONS.items() if scope in principal.scopes
+                       annotations=types.ToolAnnotations(readOnlyHint=name not in getattr(service, "mutations", MUTATIONS),
+                                                         destructiveHint=name in getattr(service, "mutations", MUTATIONS),
+                                                         idempotentHint=name not in getattr(service, "mutations", MUTATIONS),
+                                                         openWorldHint=name in getattr(service, "mutations", MUTATIONS)))
+            for name, (scope, shape, description) in getattr(service, "mcp_operations", MCP_OPERATIONS).items() if scope in principal.scopes
         ])
 
     async def call_tool(context, params):

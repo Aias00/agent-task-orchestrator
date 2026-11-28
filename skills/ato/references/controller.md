@@ -186,3 +186,21 @@ members in a new task spec. Capacity errors retain all findings: inspect history
 and resolve the capacity/scope issue, never discard blockers or blindly resume.
 This extension is implemented in source; tests and deployed-server updates still
 require separate authorization. Refresh discovery only after the actual update.
+
+## Optional cluster discovery
+
+When connected to a cluster endpoint, use its discovered schema: submit/validate
+require `node` plus a logical repo alias and a full fixed base commit. `ato_nodes`
+lists allowed node/repo combinations; the controller does not resolve host paths.
+The same shared task/request IDs work across endpoints in that cluster. Submission
+returns a pending command receipt, not completion. Inspect `ato_status` shared
+status, snapshot, observed_at, remote IDs and paginated commands; use reviews/inbox
+pagination and artifact/artifact_read for bounded verifiable exports.
+
+Never turn RPC timeout/lease expiry/unknown execution into a new submit or a new
+node selection. STOP is durable desired state; its acknowledgement and verified
+process exit are separate. Resume creates a new run only after the original is
+known idle. Human answer/accept require actual human authority. See the source
+checkout's `docs/distributed-control-implementation.md` for the v1 protocol,
+known unknown-launch window and migration/rollback boundaries. This cluster
+implementation and its tests have not yet been runtime-qualified.

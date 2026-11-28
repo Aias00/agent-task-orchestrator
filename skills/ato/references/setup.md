@@ -165,3 +165,21 @@ For new MCP submissions, supply each `members[i].timeout_seconds`; the worker
 execution deadline is separate. See [the controller contract](controller.md) and
 [panel template](../templates/joint-review-spec.example.json). Source availability
 does not establish that a running MCP service has been updated or tested.
+
+## Optional cluster services
+
+For a separately authorized cluster deployment, use the optional `.[cluster]`
+extra and source checkout's `examples/cluster/` templates. Provision PostgreSQL
+explicitly, run `ato cluster init`, start `ato node serve` on each worker with
+its own persistent ATO_HOME/CODEX_HOME and repository mappings, and run independent
+`ato cluster serve` plus `ato cluster scheduler` on each controller. An optional
+trusted host stdio bridge uses `ato cluster mcp --config FILE`. No Tailscale or
+shared network filesystem is required.
+
+Prefer authenticated HTTP for clients that should hold only their own user token.
+The cluster CLI/stdio service configuration is trusted infrastructure: its process
+loads database and node credentials and all declared principal tokens. Do not
+copy it or a human token into a generic bot's environment. Cluster policy is shared
+and pinned; changes require the explicit quiescent configure command. Initialization,
+installation and test commands in the examples are not authorization to deploy or
+test an existing service. Cluster runtime qualification remains pending.

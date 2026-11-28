@@ -1,0 +1,157 @@
+"""Offline cluster contract tests. Written for later execution; no live state/providers."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ato.cluster.config import ClusterConfig, endpoint
+from ato.cluster.journal import NodeJournal
+from ato.cluster.service import CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS
+from ato.cluster.store import digest
+from ato.server.service import OPERATIONS, validate_arguments
+from ato.cli import build_parser
+from ato.spec import TaskError, new_id
+
+
+class ClusterContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ato-cluster-contract-"))
+        self.root = Path(self.tmp)
+        self.enterContext(patch.dict(os.environ, {
+            "ATO_HOME": str(self.root / "ato"), "CODEX_HOME": str(self.root / "codex"),
+            "ATO_CLUSTER_DSN": "synthetic-never-connected",
+            "ATO_CLUSTER_NODE_TOKEN": "synthetic-node-token-" + "n" * 32,
+            "ATO_SERVER_TOKEN_BOT": "synthetic-bot-token-" + "b" * 32,
+            "ATO_SERVER_TOKEN_HUMAN": "synthetic-human-token-" + "h" * 32,
+        }, clear=True))
+        self.raw = {"cluster_id": "synthetic", "dsn_env": "ATO_CLUSTER_DSN",
+                    "nodes": {"node-a": {"url": "https://node-a.invalid", "token_env": "ATO_CLUSTER_NODE_TOKEN",
+                                         "repositories": ["repo"], "capacity": 2}},
+                    "principals": {"bot": {"token_env": "ATO_SERVER_TOKEN_BOT", "grants": {"node-a": ["repo"]},
+                                            "scopes": ["read", "control"]}}, "stdio_principal": "bot"}
+
+    def load(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.raw))
+        return ClusterConfig.load(path)
+
+    def test_controller_needs_no_local_repository_or_sqlite(self):
+        with patch("ato.cluster.config.normalize_repository", side_effect=AssertionError("Controller path lookup")):
+            cfg = self.load()
+        self.assertEqual(cfg.repositories, {"repo": "repo"})
+        self.assertEqual(cfg.authenticate("Bearer " + os.environ["ATO_SERVER_TOKEN_BOT"]).name, "bot")
+        self.assertNotIn("synthetic-node-token", repr(cfg))
+        self.assertNotIn("synthetic-never-connected", repr(cfg))
+        env = cfg.worker_environment()
+        self.assertFalse(any(k.startswith(("ATO_CLUSTER_", "ATO_SERVER_")) for k in env))
+
+    def test_grants_are_node_repository_pairs_and_human_is_separate(self):
+        self.raw["principals"]["bot"]["grants"] = {"other": ["repo"]}
+        with self.assertRaises(TaskError):
+            self.load()
+        self.raw["principals"]["bot"]["grants"] = {"node-a": ["repo"]}
+        self.raw["principals"]["bot"]["scopes"].append("human")
+        with self.assertRaises(TaskError):
+            self.load()
+
+    def test_secrets_and_endpoint_identity_are_part_of_pinned_policy(self):
+        first = self.load()
+        with patch.dict(os.environ, {"ATO_CLUSTER_NODE_TOKEN": "changed-synthetic-token-" + "n" * 32}):
+            second = self.load()
+        self.assertNotEqual(first.policy_sha256, second.policy_sha256)
+        for value in ("http://node.invalid", "https://user:secret@node.invalid", "https://node.invalid/path",
+                      "https://node.invalid?url=https://other.invalid", "file:///etc/passwd"):
+            with self.assertRaises(TaskError):
+                endpoint(value)
+        self.assertEqual(endpoint("http://node.invalid", True), "http://node.invalid")
+
+    def test_cluster_schema_requires_node_and_fixed_commit_without_changing_local(self):
+        self.assertNotIn("node", OPERATIONS["submit"][1]["properties"])
+        self.assertIn("node", CLUSTER_OPERATIONS["submit"][1]["required"])
+        for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
+            self.assertIn("[0-9a-f]{40}", manifest["submit"][1]["properties"]["spec"]["properties"]["base_ref"]["pattern"])
+        with self.assertRaises(TaskError):
+            validate_arguments("submit", {"repo": "repo", "spec": {}, "request_id": "key"}, operations=CLUSTER_OPERATIONS)
+        with self.assertRaises(TaskError):
+            validate_arguments("artifact_read", {"task_id": new_id("task"), "artifact_id": "../../secret"}, operations=CLUSTER_OPERATIONS)
+
+    def test_cli_exposes_all_cluster_operations_and_node_selection(self):
+        args = build_parser().parse_args(["cluster", "submit", "--config", "cluster.json", "--node", "node-a",
+                                         "--repo", "repo", "--spec", "spec.json", "--request-id", "shared-key"])
+        self.assertEqual((args.operation, args.subcommand, args.node, args.request_id), ("cluster", "submit", "node-a", "shared-key"))
+        args = build_parser().parse_args(["cluster", "status", "--config", "cluster.json", "--task-id", new_id("task"),
+                                         "--command-cursor", "12"])
+        self.assertEqual(args.command_cursor, "12")
+
+    def test_durable_journal_survives_restart_and_refuses_digest_reuse(self):
+        task_id, command_id = new_id("task"), new_id("command")
+        command = {"task_id": task_id, "command_id": command_id, "version": 1, "kind": "submit", "digest": digest({"x": 1})}
+        journal = NodeJournal(self.root / "journal")
+        journal.reserve(command, 4)
+        journal.prepared(command_id, new_id("run"))
+        other = NodeJournal(self.root / "journal")
+        self.assertEqual(journal.instance_id, other.instance_id)
+        self.assertEqual(other.get(command)["state"], "launching")
+        with self.assertRaises(TaskError):
+            other.get({**command, "digest": digest({"x": 2})})
+        with self.assertRaises(TaskError):
+            other.reserve({**command, "command_id": new_id("command"), "version": 2}, 3)
+        result = {"ok": True, "data": {"run_id": other.get(command)["run_id"]}}
+        other.finish(command_id, result)
+        self.assertEqual(NodeJournal(self.root / "journal").get(command)["result"], result)
+
+    def test_host_task_lock_prevents_stop_from_overtaking_an_admitted_launch(self):
+        journal = NodeJournal(self.root / "journal")
+        task_id = new_id("task")
+        with journal.lock(task_id):
+            with self.assertRaises(TaskError) as caught:
+                with NodeJournal(self.root / "journal").lock(task_id):
+                    self.fail("must not admit a second node effect")
+            self.assertEqual(caught.exception.code, "BUSY")
+
+    def test_node_home_cannot_silently_switch_cluster_or_node_identity(self):
+        journal = NodeJournal(self.root / "bound-journal")
+        journal.bind("first", "node-a")
+        with self.assertRaises(TaskError):
+            NodeJournal(self.root / "bound-journal").bind("second", "node-a")
+        with self.assertRaises(TaskError):
+            NodeJournal(self.root / "bound-journal").bind("first", "node-b")
+        task = new_id("task")
+        journal.record_fence(task, 8, 4)
+        with self.assertRaises(TaskError):
+            journal.record_fence(task, 7, 4)
+        with self.assertRaises(TaskError):
+            journal.record_fence(task, 9, 3)
+
+    def test_transport_refuses_redirects_wrong_identity_and_unregistered_urls(self):
+        from email.message import Message
+        import io
+        from unittest.mock import Mock
+        from ato.cluster.transport import NodeClient, NoRedirect
+        cfg = self.load()
+        client = NodeClient(cfg)
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        class Response(io.BytesIO):
+            status = 200
+        body = {"protocol": 1, "cluster_id": cfg.cluster_id, "node_id": "wrong", "ok": True, "data": {}}
+        response = Response(json.dumps(body).encode())
+        response.headers = headers
+        opener = Mock()
+        opener.open.return_value = response
+        with patch("ato.cluster.transport.ssl.create_default_context") as tls, patch("ato.cluster.transport.urllib.request.build_opener", return_value=opener) as build:
+            with self.assertRaises(TaskError) as exc:
+                client.call("node-a", "health", {})
+            self.assertEqual(exc.exception.code, "NODE_IDENTITY_MISMATCH")
+            tls.assert_called_once_with(cafile=None)
+            self.assertEqual(build.call_args.args[0].proxies, {})
+            self.assertIsInstance(build.call_args.args[1], NoRedirect)
+            sent = opener.open.call_args.args[0]
+            self.assertEqual(sent.full_url, "https://node-a.invalid/node/v1/rpc")
+            self.assertEqual(sent.get_header("Authorization"), "Bearer " + os.environ["ATO_CLUSTER_NODE_TOKEN"])
+            with self.assertRaises(TaskError):
+                client.call("https://attacker.invalid", "health", {})
+            self.assertEqual(opener.open.call_count, 1)
+        self.assertIsNone(NoRedirect().redirect_request(None, None, 302, "", {}, "https://attacker.invalid"))

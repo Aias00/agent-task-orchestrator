@@ -1,0 +1,9 @@
+{
+  "cluster_id": "example-cluster",
+  "node_id": "worker-b",
+  "dsn_env": "ATO_CLUSTER_DSN",
+  "token_env": "ATO_CLUSTER_WORKER_B_TOKEN",
+  "repositories": {"application": "/Users/worker/Repositories/application"},
+  "capacity": 1,
+  "allowed_hosts": ["worker-b.example.invalid:8775", "localhost:8775", "127.0.0.1:8775"]
+}

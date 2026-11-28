@@ -1,6 +1,6 @@
 # 跨设备执行与分布式主控
 
-状态：2026-11-28 已确认首版范围，待实现、待测试。基线 v2.2.0 / c65583a。
+状态：2026-11-28 已确认首版范围；首版代码、文档及隔离合成测试代码已实现，待用户通知测试。基线 v2.2.0 / c65583a。实现与未验证边界见 [实现报告](distributed-control-implementation.md)。
 
 ## 目标与授权
 
@@ -81,3 +81,12 @@
 测试使用临时 ATO_HOME/CODEX_HOME、合成 provider 和临时 PostgreSQL（后续测试时显式准备），不连接用户正在运行的任务、服务或真实 provider。模拟测试不能冒充真实 PostgreSQL 并发或跨设备验收。
 
 交付报告逐项映射要求、实现文件、已做静态审查、未执行测试、已知限制、数据库迁移与回滚路径。未经验证不宣称生产可用。
+
+## 首版已落实的工程选择（静态交付，未运行验证）
+
+- 协议 v1 使用管理员配置的认证 HTTP(S)；节点直接查询 PostgreSQL 验证当前任务租约/epoch/控制版本，实际 Popen 前再次复核。本机 flock 与持久 SQLite journal 处理数据库/OS 不可原子提交窗口；未知启动不自动重放。
+- 集群 task_id 与 node local_task_id 显式分离；submit/resume 的 command_id 同时是 execution_id。原 worker/检查/联合审阅/问答/清理流程在节点运行。
+- 入口使用独立 `ato cluster` 命令与 ClusterService；多个 scheduler 竞争任务级租约；节点服务为 `ato node serve`。独立 schema v1 由 `cluster init` 显式初始化，策略维护由全体任务静止时的 `cluster configure` 显式 CAS 更新。
+- 原始 spec 要求完整固定 commit，节点冻结有效规范并复核；不实现 fetch。无仓库挂载需求，无跨节点迁移。
+- 产物采用完整 binary patch + SHA-256 manifest，最大 4 MiB、按块读取；保留分页审阅和原 diff/trace 边界，另加 inbox/commands/list 分页及单独 human 验收。
+- [部署模板](../examples/cluster/README.md) 包含两主控、共享 PostgreSQL、两节点和不同路径映射。所有测试代码和部署命令均待后续明确授权执行，未声明已通过运行验收。

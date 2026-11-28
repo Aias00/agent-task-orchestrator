@@ -1,0 +1,38 @@
+{
+  "cluster_id": "example-cluster",
+  "dsn_env": "ATO_CLUSTER_DSN",
+  "lease_seconds": 60,
+  "allowed_hosts": ["control-a.example.invalid:8765", "control-b.example.invalid:8765", "localhost:8765", "127.0.0.1:8765"],
+  "stdio_principal": "operator",
+  "nodes": {
+    "worker-a": {
+      "url": "https://worker-a.example.invalid:8775",
+      "token_env": "ATO_CLUSTER_WORKER_A_TOKEN",
+      "repositories": ["application"],
+      "capacity": 2
+    },
+    "worker-b": {
+      "url": "https://worker-b.example.invalid:8775",
+      "token_env": "ATO_CLUSTER_WORKER_B_TOKEN",
+      "repositories": ["application"],
+      "capacity": 1
+    }
+  },
+  "principals": {
+    "operator": {
+      "token_env": "ATO_SERVER_TOKEN_OPERATOR",
+      "grants": {"worker-a": ["application"], "worker-b": ["application"]},
+      "scopes": ["read", "control"]
+    },
+    "human": {
+      "token_env": "ATO_SERVER_TOKEN_HUMAN",
+      "grants": {"worker-a": ["application"], "worker-b": ["application"]},
+      "scopes": ["read", "human"]
+    },
+    "reader": {
+      "token_env": "ATO_SERVER_TOKEN_READER",
+      "grants": {"worker-b": ["application"]},
+      "scopes": ["read"]
+    }
+  }
+}

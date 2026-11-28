@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "repo": "application",
+  "base_ref": "0000000000000000000000000000000000000000",
+  "worker_contract": {
+    "objective": "Replace this example objective before submitting.",
+    "scope": "Replace with the authorized repository scope.",
+    "authorization": "Replace with the actual task authorization; this template grants no deployment or testing permission.",
+    "timeout_seconds": 600,
+    "agent": {"kind": "codex"},
+    "sandbox": "workspace-write",
+    "acceptance": [{"id": "human-review", "kind": "manual", "description": "Explicit human review of the resulting product."}]
+  },
+  "reviewer": {
+    "members": [
+      {"id": "correctness", "agent": {"kind": "codex"}, "timeout_seconds": 300},
+      {"id": "maintainability", "agent": {"kind": "codex"}, "timeout_seconds": 300}
+    ],
+    "policy": "all"
+  }
+}
