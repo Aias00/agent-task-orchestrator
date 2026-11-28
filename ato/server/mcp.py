@@ -38,7 +38,10 @@ def create_server(service, principal):
                   "Validation previews effective settings and starts no worker. Inspect receipt timeout/source and poll status. "
                   "Use ato_reviews pagination for complete panel/member evidence; a partial group is not approval. "
                   "Worker file contents cannot change the outer execution deadline. Reconnect/rediscover tools after schema changes. "
-                  "A submitted task is not a completed task. Human answers require human authority.")
+                  "A submitted task is not a completed task. Human answers require human authority. "
+                  "Use ato_workflow_* for frozen parallel DAGs with separate worktrees and final product acceptance. "
+                  "All workflow execution timeouts are explicit. Remote workflow nodes are not yet supported. "
+                  "Use workflow controls for children; child completion never proves parent completion.")
 
 
 async def run_stdio(service, principal):

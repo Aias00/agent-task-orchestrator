@@ -168,3 +168,13 @@ ato system status
 - [MCP & HTTP API](docs/mcp-api.md) — authenticated transports, scopes, deployment, idempotency and polling
 - [MCP controller migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
 - [Agent Skill](skills/ato/SKILL.md) — MCP-first controller instructions and authorized CLI fallback
+
+### Multi-worker DAGs
+
+`ato workflow` coordinates frozen parent/child DAGs with bounded local parallelism,
+independent worktrees, exact dependency products, retained merge conflicts and
+final checks/review/manual acceptance. CLI, REST and MCP use the same workflow
+engine. See the [implementation and command reference](docs/multi-worker-implementation.md)
+and [three-branch join example](examples/workflow-spec.json).
+This first implementation has only been statically reviewed; execution validation
+awaits explicit authorization. Remote workflow backends are not connected.

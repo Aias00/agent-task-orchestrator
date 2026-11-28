@@ -11,11 +11,20 @@
         "scope": "Only the agreed repository files",
         "authorization": "Worktree changes and the specified check are authorized",
         "timeout_seconds": 1800,
-        "acceptance": [{
-          "id": "whitespace", "kind": "command",
-          "description": "No whitespace errors",
-          "checks": [["git", "diff", "--check"]]
-        }]
+        "acceptance": [
+          {
+            "id": "whitespace",
+            "kind": "command",
+            "description": "No whitespace errors",
+            "checks": [
+              [
+                "git",
+                "diff",
+                "--check"
+              ]
+            ]
+          }
+        ]
       }
     }
   },
@@ -30,27 +39,443 @@
         "scope": "Only the agreed repository files",
         "authorization": "Worktree changes and the specified check are authorized",
         "timeout_seconds": 1800,
-        "acceptance": [{
-          "id": "whitespace", "kind": "command",
-          "description": "No whitespace errors",
-          "checks": [["git", "diff", "--check"]]
-        }]
+        "acceptance": [
+          {
+            "id": "whitespace",
+            "kind": "command",
+            "description": "No whitespace errors",
+            "checks": [
+              [
+                "git",
+                "diff",
+                "--check"
+              ]
+            ]
+          }
+        ]
       }
     },
     "request_id": "example-submit-00000000000000000000000000000001"
   },
-  "list": {"repo": "demo"},
-  "status": {"task_id": "task-00000000000000000000000000000001", "check_history": true},
-  "diff": {"task_id": "task-00000000000000000000000000000001", "stat": true},
-  "reviews": {"task_id": "task-00000000000000000000000000000001", "limit": 20},
-  "trace": {"task_id": "task-00000000000000000000000000000001"},
-  "inbox": {"task_id": "task-00000000000000000000000000000001"},
-  "stop": {"task_id": "task-00000000000000000000000000000001", "request_id": "example-stop-00000000000000000000000000000002"},
-  "resume": {"task_id": "task-00000000000000000000000000000001", "request_id": "example-resume-00000000000000000000000000000003", "timeout_seconds": 600},
+  "list": {
+    "repo": "demo"
+  },
+  "status": {
+    "task_id": "task-00000000000000000000000000000001",
+    "check_history": true
+  },
+  "diff": {
+    "task_id": "task-00000000000000000000000000000001",
+    "stat": true
+  },
+  "reviews": {
+    "task_id": "task-00000000000000000000000000000001",
+    "limit": 20
+  },
+  "trace": {
+    "task_id": "task-00000000000000000000000000000001"
+  },
+  "inbox": {
+    "task_id": "task-00000000000000000000000000000001"
+  },
+  "stop": {
+    "task_id": "task-00000000000000000000000000000001",
+    "request_id": "example-stop-00000000000000000000000000000002"
+  },
+  "resume": {
+    "task_id": "task-00000000000000000000000000000001",
+    "request_id": "example-resume-00000000000000000000000000000003",
+    "timeout_seconds": 600
+  },
   "answer": {
     "task_id": "task-00000000000000000000000000000001",
     "question_id": "request-00000000000000000000000000000002",
     "answer": "Example only: replace with actual authorized human input",
     "request_id": "example-answer-00000000000000000000000000000004"
+  },
+  "workflow_validate": {
+    "repo": "demo",
+    "spec": {
+      "schema_version": 1,
+      "repo": "demo",
+      "base_ref": "HEAD",
+      "max_parallel": 3,
+      "parent": {
+        "objective": "汇合三个并行分支，生成互相一致的示例文件与说明",
+        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 120,
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "integrated-files",
+            "kind": "command",
+            "description": "检查最终三个依赖文件和汇合说明均存在且内容一致",
+            "checks": [
+              [
+                "python3",
+                "-c",
+                "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+              ]
+            ]
+          },
+          {
+            "id": "human",
+            "kind": "manual",
+            "description": "人工检查最终集成 commit 的全部文件和说明"
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": "alpha",
+          "depends_on": [],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "创建 examples/workflow-demo/alpha.txt，包含 alpha。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('examples/workflow-demo/alpha.txt').read_text().strip()=='alpha'"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "beta",
+          "depends_on": [],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "创建 examples/workflow-demo/beta.txt，包含 beta。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('examples/workflow-demo/beta.txt').read_text().strip()=='beta'"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "gamma",
+          "depends_on": [],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "创建 examples/workflow-demo/gamma.txt，包含 gamma。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('examples/workflow-demo/gamma.txt').read_text().strip()=='gamma'"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "join",
+          "depends_on": [
+            "alpha",
+            "beta",
+            "gamma"
+          ],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "读取三个依赖文件，创建 examples/workflow-demo/README.md 解释其内容；保留三个文件。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "workflow_submit": {
+    "repo": "demo",
+    "spec": {
+      "schema_version": 1,
+      "repo": "demo",
+      "base_ref": "HEAD",
+      "max_parallel": 3,
+      "parent": {
+        "objective": "汇合三个并行分支，生成互相一致的示例文件与说明",
+        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 120,
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "integrated-files",
+            "kind": "command",
+            "description": "检查最终三个依赖文件和汇合说明均存在且内容一致",
+            "checks": [
+              [
+                "python3",
+                "-c",
+                "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+              ]
+            ]
+          },
+          {
+            "id": "human",
+            "kind": "manual",
+            "description": "人工检查最终集成 commit 的全部文件和说明"
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "id": "alpha",
+          "depends_on": [],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "创建 examples/workflow-demo/alpha.txt，包含 alpha。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('examples/workflow-demo/alpha.txt').read_text().strip()=='alpha'"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "beta",
+          "depends_on": [],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "创建 examples/workflow-demo/beta.txt，包含 beta。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('examples/workflow-demo/beta.txt').read_text().strip()=='beta'"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "gamma",
+          "depends_on": [],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "创建 examples/workflow-demo/gamma.txt，包含 gamma。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('examples/workflow-demo/gamma.txt').read_text().strip()=='gamma'"
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "join",
+          "depends_on": [
+            "alpha",
+            "beta",
+            "gamma"
+          ],
+          "backend": "local",
+          "worker_contract": {
+            "objective": "读取三个依赖文件，创建 examples/workflow-demo/README.md 解释其内容；保留三个文件。",
+            "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+            "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+            "agent": {
+              "kind": "codex"
+            },
+            "timeout_seconds": 900,
+            "permissions": {
+              "network_access": false,
+              "writable_roots": []
+            },
+            "acceptance": [
+              {
+                "id": "files",
+                "kind": "command",
+                "description": "独立检查本节点应交付的文件和内容",
+                "checks": [
+                  [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+                  ]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "request_id": "workflow-example-submit"
+  },
+  "workflow_list": {
+    "repo": "demo",
+    "cursor": 0,
+    "limit": 20
+  },
+  "workflow_status": {
+    "workflow_id": "workflow-00000000000000000000000000000000"
+  },
+  "workflow_evidence": {
+    "workflow_id": "workflow-00000000000000000000000000000000",
+    "node_id": "join",
+    "section": "manifest"
+  },
+  "workflow_stop": {
+    "workflow_id": "workflow-00000000000000000000000000000000",
+    "request_id": "workflow-example-stop"
+  },
+  "workflow_resume": {
+    "workflow_id": "workflow-00000000000000000000000000000000",
+    "request_id": "workflow-example-resume"
+  },
+  "workflow_resolve": {
+    "workflow_id": "workflow-00000000000000000000000000000000",
+    "node_id": "join",
+    "commit": "0000000000000000000000000000000000000000",
+    "request_id": "workflow-example-resolve"
+  },
+  "workflow_accept": {
+    "workflow_id": "workflow-00000000000000000000000000000000",
+    "node_id": "__final__",
+    "product_id": "product-0000000000000000000000000000000000000000000000000000000000000000",
+    "evidence": "替换为用户对该精确产品的实际验收依据",
+    "request_id": "workflow-example-accept"
   }
 }

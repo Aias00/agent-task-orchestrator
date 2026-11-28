@@ -21,6 +21,15 @@ ROUTES = [
     ("POST", "/api/v1/tasks/{task_id}/resume", "resume"),
     ("GET", "/api/v1/tasks/{task_id}/inbox", "inbox"),
     ("POST", "/api/v1/tasks/{task_id}/questions/{question_id}/answer", "answer"),
+    ("POST", "/api/v1/workflows/validate", "workflow_validate"),
+    ("POST", "/api/v1/workflows", "workflow_submit"),
+    ("GET", "/api/v1/workflows", "workflow_list"),
+    ("GET", "/api/v1/workflows/{workflow_id}", "workflow_status"),
+    ("GET", "/api/v1/workflows/{workflow_id}/nodes/{node_id}/evidence", "workflow_evidence"),
+    ("POST", "/api/v1/workflows/{workflow_id}/stop", "workflow_stop"),
+    ("POST", "/api/v1/workflows/{workflow_id}/resume", "workflow_resume"),
+    ("POST", "/api/v1/workflows/{workflow_id}/resolve", "workflow_resolve"),
+    ("POST", "/api/v1/workflows/{workflow_id}/accept", "workflow_accept"),
 ]
 
 
@@ -176,7 +185,7 @@ def create_app(service):
 
     cfg = service.config
     operations = getattr(service, "operations", OPERATIONS)
-    routing = list(ROUTES)
+    routing = [route for route in ROUTES if route[2] in operations]
     if "nodes" in operations:
         routing += [("GET", "/api/v1/nodes", "nodes"),
                     ("POST", "/api/v1/tasks/{task_id}/accept", "accept"),
@@ -224,7 +233,7 @@ def create_app(service):
                         params["request_id"] = request.headers.get("idempotency-key")
                 result = await anyio.to_thread.run_sync(
                     lambda: service.call(request.scope["ato.principal"], operation, params, origin="api"))
-                status = 202 if result["ok"] and operation in {"submit", "resume"} else http_status(result)
+                status = 202 if result["ok"] and operation in {"submit", "resume", "workflow_submit", "workflow_resume"} else http_status(result)
             except TaskError as exc:
                 result = result_envelope(error=TaskError(exc.code))
                 status = http_status(result)

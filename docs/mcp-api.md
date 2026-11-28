@@ -491,3 +491,19 @@ into the legacy `review` approval. A group verdict is distinct from checks and
 manual acceptance. No reviewer mutation API or new listener is introduced.
 Reconnect/rediscover schemas only after a separately authorized deployment;
 source changes do not upgrade an already deployed MCP service.
+
+## Multi-worker workflows (implementation pending execution validation)
+
+The new `ato_workflow_*` tools and `/api/v1/workflows` endpoints expose frozen DAG
+validation/submission, listing/status, STOP/resume, node evidence, explicit merge
+resolution receipts and separate human product acceptance. The local driver runs
+children in independent worktrees and verifies the final integrated product.
+Every workflow worker and reviewer timeout is explicit on CLI, REST and MCP.
+Remote workflow nodes are rejected; there is no silent local fallback.
+
+Access checks cover both workflow IDs and their child task IDs: repository
+binding plus submitting principal, with separate repository-scoped human
+credentials for answers/acceptance. Direct single-task controls cannot change a
+workflow child's frozen execution. Full routes, limits, conflict recovery,
+examples, migration boundaries and unexecuted verification are documented in
+[the workflow implementation report](multi-worker-implementation.md).

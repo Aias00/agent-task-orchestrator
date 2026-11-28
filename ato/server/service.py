@@ -43,7 +43,10 @@ OPERATIONS = {
                                ("task_id", "question_id", "answer", "request_id")),
                "Record an explicit human answer. Requires separate human authority; does not resume or accept."),
 }
-MUTATIONS = frozenset({"submit", "resume", "stop", "answer"})
+from ato.workflows.interfaces import operations as workflow_operations, MUTATIONS as WORKFLOW_MUTATIONS
+
+OPERATIONS.update(workflow_operations())
+MUTATIONS = frozenset({"submit", "resume", "stop", "answer"} | WORKFLOW_MUTATIONS)
 # Discovery differs only for new MCP task inputs. Top-level argument validation
 # stays shared and nonrecursive so historical journal replay remains reachable.
 MCP_OPERATIONS = dict(OPERATIONS)
@@ -97,6 +100,11 @@ class Service:
         alias = self._alias(principal, task)
         require(alias is not None, "NOT_FOUND")
         self._repo(principal, alias)
+        from ato.workflows.store import membership
+        workflow = membership(store, task_id)
+        if workflow:
+            from ato.workflows.interfaces import authorized
+            authorized(self, principal, workflow)
         return task
 
     def _alias(self, principal: Principal, task: dict):
@@ -113,7 +121,13 @@ class Service:
             require(OPERATIONS[operation][0] in principal.scopes, "FORBIDDEN")
             require(len(canonical_json(args)) <= self.config.max_body_bytes, "BODY_TOO_LARGE")
             store = Store(self.db_file)  # Store opens/closes its own connection for every transaction.
+            if operation.startswith("workflow_"):
+                from ato.workflows.interfaces import call as workflow_call
+                return workflow_call(self, store, principal, operation, args, origin)
             task = self._task(store, principal, args["task_id"]) if "task_id" in args else None
+            if task and operation in {"resume", "stop"}:
+                from ato.workflows.store import membership
+                require(membership(store, task["id"]) is None, "FORBIDDEN")
             repo = self._repo(principal, args["repo"]) if "repo" in args else None
             if operation == "answer":
                 question = store.get_question(args["question_id"])
@@ -180,6 +194,10 @@ class Service:
         if operation == "list":
             rows = []
             for item in store.list_tasks(repo_key=repo.key if repo else None):
+                from ato.workflows.store import membership
+                workflow = membership(store, item["id"])
+                if workflow and workflow["owner"] != principal.name and "human" not in principal.scopes:
+                    continue
                 alias = self._alias(principal, item)
                 if alias is not None:
                     rows.append({"task_id": item["id"], "repo": alias,

@@ -241,7 +241,8 @@ def _spawn_background_run(store: Store, task_id: str, run_id: str, *, child_env:
 
 
 def execute_run(store: Store, task_id: str, run_id: str, *,
-                worker_runner=None, reviewer_runner=None) -> dict:
+                worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300,
+                external_stop_check=None) -> dict:
     """Drive one Run synchronously: worker -> checks -> guardrails -> reviewer -> settle."""
     stopped = False
 
@@ -251,7 +252,8 @@ def execute_run(store: Store, task_id: str, run_id: str, *,
 
     def stop_requested() -> bool:
         current = store.get_task(task_id)
-        return stopped or current["stop_requested"] or current["active_run_id"] != run_id
+        return (stopped or current["stop_requested"] or current["active_run_id"] != run_id
+                or bool(external_stop_check and external_stop_check()))
 
     def on_child(pid, birth):
         store.update_run(run_id, child_pid=pid, child_pid_identity=birth)
@@ -268,14 +270,14 @@ def execute_run(store: Store, task_id: str, run_id: str, *,
             return store.get_task(task_id)
         return _execute_claimed_run(store, task_id, run_id, stop_requested=stop_requested,
                                     on_child=on_child, worker_runner=worker_runner,
-                                    reviewer_runner=reviewer_runner)
+                                    reviewer_runner=reviewer_runner, check_timeout_seconds=check_timeout_seconds)
     finally:
         if old_handler is not None:
             signal.signal(signal.SIGTERM, old_handler)
 
 
 def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_requested,
-                         on_child, worker_runner=None, reviewer_runner=None) -> dict:
+                         on_child, worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300) -> dict:
     started = time.monotonic()
     task = store.get_task(task_id)
     run = store.get_run(run_id)
@@ -464,7 +466,8 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 continue
             phase_passed("guardrail")
 
-            check_rows, checks_passed = product.run_checks(task, spec, stop_check=stop_requested, on_child=on_child)
+            check_rows, checks_passed = product.run_checks(task, spec, stop_check=stop_requested, on_child=on_child,
+                                                          timeout_per_cmd=check_timeout_seconds)
             if stop_requested():
                 raise TaskError("STOPPED", task_id)
             store.save_checks(task_id, run_id, check_rows, attempt=turn, passed=checks_passed)

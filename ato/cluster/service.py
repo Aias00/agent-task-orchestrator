@@ -10,8 +10,11 @@ from ato.server.service import OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_a
 from ato.server.spec_schema import ALIAS, integer, schema, require_mcp_timeouts
 from ato.spec import COMMIT_RE, TaskError, canonical_json, require, result_envelope
 
-CLUSTER_OPERATIONS = copy.deepcopy(OPERATIONS)
-CLUSTER_MCP_OPERATIONS = copy.deepcopy(MCP_OPERATIONS)
+# Local workflows use SQLite/flock and cannot run through a cluster controller.
+# Only advertise operations implemented by this service until a remote workflow
+# backend and shared workflow ownership are available.
+CLUSTER_OPERATIONS = copy.deepcopy({k: v for k, v in OPERATIONS.items() if not k.startswith("workflow_")})
+CLUSTER_MCP_OPERATIONS = copy.deepcopy({k: v for k, v in MCP_OPERATIONS.items() if not k.startswith("workflow_")})
 for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
     for operation in ("validate", "submit"):
         scope, shape, description = manifest[operation]
@@ -52,7 +55,7 @@ def public(value):
 
 
 class ClusterService:
-    mutations = MUTATIONS | {"accept"}
+    mutations = (MUTATIONS & CLUSTER_OPERATIONS.keys()) | {"accept"}
     operations = CLUSTER_OPERATIONS
     mcp_operations = CLUSTER_MCP_OPERATIONS
 

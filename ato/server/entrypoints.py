@@ -34,6 +34,8 @@ def run(args):
         logger.handlers = [logging.NullHandler()]
         logger.propagate = False
         logger.setLevel(logging.CRITICAL)
+    from ato.workflows.daemon import recover
+    recover(config.db_path(), child_env=cfg.worker_environment())
     if args.operation == "mcp":
         import anyio
         from ato.server.mcp import run_stdio
