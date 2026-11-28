@@ -116,6 +116,9 @@ def build_parser() -> _Parser:
     _opt(ask, "continuation")
     _opt(ask, "purpose-ref")
 
+    from ato.workflows.cli import add_commands
+    add_commands(daily, cmd, _opt)
+
     system = cmd(daily, "system", "Runtime diagnostics and Observer controls.")
     ssub = system.add_subparsers(dest="subcommand", required=True)
     cmd(ssub, "status", "Read runtime, observer, and notification status.")
@@ -132,6 +135,14 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
     st = store if store is not None else Store()
     op = args.operation
     sub = getattr(args, "subcommand", None)
+    if op == "workflow":
+        from ato.workflows.cli import dispatch as workflow_dispatch
+        return workflow_dispatch(args, st)
+    if hasattr(args, "task_id") and (op in {"resume", "stop", "accept"}
+            or (op == "project" and sub in {"recheck", "cleanup"}) or (op == "agent" and sub == "reviewer")):
+        from ato.workflows.store import membership
+        require(membership(st, args.task_id) is None, "FORBIDDEN",
+                detail="Use workflow controls for a frozen workflow child; its contract and products are owned by the parent.")
 
     if op == "run":
         return executor.submit(

@@ -172,10 +172,14 @@ def is_clean(worktree: str | Path, ignored: set[str] | None = None) -> bool:
     return True
 
 
-def commit_worktree_product(task: dict) -> str:
+def commit_worktree_product(task: dict, *, update_branch: bool = True) -> str:
     """Commit all non-ignored worktree changes onto the task branch cleanly before removal."""
     wt = verify_worktree(task)
     env = dict(checkout_env(wt), **RETENTION_IDENTITY)
+    if not update_branch:
+        # Workflow snapshots must retain the same OID after a crash before manifest save.
+        env.update(GIT_AUTHOR_DATE="2000-01-01T00:00:00+00:00",
+                   GIT_COMMITTER_DATE="2000-01-01T00:00:00+00:00")
     head = git_text(wt, "rev-parse", "--verify", "HEAD", env=env)
     branch_ref = f"refs/heads/{task['branch']}"
     branch_oid = git_text(wt, "rev-parse", "--verify", branch_ref, env=env)
@@ -226,14 +230,15 @@ def commit_worktree_product(task: dict) -> str:
         tree = git_run(wt, "write-tree", env=env)[0].decode("ascii").strip()
         head_tree = git_text(wt, "rev-parse", "--verify", head + "^{tree}", env=env)
         if tree == head_tree:
-            if head != branch_oid:
+            if update_branch and head != branch_oid:
                 git_run(wt, "update-ref", branch_ref, head, branch_oid, env=env)
             return head
         commit = git_run(
             wt, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", head,
             "-m", f"Retain ATO product ({task['id']})", env=env,
         )[0].decode("ascii").strip()
-        git_run(wt, "update-ref", branch_ref, commit, branch_oid, env=env)
+        if update_branch:
+            git_run(wt, "update-ref", branch_ref, commit, branch_oid, env=env)
         return commit
 
 

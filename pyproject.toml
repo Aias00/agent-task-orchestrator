@@ -19,7 +19,7 @@ server = ["mcp>=2.3,<2.4", "starlette>=0.48,<1", "uvicorn>=0.31.1,<1"]
 ato = "ato.cli:main"
 
 [tool.setuptools]
-packages = ["ato", "ato.adapters", "ato.server"]
+packages = ["ato", "ato.adapters", "ato.server", "ato.workflows"]
 
 [tool.setuptools.package-data]
 "ato.adapters" = ["acpx_bridge.mjs"]

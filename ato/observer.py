@@ -37,7 +37,17 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
             continue
 
         target = notice.get("target_session")
-        if task["origin_kind"] != "codex" or not target:
+        if notice["kind"] == "workflow_completion":
+            from ato.workflows.store import membership
+            from ato.workflows.engine import Engine
+            workflow = membership(store, task["id"])
+            if (not workflow or workflow["stop_requested"]
+                    or notice["dedupe_key"] != "workflow-completed:" + workflow["id"] + ":"
+                       + (workflow["state"].get("product") or {}).get("commit", "")
+                    or Engine(store).status(workflow["id"])["status"] != "completed"):
+                store.update_notification(nid, state="cancelled", error="WORKFLOW_NOT_COMPLETED")
+                continue
+        if (task["origin_kind"] != "codex" and notice["kind"] != "workflow_completion") or not target:
             store.update_notification(nid, state="unsupported")
             stats["unsupported"] += 1
             continue
@@ -162,6 +172,13 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
     _write_state(state_path, row)
     try:
         while not stop.is_set():
+            workflow_db = store.db_file.with_name(store.db_file.stem + "-workflows.db")
+            if workflow_db.exists():
+                try:
+                    from ato.workflows.daemon import start as start_workflows
+                    start_workflows(store)
+                except Exception:
+                    row["workflow_error"] = "DRIVER_UNAVAILABLE"
             try:
                 dispatch_pending(store)
             except Exception:

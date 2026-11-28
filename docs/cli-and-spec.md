@@ -27,6 +27,8 @@
 | `ato system status` | Inspect v2 runtime, Observer heartbeat, and notification counts |
 | `ato system notification-policy [--repo PATH]` | Inspect global notification and repo mute policy |
 | `ato system observer-start` / `observer-stop` | Start or stop the background Observer/Watchdog daemon |
+| `ato workflow validate/submit/list/status/stop/resume/evidence/accept/resolve` | Frozen multi-worker DAGs with independent worktrees and final product acceptance; see [workflow reference](multi-worker-implementation.md) |
+| `ato workflow serve` / `ato workflow tick WORKFLOW_ID` | Drive persisted local workflows continuously / once |
 
 ## Task Specification (`schema_version: 1`)
 
@@ -34,7 +36,7 @@ The CLI reads a spec file with a repository path as shown below. The optional
 [MCP/API entrypoints](mcp-api.md) instead take inline JSON with `spec.repo` equal
 to an explicitly allowed repository **alias**, and reject extra writable roots.
 REST mutations require `Idempotency-Key`; MCP mutations require `request_id`.
-They reuse the same validation, executor and durable state. They do not expose
+They reuse the same validation, executor and durable state. Single-task endpoints do not expose
 arbitrary file reads, shell dispatch, accept, cleanup, merge, deploy or recheck.
 Recheck runs checks and remains outside API v1. Bot control and human question
 answer authority use separate credentials; all task access is repository-scoped.
