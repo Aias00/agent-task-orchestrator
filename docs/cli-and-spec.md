@@ -223,6 +223,12 @@ Each member retains the ordinary reviewer kind/model/effort/session validation.
 CLI/REST default each member timeout to 300 seconds; MCP requires an explicit
 integer 5..3600 for every member. Worker timeout remains independent.
 
+Set `reviewer.cross_review: true` with one AGY member and one native Codex CLI
+member to exchange findings and collect revised verdicts on the same product.
+The two initial reviews and two responses count as one round. See the
+[AGY + Codex specification](../examples/cross-review.json) and
+[exchange rules](joint-review.md#agy-与-codex-双向回应).
+
 `status.review` keeps its single-reviewer shape. Panels use `review_panel`, with
 configuration, timeout sources, member states, current member, group verdict and
 counts. `complete` means the entire group produced valid results, not that the
@@ -245,6 +251,8 @@ ato project reviews TASK_ID --group-id 12 --member-id security --section checked
 ato project reviews TASK_ID --group-id 12 --section residual_risks
 ato project reviews TASK_ID --section legacy
 ato project reviews TASK_ID --review-id 3 --section findings
+ato project reviews TASK_ID --group-id 13 --section responses
+ato project reviews TASK_ID --group-id 13 --member-id codex --section revised_findings
 ```
 
 The groups/legacy cursors are last-seen DB IDs; selected evidence uses array

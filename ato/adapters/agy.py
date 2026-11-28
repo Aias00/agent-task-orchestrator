@@ -10,7 +10,8 @@ from ato.adapters.base import (
     SANDBOX_EXEC, ReviewRequest, ReviewResult,
     record_review_output, review_environment, has_secret, readonly_sandbox_profile, run_bounded_subprocess, safe_review_detail, secret_values,
 )
-from ato.spec import REVIEW_VERDICT_SCHEMA, strict_json, validate_review_verdict
+from ato.spec import (REVIEW_RESPONSE_SCHEMA, REVIEW_VERDICT_SCHEMA, strict_json,
+                      validate_review_response, validate_review_verdict)
 
 
 def run_review(req: ReviewRequest) -> ReviewResult:
@@ -23,7 +24,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     (req.runtime_dir / "tmp").mkdir(exist_ok=True)
     schema_path = req.runtime_dir / "review-schema.json"
-    schema_path.write_text(json.dumps(REVIEW_VERDICT_SCHEMA), encoding="utf-8")
+    response = req.review_phase == "response"
+    schema_path.write_text(json.dumps(REVIEW_RESPONSE_SCHEMA if response else REVIEW_VERDICT_SCHEMA), encoding="utf-8")
 
     persistent = req.session_mode != "fresh_only"
     writable = (Path.home() / ".gemini/antigravity-cli",) if persistent else ()
@@ -69,7 +71,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         sid = envelope.get("conversation_id")
         if persistent and req.resume_session_id and sid != req.resume_session_id:
             return ReviewResult(ok=False, code="SESSION_MISMATCH")
-        verdict = validate_review_verdict(envelope.get("structured_output"))
+        payload = envelope.get("structured_output")
+        verdict = validate_review_response(payload) if response else validate_review_verdict(payload)
         if has_secret(verdict, secrets):
             return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
         return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)

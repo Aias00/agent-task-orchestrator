@@ -462,11 +462,13 @@ dependency/platform combination is qualified. Public HTTPS/proxy behavior, Grok 
 real model execution and the selected deployment host remain unqualified.
 
 
-## Joint-review extension (source implemented; tests/deployment pending)
+## Joint review
 
 The reviewer discovery schema is a `oneOf`: the legacy nullable single-reviewer
 object or a panel object. The latter has `members` (2..8), `policy` (`all`),
-`max_review_rounds`, `checklist`, `design_docs`. Each member has a stable unique
+`max_review_rounds`, `checklist`, `design_docs` and optional `cross_review`.
+`cross_review: true` requires exactly one AGY and one native Codex CLI member.
+Each member has a stable unique
 `id`, `agent`, and optional `allowed_kinds`, `session_mode`, `checklist`;
 `timeout_seconds` is mandatory for new MCP validate/submit intents. Missing or
 invalid values return `MCP_REVIEWER_TIMEOUT_REQUIRED` naming
@@ -483,6 +485,12 @@ section. Responses include `items`, `total`, `next_cursor` and selected identiti
 The cursor is a group/review ID for listings, otherwise an array offset. Limits
 are 1..20, integer cursors 0..2^63-1. No runtime path, native session or raw log is
 returned. All reads retain principal read-scope and repository binding checks.
+
+For cross-review groups, use `section: "responses"` with `group_id` and an
+optional `member_id` for paginated replies. The member filter selects the author
+of the replies. To read a member's revised verdict and findings, use both IDs
+with `section: "revised_findings"`. The `revised_checked_items` and
+`revised_residual_risks` sections page through the other verdict fields.
 
 Example: `ato_reviews({"task_id": ID, "group_id": 12, "member_id": "security",
 "section": "findings", "cursor": 0, "limit": 10})`. Continue using `next_cursor`.

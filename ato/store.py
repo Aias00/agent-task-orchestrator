@@ -12,7 +12,22 @@ import time
 from ato import config
 from ato.spec import TaskError, new_id, require, require_id
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+_REVIEW_RESPONSES_DDL = """
+CREATE TABLE IF NOT EXISTS review_responses (
+  group_id INTEGER NOT NULL,
+  member_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  receipt_json TEXT,
+  error TEXT,
+  session_id TEXT,
+  started_at REAL,
+  finished_at REAL,
+  PRIMARY KEY(group_id, member_id),
+  FOREIGN KEY(group_id, member_id) REFERENCES review_members(group_id, member_id) ON DELETE CASCADE
+)
+"""
 
 _DDL = """
 PRAGMA foreign_keys = ON;
@@ -274,11 +289,13 @@ class Store:
                               ("worker_timed_out", "INTEGER"))),
                     ("checks", (("attempt", "INTEGER"), ("diagnostic_json", "TEXT"))),
                     ("reviews", (("product_id", "TEXT"), ("reviewer_sha256", "TEXT"))),
+                    ("review_groups", (("cross_review", "INTEGER NOT NULL DEFAULT 0 CHECK(cross_review IN (0, 1))"),)),
                 ):
                     columns = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
                     for name, sql_type in additions:
                         if name not in columns:
                             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+                con.execute(_REVIEW_RESPONSES_DDL)
                 # Rebuild the old ACP uniqueness constraint atomically. No live DB
                 # is opened by development tooling; this runs on a future Store open.
                 if "member_id" not in {r["name"] for r in con.execute("PRAGMA table_info(acpx_reviews)")}:
@@ -788,12 +805,14 @@ class Store:
     def set_reviewer(self, task_id: str, reviewer: dict, *, expected_revision: int) -> None:
         """CAS under the same worktree lease as run admission and cleanup."""
         from ato.executor import _ensure_idle
+        from ato.spec import validate_cross_review
         with self._worktree_lease(task_id):
             task = self.get_task(task_id)
             _ensure_idle(self, task)
             with self.tx() as con:
                 require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                     (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
+                validate_cross_review(reviewer)
                 invalidate = task["reviewer"] != reviewer and task["status"] == "completed"
                 changed = con.execute("""UPDATE tasks SET reviewer_json = ?, revision = revision + 1, updated_at = ?,
                                          status = CASE WHEN ? THEN 'blocked' ELSE status END,
@@ -806,26 +825,38 @@ class Store:
                 require(changed == 1, "BUSY", task_id)
 
     @staticmethod
-    def _decode_group(row, members) -> dict:
+    def _decode_group(con, row) -> dict:
         group = dict(row)
         group["verdict"] = json.loads(group.pop("verdict_json") or "null")
+        responses = {}
+        if group["cross_review"]:
+            for response in con.execute("SELECT * FROM review_responses WHERE group_id = ?", (row["id"],)):
+                response = dict(response)
+                try:
+                    response["receipt"] = json.loads(response.pop("receipt_json") or "null")
+                except (ValueError, RecursionError):
+                    response["receipt"] = None
+                responses[response["member_id"]] = response
         group["members"] = []
-        for row in members:
-            member = dict(row)
+        for member in con.execute("SELECT * FROM review_members WHERE group_id = ? ORDER BY position", (row["id"],)):
+            member = dict(member)
             member["verdict"] = json.loads(member.pop("verdict_json") or "null")
             member["config"] = json.loads(member.pop("config_json"))
+            if group["cross_review"]:
+                member["response"] = responses.get(member["member_id"])
             group["members"].append(member)
         return group
 
     def review_group(self, task_id: str, group_id: int | None = None) -> dict | None:
         with self.tx(write=False) as con:
+            # Read the phase states and their receipts from one SQLite snapshot.
+            con.execute("BEGIN")
             row = con.execute("SELECT * FROM review_groups WHERE task_id = ? " +
                               ("AND id = ? " if group_id is not None else "") + "ORDER BY id DESC LIMIT 1",
                               (task_id, group_id) if group_id is not None else (task_id,)).fetchone()
             if row is None:
                 return None
-            group = self._decode_group(row, con.execute(
-                "SELECT * FROM review_members WHERE group_id = ? ORDER BY position", (row["id"],)).fetchall())
+            group = self._decode_group(con, row)
             acpx_rows = con.execute("SELECT * FROM acpx_reviews WHERE task_id = ? AND run_id = ? AND round = ?",
                                     (task_id, row["run_id"], row["round"])).fetchall()
             by_member = {r["member_id"]: r for r in acpx_rows}
@@ -848,62 +879,102 @@ class Store:
             return [r["id"] for r in rows], total
 
     def begin_review_group(self, task_id: str, run_id: str, round_num: int, *, product_id: str,
-                           product_fingerprint: str, config_sha256: str, members: list[dict]) -> int:
+                           product_fingerprint: str, config_sha256: str, members: list[dict],
+                           cross_review: bool = False) -> int:
         from ato.spec import canonical_json, sha256_bytes
         with self.tx(admission=True) as con:
             require(self._acpx_owner(con, task_id, run_id), "STOPPED", task_id)
             require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                 (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
             cur = con.execute("""INSERT INTO review_groups(task_id, run_id, round, product_id,
-                                 product_fingerprint, config_sha256, policy, created_at)
-                                 VALUES (?, ?, ?, ?, ?, ?, 'all', ?)""",
-                              (task_id, run_id, round_num, product_id, product_fingerprint, config_sha256, time.time()))
+                                 product_fingerprint, config_sha256, policy, cross_review, created_at)
+                                 VALUES (?, ?, ?, ?, ?, ?, 'all', ?, ?)""",
+                              (task_id, run_id, round_num, product_id, product_fingerprint, config_sha256,
+                               cross_review, time.time()))
             group_id = cur.lastrowid
             for position, member in enumerate(members):
                 con.execute("""INSERT INTO review_members(group_id, member_id, position, config_sha256, config_json)
                                VALUES (?, ?, ?, ?, ?)""",
                             (group_id, member["id"], position, sha256_bytes(canonical_json(member)), json.dumps(member)))
+                if cross_review:
+                    con.execute("INSERT INTO review_responses(group_id, member_id) VALUES (?, ?)", (group_id, member["id"]))
             return group_id
 
-    def review_group_owned(self, task_id: str, group_id: int) -> bool:
+    @classmethod
+    def _owned_review_group(cls, con, task_id, group_id):
         from ato.spec import canonical_json, sha256_bytes
+        group = con.execute("SELECT * FROM review_groups WHERE id = ? AND task_id = ?",
+                            (group_id, task_id)).fetchone()
+        if group and group["state"] == "running" and cls._acpx_owner(con, task_id, group["run_id"]):
+            cfg = con.execute("SELECT reviewer_json FROM tasks WHERE id = ?", (task_id,)).fetchone()[0]
+            if sha256_bytes(canonical_json(json.loads(cfg or "null"))) == group["config_sha256"]:
+                return group
+        return None
+
+    def review_group_owned(self, task_id: str, group_id: int) -> bool:
         with self.tx(write=False) as con:
-            group = con.execute("SELECT * FROM review_groups WHERE id = ? AND task_id = ?",
-                                (group_id, task_id)).fetchone()
-            task = con.execute("SELECT reviewer_json FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            return bool(group and group["state"] == "running" and self._acpx_owner(con, task_id, group["run_id"])
-                        and sha256_bytes(canonical_json(json.loads(task["reviewer_json"]))) == group["config_sha256"])
+            return self._owned_review_group(con, task_id, group_id) is not None
 
-    def start_review_member(self, task_id: str, group_id: int, member_id: str) -> bool:
-        with self.tx(admission=True) as con:
-            group = con.execute("SELECT * FROM review_groups WHERE id = ? AND task_id = ?",
-                                (group_id, task_id)).fetchone()
-            if not group or group["state"] != "running" or not self._acpx_owner(con, task_id, group["run_id"]):
-                return False
-            return con.execute("""UPDATE review_members SET state = 'running', started_at = ?
-                                  WHERE group_id = ? AND member_id = ? AND state = 'pending'""",
-                               (time.time(), group_id, member_id)).rowcount == 1
+    @staticmethod
+    def _review_turn_event(con, group, member_id, review_phase, kind, now):
+        detail = {"group_id": group["id"], "round": group["round"], "member_id": member_id,
+                  "review_phase": review_phase}
+        con.execute("INSERT INTO events(task_id, run_id, kind, detail_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (group["task_id"], group["run_id"], kind, json.dumps(detail), now))
 
-    def save_review_member(self, task_id: str, group_id: int, member_id: str, result) -> bool:
+    def start_review_member(self, task_id: str, group_id: int, member_id: str, *, review_phase="initial") -> bool:
         with self.tx(admission=True) as con:
-            group = con.execute("SELECT * FROM review_groups WHERE id = ? AND task_id = ?",
-                                (group_id, task_id)).fetchone()
-            if not group or group["state"] != "running" or not self._acpx_owner(con, task_id, group["run_id"]):
+            group = self._owned_review_group(con, task_id, group_id)
+            if not group:
                 return False
-            return con.execute("""UPDATE review_members SET state = ?, verdict_json = ?, error = ?, session_id = ?,
-                                  finished_at = ? WHERE group_id = ? AND member_id = ? AND state = 'running'""",
-                               ("completed" if result.ok else "error", json.dumps(result.verdict) if result.verdict else None,
-                                None if result.ok else result.code, result.session_id, time.time(), group_id, member_id)).rowcount == 1
+            response = review_phase == "response"
+            table = "review_responses" if response else "review_members"
+            if response:
+                require(group["cross_review"], "INVALID_EVIDENCE", task_id)
+                if con.execute("""SELECT COUNT(*) FROM review_members
+                                  WHERE group_id = ? AND state = 'completed'""", (group_id,)).fetchone()[0] != 2:
+                    return False
+            if group["cross_review"]:
+                next_member = con.execute(f"""SELECT m.member_id, t.state FROM review_members m JOIN {table} t
+                                             USING(group_id, member_id) WHERE m.group_id = ? AND t.state != 'completed'
+                                             ORDER BY m.position LIMIT 1""", (group_id,)).fetchone()
+                if not next_member or (next_member["member_id"], next_member["state"]) != (member_id, "pending"):
+                    return False
+            now = time.time()
+            changed = con.execute(f"""UPDATE {table} SET state = 'running', started_at = ?
+                                      WHERE group_id = ? AND member_id = ? AND state = 'pending'""",
+                                  (now, group_id, member_id)).rowcount == 1
+            if changed and group["cross_review"]:
+                self._review_turn_event(con, group, member_id, review_phase, "review_turn_started", now)
+            return changed
+
+    def save_review_member(self, task_id: str, group_id: int, member_id: str, result, *, review_phase="initial") -> bool:
+        with self.tx(admission=True) as con:
+            group = self._owned_review_group(con, task_id, group_id)
+            if not group:
+                return False
+            state = "completed" if result.ok else "error"
+            error = None if result.ok else result.code
+            receipt = json.dumps(result.verdict) if result.verdict and (result.ok or not group["cross_review"]) else None
+            now = time.time()
+            table, column = ("review_responses", "receipt_json") if review_phase == "response" else ("review_members", "verdict_json")
+            changed = con.execute(f"""UPDATE {table} SET state = ?, {column} = ?, error = ?, session_id = ?,
+                                      finished_at = ? WHERE group_id = ? AND member_id = ? AND state = 'running'""",
+                                  (state, receipt, error, result.session_id, now, group_id, member_id)).rowcount == 1
+            if changed and group["cross_review"]:
+                kind = "review_turn_recorded" if result.ok else "review_turn_failed"
+                self._review_turn_event(con, group, member_id, review_phase, kind, now)
+            return changed
 
     def interrupt_review_group(self, task_id: str, group_id: int, code: str, *, member_id=None, result=None) -> None:
         # Evidence only: never settle a task, grant approval, or overwrite completed members.
         with self.tx(admission=True) as con:
-            row = con.execute("SELECT state FROM review_groups WHERE id = ? AND task_id = ?",
+            row = con.execute("SELECT * FROM review_groups WHERE id = ? AND task_id = ?",
                               (group_id, task_id)).fetchone()
             if row is None or row["state"] != "running":
                 return
             now = time.time()
-            if member_id is not None and result is not None:
+            if member_id is not None and result is not None and not row["cross_review"]:
                 from ato.adapters.base import has_secret, secret_values
                 # Store a late receipt as unaccepted evidence only. Never revive a group.
                 verdict = result.verdict if not has_secret(result.verdict, secret_values()) else None
@@ -915,28 +986,29 @@ class Store:
             con.execute("""UPDATE review_members SET state = CASE WHEN state = 'pending' THEN 'not_run' ELSE 'error' END,
                            error = ?, finished_at = ? WHERE group_id = ? AND state IN ('pending', 'running')""",
                         (code, now, group_id))
+            if row["cross_review"]:
+                con.execute("""UPDATE review_responses SET state = CASE WHEN state = 'pending' THEN 'not_run' ELSE 'error' END,
+                               error = ?, finished_at = ? WHERE group_id = ? AND state IN ('pending', 'running')""",
+                            (code, now, group_id))
+                con.execute("""INSERT INTO events(task_id, run_id, kind, detail_json, created_at)
+                               VALUES (?, ?, 'review_group_interrupted', ?, ?)""",
+                            (task_id, row["run_id"], json.dumps({"group_id": group_id, "round": row["round"]}), now))
 
     def finish_review_group(self, task_id: str, group_id: int) -> dict | None:
-        from ato.joint_review import aggregate, effective_member
-        from ato.spec import canonical_json, sha256_bytes
+        from ato.joint_review import panel_verdict
+        from ato.worktree import shared_links_for, tree_fingerprint
         with self.tx(admission=True) as con:
-            row = con.execute("SELECT * FROM review_groups WHERE id = ? AND task_id = ?", (group_id, task_id)).fetchone()
-            if row is None or row["state"] != "running" or not self._acpx_owner(con, task_id, row["run_id"]):
+            row = self._owned_review_group(con, task_id, group_id)
+            if row is None:
                 return None
-            cfg = con.execute("SELECT reviewer_json FROM tasks WHERE id = ?", (task_id,)).fetchone()[0]
-            require(sha256_bytes(canonical_json(json.loads(cfg))) == row["config_sha256"], "BUSY", task_id)
+            task = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                 (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
-            group = self._decode_group(row, con.execute(
-                "SELECT * FROM review_members WHERE group_id = ? ORDER BY position", (group_id,)).fetchall())
-            configured = json.loads(cfg)
-            require(len(group["members"]) == len(configured["members"]) and all(
-                m["state"] == "completed" and m["member_id"] == configured["members"][i]["id"]
-                and m["position"] == i and m["config_sha256"] == sha256_bytes(canonical_json(
-                    effective_member(configured, configured["members"][i])))
-                and m["config_sha256"] == sha256_bytes(canonical_json(m["config"]))
-                for i, m in enumerate(group["members"])), "INVALID_EVIDENCE", task_id)
-            verdict = aggregate(group["members"])
+            if row["cross_review"]:
+                task_doc = {**dict(task), "spec": json.loads(task["spec_json"])}
+                require(row["product_fingerprint"] == tree_fingerprint(task["worktree_path"],
+                        ignored=shared_links_for(task_doc)), "PRODUCT_CHANGED", task_id)
+            verdict = panel_verdict(self._decode_group(con, row), json.loads(task["reviewer_json"]))
             now = time.time()
             con.execute("UPDATE review_groups SET state = 'completed', verdict_json = ?, finished_at = ? WHERE id = ?",
                         (json.dumps(verdict), now, group_id))
@@ -967,14 +1039,8 @@ class Store:
                 and group["config_sha256"] == sha256_bytes(canonical_json(cfg))
                 and json.loads(group["verdict_json"])["verdict"] == "approve"
                 and (group["run_id"] == run_id or group["outcome"] == "completed"), "INVALID_EVIDENCE", task_id)
-        from ato.joint_review import effective_member
-        members = con.execute("SELECT * FROM review_members WHERE group_id = ? ORDER BY position", (group["id"],)).fetchall()
-        require(len(members) == len(cfg["members"]) and all(
-                m["state"] == "completed" and json.loads(m["verdict_json"])["verdict"] == "approve"
-                and m["member_id"] == cfg["members"][i]["id"] and m["position"] == i
-                and m["config_sha256"] == sha256_bytes(canonical_json(effective_member(cfg, cfg["members"][i])))
-                and m["config_sha256"] == sha256_bytes(canonical_json(json.loads(m["config_json"])))
-                for i, m in enumerate(members)), "INVALID_EVIDENCE", task_id)
+        from ato.joint_review import panel_approval_valid
+        require(panel_approval_valid(Store._decode_group(con, group), cfg), "INVALID_EVIDENCE", task_id)
 
     def add_review(self, task_id: str, run_id: str, round_num: int, reviewer_kind: str,
                    verdict: dict, session_id: str | None = None, *, product_id: str,

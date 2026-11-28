@@ -119,7 +119,7 @@ def build_parser() -> _Parser:
     spec_opts(cmd(psub, "validate", "Validate and preview a task specification."))
     _opt(cmd(psub, "diff", "Inspect repository changes for a task.", "task_id"), "stat", flag=True)
     cmd(psub, "trace", "Read a bounded task event timeline.", "task_id")
-    history = cmd(psub, "reviews", "Read paginated review groups, members and findings.", "task_id")
+    history = cmd(psub, "reviews", "Read paginated review evidence, including responses and revised_findings for cross-review.", "task_id")
     for name in ("group-id", "member-id", "review-id", "section", "cursor", "limit"):
         _opt(history, name)
     _opt(cmd(psub, "recheck", "Re-run frozen checks and optional reviewer.", "task_id"), "checks-only", flag=True)

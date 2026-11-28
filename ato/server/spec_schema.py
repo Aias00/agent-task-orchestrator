@@ -106,8 +106,18 @@ def task_spec_schema(*, mcp: bool):
     member["allOf"] = reviewer["allOf"]
     panel = schema({"policy": {"type": "string", "enum": ["all"], "default": "all"},
                     **{k: reviewer["properties"][k] for k in ("max_review_rounds", "checklist", "design_docs")},
+                    "cross_review": {"type": "boolean", "default": False,
+                                     "description": "Exchange initial findings and collect revised verdicts. Requires one AGY and one Codex CLI member."},
                     "members": array(member, 8, 2, description="Unique stable IDs; independent sequential reviews, all required.")},
                    ("members",))
+    panel["allOf"] = [{
+        "if": {"required": ["cross_review"], "properties": {"cross_review": {"const": True}}},
+        "then": {"properties": {"members": {
+            "minItems": 2, "maxItems": 2,
+            "allOf": [{"contains": {"properties": {"agent": {"properties": {"kind": {"const": kind}}}}}}
+                      for kind in ("agy", "codex")],
+        }}},
+    }]
     reviewer = {"oneOf": [reviewer, panel]}
     guard_path = {**RELATIVE_PATH, "maxLength": 1025,
                   "description": "Repository-relative path, optional trailing slash; no control characters, .git segments or .codex/tasks subtree."}
