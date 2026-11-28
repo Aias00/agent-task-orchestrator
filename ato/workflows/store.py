@@ -1,7 +1,7 @@
 """SQLite intent journal plus OS leases. No two-database atomicity is assumed."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import json
 import os
@@ -11,8 +11,11 @@ import time
 import uuid
 
 from ato import config
-from ato.spec import canonical_json, require, require_id
+from ato.spec import TaskError, canonical_json, require, require_id
 from ato.workflows.spec import FINAL, digest
+
+
+ACTIVE = "status NOT IN ('completed', 'stopped', 'blocked', 'waiting_input') OR stop_requested = 1"
 
 
 def stable_task_id(workflow_id: str, node: str) -> str:
@@ -23,53 +26,87 @@ class WorkflowStore:
     def __init__(self, task_db: Path):
         self.path = Path(task_db).with_name(Path(task_db).stem + "-workflows.db")
         self.locks = config.ensure_private_dir(self.path.parent / (self.path.stem + "-locks"))
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
-        os.chmod(self.path, 0o600)
-        with self.tx() as con:
-            version = con.execute("PRAGMA user_version").fetchone()[0]
-            require(version in (0, 1), "UNSUPPORTED_VERSION")
-            con.execute("""CREATE TABLE IF NOT EXISTS workflows (
-                id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL,
-                request_digest TEXT NOT NULL, spec_json TEXT NOT NULL, spec_digest TEXT NOT NULL,
-                state_json TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
-                control_epoch INTEGER NOT NULL DEFAULT 0,
-                created_at REAL NOT NULL, updated_at REAL NOT NULL,
-                UNIQUE(owner, request_key))""")
-            con.execute("PRAGMA user_version=1")
+        if self.path.exists():
+            with self.tx(write=False) as con:
+                version = con.execute("PRAGMA user_version").fetchone()[0]
+            require(version <= 2, "UNSUPPORTED_VERSION")
+            if version == 2:
+                return
+        # Changing journal mode cannot run inside the DDL transaction. Serialize initializers
+        # across both operations and recheck the version after acquiring the lock.
+        with (self.locks / "schema.lock").open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+            os.close(fd)
+            os.chmod(self.path, 0o600)
+            with self.connection(write=True) as con:
+                version = con.execute("PRAGMA user_version").fetchone()[0]
+                require(version in (0, 1, 2), "UNSUPPORTED_VERSION")
+                if version == 2:
+                    return
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("BEGIN IMMEDIATE")
+                if version == 0:
+                    con.execute("""CREATE TABLE workflows (
+                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL,
+                        request_digest TEXT NOT NULL, spec_json TEXT NOT NULL, spec_digest TEXT NOT NULL,
+                        state_json TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
+                        control_epoch INTEGER NOT NULL DEFAULT 0,
+                        created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                        UNIQUE(owner, request_key))""")
+                con.execute("ALTER TABLE workflows ADD COLUMN status TEXT")
+                con.execute("UPDATE workflows SET status=json_extract(state_json, '$.status')")
+                con.execute("CREATE INDEX workflows_status ON workflows(status, stop_requested, created_at)")
+                con.execute(f"CREATE INDEX workflows_active ON workflows(created_at) WHERE {ACTIVE}")
+                con.execute("CREATE TABLE workflow_tasks(task_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL)")
+                con.execute("CREATE INDEX workflow_tasks_workflow ON workflow_tasks(workflow_id)")
+                con.execute("""INSERT INTO workflow_tasks SELECT json_extract(n.value, '$.task_id'), w.id
+                               FROM workflows w, json_each(w.state_json, '$.nodes') n""")
+                con.execute("PRAGMA user_version=2")
+                con.commit()
 
     @contextmanager
-    def tx(self):
-        con = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA synchronous=FULL")
+    def connection(self, *, write):
+        uri = self.path.absolute().as_uri() + ("?mode=rw" if write else "?mode=ro")
+        con = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
         try:
-            con.execute("BEGIN IMMEDIATE")
+            con.row_factory = sqlite3.Row
+            if write:
+                con.execute("PRAGMA synchronous=FULL")
             yield con
-            con.execute("COMMIT")
-        except BaseException:
-            con.execute("ROLLBACK")
-            raise
         finally:
             con.close()
 
     @contextmanager
-    def lease(self, identity: str, *, blocking: bool = False):
+    def tx(self, *, write=True):
+        with self.connection(write=write) as con:
+            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield con
+            con.commit()
+
+    @contextmanager
+    def lease(self, identity: str, *, blocking: bool = False, timeout=None):
         require_id(identity, "workflow")
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        flags = fcntl.LOCK_EX | (0 if blocking and deadline is None else fcntl.LOCK_NB)
         with (self.locks / (identity + ".lock")).open("a+") as stream:
             os.chmod(stream.name, 0o600)
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                from ato.spec import TaskError
-                raise TaskError("BUSY") from None
+            while True:
+                try:
+                    fcntl.flock(stream, flags)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic() if deadline is not None else 0
+                    if remaining <= 0:
+                        raise TaskError("BUSY") from None
+                    time.sleep(min(.025, remaining))
             try:
                 yield
             finally:
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
     def find(self, owner, key, request_digest):
-        with self.tx() as con:
+        with self.tx(write=False) as con:
             row = con.execute("SELECT * FROM workflows WHERE owner=? AND request_key=?", (owner, key)).fetchone()
         if row is None:
             return None
@@ -88,9 +125,11 @@ class WorkflowStore:
             if existing:
                 require(existing["request_digest"] == request_digest, "IDEMPOTENCY_CONFLICT")
                 return self._decode(existing)
-            con.execute("INSERT INTO workflows VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
+            con.execute("INSERT INTO workflows VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
                         (identity, owner, key, request_digest, canonical_json(doc).decode(), digest(doc),
-                         canonical_json(state).decode(), now, now))
+                         canonical_json(state).decode(), now, now, state["status"]))
+            con.executemany("INSERT INTO workflow_tasks VALUES (?, ?)",
+                            ((node["task_id"], identity) for node in nodes.values()))
         return self.get(identity)
 
     def _decode(self, row):
@@ -103,25 +142,41 @@ class WorkflowStore:
 
     def get(self, identity):
         require_id(identity, "workflow")
-        with self.tx() as con:
+        with self.tx(write=False) as con:
             row = con.execute("SELECT * FROM workflows WHERE id=?", (identity,)).fetchone()
             require(row is not None, "NOT_FOUND")
             return self._decode(row)
 
+    def is_stop_requested(self, identity, *, connection=None):
+        require_id(identity, "workflow")
+        with (self.tx(write=False) if connection is None else nullcontext(connection)) as con:
+            row = con.execute("SELECT stop_requested FROM workflows WHERE id=?", (identity,)).fetchone()
+            require(row is not None, "NOT_FOUND")
+            return bool(row[0])
+
+    def list_active(self, limit=100, offset=0):
+        """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
+        with self.tx(write=False) as con:
+            rows = con.execute(f"SELECT id, status, stop_requested FROM workflows WHERE {ACTIVE} "
+                               "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                               (limit, offset)).fetchall()
+        return [dict(row) for row in rows]
+
     def list(self, *, limit=100, offset=0):
-        with self.tx() as con:
+        with self.tx(write=False) as con:
             rows = con.execute("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ? OFFSET ?",
                                (limit, offset)).fetchall()
         return [self._decode(row) for row in rows]
 
-    def save(self, workflow):
+    def save(self, workflow, *, serialized=None, connection=None):
         # Caller holds the workflow lease. STOP lives in a separate column and cannot be overwritten.
-        with self.tx() as con:
-            con.execute("UPDATE workflows SET state_json=?, updated_at=? WHERE id=?",
-                        (canonical_json(workflow["state"]).decode(), time.time(), workflow["id"]))
+        with (self.tx() if connection is None else nullcontext(connection)) as con:
+            con.execute("UPDATE workflows SET state_json=?, status=?, updated_at=? WHERE id=?",
+                        (serialized or canonical_json(workflow["state"]).decode(), workflow["state"]["status"],
+                         time.time(), workflow["id"]))
 
-    def stop(self, identity, value=True, *, expected_epoch=None):
-        with self.tx() as con:
+    def stop(self, identity, value=True, *, expected_epoch=None, connection=None):
+        with (self.tx() if connection is None else nullcontext(connection)) as con:
             row = con.execute("SELECT control_epoch FROM workflows WHERE id=?", (identity,)).fetchone()
             require(row is not None, "NOT_FOUND")
             require(expected_epoch is None or row["control_epoch"] == expected_epoch, "BUSY")
@@ -129,9 +184,9 @@ class WorkflowStore:
                         (int(value), time.time(), identity))
 
     def member(self, task_id):
-        with self.tx() as con:
-            row = con.execute("""SELECT w.* FROM workflows w, json_each(w.state_json, '$.nodes') n
-                                 WHERE json_extract(n.value, '$.task_id')=? LIMIT 1""", (task_id,)).fetchone()
+        with self.tx(write=False) as con:
+            row = con.execute("""SELECT w.* FROM workflow_tasks t JOIN workflows w ON w.id=t.workflow_id
+                                 WHERE t.task_id=?""", (task_id,)).fetchone()
         return self._decode(row) if row else None
 
 

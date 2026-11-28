@@ -26,7 +26,7 @@ def run(tasks, workflow_id, name, run_id, *, worker_runner=None, reviewer_runner
             return
         task = tasks.get_task(task_id)
         run_row = tasks.get_run(run_id)
-        if (journal.get(workflow_id)["stop_requested"] or task["stop_requested"]
+        if (journal.is_stop_requested(workflow_id) or task["stop_requested"]
                 or task["active_run_id"] != run_id or run_row["phase"] != "launching"
                 or node["state"] not in {"preparing", "launching", "running", "resuming"}):
             return
@@ -44,7 +44,7 @@ def run(tasks, workflow_id, name, run_id, *, worker_runner=None, reviewer_runner
             worker_runner = lambda request: WorkerResult("completed", "Verify the frozen integrated product without a worker provider.")
         executor.execute_run(tasks, task_id, run_id, worker_runner=worker_runner, reviewer_runner=reviewer_runner,
                              check_timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"],
-                             external_stop_check=lambda: journal.get(workflow_id)["stop_requested"])
+                             external_stop_check=lambda: journal.is_stop_requested(workflow_id))
 
 
 if __name__ == "__main__":

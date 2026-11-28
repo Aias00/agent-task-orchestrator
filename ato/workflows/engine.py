@@ -1,17 +1,20 @@
 """Durable bounded local scheduling, controls and product-bound human acceptance."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import time
 
 from ato import config, worktree
-from ato.spec import TaskError, normalize_repository, require, sha256_bytes
+from ato.spec import TaskError, canonical_json, normalize_repository, require, sha256_bytes
 from ato.workflows.backend import LocalBackend
-from ato.workflows.products import ancestor
+from ato.workflows import products
 from ato.workflows.spec import FINAL, digest, normalize
 from ato.workflows.store import WorkflowStore
 
 CAPACITY = {"reserved", "preparing", "launching", "running", "unknown", "resuming", "invalidating"}
+CONTROL_TIMEOUT = 2.5
+MAX_LAUNCH_ATTEMPTS = 3
 
 
 class Engine:
@@ -34,6 +37,8 @@ class Engine:
 
     def view(self, workflow):
         state = deepcopy(workflow["state"])
+        if state["status"] == "notifying":
+            state["status"] = "completed"
         if workflow["stop_requested"]:
             state["status"] = "stopping" if any(n["state"] in CAPACITY | {"resetting"} for n in state["nodes"].values()) else "stopped"
         return {"workflow_id": workflow["id"], "repo": workflow["spec"]["repo_root"],
@@ -78,35 +83,54 @@ class Engine:
                 "dependencies": [{"node": dep, **nodes[dep]["artifact"]}
                                  for dep in self._dependencies(workflow, name)]}
 
-    def _reconcile(self, workflow, name):
+    def _reconcile(self, workflow, name, *, report=None, staged_artifacts=None):
         node = workflow["state"]["nodes"][name]
         if node["state"] in {"pending", "integration_conflict", "invalidated", "invalidating", "resuming", "retry_pending", "resetting"}:
             return
-        if node["state"] in {"reserved", "preparing"} and not (node["manifest"] or {}).get("base_commit"):
+        if not (node.get("manifest") or {}).get("base_commit"):
+            if node["state"] in {"launching", "running"}:
+                node.update(state="unknown", error="STATE_CORRUPT")
             return
-        report = self.backend.query(workflow, name)
+        if report is None:
+            report = self.backend.query(workflow, name)
+        if node["state"] == "blocked" and node.get("error") == "LAUNCH_FAILED" and report["state"] in {
+                "launching", "prepared", "absent", "stopped"}:
+            return report
         if report["state"] in {"absent", "prepared"}:
-            if node["state"] in {"reserved", "preparing"}:
-                return
+            if node["state"] in {"reserved", "preparing", "launching"}:
+                return report
             if node["state"] == "unknown" and node["artifact"] is None:
                 node.update(state="preparing", error=None)  # Known non-execution after an uncertain submit.
             else:
                 node.update(state="blocked", error="DISPATCH_INCOMPLETE")
-            return
+            return report
         node["run_id"] = report.get("run_id", node["run_id"])
         if report["state"] == "verified":
             if node["artifact"] is None:
-                node["artifact"] = self.backend.artifact(node["task_id"])
+                try:
+                    if staged_artifacts is not None and isinstance(self.backend, LocalBackend):
+                        # Compute the immutable Git objects now. Publish their retention
+                        # refs only after the control request has passed journal admission.
+                        node["artifact"] = self.backend.artifact(node["task_id"], retain=False)
+                        staged_artifacts.append(node["artifact"])
+                    else:
+                        node["artifact"] = self.backend.artifact(node["task_id"])
+                except TaskError as exc:
+                    node.update(state="blocked", error=exc.code)
+                    return report
+                except (OSError, ValueError):
+                    node.update(state="blocked", error="INVALID_EVIDENCE")
+                    return report
                 if name == FINAL:
                     expected_tree = worktree.git_text(workflow["spec"]["repo_root"], "rev-parse",
                                                       node["manifest"]["base_commit"] + "^{tree}")
                     if node["artifact"]["tree"] != expected_tree:
-                        self._invalidate(workflow, name)
-                        return
-            elif (node["artifact"]["product_id"] != report["product_id"]
-                  or node["artifact"]["run_id"] != report["run_id"]):
-                self._invalidate(workflow, name)
-                return
+                        self._invalidate(workflow, name, validating=staged_artifacts is not None)
+                        return report
+            if (node["artifact"]["product_id"] != report["product_id"]
+                    or node["artifact"]["run_id"] != report["run_id"]):
+                self._invalidate(workflow, name, validating=staged_artifacts is not None)
+                return report
             manuals = [c["id"] for c in self._definition(workflow, name)["worker_contract"]["acceptance"] if c["kind"] == "manual"]
             receipt = node.get("acceptance") or {}
             accepted = receipt.get("product_id") == node["artifact"]["product_id"] and receipt.get("run_id") == node["run_id"]
@@ -114,19 +138,21 @@ class Engine:
                         manual_criteria=manuals)
         elif node["artifact"] is not None:
             # Old products/checks are historical evidence only, never current dependency inputs.
-            self._invalidate(workflow, name)
+            self._invalidate(workflow, name, validating=staged_artifacts is not None)
         else:
             node.update(state=report["state"], error=report.get("error"))
+        return report
 
-    def _invalidate(self, workflow, name):
+    def _invalidate(self, workflow, name, *, validating=False):
+        require(not validating, "PRODUCT_CHANGED")
         names = self._descendants(workflow, name)
         for child in names:
             node = workflow["state"]["nodes"][child]
             needs_cleanup = node["state"] not in {"pending", "invalidated", "integration_conflict"}
             node.update(state="invalidating" if needs_cleanup else "invalidated",
                         error="PRODUCT_CHANGED", acceptance=None)
-        workflow["state"].update(status="blocked", reason="PRODUCT_CHANGED", product=None, notification=None)
-        self.store.save(workflow)  # Descendant approvals are revoked BEFORE any fallible cleanup.
+        workflow["state"].update(status="reconciling", reason="PRODUCT_CHANGED", product=None, notification=None)
+        self._save(workflow)  # Descendant approvals are revoked BEFORE any fallible cleanup.
         self._finish_invalidations(workflow)
 
     def _finish_invalidations(self, workflow):
@@ -138,7 +164,7 @@ class Engine:
                 node.update(state="invalidated", error="PRODUCT_CHANGED")
             except TaskError as exc:
                 node["error"] = exc.code  # Unknown cleanup continues to occupy capacity.
-        self.store.save(workflow)
+        self._save(workflow)
 
     def _descendants(self, workflow, name):
         names = {name}
@@ -156,10 +182,10 @@ class Engine:
             previous = {key: deepcopy(node.get(key)) for key in
                         ("generation", "run_id", "manifest", "artifact", "acceptance", "state", "error")}
             node["history"].append(previous)
+            node.pop("launch_attempts", None)
             node.update(generation=node["generation"] + 1, state="resetting", run_id=None, manifest=None,
                         artifact=None, acceptance=None, error=None, replace=True)
         workflow["state"].update(status="queued", reason="REBUILDING_DEPENDENTS", product=None, notification=None)
-        self.store.save(workflow)  # Invalidation and cleanup intent precede all process/Git effects.
 
     def _finish_resets(self, workflow):
         unresolved = False
@@ -172,50 +198,83 @@ class Engine:
             except TaskError as exc:
                 node["error"] = exc.code
                 unresolved = True
-        self.store.save(workflow)
+        self._save(workflow)
         return not unresolved
 
-    def tick(self, identity):
+    def _save(self, workflow):
+        # A tick holds the workflow lease. Keep its last durable checkpoint in memory,
+        # including saves made by cleanup helpers, without caching across lease holders.
+        serialized = canonical_json(workflow["state"]).decode()
+        if serialized != workflow.get("_saved_state"):
+            self.store.save(workflow, serialized=serialized)
+            workflow["_saved_state"] = serialized
+
+    def _launch(self, workflow, name):
+        node = workflow["state"]["nodes"][name]
+        attempts = node.get("launch_attempts", 0)
+        if attempts >= MAX_LAUNCH_ATTEMPTS:
+            # Settle the unclaimed run before freeing capacity or allowing a new run.
+            try:
+                self.backend.stop(node["task_id"])
+            except (TaskError, OSError, ValueError):
+                node.update(error="CLEANUP_BLOCKED")
+                return
+            node.update(state="blocked", error="LAUNCH_FAILED")
+            node.pop("launch_attempts", None)
+            return
+        node.update(state="launching", launch_attempts=attempts + 1)
+        self._save(workflow)  # Count even a Popen whose result the driver never sees.
+        try:
+            node.update(run_id=self.backend.submit(workflow, name), error=None)
+        except TaskError as exc:
+            node["error"] = exc.code
+        except (OSError, ValueError):
+            node["error"] = "DISPATCH_UNKNOWN"
+
+    def tick(self, identity, *, return_status=True):
         with self.store.lease(identity):
             workflow = self.store.get(identity)
+            workflow["_saved_state"] = canonical_json(workflow["state"]).decode()
             state, nodes = workflow["state"], workflow["state"]["nodes"]
             self._finish_invalidations(workflow)
             if not self._finish_resets(workflow):
                 state.update(status="reconciling", reason="CLEANUP_BLOCKED")
-                self.store.save(workflow)
-                return self.status(identity)
+                self._save(workflow)
+                return self.status(identity) if return_status else None
             # Recovery never allocates a fresh task ID to escape an unresolved side effect.
             for name in [*workflow["spec"]["order"], FINAL]:
                 try:
                     self._reconcile(workflow, name)
                 except TaskError as exc:
                     nodes[name].update(state="unknown", error=exc.code)
-            self.store.save(workflow)
-            if self.store.get(identity)["stop_requested"]:
+                if nodes[name]["state"] != "launching":
+                    nodes[name].pop("launch_attempts", None)
+            self._save(workflow)
+            if self.store.is_stop_requested(identity):
                 self._propagate_stop(workflow)
-                return self.status(identity)
+                return self.status(identity) if return_status else None
             for name in [*workflow["spec"]["order"], FINAL]:
                 node = nodes[name]
-                if self.store.get(identity)["stop_requested"]:
+                if self.store.is_stop_requested(identity):
                     break
                 if node["state"] == "retry_pending":
                     if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
                         continue
                     node["state"] = "resuming"
-                    self.store.save(workflow)
+                    self._save(workflow)
                 if node["state"] == "launching":
-                    node["run_id"] = self.backend.submit(workflow, name)
-                    self.store.save(workflow)
+                    self._launch(workflow, name)
+                    self._save(workflow)
                     continue
                 if node["state"] == "resuming":
                     try:
                         node["run_id"] = self.backend.resume(workflow, name)
-                        node["state"] = "launching"
+                        node.update(state="launching", launch_attempts=1)
                     except TaskError as exc:
                         node.update(state="unknown", error=exc.code)
                     except (OSError, ValueError):
                         node.update(state="unknown", error="DISPATCH_UNKNOWN")
-                    self.store.save(workflow)
+                    self._save(workflow)
                     continue
                 if node["state"] == "pending":
                     deps = self._dependencies(workflow, name)
@@ -229,41 +288,39 @@ class Engine:
                     if previous and previous["dependencies"] == manifest["dependencies"]:
                         manifest = previous
                     node.update(state="reserved", manifest=manifest, blocked_by=[])
-                    self.store.save(workflow)  # Transactional capacity + stable ID + input intent before any side effect.
+                    self._save(workflow)  # Transactional capacity + stable ID + input intent before any side effect.
                 if node["state"] not in {"reserved", "preparing"}:
                     continue
-                dispatch_attempted = False
                 try:
                     node["state"] = "preparing"
-                    self.store.save(workflow)
-                    from ato.workflows.products import integrate
-                    integrate(workflow, name, node["manifest"])
-                    self.store.save(workflow)
-                    if self.store.get(identity)["stop_requested"]:
+                    self._save(workflow)
+                    products.integrate(workflow, name, node["manifest"])
+                    self._save(workflow)
+                    if self.store.is_stop_requested(identity):
                         continue
-                    dispatch_attempted = True
-                    node["run_id"] = self.backend.submit(workflow, name)
-                    node["state"] = "launching"
+                    self._launch(workflow, name)
                 except TaskError as exc:
-                    failed_state = ("unknown" if dispatch_attempted else
-                                    "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
-                    node.update(state=failed_state, error=exc.code)
+                    node.update(state="integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked",
+                                error=exc.code)
                 except (OSError, ValueError):
-                    node.update(state="unknown", error="DISPATCH_UNKNOWN")
-                self.store.save(workflow)
+                    node.update(state="blocked", error="LAUNCH_FAILED")
+                self._save(workflow)
             self._settle(workflow)
-            self.store.save(workflow)
-        return self.status(identity)
+            self._save(workflow)
+        return self.status(identity) if return_status else None
 
     def _settle(self, workflow):
         state, nodes = workflow["state"], workflow["state"]["nodes"]
-        if self.store.get(workflow["id"])["stop_requested"]:
+        if self.store.is_stop_requested(workflow["id"]):
             state.update(status="stopping", reason="STOPPED")
             return
         if all(n["state"] == "passed" for n in nodes.values()):
             state.update(status="completed", reason=None, product=nodes[FINAL]["artifact"])
-            self.store.save(workflow)
             if not state["notification"]:
+                # The observer requires a visible completed product. Remain pollable
+                # until its deduplicated outbox receipt is recorded.
+                state["status"] = "notifying"
+                self._save(workflow)
                 # Delivery lives in the existing outbox. Child notices have no origin session.
                 origin_kind, target = state["origin"]
                 final = self.tasks.get_task(nodes[FINAL]["task_id"])
@@ -273,9 +330,13 @@ class Engine:
                     target_session=target,
                     body=f"ATO workflow {workflow['id']} 已通过最终验收。产物 {nodes[FINAL]['artifact']['commit']}",
                     initial_state="pending" if origin_kind == "codex" and target else "unsupported")
-                state["notification"] = notice["id"]
+                state.update(notification=notice["id"], status="completed")
         elif any(n["state"] in CAPACITY for n in nodes.values()):
             state.update(status="running", reason="BRANCHES_BLOCKED" if any(n["state"] in {"blocked", "invalidated", "integration_conflict"} for n in nodes.values()) else None)
+        elif any(n["state"] == "retry_pending" or (n["state"] == "pending" and
+                 all(nodes[d]["state"] == "passed" for d in self._dependencies(workflow, name)))
+                 for name, n in nodes.items()):
+            state.update(status="queued", reason=None)
         elif any(n["state"] in {"awaiting_acceptance", "waiting_input"} for n in nodes.values()):
             state.update(status="waiting_input", reason="HUMAN_REQUIRED")
         else:
@@ -283,7 +344,8 @@ class Engine:
 
     def _propagate_stop(self, workflow):
         for name, node in workflow["state"]["nodes"].items():
-            if node["state"] in {"pending", "passed", "awaiting_acceptance", "invalidated", "integration_conflict"}:
+            if node["state"] in {"pending", "passed", "awaiting_acceptance", "invalidated", "integration_conflict",
+                                 "blocked", "waiting_input", "stopped"}:
                 continue
             if node["state"] == "invalidating":
                 self._finish_invalidations(workflow)
@@ -296,102 +358,172 @@ class Engine:
                     node["error"] = exc.code
                 continue
             try:
+                report = self.backend.query(workflow, name)
+            except (OSError, ValueError):
+                report = {}  # A failed observation still requires process cleanup.
+            if report.get("state") in {"blocked", "waiting_input"}:
+                node.update(state=report["state"], error=report.get("error"), run_id=report.get("run_id"))
+                continue
+            try:
                 self.backend.stop(node["task_id"])
                 report = self.backend.query(workflow, name)
                 if report["state"] in {"prepared", "absent"}:
                     node["state"] = "pending"
                 elif report["state"] == "verified":
                     node["state"] = "launching"
-                    self._reconcile(workflow, name)
+                    self._reconcile(workflow, name, report=report)
                 else:
                     node["state"] = "stopped" if report["state"] in {"stopped", "blocked"} else report["state"]
             except TaskError as exc:
                 node.update(state="unknown", error=exc.code)
+        for node in workflow["state"]["nodes"].values():
+            if node["state"] != "launching":
+                node.pop("launch_attempts", None)
         workflow["state"]["status"] = "stopping" if any(n["state"] in CAPACITY | {"resetting"} for n in workflow["state"]["nodes"].values()) else "stopped"
-        self.store.save(workflow)
+        self._save(workflow)
 
-    def stop(self, identity):
-        self.store.get(identity)
+    def _request_stop(self, identity):
         self.store.stop(identity)  # Persist before acquiring the scheduler lock or invoking process cleanup.
         try:
-            with self.store.lease(identity):
-                self._propagate_stop(self.store.get(identity))
+            with self.store.lease(identity, timeout=CONTROL_TIMEOUT):
+                workflow = self.store.get(identity)
+                if workflow["stop_requested"]:
+                    self._propagate_stop(workflow)
         except TaskError as exc:
             if exc.code != "BUSY":
                 raise
             # The scheduler/runner also checks this intent at launch. Stop already-known tasks immediately.
-            for node in self.store.get(identity)["state"]["nodes"].values():
+            workflow = self.store.get(identity)
+            for node in workflow["state"]["nodes"].values():
+                if not self.store.is_stop_requested(identity):
+                    break
                 if node["state"] in CAPACITY:
                     try:
                         self.backend.stop(node["task_id"])
                     except TaskError:
                         pass  # Durable intent is retried, and status remains stopping/unknown.
-        return self.status(identity)
 
-    def resume(self, identity, *, node_id=None):
-        with self.store.lease(identity):
-            workflow = self.store.get(identity)
-            nodes = workflow["state"]["nodes"]
-            require(node_id is None or node_id in nodes, "NOT_FOUND")
-            if node_id is not None and nodes[node_id]["state"] in {"passed", "awaiting_acceptance", "invalidated"}:
+    def _plan_resume(self, workflow, staged_artifacts, node_id=None):
+        nodes = workflow["state"]["nodes"]
+        require(node_id is None or node_id in nodes, "NOT_FOUND")
+        resumable = {"stopped", "blocked", "waiting_input"}
+        rebuild = {"passed", "awaiting_acceptance", "invalidated"}
+        if node_id is not None:
+            target = nodes[node_id]["state"]
+            require(target in resumable | rebuild | {"unknown"}, "NOT_RESUMABLE")
+            for other, node in nodes.items():
+                if other != node_id and node["state"] == "unknown":
+                    self._reconcile(workflow, other, staged_artifacts=staged_artifacts)
+                    require(node["state"] != "unknown", "REQUEST_UNRESOLVED")
+            if target in rebuild:
                 self._reset_subtree(workflow, node_id)
-                self.store.stop(identity, False, expected_epoch=workflow["control_epoch"])
-                return self.status(identity)
-            require(not any(n["state"] in {"invalidated", "invalidating"} for n in nodes.values()), "PRODUCT_CHANGED")
-            selected = [node_id] if node_id is not None else list(nodes)
-            for name in selected:
-                self._reconcile(workflow, name)
-                node = nodes[name]
-                if node_id is not None:
-                    require(node["state"] not in {"passed", "awaiting_acceptance", "invalidated"}, "NOT_RESUMABLE")
-                require(node["state"] != "unknown", "REQUEST_UNRESOLVED")
-                if node["state"] in {"stopped", "blocked", "waiting_input"}:
-                    report = self.backend.query(workflow, name)
-                    if report["state"] in {"absent", "prepared"}:
-                        node.update(state="pending", error=None)
-                    else:
-                        # Reserve resume capacity at tick time, not by resetting all nodes to running.
-                        node.update(state="retry_pending", resume_from=report.get("run_id"), error=None)
-            self.store.stop(identity, False, expected_epoch=workflow["control_epoch"])
-            workflow["state"].update(status="queued", reason=None)
-            self.store.save(workflow)
-        return self.status(identity)
+                return
+        require(not any(n["state"] in {"invalidated", "invalidating"} for n in nodes.values()), "PRODUCT_CHANGED")
+        for name in ([node_id] if node_id is not None else nodes):
+            node = nodes[name]
+            was_waiting = node["state"] == "waiting_input"
+            report = self._reconcile(workflow, name, staged_artifacts=staged_artifacts)
+            if was_waiting or node["state"] in resumable:
+                require(not self.tasks.list_questions(node["task_id"], state="open"), "NOT_RESUMABLE")
+            require(node["state"] != "unknown", "REQUEST_UNRESOLVED")
+            if node_id is not None:
+                require(node["state"] in resumable | {"passed", "awaiting_acceptance", "preparing"}, "NOT_RESUMABLE")
+            if node["state"] in resumable:
+                if report is None or report["state"] in {"absent", "prepared"}:
+                    node.update(state="pending", error=None)
+                elif report["state"] == "verified" or report.get("task_status") == "completed":
+                    # A settled completed run with unusable evidence needs a fresh workspace.
+                    self._reset_subtree(workflow, name)
+                else:
+                    node.update(state="retry_pending", resume_from=report.get("run_id"), error=None)
+        workflow["state"].update(status="queued", reason=None)
 
-    def accept(self, identity, *, node_id, product_id, evidence, actor):
+    def _plan_accept(self, workflow, staged_artifacts, node_id, product_id, evidence, actor):
         require(isinstance(evidence, str) and bool(evidence.strip()) and "\x00" not in evidence
                 and len(evidence.encode()) <= 8192, "INVALID_EVIDENCE")
-        with self.store.lease(identity):
-            workflow = self.store.get(identity)
-            require(not workflow["stop_requested"], "STOPPED")
-            require(node_id in workflow["state"]["nodes"], "NOT_FOUND")
-            self._reconcile(workflow, node_id)
-            node = workflow["state"]["nodes"][node_id]
-            require(node["state"] in {"awaiting_acceptance", "passed"} and node["artifact"]
-                    and node["artifact"]["product_id"] == product_id, "PRODUCT_CHANGED")
-            receipt = {"actor": actor, "product_id": product_id, "run_id": node["run_id"],
-                       "evidence_sha256": sha256_bytes(evidence.encode()), "recorded_at": time.time()}
-            prior = node.get("acceptance")
-            require(prior is None or prior["evidence_sha256"] == receipt["evidence_sha256"], "DECISION_CONFLICT")
-            node["acceptance"] = prior or receipt
-            node["state"] = "passed"
-            self.store.save(workflow)
-        return self.status(identity)
+        require(not workflow["stop_requested"], "STOPPED")
+        node = workflow["state"]["nodes"].get(node_id)
+        require(node is not None, "NOT_FOUND")
+        report = self._reconcile(workflow, node_id, staged_artifacts=staged_artifacts)
+        if report and report["state"] == "verified" and node["state"] == "blocked":
+            raise TaskError(node["error"])
+        require(report and report["state"] == "verified" and report["product_id"] == product_id
+                and node["state"] in {"awaiting_acceptance", "passed"} and node["artifact"]
+                and node["artifact"]["product_id"] == product_id, "PRODUCT_CHANGED")
+        receipt = {"actor": actor, "product_id": product_id, "run_id": node["run_id"],
+                   "evidence_sha256": sha256_bytes(evidence.encode()), "recorded_at": time.time()}
+        prior = node.get("acceptance")
+        require(prior is None or prior["evidence_sha256"] == receipt["evidence_sha256"], "DECISION_CONFLICT")
+        if node["state"] == "awaiting_acceptance":
+            workflow["state"].update(status="queued", reason=None)
+        node.update(acceptance=prior or receipt, state="passed")
 
-    def resolve(self, identity, *, node_id, commit):
-        with self.store.lease(identity):
-            workflow = self.store.get(identity)
-            node = workflow["state"]["nodes"].get(node_id)
-            require(node is not None, "NOT_FOUND")
-            require(node["state"] == "integration_conflict", "NOT_RESUMABLE")
-            manifest = node["manifest"]
-            wt = manifest["integration"]["worktree_path"]
+    def _plan_resolve(self, workflow, node_id, commit):
+        node = workflow["state"]["nodes"].get(node_id)
+        require(node is not None, "NOT_FOUND")
+        require(node["state"] == "integration_conflict", "NOT_RESUMABLE")
+        manifest = node["manifest"]
+        wt = manifest["integration"]["worktree_path"]
+        try:
             require(worktree.is_clean(wt) and worktree.git_text(wt, "rev-parse", "HEAD") == commit, "INVALID_EVIDENCE")
             require(worktree.git_run(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", allowed=(0, 1))[1] == 1,
                     "INVALID_EVIDENCE")
-            require(ancestor(wt, workflow["spec"]["base_commit"], commit)
-                    and ancestor(wt, manifest["conflict"]["previous_head"], commit)
-                    and ancestor(wt, manifest["conflict"]["commit"], commit), "INVALID_EVIDENCE")
-            manifest["resolution"] = {"commit": commit, "recorded_at": time.time()}
-            node.update(state="pending", error=None)  # tick reuses the preserved integration worktree
-            self.store.save(workflow)
+            require(products.ancestor(wt, workflow["spec"]["base_commit"], commit)
+                    and products.ancestor(wt, manifest["conflict"]["previous_head"], commit)
+                    and products.ancestor(wt, manifest["conflict"]["commit"], commit), "INVALID_EVIDENCE")
+        except (OSError, ValueError) as exc:
+            raise TaskError("INVALID_EVIDENCE") from exc
+        manifest["resolution"] = {"commit": commit, "recorded_at": time.time()}
+        node.update(state="pending", error=None)
+        workflow["state"].update(status="queued", reason=None)
+
+    @contextmanager
+    def prepare_control(self, identity, operation, **arguments):
+        """Validate under the lease. Publish the staged transaction only after journal admission."""
+        if operation == "stop":
+            self.store.is_stop_requested(identity)  # STOP only requires an existing workflow.
+            yield lambda: self._request_stop(identity)
+            return
+        with self.store.lease(identity, timeout=CONTROL_TIMEOUT):
+            workflow = self.store.get(identity)
+            staged_artifacts = []
+            if operation == "resume":
+                self._plan_resume(workflow, staged_artifacts, **arguments)
+            elif operation == "accept":
+                self._plan_accept(workflow, staged_artifacts, **arguments)
+            else:
+                require(operation == "resolve", "USAGE")
+                self._plan_resolve(workflow, **arguments)
+            # STOP can advance the epoch independently of this lease. Check after all
+            # Git reads and keep the check and state update in one short transaction.
+            with self.store.connection(write=True) as con:
+                con.execute("BEGIN IMMEDIATE")
+                if operation == "resume":
+                    self.store.stop(identity, False, expected_epoch=workflow["control_epoch"], connection=con)
+                elif operation == "accept":
+                    require(not self.store.is_stop_requested(identity, connection=con), "STOPPED")
+                self.store.save(workflow, connection=con)
+
+                def apply():
+                    for artifact in staged_artifacts:
+                        products.retain_artifact(workflow["spec"]["repo_root"], artifact)
+                    con.commit()
+
+                yield apply
+
+    def _control(self, identity, operation, **arguments):
+        with self.prepare_control(identity, operation, **arguments) as apply:
+            apply()
         return self.status(identity)
+
+    def stop(self, identity):
+        return self._control(identity, "stop")
+
+    def resume(self, identity, *, node_id=None):
+        return self._control(identity, "resume", node_id=node_id)
+
+    def accept(self, identity, *, node_id, product_id, evidence, actor):
+        return self._control(identity, "accept", node_id=node_id, product_id=product_id, evidence=evidence, actor=actor)
+
+    def resolve(self, identity, *, node_id, commit):
+        return self._control(identity, "resolve", node_id=node_id, commit=commit)

@@ -37,6 +37,9 @@ def ancestor(repo, before, after):
 def integrate(workflow, name, manifest):
     """Resume after any merge boundary. Conflicts are preserved for explicit resolution."""
     doc = workflow["spec"]
+    if not manifest["dependencies"]:
+        manifest.update(base_commit=doc["base_commit"], integration=None)
+        return doc["base_commit"]
     generation = workflow["state"]["nodes"][name]["generation"]
     task = binding(doc, stable_task_id(workflow["id"], f"input/{name}/{generation}"), doc["base_commit"])
     ensure_worktree(task)
@@ -68,19 +71,26 @@ def integrate(workflow, name, manifest):
         if ancestor(wt, commit, head):
             continue
         # Merge commits preserve ancestry at diamonds. Never replay/cherry-pick shared changes.
-        _, code = worktree.git_run(wt, "-c", "commit.gpgsign=false", "-c", "rerere.enabled=false",
-                                  "-c", "merge.autoStash=false", "merge", "--no-ff", "--no-edit",
-                                  "--no-verify", "-s", "ort", commit, env=env, allowed=(0, 1, 128))
+        try:
+            _, code = worktree.git_run(wt, "-c", "commit.gpgsign=false", "-c", "rerere.enabled=false",
+                                       "-c", "merge.autoStash=false", "merge", "--no-ff", "--no-edit",
+                                       "--no-verify", "-s", "ort", commit, env=env, allowed=(0, 1))
+        except (OSError, ValueError) as exc:
+            raise TaskError("LAUNCH_FAILED") from exc
         if code:
+            require(code == 1, "LAUNCH_FAILED")
+            paths = worktree.git_text(wt, "diff", "--name-only", "--diff-filter=U").splitlines()[:200]
+            require(paths or worktree.git_run(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD",
+                                              allowed=(0, 1))[1] == 0, "LAUNCH_FAILED")
             manifest["conflict"] = {"source": source["node"], "commit": commit, "previous_head": head,
-                "paths": worktree.git_text(wt, "diff", "--name-only", "--diff-filter=U").splitlines()[:200]}
+                                    "paths": paths}
             raise TaskError("DECISION_CONFLICT")
     manifest.pop("conflict", None)
     manifest["base_commit"] = worktree.git_text(wt, "rev-parse", "HEAD")
     return manifest["base_commit"]
 
 
-def snapshot(task, product_id):
+def snapshot(task, product_id, *, retain=True):
     wt = worktree.verify_worktree(task)
     before = "product-" + worktree.tree_fingerprint(wt, ignored=worktree.shared_links_for(task))
     require(before == product_id, "PRODUCT_CHANGED")
@@ -88,6 +98,13 @@ def snapshot(task, product_id):
     commit = worktree.commit_worktree_product(task, update_branch=False)
     require(before == "product-" + worktree.tree_fingerprint(wt, ignored=worktree.shared_links_for(task)), "PRODUCT_CHANGED")
     require(ancestor(wt, task["base_commit"], commit), "INVALID_EVIDENCE")
-    worktree.git_run(wt, "update-ref", "refs/ato/workflow-products/" + task["id"] + "/" + product_id, commit)
-    return {"commit": commit, "tree": worktree.git_text(wt, "rev-parse", commit + "^{tree}"),
-            "product_id": product_id, "task_id": task["id"], "run_id": task["active_run_id"]}
+    artifact = {"commit": commit, "tree": worktree.git_text(wt, "rev-parse", commit + "^{tree}"),
+                "product_id": product_id, "task_id": task["id"], "run_id": task["active_run_id"]}
+    if retain:
+        retain_artifact(wt, artifact)
+    return artifact
+
+
+def retain_artifact(repo, artifact):
+    ref = f"refs/ato/workflow-products/{artifact['task_id']}/{artifact['product_id']}"
+    worktree.git_run(repo, "update-ref", ref, artifact["commit"])

@@ -53,10 +53,14 @@ def serve(tasks, *, stop_event=None, poll_seconds=2):
         while not stop.is_set():
             offset = 0
             while not stop.is_set():
-                rows = engine.store.list(limit=100, offset=offset)
+                rows = engine.store.list_active(limit=100, offset=offset)
                 for row in rows:
+                    if stop.is_set():
+                        break
+                    if row["status"] == "stopped" and row["stop_requested"]:
+                        continue  # The durable stop intent has already been propagated.
                     try:
-                        engine.tick(row["id"])
+                        engine.tick(row["id"], return_status=False)
                     except TaskError as exc:
                         if exc.code != "BUSY":
                             print(f"{row['id']}: {exc.code}", flush=True)

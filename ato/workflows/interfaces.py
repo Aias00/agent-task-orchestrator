@@ -1,6 +1,8 @@
 """Shared CLI and authenticated REST/MCP workflow facade and discovery schema."""
 from __future__ import annotations
 
+from contextlib import ExitStack
+
 from ato import joint_review, product
 from ato.adapters.base import has_secret, secret_values
 from ato.spec import TaskError, canonical_json, require, result_envelope
@@ -138,20 +140,26 @@ def call(service, tasks, principal, operation, args, origin):
         daemon.start(tasks, child_env=service.config.worker_environment())
         result = summary(result)
     else:
-        def effect():
-            if operation == "workflow_stop":
-                view = engine.stop(workflow["id"])
-            elif operation == "workflow_resume":
-                view = engine.resume(workflow["id"], node_id=args.get("node_id"))
-            elif operation == "workflow_resolve":
-                view = engine.resolve(workflow["id"], node_id=args["node_id"], commit=args["commit"])
-            else:
-                view = engine.accept(workflow["id"], node_id=args["node_id"], product_id=args["product_id"],
-                                     evidence=args["evidence"], actor=principal.name)
-            daemon.start(tasks, child_env=service.config.worker_environment())
-            return result_envelope(data=joint_review.public({**summary(view), "repo": alias}, workflow["spec"]))
-        return service.journal.perform(principal.name, args["request_id"], operation,
-            {k: v for k, v in args.items() if k != "request_id"}, None, effect)
+        identity = workflow["id"]
+        command = operation.removeprefix("workflow_")
+        arguments = {k: v for k, v in args.items() if k not in {"request_id", "workflow_id"}}
+        if command == "accept":
+            arguments["actor"] = principal.name
+        with ExitStack() as held:
+            def prepare():
+                nonlocal apply
+                apply = held.enter_context(engine.prepare_control(identity, command, **arguments))
+
+            def effect():
+                apply()
+                held.close()
+                view = engine.status(identity)
+                daemon.start(tasks, child_env=service.config.worker_environment())
+                return result_envelope(data=joint_review.public({**summary(view), "repo": alias}, workflow["spec"]))
+
+            apply = None
+            return service.journal.perform(principal.name, args["request_id"], operation,
+                {k: v for k, v in args.items() if k != "request_id"}, None, effect, prepare=prepare)
     result = joint_review.public(result, workflow["spec"] if workflow else {})
     if isinstance(result, dict) and "repo" in result:
         result["repo"] = alias

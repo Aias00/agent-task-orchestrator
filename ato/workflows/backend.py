@@ -33,8 +33,9 @@ class ExecutionBackend(Protocol):
 def execution_environment(source=None):
     source = dict(os.environ if source is None else source)
     secrets = {v for k, v in source.items() if k.startswith("ATO_SERVER_TOKEN_") and v}
-    return {k: v for k, v in source.items() if not k.startswith("ATO_SERVER_")
-            and k not in {"CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE"}
+    return {k: v for k, v in source.items() if not k.startswith(("ATO_SERVER_", "ATO_CLUSTER_"))
+            and k not in {"CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE",
+                          "PGPASSWORD", "PGPASSFILE", "PGSSLKEY"}
             and not any(secret in v for secret in secrets)}
 
 
@@ -46,6 +47,7 @@ class LocalBackend:
         node = workflow["state"]["nodes"][name]
         doc = workflow["spec"]
         spec = doc["parent"] if name == FINAL else next(n["spec"] for n in doc["nodes"] if n["id"] == name)
+        require((node.get("manifest") or {}).get("base_commit"), "STATE_CORRUPT")
         # Final checkout is the integration commit, but its review/guardrail diff spans the original base.
         norm = task_spec(spec, doc["base_commit"] if name == FINAL else node["manifest"]["base_commit"])
         workspace_id = (node["task_id"] if node["generation"] == 0 else
@@ -63,6 +65,7 @@ class LocalBackend:
                     and existing["base_commit"] == norm.document["base_ref"], "STATE_CORRUPT")
             require(sha256_bytes(canonical_json(existing["spec"])) == norm.spec_sha256
                     and existing["reviewer"] == norm.document.get("reviewer"), "STATE_CORRUPT")
+            node.pop("replace", None)
             return existing
         task = target
         products.ensure_worktree(task)
@@ -86,20 +89,23 @@ class LocalBackend:
                      norm.spec_sha256, json.dumps(norm.document.get("reviewer")), time.time(), existing["id"], existing["revision"]))
                 require(changed.rowcount == 1, "BUSY")
                 con.execute("UPDATE questions SET state='superseded' WHERE task_id=? AND state='open'", (existing["id"],))
+            node.pop("replace", None)
             self.tasks.append_event(existing["id"], "workflow_generation", {
                 "workflow_id": workflow["id"], "generation": node["generation"],
                 "previous_worktree": existing["worktree_path"], "worktree": task["worktree_path"],
                 "input_digest": sha256_bytes(canonical_json(node["manifest"]))})
             return self.tasks.get_task(existing["id"])
-        return self.tasks.create_task(task_id=node["task_id"], repo_root=doc["repo_root"], repo_key=doc["repo_key"],
+        created = self.tasks.create_task(task_id=node["task_id"], repo_root=doc["repo_root"], repo_key=doc["repo_key"],
             base_commit=norm.document["base_ref"], branch=task["branch"], worktree_path=task["worktree_path"],
             spec_doc=norm.document, spec_sha256=norm.spec_sha256, spec_timeout_source="spec",
             reviewer_sources=norm.reviewer_member_timeout_sources,
             origin_kind="workflow", origin_session_id=None)
+        node.pop("replace", None)
+        return created
 
     def submit(self, workflow, name):
         task = self.prepare(workflow, name)
-        require(not self.workflows.get(workflow["id"])["stop_requested"], "STOPPED")
+        require(not self.workflows.is_stop_requested(workflow["id"]), "STOPPED")
         if task["active_run_id"] is None:
             run = self.tasks.create_run(task["id"], "resume" if task["stop_requested"] or node_generation(workflow, name) else "initial",
                 timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"], timeout_source="spec")
@@ -109,7 +115,7 @@ class LocalBackend:
         return run["id"]
 
     def launch(self, workflow, name, run):
-        if run["phase"] != "launching" or self.workflows.get(workflow["id"])["stop_requested"]:
+        if run["phase"] != "launching" or self.workflows.is_stop_requested(workflow["id"]):
             return
         # Duplicated Popen attempts for the SAME run are safe: runner has a durable one-shot gate.
         env = execution_environment(self.child_env)
@@ -122,6 +128,9 @@ class LocalBackend:
 
     def query(self, workflow, name):
         node = workflow["state"]["nodes"][name]
+        if not (node.get("manifest") or {}).get("base_commit"):
+            require(node["state"] not in {"launching", "running"}, "STATE_CORRUPT")
+            return {"state": "absent"}
         try:
             task = self.tasks.get_task(node["task_id"])
         except TaskError as exc:
@@ -153,6 +162,7 @@ class LocalBackend:
                 and task["spec_sha256"] == expected.spec_sha256
                 and sha256_bytes(canonical_json(task["spec"])) == expected.spec_sha256
                 and task["reviewer"] == expected.document.get("reviewer"), "STATE_CORRUPT")
+        node.pop("replace", None)  # Recover a replacement committed before its workflow checkpoint.
         if not task["active_run_id"]:
             return {"state": "prepared"}
         run = self.tasks.get_run(task["active_run_id"])
@@ -219,7 +229,7 @@ class LocalBackend:
     def resume(self, workflow, name):
         node = workflow["state"]["nodes"][name]
         task = self.tasks.get_task(node["task_id"])
-        require(not self.workflows.get(workflow["id"])["stop_requested"], "STOPPED")
+        require(not self.workflows.is_stop_requested(workflow["id"]), "STOPPED")
         # The resume intent records the previous run before creating its replacement.
         if task["active_run_id"] == node["resume_from"]:
             executor._ensure_idle(self.tasks, task)
@@ -232,10 +242,10 @@ class LocalBackend:
         self.launch(workflow, name, run)
         return run["id"]
 
-    def artifact(self, task_id):
+    def artifact(self, task_id, *, retain=True):
         task = self.tasks.get_task(task_id)
         self.require_pass(task)
-        return products.snapshot(task, task["product"]["product_id"])
+        return products.snapshot(task, task["product"]["product_id"], retain=retain)
 
     def evidence(self, task_id):
         return executor.task_status_view(self.tasks, task_id)

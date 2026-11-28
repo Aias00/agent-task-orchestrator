@@ -5,10 +5,11 @@ These tests are delivery artifacts; execution requires the operator's separate a
 from copy import deepcopy
 import json
 import os
+import sqlite3
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -16,10 +17,10 @@ from ato import config, executor, product, worktree
 from ato.adapters.base import WorkerResult
 from ato.spec import TaskError
 from ato.store import Store
-from ato.workflows import runner
+from ato.workflows import daemon, products, runner
 from ato.workflows.engine import Engine, CAPACITY
 from ato.workflows.spec import FINAL, normalize
-from ato.workflows.store import WorkflowStore
+from ato.workflows.store import WorkflowStore, membership
 from test_core_and_store import init_repo
 
 
@@ -393,6 +394,7 @@ class WorkflowBoundaryTests(WorkflowFixture):
             self.assertNotEqual(task["active_run_id"], prior[name]["active_run_id"])
             self.assertTrue(Path(prior[name]["worktree_path"]).exists())
             self.assertEqual(len(after["nodes"][name]["history"]), 1)
+            self.assertFalse(after["nodes"][name].get("replace"))
         self.assertEqual(after["nodes"]["b"]["run_id"], before["nodes"]["b"]["run_id"])
 
     def test_snapshot_oid_is_stable_across_crash_before_manifest_save(self):
@@ -478,7 +480,8 @@ class WorkflowBoundaryTests(WorkflowFixture):
         from ato.workflows.backend import execution_environment
         env = execution_environment({"PATH": "/synthetic", "ATO_SERVER_TOKEN_TEST": "private-value",
                                      "COPIED": "prefix private-value", "CODEX_THREAD_ID": "origin",
-                                     "PROVIDER_SETTING": "model"})
+                                     "ATO_CLUSTER_DSN": "dsn", "PGPASSWORD": "pw",
+                                     "PGSSLKEY": "key", "PGPASSFILE": "passfile", "PROVIDER_SETTING": "model"})
         self.assertEqual(env, {"PATH": "/synthetic", "PROVIDER_SETTING": "model"})
 
     def test_submit_error_after_run_creation_does_not_release_capacity(self):
@@ -517,6 +520,257 @@ class WorkflowBoundaryTests(WorkflowFixture):
         fresh = next(n for n in self.tasks.list_notifications() if n["id"] == notice["id"])
         self.assertEqual(fresh["state"], "cancelled")
         self.assertIsNone(self.engine.status(identity)["product"])
+
+
+class WorkflowStoreTests(WorkflowFixture):
+    def test_v1_migration_preserves_rows_and_indexes_every_child(self):
+        identity = self.submit()
+        store = self.engine.store
+        workflow = store.get(identity)
+        workflow["state"]["status"] = "blocked"
+        store.save(workflow)
+        # Restore the exact v1 layout. Leave the old request key, JSON and timestamps intact.
+        with store.tx() as con:
+            con.execute("DROP TABLE workflow_tasks")
+            con.execute("DROP INDEX workflows_active")
+            con.execute("DROP INDEX workflows_status")
+            con.execute("ALTER TABLE workflows DROP COLUMN status")
+            con.execute("PRAGMA user_version=1")
+        with store.connection(write=True) as con:
+            con.execute("PRAGMA journal_mode=DELETE")
+        migrated = WorkflowStore(self.tasks.db_file)
+        self.assertEqual(migrated.find("local", "fixture", workflow["request_digest"])["state"], workflow["state"])
+        with migrated.tx(write=False) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            self.assertEqual(con.execute("SELECT status FROM workflows").fetchone()[0], "blocked")
+            self.assertEqual({r[0] for r in con.execute("SELECT task_id FROM workflow_tasks")},
+                             {n["task_id"] for n in workflow["state"]["nodes"].values()})
+        for node in workflow["state"]["nodes"].values():
+            self.assertEqual(membership(self.tasks, node["task_id"])["id"], identity)
+        self.assertIsNone(migrated.member("task-" + "0" * 32))
+        self.assertEqual(migrated.list_active(), [])
+        with migrated.tx() as con:
+            con.execute("PRAGMA user_version=3")
+        with self.assertRaises(TaskError) as err:
+            WorkflowStore(self.tasks.db_file)
+        self.assertEqual(err.exception.code, "UNSUPPORTED_VERSION")
+
+    def test_initialized_store_reads_during_writer_without_ddl_json_scan_or_stop_rehash(self):
+        identity = self.submit()
+        store = self.engine.store
+        workflow = store.get(identity)
+        statements = []
+        connect = sqlite3.connect
+        def traced(path, **opts):
+            self.assertIn("mode=ro", path)
+            con = connect(path, **opts)
+            con.set_trace_callback(statements.append)
+            return con
+        with store.tx(), patch("sqlite3.connect", side_effect=traced):
+            reader = WorkflowStore(self.tasks.db_file)
+            self.assertEqual(reader.member(workflow["state"]["nodes"]["a"]["task_id"])["id"], identity)
+            with patch("ato.workflows.store.digest", side_effect=AssertionError), patch("json.loads", side_effect=AssertionError):
+                self.assertFalse(reader.is_stop_requested(identity))
+                with self.assertRaises(TaskError) as err:
+                    reader.is_stop_requested("workflow-" + "0" * 32)
+                self.assertEqual(err.exception.code, "NOT_FOUND")
+            with reader.tx(write=False) as con:
+                with self.assertRaises(sqlite3.OperationalError):
+                    con.execute("UPDATE workflows SET status='failed'")
+        sql = " ".join(statements).upper()
+        for forbidden in ("BEGIN IMMEDIATE", "JSON_EACH", "CREATE TABLE", "ALTER TABLE"):
+            self.assertNotIn(forbidden, sql)
+        self.assertIn("WORKFLOW_TASKS", sql)
+        lookup = next(stmt for stmt in statements if "JOIN workflows" in stmt)
+        with store.tx(write=False) as con:
+            plan = [r["detail"] for r in con.execute("EXPLAIN QUERY PLAN " + lookup)]
+        self.assertEqual(len([step for step in plan if step.startswith("SEARCH")]), 2, plan)
+
+    def test_active_list_selects_status_and_outstanding_stop_intents(self):
+        raw = specification(self.repo)
+        store = self.engine.store
+        identities = {}
+        for status in ("queued", "running", "completed", "blocked", "waiting_input", "stopped"):
+            identity = self.engine.submit(self.repo, raw, key=status)["workflow_id"]
+            row = store.get(identity)
+            row["state"]["status"] = status
+            store.save(row)
+            identities[status] = identity
+        store.stop(identities["blocked"])
+        expected = {identities[s] for s in ("queued", "running", "blocked")}
+        self.assertEqual({row["id"] for row in store.list_active()}, expected)
+        pages = [store.list_active(limit=1, offset=i)[0]["id"] for i in range(3)]
+        self.assertEqual(set(pages), expected)
+        self.assertEqual(len(store.list()), len(identities))
+
+
+class WorkflowStabilityTests(WorkflowFixture):
+    def test_runner_polls_only_the_stop_bit(self):
+        identity = self.submit()
+        node = self.engine.tick(identity)["nodes"]["a"]
+        def execute(*args, external_stop_check, **kwargs):
+            with patch("ato.workflows.store.digest", side_effect=AssertionError):
+                for _ in range(20):
+                    self.assertFalse(external_stop_check())
+                self.engine.store.stop(identity)
+                self.assertTrue(external_stop_check())
+        with patch.object(executor, "execute_run", side_effect=execute) as run:
+            runner.run(self.tasks, identity, "a", node["run_id"])
+            run.assert_called_once()
+
+    def test_prepared_accept_publishes_neither_state_nor_ref_until_applied(self):
+        raw = specification(self.repo)
+        raw["nodes"][0]["worker_contract"] = contract("a", manual=True)
+        identity = self.submit(raw)
+        node = self.engine.tick(identity)["nodes"]["a"]
+        self.finish(identity, "a")
+        task = self.tasks.get_task(node["task_id"])
+        args = {"actor": "human", "node_id": "a", "product_id": task["product"]["product_id"], "evidence": "checked"}
+        ref = f"refs/ato/workflow-products/{task['id']}/{args['product_id']}"
+        before = self.engine.store.get(identity)["state"]
+        with self.engine.prepare_control(identity, "accept", **args):
+            self.assertEqual(self.engine.store.get(identity)["state"], before)
+        self.assertEqual(self.engine.store.get(identity)["state"], before)
+        self.assertEqual(worktree.git_run(self.repo, "rev-parse", "--verify", "--quiet", ref, allowed=(0, 1))[1], 1)
+        accepted = self.engine.accept(identity, **args)["nodes"]["a"]
+        self.assertEqual(accepted["state"], "passed")
+        self.assertEqual(worktree.git_text(self.repo, "rev-parse", ref), accepted["artifact"]["commit"])
+
+    def test_daemon_stops_inside_page_and_ticks_without_status(self):
+        identity = self.submit()
+        doc = specification(self.repo)
+        self.engine.submit(self.repo, doc, key="second")
+        stop = Event()
+        with patch.object(Engine, "tick", side_effect=lambda *a, **kw: stop.set()) as tick:
+            daemon.serve(self.tasks, stop_event=stop)
+        self.assertEqual(tick.call_count, 1)
+        self.assertEqual(tick.call_args.kwargs, {"return_status": False})
+
+        self.engine.tick(identity, return_status=False)
+        report = {"state": "running"}
+        with patch.object(self.engine.backend, "query", return_value=report) as query, patch.object(self.engine, "status") as status:
+            self.engine.tick(identity, return_status=False)
+            query.reset_mock()
+            with patch.object(self.engine.store, "save") as save:
+                self.assertIsNone(self.engine.tick(identity, return_status=False))
+                save.assert_not_called()
+            self.assertEqual(query.call_count, 2)
+            status.assert_not_called()
+
+    def test_invalid_snapshot_blocks_and_can_rebuild_a_completed_run(self):
+        identity = self.submit()
+        self.engine.tick(identity)
+        self.finish(identity, "a")
+        with patch.object(self.engine.backend, "artifact", side_effect=TaskError("INVALID_EVIDENCE")):
+            state = self.engine.tick(identity)
+            self.assertEqual((state["nodes"]["a"]["state"], state["nodes"]["a"]["error"]),
+                             ("blocked", "INVALID_EVIDENCE"))
+            self.assertEqual(self.engine.stop(identity)["status"], "stopped")
+            resumed = self.engine.resume(identity, node_id="a")
+        self.assertEqual(resumed["nodes"]["a"]["state"], "resetting")
+        self.assertEqual(self.engine.tick(identity)["nodes"]["a"]["state"], "launching")
+
+    def test_stop_preserves_idle_reasons_and_settles_failed_verified_snapshot(self):
+        identity = self.submit()
+        workflow = self.engine.store.get(identity)
+        nodes = workflow["state"]["nodes"]
+        nodes["a"].update(state="blocked", error="CHECKS_FAILED")
+        nodes["b"].update(state="waiting_input", error="NEEDS_INPUT")
+        nodes["c"].update(state="running", manifest={"base_commit": workflow["spec"]["base_commit"]})
+        self.engine.store.save(workflow)
+        report = {"state": "verified", "run_id": "synthetic", "product_id": "product-x"}
+        with patch.object(self.engine.backend, "query", return_value=report), patch.object(
+                self.engine.backend, "artifact", side_effect=TaskError("INVALID_EVIDENCE")), patch.object(
+                self.engine.backend, "stop") as stop:
+            view = self.engine.stop(identity)
+        stop.assert_called_once_with(nodes["c"]["task_id"])
+        self.assertEqual(view["status"], "stopped")
+        for name, error in (("a", "CHECKS_FAILED"), ("b", "NEEDS_INPUT"), ("c", "INVALID_EVIDENCE")):
+            self.assertEqual(view["nodes"][name]["error"], error)
+
+    def test_failed_generation_integration_without_base_never_queries_old_task(self):
+        identity = self.submit()
+        self.engine.tick(identity)
+        workflow = self.engine.store.get(identity)
+        node = workflow["state"]["nodes"]["a"]
+        node.update(generation=1, replace=True, manifest={"dependencies": []}, error="LAUNCH_FAILED")
+        for state in ("blocked", "unknown", "preparing"):
+            node["state"] = state
+            self.assertEqual(self.engine.backend.query(workflow, "a"), {"state": "absent"})
+            with patch.object(self.engine.backend, "query", side_effect=AssertionError):
+                self.engine._reconcile(workflow, "a")
+            self.assertEqual(node["state"], state)
+
+    def test_failed_launch_is_bounded_across_restarts_and_releases_sibling_capacity(self):
+        identity = self.submit()
+        self.engine.tick(identity)
+        calls = []
+        def fail(workflow, name):
+            calls.append(name)
+            if name == "a":
+                raise OSError("runner launch failed")
+            if name == "c":
+                raise TaskError("LAUNCH_FAILED")
+            return submit(workflow, name)  # Popen succeeded but no start marker ever appears.
+        for _ in range(7):
+            engine = Engine(self.tasks)
+            submit = engine.backend.submit
+            with patch.object(engine.backend, "launch"), patch.object(engine.backend, "submit", side_effect=fail):
+                engine.tick(identity, return_status=False)
+        state = self.engine.store.get(identity)["state"]
+        self.assertEqual(calls.count("a"), 2)
+        self.assertEqual(calls.count("b"), 2)
+        self.assertEqual(calls.count("c"), 3)
+        for name in ("a", "b", "c"):
+            node = state["nodes"][name]
+            self.assertEqual((node["state"], node["error"]), ("blocked", "LAUNCH_FAILED"))
+            self.assertNotIn("launch_attempts", node)
+        self.assertEqual(state["status"], "blocked")
+        self.engine.resume(identity, node_id="a")
+        self.assertEqual(self.engine.tick(identity)["nodes"]["a"]["launch_attempts"], 1)
+
+    def test_subtree_epoch_race_rolls_back_reset_and_keeps_new_stop(self):
+        identity = self.submit()
+        store = self.engine.store
+        workflow = store.get(identity)
+        workflow["state"]["nodes"]["a"]["state"] = "passed"
+        store.save(workflow)
+        reset = self.engine._reset_subtree
+        def racing_stop(row, name):
+            reset(row, name)
+            store.stop(identity)
+        with patch.object(self.engine, "_reset_subtree", side_effect=racing_stop), self.assertRaises(TaskError) as err:
+            self.engine.resume(identity, node_id="a")
+        self.assertEqual(err.exception.code, "BUSY")
+        persisted = store.get(identity)
+        self.assertEqual(persisted["state"], workflow["state"])
+        self.assertTrue(persisted["stop_requested"])
+
+    def test_root_integration_and_fatal_git_errors(self):
+        identity = self.submit()
+        row = self.engine.store.get(identity)
+        manifest = {"dependencies": []}
+        with patch.object(products, "ensure_worktree") as ensure:
+            self.assertEqual(products.integrate(row, "a", manifest), row["spec"]["base_commit"])
+            ensure.assert_not_called()
+        self.assertIsNone(manifest["integration"])
+        worktree.git_run(self.repo, "commit", "--allow-empty", "-m", "dependency",
+                         env=dict(worktree.checkout_env(self.repo), **worktree.RETENTION_IDENTITY))
+        commit = worktree.git_text(self.repo, "rev-parse", "HEAD")
+        git = worktree.git_run
+        for code in (1, 128):
+            def failed_merge(repo, *args, **opts):
+                if "merge" not in args:
+                    return git(repo, *args, **opts)
+                if code not in opts["allowed"]:
+                    raise ValueError(f"git merge failed ({code})")
+                return b"", code
+            manifest = {"dependencies": [{"node": "a", "commit": commit}]}
+            with patch.object(worktree, "git_run", side_effect=failed_merge), self.assertRaises(TaskError) as err:
+                products.integrate(row, "join", manifest)
+            self.assertEqual(err.exception.code, "LAUNCH_FAILED")
+            self.assertNotIn("conflict", manifest)
 
 
 if __name__ == "__main__":
