@@ -1,16 +1,15 @@
-"""AGY read-only reviewer adapter under macOS sandbox-exec."""
+"""AGY read-only reviewer adapter."""
 from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
-    prepare_runtime,
-    SANDBOX_EXEC, ReviewRequest, ReviewResult,
-    record_review_output, review_environment, has_secret, readonly_sandbox_profile, run_bounded_subprocess, safe_review_detail, secret_values,
+    prepare_runtime, ReviewRequest, ReviewResult,
+    record_review_output, review_environment, has_secret, safe_review_detail, secret_values,
 )
+from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import (REVIEW_RESPONSE_SCHEMA, REVIEW_VERDICT_SCHEMA, strict_json,
                       validate_review_response, validate_review_verdict)
 
@@ -19,8 +18,6 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     exe = config.resolve_executable("agy")
     if not exe:
         return ReviewResult(ok=False, code="EXECUTABLE_UNAVAILABLE")
-    if not SANDBOX_EXEC.is_file():
-        return ReviewResult(ok=False, code="UNSUPPORTED_CAPABILITY")
 
     prepare_runtime(req.runtime_dir)
     schema_path = req.runtime_dir / "review-schema.json"
@@ -28,14 +25,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     schema_path.write_text(json.dumps(REVIEW_RESPONSE_SCHEMA if response else REVIEW_VERDICT_SCHEMA), encoding="utf-8")
 
     persistent = req.session_mode != "fresh_only"
-    writable = (Path.home() / ".gemini/antigravity-cli",) if persistent else ()
-    profile = req.runtime_dir / "review.sb"
-    profile.write_text(
-        readonly_sandbox_profile(req.runtime_dir, req.worktree, writable_native=writable),
-        encoding="utf-8",
-    )
     argv = [
-        str(SANDBOX_EXEC), "-f", str(profile), exe,
+        exe,
         "-p", req.prompt, "--output-format", "json",
         "--json-schema", str(schema_path), "--disable-slash-commands",
         "--print-timeout", f"{req.timeout_seconds}s",
@@ -50,9 +41,9 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     env = dict(os.environ, TMPDIR=str(req.runtime_dir / "tmp"))
     secrets = secret_values()
     try:
-        rc, stdout, stderr, code = run_bounded_subprocess(
-            argv, cwd=req.worktree, env=review_environment(req, env), timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
-        )
+        rc, stdout, stderr, code = run_sandboxed(req, argv, review_environment(req, env))
+    except SandboxUnavailable as exc:
+        return exc.review_result()
     except OSError as exc:
         if getattr(exc, "errno", None) == 7:  # E2BIG
             return ReviewResult(ok=False, code="REVIEW_PROMPT_TOO_LARGE")

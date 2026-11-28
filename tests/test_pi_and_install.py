@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from ato import __version__
-from ato.adapters import base, pi
+from ato.adapters import base, pi, sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 DONE = {"status": "completed", "summary": "Finished", "blocker": "", "next_step": ""}
@@ -70,7 +70,12 @@ class PiWorkerAndInstallTests(unittest.TestCase):
         self.exe = self._script("pi", PI_SCRIPT)
         self.sandbox = self._script("sandbox-exec", SANDBOX_SCRIPT)
         self.enterContext(patch.dict(os.environ, {"ATO_PI_BIN": str(self.exe)}, clear=False))
-        self.enterContext(patch.object(pi, "SANDBOX_EXEC", self.sandbox))
+        self.enterContext(patch.object(sandbox, "SANDBOX_EXEC", self.sandbox))
+        def synthetic_seatbelt(mode, *, network=True):
+            reason = "" if sandbox._bin_available(sandbox.SANDBOX_EXEC) else "sandbox-exec unavailable"
+            return sandbox.SandboxStatus("seatbelt", reason)
+
+        self.enterContext(patch.object(sandbox, "backend_status", side_effect=synthetic_seatbelt))
         self.req = base.WorkerRequest("task-pi", "pi", self.worktree, self.runtime, "Implement the task")
 
     def _script(self, name: str, body: str) -> Path:
@@ -131,7 +136,7 @@ class PiWorkerAndInstallTests(unittest.TestCase):
         self.assertIn(str(self.worktree.resolve()), prof_ws)
 
     def test_pi_path_guard_with_node(self):
-        guard = ROOT / "pi-path-guard.mjs"
+        guard = ROOT / "ato/adapters/pi-path-guard.mjs"
         self.assertTrue(guard.is_file())
         node = shutil.which("node")
         if not node:
@@ -220,7 +225,7 @@ console.log('GUARDS_OK');
                 text=True,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertTrue((venv_dir / "share/ato/pi-path-guard.mjs").is_file())
+            self.assertTrue(any(venv_dir.glob("lib/python*/site-packages/ato/adapters/pi-path-guard.mjs")))
             self.assertFalse((venv_dir / "share/ato/integrations").exists())
             for source in (ROOT / "skills/ato").rglob("*"):
                 if source.is_file():

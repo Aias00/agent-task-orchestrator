@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from ato.adapters import agy, claude, codex, cursor, pi
+from ato.adapters import agy, claude, codex, cursor, pi, sandbox
 from ato.adapters.base import ReviewRequest, WorkerRequest
 
 
@@ -17,14 +17,11 @@ class AdapterBoilerplateTests(unittest.TestCase):
             "HOME": str(self.root), "ATO_HOME": str(self.root / "ato"),
             "CODEX_HOME": str(self.root / "codex"),
         }, clear=True))
-        sandbox = self.root / "synthetic-sandbox"
-        sandbox.touch()
-        for adapter in (agy, claude, cursor, pi):
-            self.enterContext(patch.object(adapter, "SANDBOX_EXEC", sandbox))
+        self.enterContext(patch.object(sandbox, "backend_status", return_value=sandbox.SandboxStatus("seatbelt")))
         self.enterContext(patch("ato.config.resolve_executable", return_value=str(self.root / "synthetic-cli")))
         # A fixture failure must never fall through to a real subprocess/provider.
-        for adapter in (agy, claude, codex, cursor, pi):
-            self.enterContext(patch.object(adapter, "run_bounded_subprocess",
+        for launcher in (codex, sandbox):
+            self.enterContext(patch.object(launcher, "run_bounded_subprocess",
                                           side_effect=AssertionError("No real provider calls")))
 
     def test_workers_retain_streams_before_reporting_timeout_auth_or_protocol_failure(self):
@@ -40,7 +37,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
                                         self.root, runtime, "Synthetic task")
                     stdout = b"malformed result\xff"
                     rc = 0 if code == "OK" else -1
-                    with patch.object(adapter, "run_bounded_subprocess", return_value=(rc, stdout, stderr, code)):
+                    with patch.object(codex if adapter is codex else sandbox, "run_bounded_subprocess", return_value=(rc, stdout, stderr, code)):
                         result = adapter.run_worker(req)
                     self.assertEqual(result.status, status)
                     if blocker is not None:
@@ -73,7 +70,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
                     else:
                         self.assertIn("(allow file-write*", (req.runtime_dir / "sandbox.sb").read_text())
                     return 0, stdout, b"diagnostic", "OK"
-                with patch.object(adapter, "run_bounded_subprocess", side_effect=respond):
+                with patch.object(codex if adapter is codex else sandbox, "run_bounded_subprocess", side_effect=respond):
                     result = adapter.run_worker(req)
                 self.assertEqual((result.status, result.summary, result.raw_exit), ("completed", output["summary"], 0))
                 self.assertEqual((req.runtime_dir / "stdout.jsonl").read_bytes(), stdout)
@@ -86,7 +83,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
                     runtime = self.root / adapter.__name__ / "review"
                     req = ReviewRequest("task-" + "3" * 32, adapter.__name__.split(".")[-1],
                                         self.root / "worktree", runtime, "Synthetic review", member_id="member")
-                    with patch.object(adapter, "run_bounded_subprocess",
+                    with patch.object(codex if adapter is codex else sandbox, "run_bounded_subprocess",
                                       return_value=(-1, secret.encode(), b"timeout", "TIMEOUT")) as run:
                         result = adapter.run_review(req)
                     self.assertFalse(result.ok)
@@ -107,7 +104,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
         runtime = self.root / "cursor"
         req = WorkerRequest("task-" + "4" * 32, "cursor", self.root, runtime, "Synthetic task")
         with patch.dict(os.environ, {"ATO_TEST_API_KEY": secret}), patch.object(
-                cursor, "run_bounded_subprocess", return_value=(0, json.dumps(output).encode(), b"diagnostic", "OK")):
+                sandbox, "run_bounded_subprocess", return_value=(0, json.dumps(output).encode(), b"diagnostic", "OK")):
             result = cursor.run_worker(req)
         self.assertEqual((result.status, result.blocker), ("failed", "SECRET_IN_WORKER_OUTPUT"))
         self.assertTrue((runtime / "tmp").is_dir())

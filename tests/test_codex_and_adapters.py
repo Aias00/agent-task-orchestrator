@@ -8,6 +8,7 @@ import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from ato import codex_notify
 from ato.adapters import base, codex
@@ -107,15 +108,46 @@ class CodexAndAdaptersTests(unittest.TestCase):
     def test_run_bounded_subprocess_handles_large_stdout_stderr_without_pipe_deadlock(self):
         import sys
         with TemporaryDirectory() as tmp:
-            rc, out, err, code = base.run_bounded_subprocess(
-                [sys.executable, "-c",
-                 "import sys; sys.stdout.write('A' * 262144); sys.stderr.write('B' * 262144)"],
-                cwd=Path(tmp), env=dict(os.environ), timeout=10,
-            )
-            self.assertEqual(rc, 0)
-            self.assertEqual(code, "OK")
-            self.assertEqual(len(out), 262144)
-            self.assertEqual(len(err), 262144)
+            for pipe_io in (False, True):
+                with self.subTest(pipe_io=pipe_io):
+                    rc, out, err, code = base.run_bounded_subprocess(
+                        [sys.executable, "-c",
+                         "import sys; sys.stdout.write('A' * 262144); "
+                         "assert len(sys.stdin.read()) == 262144; sys.stderr.write('B' * 262144)"],
+                        cwd=Path(tmp), env=dict(os.environ), timeout=10, prompt="P" * 262144, pipe_io=pipe_io,
+                    )
+                    self.assertEqual((rc, code), (0, "OK"))
+                    self.assertEqual(out, b"A" * 262144)
+                    self.assertEqual(err, b"B" * 262144)
+
+    def test_outer_capabilities_distinguish_roles_modes_and_network_on_protocol_one(self):
+        from ato.adapters import sandbox
+        from ato.cluster.node import capabilities, require_node_adapter
+        from ato.spec import TaskError
+
+        def probe(mode, *, network=True):
+            if mode == "workspace-write":
+                return sandbox.SandboxStatus("synthetic", "workspace denied by the host")
+            return sandbox.SandboxStatus("synthetic", "" if network else "network isolation unavailable")
+
+        with patch("ato.config.resolve_executable", side_effect=lambda kind: None if kind == "pi" else "/fixture"), \
+                patch("ato.adapters.acpx.host_configuration", return_value=None), \
+                patch.object(sandbox, "backend_status", side_effect=probe) as inspect:
+            doc = base.doctor_all()
+            self.assertEqual(inspect.call_count, 4)
+            facts = capabilities()
+        self.assertTrue(doc["worker"]["cursor"]["available"])
+        self.assertFalse(facts["cli_available"]["workers"]["pi"])
+        self.assertTrue(doc["worker"]["pi"]["modes"]["read-only"]["sandbox_available"])
+        self.assertFalse(doc["worker"]["pi"]["modes"]["read-only"]["available"])
+        require_node_adapter(facts, "workers", "cursor", "read-only")
+        require_node_adapter(facts, "reviewers", "agy", "read-only")
+        require_node_adapter(facts, "workers", "codex", "workspace-write")
+        for mode, network, reason in (("workspace-write", True, "workspace denied"),
+                                      ("read-only", False, "network isolation unavailable")):
+            with self.subTest(mode=mode), self.assertRaisesRegex(TaskError, reason):
+                require_node_adapter(facts, "workers", "cursor", mode, network=network)
+        require_node_adapter({"workers": {"cursor": True}}, "workers", "cursor", "workspace-write")
 
 
 if __name__ == "__main__":

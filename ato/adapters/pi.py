@@ -4,30 +4,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import sys
 
 from ato import config
-from ato.adapters.base import (
-    prepare_runtime, record_worker_output,
-    SANDBOX_EXEC,
-    WorkerRequest,
-    WorkerResult,
-    run_bounded_subprocess,
-    validate_worker_result,
-    worker_sandbox_profile,
-)
+from ato.adapters.base import WorkerRequest, WorkerResult, record_worker_output, validate_worker_result
+from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import WORKER_RESULT_SCHEMA
 
 
 def _path_guard_mjs() -> Path:
-    repo_root = Path(__file__).resolve().parents[2]
-    candidate = repo_root / "pi-path-guard.mjs"
-    if candidate.is_file():
-        return candidate
-    shared = Path(sys.prefix) / "share/ato" / "pi-path-guard.mjs"
-    if shared.is_file():
-        return shared
-    return candidate
+    return Path(__file__).with_name("pi-path-guard.mjs")
 
 
 def _decode_pi_cli(stdout: bytes) -> tuple[dict, dict]:
@@ -66,30 +51,12 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
             summary="pi CLI is not installed",
             blocker="EXECUTABLE_UNAVAILABLE",
         )
-    if not SANDBOX_EXEC.is_file():
-        return WorkerResult(
-            status="blocked",
-            summary="macOS sandbox-exec unavailable",
-            blocker="UNSUPPORTED_CAPABILITY",
-        )
-
-    prepare_runtime(req.runtime_dir)
-    profile = req.runtime_dir / "sandbox.sb"
-    profile.write_text(
-        worker_sandbox_profile(
-            req.worktree,
-            req.runtime_dir,
-            req.sandbox,
-            writable_native=(config.pi_agent_dir(),),
-        ),
-        encoding="utf-8",
-    )
     guard = _path_guard_mjs()
+    if not guard.is_file():
+        return WorkerResult(status="blocked", summary="Installed Pi path guard is missing",
+                            blocker="UNSUPPORTED_CAPABILITY")
     tools = "read,grep,find,ls" if req.sandbox == "read-only" else "read,grep,find,ls,edit,write"
     argv = [
-        str(SANDBOX_EXEC),
-        "-f",
-        str(profile),
         exe,
         "--mode",
         "json",
@@ -127,14 +94,10 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         + "\nFinal response must be one JSON object matching this schema:\n"
         + json.dumps(WORKER_RESULT_SCHEMA)
     )
-    rc, stdout, stderr, code = run_bounded_subprocess(
-        argv,
-        cwd=req.worktree,
-        env=env,
-        prompt=prompt,
-        timeout=req.timeout_seconds,
-        stop_check=req.stop_check, on_child=req.on_child,
-    )
+    try:
+        rc, stdout, stderr, code = run_sandboxed(req, argv, env, prompt=prompt)
+    except SandboxUnavailable as exc:
+        return exc.worker_result()
     record_worker_output(req, stdout, stderr)
     if code in ("STOPPED", "TIMEOUT"):
         return WorkerResult(status="blocked", summary=f"pi worker {code.lower()}", blocker=code, raw_exit=rc)

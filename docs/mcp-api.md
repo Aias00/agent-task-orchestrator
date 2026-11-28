@@ -52,9 +52,8 @@ venv. Missing/incompatible dependencies produce a concise install instruction fr
 `ato serve` / `ato mcp`; ordinary CLI commands do not import the serving SDK.
 
 OS support is the **existing adapter's** support: core Codex workflows can run on
-Linux; Claude, Cursor, Pi and AGY sandbox-based paths require macOS
-`/usr/bin/sandbox-exec`. Publishing an HTTP endpoint does not make those adapters
-Linux-compatible. ACP/acpx requires its separately configured launcher and cleanup
+Linux. Claude, Cursor, Pi and AGY use [Seatbelt on macOS or bubblewrap
+and AppArmor on Ubuntu](ubuntu.md). ACP/acpx requires its separately configured launcher and cleanup
 support; see [acpx-reviewer.md](acpx-reviewer.md). Install native tools and provision
 worker credentials separately. Preserve workspace-write defaults, isolated Git
 worktrees, host checks, reviewer mutation detection and PID-safe STOP cleanup.

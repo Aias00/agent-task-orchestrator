@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -188,8 +190,12 @@ def readonly_sandbox_profile(runtime: Path, workspace: Path, *, writable_native:
 
 def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
                            prompt: str | None = None, timeout: int = 300,
-                           stop_check=None, on_child: object = None) -> tuple[int, bytes, bytes, str]:
+                           stop_check=None, on_child: object = None,
+                           pipe_io: bool = False) -> tuple[int, bytes, bytes, str]:
     """Poll an isolated child; sweep its group before reaping on every exit path."""
+    if pipe_io:
+        return _run_piped_subprocess(argv, cwd=cwd, env=env, prompt=prompt, timeout=timeout,
+                                     stop_check=stop_check, on_child=on_child)
     with tempfile.TemporaryFile() as in_fh, tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
         if prompt is not None:
             in_fh.write(prompt.encode("utf-8"))
@@ -231,6 +237,81 @@ def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
         return proc.returncode, stdout, stderr, "OK" if proc.returncode == 0 else "PROCESS_ERROR"
 
 
+def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_child):
+    """Pass anonymous stdio across the AppArmor transition and cap retained output."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    pending = memoryview(prompt.encode("utf-8") if prompt else b"")
+    buffers = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    code = "OK"
+    with selectors.DefaultSelector() as selector:
+        def pump(events):
+            nonlocal pending
+            for ready, event in events:
+                stream = ready.fileobj
+                try:
+                    if event == selectors.EVENT_WRITE:
+                        pending = pending[os.write(stream.fileno(), pending[:65536]):]
+                        if pending:
+                            continue
+                    else:
+                        data = os.read(stream.fileno(), 65536)
+                        if data:
+                            buf = buffers[stream]
+                            buf.extend(data[:MAX_OUTPUT_BYTES - len(buf)])
+                            continue
+                except BlockingIOError:
+                    continue
+                except BrokenPipeError:
+                    pass
+                selector.unregister(stream)
+                stream.close()
+
+        try:
+            for stream in buffers:
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ)
+            if proc.stdin is not None:
+                os.set_blocking(proc.stdin.fileno(), False)
+                selector.register(proc.stdin, selectors.EVENT_WRITE)
+            if on_child is not None:
+                on_child(proc.pid, process.identity(proc.pid))
+            deadline = time.monotonic() + timeout
+            while True:
+                if stop_check is not None and stop_check():
+                    code = "STOPPED"
+                    break
+                if process.probe_exited(proc):
+                    break
+                if time.monotonic() >= deadline:
+                    code = "TIMEOUT"
+                    break
+                pump(selector.select(0.05))
+        finally:
+            try:
+                try:
+                    terminate_popen(proc)
+                except (OSError, subprocess.SubprocessError):
+                    raise TaskError("CLEANUP_BLOCKED") from None
+                # Drain the last pipe buffer after exit without waiting for unowned writers.
+                for _ in range(32):
+                    events = selector.select(0)
+                    if not events:
+                        break
+                    pump(events)
+            finally:
+                for stream in (*buffers, proc.stdin):
+                    if stream is not None:
+                        stream.close()
+            if on_child is not None:
+                on_child(None, None)
+    stdout, stderr = map(bytes, buffers.values())
+    rc = proc.returncode
+    if code != "OK":
+        return -1, stdout, stderr, code
+    return rc, stdout, stderr, "OK" if rc == 0 else "PROCESS_ERROR"
+
+
 def get_worker_runner(kind: str):
     if kind == "codex":
         from ato.adapters.codex import run_worker
@@ -264,31 +345,55 @@ def get_reviewer_runner(kind: str):
 
 
 def doctor_all(*, probe_versions: bool = False) -> dict:
-    """Inspect local availability for codex, claude, cursor, agy, and pi."""
-    def _probe(kind: str) -> dict:
-        exe = config.resolve_executable(kind)
-        info: dict = {"kind": kind, "available": bool(exe), "executable": exe, "version": None}
-        if exe and probe_versions:
-            try:
-                res = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
-                if res.returncode == 0:
-                    info["version"] = (res.stdout.strip().splitlines() or [""])[0][:120]
-            except (OSError, subprocess.SubprocessError):
-                pass
-        return info
-
+    """Report CLI discovery separately from enforcement. Version calls are opt-in."""
     from ato.adapters.acpx import host_configuration
+    from ato.adapters.pi import _path_guard_mjs
+    from ato.adapters.sandbox import MODES, OUTER_ROLES, SandboxStatus, sandbox_status
+
+    reports = {}
+    executables = {kind: config.resolve_executable(kind)
+                   for kind in ("codex", "claude", "cursor", "agy", "pi")}
+    versions = {}
+    if probe_versions:
+        for kind, exe in executables.items():
+            if exe:
+                try:
+                    res = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
+                    if res.returncode == 0:
+                        versions[kind] = (res.stdout.strip().splitlines() or [""])[0][:120]
+                except (OSError, subprocess.SubprocessError):
+                    pass
+
+    def inspect(role, kind):
+        exe = executables.get(kind)
+        available = bool(exe) if kind != "codex_acpx" else host_configuration() is not None
+        outer = kind in OUTER_ROLES[role]
+        modes = {}
+        for mode in MODES[role]:
+            status = (sandbox_status(role, kind, mode, reports=reports) if outer
+                      else SandboxStatus(kind))
+            denied = (sandbox_status(role, kind, mode, network=False, reports=reports)
+                      if outer and role == "worker" else status)
+            reason = "CLI or configured launcher is unavailable." if not available else ""
+            if kind == "pi" and not _path_guard_mjs().is_file():
+                reason = "Installed Pi path guard is missing."
+            item = status.report()
+            item["sandbox_available"] = status.available
+            item["available"] = available and status.available and not reason
+            if reason and status.available:
+                item["reason"] = reason
+            if role == "worker":
+                item["network_disabled"] = {
+                    "available": available and denied.available and not reason,
+                    "reason": denied.reason or reason or None,
+                }
+            modes[mode] = item
+        return {"kind": kind, "available": available, "executable": exe,
+                "version": versions.get(kind), "modes": modes}
 
     return {
-        "worker": {
-            "codex": _probe("codex"),
-            "claude": _probe("claude"),
-            "cursor": _probe("cursor"),
-            "pi": _probe("pi"),
-        },
+        "worker": {k: inspect("worker", k) for k in ("codex", "claude", "cursor", "pi")},
         "reviewer_kinds": ["codex", "claude", "agy", "codex_acpx"],
-        "reviewers": {**{k: _probe(k) for k in ("codex", "claude", "agy")},
-                      "codex_acpx": {"kind": "codex_acpx", "available": host_configuration() is not None,
-                                     "executable": None, "version": None}},
-        "sandbox_available": SANDBOX_EXEC.is_file(),
+        "reviewers": {k: inspect("reviewer", k) for k in ("codex", "claude", "agy", "codex_acpx")},
+        "sandbox_available": sys.platform == "darwin" and SANDBOX_EXEC.is_file(),
     }

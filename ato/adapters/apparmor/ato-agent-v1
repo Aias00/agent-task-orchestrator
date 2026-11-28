@@ -1,0 +1,28 @@
+abi <abi/4.0>,
+
+@{ato_root} = /run/ato
+@{ato_sensitive} = {[.][gG][iI][tT],[.][cC][oO][dD][eE][xX],[.][cC][uU][rR][sS][oO][rR],[.][aA][tT][oO],[.][pP][iI],[.][aA][wW][sS],[.][sS][sS][hH],[.][eE][nN][vV]}
+
+profile ato-agent-v1 {
+  # Mounts are selected by ATO. The read-only worktree mount also applies
+  # to the reviewer. No hard links, profile transitions, mounts or ptrace.
+  /** mrkix,
+  /dev/{null,zero,random,urandom} rw,
+  @{ato_root}/workspace{/,/**} rw,
+  deny @{ato_root}/workspace/{,**/}@{ato_sensitive}{,/,/**} w,
+  @{ato_root}/runtime{/,/**} rw,
+  @{ato_root}/home/{.claude,.cursor,.gemini/antigravity-cli}{/,/**} rw,
+  @{ato_root}/home/*claude.json* rw,
+  @{ato_root}/pi{/,/**} rw,
+
+  # Permit Internet sockets and anonymous local IPC. Filesystem sockets
+  # outside the writable mounts are denied by the file policy.
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  unix addr=none,
+  unix addr=none peer=(addr=none label=ato-agent-v1),
+  signal peer=ato-agent-v1,
+  signal (receive),
+}
