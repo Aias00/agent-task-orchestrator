@@ -33,15 +33,19 @@ def create_server(service, principal):
         return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
                                     structuredContent=result, isError=not result["ok"])
 
+    workflow_instructions = (
+        " Use ato_workflow_* for frozen parallel DAGs with separate worktrees and final product acceptance. "
+        "All workflow execution timeouts are explicit. Remote workflow nodes are not yet supported. "
+        "Use workflow controls for children; child completion never proves parent completion."
+        if "workflow_submit" in getattr(service, "mcp_operations", MCP_OPERATIONS)
+        else " Cluster tasks require an explicit execution node and fixed commit. Distributed workflow orchestration is not available."
+    )
     return Server("ato", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool,
                   instructions="Set explicit worker and configured reviewer execution timeouts before validate/submit; panels require a timeout for every member. "
                   "Validation previews effective settings and starts no worker. Inspect receipt timeout/source and poll status. "
                   "Use ato_reviews pagination for complete panel/member evidence; a partial group is not approval. "
                   "Worker file contents cannot change the outer execution deadline. Reconnect/rediscover tools after schema changes. "
-                  "A submitted task is not a completed task. Human answers require human authority. "
-                  "Use ato_workflow_* for frozen parallel DAGs with separate worktrees and final product acceptance. "
-                  "All workflow execution timeouts are explicit. Remote workflow nodes are not yet supported. "
-                  "Use workflow controls for children; child completion never proves parent completion.")
+                  "A submitted task is not a completed task. Human answers require human authority." + workflow_instructions)
 
 
 async def run_stdio(service, principal):

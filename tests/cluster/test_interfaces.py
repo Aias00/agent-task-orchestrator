@@ -61,6 +61,7 @@ class InterfaceTests(ClusterFixture, unittest.IsolatedAsyncioTestCase):
             self.assertIn("ato_artifact_read", listing)
             self.assertNotIn("ato_answer", listing)
             self.assertNotIn("ato_accept", listing)
+            self.assertFalse(any(name.startswith("ato_workflow_") for name in listing))
             replay = await session.call_tool("ato_submit", {**args, "request_id": "cross-entry"})
             self.assertEqual(replay.structured_content["data"], receipt)
         self.scheduler.tick()
@@ -71,6 +72,18 @@ class InterfaceTests(ClusterFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stop.status_code, 200)
         self.scheduler.tick()
         self.assertEqual(self.store.get(receipt["task_id"])["status"], "stopped")
+
+    async def test_cluster_does_not_advertise_or_dispatch_local_workflows(self):
+        response = await self.clients[0].get("/api/v1/openapi.json")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(any("/workflows" in path for path in response.json()["paths"]))
+        denied = await self.clients[0].post("/api/v1/workflows", json={},
+                                          headers={"Idempotency-Key": "no-local-fallback"})
+        self.assertEqual(denied.status_code, 404)
+        async with self.sdk() as session:
+            denied = await session.call_tool("ato_workflow_submit", {"repo": "repo", "spec": {}, "request_id": "no-local-fallback"})
+            self.assertTrue(denied.is_error)
+        self.assertEqual(self.launches, [])
 
     async def test_request_size_paths_and_node_peer_credential_boundary(self):
         too_large = await self.clients[0].post("/api/v1/tasks", content=b"x" * (self.cfg.max_body_bytes + 1),

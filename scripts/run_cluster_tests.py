@@ -29,7 +29,8 @@ def main():
     import mcp
     import httpx2
     import starlette
-    with tempfile.TemporaryDirectory(prefix="ato-pg-", dir="/tmp") as folder:
+    # Respect TMPDIR so the disposable database can live on a volume with space.
+    with tempfile.TemporaryDirectory(prefix="ato-pg-") as folder:
         root = Path(folder).resolve()
         root.chmod(0o700)
         (root / "isolated-cluster-test").write_text("ephemeral synthetic database only\n")
@@ -42,7 +43,7 @@ def main():
             port = sock.getsockname()[1]
         def run(argv):
             return subprocess.run(argv, env=env, check=True, capture_output=True, timeout=60)
-        run([commands["initdb"], "-D", str(data), "-A", "trust", "-U", "ato_test", "--no-locale"])
+        run([commands["initdb"], "-D", str(data), "-A", "trust", "-U", "ato_test", "--no-locale", "--encoding=UTF8"])
         started = False
         try:
             run([commands["pg_ctl"], "-D", str(data), "-l", str(root / "postgres.log"), "-w", "-o",
