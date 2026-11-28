@@ -44,7 +44,7 @@ def operations():
         "workflow_evidence": ("read", schema({**wf, "node_id": NODE,
             "section": {"type": "string", "enum": ["manifest", "history", "spec", "execution", "diff", "reviews", "trace"]},
             "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20), "group_id": integer(1, 2**63 - 1),
-            "member_id": NODE, "review_section": {"type": "string", "enum": ["groups", "members", "findings", "checked_items", "residual_risks", "legacy"]}},
+            "member_id": NODE, "review_section": {"type": "string", "enum": list(joint_review.REVIEW_SECTIONS)}},
             ("workflow_id", "node_id")), "Read one child or __final__ evidence; paginated review details retain complete findings."),
         "workflow_stop": ("control", schema(mut, ("workflow_id", "request_id")), "Persist STOP before propagation; unknown cleanup is not stopped."),
         "workflow_resume": ("control", schema({**mut, "node_id": NODE}, ("workflow_id", "request_id")), "Resume incomplete nodes under frozen timeouts. Explicitly selecting a passed/invalidated node rebuilds its subtree with new runs/worktrees and invalidates old approvals; at most 16 generations."),

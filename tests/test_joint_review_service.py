@@ -1,15 +1,71 @@
 """Read scope, nested discovery and journal compatibility for joint reviews."""
 import json
+import os
 import unittest
 from unittest.mock import patch
 
+from ato import process, reviewer, worktree
 from ato.server.http import openapi
 from ato.server.service import MCP_OPERATIONS, OPERATIONS
 from server_fixtures import ServerFixture
-from test_joint_review import panel
+from test_cross_review import cross_panel, response
+from test_joint_review import finding, panel, result
 
 
 class JointServiceTests(ServerFixture, unittest.TestCase):
+    def test_cross_review_discovery_and_service_pair_validation(self):
+        for operations in (OPERATIONS, MCP_OPERATIONS):
+            schema = operations["submit"][1]["properties"]["spec"]["properties"]["reviewer"]["oneOf"][1]
+            self.assertEqual(schema["properties"]["cross_review"]["type"], "boolean")
+            rule = schema["allOf"][0]
+            self.assertEqual(rule["if"]["properties"]["cross_review"], {"const": True})
+            members = rule["then"]["properties"]["members"]
+            self.assertEqual((members["minItems"], members["maxItems"]), (2, 2))
+            self.assertEqual({c["contains"]["properties"]["agent"]["properties"]["kind"]["const"] for c in members["allOf"]},
+                             {"agy", "codex"})
+            self.assertIn("responses", operations["reviews"][1]["properties"]["section"]["enum"])
+            self.assertIn("revised_findings", operations["reviews"][1]["properties"]["section"]["enum"])
+        raw = self.spec()
+        raw["reviewer"] = cross_panel()
+        args = {"repo": "demo", "spec": raw}
+        self.assertTrue(self.call("validate", args, origin="mcp")["data"]["reviewer"]["cross_review"])
+        del raw["reviewer"]["members"][1]["timeout_seconds"]
+        self.assertEqual(self.call("validate", args, origin="mcp")["error"]["code"], "MCP_REVIEWER_TIMEOUT_REQUIRED")
+        rest = self.call("validate", args, origin="api")
+        self.assertEqual(rest["data"]["reviewer"]["members"][1]["timeout_seconds"], 300)
+        raw["reviewer"]["members"][1].update(agent={"kind": "agy"}, timeout_seconds=30)
+        for origin in ("api", "mcp"):
+            self.assertEqual(self.call("validate", args, origin=origin)["error"]["code"], "INVALID_SPEC")
+        self.spawn.assert_not_called()
+
+    def test_scoped_cross_review_receipts_on_service(self):
+        raw = self.spec()
+        raw["reviewer"] = cross_panel()
+        submitted = self.call("submit", {"repo": "demo", "spec": raw, "request_id": "offline-cross-review"})
+        self.assertTrue(submitted["ok"], submitted)
+        task = self.store.get_task(submitted["data"]["task_id"])
+        rid = task["active_run_id"]
+        pid = os.getpid()
+        self.store.update_run(rid, phase="running", pid=pid, pid_identity=process.identity(pid))
+
+        def review(req):
+            if req.review_phase == "initial":
+                return result(findings=[finding(req.kind + "-1", severity="major")])
+            peer = "codex" if req.kind == "agy" else "agy"
+            return response([peer + "-1"])
+
+        reviewed = reviewer.run_review_turn(task, task["spec"], rid, store=self.store, runner_override=review,
+                                            product_id="product-" + worktree.tree_fingerprint(task["worktree_path"]))
+        self.assertTrue(reviewed.ok, reviewed)
+        args = {"task_id": task["id"], "group_id": reviewed.metadata["group_id"], "section": "responses",
+                "member_id": "member-0"}
+        for origin in ("api", "mcp"):
+            view = self.call("reviews", args, principal=self.human, origin=origin)
+            self.assertTrue(view["ok"], view)
+            self.assertEqual([r["finding_id"] for r in view["data"]["items"]], ["codex-1"])
+            denied = self.call("reviews", args, principal=self.cfg.principals["reader"], origin=origin)
+            self.assertEqual(denied["error"]["code"], "NOT_FOUND")
+
     def test_nested_member_schema_and_required_mcp_timeouts(self):
         for operation in ("validate", "submit"):
             spec = MCP_OPERATIONS[operation][1]["properties"]["spec"]

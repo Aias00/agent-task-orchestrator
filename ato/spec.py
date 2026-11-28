@@ -135,6 +135,30 @@ REVIEW_VERDICT_SCHEMA = {
     },
 }
 
+RESPONSE_DISPOSITIONS = ("agree", "disagree", "needs_evidence")
+REVIEW_RESPONSE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["responses", "verdict"],
+    "properties": {
+        "responses": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["finding_id", "disposition", "rationale"],
+                "properties": {
+                    "finding_id": REVIEW_VERDICT_SCHEMA["properties"]["findings"]["items"]["properties"]["id"],
+                    "disposition": {"type": "string", "enum": list(RESPONSE_DISPOSITIONS)},
+                    "rationale": {"type": "string", "minLength": 1, "maxLength": 8192},
+                },
+            },
+        },
+        "verdict": REVIEW_VERDICT_SCHEMA,
+    },
+}
+
 
 class TaskError(ValueError):
     """Stable service error mapped to a deterministic CLI exit code."""
@@ -286,6 +310,40 @@ def validate_review_verdict(value: object) -> dict:
     check(not (value["verdict"] == "approve" and has_blocker), "verdict", "approve must not contain blocker findings")
     check(not (value["verdict"] == "request_changes" and not has_blocker), "verdict",
           "request_changes requires at least one blocker finding")
+    return value
+
+
+def validate_review_response(value: object, *, peer_finding_ids: set[str] | None = None) -> dict:
+    def check(condition, detail):
+        require(condition, "INVALID_EVIDENCE", detail=detail)
+
+    check(isinstance(value, dict) and value.keys() == {"responses", "verdict"},
+          "The response receipt must contain exactly responses and verdict.")
+    responses = value["responses"]
+    check(isinstance(responses, list) and len(responses) <= 128,
+          "responses must be an array of at most 128 replies.")
+    seen = set()
+    for reply in responses:
+        check(isinstance(reply, dict) and reply.keys() == {"finding_id", "disposition", "rationale"},
+              "Each reply must contain exactly finding_id, disposition and rationale.")
+        fid = reply["finding_id"]
+        check(isinstance(fid, str) and ID_TOKEN.fullmatch(fid) is not None,
+              "finding_id must match the review finding ID format.")
+        check(fid not in seen, "A peer finding ID may occur only once.")
+        seen.add(fid)
+        check(reply["disposition"] in RESPONSE_DISPOSITIONS,
+              "disposition must be agree, disagree or needs_evidence.")
+        rationale = reply["rationale"]
+        check(isinstance(rationale, str) and 1 <= len(rationale) <= 8192
+              and bool(rationale.strip()) and "\x00" not in rationale,
+              "rationale must contain 1..8192 characters of nonblank text without NUL.")
+    check(peer_finding_ids is None or seen == peer_finding_ids,
+          "Reply to every finding ID in the frozen peer receipt exactly once, including when the array is empty.")
+    validate_review_verdict(value["verdict"])
+    try:
+        canonical_json(value)
+    except (ValueError, TypeError, UnicodeError):
+        raise TaskError("INVALID_EVIDENCE", detail="The response receipt must be valid UTF-8 JSON.") from None
     return value
 
 
@@ -448,17 +506,26 @@ def _normalize_worker_contract(raw: object) -> dict:
     return contract
 
 
+def validate_cross_review(panel: dict) -> None:
+    cross_review = panel.get("cross_review", False)
+    require(type(cross_review) is bool, "INVALID_SPEC", detail="cross_review must be a boolean.")
+    if cross_review:
+        members = panel.get("members", [])
+        require(len(members) == 2 and {m["agent"]["kind"] for m in members} == {"agy", "codex"},
+                "INVALID_SPEC", detail="cross_review requires exactly one AGY and one Codex CLI member.")
+
+
 def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
     if raw is None:
         return None
     if isinstance(raw, dict) and "members" in raw:
-        _fields(raw, ("members",), ("policy", "max_review_rounds", "checklist", "design_docs"))
+        _fields(raw, ("members",), ("policy", "max_review_rounds", "checklist", "design_docs", "cross_review"))
         require(raw.get("policy", "all") == "all", "INVALID_SPEC")
         members = raw["members"]
         require(isinstance(members, list) and 2 <= len(members) <= 8, "INVALID_SPEC")
         # Reuse the single-reviewer constraints without changing its canonical form.
         common = _normalize_reviewer({"agent": {"kind": "codex"},
-                    **{k: v for k, v in raw.items() if k not in ("members", "policy")}}, repo, base)
+                    **{k: v for k, v in raw.items() if k not in ("members", "policy", "cross_review")}}, repo, base)
         normalized, seen = [], set()
         for member in members:
             _fields(member, ("id", "agent"), ("allowed_kinds", "session_mode", "timeout_seconds", "checklist"))
@@ -469,8 +536,13 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
             cfg = _normalize_reviewer({k: v for k, v in member.items() if k != "id"}, repo, base)
             normalized.append({"id": mid, **{k: v for k, v in cfg.items()
                                               if k not in ("max_review_rounds", "design_docs")}})
-        return {"policy": "all", "max_review_rounds": common["max_review_rounds"],
-                "checklist": common["checklist"], "design_docs": common["design_docs"], "members": normalized}
+        panel = {"policy": "all", "max_review_rounds": common["max_review_rounds"],
+                 "checklist": common["checklist"], "design_docs": common["design_docs"], "members": normalized,
+                 "cross_review": raw.get("cross_review", False)}
+        validate_cross_review(panel)
+        if not panel["cross_review"]:
+            del panel["cross_review"]
+        return panel
     _fields(raw, ("agent",), ("allowed_kinds", "session_mode", "max_review_rounds",
                               "timeout_seconds", "checklist", "design_docs"), code="INVALID_SPEC")
     assert isinstance(raw, dict)

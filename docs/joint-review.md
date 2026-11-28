@@ -48,6 +48,20 @@
 
 ## 一轮执行与裁决
 
+### AGY 与 Codex 双向回应
+
+在 panel 中设置 `cross_review: true` 开启双向回应，要求正好一位 AGY 和一位原生 Codex CLI 成员，顺序由 `members` 声明。成员各自保留会话策略和超时，MCP 仍要求逐成员显式超时。CLI 的成员编辑会重新校验组合。完整配置见 [AGY + Codex 示例](../examples/cross-review.json)。
+
+同一个 Task、同一轮、同一份产物执行四次调用。两份独立初审先按顺序落盘，再冻结初审收据并按原顺序各回应一次。每份回应提示词只带双方初审，引用内容视为证据。每方按对方原始 `finding_id` 逐条给出 `agree`、`disagree` 或 `needs_evidence` 和具体理由，再提交自己的完整修订 verdict。初审即使给出 `blocked` 或 `request_changes`，仍收集两份回应。格式修复有界，提示词超限会暂停并保留初审。允许续接时只使用本成员已记录的 CLI 会话，`require_resume` 在无法确认本方初审会话时会阻止交换。
+
+最终裁决采用两份修订 verdict。任何最终 blocker 都进入整组裁决，另一方的不同意见不会改写它。若任一回应把对方的初审 blocker 标记为 `needs_evidence`，本轮视为仍需证据，即使原作者撤销该条也保留初审 blocker 给 worker；如果双方最终都批准，宿主仍将整组设为 `request_changes`。解决该状态要在新一轮对修复后的产物重新执行四次调用。四次调用共计一个 panel round。
+
+Schema 4 将回应收据与原始成员 verdict 分开保存，关联到同一组和成员。STOP、所有者变更、执行或验证失败留下已落盘的收据与阶段进度。续跑建立新 run。原子结算、`recheck --checks-only` 和 workflow 最终门禁均要求同一产物和配置下两份有效回应。
+
+初审使用 `findings` 加 `member_id` 查询。使用 `responses` 查看整组逐条回应，或加 `member_id` 筛选回应方。使用 `revised_findings` 加 `member_id` 查询修订 verdict、摘要和分页 findings，也可查询 `revised_checked_items`、`revised_residual_risks`。状态显示 `phase`、`current_member`、`initial_completed` 和 `response_completed`。可在 trace 对照组、成员和阶段标识。
+
+### 常规联合审阅
+
 1. Worker 完成后先运行任务已声明的 checks 和 guardrails。产物及审阅配置均取确定指纹。
 2. 创建整组审阅记录（run、round、product/config digest），持久化全部成员 pending，再按声明顺序执行。
 3. 每成员只得到任务目标、同一产物、公共/成员 checklist、固定设计文档和上一完整轮次的问题。不会把本轮其他方输出灌入提示词。不同成员的 session、runtime、格式重试、日志及 ACP request ID 独立。

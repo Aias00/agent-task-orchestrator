@@ -10,7 +10,8 @@ from ato.adapters.base import (
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
     record_review_output, review_environment, has_secret, run_bounded_subprocess, safe_review_detail, secret_values, validate_worker_result,
 )
-from ato.spec import REVIEW_VERDICT_SCHEMA, WORKER_RESULT_SCHEMA, strict_json, validate_review_verdict
+from ato.spec import (REVIEW_RESPONSE_SCHEMA, REVIEW_VERDICT_SCHEMA, WORKER_RESULT_SCHEMA, strict_json,
+                      validate_review_response, validate_review_verdict)
 
 
 def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
@@ -108,7 +109,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     (req.runtime_dir / "tmp").mkdir(exist_ok=True)
     schema_path = req.runtime_dir / "review-schema.json"
     output_path = req.runtime_dir / "review-output.json"
-    schema_path.write_text(json.dumps(REVIEW_VERDICT_SCHEMA), encoding="utf-8")
+    response = req.review_phase == "response"
+    schema_path.write_text(json.dumps(REVIEW_RESPONSE_SCHEMA if response else REVIEW_VERDICT_SCHEMA), encoding="utf-8")
 
     resumed = req.session_mode != "fresh_only" and bool(req.resume_session_id)
     argv = [exe, "exec"]
@@ -142,7 +144,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         sid = started[0] if len(started) == 1 and isinstance(started[0], str) else None
         if resumed and sid != req.resume_session_id:
             return ReviewResult(ok=False, code="SESSION_MISMATCH")
-        verdict = validate_review_verdict(strict_json(output_path.read_bytes()))
+        payload = strict_json(output_path.read_bytes())
+        verdict = validate_review_response(payload) if response else validate_review_verdict(payload)
         if has_secret(verdict, secrets):
             return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
         return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)

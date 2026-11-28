@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "repo": ".",
+  "base_ref": "HEAD",
+  "worker_contract": {
+    "objective": "Implement the agreed feature",
+    "scope": "Only agreed repository files",
+    "authorization": "Local implementation and checks",
+    "timeout_seconds": 1800,
+    "acceptance": [
+      {
+        "id": "implementation",
+        "kind": "manual",
+        "description": "Confirm the agreed feature behavior"
+      }
+    ]
+  },
+  "reviewer": {
+    "policy": "all",
+    "cross_review": true,
+    "max_review_rounds": 3,
+    "members": [
+      {
+        "id": "agy",
+        "agent": {"kind": "agy"},
+        "timeout_seconds": 600,
+        "session_mode": "fresh_only"
+      },
+      {
+        "id": "codex",
+        "agent": {"kind": "codex"},
+        "timeout_seconds": 600,
+        "session_mode": "resume_if_supported"
+      }
+    ]
+  }
+}

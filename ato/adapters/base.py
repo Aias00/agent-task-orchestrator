@@ -64,6 +64,7 @@ class ReviewRequest:
     run_id: str | None = None
     round_num: int = 1
     member_id: str = ""
+    review_phase: str = "initial"
 
 
 @dataclass(frozen=True)
