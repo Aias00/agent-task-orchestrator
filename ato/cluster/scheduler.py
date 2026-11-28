@@ -14,6 +14,8 @@ class Scheduler:
         self.store = store or ClusterStore(config.dsn, config.cluster_id, policy_sha256=config.policy_sha256)
         self.client = client or NodeClient(config)
         self.owner_id = owner_id or new_id("controller")
+        from ato.cluster.workflow_scheduler import WorkflowScheduler
+        self.workflows = WorkflowScheduler(self.store,self.client,self.owner_id,self.config.lease_seconds)
 
     def tick(self):
         task = self.store.claim(self.owner_id, self.config.lease_seconds)
@@ -47,8 +49,10 @@ class Scheduler:
         stopped = stopped or threading.Event()
         self.store.ready()
         while not stopped.is_set():
-            try:
-                busy = self.tick()
-            except TaskError:
-                busy = False  # DB loss closes new scheduling. Existing workers continue locally.
+            busy = False
+            for tick in (self.workflows.tick, self.tick):
+                try:
+                    busy = tick() or busy
+                except TaskError:
+                    pass  # One unavailable workflow cannot starve legacy tasks; DB loss closes both.
             stopped.wait(0.5 if busy else 2)

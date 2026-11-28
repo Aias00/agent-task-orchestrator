@@ -91,6 +91,9 @@ def run(args):
     store = ClusterStore(cfg.dsn, cfg.cluster_id, policy_sha256=cfg.policy_sha256)
     if sub == "init":
         return store.initialize(cfg)
+    if sub == "migrate":
+        require(getattr(args, "confirm", False), "USAGE")
+        return store.migrate()
     if sub == "configure":
         return store.configure(cfg, args.expected_policy_sha256)
     if sub == "scheduler":

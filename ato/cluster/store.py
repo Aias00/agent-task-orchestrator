@@ -105,6 +105,8 @@ class ClusterStore:
                         "CLUSTER_SCHEMA_MISMATCH")
                 require(old["policy_sha256"] == config.policy_sha256, "BINDING_CHANGED")
             con.execute(DDL)
+            from ato.cluster.workflow_store import DDL as WORKFLOW_DDL
+            con.execute(WORKFLOW_DDL)
             con.execute("""INSERT INTO ato_cluster.meta(singleton,version,cluster_id,policy_sha256,policy)
                          VALUES(true,%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING""",
                         (SCHEMA_VERSION, self.cluster_id, config.policy_sha256, packed(config.policy)))
@@ -113,6 +115,21 @@ class ClusterStore:
                              ON CONFLICT DO NOTHING""", (nid, node["capacity"], packed(node["repositories"])))
         return {"cluster_id": self.cluster_id, "schema_version": SCHEMA_VERSION, "initialized": True,
                 "policy_sha256": config.policy_sha256}
+
+    def migrate(self):
+        """Explicit offline v1 -> v2 migration; never called by ready/serve."""
+        from ato.cluster.workflow_store import DDL as WORKFLOW_DDL
+        with self.tx(check=False) as con:
+            con.execute("SELECT pg_advisory_xact_lock(817263019)")
+            con.execute("SELECT pg_advisory_xact_lock(817263020)")
+            old = con.execute("SELECT * FROM ato_cluster.meta WHERE singleton FOR UPDATE").fetchone()
+            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2), "CLUSTER_SCHEMA_MISMATCH")
+            require(old["policy_sha256"] == self.policy_sha256, "BINDING_CHANGED")
+            require(not con.execute("""SELECT 1 FROM ato_cluster.tasks WHERE reserved OR lease_until>clock_timestamp()
+                UNION ALL SELECT 1 FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown') LIMIT 1""").fetchone(), "BUSY")
+            con.execute(WORKFLOW_DDL)
+            con.execute("UPDATE ato_cluster.meta SET version=2 WHERE singleton")
+        return {"schema_version": 2, "migrated": True}
 
     def configure(self, config, expected_policy_sha256):
         """Explicit quiescent policy replacement. Shared policy locks fence old-policy transactions."""
@@ -123,7 +140,10 @@ class ClusterStore:
                     "CLUSTER_SCHEMA_MISMATCH")
             require(old["policy_sha256"] == expected_policy_sha256, "BINDING_CHANGED")
             busy = con.execute("""SELECT 1 FROM ato_cluster.tasks WHERE reserved OR lease_until>clock_timestamp()
-                UNION ALL SELECT 1 FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown') LIMIT 1""").fetchone()
+                UNION ALL SELECT 1 FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown')
+                UNION ALL SELECT 1 FROM ato_cluster.workflow_slots
+                UNION ALL SELECT 1 FROM ato_cluster.workflows WHERE state->>'status' NOT IN ('completed','stopped')
+                UNION ALL SELECT 1 FROM ato_cluster.workflow_commands WHERE state IN ('pending','executing','unknown') LIMIT 1""").fetchone()
             require(not busy, "BUSY")
             # Never discard historical node bindings. New nodes may be added; old homes remain pinned.
             for nid, previous in old["policy"]["nodes"].items():
@@ -163,7 +183,8 @@ class ClusterStore:
         with self.tx() as con:
             return con.execute("""SELECT node_id,capacity,capabilities,heartbeat,
                 heartbeat > clock_timestamp()-interval '90 seconds' AS ready,
-                (SELECT count(*) FROM ato_cluster.tasks t WHERE t.node_id=n.node_id AND reserved) AS reserved
+                ((SELECT count(*) FROM ato_cluster.tasks t WHERE t.node_id=n.node_id AND reserved)
+                 +(SELECT count(*) FROM ato_cluster.workflow_slots s WHERE s.node_id=n.node_id)) AS reserved
                 FROM ato_cluster.nodes n ORDER BY node_id""").fetchall()
 
     def get(self, task_id, con=None, *, lock=False):
@@ -200,7 +221,8 @@ class ClusterStore:
         node = con.execute("""SELECT *, heartbeat > clock_timestamp()-interval '90 seconds' AS ready
                              FROM ato_cluster.nodes WHERE node_id=%s FOR UPDATE""", (node_id,)).fetchone()
         require(node and node["ready"], "NODE_UNAVAILABLE")
-        count = con.execute("SELECT count(*) AS n FROM ato_cluster.tasks WHERE node_id=%s AND reserved", (node_id,)).fetchone()["n"]
+        count = con.execute("""SELECT (SELECT count(*) FROM ato_cluster.tasks WHERE node_id=%s AND reserved)
+            +(SELECT count(*) FROM ato_cluster.workflow_slots WHERE node_id=%s) AS n""", (node_id,node_id)).fetchone()["n"]
         require(count < node["capacity"], "NODE_CAPACITY")
         return node
 

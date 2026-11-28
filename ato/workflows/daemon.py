@@ -58,6 +58,8 @@ def serve(tasks, *, stop_event=None, poll_seconds=2):
                         break
                     if row["status"] == "stopped" and row["stop_requested"]:
                         continue  # The durable stop intent has already been propagated.
+                    if row.get("cluster_mirror"):
+                        continue
                     try:
                         engine.tick(row["id"], return_status=False)
                     except TaskError as exc:

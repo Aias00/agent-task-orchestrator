@@ -18,9 +18,9 @@ MAX_LAUNCH_ATTEMPTS = 3
 
 
 class Engine:
-    def __init__(self, tasks, *, backend=None, child_env=None):
+    def __init__(self, tasks, *, backend=None, child_env=None, store=None):
         self.tasks = tasks
-        self.store = WorkflowStore(tasks.db_file)
+        self.store = store or WorkflowStore(tasks.db_file)
         self.backend = backend or LocalBackend(tasks, self.store, child_env=child_env)
 
     def submit(self, repo, raw, *, key, owner="local", alias=None, origin=None):
@@ -122,8 +122,7 @@ class Engine:
                     node.update(state="blocked", error="INVALID_EVIDENCE")
                     return report
                 if name == FINAL:
-                    expected_tree = worktree.git_text(workflow["spec"]["repo_root"], "rev-parse",
-                                                      node["manifest"]["base_commit"] + "^{tree}")
+                    expected_tree = self.input_tree(workflow, name)
                     if node["artifact"]["tree"] != expected_tree:
                         self._invalidate(workflow, name, validating=staged_artifacts is not None)
                         return report
@@ -261,7 +260,13 @@ class Engine:
                     if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
                         continue
                     node["state"] = "resuming"
-                    self._save(workflow)
+                    try:
+                        self._save(workflow)
+                    except TaskError as exc:
+                        if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
+                            raise
+                        node.update(state="retry_pending", error=exc.code)
+                        continue
                 if node["state"] == "launching":
                     self._launch(workflow, name)
                     self._save(workflow)
@@ -288,26 +293,41 @@ class Engine:
                     if previous and previous["dependencies"] == manifest["dependencies"]:
                         manifest = previous
                     node.update(state="reserved", manifest=manifest, blocked_by=[])
-                    self._save(workflow)  # Transactional capacity + stable ID + input intent before any side effect.
+                    try:
+                        self._save(workflow)  # Capacity and stable identity precede effects.
+                    except TaskError as exc:
+                        if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
+                            raise
+                        node.update(state="pending", error=exc.code)
+                        continue
                 if node["state"] not in {"reserved", "preparing"}:
                     continue
                 try:
                     node["state"] = "preparing"
                     self._save(workflow)
-                    products.integrate(workflow, name, node["manifest"])
+                    self.integrate(workflow, name, node["manifest"])
                     self._save(workflow)
                     if self.store.is_stop_requested(identity):
                         continue
                     self._launch(workflow, name)
                 except TaskError as exc:
-                    node.update(state="integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked",
-                                error=exc.code)
+                    failed_state = ("unknown" if exc.code in {"NODE_UNAVAILABLE", "CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
+                                    "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
+                    node.update(state=failed_state, error=exc.code)
                 except (OSError, ValueError):
                     node.update(state="blocked", error="LAUNCH_FAILED")
                 self._save(workflow)
             self._settle(workflow)
             self._save(workflow)
         return self.status(identity) if return_status else None
+
+    def integrate(self, workflow, name, manifest):
+        from ato.workflows.products import integrate
+        return integrate(workflow, name, manifest)
+
+    def input_tree(self, workflow, name):
+        return worktree.git_text(workflow["spec"]["repo_root"], "rev-parse",
+                                 workflow["state"]["nodes"][name]["manifest"]["base_commit"] + "^{tree}")
 
     def _settle(self, workflow):
         state, nodes = workflow["state"], workflow["state"]["nodes"]
@@ -316,7 +336,7 @@ class Engine:
             return
         if all(n["state"] == "passed" for n in nodes.values()):
             state.update(status="completed", reason=None, product=nodes[FINAL]["artifact"])
-            if not state["notification"]:
+            if self.tasks is not None and not state["notification"]:
                 # The observer requires a visible completed product. Remain pollable
                 # until its deduplicated outbox receipt is recorded.
                 state["status"] = "notifying"
@@ -403,6 +423,9 @@ class Engine:
                     except TaskError:
                         pass  # Durable intent is retried, and status remains stopping/unknown.
 
+    def _open_questions(self, task_id):
+        return self.tasks.list_questions(task_id, state="open")
+
     def _plan_resume(self, workflow, staged_artifacts, node_id=None):
         nodes = workflow["state"]["nodes"]
         require(node_id is None or node_id in nodes, "NOT_FOUND")
@@ -424,7 +447,7 @@ class Engine:
             was_waiting = node["state"] == "waiting_input"
             report = self._reconcile(workflow, name, staged_artifacts=staged_artifacts)
             if was_waiting or node["state"] in resumable:
-                require(not self.tasks.list_questions(node["task_id"], state="open"), "NOT_RESUMABLE")
+                require(not self._open_questions(node["task_id"]), "NOT_RESUMABLE")
             require(node["state"] != "unknown", "REQUEST_UNRESOLVED")
             if node_id is not None:
                 require(node["state"] in resumable | {"passed", "awaiting_acceptance", "preparing"}, "NOT_RESUMABLE")

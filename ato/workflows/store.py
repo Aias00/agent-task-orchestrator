@@ -87,6 +87,7 @@ class WorkflowStore:
     @contextmanager
     def lease(self, identity: str, *, blocking: bool = False, timeout=None):
         require_id(identity, "workflow")
+        require(not self.get(identity)["state"].get("cluster_mirror"), "FORBIDDEN")
         deadline = time.monotonic() + timeout if timeout is not None else None
         flags = fcntl.LOCK_EX | (0 if blocking and deadline is None else fcntl.LOCK_NB)
         with (self.locks / (identity + ".lock")).open("a+") as stream:
@@ -157,7 +158,7 @@ class WorkflowStore:
     def list_active(self, limit=100, offset=0):
         """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
         with self.tx(write=False) as con:
-            rows = con.execute(f"SELECT id, status, stop_requested FROM workflows WHERE {ACTIVE} "
+            rows = con.execute(f"SELECT id, status, stop_requested, json_extract(state_json, '$.cluster_mirror') AS cluster_mirror FROM workflows WHERE {ACTIVE} "
                                "ORDER BY created_at DESC LIMIT ? OFFSET ?",
                                (limit, offset)).fetchall()
         return [dict(row) for row in rows]
@@ -177,8 +178,9 @@ class WorkflowStore:
 
     def stop(self, identity, value=True, *, expected_epoch=None, connection=None):
         with (self.tx() if connection is None else nullcontext(connection)) as con:
-            row = con.execute("SELECT control_epoch FROM workflows WHERE id=?", (identity,)).fetchone()
+            row = con.execute("SELECT control_epoch, state_json FROM workflows WHERE id=?", (identity,)).fetchone()
             require(row is not None, "NOT_FOUND")
+            require(not json.loads(row["state_json"]).get("cluster_mirror"), "FORBIDDEN")
             require(expected_epoch is None or row["control_epoch"] == expected_epoch, "BUSY")
             con.execute("UPDATE workflows SET stop_requested=?, control_epoch=control_epoch+1, updated_at=? WHERE id=?",
                         (int(value), time.time(), identity))

@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "repo": "agent-task-orchestrator",
+  "base_ref": "ccb4ab925fa40eb353093369aa2c0bef8534c673",
+  "max_parallel": 2,
+  "parent": {
+    "objective": "在两台配置节点执行菱形 DAG，汇合集成并独立验收全部示例文件。",
+    "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+    "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+    "agent": {
+      "kind": "codex"
+    },
+    "timeout_seconds": 120,
+    "permissions": {
+      "network_access": false,
+      "writable_roots": []
+    },
+    "acceptance": [
+      {
+        "id": "integrated-files",
+        "kind": "command",
+        "description": "检查最终三个依赖文件和汇合说明均存在且内容一致",
+        "checks": [
+          [
+            "python3",
+            "-c",
+            "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+          ]
+        ]
+      },
+      {
+        "id": "human",
+        "kind": "manual",
+        "description": "人工检查最终集成 commit 的全部文件和说明"
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "alpha",
+      "depends_on": [],
+      "worker_contract": {
+        "objective": "创建 examples/workflow-demo/alpha.txt，包含 alpha。",
+        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 900,
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "files",
+            "kind": "command",
+            "description": "独立检查本节点应交付的文件和内容",
+            "checks": [
+              [
+                "python3",
+                "-c",
+                "from pathlib import Path; assert Path('examples/workflow-demo/alpha.txt').read_text().strip()=='alpha'"
+              ]
+            ]
+          }
+        ]
+      },
+      "node_id": "aiass-mac-mini"
+    },
+    {
+      "id": "beta",
+      "depends_on": [
+        "alpha"
+      ],
+      "worker_contract": {
+        "objective": "创建 examples/workflow-demo/beta.txt，包含 beta。",
+        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 900,
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "files",
+            "kind": "command",
+            "description": "独立检查本节点应交付的文件和内容",
+            "checks": [
+              [
+                "python3",
+                "-c",
+                "from pathlib import Path; assert Path('examples/workflow-demo/beta.txt').read_text().strip()=='beta'"
+              ]
+            ]
+          }
+        ]
+      },
+      "node_id": "macbook-pro-m4"
+    },
+    {
+      "id": "gamma",
+      "depends_on": [
+        "alpha"
+      ],
+      "worker_contract": {
+        "objective": "创建 examples/workflow-demo/gamma.txt，包含 gamma。",
+        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 900,
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "files",
+            "kind": "command",
+            "description": "独立检查本节点应交付的文件和内容",
+            "checks": [
+              [
+                "python3",
+                "-c",
+                "from pathlib import Path; assert Path('examples/workflow-demo/gamma.txt').read_text().strip()=='gamma'"
+              ]
+            ]
+          }
+        ]
+      },
+      "node_id": "aiass-mac-mini"
+    },
+    {
+      "id": "join",
+      "depends_on": [
+        "beta",
+        "gamma"
+      ],
+      "worker_contract": {
+        "objective": "读取三个依赖文件，创建 examples/workflow-demo/README.md 解释其内容；保留三个文件。",
+        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 900,
+        "permissions": {
+          "network_access": false,
+          "writable_roots": []
+        },
+        "acceptance": [
+          {
+            "id": "files",
+            "kind": "command",
+            "description": "独立检查本节点应交付的文件和内容",
+            "checks": [
+              [
+                "python3",
+                "-c",
+                "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+              ]
+            ]
+          }
+        ]
+      },
+      "node_id": "macbook-pro-m4",
+      "reviewer": {
+        "agent": {
+          "kind": "codex"
+        },
+        "timeout_seconds": 300
+      }
+    }
+  ],
+  "integration_node_id": "aiass-mac-mini",
+  "final_node_id": "macbook-pro-m4",
+  "reviewer": {
+    "agent": {
+      "kind": "codex"
+    },
+    "timeout_seconds": 600
+  }
+}

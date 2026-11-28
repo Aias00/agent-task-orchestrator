@@ -10,9 +10,8 @@ from ato.server.service import OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_a
 from ato.server.spec_schema import ALIAS, integer, schema, require_mcp_timeouts
 from ato.spec import COMMIT_RE, TaskError, canonical_json, require, result_envelope
 
-# Local workflows use SQLite/flock and cannot run through a cluster controller.
-# Only advertise operations implemented by this service until a remote workflow
-# backend and shared workflow ownership are available.
+# Keep single-task shapes separate; cluster workflow manifests are wired below.
+# Local SQLite workflow handlers are never invoked by a cluster controller.
 CLUSTER_OPERATIONS = copy.deepcopy({k: v for k, v in OPERATIONS.items() if not k.startswith("workflow_")})
 CLUSTER_MCP_OPERATIONS = copy.deepcopy({k: v for k, v in MCP_OPERATIONS.items() if not k.startswith("workflow_")})
 for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
@@ -44,6 +43,11 @@ for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
         "Read a bounded base64 artifact chunk. Verify manifest, chunk and full patch SHA-256; follow next_offset.")
 
 
+from ato.cluster.workflow_service import manifests as workflow_manifests
+for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
+    manifest.update(workflow_manifests())
+
+
 def public(value):
     if isinstance(value, datetime):
         return value.isoformat()
@@ -55,7 +59,8 @@ def public(value):
 
 
 class ClusterService:
-    mutations = (MUTATIONS & CLUSTER_OPERATIONS.keys()) | {"accept"}
+    mutations = (MUTATIONS & CLUSTER_OPERATIONS.keys()) | {"accept", "workflow_answer"}
+    async_operations = {"submit", "resume", "workflow_submit", "workflow_resume", "workflow_stop", "workflow_resolve", "workflow_accept", "workflow_answer"}
     operations = CLUSTER_OPERATIONS
     mcp_operations = CLUSTER_MCP_OPERATIONS
 
@@ -78,6 +83,12 @@ class ClusterService:
             args = validate_arguments(operation, arguments, operations=self.operations)
             require(self.operations[operation][0] in principal.scopes, "FORBIDDEN")
             require(len(canonical_json(args)) <= self.config.max_body_bytes, "BODY_TOO_LARGE")
+            if operation.startswith("workflow_"):
+                from ato.cluster.workflow_service import call
+                from ato import joint_review
+                data = joint_review.public(public(call(self, principal, operation, args, origin)), {})
+                require(len(canonical_json(data)) <= 8 * 1024 * 1024, "BODY_TOO_LARGE")
+                return result_envelope(data=data)
             task = self._task(principal, args["task_id"]) if "task_id" in args else None
             if operation in {"submit", "validate"}:
                 require(self.allowed(principal, args["node"], args["repo"]), "NOT_FOUND")

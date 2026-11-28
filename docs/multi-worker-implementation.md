@@ -1,5 +1,7 @@
 # 多 worker 编排首版实现报告
 
+后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。
+
 后续状态（2026-11-28）：已合并本地 main，完成联合版本的 225 项核心/服务测试、27 项 PostgreSQL 集群测试及实际 HTTP/stdio 检查，见[合并验证记录](combined-validation.md)。下文“未执行”描述原实现交付时状态；跨设备 workflow 后端仍未接入。
 
 实现日期：2026-11-28。基线：`f7a9dbb`（设计）/ `c65583a`（v2.2.0）。
