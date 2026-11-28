@@ -42,7 +42,7 @@ def session_path(codex_home: str | Path, thread_id: str) -> str:
     raise ValueError("Codex session could not be verified in CODEX_HOME")
 
 
-def worker_config_args(codex_home: str | Path, thread_id: str | None) -> list[str]:
+def worker_config_args(codex_home: str | Path, thread_id: str | None, *, inherit_model: bool = True) -> list[str]:
     """Read last recorded turn's model/effort/approval/sandbox policy for Codex-submitted tasks."""
     if not thread_id:
         return []
@@ -66,6 +66,8 @@ def worker_config_args(codex_home: str | Path, thread_id: str | None) -> list[st
         return []
     args: list[str] = []
     for field, key in (("model", "model"), ("effort", "model_reasoning_effort"), ("approval_policy", "approval_policy")):
+        if field == "model" and not inherit_model:
+            continue
         val = turn.get(field)
         if isinstance(val, str) and val and "\0" not in val:
             args.extend(["-c", f"{key}={json.dumps(val)}"])

@@ -14,7 +14,7 @@ from ato import codex_notify, config, inbox, process, product, reviewer, worktre
 from ato.adapters.base import WorkerRequest, get_worker_runner, safe_review_detail, secret_values
 from ato.spec import (
     DEFAULT_WORKER_TIMEOUT_SECONDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
-    DEFAULT_MAX_REVIEW_ROUNDS, DEFAULT_MAX_NO_PROGRESS_ROUNDS,
+    DEFAULT_MAX_REVIEW_ROUNDS, DEFAULT_MAX_NO_PROGRESS_ROUNDS, MODEL_RE,
     NormalizedSpec, TaskError, blocker_fingerprint, canonical_json, new_id, normalize_spec, require, sha256_bytes,
 )
 from ato.store import Store
@@ -46,10 +46,17 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
     return "\n\n".join(lines)
 
 
-def _controller_args_for(task: dict) -> tuple[str, ...]:
+def _worker_launch_options(task: dict, kind: str, model: str | None) -> tuple[str | None, tuple[str, ...]]:
+    inherit_model = True
+    if kind == "codex":
+        default = config.load_settings().get("codex_worker_default_model")
+        if isinstance(default, str) and MODEL_RE.fullmatch(default):
+            model = model or default
+            inherit_model = False
     if task["origin_kind"] != "codex" or not task["origin_session_id"]:
-        return ()
-    return tuple(codex_notify.worker_config_args(config.codex_home(), task["origin_session_id"]))
+        return model, ()
+    args = codex_notify.worker_config_args(config.codex_home(), task["origin_session_id"], inherit_model=inherit_model)
+    return model, tuple(args)
 
 
 def _terminal_notice(task: dict, run_id: str, *, kind: str, body: str) -> dict:
@@ -302,9 +309,8 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
     uses_acpx = joint_review.uses_acpx(active_reviewer)
     worker_cfg = contract.get("agent") or {"kind": "codex"}
     worker_kind = worker_cfg["kind"]
-    model = worker_cfg.get("model") or contract.get("model")
+    model, controller_args = _worker_launch_options(task, worker_kind, worker_cfg.get("model") or contract.get("model"))
     max_attempts = contract.get("max_attempts", 3)
-    controller_args = _controller_args_for(task)
     answers = store.list_questions(task_id, state="answered")
     runner = worker_runner or get_worker_runner(worker_kind)
 
