@@ -15,9 +15,9 @@ CAPACITY = {"reserved", "preparing", "launching", "running", "unknown", "resumin
 
 
 class Engine:
-    def __init__(self, tasks, *, backend=None, child_env=None):
+    def __init__(self, tasks, *, backend=None, child_env=None, store=None):
         self.tasks = tasks
-        self.store = WorkflowStore(tasks.db_file)
+        self.store = store or WorkflowStore(tasks.db_file)
         self.backend = backend or LocalBackend(tasks, self.store, child_env=child_env)
 
     def submit(self, repo, raw, *, key, owner="local", alias=None, origin=None):
@@ -98,8 +98,7 @@ class Engine:
             if node["artifact"] is None:
                 node["artifact"] = self.backend.artifact(node["task_id"])
                 if name == FINAL:
-                    expected_tree = worktree.git_text(workflow["spec"]["repo_root"], "rev-parse",
-                                                      node["manifest"]["base_commit"] + "^{tree}")
+                    expected_tree = self.input_tree(workflow, name)
                     if node["artifact"]["tree"] != expected_tree:
                         self._invalidate(workflow, name)
                         return
@@ -202,7 +201,13 @@ class Engine:
                     if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
                         continue
                     node["state"] = "resuming"
-                    self.store.save(workflow)
+                    try:
+                        self.store.save(workflow)
+                    except TaskError as exc:
+                        if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
+                            raise
+                        node.update(state="retry_pending", error=exc.code)
+                        continue
                 if node["state"] == "launching":
                     node["run_id"] = self.backend.submit(workflow, name)
                     self.store.save(workflow)
@@ -229,15 +234,20 @@ class Engine:
                     if previous and previous["dependencies"] == manifest["dependencies"]:
                         manifest = previous
                     node.update(state="reserved", manifest=manifest, blocked_by=[])
-                    self.store.save(workflow)  # Transactional capacity + stable ID + input intent before any side effect.
+                    try:
+                        self.store.save(workflow)  # Capacity and stable identity precede effects.
+                    except TaskError as exc:
+                        if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
+                            raise
+                        node.update(state="pending", error=exc.code)
+                        continue
                 if node["state"] not in {"reserved", "preparing"}:
                     continue
                 dispatch_attempted = False
                 try:
                     node["state"] = "preparing"
                     self.store.save(workflow)
-                    from ato.workflows.products import integrate
-                    integrate(workflow, name, node["manifest"])
+                    self.integrate(workflow, name, node["manifest"])
                     self.store.save(workflow)
                     if self.store.get(identity)["stop_requested"]:
                         continue
@@ -245,7 +255,7 @@ class Engine:
                     node["run_id"] = self.backend.submit(workflow, name)
                     node["state"] = "launching"
                 except TaskError as exc:
-                    failed_state = ("unknown" if dispatch_attempted else
+                    failed_state = ("unknown" if dispatch_attempted or exc.code in {"NODE_UNAVAILABLE", "CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
                                     "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
                     node.update(state=failed_state, error=exc.code)
                 except (OSError, ValueError):
@@ -255,6 +265,14 @@ class Engine:
             self.store.save(workflow)
         return self.status(identity)
 
+    def integrate(self, workflow, name, manifest):
+        from ato.workflows.products import integrate
+        return integrate(workflow, name, manifest)
+
+    def input_tree(self, workflow, name):
+        return worktree.git_text(workflow["spec"]["repo_root"], "rev-parse",
+                                 workflow["state"]["nodes"][name]["manifest"]["base_commit"] + "^{tree}")
+
     def _settle(self, workflow):
         state, nodes = workflow["state"], workflow["state"]["nodes"]
         if self.store.get(workflow["id"])["stop_requested"]:
@@ -263,7 +281,7 @@ class Engine:
         if all(n["state"] == "passed" for n in nodes.values()):
             state.update(status="completed", reason=None, product=nodes[FINAL]["artifact"])
             self.store.save(workflow)
-            if not state["notification"]:
+            if self.tasks is not None and not state["notification"]:
                 # Delivery lives in the existing outbox. Child notices have no origin session.
                 origin_kind, target = state["origin"]
                 final = self.tasks.get_task(nodes[FINAL]["task_id"])

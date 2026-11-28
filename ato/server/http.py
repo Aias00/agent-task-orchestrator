@@ -30,6 +30,7 @@ ROUTES = [
     ("POST", "/api/v1/workflows/{workflow_id}/resume", "workflow_resume"),
     ("POST", "/api/v1/workflows/{workflow_id}/resolve", "workflow_resolve"),
     ("POST", "/api/v1/workflows/{workflow_id}/accept", "workflow_accept"),
+    ("POST", "/api/v1/workflows/{workflow_id}/nodes/{node_id}/questions/{question_id}/answer", "workflow_answer"),
 ]
 
 
@@ -233,7 +234,7 @@ def create_app(service):
                         params["request_id"] = request.headers.get("idempotency-key")
                 result = await anyio.to_thread.run_sync(
                     lambda: service.call(request.scope["ato.principal"], operation, params, origin="api"))
-                status = 202 if result["ok"] and operation in {"submit", "resume", "workflow_submit", "workflow_resume"} else http_status(result)
+                status = 202 if result["ok"] and operation in getattr(service, "async_operations", {"submit", "resume", "workflow_submit", "workflow_resume"}) else http_status(result)
             except TaskError as exc:
                 result = result_envelope(error=TaskError(exc.code))
                 status = http_status(result)

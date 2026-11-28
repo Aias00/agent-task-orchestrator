@@ -55,6 +55,8 @@ def serve(tasks, *, stop_event=None, poll_seconds=2):
             while not stop.is_set():
                 rows = engine.store.list(limit=100, offset=offset)
                 for row in rows:
+                    if row["state"].get("cluster_mirror"):
+                        continue
                     try:
                         engine.tick(row["id"])
                     except TaskError as exc:

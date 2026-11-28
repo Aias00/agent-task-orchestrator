@@ -61,7 +61,9 @@ class InterfaceTests(ClusterFixture, unittest.IsolatedAsyncioTestCase):
             self.assertIn("ato_artifact_read", listing)
             self.assertNotIn("ato_answer", listing)
             self.assertNotIn("ato_accept", listing)
-            self.assertFalse(any(name.startswith("ato_workflow_") for name in listing))
+            self.assertIn("ato_workflow_submit", listing)
+            self.assertNotIn("ato_workflow_accept", listing)
+            self.assertNotIn("ato_workflow_answer", listing)
             replay = await session.call_tool("ato_submit", {**args, "request_id": "cross-entry"})
             self.assertEqual(replay.structured_content["data"], receipt)
         self.scheduler.tick()
@@ -73,16 +75,38 @@ class InterfaceTests(ClusterFixture, unittest.IsolatedAsyncioTestCase):
         self.scheduler.tick()
         self.assertEqual(self.store.get(receipt["task_id"])["status"], "stopped")
 
-    async def test_cluster_does_not_advertise_or_dispatch_local_workflows(self):
+    async def test_cluster_advertises_remote_workflows_but_never_falls_back_to_local(self):
         response = await self.clients[0].get("/api/v1/openapi.json")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(any("/workflows" in path for path in response.json()["paths"]))
+        self.assertTrue(any("/workflows" in path for path in response.json()["paths"]))
         denied = await self.clients[0].post("/api/v1/workflows", json={},
                                           headers={"Idempotency-Key": "no-local-fallback"})
-        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(denied.status_code, 400)
         async with self.sdk() as session:
             denied = await session.call_tool("ato_workflow_submit", {"repo": "repo", "spec": {}, "request_id": "no-local-fallback"})
             self.assertTrue(denied.is_error)
+        self.assertEqual(self.launches, [])
+
+    async def test_workflow_rest_submit_mcp_replay_and_status_evidence_are_connected(self):
+        from test_workflows import contract
+        spec = {"schema_version": 1, "repo": "repo", "base_ref": self.base, "max_parallel": 2,
+                "integration_node_id": "node-a", "final_node_id": "node-b", "parent": contract("parent"),
+                "nodes": [{"id": "a", "depends_on": [], "node_id": "node-a", "worker_contract": contract("a")},
+                          {"id": "b", "depends_on": ["a"], "node_id": "node-b", "worker_contract": contract("b")}]}
+        args = {"repo": "repo", "spec": spec}
+        response = await self.clients[0].post("/api/v1/workflows", json=args, headers={"Idempotency-Key": "dag-sdk"})
+        self.assertEqual(response.status_code, 202, response.text)
+        receipt = response.json()["data"]
+        async with self.sdk() as session:
+            replay = await session.call_tool("ato_workflow_submit", {**args, "request_id": "dag-sdk"})
+            self.assertEqual(replay.structured_content["data"], receipt)
+            ev = await session.call_tool("ato_workflow_evidence", {"workflow_id": receipt["workflow_id"], "node_id": "b"})
+            self.assertEqual(ev.structured_content["data"]["execution_node_id"], "node-b")
+        response = await self.clients[1].get("/api/v1/workflows/" + receipt["workflow_id"])
+        self.assertEqual(response.json()["data"]["workflow_id"], receipt["workflow_id"])
+        stopped = await self.clients[0].post("/api/v1/workflows/" + receipt["workflow_id"] + "/stop",
+            json={}, headers={"Idempotency-Key": "dag-stop"})
+        self.assertEqual(stopped.status_code, 202, stopped.text)
         self.assertEqual(self.launches, [])
 
     async def test_request_size_paths_and_node_peer_credential_boundary(self):

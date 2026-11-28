@@ -35,11 +35,19 @@ def create_server(service, principal):
 
     workflow_instructions = (
         " Use ato_workflow_* for frozen parallel DAGs with separate worktrees and final product acceptance. "
-        "All workflow execution timeouts are explicit. Remote workflow nodes are not yet supported. "
+        "All workflow execution timeouts are explicit. "
         "Use workflow controls for children; child completion never proves parent completion."
         if "workflow_submit" in getattr(service, "mcp_operations", MCP_OPERATIONS)
-        else " Cluster tasks require an explicit execution node and fixed commit. Distributed workflow orchestration is not available."
+        else " Cluster tasks require an explicit execution node and fixed commit."
     )
+    if "workflow_submit" in getattr(service, "mcp_operations", MCP_OPERATIONS):
+        shape = getattr(service, "mcp_operations", MCP_OPERATIONS)["workflow_submit"][1]["properties"]["spec"]
+        workflow_instructions += (
+            " Cluster DAG nodes require node_id; integration_node_id and final_node_id are explicit. "
+            "Human acceptance binds product, run, generation and input_sha256. Poll durable commands and paginated evidence."
+            if "integration_node_id" in shape["properties"] else
+            " This local workflow service rejects remote nodes; use a configured cluster entrypoint for cross-device DAGs."
+        )
     return Server("ato", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool,
                   instructions="Set explicit worker and configured reviewer execution timeouts before validate/submit; panels require a timeout for every member. "
                   "Validation previews effective settings and starts no worker. Inspect receipt timeout/source and poll status. "

@@ -74,9 +74,11 @@ def build_parser() -> _Parser:
 
     cluster = cmd(daily, "cluster", "Optional shared PostgreSQL control plane.")
     csub = cluster.add_subparsers(dest="subcommand", required=True)
-    for name in ("init", "configure", "serve", "mcp", "scheduler"):
+    for name in ("init", "migrate", "configure", "serve", "mcp", "scheduler"):
         entry = cmd(csub, name, "Cluster " + name + "; uses explicit administrator configuration.")
         _opt(entry, "config", required=True)
+        if name == "migrate":
+            _opt(entry, "confirm", required=True, flag=True)
         if name == "configure":
             _opt(entry, "expected-policy-sha256", required=True)
             _opt(entry, "confirm", required=True, flag=True)
@@ -91,6 +93,16 @@ def build_parser() -> _Parser:
         for field, rule in shape["properties"].items():
             _opt(entry, field.replace("_", "-"), required=field in shape["required"],
                  flag=rule["type"] == "boolean")
+    workflow_cluster = cmd(csub, "workflow", "Shared cross-device workflow controls.")
+    workflow_subs = workflow_cluster.add_subparsers(dest="workflow_action", required=True)
+    for name, (_, shape, description) in CLUSTER_OPERATIONS.items():
+        if not name.startswith("workflow_"):
+            continue
+        entry = cmd(workflow_subs, name.removeprefix("workflow_"), description)
+        entry.set_defaults(subcommand=name)
+        _opt(entry, "config", required=True)
+        for field, rule in shape["properties"].items():
+            _opt(entry, field.replace("_", "-"), required=field in shape["required"], flag=rule["type"] == "boolean")
     node = cmd(daily, "node", "Run a persistent execution node with dedicated ATO_HOME/CODEX_HOME.")
     nsub = node.add_subparsers(dest="subcommand", required=True)
     entry = cmd(nsub, "serve", "Serve authenticated node protocol v1; does not migrate the database.")

@@ -56,6 +56,7 @@ class WorkflowStore:
     @contextmanager
     def lease(self, identity: str, *, blocking: bool = False):
         require_id(identity, "workflow")
+        require(not self.get(identity)["state"].get("cluster_mirror"), "FORBIDDEN")
         with (self.locks / (identity + ".lock")).open("a+") as stream:
             os.chmod(stream.name, 0o600)
             try:
@@ -122,8 +123,9 @@ class WorkflowStore:
 
     def stop(self, identity, value=True, *, expected_epoch=None):
         with self.tx() as con:
-            row = con.execute("SELECT control_epoch FROM workflows WHERE id=?", (identity,)).fetchone()
+            row = con.execute("SELECT control_epoch, state_json FROM workflows WHERE id=?", (identity,)).fetchone()
             require(row is not None, "NOT_FOUND")
+            require(not json.loads(row["state_json"]).get("cluster_mirror"), "FORBIDDEN")
             require(expected_epoch is None or row["control_epoch"] == expected_epoch, "BUSY")
             con.execute("UPDATE workflows SET stop_requested=?, control_epoch=control_epoch+1, updated_at=? WHERE id=?",
                         (int(value), time.time(), identity))

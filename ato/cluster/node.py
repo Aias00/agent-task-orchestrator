@@ -30,7 +30,10 @@ def capabilities():
         reviewers[kind] = bool(item["available"] and (kind in {"codex", "codex_acpx"} or facts["sandbox_available"]))
     return {"protocol": PROTOCOL_VERSION, "platform": platform.system().lower(), "machine": platform.machine(),
             "workers": workers, "reviewers": reviewers, "sandbox_exec": facts["sandbox_available"],
-            "providers_probed": False}
+            "providers_probed": False,
+            "workflow": {"schema_version": 1, "bundle_format": "ato-workflow-bundle-v1",
+                         "max_bundle_bytes": 32 * 1024 * 1024, "chunk_bytes": 192 * 1024,
+                         "explicit_placement": True, "final_verifier": True}}
 
 
 class NodeService:
@@ -284,7 +287,10 @@ class NodeService:
             require(message["cluster_id"] == self.config.cluster_id and message["node_id"] == self.config.node_id, "NODE_IDENTITY_MISMATCH")
             operation, args = message["operation"], message["arguments"]
             require(isinstance(args, dict), "USAGE")
-            if operation in {"health", "validate"}:
+            if operation.startswith("workflow_"):
+                from ato.cluster.workflow_node import call
+                data = call(self, operation, args)
+            elif operation in {"health", "validate"}:
                 with self.authority.tx() as con:
                     self._binding(con)
                 if operation == "health":

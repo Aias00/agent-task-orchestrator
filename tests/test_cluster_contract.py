@@ -85,6 +85,20 @@ class ClusterContractTests(unittest.TestCase):
                                          "--command-cursor", "12"])
         self.assertEqual(args.command_cursor, "12")
 
+    def test_cluster_workflow_cli_and_shared_timeout_schema(self):
+        args = build_parser().parse_args(["cluster", "workflow", "submit", "--config", "cluster.json",
+            "--repo", "repo", "--spec", "dag.json", "--request-id", "dag-v1"])
+        self.assertEqual(args.subcommand, "workflow_submit")
+        for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
+            spec = manifest["workflow_submit"][1]["properties"]["spec"]
+            self.assertIn("integration_node_id", spec["required"])
+            self.assertIn("final_node_id", spec["required"])
+            self.assertIn("node_id", spec["properties"]["nodes"]["items"]["required"])
+            self.assertIn("timeout_seconds", spec["properties"]["parent"]["required"])
+            self.assertIn("run_id", manifest["workflow_accept"][1]["required"])
+            self.assertEqual(manifest["workflow_answer"][0], "human")
+        self.assertNotIn("node_id", OPERATIONS["workflow_submit"][1]["properties"]["spec"]["properties"]["nodes"]["items"]["properties"])
+
     def test_durable_journal_survives_restart_and_refuses_digest_reuse(self):
         task_id, command_id = new_id("task"), new_id("command")
         command = {"task_id": task_id, "command_id": command_id, "version": 1, "kind": "submit", "digest": digest({"x": 1})}
