@@ -130,8 +130,10 @@ authorized operator workflow; do not invent a Bot config or silently use an API.
    Do not resubmit them; read them through the authorized alias and task ID.
 2. Keep Worker kinds `codex`, `claude`, `cursor`, `pi` and optional read-only
    Reviewers `codex`, `claude`, `agy`, `codex_acpx` as currently configured.
-   Codex supports macOS/Linux; sandbox-exec adapters require macOS. MCP does not
-   turn AGY or Grok Bot into a new worker or replace ACP/native execution.
+   Codex uses its native sandbox on macOS and Linux. Claude, Cursor, Pi and AGY
+   use Seatbelt on macOS or the optional bubblewrap and AppArmor setup on Ubuntu
+   24.04. Run `ato agent doctor` on the execution host and check the requested
+   role and mode before submitting.
 3. Select one connection, provision read/control only, import controller
    instructions, initialize and inspect actual tools/schemas and repositories.
    Reconnect/rediscover after schema upgrades so nested timeout requirements are

@@ -101,13 +101,9 @@ main() {
     SITE=$("$VENV_DIR/bin/python" -c 'import site; print(site.getsitepackages()[0])')
     if [ "$EDITABLE" -eq 1 ]; then
         printf '%s\n' "$SRC" > "$SITE/ato_editable.pth"
-        ASSETS_ROOT="$SRC"
     else
         rm -rf "$SITE/ato" "$SITE/ato_editable.pth"
         cp -R "$SRC/ato" "$SITE/ato"
-        ASSETS_ROOT="$VENV_DIR/share/ato"
-        mkdir -p "$ASSETS_ROOT"
-        cp "$SRC/pi-path-guard.mjs" "$ASSETS_ROOT/"
     fi
 
     if [ "$SERVER" -eq 1 ]; then

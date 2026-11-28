@@ -15,8 +15,9 @@ def main() -> int:
         return 2
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
-    if any(arg != "--server" for arg in sys.argv[1:]):
-        print("Usage: python3.12 scripts/run_tests.py [--server]", file=sys.stderr)
+    optional = {"--server": "server", "--linux-sandbox": "linux", "--wheel": "distribution"}
+    if any(arg not in optional for arg in sys.argv[1:]):
+        print("Usage: python3.12 scripts/run_tests.py [--server] [--linux-sandbox] [--wheel]", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory(prefix="ato-v2-test-") as folder:
         os.environ["ATO_HOME"] = str(Path(folder) / "ato")
@@ -25,15 +26,16 @@ def main() -> int:
             os.environ.pop(key, None)
         suite = unittest.TestLoader().discover(str(ROOT / "tests"), pattern="test_*.py")
         print(f"Core/service/journal discovery: {suite.countTestCases()} tests", flush=True)
-        if "--server" in sys.argv[1:]:
-            # Optional SDK tests are deliberately outside core discovery. Missing server
-            # dependencies are import failures, never silent skips or package installation.
-            server_suite = unittest.TestLoader().discover(str(ROOT / "tests/server"), pattern="test_*.py")
-            print(f"Optional tests/server discovery: {server_suite.countTestCases()} tests", flush=True)
-            if not server_suite.countTestCases():
-                print("Server test discovery is empty.", file=sys.stderr)
+        for option, directory in optional.items():
+            if option not in sys.argv[1:]:
+                continue
+            # Explicit opt-ins must fail on missing dependencies or missing tests.
+            suite_path = ROOT / "tests" / directory
+            extra = unittest.TestLoader().discover(str(suite_path), pattern="test_*.py")
+            print(f"Optional {suite_path.relative_to(ROOT)} discovery: {extra.countTestCases()} tests", flush=True)
+            if not extra.countTestCases():
                 return 1
-            suite.addTests(server_suite)
+            suite.addTests(extra)
         result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() and not result.skipped else 1
 

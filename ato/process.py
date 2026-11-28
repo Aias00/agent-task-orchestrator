@@ -36,7 +36,9 @@ if _libproc is not None:
 
 def _darwin_info(pid: int) -> _BSDInfo:
     row = _BSDInfo()
-    size = _libproc.proc_pidinfo(pid, 3, 0, ctypes.byref(row), ctypes.sizeof(row))
+    # XNU includes zombies for PROC_PIDTBSDINFO when arg is nonzero.
+    # Keep the unreaped leader available as a PID/PGID ownership witness.
+    size = _libproc.proc_pidinfo(pid, 3, 1, ctypes.byref(row), ctypes.sizeof(row))
     if size != ctypes.sizeof(row) or row.pid != pid or not row.start_sec:
         raise OSError(ctypes.get_errno() or errno.EACCES, "process birth unavailable")
     return row

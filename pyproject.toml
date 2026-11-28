@@ -23,10 +23,9 @@ ato = "ato.cli:main"
 packages = ["ato", "ato.adapters", "ato.server", "ato.cluster", "ato.workflows"]
 
 [tool.setuptools.package-data]
-"ato.adapters" = ["acpx_bridge.mjs"]
+"ato.adapters" = ["acpx_bridge.mjs", "pi-path-guard.mjs", "apparmor/*"]
 
 [tool.setuptools.data-files]
-"share/agent-task-orchestrator" = ["pi-path-guard.mjs"]
 "share/agent-task-orchestrator/skills/ato" = ["skills/ato/SKILL.md"]
 "share/agent-task-orchestrator/skills/ato/references" = ["skills/ato/references/*.md"]
 "share/agent-task-orchestrator/skills/ato/templates" = ["skills/ato/templates/*.json", "skills/ato/templates/*.toml"]

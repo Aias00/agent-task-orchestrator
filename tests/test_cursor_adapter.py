@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from ato import config, process
-from ato.adapters import base, cursor
+from ato.adapters import base, cursor, sandbox
 from ato.spec import MODEL_RE, WORKER_KINDS, TaskError, normalize_spec
 from ato.store import Store
 from test_core_and_store import init_repo, make_spec
@@ -91,9 +91,14 @@ class CursorTests(unittest.TestCase):
             "ATO_CURSOR_BIN": str(self.exe), "ATO_SUBMISSION_KIND": "cursor",
             "CURSOR_FIXTURE_OUTPUT": self.event(DONE),
         }, clear=True))
-        self.enterContext(patch.object(cursor, "SANDBOX_EXEC", self.sandbox))
+        self.enterContext(patch.object(sandbox, "SANDBOX_EXEC", self.sandbox))
         self.enterContext(patch.object(Path, "home", return_value=self.root / "home"))
         self.enterContext(patch.object(config, "MANAGED_CLI_BIN", self.root / "managed"))
+        def synthetic_seatbelt(mode, *, network=True):
+            reason = "" if sandbox._bin_available(sandbox.SANDBOX_EXEC) else "sandbox-exec unavailable"
+            return sandbox.SandboxStatus("seatbelt", reason)
+
+        self.enterContext(patch.object(sandbox, "backend_status", side_effect=synthetic_seatbelt))
         self.req = base.WorkerRequest("task-fixture", "cursor", self.worktree, self.runtime, "Implement the task")
 
     def script(self, name, body):
@@ -198,11 +203,11 @@ class CursorTests(unittest.TestCase):
         with patch.dict(os.environ, {"ATO_CURSOR_BIN": str(self.root / "missing")}):
             result = cursor.run_worker(self.req)
             self.assertEqual((result.status, result.blocker), ("blocked", "EXECUTABLE_UNAVAILABLE"))
-        with patch.object(cursor, "SANDBOX_EXEC", self.root / "no-sandbox"):
+        with patch.object(sandbox, "SANDBOX_EXEC", self.root / "no-sandbox"):
             result = cursor.run_worker(self.req)
             self.assertEqual((result.status, result.blocker), ("blocked", "UNSUPPORTED_CAPABILITY"))
         self.assertFalse(self.runtime.exists())
-        with patch.object(cursor, "run_bounded_subprocess", side_effect=FileNotFoundError):
+        with patch.object(sandbox, "run_bounded_subprocess", side_effect=FileNotFoundError):
             self.assertEqual(cursor.run_worker(self.req).blocker, "EXECUTABLE_UNAVAILABLE")
         self.assertEqual(cursor.run_worker(replace(self.req, sandbox="unrestricted")).blocker, "UNSUPPORTED_CAPABILITY")
 
@@ -250,7 +255,7 @@ class CursorTests(unittest.TestCase):
                 self.assertNotIn(secret, repr(result))
                 for name in ("stdout.jsonl", "stderr.log"):
                     self.assertEqual((self.runtime / name).read_text(), "[REDACTED]\n")
-        with patch.object(cursor, "run_bounded_subprocess") as launch:
+        with patch.object(sandbox, "run_bounded_subprocess") as launch:
             result = cursor.run_worker(replace(self.req, model=secret))
             self.assertEqual(result.blocker, "SECRET_IN_ARGUMENTS")
             launch.assert_not_called()
@@ -301,7 +306,7 @@ class CursorTests(unittest.TestCase):
         managed_exe.chmod(0o700)
         self.assertEqual(config.resolve_executable("cursor"), str(managed_exe))
         doc = base.doctor_all(probe_versions=True)
-        self.assertEqual(doc["worker"]["cursor"], {
+        self.assertEqual({k: v for k, v in doc["worker"]["cursor"].items() if k != "modes"}, {
             "kind": "cursor", "available": True, "executable": str(managed_exe), "version": "cursor-fixture 1.0",
         })
         self.assertNotIn("cursor", doc["reviewers"])

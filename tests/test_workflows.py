@@ -470,7 +470,8 @@ class WorkflowBoundaryTests(WorkflowFixture):
 
     def test_explicit_network_policy_rejects_adapters_that_cannot_enforce_it(self):
         raw = specification(self.repo)
-        raw["parent"]["permissions"] = {"network_access": False}
+        raw["parent"]["permissions"] = {"network_access": True}
+        raw["nodes"][0]["worker_contract"].update(sandbox="read-only", permissions={"network_access": True})
         with self.assertRaises(TaskError) as caught:
             self.submit(raw)
         self.assertEqual(caught.exception.code, "UNSUPPORTED_CAPABILITY")

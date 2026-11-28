@@ -23,14 +23,27 @@ from ato.store import Store
 
 def capabilities():
     facts = doctor_all(probe_versions=False)
-    workers, reviewers = {}, {}
-    for kind, item in facts["worker"].items():
-        workers[kind] = bool(item["available"] and (kind == "codex" or facts["sandbox_available"]))
-    for kind, item in facts["reviewers"].items():
-        reviewers[kind] = bool(item["available"] and (kind in {"codex", "codex_acpx"} or facts["sandbox_available"]))
+    modes = {role: {kind: item["modes"] for kind, item in entries.items()}
+             for role, entries in (("workers", facts["worker"]), ("reviewers", facts["reviewers"]))}
     return {"protocol": PROTOCOL_VERSION, "platform": platform.system().lower(), "machine": platform.machine(),
-            "workers": workers, "reviewers": reviewers, "sandbox_exec": facts["sandbox_available"],
-            "providers_probed": False}
+            "workers": {k: any(m["available"] for m in v.values()) for k, v in modes["workers"].items()},
+            "reviewers": {k: v["read-only"]["available"] for k, v in modes["reviewers"].items()},
+            "sandbox_exec": facts["sandbox_available"], "providers_probed": False,
+            "adapter_modes": modes,
+            "cli_available": {"workers": {k: v["available"] for k, v in facts["worker"].items()},
+                              "reviewers": {k: v["available"] for k, v in facts["reviewers"].items()}}}
+
+
+def require_node_adapter(facts, role, kind, mode, *, network=True):
+    modes = facts.get("adapter_modes")
+    if modes is None:  # Older protocol-1 nodes only report the role booleans.
+        require(facts[role].get(kind), "UNSUPPORTED_CAPABILITY")
+        return
+    item = modes.get(role, {}).get(kind, {}).get(mode, {})
+    if not network:
+        item = item.get("network_disabled", {})
+    require(item.get("available"), "UNSUPPORTED_CAPABILITY",
+            detail=item.get("reason") or f"{kind} {mode} is unavailable on this node.")
 
 
 class NodeService:
@@ -71,10 +84,12 @@ class NodeService:
         require(actual == raw["base_ref"], "BASE_COMMIT_UNAVAILABLE")
         norm = normalize_inline_spec(repo.root, alias, raw)
         facts = capabilities()
-        require(facts["workers"].get(norm.document["worker_contract"]["agent"]["kind"]), "UNSUPPORTED_CAPABILITY")
+        worker = norm.document["worker_contract"]
+        require_node_adapter(facts, "workers", worker["agent"]["kind"], worker["sandbox"],
+                             network=(worker.get("permissions") or {}).get("network_access") is not False)
         review = norm.document.get("reviewer")
         for member in (review.get("members") or [review]) if review else []:
-            require(facts["reviewers"].get(member["agent"]["kind"]), "UNSUPPORTED_CAPABILITY")
+            require_node_adapter(facts, "reviewers", member["agent"]["kind"], "read-only")
         return norm
 
     def _local_task(self, task):

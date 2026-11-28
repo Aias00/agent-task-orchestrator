@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ato import executor, process, product, reviewer, worktree
-from ato.adapters import agy, base, claude, codex
+from ato.adapters import agy, base, claude, codex, sandbox
 from ato.spec import CATEGORIES, REVIEW_VERDICT_SCHEMA, SEVERITIES, TaskError, validate_review_verdict
 from ato.store import Store, _DDL
 from test_core_and_store import init_repo, make_spec
@@ -256,10 +256,11 @@ class IsolatedRegressionTests(unittest.TestCase):
                         output = b"{" if malformed else json.dumps({"status": "SUCCESS", "conversation_id": "session", "structured_output": doc}).encode()
                     else:
                         output = b"{" if malformed else json.dumps({"type": "result", "structured_output": doc}).encode()
-                    req = base.ReviewRequest("task", module.__name__, self.repo, rt, "review")
+                    req = base.ReviewRequest("task", module.__name__.rsplit(".", 1)[-1], self.repo, rt, "review")
                     with patch.object(module.config, "resolve_executable", return_value="fake"), \
-                         patch.object(Path, "is_file", return_value=True), \
-                         patch.object(module, "run_bounded_subprocess", return_value=(0, output, b"", "OK")):
+                         patch.object(sandbox, "backend_status", return_value=sandbox.SandboxStatus("seatbelt")), \
+                         patch.object(codex if module is codex else sandbox, "run_bounded_subprocess",
+                                      return_value=(0, output, b"", "OK")):
                         result = module.run_review(req)
                     self.assertEqual(result.code, "INVALID_PROTOCOL")
                     self.assertTrue(result.detail)
@@ -328,7 +329,7 @@ class PathGuardRegressionTests(unittest.TestCase):
             (root / "loop").symlink_to("loop")
             script = f"""
 import assert from 'node:assert/strict';
-import {{allowed}} from {json.dumps(str(ROOT / 'pi-path-guard.mjs'))};
+import {{allowed}} from {json.dumps(str(ROOT / 'ato/adapters/pi-path-guard.mjs'))};
 const root={json.dumps(str(root))};
 for(const name of ['x','y/../passwd','.GIT/config','.ENV','.cursor/mcp.json',
                    '.CuRsOr/mcp.json','sensitive/ok','loop','../outside','inside/../../outside','bad\\0name'])

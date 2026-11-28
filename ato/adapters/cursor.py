@@ -1,16 +1,15 @@
-"""Cursor CLI worker with strict results and an outer macOS write sandbox."""
+"""Cursor CLI worker with strict results and an outer write sandbox."""
 from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 
 from ato import config
 from ato.adapters.base import (
-    SANDBOX_EXEC, WorkerRequest, WorkerResult, has_secret, readonly_sandbox_profile,
-    run_bounded_subprocess, secret_values, validate_worker_result, worker_sandbox_profile,
+    WorkerRequest, WorkerResult, has_secret, secret_values, validate_worker_result,
 )
+from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import MODEL_RE, WORKER_RESULT_SCHEMA, strict_json
 
 
@@ -83,18 +82,11 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     if not exe:
         return WorkerResult(status="blocked", summary="Cursor CLI is not installed",
                             blocker="EXECUTABLE_UNAVAILABLE", next_step="Install cursor-agent and resume.")
-    if not SANDBOX_EXEC.is_file() or not os.access(SANDBOX_EXEC, os.X_OK):
-        return WorkerResult(status="blocked", summary="macOS sandbox-exec unavailable",
-                            blocker="UNSUPPORTED_CAPABILITY")
-    if req.sandbox not in ("read-only", "workspace-write"):
-        return WorkerResult(status="blocked", summary="Unsupported Cursor sandbox policy",
-                            blocker="UNSUPPORTED_CAPABILITY")
     if req.model is not None and not MODEL_RE.fullmatch(req.model):
         return WorkerResult(status="failed", summary="Invalid Cursor model", blocker="INVALID_SPEC")
 
     secrets = secret_values()
-    profile = req.runtime_dir / "sandbox.sb"
-    argv = [str(SANDBOX_EXEC), "-f", str(profile), exe,
+    argv = [exe,
             "-p", "--output-format", "stream-json", "--workspace", str(req.worktree),
             "--sandbox", "disabled"]
     if req.sandbox == "read-only":
@@ -107,16 +99,6 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Cursor arguments contain a secret",
                             blocker="SECRET_IN_ARGUMENTS")
 
-    req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (req.runtime_dir / "tmp").mkdir(exist_ok=True)
-    native = (Path.home() / ".cursor",)
-    if req.sandbox == "read-only":
-        policy = readonly_sandbox_profile(req.runtime_dir, req.worktree, writable_native=native)
-    else:
-        policy = worker_sandbox_profile(req.worktree, req.runtime_dir, req.sandbox, writable_native=native)
-    if (req.permissions or {}).get("network_access") is False:
-        policy += "(deny network*)\n"
-    profile.write_text(policy, encoding="utf-8")
     env = {key: val for key, val in os.environ.items() if key not in (
         "CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE",
     )}
@@ -126,10 +108,9 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         "matching this schema. Do not include surrounding prose:\n" + json.dumps(WORKER_RESULT_SCHEMA)
     )
     try:
-        rc, stdout, stderr, code = run_bounded_subprocess(
-            argv, cwd=req.worktree, env=env, prompt=prompt,
-            timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
-        )
+        rc, stdout, stderr, code = run_sandboxed(req, argv, env, prompt=prompt)
+    except SandboxUnavailable as exc:
+        return exc.worker_result()
     except OSError:
         return WorkerResult(status="blocked", summary="Cursor worker executable could not be launched",
                             blocker="EXECUTABLE_UNAVAILABLE")

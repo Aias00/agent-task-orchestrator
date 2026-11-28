@@ -12,9 +12,8 @@ list/status/diff/trace/inbox and STOP/resume. HTTP API and CLI remain supported 
 operators and scripts. See the [migration and qualification guide](docs/mcp-controller.md)
 for Codex, Cursor agent, AGY (Antigravity) and Grok Bot setup and limitations.
 
-Controller transport is separate from execution: workers remain `codex` (macOS/Linux),
-`claude`, `cursor` and `pi` (macOS with sandbox-exec). Optional read-only reviewers
-remain `codex`, `claude`, `agy`, `codex_acpx`; see [ACP setup](docs/acpx-reviewer.md).
+Workers and reviewers run on the execution host. See the platform matrix
+below and the [ACP setup](docs/acpx-reviewer.md) for `codex_acpx`.
 MCP does not introduce a Grok Bot worker or change sandbox/retry/check behavior.
 New MCP/API tasks do not bind or wake native conversations. Existing verified
 Codex-origin notifications remain supported; AGY notifications remain unsupported.
@@ -29,22 +28,26 @@ Codex-origin notifications remain supported; AGY notifications remain unsupporte
 | AGY (Antigravity) | Prefix submission with `ATO_SUBMISSION_KIND=agy` and query the result with `ato status TASK_ID`. Session notifications are currently unsupported. |
 | Terminal or script | Use `ato run` and query by Task ID. Set `ATO_SUBMISSION_KIND=cursor` from a Cursor terminal to record the source. |
 
-### Workers
+### Workers and reviewers
 
-Select a worker using `worker_contract.agent.kind`.
+Select a worker using `worker_contract.agent.kind`. Reviewers use read-only mode.
 
-| Kind | Required CLI | Platform |
-| --- | --- | --- |
-| `codex` (default) | Codex CLI | macOS or Linux |
-| `claude` | Claude Code | macOS with `sandbox-exec` |
-| `cursor` | Cursor CLI (`cursor-agent`) | macOS with `sandbox-exec` |
-| `pi` | Pi CLI | macOS with `sandbox-exec` |
+| Kind | Roles | macOS | Ubuntu 24.04 LTS |
+| --- | --- | --- | --- |
+| `codex` (default) | Worker, reviewer | Native Codex sandbox | Native Codex sandbox |
+| `claude` | Worker, reviewer | Seatbelt | Bubblewrap + AppArmor |
+| `cursor` (`cursor-agent`) | Worker | Seatbelt | Bubblewrap + AppArmor |
+| `pi` | Worker | Seatbelt | Bubblewrap + AppArmor |
+| `agy` | Reviewer | Seatbelt | Bubblewrap + AppArmor |
+| `codex_acpx` | Reviewer | ACP launcher | ACP launcher |
 
-Run `ato agent doctor` to see which CLIs ATO can find. Optional read-only reviewers are `codex`, `claude`, `agy`, and `codex_acpx`. The ACP reviewer needs Node.js, a compatible acpx runtime build, and a Codex ACP launcher. See the [ACP Reviewer setup](docs/acpx-reviewer.md).
+Run `ato agent doctor` to check CLI discovery and sandbox enforcement by mode.
+See the [Ubuntu setup](docs/ubuntu.md) for optional sandbox installation and
+the [ACP reviewer setup](docs/acpx-reviewer.md) for launcher requirements.
 
 ## Installation
 
-Requires macOS (or Linux for core Codex workflows), Git, and Python 3.12+. ATO core has zero third-party dependencies. Install the CLI for your chosen worker separately.
+Requires macOS or Ubuntu 24.04 LTS, Git, and Python 3.12+. ATO core has zero third-party dependencies. Install the CLI for your chosen worker separately.
 
 ### Latest from GitHub `main`
 

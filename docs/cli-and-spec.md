@@ -109,7 +109,7 @@ worker Run outcome or budget ends the streak. Older Runs without recorded worker
 timeout evidence also end it. Command-check and reviewer timeouts have their own
 outcomes.
 
-The `pi` worker runs `pi --mode json --print` under macOS `sandbox-exec` with `pi-path-guard.mjs` (see [ato/adapters/pi.py](../ato/adapters/pi.py)).
+The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [ato/adapters/pi.py](../ato/adapters/pi.py)).
 
 Cursor is supported only as a worker (`"agent": {"kind": "cursor"}`), with no
 Cursor coordinator/controller or reviewer. Executable lookup uses `ATO_CURSOR_BIN`,
@@ -120,8 +120,8 @@ Optional model names support parameter lists, for example
 `claude-opus-4-8[context=1m,effort=high,fast=false]` (maximum 256 characters,
 no whitespace, quotes, control characters, or leading `-`).
 
-The Cursor worker runs `cursor-agent -p --output-format stream-json` under macOS
-`sandbox-exec`. Read-only tasks also use `--mode plan`; workspace-write tasks use
+The Cursor worker runs `cursor-agent -p --output-format stream-json` under the
+[outer sandbox](ubuntu.md). Read-only tasks also use `--mode plan`; workspace-write tasks use
 `--workspace`, `--trust`, and `--force`. The outer sandbox restricts writes to the
 worktree (excluding sensitive paths such as `.git`, `.env`, and `.cursor`), task
 runtime, and native `~/.cursor` state; read-only tasks cannot write the worktree.

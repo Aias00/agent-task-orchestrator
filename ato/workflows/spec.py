@@ -55,9 +55,6 @@ def normalize(repo, raw: dict, *, alias: str | None = None) -> dict:
         require(cp.get("network_access") is not True or contract["permissions"].get("network_access") is True,
                 "FORBIDDEN")
         require(contract["sandbox"] != "read-only" or cc["sandbox"] == "read-only", "FORBIDDEN")
-        # Do not claim enforcement that the existing adapter does not implement.
-        require("network_access" not in cp or cc["agent"]["kind"] in {"codex", "cursor"},
-                "UNSUPPORTED_CAPABILITY", detail="This worker adapter cannot enforce explicit network permissions.")
         require(not (cc["agent"]["kind"] == "codex" and cc["sandbox"] == "read-only"
                      and cp.get("network_access") is True), "UNSUPPORTED_CAPABILITY")
         cc["permissions"] = cp

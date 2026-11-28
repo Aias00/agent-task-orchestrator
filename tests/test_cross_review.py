@@ -7,7 +7,7 @@ import sqlite3
 from unittest.mock import patch
 
 from ato import executor, joint_review, process
-from ato.adapters import agy, codex
+from ato.adapters import agy, codex, sandbox
 from ato.adapters.base import ReviewRequest, ReviewResult
 from ato.spec import REVIEW_RESPONSE_SCHEMA, REVIEW_VERDICT_SCHEMA, TaskError, normalize_spec
 from ato.store import SCHEMA_VERSION, Store, _DDL
@@ -348,8 +348,8 @@ class CrossReviewTests(JointFixture):
                     self.assertNotIn(resume_flag, argv)
                 return 0, json.dumps(stdout).encode(), b"", "OK"
 
-            with self.subTest(kind=kind), patch.object(adapter, "run_bounded_subprocess", side_effect=fake_cli), \
-                    patch.object(agy, "SANDBOX_EXEC", self.specification()), \
+            with self.subTest(kind=kind), patch.object(codex if kind == "codex" else sandbox, "run_bounded_subprocess", side_effect=fake_cli), \
+                    patch.object(sandbox, "backend_status", return_value=sandbox.SandboxStatus("seatbelt")), \
                     patch("ato.config.resolve_executable", return_value="/fixtures/fake-native"), \
                     patch.dict("os.environ", {"CODEX_THREAD_ID": "desktop-codex", "ANTIGRAVITY_CONVERSATION_ID": "desktop-agy"}):
                 returned_session = "cli-session"
