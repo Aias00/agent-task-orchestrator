@@ -370,6 +370,28 @@ to choose/elevate a principal. CLI errors go to stderr and stdout is reserved fo
 MCP. Stdio framing is handled by the official SDK; HTTP receive/header limits do
 not apply to a local pipe, while service argument-size limits still apply.
 
+## Task material and parent receipts
+
+The authenticated OpenAPI and MCP manifests expose these operations on both
+local and cluster entrypoints.
+
+| Operation | Scope | Request example |
+| --- | --- | --- |
+| `ato_input_add` | control | `{"task_id":"TASK","request_id":"note-1","text":"Use the existing helper","materials":[{"path":"src/helper.py"}]}` |
+| `ato_input_list` | read | `{"task_id":"TASK","limit":20}` |
+| `ato_receipts` | read, parent owner | `{"task_id":"PARENT","consumer":"coordinator","limit":20}` |
+| `ato_receipt_ack` | control, parent owner | `{"task_id":"PARENT","consumer":"coordinator","cursor":1,"receipt_id":"RECEIPT","request_id":"ack-1"}` |
+
+REST uses `POST/GET /api/v1/tasks/{task_id}/inputs` and
+`GET /api/v1/tasks/{task_id}/receipts`. Ack uses
+`POST /api/v1/tasks/{task_id}/receipts/ack`. Pass idempotency keys in the
+`Idempotency-Key` header. Use the actual IDs returned by submission or status.
+
+A pull preserves unacknowledged receipts for reconnect. Persist consumer
+effects by receipt ID, then acknowledge. Read `status.explanation` for input
+coverage, execution evidence and allowed continuation. Current adapters
+expose next-run delivery. See [task collaboration](task-collaboration.md).
+
 ## Idempotency and recovery
 
 Every submit, resume, stop, answer, accept and resolve requires a key (1..128 characters matching

@@ -7,7 +7,7 @@ import uuid
 
 from ato import config
 from ato.adapters.base import (
-    worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
+    authentication_failure, reviewer_authentication, worker_authentication, worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
     record_review_output, review_environment, safe_review_detail, secret_values,
     record_worker_output, without_origin,
@@ -30,6 +30,18 @@ def _decode_stream(stdout: bytes) -> tuple[dict | None, dict | None]:
     if terminal is None:
         return None, None
     return terminal, terminal.get("structured_output") if isinstance(terminal.get("structured_output"), dict) else None
+
+
+def _auth_witness(code, stderr, terminal):
+    if code == "PROCESS_ERROR" and authentication_failure(stderr):
+        return "stderr"
+    if terminal and terminal.get("is_error") is True:
+        if authentication_failure(terminal.get("result")):
+            return "terminal_error"
+        errors = terminal.get("errors")
+        if isinstance(errors, list) and any(authentication_failure(message) for message in errors):
+            return "terminal_error"
+    return None
 
 
 def run_worker(req: WorkerRequest) -> WorkerResult:
@@ -64,17 +76,19 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     if interrupted := worker_interruption("claude", code, rc):
         return interrupted
     terminal, output = _decode_stream(stdout)
-    diag = stderr.lower() + (json.dumps(terminal).lower().encode() if terminal else b"")
-    if any(m in diag for m in (b"not logged in", b"no api key", b"authentication required")):
-        return WorkerResult(status="blocked", summary="Claude authentication required", blocker="AUTH_BLOCKED", raw_exit=rc)
-    if rc != 0 or terminal is None or terminal.get("is_error") or output is None:
+    if witness := _auth_witness(code, stderr, terminal):
+        return worker_authentication("Claude", rc, witness)
+    if rc != 0 or (terminal and terminal.get("is_error")):
         return worker_process_failure("claude", rc, stderr)
+    if output is None:
+        return WorkerResult("failed", "Claude did not return structured worker JSON.",
+                            blocker="INVALID_PROTOCOL", raw_exit=rc)
     try:
         return checked_worker_result(output, rc, metadata={
             "session_id": terminal.get("session_id"), "cost_usd": terminal.get("total_cost_usd"),
         })
     except Exception as exc:
-        return WorkerResult(status="failed", summary=f"invalid claude result: {exc}", raw_exit=rc)
+        return WorkerResult(status="failed", summary=f"invalid claude result: {exc}", blocker="INVALID_PROTOCOL", raw_exit=rc)
 
 
 def run_review(req: ReviewRequest) -> ReviewResult:
@@ -104,15 +118,16 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, review_environment(req, env), prompt=req.prompt)
     except SandboxUnavailable as exc:
         return exc.review_result()
+    except FileNotFoundError:
+        return ReviewResult(False, "EXECUTABLE_UNAVAILABLE")
     except OSError:
         return ReviewResult(ok=False, code="PROCESS_ERROR")
     record_review_output(req, stdout, stderr)
     if code not in ("OK", "PROCESS_ERROR"):
         return ReviewResult(ok=False, code=code)
     terminal, output = _decode_stream(stdout)
-    diag = stderr.lower() + (json.dumps(terminal).lower().encode() if terminal else b"")
-    if any(m in diag for m in (b"not logged in", b"not authenticated", b"login required")):
-        return ReviewResult(ok=False, code="AUTH_BLOCKED")
+    if witness := _auth_witness(code, stderr, terminal):
+        return reviewer_authentication(witness)
     if rc != 0 or (terminal is not None and terminal.get("is_error")):
         return ReviewResult(ok=False, code="PROCESS_ERROR")
     if terminal is None or output is None:

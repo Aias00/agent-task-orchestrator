@@ -6,10 +6,11 @@ from copy import deepcopy
 import subprocess
 import time
 
-from ato import config, inbox, worktree
-from ato.spec import MAX_CHILD_GENERATION, TaskError, canonical_json, normalize_repository, require, sha256_bytes
+from ato import config, inbox, task_material, worktree
+from ato.spec import (MAX_CHILD_GENERATION, NODE_OBSERVATION_ERRORS, TaskError, canonical_json,
+                      normalize_repository, require, sha256_bytes)
 from ato.workflows.backend import LocalBackend
-from ato.workflows import products
+from ato.workflows import collaboration, products
 from ato.workflows.spec import FINAL, digest, normalize, require_local_dsh_workers
 from ato.workflows.store import WorkflowStore
 
@@ -76,6 +77,10 @@ class Engine:
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 observed = {"state": "unknown", "error": "INVALID_EVIDENCE"}
             node["execution"] = observed
+            if self._uncovered(workflow, child, observed):
+                node.update(state="blocked", error=task_material.PENDING, artifact_current=False)
+                if not workflow["stop_requested"]:
+                    view.update(status="blocked", reason=task_material.PENDING, product=None)
             if observed["state"] == "unknown":
                 if view["status"] in {"running", "completed", "waiting_input"}:
                     view.update(status="reconciling", reason="EXECUTION_UNKNOWN", product=None)
@@ -83,7 +88,7 @@ class Engine:
                     observed["state"] != "verified" or observed.get("product_id") != (node["artifact"] or {}).get("product_id")
                     or observed.get("run_id") != (node["artifact"] or {}).get("run_id")):
                 node["artifact_current"] = False
-                view.update(status="blocked", reason="PRODUCT_CHANGED", product=None)
+                view.update(status="blocked", reason=node.get("error") or "PRODUCT_CHANGED", product=None)
         return view
 
     def _definition(self, workflow, name):
@@ -102,7 +107,19 @@ class Engine:
                 "dependencies": [{"node": dep, **nodes[dep]["artifact"]}
                                  for dep in self._dependencies(workflow, name)]}
 
+    @staticmethod
+    def _uncovered(workflow, name, report):
+        revision = report.get("input_revision") or 0
+        return report["state"] == "verified" and len(collaboration.records(workflow, name)) > revision
+
     def _reconcile(self, workflow, name, *, report=None, staged_artifacts=None):
+        result = self._reconcile_execution(workflow, name, report=report, staged_artifacts=staged_artifacts)
+        # A control can reconcile and then immediately move to a retry. Preserve
+        # the observed outcome in that control's eventual authority transaction.
+        collaboration.capture(workflow, name=name)
+        return result
+
+    def _reconcile_execution(self, workflow, name, *, report=None, staged_artifacts=None):
         node = workflow["state"]["nodes"][name]
         if node["state"] in {"pending", "integration_conflict", "invalidated", "invalidating", "resuming", "retry_pending", "resetting"}:
             return
@@ -129,6 +146,14 @@ class Engine:
                 node.update(state="blocked", error="DISPATCH_INCOMPLETE")
             return report
         node["run_id"] = report.get("run_id", node["run_id"])
+        node["run_outcome"] = report.get("run_outcome")
+        node["run_error"] = report.get("run_error")
+        node["input_revision"] = report.get("input_revision")
+        node["input_material_sha256"] = report.get("input_material_sha256")
+        node["observed_product_id"] = report.get("product_id")
+        if self._uncovered(workflow, name, report):
+            node.update(state="blocked", error=task_material.PENDING)
+            return report
         if report["state"] == "verified":
             if node["artifact"] is None:
                 try:
@@ -151,7 +176,8 @@ class Engine:
                         self._invalidate(workflow, name, validating=staged_artifacts is not None)
                         return report
             if (node["artifact"]["product_id"] != report["product_id"]
-                    or node["artifact"]["run_id"] != report["run_id"]):
+                    or node["artifact"]["run_id"] != report["run_id"]
+                    or node["artifact"].get("input_revision", 0) != (report.get("input_revision") or 0)):
                 self._invalidate(workflow, name, validating=staged_artifacts is not None)
                 return report
             manuals = [c["id"] for c in self._definition(workflow, name)["worker_contract"]["acceptance"] if c["kind"] == "manual"]
@@ -207,11 +233,13 @@ class Engine:
         for child in names:
             node = workflow["state"]["nodes"][child]
             previous = {key: deepcopy(node.get(key)) for key in
-                        ("generation", "run_id", "manifest", "artifact", "acceptance", "state", "error")}
+                        ("generation", "run_id", "manifest", "artifact", "acceptance", "state", "error",
+                         "input_revision", "input_material_sha256", "observed_product_id", "run_outcome", "run_error")}
             node["history"].append(previous)
             node.pop("launch_attempts", None)
             node.update(generation=node["generation"] + 1, state="resetting", run_id=None, manifest=None,
-                        artifact=None, acceptance=None, error=None, replace=True)
+                        artifact=None, acceptance=None, error=None, replace=True, input_revision=None,
+                        input_material_sha256=None, observed_product_id=None, run_outcome=None, run_error=None)
         workflow["state"].update(status="queued", reason="REBUILDING_DEPENDENTS", product=None, notification=None)
 
     def _finish_resets(self, workflow):
@@ -233,8 +261,8 @@ class Engine:
         # including saves made by cleanup helpers, without caching across lease holders.
         serialized = canonical_json(workflow["state"]).decode()
         if serialized != workflow.get("_saved_state"):
-            self.store.save(workflow, serialized=serialized)
-            workflow["_saved_state"] = serialized
+            self.store.save(workflow)
+            workflow["_saved_state"] = canonical_json(workflow["state"]).decode()
 
     def _launch(self, workflow, name):
         node = workflow["state"]["nodes"][name]
@@ -362,7 +390,7 @@ class Engine:
                         continue
                     self._launch(workflow, name)
                 except TaskError as exc:
-                    failed_state = ("unknown" if exc.code in {"NODE_UNAVAILABLE", "CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
+                    failed_state = ("unknown" if exc.code in NODE_OBSERVATION_ERRORS | {"CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
                                     "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
                     node.update(state=failed_state, error=exc.code)
                 except (OSError, ValueError, subprocess.TimeoutExpired):

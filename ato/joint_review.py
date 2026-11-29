@@ -170,9 +170,12 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
     def stopped():
         return bool((stop_check and stop_check()) or not store.review_group_owned(task["id"], group_id))
 
-    def abort(code, detail="", *, member_id=None, result=None):
+    def abort(code, detail="", *, member_id=None, result=None, witness=None):
         store.interrupt_review_group(task["id"], group_id, code, member_id=member_id, result=result)
-        return ReviewResult(False, code, detail=detail, metadata={"group_id": group_id})
+        metadata = {"group_id": group_id}
+        if witness:
+            metadata["auth_witness"] = witness
+        return ReviewResult(False, code, detail=detail, metadata=metadata)
 
     def turn(member, *, initial_receipts=None):
         mid = member["id"]
@@ -222,10 +225,11 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
         if not store.save_review_member(task["id"], group_id, mid, result, **phase):
             return abort("STOPPED")
         if not result.ok:
+            witness = result.metadata.get("auth_witness")
             if cross_review:
                 stage = "response" if response else "initial review"
-                return abort(result.code, f"Member {mid} failed during {stage} ({result.code}).")
-            return abort(result.code, result.detail or f"Member {mid} failed: {result.code}.")
+                return abort(result.code, f"Member {mid} failed during {stage} ({result.code}).", witness=witness)
+            return abort(result.code, result.detail or f"Member {mid} failed: {result.code}.", witness=witness)
         sessions[mid] = result.session_id
         return None
 

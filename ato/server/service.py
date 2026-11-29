@@ -13,7 +13,7 @@ from ato.server.config import Principal, ServerConfig
 from ato.request_journal import Journal, request_arguments
 from ato.task_arguments import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
 from ato.task_contract import is_parent_spec
-from ato.workflows import local_tasks
+from ato.workflows import collaboration, local_tasks
 
 
 class Service:
@@ -108,12 +108,17 @@ class Service:
                     raise TaskError("CLUSTER_TASK_CONFIG_REQUIRED", parent["id"])
                 alias = self._parent_repo(principal, parent, operation)
                 data = local_tasks.call(tasks, parent, operation, args, actor=principal.name,
-                                        alias=alias, journal=self.journal)
+                                        alias=alias, journal=self.journal, origin=origin,
+                                        protected_env=self.config.token_envs)
                 require(len(canonical_json(data)) <= 4 * 1024 * 1024, "BODY_TOO_LARGE")
                 return result_envelope(data=data)
             require("child_task_id" not in args, "USAGE")
             task = self._task(store, principal, args["task_id"]) if "task_id" in args else None
             require(operation != "resolve", "TASK_CONTROL_UNSUPPORTED", args.get("task_id"))
+            if operation in collaboration.OPERATIONS:
+                return result_envelope(data=local_application.material(
+                    store, operation, task, args, actor=principal.name, origin=origin, journal=self.journal,
+                    protected_env=self.config.token_envs))
             if operation not in MUTATIONS:
                 if origin == "mcp" and operation == "validate":
                     require_mcp_timeouts(args["spec"])

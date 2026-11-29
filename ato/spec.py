@@ -45,6 +45,9 @@ ERRORS: dict[int, dict[str, str]] = {
         "CLUSTER_UNAVAILABLE": "Shared authority is unavailable; new dispatch is closed.",
         "LEASE_LOST": "The task lease or fencing epoch is no longer valid.",
         "NODE_UNAVAILABLE": "The configured execution node is unavailable; execution may continue.",
+        "NODE_PROTOCOL_ERROR": "The execution node reply did not satisfy the RPC protocol.",
+        "NODE_TIMEOUT": "The execution node request timed out. Execution may continue.",
+        "NODE_AUTH_REQUIRED": "The execution node rejected the controller credential.",
         "NODE_IDENTITY_MISMATCH": "The response does not match the configured cluster and node identity.",
         "NODE_CAPACITY": "The selected node has no verified free capacity.",
         "BASE_COMMIT_UNAVAILABLE": "The fixed base commit is not available in the node repository.",
@@ -57,6 +60,10 @@ ERRORS: dict[int, dict[str, str]] = {
         "DECISION_CONFLICT": "A different decision is already recorded.",
         "PRODUCT_CHANGED": "The bound product changed.",
         "GUARDRAIL_VIOLATION": "The product violated a declared specification guardrail.",
+        "INPUT_PENDING": "The current run did not cover the latest input. Resume the task when execution is verified idle.",
+        "INPUT_TASK_COMPLETED": "This task has a completed result. Submit a new task for further input.",
+        "INPUT_REBUILD_REQUIRED": "Explicitly resume the child to rebuild its generation before appending input.",
+        "INPUT_LIMIT": "This task reached its input limit. Submit a new task for additional material.",
         "CHECKS_REQUIRED": "Current independent checks are required.",
         "HOST_FINALIZATION_PENDING": "The verified product is waiting for host Git finalization.",
         "HOST_GIT_SCOPE_UNSUPPORTED": "Host Git finalization is available for standalone tasks only.",
@@ -74,6 +81,9 @@ ERRORS: dict[int, dict[str, str]] = {
     },
 }
 _ERROR_DETAILS = {code: (status, msg) for status, codes in ERRORS.items() for code, msg in codes.items()}
+
+NODE_OBSERVATION_ERRORS = frozenset({"NODE_UNAVAILABLE", "NODE_TIMEOUT", "NODE_PROTOCOL_ERROR",
+                                     "NODE_IDENTITY_MISMATCH", "NODE_AUTH_REQUIRED"})
 
 MAX_ID_LENGTH = 128
 MAX_ALIAS_LENGTH = 64
@@ -270,7 +280,8 @@ def require_id(value: object, kind: str) -> str:
 
 
 def new_id(kind: str) -> str:
-    require(kind in ("task", "run", "request", "notice", "alert", "command", "controller", "node"), "INVALID_ID")
+    require(kind in ("task", "run", "request", "notice", "alert", "command", "controller", "node",
+                     "input", "claim"), "INVALID_ID")
     return f"{kind}-{uuid.uuid4().hex}"
 
 

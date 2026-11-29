@@ -183,6 +183,16 @@ ato system observer-start
 ato system status
 ```
 
+## Task collaboration
+
+Use `ato input-add TASK --request-id KEY --text 'Additional context'` and
+`ato input-list TASK` to append and read task material. Status shows the
+selected run revision and any queued input. Batch workers take material at the
+next run boundary. Parent controllers can page durable child receipts with
+`ato receipts PARENT --consumer NAME` and acknowledge processed cursors.
+[Task collaboration](docs/task-collaboration.md) describes the interfaces and
+continuation rules.
+
 ## Documentation
 
 - [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants

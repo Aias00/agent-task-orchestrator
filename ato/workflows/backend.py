@@ -11,9 +11,9 @@ import subprocess
 import sys
 import time
 
-from ato import config, executor, joint_review, process, product, worktree
+from ato import config, executor, joint_review, process, product, task_material, task_status, worktree
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
-from ato.workflows import products
+from ato.workflows import collaboration, products
 from ato.workflows.spec import FINAL, task_spec
 from ato.workflows.store import stable_task_id
 
@@ -99,6 +99,7 @@ class LocalBackend:
             executor.require_dsh_worker(spec["worker_contract"], env=self.child_env)
         task = self.prepare(workflow, name)
         require(not self.workflows.is_stop_requested(workflow["id"]), "STOPPED")
+        task_material.synchronize(self.tasks, task["id"], collaboration.records(workflow, name))
         if task["active_run_id"] is None:
             run = self.tasks.create_run(task["id"], "resume" if task["stop_requested"] or node_generation(workflow, name) else "initial",
                 timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"], timeout_source="spec")
@@ -163,7 +164,18 @@ class LocalBackend:
             return {"state": "prepared"}
         run = self.tasks.get_run(task["active_run_id"])
         require(run["task_id"] == node["task_id"], "STATE_CORRUPT")
-        common = {"run_id": run["id"], "task_status": task["status"]}
+        material = task_material.local_progress(self.tasks, task, run["id"])
+        common = {"run_id": run["id"], "task_status": task["status"], "run_outcome": run["outcome"],
+                  "run_error": run["error_code"], "settled_at": run["settled_at"],
+                  "input_revision": material["covered_revision"] if run["outcome"] == "completed" else
+                                    (material["snapshot"] or {}).get("revision"),
+                  "input": material, "input_material_sha256": (material["snapshot"] or {}).get("sha256"),
+                  "stage": task["stage"], "observed_at": time.time(),
+                  "reviewer_configured": bool(joint_review.effective_reviewer(task, task["spec"])),
+                  "authentication_evidence": task_status.auth_evidence(
+                      self.tasks, task["id"], run["id"], task["reason"])}
+        if task["status"] in {"waiting_input", "stopped"}:
+            common["pending"] = [{"request_id": q["id"]} for q in self.tasks.list_questions(task["id"], state="open")]
         if run["phase"] != "settled":
             if run["phase"] == "launching":
                 marker = config.runtime_dir() / task["id"] / run["id"] / "workflow-started"
@@ -187,7 +199,12 @@ class LocalBackend:
             return {**common, "state": "blocked", "error": exc.code}
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return {**common, "state": "blocked", "error": "INVALID_EVIDENCE"}
-        return {**common, "state": "verified", "product_id": task["product"]["product_id"]}
+        from ato.evidence import criterion_evidence
+        saved = task["product"]
+        criteria = criterion_evidence(self.tasks, task, product_id=saved["product_id"], run_id=run["id"])
+        cfg = joint_review.effective_reviewer(task, task["spec"])
+        return {**common, "state": "verified", "product_id": saved["product_id"], "criterion_evidence": criteria,
+                "review": {"approval_usable": True} if cfg else None}
 
     def require_pass(self, task):
         require(task["status"] == "completed" and not task["reason"] and task["product"], "CHECKS_REQUIRED")
@@ -232,6 +249,7 @@ class LocalBackend:
                 require(task["reason"] != "CLEANUP_BLOCKED", "CLEANUP_BLOCKED", task["id"])
             executor.require_dsh_worker(contract, env=self.child_env)
         require(not self.workflows.is_stop_requested(workflow["id"]), "STOPPED")
+        task_material.synchronize(self.tasks, task["id"], collaboration.records(workflow, name))
         # The resume intent records the previous run before creating its replacement.
         if task["active_run_id"] == node["resume_from"]:
             executor._ensure_idle(self.tasks, task)

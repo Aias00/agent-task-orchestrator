@@ -7,7 +7,7 @@ import os
 
 from ato import config
 from ato.adapters.base import (
-    MAX_ARG_BYTES, checked_review_result, prepare_runtime, ReviewRequest, ReviewResult,
+    authentication_failure, reviewer_authentication, MAX_ARG_BYTES, checked_review_result, prepare_runtime, ReviewRequest, ReviewResult,
     record_review_output, review_environment, safe_review_detail, secret_values,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
@@ -46,6 +46,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, review_environment(req, env))
     except SandboxUnavailable as exc:
         return exc.review_result()
+    except FileNotFoundError:
+        return ReviewResult(False, "EXECUTABLE_UNAVAILABLE")
     except OSError as exc:
         if exc.errno == errno.E2BIG:
             return ReviewResult(ok=False, code="REVIEW_PROMPT_TOO_LARGE")
@@ -53,8 +55,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
 
     record_review_output(req, stdout, stderr)
     if code != "OK":
-        if b"not logged in" in stderr.lower():
-            return ReviewResult(ok=False, code="AUTH_BLOCKED")
+        if code == "PROCESS_ERROR" and authentication_failure(stderr):
+            return reviewer_authentication()
         return ReviewResult(ok=False, code=code)
     sid = None
     try:

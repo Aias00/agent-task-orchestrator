@@ -70,6 +70,23 @@ may have no envelope. Tool visibility is scope-filtered and calls independently
 authorized. `read` and `control` are separate scopes, usually both on a coordinator.
 A `human` principal must not also have `control`.
 
+## Task material and parent receipt clients
+
+`ato_input_add` takes `task_id`, `request_id`, `text` and optional
+`materials` containing repository-relative `path` or full `commit`
+descriptors. The receipt reports storage. Inspect `ato_input_list` and
+`ato_status.explanation.input` before taking the normal resume path.
+Final acceptance material is scoped to the final task and its configured
+reviewer or manual acceptance.
+
+`ato_receipts` takes a parent `task_id`, `consumer`, and optional `cursor`
+and `limit`. Omit cursor on reconnect to use the saved acknowledgement.
+After processing, pass the same parent and consumer with `cursor`,
+`receipt_id` and `request_id` to `ato_receipt_ack`. Only the parent owner
+can consume remotely, and ack requires control scope. Stale generations
+remain readable as history. Use the separate human or control operations
+for acceptance and resume.
+
 ## Durable intent and recovery
 
 Before each new mutation persist a private record, for example:

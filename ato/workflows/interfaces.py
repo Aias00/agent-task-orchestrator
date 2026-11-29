@@ -1,9 +1,10 @@
 """Task projections and evidence for the internal DAG engine."""
-from ato import executor, joint_review, product
+from ato import executor, joint_review, product, task_material, task_status
 from ato.projections import diff_metadata, inbox_row
 from ato.spec import TaskError, require, require_id
 from ato.task_arguments import ACCEPTANCE
 from ato.workflows.spec import FINAL, digest
+from ato.workflows import collaboration
 
 
 def select_child(parent, task_id=None):
@@ -33,7 +34,7 @@ def child_view(engine, parent, view, name):
         from ato.cluster.workflow_store import placement
         site = placement(parent, name)
         integration = placement(parent, name, integration=True)
-    out = {k: v for k, v in node.items() if k not in {"manifest", "history", "state", "replace"}}
+    out = {k: v for k, v in node.items() if k not in {"manifest", "history", "state", "replace", "task_inputs"}}
     out.update(role="final_acceptance" if name == FINAL else "child", child_key=name,
                parent_task_id=parent["id"], parent_status=view["status"], backend=view["backend"],
                repo=spec.get("repo_alias", spec["repo_root"]), status=observed_status(node),
@@ -46,7 +47,19 @@ def child_view(engine, parent, view, name):
     if observed and observed["state"] == "unknown":
         out["error"] = observed.get("error")
     elif node.get("artifact_current") is False:
-        out["error"] = "PRODUCT_CHANGED"
+        out["error"] = node.get("error") or "PRODUCT_CHANGED"
+    observed = observed or {}
+    for field in ("reviewer_configured", "authentication_evidence", "criterion_evidence", "review", "pending"):
+        if field in observed:
+            out[field] = observed[field]
+    capability = collaboration.FINAL_VERIFIER if name == FINAL else task_material.CAPABILITY
+    out["input"] = task_status.input_view(observed.get("input"), len(collaboration.records(parent, name)),
+                                         capability=capability)
+    if parent["stop_requested"]:
+        out["stop_requested"] = True
+    out["explanation"] = task_status.explain(
+        out, source="execution_node" if observed else "dag_checkpoint",
+        at=observed.get("observed_at") or parent["updated_at"], current_execution=bool(observed))
     if out["status"] == "waiting_input":
         out["next_step"] = f"Read the inbox for task {node['task_id']}; answer before resuming through parent task {parent['id']}."
     elif out["status"] == "awaiting_acceptance":
@@ -59,10 +72,14 @@ def child_view(engine, parent, view, name):
 
 
 def parent_view(engine, parent, view):
-    result = {k: v for k, v in view.items() if k not in {"nodes", "origin", "notification", "cluster_mirror"}}
+    result = {k: v for k, v in view.items() if k not in {"nodes", "origin", "notification", "cluster_mirror", "task_inputs", "receipt_outbox"}}
     result.update(task_id=parent["id"], parent_task_id=None, role="parent", repo=parent["spec"].get("repo_alias", view["repo"]),
                   children=[child_view(engine, parent, view, name) for name in parent["spec"]["order"]],
                   final_acceptance=child_view(engine, parent, view, FINAL))
+    result["input"] = task_status.input_view(None, len(collaboration.records(parent, None)),
+                                            capability=collaboration.CONTROLLER)
+    result["explanation"] = task_status.explain(result, source="dag_checkpoint", at=parent["updated_at"],
+                                                 current_execution=False)
     if view["status"] == "waiting_input":
         result["next_step"] = f"Inspect the inbox and children of task {parent['id']}."
     for key in ("integration_node_id", "final_node_id"):

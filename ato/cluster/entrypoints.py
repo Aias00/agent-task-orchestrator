@@ -73,7 +73,7 @@ def node_app(service):
 
 def run(args):
     quiet_logs()
-    sub = args.subcommand
+    sub = args.subcommand.replace("-", "_")
     if args.operation == "node":
         # Dedicated persistent node state is mandatory, never silently borrow a developer's default home.
         require(bool(os.environ.get("ATO_HOME")) and bool(os.environ.get("CODEX_HOME")), "INVALID_SERVER_CONFIG")
@@ -119,6 +119,9 @@ def run(args):
         if key in params and rule["type"] == "integer":
             require(params[key].isascii() and params[key].isdecimal() and len(params[key]) <= 19, "USAGE")
             params[key] = int(params[key])
+    if "materials" in params:
+        from ato.cli import parse_materials
+        params["materials"] = parse_materials(params["materials"])
     if "spec" in params:
         params["spec"] = strict_json(read_regular_file(params["spec"])[1])
     result = service.call(cfg.principals[cfg.stdio_principal], sub, params, origin="cli")

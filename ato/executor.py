@@ -10,8 +10,8 @@ import subprocess
 import sys
 import time
 
-from ato import codex_notify, config, host_git, inbox, process, product, reviewer, worktree, joint_review
-from ato.adapters.base import WorkerRequest, get_worker_runner, safe_review_detail, secret_values
+from ato import codex_notify, config, host_git, inbox, joint_review, process, product, reviewer, task_material, task_status, worktree
+from ato.adapters.base import WorkerRequest, get_worker_runner, redact_secrets, safe_review_detail, secret_values
 from ato.adapters.dsh import require_worker as require_dsh_worker
 from ato.spec import (
     DEFAULT_WORKER_TIMEOUT_SECONDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
@@ -22,7 +22,8 @@ from ato.store import Store
 
 
 def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
-                         feedback: str | None = None, answers: list[dict] | None = None) -> str:
+                         feedback: str | None = None, answers: list[dict] | None = None,
+                         materials=()) -> str:
     contract = spec["worker_contract"]
     lines = [
         f"Task ID: {task['id']} (attempt {attempt})",
@@ -46,6 +47,8 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
     if answers:
         qa = [f"Q ({a['id']}): {a['question']}\nA: {a['answer']}" for a in answers]
         lines.append("User answers to prior questions:\n" + "\n\n".join(qa))
+    if materials:
+        lines.append(task_material.prompt_section(materials))
     if feedback:
         lines.append(f"Previous attempt feedback (fix these issues):\n{feedback}")
     lines.append(
@@ -202,10 +205,16 @@ def _repeated_worker_timeout(task_id: str, runs: list[dict]) -> dict | None:
 def _record_review_result(store, task, cfg, run_id, round_num, product_id, result, *, session_id):
     task_id = task["id"]
     if not result.ok or result.verdict is None:
-        detail = safe_review_detail(ValueError(result.detail), secret_values())
+        if result.detail or result.code == "INVALID_PROTOCOL":
+            detail = safe_review_detail(ValueError(result.detail), secret_values())
+        else:
+            detail = f"Reviewer failed with {result.code}. Inspect the review trace."
         if joint_review.is_panel(cfg):
             detail = joint_review.public(detail, task)
-        store.append_event(task_id, "review_failed", {"code": result.code, "detail": detail}, run_id=run_id)
+        event = {"code": result.code, "detail": detail}
+        if result.code == "AUTH_BLOCKED" and result.metadata.get("auth_witness"):
+            event["auth_witness"] = result.metadata["auth_witness"]
+        store.append_event(task_id, "review_failed", event, run_id=run_id)
         return detail
     if not joint_review.is_panel(cfg):
         store.add_review(task_id, run_id, round_num, cfg["agent"]["kind"], result.verdict, session_id=session_id,
@@ -309,7 +318,7 @@ def _spawn_background_run(store: Store, task_id: str, run_id: str, *, child_env:
 
 def execute_run(store: Store, task_id: str, run_id: str, *,
                 worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300,
-                external_stop_check=None) -> dict:
+                external_stop_check=None, verification_only=False) -> dict:
     """Drive one Run synchronously: worker -> checks -> guardrails -> reviewer -> settle."""
     stopped = False
 
@@ -338,14 +347,16 @@ def execute_run(store: Store, task_id: str, run_id: str, *,
             return store.get_task(task_id)
         return _execute_claimed_run(store, task_id, run_id, stop_requested=stop_requested,
                                     on_child=on_child, worker_runner=worker_runner,
-                                    reviewer_runner=reviewer_runner, check_timeout_seconds=check_timeout_seconds)
+                                    reviewer_runner=reviewer_runner, check_timeout_seconds=check_timeout_seconds,
+                                    verification_only=verification_only)
     finally:
         if old_handler is not None:
             signal.signal(signal.SIGTERM, old_handler)
 
 
 def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_requested,
-                         on_child, worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300) -> dict:
+                         on_child, worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300,
+                         verification_only=False) -> dict:
     started = time.monotonic()
     task = store.get_task(task_id)
     run = store.get_run(run_id)
@@ -445,6 +456,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
         return settle_blocked("REPEATED_NO_PROGRESS", warning)
 
     try:
+        input_snapshot, materials = task_material.freeze(store, task_id, run_id)
         while True:
             if stop_requested():
                 raise TaskError("STOPPED", task_id)
@@ -456,12 +468,15 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             rt = config.ensure_private_dir(config.runtime_dir() / task_id / run_id / f"attempt-{turn}")
             req = WorkerRequest(
                 task_id=task_id, kind=worker_kind, worktree=wt, runtime_dir=rt,
-                prompt=_build_worker_prompt(task, spec, attempt=turn, feedback=feedback, answers=answers),
+                prompt=_build_worker_prompt(task, spec, attempt=turn, feedback=feedback, answers=answers,
+                                            materials=() if verification_only else materials),
                 sandbox=contract.get("sandbox", "workspace-write"), model=model,
                 permissions=contract.get("permissions"), controller_args=controller_args,
                 timeout_seconds=timeout["timeout_seconds"], stop_check=stop_requested, on_child=on_child,
             )
             store.append_event(task_id, "worker_started", {"attempt": turn, "kind": worker_kind}, run_id=run_id)
+            if not verification_only:
+                task_material.offer(store, task_id, run_id, input_snapshot, turn, recipient="worker", prompt=req.prompt)
             wres = runner(req)
             receipt = {"attempt": turn, "status": wres.status}
             dsh_reported_result = worker_kind == "dsh" and "result" in wres.metadata
@@ -470,6 +485,16 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 receipt["exit_code"] = wres.raw_exit
                 if wres.status == "failed":
                     receipt["worker_code"] = wres.blocker
+            failure_code = wres.metadata.get("failure_code")
+            if wres.blocker in {"INVALID_PROTOCOL", "PROCESS_ERROR"} or (
+                    worker_kind == "dsh" and str(wres.blocker).startswith("DSH_") and wres.status == "failed"):
+                failure_code = failure_code or wres.blocker
+            if failure_code:
+                receipt["failure_code"] = failure_code
+            if wres.status == "blocked" and wres.metadata.get("reported_result") and wres.blocker:
+                receipt["reported_blocker"] = redact_secrets(wres.blocker, secret_values())
+            if wres.blocker == "AUTH_BLOCKED" and wres.metadata.get("auth_witness"):
+                receipt.update(code="AUTH_BLOCKED", auth_witness=wres.metadata["auth_witness"])
             store.append_event(task_id, "worker_finished", receipt, run_id=run_id)
 
             if stop_requested() or (wres.blocker == "STOPPED" and not dsh_reported_result):
@@ -491,7 +516,12 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                     category = "execution_failure"
                     return settle_blocked("TIMEOUT", _timeout_next_step(task_id, timeout["timeout_seconds"]),
                                           worker_timeout=timeout)
-                return settle_blocked(wres.blocker or "WORKER_BLOCKED", wres.next_step or wres.summary)
+                reason = wres.blocker or "WORKER_BLOCKED"
+                if wres.metadata.get("reported_result") or dsh_reported_result:
+                    reason = "WORKER_BLOCKED"
+                if reason == "AUTH_BLOCKED" and not receipt.get("auth_witness"):
+                    reason = "AUTH_EVIDENCE_UNKNOWN"
+                return settle_blocked(reason, wres.next_step or wres.summary)
             if wres.status == "failed":
                 execution_failures += 1
                 category = "execution_failure"
@@ -502,7 +532,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 if paused is not None:
                     return paused
                 if execution_failures >= max_attempts:
-                    return settle_blocked("WORKER_FAILED", wres.summary, outcome="failed")
+                    return settle_blocked(failure_code or "WORKER_FAILED", wres.summary, outcome="failed")
                 store.update_task(task_id, stage=stage())
                 continue
             if host_git.enabled(spec):
@@ -571,8 +601,10 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 review_round += 1
                 category = "review_rework"
                 store.update_task(task_id, stage=stage(stage_id="review", step_id="reviewer"))
+                review_task = ({**task, "appended_material": materials, "material_snapshot": input_snapshot}
+                               if verification_only else task)
                 rev = reviewer.run_review_turn(
-                    task, spec, run_id, round_num=review_round, previous_findings=previous_findings,
+                    review_task, spec, run_id, round_num=review_round, previous_findings=previous_findings,
                     resume_session_id=review_session, stop_check=stop_requested, on_child=on_child,
                     runner_override=reviewer_runner, store=store, product_id=prod["product_id"],
                 )
@@ -622,7 +654,8 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
 
             if stop_requested():
                 raise TaskError("STOPPED", task_id)
-            # The verified worker run is durable before Git publication starts.
+            # Bind the product to the selected material before settling checks and publication.
+            prod = {**prod, "task_input": {**input_snapshot, "run_id": run_id, "at": input_snapshot.get("at")}}
             reset_progress()
             if host_git.enabled(spec):
                 if not store.settle_owned_run(task_id, run_id, reason=host_git.PENDING, product=prod,
@@ -739,8 +772,7 @@ def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = No
         require(store.get_run(task["active_run_id"])["child_pid"] is None, "CLEANUP_BLOCKED", task_id)
     require(task["status"] in ("stopped", "blocked", "waiting_input") or task["legacy_advisory_completion"],
             "NOT_RESUMABLE", task_id)
-    if task["status"] == "waiting_input":
-        require(not store.list_questions(task_id, state="open"), "NOT_RESUMABLE", task_id)
+    require(not store.list_questions(task_id, state="open"), "NOT_RESUMABLE", task_id)
     worktree.verify_worktree(task)
     if task["spec"]["worker_contract"].get("agent", {}).get("kind") == "dsh" and task["reason"] == "CLEANUP_BLOCKED":
         raise TaskError("CLEANUP_BLOCKED", task_id)
@@ -753,6 +785,12 @@ def resume(store: Store, task_id: str, *, foreground: bool = False,
            worker_runner=None, reviewer_runner=None, timeout_seconds: int | None = None,
            child_env: dict[str, str] | None = None, on_prepared=None, cluster_host=False) -> dict:
     task = validate_resume(store, task_id, timeout_seconds, cluster_host=cluster_host, child_env=child_env)
+    if host_git.pending(task):
+        with store.tx(admission=True) as con:
+            row = con.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            require(row["revision"] == task["revision"], "BUSY", task_id)
+            task_material.require_fresh_completion(con, row, task_material.stored_revision(con, task_id))
+        task = validate_resume(store, task_id, timeout_seconds, cluster_host=cluster_host, child_env=child_env)
     if host_git.pending(task):
         run = store.create_run(task_id, "host_finalize", expected_revision=task["revision"],
                                owner=(os.getpid(), process.identity(os.getpid())))
@@ -848,6 +886,8 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
         return task_status_view(store, task_id)
     check_rows, passed, checked_product, snapshot_error = _check_product(
         store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child)
+    if (task["product"] or {}).get("task_input"):
+        checked_product = {**checked_product, "task_input": task["product"]["task_input"]}
     if host_git.receipt(task):
         if checked_product["product_id"] != task["product"]["product_id"]:
             snapshot_error = "PRODUCT_CHANGED"
@@ -945,6 +985,7 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
 
     task = store.get_task(task_id)
     runs = store.list_runs(task_id)
+    input_runs = task_material.run_history(store, task_id)
     active = next((r for r in reversed(runs) if r["id"] == task["active_run_id"]), runs[-1] if runs else None)
     if active and active["phase"] != "settled":
         live = _is_run_live(active)
@@ -1024,12 +1065,15 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         verified_session = None
         comp_state = "unsupported"
 
-    return {
+    view = {
         "task_id": task["id"],
         "repo": task["repo_root"],
         "status": status,
         "reason": reason,
         "updated_at": task["updated_at"],
+        "input": task_material.local_progress(store, task, active["id"] if active else None),
+        "reviewer_configured": active_reviewer is not None,
+        "authentication_evidence": task_status.auth_evidence(store, task_id, active["id"] if active else None, reason),
         "spec_sha256": task["spec_sha256"],
         "execution": {
             **_run_timeout(task, active),
@@ -1043,7 +1087,7 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
             {"run_id": r["id"], "kind": r["kind"], "phase": r["phase"], "outcome": r["outcome"],
              **_run_timeout(task, r),
              "error_code": r["error_code"], "worker_timed_out": bool(r["worker_timed_out"]),
-             "created_at": r["created_at"], "settled_at": r["settled_at"]}
+             "created_at": r["created_at"], "settled_at": r["settled_at"], "input_snapshot": input_runs.get(r["id"])}
             for r in runs
         ],
         "repeated_worker_timeout": _repeated_worker_timeout(task_id, runs),
@@ -1077,6 +1121,7 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         },
         "watchdog": watchdog_public_status(store, task_id),
     }
+    return {**view, "explanation": task_status.explain(view, source="local_task", at=time.time())}
 
 
 def _main() -> int:

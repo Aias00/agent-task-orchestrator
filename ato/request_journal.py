@@ -60,7 +60,7 @@ class Journal:
         return _retry(read)
 
     def perform(self, principal: str, key: str, operation: str, args: dict, task_id: str | None, effect,
-                *, prepare=None, recover=None):
+                *, prepare=None, recover=None, retry_safe=False):
         key_hash = sha256_bytes(key.encode())
         digest = sha256_bytes(canonical_json({"operation": operation, "arguments": args}))
         row = self._lookup(principal, key_hash)
@@ -91,9 +91,11 @@ class Journal:
             require(row["args_hash"] == digest, "IDEMPOTENCY_CONFLICT")
             if row["state"] == "complete":
                 return json.loads(row["result_json"])
-            if recover is None:
+            if recover is None and not retry_safe:
                 raise TaskError("REQUEST_UNRESOLVED", task_id=row["task_id"])
-            task_id, effect = row["task_id"], recover
+            task_id = row["task_id"]
+            if recover is not None:
+                effect = recover
 
         # Duplicates either see an unresolved intent or recover its durable parent receipt.
         # A recovery callback may only read an already-persisted effect.
@@ -108,6 +110,10 @@ class Journal:
 
             _retry(complete)
             return result
+        except TaskError:
+            if retry_safe:
+                raise
+            raise TaskError("REQUEST_UNRESOLVED", task_id=task_id) from None
         except Exception:
             # Even an engine error may follow task/worktree creation or a delivered STOP.
             raise TaskError("REQUEST_UNRESOLVED", task_id=task_id) from None

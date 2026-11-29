@@ -7,6 +7,7 @@ import re
 
 from ato import config
 from ato.adapters.base import (
+    authentication_failure, worker_authentication,
     worker_interruption,
     WorkerRequest, WorkerResult, has_secret, redact_secrets, secret_values, validate_worker_result, without_origin,
 )
@@ -136,12 +137,12 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     diag = (stderr.decode("utf-8", "replace") + "\n" + diagnostic).lower()
     if rc != 0:
         diag += "\n" + stdout.decode("utf-8", "replace").lower()
-    if any(mark in diag for mark in (
-        "not logged in", "not authenticated", "authentication required", "auth required",
-        "login required", "please log in", "please login", "unauthorized", "invalid api key", "no api key",
-    )):
-        return WorkerResult(status="blocked", summary="Cursor authentication required", blocker="AUTH_BLOCKED",
-                            next_step="Run cursor-agent login and resume.", raw_exit=rc)
+    if code == "PROCESS_ERROR" and authentication_failure(stderr):
+        return worker_authentication("Cursor", rc)
+    if code == "PROCESS_ERROR" and authentication_failure(stdout):
+        return worker_authentication("Cursor", rc, "stdout_diagnostic")
+    if stream_error and authentication_failure(output):
+        return worker_authentication("Cursor", rc, "terminal_error")
     if any(mark in diag for mark in (
         "quota", "rate limit", "rate_limit", "rate-limit", "too many requests", "usage limit", "resource_exhausted",
     )):
@@ -158,4 +159,4 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     if invalid:
         return WorkerResult(status="failed", summary="Cursor did not return valid worker JSON",
                             blocker="INVALID_PROTOCOL", raw_exit=rc)
-    return WorkerResult(**parsed, raw_exit=rc)
+    return WorkerResult(**parsed, raw_exit=rc, metadata={"reported_result": True})

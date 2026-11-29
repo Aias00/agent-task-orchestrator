@@ -43,6 +43,7 @@ def run(tasks, workflow_id, name, run_id, *, worker_runner=None, reviewer_runner
         if name == FINAL:
             worker_runner = lambda request: WorkerResult("completed", "Verify the frozen integrated product without a worker provider.")
         executor.execute_run(tasks, task_id, run_id, worker_runner=worker_runner, reviewer_runner=reviewer_runner,
+                             verification_only=name == FINAL,
                              check_timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"],
                              external_stop_check=lambda: journal.is_stop_requested(workflow_id))
 

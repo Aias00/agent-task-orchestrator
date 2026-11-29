@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
-    worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
+    authentication_failure, reviewer_authentication, worker_authentication, worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
     prepare_runtime, record_worker_output,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
     record_review_output, review_environment, run_bounded_subprocess,
@@ -61,22 +61,25 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     schema_path.write_text(json.dumps(WORKER_RESULT_SCHEMA), encoding="utf-8")
 
     argv = build_worker_argv(exe, req, schema_path, output_path)
-    rc, stdout, stderr, code = run_bounded_subprocess(
-        argv, cwd=req.worktree, env=_clean_env(req.runtime_dir),
-        prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
-    )
+    try:
+        rc, stdout, stderr, code = run_bounded_subprocess(
+            argv, cwd=req.worktree, env=_clean_env(req.runtime_dir),
+            prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
+        )
+    except FileNotFoundError:
+        return WorkerResult("blocked", "Codex worker executable could not be launched.",
+                            blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
     if interrupted := worker_interruption("codex", code, rc):
         return interrupted
-    if b"not logged in" in stderr.lower():
-        return WorkerResult(status="blocked", summary="Codex authentication required",
-                            blocker="AUTH_BLOCKED", next_step="Run codex login and resume.", raw_exit=rc)
-    if rc != 0 or not output_path.is_file():
+    if code == "PROCESS_ERROR" and authentication_failure(stderr):
+        return worker_authentication("Codex", rc)
+    if rc != 0 or code != "OK":
         return worker_process_failure("codex", rc, stderr)
     try:
         return checked_worker_result(strict_json(output_path.read_bytes()), rc)
     except Exception as exc:
-        return WorkerResult(status="failed", summary=f"invalid worker JSON: {exc}", raw_exit=rc)
+        return WorkerResult(status="failed", summary=f"invalid worker JSON: {exc}", blocker="INVALID_PROTOCOL", raw_exit=rc)
 
 
 def run_review(req: ReviewRequest) -> ReviewResult:
@@ -105,14 +108,19 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     argv.append("-")
 
     secrets = secret_values()
-    rc, stdout, stderr, code = run_bounded_subprocess(
-        argv, cwd=req.worktree, env=review_environment(req, _clean_env(req.runtime_dir)),
-        prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
-    )
+    try:
+        rc, stdout, stderr, code = run_bounded_subprocess(
+            argv, cwd=req.worktree, env=review_environment(req, _clean_env(req.runtime_dir)),
+            prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
+        )
+    except FileNotFoundError:
+        return ReviewResult(False, "EXECUTABLE_UNAVAILABLE")
+    except OSError:
+        return ReviewResult(False, "PROCESS_ERROR")
     record_review_output(req, stdout, stderr)
     if code != "OK":
-        if b"not logged in" in stderr.lower():
-            return ReviewResult(ok=False, code="AUTH_BLOCKED")
+        if code == "PROCESS_ERROR" and authentication_failure(stderr):
+            return reviewer_authentication()
         return ReviewResult(ok=False, code=code)
     sid = None
     try:
