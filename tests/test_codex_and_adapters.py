@@ -32,17 +32,29 @@ class CodexAndAdaptersTests(unittest.TestCase):
             self.assertIn("--model", argv)
             self.assertIn('sandbox_workspace_write.network_access=false', argv)
 
-            # Explicit controller overrides win without duplicating flags.
-            req_override = WorkerRequest(
-                task_id="task-" + "1" * 32, kind="codex", worktree=p, runtime_dir=p, prompt="hi",
-                sandbox="workspace-write", model="gpt-5",
-                controller_args=("--sandbox", "danger-full-access", "-c", 'approval_policy="on-request"', "-c", 'model="o3"'),
-            )
-            argv2 = codex.build_worker_argv("/usr/bin/codex", req_override, p / "schema.json", p / "out.json")
-            self.assertEqual(argv2.count("--sandbox"), 1)
-            self.assertEqual(argv2[argv2.index("--sandbox") + 1], "danger-full-access")
-            self.assertNotIn("--model", argv2)
-            self.assertNotIn('approval_policy="never"', argv2)
+            for mode in ("workspace-write", "read-only"):
+                with self.subTest(mode=mode):
+                    req_override = WorkerRequest(
+                        task_id="task-" + "1" * 32, kind="codex", worktree=p, runtime_dir=p, prompt="hi",
+                        sandbox=mode, permissions={"network_access": False, "writable_roots": []},
+                        controller_args=("--sandbox", "danger-full-access", "-c", 'approval_policy="on-request"',
+                                         "-c", 'sandbox_mode="danger-full-access"',
+                                         "-c", 'sandbox_workspace_write.network_access=true',
+                                         "-c", 'sandbox_workspace_write.writable_roots=["/"]',
+                                         "--dangerously-bypass-approvals-and-sandbox", "-c", 'model="o3"'),
+                    )
+                    argv2 = codex.build_worker_argv("/usr/bin/codex", req_override, p / "schema.json", p / "out.json")
+                    self.assertEqual(argv2.count("--sandbox"), 1)
+                    self.assertEqual(argv2[argv2.index("--sandbox") + 1], mode)
+                    self.assertIn('model="o3"', argv2)
+                    self.assertIn('approval_policy="never"', argv2)
+                    self.assertNotIn('approval_policy="on-request"', argv2)
+                    self.assertNotIn("danger-full-access", " ".join(argv2))
+                    self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv2)
+                    self.assertNotIn("sandbox_workspace_write.network_access=true", argv2)
+                    if mode == "workspace-write":
+                        self.assertIn("sandbox_workspace_write.network_access=false", argv2)
+                        self.assertIn("sandbox_workspace_write.writable_roots=[]", argv2)
 
     def test_codex_session_lookup_config_extraction_and_queue_receipt(self):
         with TemporaryDirectory() as tmp:
@@ -69,9 +81,8 @@ class CodexAndAdaptersTests(unittest.TestCase):
 
             self.assertEqual(codex_notify.session_path(home, tid), str(rollout.resolve()))
             args = codex_notify.worker_config_args(home, tid)
-            self.assertIn("--sandbox", args)
-            self.assertIn('model="o4-mini"', args)
-            self.assertIn('model_reasoning_effort="high"', args)
+            self.assertEqual(args, ["-c", 'model="o4-mini"', "-c", 'model_reasoning_effort="high"'])
+            self.assertEqual(codex_notify.worker_config_args(home, tid, inherit_model=False), [])
 
             # Synthetic `codex queue` binary returning exact receipt
             fake_bin = home / "fake-codex"

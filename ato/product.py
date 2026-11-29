@@ -108,6 +108,10 @@ def _add_untracked(root: Path, env: dict[str, str], tree: dict[str, tuple[str, s
 
     old = b""
     before = "/dev/null"
+    if partial and gaps is not None:
+        gaps[name] = "file_exceeds_collection_limit"
+        rows[name] = _diff_row(name, "M" if name in tree else "A", None, None, binary=b"\0" in data)
+        return truncated
     if name in tree:
         oldmode, oid = tree[name]
         if oldmode == "160000":
@@ -117,6 +121,9 @@ def _add_untracked(root: Path, env: dict[str, str], tree: dict[str, tuple[str, s
             if size > MAX_UNTRACKED_BYTES:
                 binary = b"\0" in data or mode == "120000"
                 rows[name] = _diff_row(name, "M", None, None, binary=binary)
+                if gaps is not None:
+                    gaps[name] = "file_exceeds_collection_limit"
+                    return truncated
                 return truncated or (patch is not None)
             old = git_run(root, "cat-file", "-p", oid, env=env)[0]
         if not partial and mode == oldmode and data == old:

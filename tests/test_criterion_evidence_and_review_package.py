@@ -201,23 +201,25 @@ replies.write_text(json.dumps(queue))
                 config.save_settings({"codex_worker_default_model": local_default} if local_default else {})
                 spec = self.specification()
                 raw = json.loads(spec.read_text())
+                raw["worker_contract"]["permissions"] = {"network_access": False}
                 if explicit:
                     if local_default:
                         raw["worker_contract"]["model"] = explicit
                     else:
                         raw["worker_contract"]["agent"] = {"kind": "codex", "model": explicit}
-                    spec.write_text(json.dumps(raw))
+                spec.write_text(json.dumps(raw))
                 self.assertEqual(self.submit(spec)["status"], "completed")
                 argv = json.loads(transcript.read_text().splitlines()[-1])["argv"]
                 if explicit or local_default:
                     self.assertEqual(argv[argv.index("--model") + 1], explicit or local_default)
                     self.assertNotIn('model="controller-model"', argv)
+                    self.assertNotIn('model_reasoning_effort="high"', argv)
                 else:
                     self.assertNotIn("--model", argv)
                     self.assertIn('model="controller-model"', argv)
-                self.assertIn('model_reasoning_effort="high"', argv)
-                self.assertIn('approval_policy="on-request"', argv)
-                self.assertNotIn('approval_policy="never"', argv)
+                    self.assertIn('model_reasoning_effort="high"', argv)
+                self.assertNotIn('approval_policy="on-request"', argv)
+                self.assertIn('approval_policy="never"', argv)
                 self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
                 self.assertIn("sandbox_workspace_write.network_access=false", argv)
 
@@ -305,3 +307,29 @@ replies.write_text(json.dumps(queue))
         self.assertIn('"path": "external", "status": "A", "gap": "symlink"', prompts[0])
         self.assertIn("git ls-files --others --exclude-standard", prompts[0])
         self.assertNotIn("Cumulative patch:\n", prompts[0])
+
+    def test_large_direct_files_leave_other_patches_available(self):
+        (self.repo / "large-tracked.txt").write_bytes(b"x" * (1024 * 1024 + 1))
+        worktree.git_run(self.repo, "add", "large-tracked.txt")
+        worktree.git_run(self.repo, "commit", "-qm", "Add tracked fixture")
+        spec = self.specification(reviewer={"agent": {"kind": "codex"}})
+        prompts = []
+
+        def worker(req):
+            worktree.git_run(req.worktree, "update-index", "--assume-unchanged", "large-tracked.txt")
+            (req.worktree / "large-untracked.txt").write_bytes(b"x" * (1024 * 1024 + 1))
+            (req.worktree / "app.py").write_text("# normal tracked edit\n")
+            (req.worktree / "new.txt").write_text("normal untracked edit\n")
+            return WorkerResult("completed", "Synthetic")
+
+        def review(req):
+            prompts.append(req.prompt)
+            return ReviewResult(True, "OK", _verdict("approve"))
+
+        view = self.submit(spec, worker=worker, review=review)
+        self.assertEqual(view["status"], "completed", view)
+        prompt, = prompts
+        self.assertIn('"file_exceeds_collection_limit": 2', prompt)
+        self.assertIn("+# normal tracked edit", prompt)
+        self.assertIn("+normal untracked edit", prompt)
+        self.assertNotIn("patch_exceeds_collection_limit", prompt)

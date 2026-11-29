@@ -1,12 +1,13 @@
 """AGY read-only reviewer adapter."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 
 from ato import config
 from ato.adapters.base import (
-    prepare_runtime, ReviewRequest, ReviewResult,
+    MAX_ARG_BYTES, prepare_runtime, ReviewRequest, ReviewResult,
     record_review_output, review_environment, has_secret, safe_review_detail, secret_values,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
@@ -18,6 +19,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     exe = config.resolve_executable("agy")
     if not exe:
         return ReviewResult(ok=False, code="EXECUTABLE_UNAVAILABLE")
+    if len(req.prompt.encode("utf-8")) >= MAX_ARG_BYTES:
+        return ReviewResult(ok=False, code="REVIEW_PROMPT_TOO_LARGE")
 
     prepare_runtime(req.runtime_dir)
     schema_path = req.runtime_dir / "review-schema.json"
@@ -45,7 +48,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     except SandboxUnavailable as exc:
         return exc.review_result()
     except OSError as exc:
-        if getattr(exc, "errno", None) == 7:  # E2BIG
+        if exc.errno == errno.E2BIG:
             return ReviewResult(ok=False, code="REVIEW_PROMPT_TOO_LARGE")
         return ReviewResult(ok=False, code="PROCESS_ERROR")
 

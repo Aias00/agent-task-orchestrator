@@ -99,10 +99,12 @@ main() {
     "$PY" -m venv "$VENV_DIR"
 
     SITE=$("$VENV_DIR/bin/python" -c 'import site; print(site.getsitepackages()[0])')
+    rm -rf -- "$SITE/ato" "$SITE/ato_editable.pth" \
+        "$SITE"/__editable__.agent_task_orchestrator* "$SITE"/__editable___agent_task_orchestrator_*_finder.py \
+        "$SITE"/agent_task_orchestrator-*.dist-info
     if [ "$EDITABLE" -eq 1 ]; then
         printf '%s\n' "$SRC" > "$SITE/ato_editable.pth"
     else
-        rm -rf "$SITE/ato" "$SITE/ato_editable.pth"
         cp -R "$SRC/ato" "$SITE/ato"
     fi
 
@@ -114,19 +116,22 @@ main() {
         fi
     fi
 
-    cat > "$BIN_DIR/ato.tmp" <<EOF
-#!/bin/sh
-exec "$VENV_DIR/bin/python" -m ato.cli "\$@"
-EOF
+    QUOTED_PY=$(printf '%s' "$VENV_DIR/bin/python" | sed "s/'/'\\\\''/g")
+    {
+        printf '%s\n' '#!/bin/sh'
+        printf "exec '%s' -m ato.cli \"\$@\"\n" "$QUOTED_PY"
+    } > "$BIN_DIR/ato.tmp"
     chmod 0755 "$BIN_DIR/ato.tmp"
     mv "$BIN_DIR/ato.tmp" "$BIN_DIR/ato"
 
     if [ -n "$SKILLS_DIR" ]; then
         mkdir -p "$SKILLS_DIR/ato"
+        rm -rf -- "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates"
         cp "$SRC/skills/ato/SKILL.md" "$SKILLS_DIR/ato/SKILL.md"
         cp -R "$SRC/skills/ato/references" "$SKILLS_DIR/ato/"
         cp -R "$SRC/skills/ato/templates" "$SKILLS_DIR/ato/"
-        chmod 0644 "$SKILLS_DIR/ato/SKILL.md"
+        find "$SKILLS_DIR/ato/SKILL.md" "$SKILLS_DIR/ato/references" "$SKILLS_DIR/ato/templates" \
+            -type f -exec chmod 0644 {} +
     fi
 
     printf 'Installed ato v2 -> %s (venv: %s)\n' "$BIN_DIR/ato" "$VENV_DIR"

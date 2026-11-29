@@ -191,7 +191,8 @@ async function review(input) {
                 }
             }
         };
-        const [result, receipt] = await Promise.all([turn.result, turn.assurance, readOutput()]);
+        const [outcome, assurance, output] = await Promise.allSettled([turn.result, turn.assurance, readOutput()]);
+        const receipt = assurance.status === "fulfilled" ? assurance.value : null;
         if (!receipt || receipt.schemaVersion !== 1) return;
         const identity = receipt.identity;
         send({
@@ -210,7 +211,8 @@ async function review(input) {
         else if (prohibitedRequest) code = "ACPX_PERMISSION_DENIED";
         else if (modeBreached) code = "ACPX_READ_ONLY_UNVERIFIED";
         else if (receipt.delivery === "unsent") code = "ACPX_DISPATCH_REJECTED";
-        else if (result.status === "completed" && result.stopReason === "end_turn" && !oversized &&
+        else if (outcome.status === "fulfilled" && outcome.value.status === "completed" &&
+                 outcome.value.stopReason === "end_turn" && output.status === "fulfilled" && !oversized &&
                  receipt.delivery === "finished" && currentMode === MODE) {
             code = "OK";
             verdict = text;

@@ -13,10 +13,15 @@ from ato.adapters.base import ReviewRequest, WorkerRequest
 class AdapterBoilerplateTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory(prefix="ato-adapter-"))).resolve()
+        self.worktree = self.root / "worktree"
+        self.worktree.mkdir()
+        private_tmp = self.root / "tmp"
+        private_tmp.mkdir()
         self.enterContext(patch.dict(os.environ, {
             "HOME": str(self.root), "ATO_HOME": str(self.root / "ato"),
             "CODEX_HOME": str(self.root / "codex"),
         }, clear=True))
+        self.enterContext(patch.object(sandbox, "PRIVATE_TMP", private_tmp))
         self.enterContext(patch.object(sandbox, "backend_status", return_value=sandbox.SandboxStatus("seatbelt")))
         self.enterContext(patch("ato.config.resolve_executable", return_value=str(self.root / "synthetic-cli")))
         # A fixture failure must never fall through to a real subprocess/provider.
@@ -34,7 +39,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
                 with self.subTest(adapter=adapter.__name__, code=code):
                     runtime = self.root / adapter.__name__ / code
                     req = WorkerRequest("task-" + "1" * 32, adapter.__name__.split(".")[-1],
-                                        self.root, runtime, "Synthetic task")
+                                        self.worktree, runtime, "Synthetic task")
                     stdout = b"malformed result\xff"
                     rc = 0 if code == "OK" else -1
                     with patch.object(codex if adapter is codex else sandbox, "run_bounded_subprocess", return_value=(rc, stdout, stderr, code)):
@@ -59,7 +64,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
         for adapter, stdout in streams.items():
             with self.subTest(adapter=adapter.__name__):
                 req = WorkerRequest("task-" + "2" * 32, adapter.__name__.split(".")[-1],
-                                    self.root, self.root / adapter.__name__ / "success", "Synthetic task")
+                                    self.worktree, self.root / adapter.__name__ / "success", "Synthetic task")
                 def respond(argv, **kwargs):
                     self.assertTrue((req.runtime_dir / "tmp").is_dir())
                     self.assertEqual(kwargs["env"]["TMPDIR"], str(req.runtime_dir / "tmp"))
@@ -82,7 +87,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
                 with self.subTest(adapter=adapter.__name__):
                     runtime = self.root / adapter.__name__ / "review"
                     req = ReviewRequest("task-" + "3" * 32, adapter.__name__.split(".")[-1],
-                                        self.root / "worktree", runtime, "Synthetic review", member_id="member")
+                                        self.worktree, runtime, "Synthetic review", member_id="member")
                     with patch.object(codex if adapter is codex else sandbox, "run_bounded_subprocess",
                                       return_value=(-1, secret.encode(), b"timeout", "TIMEOUT")) as run:
                         result = adapter.run_review(req)
@@ -102,7 +107,7 @@ class AdapterBoilerplateTests(unittest.TestCase):
         secret = "synthetic-cursor-secret-123456789"
         output = {"status": "completed", "summary": secret, "blocker": "", "next_step": ""}
         runtime = self.root / "cursor"
-        req = WorkerRequest("task-" + "4" * 32, "cursor", self.root, runtime, "Synthetic task")
+        req = WorkerRequest("task-" + "4" * 32, "cursor", self.worktree, runtime, "Synthetic task")
         with patch.dict(os.environ, {"ATO_TEST_API_KEY": secret}), patch.object(
                 sandbox, "run_bounded_subprocess", return_value=(0, json.dumps(output).encode(), b"diagnostic", "OK")):
             result = cursor.run_worker(req)
