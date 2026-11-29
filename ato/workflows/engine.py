@@ -1,12 +1,12 @@
 """Durable bounded local scheduling, controls and product-bound human acceptance."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 import subprocess
 import time
 
-from ato import config, inbox, task_material, worktree
+from ato import config, inbox, runtime_control, task_material, worktree
 from ato.spec import (MAX_CHILD_GENERATION, NODE_OBSERVATION_ERRORS, TaskError, canonical_json,
                       normalize_repository, require, sha256_bytes)
 from ato.workflows.backend import LocalBackend
@@ -39,6 +39,9 @@ class Engine:
         if previous:
             return previous, None, request_digest
         self.store.check_admission()
+        if self.tasks is not None:
+            with self.tasks.tx(write=False) as con:
+                runtime_control.require_admission(con)
         doc = normalize(repo, raw, alias=alias, spec_directory=spec_directory)
         require_local_dsh_workers(doc, env=self.child_env)
         return None, doc, request_digest
@@ -73,7 +76,7 @@ class Engine:
             try:
                 observed = self.backend.query(workflow, child)
             except TaskError as exc:
-                observed = {"state": "unknown", "error": exc.code}
+                observed = {"state": "unknown", "error": exc.code, "observed_at": time.time()}
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 observed = {"state": "unknown", "error": "INVALID_EVIDENCE"}
             node["execution"] = observed
@@ -153,6 +156,9 @@ class Engine:
         node["observed_product_id"] = report.get("product_id")
         if self._uncovered(workflow, name, report):
             node.update(state="blocked", error=task_material.PENDING)
+            return report
+        if report["state"] == "unknown":
+            node.update(state="unknown", error=report.get("error"))
             return report
         if report["state"] == "verified":
             if node["artifact"] is None:
@@ -283,6 +289,8 @@ class Engine:
             node.update(run_id=self.backend.submit(workflow, name), error=None)
         except TaskError as exc:
             node["error"] = exc.code
+            if exc.code in {"RUNTIME_DRAINING", "RUNTIME_HANDOVER_INCOMPATIBLE"}:
+                node["launch_attempts"] = attempts
         except (OSError, ValueError, subprocess.TimeoutExpired):
             node["error"] = "DISPATCH_UNKNOWN"
 
@@ -305,6 +313,9 @@ class Engine:
 
             def reconcile(name):
                 try:
+                    sync_live = getattr(self.backend, "sync_live", None)
+                    if sync_live:
+                        sync_live(workflow, name)
                     self._reconcile(workflow, name)
                     if nodes[name]["state"] == "passed":
                         verified.add(name)
@@ -326,76 +337,15 @@ class Engine:
             if self.store.is_stop_requested(identity):
                 self._propagate_stop(workflow)
                 return self.status(identity) if return_status else None
-            for name in [*workflow["spec"]["order"], FINAL]:
-                node = nodes[name]
-                if self.store.is_stop_requested(identity):
-                    break
-                if node["state"] == "retry_pending":
-                    if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
-                        continue
-                    node["state"] = "resuming"
-                    try:
-                        self._save(workflow)
-                    except TaskError as exc:
-                        if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
-                            raise
-                        node.update(state="retry_pending", error=exc.code)
-                        continue
-                if node["state"] == "launching":
-                    self._launch(workflow, name)
-                    self._save(workflow)
-                    continue
-                if node["state"] == "resuming":
-                    try:
-                        node["run_id"] = self.backend.resume(workflow, name)
-                        node.update(state="launching", launch_attempts=1)
-                    except TaskError as exc:
-                        node.update(state="unknown", error=exc.code)
-                    except (OSError, ValueError, subprocess.TimeoutExpired):
-                        node.update(state="unknown", error="DISPATCH_UNKNOWN")
-                    self._save(workflow)
-                    continue
-                if node["state"] == "pending":
-                    deps = self._dependencies(workflow, name)
-                    if not all(nodes[d]["state"] == "passed" for d in deps):
-                        node["blocked_by"] = [d for d in deps if nodes[d]["state"] != "passed"]
-                        continue
-                    if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
-                        continue
-                    for dep in deps:
-                        if dep not in verified:
-                            reconcile(dep)
-                    if node["state"] != "pending" or not all(nodes[d]["state"] == "passed" for d in deps):
-                        continue
-                    manifest = self._manifest(workflow, name)
-                    previous = node.get("manifest")
-                    if previous and previous["dependencies"] == manifest["dependencies"]:
-                        manifest = previous
-                    node.update(state="reserved", manifest=manifest, blocked_by=[])
-                    try:
-                        self._save(workflow)  # Capacity and stable identity precede effects.
-                    except TaskError as exc:
-                        if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
-                            raise
-                        node.update(state="pending", error=exc.code)
-                        continue
-                if node["state"] not in {"reserved", "preparing"}:
-                    continue
-                try:
-                    node["state"] = "preparing"
-                    self._save(workflow)
-                    self.integrate(workflow, name, node["manifest"])
-                    self._save(workflow)
-                    if self.store.is_stop_requested(identity):
-                        continue
-                    self._launch(workflow, name)
-                except TaskError as exc:
-                    failed_state = ("unknown" if exc.code in NODE_OBSERVATION_ERRORS | {"CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
-                                    "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
-                    node.update(state=failed_state, error=exc.code)
-                except (OSError, ValueError, subprocess.TimeoutExpired):
-                    node.update(state="blocked", error="LAUNCH_FAILED")
-                self._save(workflow)
+            gate = runtime_control.lock(self.tasks) if self.tasks is not None else nullcontext()
+            with gate:
+                if self.tasks is not None:
+                    with self.tasks.tx(write=False) as con:
+                        admission_open = not runtime_control.current(con)["draining"]
+                else:
+                    admission_open = self.store.authority.admission_open()
+                if admission_open:
+                    self._dispatch_pending(workflow, verified, reconcile)
             if state["status"] not in {"completed", "notifying"} and all(n["state"] == "passed" for n in nodes.values()):
                 for name in nodes:
                     if nodes[name]["state"] == "passed" and name not in verified:
@@ -403,6 +353,82 @@ class Engine:
             self._settle(workflow)
             self._save(workflow)
         return self.status(identity) if return_status else None
+
+    def _dispatch_pending(self, workflow, verified, reconcile):
+        identity, nodes = workflow["id"], workflow["state"]["nodes"]
+        for name in [*workflow["spec"]["order"], FINAL]:
+            node = nodes[name]
+            if self.store.is_stop_requested(identity):
+                break
+            if node["state"] == "retry_pending":
+                if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
+                    continue
+                node["state"] = "resuming"
+                try:
+                    self._save(workflow)
+                except TaskError as exc:
+                    if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
+                        raise
+                    node.update(state="retry_pending", error=exc.code)
+                    continue
+            if node["state"] == "launching":
+                self._launch(workflow, name)
+                self._save(workflow)
+                continue
+            if node["state"] == "resuming":
+                try:
+                    node["run_id"] = self.backend.resume(workflow, name)
+                    node.update(state="launching", launch_attempts=1)
+                except TaskError as exc:
+                    node.update(state="resuming" if exc.code in {"RUNTIME_DRAINING", "RUNTIME_HANDOVER_INCOMPATIBLE"}
+                                else "unknown",
+                                error=exc.code)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    node.update(state="unknown", error="DISPATCH_UNKNOWN")
+                self._save(workflow)
+                continue
+            if node["state"] == "pending":
+                deps = self._dependencies(workflow, name)
+                if not all(nodes[d]["state"] == "passed" for d in deps):
+                    node["blocked_by"] = [d for d in deps if nodes[d]["state"] != "passed"]
+                    continue
+                if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
+                    continue
+                for dep in deps:
+                    if dep not in verified:
+                        reconcile(dep)
+                if node["state"] != "pending" or not all(nodes[d]["state"] == "passed" for d in deps):
+                    continue
+                manifest = self._manifest(workflow, name)
+                previous = node.get("manifest")
+                if previous and previous["dependencies"] == manifest["dependencies"]:
+                    manifest = previous
+                node.update(state="reserved", manifest=manifest, blocked_by=[])
+                try:
+                    self._save(workflow)  # Capacity and stable identity precede effects.
+                except TaskError as exc:
+                    if exc.code not in {"NODE_CAPACITY", "NODE_UNAVAILABLE"}:
+                        raise
+                    node.update(state="pending", error=exc.code)
+                    continue
+            if node["state"] not in {"reserved", "preparing"}:
+                continue
+            try:
+                node["state"] = "preparing"
+                self._save(workflow)
+                self.integrate(workflow, name, node["manifest"])
+                self._save(workflow)
+                if self.store.is_stop_requested(identity):
+                    continue
+                self._launch(workflow, name)
+            except TaskError as exc:
+                failed_state = ("unknown" if exc.code in NODE_OBSERVATION_ERRORS | {"CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
+                                "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
+                node.update(state="preparing" if exc.code == "RUNTIME_DRAINING" else failed_state,
+                            error=exc.code)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                node.update(state="blocked", error="LAUNCH_FAILED")
+            self._save(workflow)
 
     def integrate(self, workflow, name, manifest):
         from ato.workflows.products import integrate
@@ -651,6 +677,9 @@ class Engine:
                 yield lambda: inbox.record_answer(self.tasks, arguments["question_id"], arguments["answer"])
                 return
             if operation == "resume":
+                if self.tasks is not None:
+                    with self.tasks.tx(write=False) as con:
+                        runtime_control.require_admission(con)
                 self._plan_resume(workflow, staged_artifacts, **arguments)
             elif operation == "accept":
                 self._plan_accept(workflow, staged_artifacts, **arguments)

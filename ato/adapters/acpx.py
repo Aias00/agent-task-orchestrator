@@ -24,6 +24,7 @@ START_LIMIT = 2 * 1024 * 1024
 FRAME_LIMIT = 512 * 1024  # a 64 KiB verdict can expand under JSON escaping
 VERDICT_LIMIT = 64 * 1024
 STOP_GRACE = 2.0
+SETUP_SECONDS = 30
 SHA256 = re.compile(r"[a-f0-9]{64}")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 DELIVERY_TRANSPORT = {
@@ -227,6 +228,8 @@ class _BridgeReview:
 
     def handle(self, frame: dict) -> None:
         kind = frame.get("type")
+        if self.req.on_activity:
+            self.req.on_activity()
         if self.done is not None:
             raise ValueError("unexpected frame after final result")
         if kind == "launch" and self.launch is None:
@@ -278,35 +281,52 @@ class _BridgeReview:
         _write_start(self.input_fd, _frame({
             "type": "start", "launcher": host["launcher"], "runtime": host["runtime"],
             "cwd": str(self.req.worktree), "request_id": self.request_id,
-            "timeout_ms": self.req.timeout_seconds * 1000, "prompt": self.req.prompt,
+            "prompt": self.req.prompt, "observe_activity": bool(self.req.on_activity),
         }))
-        deadline = time.monotonic() + self.req.timeout_seconds + STOP_GRACE
+        setup_deadline = time.monotonic() + SETUP_SECONDS
+        stop_deadline = drain_deadline = None
         buffer = bytearray()
         frames = 0
-        while time.monotonic() < deadline:
+        while True:
             if not self.stopping and self.req.stop_check and self.req.stop_check():
                 self.stopping = True
-                deadline = min(deadline, time.monotonic() + STOP_GRACE)
+                stop_deadline = time.monotonic() + STOP_GRACE
                 try:
                     os.write(self.input_fd, _frame({"type": "stop"}))
                 except BrokenPipeError:
                     pass  # Drain any already written receipt.
-            if not select.select([self.output_fd], [], [], 0.05)[0]:
+            deadline = stop_deadline if self.stopping else drain_deadline
+            if deadline is None and not self.dispatch:
+                deadline = setup_deadline
+            wait = 0.05
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                wait = min(wait, remaining)
+            if not select.select([self.output_fd], [], [], wait)[0]:
                 continue
             data = os.read(self.output_fd, 65536)
             if not data:
                 return
             buffer.extend(data)
             while (end := buffer.find(b"\n")) >= 0:
-                frames += 1
-                if end > FRAME_LIMIT or frames > 5:
+                if end > FRAME_LIMIT:
                     raise ValueError("bridge IPC limit exceeded")
-                self.handle(strict_json(bytes(buffer[:end])))
+                frame = strict_json(bytes(buffer[:end]))
                 del buffer[:end + 1]
+                if frame == {"type": "activity", "request_id": self.request_id} and self.dispatch and not self.done:
+                    if self.req.on_activity:
+                        self.req.on_activity()
+                    continue
+                frames += 1
+                if frames > 5:
+                    raise ValueError("bridge IPC limit exceeded")
+                self.handle(frame)
             if len(buffer) > FRAME_LIMIT:
                 raise ValueError("oversized bridge frame")
-            if self.done:
-                deadline = min(deadline, time.monotonic() + 0.5)
+            if self.done and drain_deadline is None:
+                drain_deadline = time.monotonic() + 0.5
 
     def result(self, row: dict) -> ReviewResult:
         code = recovery_blocker(row)

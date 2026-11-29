@@ -9,7 +9,7 @@ import stat
 import subprocess
 
 from ato import config, host_git
-from ato.adapters.base import run_bounded_subprocess
+from ato.adapters.base import redact_secrets, run_bounded_subprocess, secret_values
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.worktree import checkout_env, git_argv, git_run, shared_links_for, tree_fingerprint
 
@@ -371,8 +371,8 @@ def build_product(task: dict, checks: list[dict], *, diff_data: dict | None = No
     return product
 
 
-def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
-               stop_check=None, on_child: object = None,
+def run_checks(task: dict, spec: dict, *,
+               stop_check=None, on_child: object = None, on_activity=None,
                initial_product_id: str | None = None) -> tuple[list[dict], bool]:
     """Run all frozen host command acceptance checks independently of the worker."""
     wt = Path(task["worktree_path"]).resolve()
@@ -380,6 +380,7 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
         k: v for k, v in os.environ.items()
         if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")
     })
+    secrets = secret_values()
     results: list[dict] = []
     all_passed = True
     snapshot = initial_product_id
@@ -397,8 +398,8 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
                 raise TaskError("STOPPED", task["id"])
             try:
                 rc, stdout, stderr, code = run_bounded_subprocess(
-                    argv, cwd=wt, env=env, timeout=timeout_per_cmd,
-                    stop_check=stop_check, on_child=on_child,
+                    argv, cwd=wt, env=env, timeout=None,
+                    stop_check=stop_check, on_child=on_child, on_activity=on_activity,
                 )
             except OSError:
                 rc, stdout, stderr, code = -1, b"[check invocation failed]", b"", "PROCESS_ERROR"
@@ -408,9 +409,7 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
                 snapshot = product_id(task)
                 if snapshot != criterion_snapshot:
                     criterion_snapshot = None
-            text = (stdout + stderr).decode("utf-8", "replace")[-MAX_CHECK_LOG:]
-            if code == "TIMEOUT":
-                text += "\n[check timed out]"
+            text = redact_secrets((stdout + stderr).decode("utf-8", "replace"), secrets)[-MAX_CHECK_LOG:]
             cmd_ok = rc == 0 and code == "OK"
             invocations.append({"argv": argv, "returncode": rc, "passed": cmd_ok})
             excerpts.append(text)

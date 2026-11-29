@@ -93,13 +93,12 @@ Source at `e8f7b93a34`: `apps/cli/src/{args,profile-boot,dump-config}.ts`,
 2. Call `mcp__ato__ato_repositories({})` and use an allowed alias as both `repo`
    and `spec.repo`. Call `mcp__ato__ato_validate` with the inline spec from the
    agreed task. Inspect `data.valid`, the base commit, worker kind, sandbox and
-   effective timeouts before preparing `mcp__ato__ato_submit`. Existing
+   execution policy before preparing `mcp__ato__ato_submit`. Existing
    [example arguments](../templates/controller-calls.example.json) cover
    standalone and parent submissions. Use `worker_contract.agent.kind: codex`
-   and explicit worker timeout `5..7200` for the initial standalone exercise.
+   for the initial standalone exercise and omit legacy timeouts.
 3. For a parent include `children`, sibling `depends_on` and `max_parallel`.
-   Give the parent and each child an explicit worker timeout. Set each enabled
-   reviewer or panel member's explicit timeout `5..3600`. On a cluster discover
+   The Observer policy covers each child, configured reviewer and final check. On a cluster discover
    placement through `mcp__ato__ato_nodes`. Use a full base commit present on
    all selected nodes, `execution_node_id` on each child, and the parent's
    `integration_node_id` and `final_node_id`. A standalone cluster request uses

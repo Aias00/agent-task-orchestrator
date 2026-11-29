@@ -1,5 +1,7 @@
 # 跨设备 workflow 实现交付
 
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+
 **Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
 
 ## 合并当前 main 的兼容调整（2026-11-28）

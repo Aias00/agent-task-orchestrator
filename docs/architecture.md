@@ -40,9 +40,9 @@ flowchart TD
 - Task normalization binds the worker, reviewer, and repository and enforces
   UTF-8 byte limits and semantic constraints. Discovery schemas count string
   characters and use the same task limits and defaults. Operation arguments
-  define tool and request shapes and shallow validation. Standalone CLI and REST
-  specs retain default timeouts. New MCP intents and all new parent and child
-  specs require explicit timeouts. [Specification](../ato/spec.py) ·
+  define tool and request shapes and shallow validation. Workers, reviewers and
+  independent checks use the same Observer policy across all entrypoints.
+  [Observer execution policy](observer-execution-policy.md) · [Specification](../ato/spec.py) ·
   [Discovery](../ato/task_contract.py) · [Arguments](../ato/task_arguments.py)
 - The local task application prepares and applies standalone submit, resume,
   STOP, answer, and acceptance. The CLI supplies files, foreground options,

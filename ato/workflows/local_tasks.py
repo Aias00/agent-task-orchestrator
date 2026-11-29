@@ -1,11 +1,11 @@
 """Local task entrypoints for parent orchestration."""
 from contextlib import ExitStack
 
-from ato import config, joint_review
+from ato import config, joint_review, runtime_control, runtime_recovery
 from ato.adapters.base import has_secret, secret_values
 from ato.projections import inbox_page, task_page
 from ato.request_journal import Journal, request_arguments
-from ato.spec import TaskError, normalize_repository, require, result_envelope
+from ato.spec import EXECUTION_POLICY, TaskError, normalize_repository, require, result_envelope
 from ato.task_identity import require_parent
 from ato.workflows import collaboration, daemon
 from ato.workflows.backend import LocalBackend
@@ -38,7 +38,7 @@ def validate(repo, raw, *, alias=None, spec_directory=None, child_env=None):
     require(not has_secret(raw, secret_values()), "INVALID_SPEC")
     doc = normalize(repo, raw, alias=alias, spec_directory=spec_directory)
     require_local_dsh_workers(doc, env=child_env)
-    return {"valid": True, "role": "parent", "backend": "local", "repo": alias or doc["repo_root"],
+    return {**EXECUTION_POLICY, "valid": True, "role": "parent", "backend": "local", "repo": alias or doc["repo_root"],
             "spec_sha256": digest(doc), "base_commit": doc["base_commit"],
             "order": doc["order"], "max_parallel": doc["max_parallel"]}
 
@@ -60,8 +60,11 @@ def submit(tasks, repo, raw, *, key, owner, alias=None, origin=None, spec_direct
 
     def effect():
         previous, doc, request_digest = prepared
-        parent = previous or engine.store.create(doc, owner=owner, key=key, request_digest=request_digest,
-                                                  origin=origin or config.detect_submission_origin())
+        if previous:
+            return receipt(previous)
+        with runtime_control.admission(tasks):
+            parent = engine.store.create(doc, owner=owner, key=key, request_digest=request_digest,
+                                         origin=origin or config.detect_submission_origin())
         return receipt(parent)
 
     if journal is not None:
@@ -167,6 +170,18 @@ def call(engine, parent, operation, args, *, actor, alias=None, journal=None, or
         result = {"task_id": args["task_id"], **inbox_page(requests, args)}
     elif operation in EVIDENCE_READS:
         result = task_evidence(engine, parent, selected, operation, args, read_execution=execution_evidence)
+    elif operation == "recover":
+        kwargs = control_arguments(parent, operation, args, selected)
+        kwargs.pop("node_id")
+        def effect():
+            with engine.store.lease(identity, timeout=2.5):
+                node = engine.store.get(identity)["state"]["nodes"][selected]
+                require(node["run_id"] == kwargs["run_id"], "STALE_REQUEST", identity)
+                return result_envelope(data=runtime_recovery.record(engine.tasks, node["task_id"], actor=actor, **kwargs))
+        result = (journal.perform(actor, args["request_id"], operation, request_arguments(args), identity,
+                                  effect, retry_safe=True) if journal else effect())
+        daemon.start(engine.tasks, child_env=engine.backend.child_env)
+        return result["data"]
     else:
         kwargs = control_arguments(parent, operation, args, selected)
         if operation == "accept":

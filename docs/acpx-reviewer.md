@@ -46,6 +46,10 @@ Set `"reviewer": {"agent": {"kind": "codex_acpx"}}` in a task spec, or use
 
 ## Inspect dispatch and STOP
 
+The bridge retains short ACP setup, approval, STOP and cleanup waits. It
+disables the prompt timer on the compatible fork. See [Observer execution
+policy](observer-execution-policy.md).
+
 `ato status TASK_ID` includes `acpx_reviewer` after a bridge starts. The private
 ATO database ties the exact dispatch to the Run, review round, and independently
 observed process birth and group. ATO commits this record before sending its

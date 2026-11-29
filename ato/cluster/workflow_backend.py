@@ -1,5 +1,6 @@
 """Remote workflow backend. No task database or Git checkout on controllers."""
-from ato.spec import TaskError, require
+from ato.spec import EXECUTION_POLICY, TaskError, require
+from ato.workflows import collaboration
 from ato.workflows.engine import Engine
 from ato.workflows.spec import FINAL
 from ato.cluster.workflow_store import placement
@@ -13,7 +14,13 @@ class RemoteBackend:
         if read and self.store.context.get():
             self.store.control(workflow['id'])  # Renew during long dependency reconciliation too.
         control = {'workflow_id':workflow['id']} if read else self.store.control(workflow['id'])
-        return self.client.call(site or placement(workflow,name),operation,{**control,'name':name,'payload':payload or {}})
+        site = site or placement(workflow, name)
+        if operation in {"workflow_submit", "workflow_resume"}:
+            health = self.store.authority.node_health(site)
+            require(health.get("ready"), "NODE_UNAVAILABLE")
+            require(health.get("execution_policy") == EXECUTION_POLICY["execution_policy"],
+                    "RUNTIME_HANDOVER_INCOMPATIBLE")
+        return self.client.call(site, operation, {**control, "name": name, "payload": payload or {}})
 
     def transfer(self, workflow, name, source, bundle, source_site, target):
         if source_site == target:
@@ -62,6 +69,16 @@ class RemoteBackend:
 
     def resume(self, workflow, name):
         return self.rpc(workflow,name,'workflow_resume')['run_id']
+
+    def sync_live(self, workflow, name):
+        node = workflow["state"]["nodes"][name]
+        if (name == FINAL or workflow["stop_requested"] or node["state"] not in {"launching", "running"}
+                or not node.get("run_id") or not collaboration.records(workflow, name)):
+            return
+        spec = next(item["spec"] for item in workflow["spec"]["nodes"] if item["id"] == name)
+        if spec["worker_contract"]["agent"].get("transport") == "app_server":
+            self.rpc(workflow, name, "workflow_sync_input",
+                     {"run_id": node["run_id"], "generation": node["generation"]})
 
     def query(self, workflow, name):
         return self.rpc(workflow,name,'workflow_query',read=True)

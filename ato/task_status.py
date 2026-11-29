@@ -30,9 +30,15 @@ def auth_evidence(store, task_id, run_id, reason):
 
 def input_view(view, latest, *, capability=task_material.CAPABILITY):
     old = view or {}
-    return task_material.progress(latest, run_id=old.get("run_id"), snapshot=old.get("snapshot"),
-                                  offered=old.get("offered"), covered=old.get("covered_revision"),
-                                  capability=capability)
+    material = task_material.progress(latest, run_id=old.get("run_id"), snapshot=old.get("snapshot"),
+                                      offered=old.get("offered"), covered=old.get("covered_revision"),
+                                      capability=old.get("capability", capability))
+    for field in ("runtime_acknowledged", "delivery", "queued_count", "acknowledgement_unknown"):
+        if field in old:
+            material[field] = old[field]
+    if "queued_count" in old:
+        material["queued_count"] += max(0, latest - old["stored_revision"])
+    return material
 
 
 def explain(view, *, source, at=None, current_execution=True):
@@ -130,6 +136,8 @@ def explain(view, *, source, at=None, current_execution=True):
     elif status == "running" and view.get("role") == "parent":
         phase, responsible, actions = "orchestrating", "scheduler", ["inspect_evidence", "stop"]
 
+    if view.get("recovery") and state == "unknown":
+        phase, responsible, actions = "unknown", "human", ["inspect_evidence", "recover"]
     if code == "AUTH_BLOCKED" and (auth or {}).get("witness") not in AUTH_SOURCES:
         code = "AUTH_EVIDENCE_UNKNOWN"
     category = None
@@ -143,10 +151,10 @@ def explain(view, *, source, at=None, current_execution=True):
         category = "executable"
     elif code in {"UNSUPPORTED_CAPABILITY", "SANDBOX_UNAVAILABLE"}:
         category = "capability"
+    elif code in OFFLINE_CODES | NODE_OBSERVATION_ERRORS:
+        category = "connectivity"
     elif code == "TIMEOUT" or code.endswith("_TIMEOUT"):
         category = "timeout"
-    elif code in OFFLINE_CODES:
-        category = "connectivity"
     elif code in {"PROCESS_ERROR", "WORKER_FAILED", "LAUNCH_FAILED"}:
         category = "process"
     if category in {"authentication", "executable", "capability"}:

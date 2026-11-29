@@ -30,9 +30,9 @@ class JointServiceTests(ServerFixture, unittest.TestCase):
         args = {"repo": "demo", "spec": raw}
         self.assertTrue(self.call("validate", args, origin="mcp")["data"]["reviewer"]["cross_review"])
         del raw["reviewer"]["members"][1]["timeout_seconds"]
-        self.assertEqual(self.call("validate", args, origin="mcp")["error"]["code"], "MCP_REVIEWER_TIMEOUT_REQUIRED")
+        self.assertTrue(self.call("validate", args, origin="mcp")["ok"])
         rest = self.call("validate", args, origin="api")
-        self.assertEqual(rest["data"]["reviewer"]["members"][1]["timeout_seconds"], 300)
+        self.assertNotIn("timeout_seconds", rest["data"]["reviewer"]["members"][1])
         raw["reviewer"]["members"][1].update(agent={"kind": "agy"}, timeout_seconds=30)
         for origin in ("api", "mcp"):
             self.assertEqual(self.call("validate", args, origin=origin)["error"]["code"], "INVALID_SPEC")
@@ -66,14 +66,14 @@ class JointServiceTests(ServerFixture, unittest.TestCase):
             denied = self.call("reviews", args, principal=self.cfg.principals["reader"], origin=origin)
             self.assertEqual(denied["error"]["code"], "NOT_FOUND")
 
-    def test_nested_member_schema_and_required_mcp_timeouts(self):
+    def test_nested_member_schema_and_invalid_legacy_values(self):
         for operation in ("validate", "submit"):
             spec = MCP_OPERATIONS[operation][1]["properties"]["spec"]
             single, group = spec["properties"]["reviewer"]["oneOf"]
             members = group["properties"]["members"]
             self.assertEqual((members["minItems"], members["maxItems"]), (2, 8))
             member = members["items"]
-            self.assertEqual(set(member["required"]), {"id", "agent", "timeout_seconds"})
+            self.assertEqual(set(member["required"]), {"id", "agent"})
             self.assertFalse(member["additionalProperties"])
             self.assertNotIn("max_review_rounds", member["properties"])
             self.assertEqual(group["properties"]["policy"]["enum"], ["all"])
@@ -81,7 +81,7 @@ class JointServiceTests(ServerFixture, unittest.TestCase):
             self.assertNotIn("timeout_seconds", rest["properties"]["members"]["items"]["required"])
         before = self.store.list_tasks()
         for index in (0, 1):
-            for value in (None, True, 4, 3601, "30", 30.0):
+            for value in (None, True, -1, "30", 30.0):
                 raw = self.spec()
                 raw["reviewer"] = panel()
                 raw["reviewer"]["members"][index]["timeout_seconds"] = value
@@ -89,15 +89,12 @@ class JointServiceTests(ServerFixture, unittest.TestCase):
                     args = {"repo": "demo", "spec": raw}
                     if op == "submit":
                         args["request_id"] = "not-admitted"
-                    with patch("ato.server.service.normalize_inline_spec") as normalize:
-                        response = self.call(op, args, origin="mcp")
-                        self.assertEqual(response["error"]["code"], "MCP_REVIEWER_TIMEOUT_REQUIRED")
-                        self.assertIn(f"members[{index}].timeout_seconds", response["error"]["message"])
-                        normalize.assert_not_called()
+                    response = self.call(op, args, origin="mcp")
+                    self.assertEqual(response["error"]["code"], "INVALID_SPEC")
         self.assertEqual(self.store.list_tasks(), before)
         self.spawn.assert_not_called()
 
-    def test_default_sources_and_legacy_panel_replay_before_new_validation(self):
+    def test_optional_member_metadata_and_panel_replay(self):
         raw = self.spec()
         raw["reviewer"] = panel()
         del raw["reviewer"]["members"][0]["timeout_seconds"]
@@ -109,9 +106,9 @@ class JointServiceTests(ServerFixture, unittest.TestCase):
         self.spawn.assert_called_once()
         validation = self.call("validate", {"repo": "demo", "spec": raw})
         members = validation["data"]["reviewer"]["members"]
-        self.assertEqual(members[0]["timeout_source"], "default")
+        self.assertIsNone(members[0]["timeout_source"])
         self.assertEqual(members[1]["timeout_source"], "spec")
-        self.assertEqual(self.call("submit", {**args, "request_id": "new-intent"}, origin="mcp")["error"]["code"], "MCP_REVIEWER_TIMEOUT_REQUIRED")
+        self.assertTrue(self.call("submit", {**args, "request_id": "new-intent"}, origin="mcp")["ok"])
 
     def test_history_uses_same_read_scope_repo_binding_and_integer_bounds(self):
         task = self.task()

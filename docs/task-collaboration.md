@@ -7,20 +7,25 @@ boundary.
 
 ## Input and execution
 
+Worker, review and final verification runs can continue without an execution
+deadline. Parent and child status link to the phase's execution-node
+observation. Input revision, STOP, generation and evidence binding continue to
+control resume and acceptance. [Observer execution policy](observer-execution-policy.md)
+
 An append stores ordered, bounded task material under one task ID. It records the
 authenticated actor, transport, request key, timestamp, revision and digest.
 Path and commit references are descriptors for the task's existing repository
 binding. ATO does not fetch, open or expand references at admission. Workers read
 material through their existing sandbox and repository permissions.
 
-Standalone tasks and named children take material at the next execution run.
-The selected revision is frozen for every attempt of that run. Prompt evidence
-records inclusion, with runtime acknowledgment and model consumption unknown.
-No current worker adapter exposes a qualified live steer path, including Codex
-batch exec. A later append stays queued. It cannot clear STOP, resolve an unknown
-execution, answer a question, or launch a run. A successful run with uncovered
-input pauses completion. Explicit resume is the continuation once execution is
-known idle. Completed tasks reject new material. Use a new task for further work.
+Standalone tasks and named children freeze a material revision for each run.
+Batch workers receive that snapshot at startup, with runtime acknowledgement
+and model consumption unknown. An opt-in native Codex worker can also receive
+later material during its current turn. An append cannot clear STOP, resolve
+unknown execution, answer a question, or launch a run. A successful run with
+uncovered input pauses completion. Explicit resume is the continuation once
+execution is known idle. Completed tasks reject new material. Use a new task
+for further work.
 
 Parent input is controller material visible only on that parent. Named child
 input stays on that child, including across explicit rebuild generations.
@@ -133,3 +138,15 @@ until the same run is observed idle and settled. Stop controllers and nodes
 and quiesce reservations before running
 `ato cluster migrate --config CONFIG --confirm`. Then bring up matching nodes
 and controllers. Migration is re-entrant and preserves earlier records.
+
+## Native Codex input receipts
+
+An opt-in Codex `app_server` worker can receive stored material before its
+turn ends. `input_add` first records the material at the authorized task
+authority. The execution node then offers ordered input against the
+current run, thread, turn and epoch. Use status to distinguish queued
+material, offers, runtime acknowledgements and the revision covered by the
+verified product. Late acknowledgements do not advance product coverage.
+An unresolved offer requires human reconciliation before a new execution.
+Batch, parent-controller input and final verification keep their existing
+delivery modes. See [native execution and recovery](runtime-reliability.md).

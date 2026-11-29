@@ -76,6 +76,12 @@ class NodeJournal:
             result["result"] = json.loads(result["result"]) if result["result"] else None
             return result
 
+    def last_run(self, task_id):
+        with self.tx(write=False) as con:
+            row = con.execute("""SELECT run_id FROM commands WHERE task_id=? AND run_id IS NOT NULL
+                               ORDER BY rowid DESC LIMIT 1""", (task_id,)).fetchone()
+            return row["run_id"] if row else None
+
     def record_fence(self, task_id, epoch, version):
         """Only after PostgreSQL validation; also reject an authority restored behind this node."""
         with self.tx() as con:

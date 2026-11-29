@@ -68,7 +68,7 @@ def _decode_stream(stdout: bytes) -> tuple[object, bool, str]:
             except (ValueError, TypeError, RecursionError):
                 return assistant, bool(errors), "\n".join(errors)
         return final_result, bool(errors), "\n".join(errors)
-    return assistant, bool(errors), "\n".join(errors)
+    return None, bool(errors), "\n".join(errors)
 
 
 def _redact(data: bytes, secrets: tuple[str, ...]) -> bytes:
@@ -82,7 +82,11 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Cursor CLI is not installed",
                             blocker="EXECUTABLE_UNAVAILABLE", next_step="Install cursor-agent and resume.")
     if req.model is not None and not MODEL_RE.fullmatch(req.model):
-        return WorkerResult(status="failed", summary="Invalid Cursor model", blocker="INVALID_SPEC")
+        from ato.runtime_failure import Failure
+        return WorkerResult(status="failed", summary="Invalid Cursor model", blocker="INVALID_SPEC", metadata={
+            "failure": Failure("cursor", "batch", "adapter", "INVALID_SPEC",
+                               "model_unavailable", "pre_execution", "none", "none", "ato"),
+        })
 
     secrets = secret_values()
     argv = [exe,
@@ -108,18 +112,17 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, env, prompt=prompt)
     except SandboxUnavailable as exc:
         return exc.worker_result()
-    except OSError:
+    except FileNotFoundError:
         return WorkerResult(status="blocked", summary="Cursor worker executable could not be launched",
                             blocker="EXECUTABLE_UNAVAILABLE")
 
     safe_stdout, safe_stderr = _redact(stdout, secrets), _redact(stderr, secrets)
     output = None
     stream_error = False
-    diagnostic = ""
     invalid = False
     parsed = None
     try:
-        output, stream_error, diagnostic = _decode_stream(stdout)
+        output, stream_error, _ = _decode_stream(stdout)
         parsed = _result_object(output)
     except (ValueError, TypeError, RecursionError):
         invalid = True
@@ -134,23 +137,19 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="failed", summary="Cursor output contained a secret",
                             blocker="SECRET_IN_WORKER_OUTPUT", raw_exit=rc)
 
-    diag = (stderr.decode("utf-8", "replace") + "\n" + diagnostic).lower()
-    if rc != 0:
-        diag += "\n" + stdout.decode("utf-8", "replace").lower()
+    diagnostic_line = stderr.decode("utf-8", "replace").strip().lower()
     if code == "PROCESS_ERROR" and authentication_failure(stderr):
         return worker_authentication("Cursor", rc)
-    if code == "PROCESS_ERROR" and authentication_failure(stdout):
-        return worker_authentication("Cursor", rc, "stdout_diagnostic")
-    if stream_error and authentication_failure(output):
-        return worker_authentication("Cursor", rc, "terminal_error")
-    if any(mark in diag for mark in (
-        "quota", "rate limit", "rate_limit", "rate-limit", "too many requests", "usage limit", "resource_exhausted",
-    )):
-        return WorkerResult(status="blocked", summary="Cursor provider quota or rate limit reached",
-                            blocker="PROVIDER_UNAVAILABLE", next_step="Restore provider availability and resume.", raw_exit=rc)
-    if "sandbox" in diag and any(mark in diag for mark in (
-        "operation not permitted", "sandbox_init", "failed to initialize", "not supported",
-    )):
+    limit = {"quota exhausted": ("QUOTA_EXHAUSTED", "quota"),
+             "rate limit exceeded": ("RATE_LIMIT_EXCEEDED", "rate_limit"),
+             "too many requests": ("RATE_LIMIT_EXCEEDED", "rate_limit")}.get(diagnostic_line.rstrip("."))
+    if code == "PROCESS_ERROR" and limit:
+        from ato.runtime_failure import Failure
+        return WorkerResult(status="blocked", summary="Cursor returned a provider limit diagnostic.",
+                            blocker="PROVIDER_UNAVAILABLE", raw_exit=rc, metadata={
+                                "failure": Failure("cursor", "batch", "stderr", *limit, "submitted", origin="external"),
+                            })
+    if code == "PROCESS_ERROR" and diagnostic_line.startswith(("sandbox_init:", "sandbox-exec:")):
         return WorkerResult(status="blocked", summary="Cursor outer sandbox could not be initialized",
                             blocker="UNSUPPORTED_CAPABILITY", raw_exit=rc)
     if rc != 0 or stream_error or code != "OK":

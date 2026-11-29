@@ -1,7 +1,9 @@
 """Shared adapter contracts, macOS sandbox profiles, result validation, and doctor."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+import errno
 import json
 import os
 from pathlib import Path
@@ -39,9 +41,14 @@ class WorkerRequest:
     model: str | None = None
     permissions: dict | None = None
     controller_args: tuple[str, ...] = ()
-    timeout_seconds: int = 600
+    timeout_seconds: int | None = None
     stop_check: object = None
     on_child: object = None
+    on_activity: object = None
+    transport: str = "batch"
+    live_input: object = None
+    runtime_event: object = None
+    usage_sample: object = None
 
 
 @dataclass(frozen=True)
@@ -65,9 +72,10 @@ class ReviewRequest:
     effort: str | None = None
     session_mode: str = "fresh_only"
     resume_session_id: str | None = None
-    timeout_seconds: int = 300
+    timeout_seconds: int | None = None
     stop_check: object = None
     on_child: object = None
+    on_activity: object = None
     store: Store | None = None
     run_id: str | None = None
     round_num: int = 1
@@ -140,8 +148,10 @@ def prepare_runtime(runtime: Path) -> None:
 
 
 def record_worker_output(req: WorkerRequest, stdout: bytes, stderr: bytes) -> None:
-    (req.runtime_dir / "stdout.jsonl").write_bytes(stdout)
-    (req.runtime_dir / "stderr.log").write_bytes(stderr)
+    secrets = secret_values()
+    for name, data in (("stdout.jsonl", stdout), ("stderr.log", stderr)):
+        safe = redact_secrets(data.decode("utf-8", "replace"), secrets)
+        (req.runtime_dir / name).write_text(safe, encoding="utf-8")
 
 
 def record_review_output(req: ReviewRequest, stdout: bytes, stderr: bytes) -> None:
@@ -279,55 +289,36 @@ def readonly_sandbox_profile(runtime: Path, workspace: Path, *, writable_native:
     return "\n".join(rules) + "\n"
 
 
+class SpawnTemporarilyUnavailable(OSError):
+    """The OS rejected Popen before any worker process was created."""
+
+
+def _spawn(argv, **kwargs):
+    try:
+        return subprocess.Popen(argv, **kwargs)
+    except OSError as exc:
+        if exc.errno == errno.EAGAIN:
+            raise SpawnTemporarilyUnavailable(exc.errno, "process resources temporarily unavailable") from None
+        raise
+
+
 def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
-                           prompt: str | None = None, timeout: int = 300,
-                           stop_check=None, on_child: object = None,
+                           prompt: str | None = None, timeout: float | None = None,
+                           stop_check=None, on_child: object = None, on_activity=None,
                            pipe_io: bool = False, stdout_lines: BoundedLines | None = None,
                            stderr_limit: int = MAX_OUTPUT_BYTES) -> tuple[int, bytes, bytes, str]:
     """Poll an isolated child; sweep its group before reaping on every exit path."""
-    if pipe_io or stdout_lines is not None:
-        return _run_piped_subprocess(argv, cwd=cwd, env=env, prompt=prompt, timeout=timeout,
-                                     stop_check=stop_check, on_child=on_child,
-                                     stdout_lines=stdout_lines, stderr_limit=stderr_limit)
-    with tempfile.TemporaryFile() as in_fh, tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
-        if prompt is not None:
-            in_fh.write(prompt.encode("utf-8"))
-            in_fh.flush()
-            in_fh.seek(0)
-        proc = subprocess.Popen(
-            argv, cwd=cwd, env=env,
-            stdin=in_fh if prompt is not None else subprocess.DEVNULL,
-            stdout=out_fh, stderr=err_fh, start_new_session=True,
+    # Keep seekable stdin for CLI callers that use a file. Always drain and cap output.
+    piped_input = pipe_io or stdout_lines is not None
+    with (tempfile.TemporaryFile() if prompt is not None and not piped_input else nullcontext()) as input_file:
+        if input_file is not None:
+            input_file.write(prompt.encode("utf-8"))
+            input_file.seek(0)
+        return _run_piped_subprocess(
+            argv, cwd=cwd, env=env, prompt=prompt if piped_input else None, input_file=input_file,
+            timeout=timeout, stop_check=stop_check, on_child=on_child, on_activity=on_activity,
+            stdout_lines=stdout_lines, stderr_limit=stderr_limit,
         )
-        code = "OK"
-        try:
-            if on_child is not None:
-                on_child(proc.pid, process.identity(proc.pid))
-            deadline = time.monotonic() + timeout
-            while True:
-                if stop_check is not None and stop_check():
-                    code = "STOPPED"
-                    break
-                if process.probe_exited(proc):
-                    break
-                if time.monotonic() >= deadline:
-                    code = "TIMEOUT"
-                    break
-                time.sleep(0.05)
-        finally:
-            try:
-                terminate_popen(proc)
-            except (OSError, subprocess.SubprocessError):
-                raise TaskError("CLEANUP_BLOCKED") from None
-            if on_child is not None:
-                on_child(None, None)
-        out_fh.seek(0)
-        err_fh.seek(0)
-        stdout = out_fh.read(MAX_OUTPUT_BYTES)
-        stderr = err_fh.read(MAX_OUTPUT_BYTES)
-        if code != "OK":
-            return -1, stdout, stderr, code
-        return proc.returncode, stdout, stderr, "OK" if proc.returncode == 0 else "PROCESS_ERROR"
 
 
 class BoundedLines:
@@ -360,17 +351,19 @@ class BoundedLines:
             self.consume(None)
 
 
-def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_child,
-                          stdout_lines, stderr_limit):
+def _run_piped_subprocess(argv, *, cwd, env, prompt, input_file, timeout, stop_check, on_child,
+                          on_activity, stdout_lines, stderr_limit):
     """Drain anonymous stdio while bounding captures and optionally consuming stdout records."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    stdin = input_file if input_file is not None else subprocess.PIPE if prompt is not None else subprocess.DEVNULL
     pending = memoryview(prompt.encode("utf-8") if prompt is not None else b"")
-    buffers = {proc.stdout: bytearray(), proc.stderr: bytearray()}
-    limits = {proc.stdout: MAX_OUTPUT_BYTES, proc.stderr: stderr_limit}
     stdout_eof = False
     code = "OK"
     with selectors.DefaultSelector() as selector:
+        proc = _spawn(argv, cwd=cwd, env=env, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      start_new_session=True)
+        buffers = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+        limits = {proc.stdout: MAX_OUTPUT_BYTES, proc.stderr: stderr_limit}
+
         def pump(events):
             nonlocal pending, stdout_eof
             for ready, event in events:
@@ -383,6 +376,8 @@ def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_chi
                     else:
                         data = os.read(stream.fileno(), 65536)
                         if data:
+                            if on_activity is not None:
+                                on_activity()
                             if stream is proc.stdout and stdout_lines is not None:
                                 stdout_lines.feed(data)
                             else:
@@ -407,17 +402,20 @@ def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_chi
                 selector.register(proc.stdin, selectors.EVENT_WRITE)
             if on_child is not None:
                 on_child(proc.pid, process.identity(proc.pid))
-            deadline = time.monotonic() + timeout
+            deadline = time.monotonic() + timeout if timeout is not None else None
             while True:
                 if stop_check is not None and stop_check():
                     code = "STOPPED"
                     break
                 if process.probe_exited(proc):
                     break
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     code = "TIMEOUT"
                     break
-                pump(selector.select(0.05))
+                if selector.get_map():
+                    pump(selector.select(0.05))
+                else:
+                    time.sleep(0.05)
         finally:
             try:
                 try:
@@ -538,7 +536,11 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
                 "version": versions.get(kind), "modes": modes}
 
     return {
-        "worker": {**{k: {**inspect("worker", k), "task_input": CAPABILITY} for k in ("codex", "claude", "cursor", "pi")},
+        "worker": {**{k: {**inspect("worker", k), "task_input": CAPABILITY} for k in ("claude", "cursor", "pi")},
+                   "codex": {**inspect("worker", "codex"), "task_input": CAPABILITY,
+                             "app_server": {"declared": True, "installed_cli": bool(executables["codex"]),
+                                            "protocol_verified": None, "authentication_verified": None,
+                                            "provider_verified": None}},
                    "dsh": dsh_doctor(probe=probe_versions or probe_dsh_local or bool(probe_dsh_provider),
                                      sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env) | {"task_input": CAPABILITY}},
         "reviewer_kinds": ["codex", "claude", "agy", "codex_acpx"],

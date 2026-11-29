@@ -59,7 +59,7 @@
 
 - 在集群模式下提供节点发现和指定 node 的提交/验证，CLI、REST 与 MCP 语义一致，schema 明确必要参数。单机旧参数和旧任务继续可用。
 - cluster 与 node 启动/配置入口必须实际可运行，不能只有未接线的类、SQL 或模拟接口。数据库初始化/迁移需显式管理命令，非每次查询隐式迁移。
-- 联合审阅参数、逐成员 timeout、read/control/human 权限、请求大小边界在集群入口保持一致。
+- 联合审阅参数、read/control/human 权限和请求大小边界在集群入口保持一致。执行节点定期采样，主控展示节点心跳与观测时间。RPC 失联保留未知执行与容量。 [Observer 执行策略](observer-execution-policy.md)
 - 同集群跨入口的 list/status/stop/resume/证据读取使用共享 ID 和共享操作记录。针对不同 worker 节点的任务不会因入口机器目录不同而失败。
 - 明确数据库 HA 是外部运维责任，多主控本身不能消除单实例数据库故障点；不默认创建生产 HA 基础设施。
 - 新增最小部署示例：两个主控、一个共享 PostgreSQL、两个执行节点、不同仓库路径映射，不含真实密钥/IP。描述就绪、断线、重连和人工排障步骤。
@@ -90,3 +90,13 @@
 - 原始 spec 要求完整固定 commit，节点冻结有效规范并复核；不实现 fetch。无仓库挂载需求，无跨节点迁移。
 - 产物采用完整 binary patch + SHA-256 manifest，最大 4 MiB、按块读取；保留分页审阅和原 diff/trace 边界，另加 inbox/commands/list 分页及单独 human 验收。
 - [部署模板](../examples/cluster/README.md) 包含两主控、共享 PostgreSQL、两节点和不同路径映射。所有测试代码和部署命令均待后续明确授权执行，未声明已通过运行验收。
+
+## Runtime drain and handover
+
+Cluster schema 5 adds explicitly migrated drain state and scheduler witnesses.
+Use a configured maintenance principal with `ato cluster runtime-status`
+and `ato cluster runtime-drain --mode drain --request-id KEY`. Existing
+controller leases reconcile node journal and run identities during drain.
+New dispatch waits. STOP and human reconciliation remain available. Treat
+disconnected nodes, unknown effects, and mismatched protocol or process
+identities as outstanding work. See [upgrade boundaries and procedures](runtime-reliability.md).

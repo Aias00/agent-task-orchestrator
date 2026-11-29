@@ -8,18 +8,20 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 import os
 import platform
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
-from ato import config, executor, host_git, inbox, joint_review, product, task_material, worktree
+from ato import config, executor, host_git, inbox, joint_review, product, runtime_control, runtime_live, runtime_recovery, task_material, worktree
 from ato.adapters.base import doctor_all
-from ato.cluster import PROTOCOL_VERSION
+from ato.cluster import PROTOCOL_VERSION, SCHEMA_VERSION
 from ato.cluster.artifacts import Artifacts
 from ato.cluster.journal import NodeJournal
 from ato.cluster.store import ClusterStore, digest, packed
-from ato.spec import (COMMIT_RE, TaskError, canonical_json, normalize_inline_spec, normalize_repository,
+from ato.spec import (COMMIT_RE, EXECUTION_POLICY, TaskError, canonical_json, legacy_frozen_input,
+                      normalize_inline_spec, normalize_repository,
                       require, require_id, result_envelope)
 from ato.store import Store
 
@@ -36,6 +38,8 @@ def capabilities(*, worker_env=None):
             "sandbox_exec": facts["sandbox_available"], "providers_probed": False,
             "host_git_finalization": True,
             "task_input": task_material.CAPABILITY,
+            "codex_app_server": {"declared": True, "installed": facts["worker"]["codex"]["available"],
+                                 "protocol_preflight": "per_execution", "provider_verified": None},
             "adapter_modes": modes,
             "dsh_worker": {key: dsh[key] for key in ("version", "headless_version", "base_version", "node_version",
                                                     "protocol_compatible", "default_model", "models")},
@@ -61,6 +65,7 @@ def require_node_adapter(facts, role, kind, mode, *, network=True):
 class NodeService:
     def __init__(self, node_config, *, authority=None, local_store=None, journal=None):
         self.config = node_config
+        self.runtime = runtime_control.identity("node", SCHEMA_VERSION)
         self.authority = authority or ClusterStore(node_config.dsn, node_config.cluster_id)
         self.local = local_store or Store(config.db_path())
         self.journal = journal or NodeJournal(self.local.db_file.parent / "cluster-node")
@@ -76,7 +81,7 @@ class NodeService:
                 environment = getattr(self.config, "worker_environment", None)
                 self._capabilities = capabilities(worker_env=environment() if environment else None)
                 self._capabilities_until = monotonic() + 45
-            return deepcopy(self._capabilities)
+            return {**deepcopy(self._capabilities), "runtime": self.runtime}
 
     def heartbeat(self):
         self.authority.heartbeat(self.config, self.journal.instance_id, self.capabilities())
@@ -96,7 +101,7 @@ class NodeService:
         require(normalize_repository(repo.root) == repo, "BINDING_CHANGED")
         return repo
 
-    def freeze(self, alias, raw):
+    def freeze(self, alias, raw, *, historical=False):
         repo = self._repo(alias)
         require(isinstance(raw, dict) and isinstance(raw.get("base_ref"), str)
                 and COMMIT_RE.fullmatch(raw["base_ref"]), "INVALID_SPEC")
@@ -105,7 +110,15 @@ class NodeService:
         except (ValueError, OSError):
             raise TaskError("BASE_COMMIT_UNAVAILABLE") from None
         require(actual == raw["base_ref"], "BASE_COMMIT_UNAVAILABLE")
-        norm = normalize_inline_spec(repo.root, alias, raw)
+        if historical:
+            prior = normalize_inline_spec(repo.root, alias, legacy_frozen_input(raw))
+            reviewer = raw.get("reviewer") or {}
+            norm = replace(prior, timeout_source="spec" if "timeout_seconds" in raw["worker_contract"] else "default",
+                           reviewer_timeout_source=("spec" if "timeout_seconds" in reviewer else "default") if reviewer else None,
+                           reviewer_member_timeout_sources={m["id"]: "spec" if "timeout_seconds" in m else "default"
+                                                            for m in reviewer.get("members", [])} or None)
+        else:
+            norm = normalize_inline_spec(repo.root, alias, raw)
         facts = self.capabilities()
         from ato.cluster.workflow_spec import review_capability, worker_capability
         worker_capability(norm.document, facts)
@@ -129,9 +142,12 @@ class NodeService:
     def snapshot(self, task, *, check_history=False):
         local = self._local_task(task)
         if local is None:
+            run_id = (task.get("snapshot") or {}).get("execution", {}).get("run_id") or self.journal.last_run(task["task_id"])
             return {"task_id": task["task_id"], "repo": task["repo"], "status": "reconciling",
-                    "execution": {"state": "unknown", "verified": False, "run_id": None,
-                                  "stop_requested": False}, "pending": [], "local_task_id": task["local_task_id"]}
+                    "execution": {**EXECUTION_POLICY, "state": "unknown", "verified": False,
+                                  "run_id": run_id, "stop_requested": False},
+                    "node_observed_at": time(), "reason": "BINDING_CHANGED" if run_id else None,
+                    "pending": [], "local_task_id": task["local_task_id"]}
         result = executor.task_status_view(self.local, local["id"], include_check_history=check_history)
         hints = {
             "waiting_input": "Read cluster inbox; only an authorized human may answer. Resume separately after answers are recorded.",
@@ -141,7 +157,10 @@ class NodeService:
         }
         if result["reason"] == host_git.PENDING:
             hints["blocked"] = "The execution node will finish the verified Git product under a live scheduler lease."
+        from ato import runtime_usage
+        result["runtime_evidence"] = runtime_usage.rebind(result.get("runtime_evidence"), task["task_id"])
         return {**result, "task_id": task["task_id"], "repo": task["repo"], "local_task_id": local["id"],
+                "node_observed_at": time(),
                 "node_next_step": result.get("next_step"),
                 "next_step": hints.get(result["status"], "Poll this cluster task; never use local IDs at a controller entrypoint.")}
 
@@ -156,6 +175,11 @@ class NodeService:
             run_id = receipt["run_id"] or local["active_run_id"]
             if run_id and run_id != receipt["previous_run_id"]:
                 run = self.local.get_run(run_id)
+                if run["phase"] != "settled" and executor._is_run_live(run):
+                    from ato.store import SCHEMA_VERSION as LOCAL_SCHEMA
+                    with self.local.tx(write=False) as con:
+                        owner = runtime_control.run_identity(con, local["id"], run_id, run["pid"], run["pid_identity"])
+                    require(runtime_control.compatible(owner, LOCAL_SCHEMA), "RUNTIME_HANDOVER_INCOMPATIBLE")
                 if run["phase"] == "settled" or executor._is_run_live(run):
                     result = result_envelope(data={"local_task_id": local["id"], "run_id": run_id, "reconciled": True})
                     self.journal.finish(command["command_id"], result)
@@ -178,24 +202,30 @@ class NodeService:
                 if command["state"] in {"acknowledged", "failed", "superseded"}:
                     return {"command_id": command["command_id"], "state": command["state"], "result": command["result"]}
                 principal = policy["principals"].get(command["principal"], {})
-                scope = "human" if command["kind"] in {"answer", "accept"} else "control"
+                scope = "human" if command["kind"] in {"answer", "accept", "recover"} else "control"
                 require(scope in principal.get("scopes", [])
                         and task["repo"] in principal.get("grants", {}).get(self.config.node_id, []), "FORBIDDEN")
                 if command["kind"] not in {"answer", "accept"}:
                     require(command["version"] == task["control_version"], "STALE_REQUEST")
-                if command["kind"] in {"submit", "resume"}:
+                receipt = self.journal.get(command)
+                launch = command["kind"] in {"submit", "resume"}
+                if launch:
+                    if receipt is None:
+                        self.authority.require_admission(con)
                     require(task["desired"] == "run" and task["reserved"], "STOPPED")
-                # Do not skip an earlier unresolved human answer or launch. STOP is the only preemption.
-                if command["kind"] != "stop":
+                # STOP and evidence reconciliation can proceed while execution is unresolved.
+                if command["kind"] not in {"stop", "recover"}:
                     earlier = con.execute("""SELECT 1 FROM ato_cluster.commands WHERE task_id=%s AND seq<%s
                         AND state IN ('pending','dispatch_unknown')""", (task["task_id"], command["seq"])).fetchone()
                     require(not earlier, "REQUEST_UNRESOLVED")
+                if launch and receipt is None:
+                    local = self._local_task(task)
+                    self.journal.reserve(command, args["epoch"], local["active_run_id"] if local else None)
             self.journal.record_fence(task["task_id"], args["epoch"], task["control_version"])
-            receipt = self.journal.get(command)
             result = self._recover(task, command, receipt) if receipt else None
             if result is None:
                 local = self._local_task(task)
-                if receipt is None:
+                if receipt is None and not launch:
                     self.journal.reserve(command, args["epoch"], local["active_run_id"] if local else None)
                 try:
                     result = self._effect(task, command, args)
@@ -212,7 +242,8 @@ class NodeService:
                 self.journal.finish(command["command_id"], result)
             state = "acknowledged" if result["ok"] else "failed"
             snap = self.snapshot(task)
-            if self._local_task(task) is None and (command["kind"] == "stop" or not result["ok"]):
+            if (self._local_task(task) is None and not snap["execution"]["run_id"]
+                    and (command["kind"] == "stop" or not result["ok"])):
                 # With the host task lock held, no in-flight launcher can cross this absence proof.
                 snap.update(status="stopped" if command["kind"] == "stop" else "blocked",
                             execution={"state": "idle", "verified": True, "run_id": None,
@@ -242,7 +273,8 @@ class NodeService:
                                           cluster_standalone=True)
             self.journal.prepared(command["command_id"], run_id)
         if kind == "submit" or (kind == "resume" and self._local_task(task) is None):
-            norm = self.freeze(task["repo"], task["raw_spec"])
+            historical = "execution_policy" not in task["frozen"]["preview"]
+            norm = self.freeze(task["repo"], task["raw_spec"], historical=historical)
             require(norm.spec_sha256 == task["spec_sha256"] and norm.document == task["frozen"]["document"], "BINDING_CHANGED")
             # Original single-host creation assumes a fresh ID. A recovered cluster ID may
             # have an orphan branch/worktree; never enter its cleanup-on-error path in that case.
@@ -269,7 +301,18 @@ class NodeService:
             local = self._local_task(task)
             if local:
                 executor.request_stop(self.local, local_id)
+            else:
+                require(not self.snapshot(task)["execution"]["run_id"], "EXECUTION_UNKNOWN")
             return result_envelope(data={"stop_acknowledged": True, "local_task_id": local_id})
+        if kind == "recover":
+            require(self._local_task(task), "NOT_FOUND")
+            with self.authority.tx() as con:
+                current = self.authority.fence(con, task["task_id"], control["owner_id"], control["epoch"],
+                                               node_id=self.config.node_id)
+                require(current["control_version"] == command["version"], "STALE_REQUEST")
+                return result_envelope(data={**runtime_recovery.record(
+                    self.local, local_id, actor=command["principal"], cluster_host=True, **payload),
+                    "task_id": task["task_id"]})
         if kind == "accept":
             evidence = payload.get("evidence")
             with self.authority.tx() as con:
@@ -300,16 +343,24 @@ class NodeService:
                 with self.authority.tx() as con:
                     current = self.authority.fence(con, task["task_id"], args["owner_id"], args["epoch"],
                                                    node_id=self.config.node_id)
-                    task_material.synchronize(self.local, local["id"], self.authority.material(current["task_id"], con),
-                                              cluster_standalone=True)
+                    records = self.authority.material(current["task_id"], con)
+                    task_material.synchronize(self.local, local["id"], records, cluster_standalone=True)
+                    if current["desired"] != "run":
+                        runtime_live.revoke(self.local, local)
+                    elif current["reserved"]:
+                        runtime_live.grant(self.local, local, records, {
+                            "kind": "cluster_task", "epoch": args["epoch"], "node_id": self.config.node_id,
+                            "task_id": current["task_id"], "control_version": current["control_version"],
+                            "run_id": local["active_run_id"],
+                        })
                 local = self._local_task(task)
             if (local and local["reason"] == host_git.PENDING and not local["stop_requested"]
                     and task["desired"] == "run" and task["reserved"]):
                 self._finalize_git(task, local, args)
             snap = self.snapshot(task)
-            if self._local_task(task) is None:
-                # The host lock establishes that no launch is in progress for an absent local task.
-                snap = task["snapshot"] or snap
+            if local is None and not snap["execution"]["run_id"]:
+                # A pinned journal with no retained task/run establishes pre-dispatch absence.
+                snap = {**(task["snapshot"] or snap)}
                 if snap["execution"]["state"] != "idle":
                     snap.update(status="blocked",
                                 execution={"state": "idle", "verified": True, "run_id": None,
@@ -318,7 +369,7 @@ class NodeService:
                 current = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"],
                                                node_id=self.config.node_id)
                 self.authority.observe(con, current, snap)
-            return snap
+            return {**snap, **EXECUTION_POLICY}
 
     def _finalize_git(self, task, local, args):
         run_id = local["active_run_id"]
@@ -353,13 +404,14 @@ class NodeService:
         executor._finalize_host_git(self.local, local, local["active_run_id"], authority=authority)
 
     def evidence(self, args):
+        from ato import runtime_usage
         require(set(args) == {"task_id", "operation", "arguments"}, "USAGE")
         require_id(args["task_id"], "task")
         operation, params = args["operation"], args["arguments"]
         require(isinstance(params, dict) and "task_id" not in params, "USAGE")
         from ato.cluster.service import CLUSTER_OPERATIONS
         from ato.task_arguments import validate_arguments
-        require(operation in {"status", "diff", "trace", "reviews", "inbox", "artifact", "artifact_read"}, "USAGE")
+        require(operation in {"status", "diff", "trace", "reviews", "inbox", "artifact", "artifact_read", "evidence"}, "USAGE")
         params = validate_arguments(operation, {**params, "task_id": args["task_id"]}, operations=CLUSTER_OPERATIONS)
         with self.authority.tx() as con:
             self._binding(con)
@@ -373,6 +425,10 @@ class NodeService:
             local = self._local_task(task)
             require(local, "NOT_FOUND")
             local_id = local["id"]
+            if operation == "evidence":
+                require(params.get("section") in runtime_usage.SECTIONS, "TASK_CONTROL_UNSUPPORTED")
+                evidence = runtime_usage.read(self.local, local_id, params["section"], params)
+                return {"task_id": task["task_id"], **runtime_usage.rebind(evidence, task["task_id"])}
             if operation == "artifact":
                 return self.artifacts.export(self.local, local, task)
             if operation == "diff":

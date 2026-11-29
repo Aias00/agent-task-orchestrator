@@ -89,7 +89,7 @@ class WorkflowTests(WorkflowFixture):
         bad = deepcopy(raw); bad["children"][0]["depends_on"] = ["join"]; variants.append(bad)
         bad = deepcopy(raw); bad["children"][1]["child_key"] = "a"; variants.append(bad)
         bad = deepcopy(raw); bad["max_parallel"] = True; variants.append(bad)
-        bad = deepcopy(raw); del bad["children"][0]["worker_contract"]["timeout_seconds"]; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][0]["worker_contract"]["timeout_seconds"] = -1; variants.append(bad)
         bad = deepcopy(raw); bad["children"][0]["backend"] = "remote:node1"; variants.append(bad)
         bad = deepcopy(raw); bad["children"][0]["worker_contract"]["authorization"] = "Expanded authority"; variants.append(bad)
         bad = deepcopy(raw); bad["children"][0]["worker_contract"]["permissions"] = {"network_access": True}; variants.append(bad)
@@ -389,7 +389,7 @@ class WorkflowBoundaryTests(WorkflowFixture):
             if state["status"] == "completed": break
         self.assertEqual(self.engine.status(identity)["status"], "completed")
         self.assertEqual(len(seen), 2)
-        self.assertEqual({r.timeout_seconds for r in seen}, {30})
+        self.assertEqual({r.timeout_seconds for r in seen}, {None})
         self.assertEqual(len({str(r.worktree) for r in seen}), 1)
 
     def test_final_panel_mutation_tripwire_cannot_be_approved(self):

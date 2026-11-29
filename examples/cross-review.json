@@ -6,7 +6,6 @@
     "objective": "Implement the agreed feature",
     "scope": "Only agreed repository files",
     "authorization": "Local implementation and checks",
-    "timeout_seconds": 1800,
     "acceptance": [
       {
         "id": "implementation",
@@ -23,13 +22,11 @@
       {
         "id": "agy",
         "agent": {"kind": "agy"},
-        "timeout_seconds": 600,
         "session_mode": "fresh_only"
       },
       {
         "id": "codex",
         "agent": {"kind": "codex"},
-        "timeout_seconds": 600,
         "session_mode": "resume_if_supported"
       }
     ]

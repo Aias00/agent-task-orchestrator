@@ -1,0 +1,111 @@
+# Observer execution policy
+
+ATO sets no wall-clock deadline on a task run. This covers standalone and
+child workers, Codex app-server turns, single and panel reviewers including
+ACP and AGY, and each independent host acceptance command, including final
+verification and recheck. A run can continue until a trusted result, explicit
+STOP, or a concrete runtime, permission or protocol failure. Retry counts,
+repeated failure/no-progress round limits, product checks, reviewer tripwires,
+child generations and human acceptance still apply.
+
+## Submit, resume and read history
+
+Omit `timeout_seconds` from worker and reviewer specs and from resume arguments
+on CLI, REST, MCP and cluster. Validate and fresh status report
+`execution_policy: "observer_only"` and `execution_deadline: null` at the
+appropriate execution scope. `timeout_seconds` and `--timeout-seconds` remain
+deprecated metadata inputs. If supplied, values are retained where the
+interface records legacy metadata. They never become a runner, reviewer or
+check deadline. Parent/child resume accepts the old field without altering the
+frozen contract or scheduling parameters. The integer storage bound applies
+only to the metadata.
+
+New normalization does not synthesize the former defaults. Existing frozen
+documents, SHA-256 values, request arguments and receipts, run columns and
+historical `TIMEOUT` events retain their recorded values. For a cluster task
+frozen before the policy change whose worktree has yet to be prepared, the
+execution node reproduces the historical normalization and checks its digest
+before using the frozen document. A replay with the original key returns the
+original receipt. Use fresh status for current facts. A separately authorized
+resume creates a run on the upgraded executor under this policy.
+
+## Read observations
+
+The existing Observer drives Watchdog on the execution host. Start it with
+`ato system observer-start`. The node launcher starts the same Observer under
+its own ATO home. Each ATO home serves one Observer database. Set
+`"observer_sample_seconds": 60` in the host's `$ATO_HOME/v2/settings.json` to
+change the target interval for each task (whole seconds, 1–3600, default 60).
+The setting is read at Observer startup. Samples are serialized and bounded,
+so a busy host can deliver them later than the target cadence.
+
+Read `watchdog.observation` for standalone tasks, and `observation` on cluster
+status and parent child/final views. These fields qualify the time and source
+of the sample.
+
+| State | Evidence |
+| --- | --- |
+| `active` | A matching run owner was observed alive. There is no comparable recent sample. |
+| `progressing` | Two comparable samples show a changed phase, output or correlated tool event timestamp, check receipt, or worktree summary. Output activity alone does not establish progress toward acceptance. |
+| `quiet` | A matching run owner was still alive, with no measured change between samples. Silent tools or long model calls can legitimately do this. |
+| `exited` | The run is settled or the recorded owner incarnation is gone. Check `execution_verified` and the run state before concluding that the outcome or subprocess cleanup is known. |
+| `unknown` | The current sample or a required process witness is absent, stale or mismatched. |
+| `observer_unavailable` | Observer is stopped, mismatched, or its heartbeat is stale. |
+| `node_unreachable` | The control plane has no fresh node heartbeat or node RPC failed. The last sample remains historical evidence. |
+
+Samples record the Run ID, phase, stage, owner and subprocess startup identities
+and disposition, available ACP bridge/peer and Codex turn facts, activity time
+and sample time. The output marker is a throttled timestamp with no captured
+text. Elapsed time and accumulated sampled activity remain diagnostic fields.
+Cluster status also records the node ID, node observation timestamp and
+heartbeat. PID probes occur on the execution node.
+
+Watchdog may persist a deduplicated alert when it finds an actual fault or
+unverified ownership. Long elapsed time, quiet samples, and an Observer
+outage do not issue STOP, start a replacement, clear unknown execution, or
+release capacity. The Observer can exit or restart while execution continues.
+It resumes sampling current runs and reuses stored alert and delivery receipts.
+An ambiguous alert send stays `unknown`. Unsettled dispatches with a lost owner
+use the existing STOP, cleanup and human recovery flow. Elapsed time alone
+cannot prove that a live process is deadlocked.
+
+## Short operations and provider behavior
+
+Connection and individual control RPC timeouts, startup/handshake,
+dispatch approval, STOP grace, cleanup, locks and lease fencing remain bounded.
+A node RPC timeout leaves the same run and its reservation unresolved. The
+native Codex start/terminal stream and ACP prompt can remain open for model
+generation. Native steering acknowledgements and interruption have separate
+short deadlines. The ACP bridge supplies a short setup timeout and disables the
+prompt timer using the audited fork's zero timeout value. Fast diagnostics, observation subprocesses, Git metadata operations and
+artifact transport retain their own bounded waits.
+
+ATO omits AGY's `--print-timeout`. The installed AGY CLI's defaults and the
+limits of model providers, adapters and transport peers still apply.
+Context limits, quotas, credentials, provider failures and external policy
+can end an invocation. ATO records the reported failure and keeps the existing
+evidence-based retry and recovery gates.
+
+## Upgrade and compatibility
+
+A source or package update cannot change an execution deadline already held
+by an older live process. A compatible controller can inspect it, and the
+owner witness identifies whether it declares `observer_only`. An older owner
+may still enforce its original limit. Finish that run or use authorized STOP
+and reconciliation before resuming under the new executor.
+
+In an authorized rollout, update the installed CLI/executor package, Observer,
+local REST/MCP services and cluster control, scheduler and node services that
+launch work. Check their runtime identities and rediscover MCP tools. New
+cluster dispatch requires a node that advertises the policy. Coordinate any
+prerequisite migrations from older releases using the [runtime handover
+procedure](runtime-reliability.md#maintenance-and-controller-handover). This
+policy adds no database schema change and does not migrate frozen records.
+
+Sync the installed copy of `skills/ato/SKILL.md`,
+`skills/ato/references/controller.md`, `skills/ato/references/setup.md`,
+`skills/ato/references/dsh-controller.md`,
+`skills/ato/templates/controller-calls.example.json` and
+`skills/ato/templates/joint-review-spec.example.json` during that rollout.
+The repository changes themselves do not update running services, existing
+tasks, installed skills or credentials.

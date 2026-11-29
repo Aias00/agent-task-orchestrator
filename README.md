@@ -172,11 +172,11 @@ ato inbox
 ato answer REQUEST_ID --answer "..."
 ato project recheck TASK_ID
 ato stop TASK_ID
-ato resume TASK_ID --timeout-seconds 1800
+ato resume TASK_ID
 ato project cleanup TASK_ID --confirm
 ```
 
-The timeout override applies only to the new run. Start the optional Observer daemon for Watchdog monitoring and completion notifications in verified Codex sessions. AGY-origin tasks can be tracked with `ato status TASK_ID`.
+Submit and resume without an execution timeout. Workers, reviewers and acceptance commands can run until they finish, fail or receive STOP. The Observer samples execution state periodically and can deliver notifications to verified Codex sessions. Inspect `ato status TASK_ID` for all origins. Quiet or unavailable observations leave the task running. [Observer execution policy](docs/observer-execution-policy.md)
 
 ```sh
 ato system observer-start
@@ -215,3 +215,12 @@ See the [task contract](docs/parent-child-tasks.md), [local example](examples/pa
 and [two-node example](examples/cluster/parent-task-two-devices.json).
 The [implementation report](docs/parent-child-tasks-implementation.md) records
 the breaking API change, upgrade boundary and pending runtime verification.
+
+### Runtime reliability
+
+Task status and evidence include structured failures, recovery receipts, and
+observed worker usage. Keep batch as the default or opt one Codex worker into
+`agent.transport = "app_server"` for live inputs. Operators can persist a
+drain, inspect process identities, and reconcile existing runs through the
+same task interfaces. See [runtime reliability](docs/runtime-reliability.md)
+for commands, schema migration and the verification boundary.

@@ -36,8 +36,6 @@ def _auth_witness(code, stderr, terminal):
     if code == "PROCESS_ERROR" and authentication_failure(stderr):
         return "stderr"
     if terminal and terminal.get("is_error") is True:
-        if authentication_failure(terminal.get("result")):
-            return "terminal_error"
         errors = terminal.get("errors")
         if isinstance(errors, list) and any(authentication_failure(message) for message in errors):
             return "terminal_error"
@@ -69,13 +67,18 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, without_origin(env), prompt=prompt)
     except SandboxUnavailable as exc:
         return exc.worker_result()
-    except OSError:
+    except FileNotFoundError:
         return WorkerResult(status="blocked", summary="Claude worker executable could not be launched",
                             blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
     if interrupted := worker_interruption("claude", code, rc):
         return interrupted
     terminal, output = _decode_stream(stdout)
+    if terminal and req.usage_sample:
+        from ato.runtime_usage import sample
+        req.usage_sample(sample("claude", terminal.get("usage"), event="result",
+                                scope="invocation", thread=terminal.get("session_id"),
+                                cost_usd=terminal.get("total_cost_usd")))
     if witness := _auth_witness(code, stderr, terminal):
         return worker_authentication("Claude", rc, witness)
     if rc != 0 or (terminal and terminal.get("is_error")):

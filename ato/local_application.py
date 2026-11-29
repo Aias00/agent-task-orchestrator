@@ -1,7 +1,7 @@
 """Standalone task writes shared by the host CLI and authorized transports."""
 from dataclasses import dataclass
 
-from ato import executor, inbox, product
+from ato import executor, inbox, product, runtime_control, runtime_recovery
 from ato.request_journal import Journal
 from ato.spec import new_id, require, result_envelope
 
@@ -35,6 +35,8 @@ def submit(store, normalize, *, request=None, worker_environment=None, present=N
 
     def prepare():
         nonlocal normalized, execution
+        with store.tx(write=False) as con:
+            runtime_control.require_admission(con)
         normalized = normalize()
         execution = _execution_options(execution, worker_environment)
         executor.require_dsh_worker(normalized.document["worker_contract"], env=execution.get("child_env"))
@@ -58,7 +60,7 @@ def control(store, operation, task_id, args, *, request=None, acceptance_note=No
         if operation == "resume":
             execution = _execution_options(execution, worker_environment)
             executor.validate_resume(store, task_id, args.get("timeout_seconds"), child_env=execution.get("child_env"))
-        elif operation == "stop":
+        elif operation in {"stop", "recover"}:
             store.get_task(task_id)
         elif operation == "accept":
             note = acceptance_note()
@@ -72,6 +74,9 @@ def control(store, operation, task_id, args, *, request=None, acceptance_note=No
                 store, task_id, timeout_seconds=args.get("timeout_seconds"),
                 **execution,
             )
+        elif operation == "recover":
+            data = runtime_recovery.record(store, task_id, actor=request.actor if request else "@local",
+                                           **{k: args[k] for k in ("run_id", "recovery_token", "evidence_sha256")})
         elif operation == "stop":
             data = executor.request_stop(store, task_id)
         elif operation == "accept":
@@ -89,6 +94,9 @@ def control(store, operation, task_id, args, *, request=None, acceptance_note=No
         return present(data) if present else data
 
     if request:
+        if operation == "recover":
+            return request.journal.perform(request.actor, request.key, operation, request.arguments, task_id,
+                lambda: result_envelope(data=effect()), prepare=prepare, retry_safe=True)
         return request.perform(operation, task_id, prepare, effect)
     return result_envelope(data=effect())
 

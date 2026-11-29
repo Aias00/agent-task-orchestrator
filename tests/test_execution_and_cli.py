@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from ato import cli, executor
 from ato.adapters.base import WorkerResult
+from ato.runtime_failure import Failure
 from ato.spec import TaskError
 from ato.store import Store
 from test_core_and_store import init_repo, make_spec
@@ -25,7 +26,7 @@ def run_cli(argv: list[str], *, store: Store, worker_runner=None, reviewer_runne
 
 
 class ExecutionAndCLITests(unittest.TestCase):
-    def test_timeout_receipts_and_single_run_resume_override(self):
+    def test_legacy_timeout_receipts_are_metadata_on_resumed_runs(self):
         for spec_timeout in (None, 600, 42):
             with self.subTest(spec_timeout=spec_timeout), TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
@@ -38,8 +39,8 @@ class ExecutionAndCLITests(unittest.TestCase):
                         raw["worker_contract"]["timeout_seconds"] = spec_timeout
                     raw["reviewer"] = {"agent": {"kind": "codex"}, "timeout_seconds": 45}
                     sp.write_text(json.dumps(raw))
-                    seconds = spec_timeout if spec_timeout is not None else 600
-                    source = "spec" if spec_timeout is not None else "default"
+                    seconds = spec_timeout
+                    source = "spec" if spec_timeout is not None else None
                     store = Store()
                     code, preview = run_cli(["project", "validate", "--repo", str(repo), "--spec", str(sp)], store=store)
                     self.assertEqual(code, 0)
@@ -49,7 +50,9 @@ class ExecutionAndCLITests(unittest.TestCase):
 
                     def worker(req):
                         requests.append(req)
-                        return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT")
+                        return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT",
+                            metadata={"failure": Failure("codex", "batch", "fixture", "TIMEOUT", "unknown",
+                                                         "pre_execution", "none", "none")})
 
                     code, initial = run_cli(["run", "--repo", str(repo), "--spec", str(sp), "--foreground"],
                                             store=store, worker_runner=worker)
@@ -62,7 +65,7 @@ class ExecutionAndCLITests(unittest.TestCase):
                     acceptance = {"disposition": "not_recorded", "criteria": [{"id": "check-1"}]}
                     store.update_task(tid, acceptance=acceptance)
                     receipts = [initial["data"]]
-                    for override in (3600, None, 5, 7200):
+                    for override in (3600, None, 0, 86400):
                         args = ["resume", tid, "--foreground"]
                         if override is not None:
                             args += ["--timeout-seconds", str(override)]
@@ -75,10 +78,12 @@ class ExecutionAndCLITests(unittest.TestCase):
                         self.assertEqual(current["acceptance"], acceptance)
                         self.assertEqual(current["spec"]["worker_contract"]["acceptance"], raw["worker_contract"]["acceptance"])
                     expected = [(seconds, source), (3600, "resume_override"), (seconds, source),
-                                (5, "resume_override"), (7200, "resume_override")]
-                    self.assertEqual([r.timeout_seconds for r in requests], [s for s, _ in expected])
+                                (0, "resume_override"), (86400, "resume_override")]
+                    self.assertEqual({r.timeout_seconds for r in requests}, {None})
                     self.assertEqual({str(r.worktree) for r in requests}, {frozen["worktree_path"]})
                     for receipt, pair in zip(receipts, expected):
+                        self.assertEqual(receipt["execution"]["execution_policy"], "observer_only")
+                        self.assertIsNone(receipt["execution"]["execution_deadline"])
                         self.assertEqual((receipt["execution"]["timeout_seconds"], receipt["execution"]["timeout_source"]), pair)
                     code, status = run_cli(["status", tid], store=store)
                     self.assertEqual(code, 0)
@@ -89,11 +94,11 @@ class ExecutionAndCLITests(unittest.TestCase):
                     events = [e for e in trace["data"]["events"] if e["kind"] in ("task_submitted", "task_resumed")]
                     self.assertEqual([(e["detail"]["timeout_seconds"], e["detail"]["timeout_source"]) for e in events], expected)
                     self.assertEqual([e["detail"]["previous_timeout_seconds"] for e in events[1:]],
-                                     [seconds, 3600, seconds, 5])
+                                     [seconds, 3600, seconds, 0])
                     self.assertEqual([e["detail"]["timeout_overridden"] for e in events[1:]], [True, False, True, True])
                     self.assertEqual([e["run_id"] for e in events], [r["id"] for r in store.list_runs(tid)])
 
-    def test_background_entry_reads_persisted_timeout_and_legacy_fallback(self):
+    def test_background_entry_ignores_persisted_legacy_timeout(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             with patch.dict(os.environ, {"ATO_HOME": str(base / "ato"), "CODEX_HOME": str(base / "codex"),
@@ -107,18 +112,20 @@ class ExecutionAndCLITests(unittest.TestCase):
                     tid = submitted["data"]["task_id"]
                     rid = submitted["data"]["execution"]["run_id"]
                     spawn.assert_called_once_with(store, tid, rid)
-                self.assertEqual(submitted["data"]["execution"]["timeout_seconds"], 600)
-                # Simulate rows from before migration, including a contract with no timeout key.
+                self.assertIsNone(submitted["data"]["execution"]["timeout_seconds"])
+                # Simulate a frozen default with an old Run row that carries no timeout of its own.
                 with store.tx() as con:
                     spec = store.get_task(tid)["spec"]
-                    spec["worker_contract"].pop("timeout_seconds")
+                    spec["worker_contract"]["timeout_seconds"] = 600
                     con.execute("UPDATE tasks SET spec_timeout_source = NULL, spec_json = ? WHERE id = ?", (json.dumps(spec), tid))
                     con.execute("UPDATE runs SET timeout_seconds = NULL, timeout_source = NULL WHERE id = ?", (rid,))
                 requests = []
 
                 def worker(req):
                     requests.append(req.timeout_seconds)
-                    return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT")
+                    return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT",
+                            metadata={"failure": Failure("codex", "batch", "fixture", "TIMEOUT", "unknown",
+                                                         "pre_execution", "none", "none")})
 
                 with patch.object(executor, "get_worker_runner", return_value=worker):
                     with patch.object(executor.sys, "argv", ["ato.executor", "_run", tid, rid, str(store.db_file)]):
@@ -134,7 +141,7 @@ class ExecutionAndCLITests(unittest.TestCase):
                         self.assertEqual(executor._main(), 0)
                 code, resumed = run_cli(["resume", tid, "--foreground"], store=store, worker_runner=worker)
                 self.assertEqual(code, 0)
-                self.assertEqual(requests, [600, 3600, 600])
+                self.assertEqual(requests, [None, None, None])
                 self.assertEqual([(r["timeout_seconds"], r["timeout_source"]) for r in resumed["data"]["run_history"]],
                                  [(600, "legacy"), (3600, "resume_override"), (600, "legacy")])
 
@@ -142,7 +149,7 @@ class ExecutionAndCLITests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             store = Store(Path(tmp).resolve() / "ato.db")
             tid = "task-" + "a" * 32
-            invalid = ["", "0", "4", "7201", "-5", "+5", "5.0", "3.6e3", " 5", "5 ", "5\n",
+            invalid = ["", str(2**63), "-5", "+5", "5.0", "3.6e3", " 5", "5 ", "5\n",
                        "0x10", "1_000", "NaN", "５", "٣٦٠٠", "9" * 5000]
             for value in invalid:
                 with (self.subTest(value=value[:30]),
@@ -156,7 +163,7 @@ class ExecutionAndCLITests(unittest.TestCase):
             for options in (["--timeout-seconds"], ["--timeout-seconds", "5", "--timeout-seconds", "6"]):
                 code, result = run_cli(["resume", tid, *options], store=store)
                 self.assertEqual((code, result["error"]["code"]), (2, "USAGE"))
-            for value in (True, False, 5.0, "3600", 4, 7201, -5):
+            for value in (True, False, 5.0, "3600", 2**63, -5):
                 with self.subTest(api_value=value), self.assertRaises(TaskError) as ctx:
                     executor.resume(store, tid, timeout_seconds=value)
                 self.assertEqual((ctx.exception.exit_code, ctx.exception.code), (2, "USAGE"))

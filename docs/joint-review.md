@@ -23,14 +23,12 @@
       {
         "id": "correctness",
         "agent": {"kind": "codex"},
-        "timeout_seconds": 600,
         "session_mode": "fresh_only",
         "checklist": ["状态机、竞态与幂等"]
       },
       {
         "id": "security",
         "agent": {"kind": "claude"},
-        "timeout_seconds": 600,
         "session_mode": "fresh_only",
         "checklist": ["权限边界、凭据和只读约束"]
       }
@@ -40,17 +38,16 @@
 ```
 
 - 成员 ID 符合现有 ID_TOKEN 规则，唯一、稳定；允许同 kind 不同 ID/模型/检查职责，不能以 kind 当身份。
-- 成员支持现有四类 reviewer：codex、claude、agy、codex_acpx。agent/model/effort、session_mode、allowed_kinds 和单次 timeout 复用单 reviewer 校验。ACP 的 fresh_only、宿主模型默认及不确定结果约束保持。
+- 成员支持现有四类 reviewer：codex、claude、agy、codex_acpx。agent/model/effort、session_mode 和 allowed_kinds 复用单 reviewer 校验。ACP 的 fresh_only、宿主模型默认及不确定结果约束保持。
 - panel 层只放 policy、max_review_rounds、checklist、design_docs、members。policy 仅 `all`（可默认）；max_review_rounds 默认10、范围1–50，按整组轮次计算。公共检查项与成员检查项同时生效。
-- CLI/REST 可继承每成员300秒默认；MCP validate/submit 必须显式填写每个 members[i].timeout_seconds（5–3600），缺失报稳定字段错误并指向成员，必须在新 admission 前拒绝。历史幂等回放仍先于新参数校验。
-- worker 的超时仍独立，不能把某位 reviewer 的超时当整组总时限。展示每成员 timeout/source 和顺序执行方式。
+- 各入口都可以省略成员的 `timeout_seconds`。旧值按历史元数据展示，成员顺序执行并遵循同一 Observer 策略。历史幂等回放仍先于新准入。 [Observer 执行策略](observer-execution-policy.md)
 - normalize 与 MCP/REST 完整嵌套 schema 使用同一限制；新版默认配置不能改变旧 spec digest。旧单 reviewer 的默认、回执和 adapter 合约保持兼容。
 
 ## 一轮执行与裁决
 
 ### AGY 与 Codex 双向回应
 
-在 panel 中设置 `cross_review: true` 开启双向回应，要求正好一位 AGY 和一位原生 Codex CLI 成员，顺序由 `members` 声明。成员各自保留会话策略和超时，MCP 仍要求逐成员显式超时。CLI 的成员编辑会重新校验组合。完整配置见 [AGY + Codex 示例](../examples/cross-review.json)。
+在 panel 中设置 `cross_review: true` 开启双向回应，要求正好一位 AGY 和一位原生 Codex CLI 成员，顺序由 `members` 声明。成员各自保留会话策略。CLI 的成员编辑会重新校验组合。完整配置见 [AGY + Codex 示例](../examples/cross-review.json)。
 
 同一个 Task、同一轮、同一份产物执行四次调用。两份独立初审先按顺序落盘，再冻结初审收据并按原顺序各回应一次。每份回应提示词只带双方初审，引用内容视为证据。每方按对方原始 `finding_id` 逐条给出 `agree`、`disagree` 或 `needs_evidence` 和具体理由，再提交自己的完整修订 verdict。初审即使给出 `blocked` 或 `request_changes`，仍收集两份回应。格式修复有界，提示词超限会暂停并保留初审。允许续接时只使用本成员已记录的 CLI 会话，`require_resume` 在无法确认本方初审会话时会阻止交换。
 
@@ -107,10 +104,10 @@ ACP 现有 UNIQUE(run_id, round) 不能容纳同一轮多个 ACP 成员；需要
 | 场景 | 预期 |
 | --- | --- |
 | 旧spec和旧DB | digest、单reviewer回执不变；升级保留旧审阅/ACP历史 |
-| 2–8成员及同kind | ID唯一；参数互斥；完整嵌套schema；MCP逐成员显式timeout |
+| 2–8成员及同kind | ID唯一；参数互斥；完整嵌套 schema，兼容旧成员超时元数据 |
 | 全通过/一方退修/一方blocked | 确定性all裁决，完整收集有效结论，统一修改后全体复审 |
 | finding冲突与容量 | 原始证据不丢失，同ID不同来源不覆盖，超过128不误通过 |
-| 成员timeout/格式错误/STOP/写入违规 | 精确归因，无静默降级/弃权，剩余成员不启动，组不通过 |
+| 成员故障/格式错误/STOP/写入违规 | 精确归因，无静默降级/弃权，剩余成员不启动，组不通过 |
 | 会话与ACP隔离 | 同kind模型各异、双ACP成员不冲突、未知结果不重放 |
 | 进程退出与resume | 历史部分结果可查；不复用半轮approve；owner fencing和cleanup保留 |
 | recheck与checks-only | 仅完整同产物同配置组可沿用；配置变化必须重审 |
@@ -125,7 +122,7 @@ ACP 现有 UNIQUE(run_id, round) 不能容纳同一轮多个 ACP 成员；需要
 | 设计层 | 实现位置 |
 | --- | --- |
 | 互斥单方/panel 配置、2–8 成员、旧 digest | `ato/spec.py` |
-| MCP 成员显式 timeout、REST 默认、完整嵌套 schema、旧幂等回放 | `ato/server/spec_schema.py`、`ato/server/service.py` |
+| 成员可省略超时、完整嵌套 schema、旧幂等回放 | `ato/server/spec_schema.py`、`ato/server/service.py` |
 | 全体 pending、成员逐次落盘、完整组原子聚合、旧 DB 升级 | `ato/store.py`，schema version 3 |
 | 顺序独立执行、all、无损来源合并、容量暂停 | `ato/joint_review.py`、`ato/reviewer.py` |
 | 会话、每成员/格式重试 runtime、独立日志 | `ato/adapters/base.py`、`codex.py`、`claude.py`、`agy.py` |

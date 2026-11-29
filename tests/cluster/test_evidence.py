@@ -99,13 +99,15 @@ class EvidenceTests(ClusterFixture, unittest.TestCase):
         self.assertEqual(acceptance["product_id"], "product-synthetic")
         self.assertEqual(acceptance["attachment_sha256"], sha256_bytes(args["evidence"].encode()))
 
-    def test_per_member_mcp_timeouts_preserved_and_missing_values_rejected(self):
+    def test_panel_legacy_value_is_optional_over_cluster(self):
         spec = self.spec()
         spec["reviewer"] = {"members": [{"id": "a", "agent": {"kind": "codex"}, "timeout_seconds": 60},
                                          {"id": "b", "agent": {"kind": "codex"}}]}
         args = {"node": "node-a", "repo": "repo", "spec": spec}
-        bad = self.call("validate", args, origin="mcp")
-        self.assertEqual(bad["error"]["code"], "MCP_REVIEWER_TIMEOUT_REQUIRED")
+        partial = self.call("validate", args, origin="mcp")
+        self.assertTrue(partial["ok"], partial)
+        self.assertNotIn("timeout_seconds", partial["data"]["reviewer"]["members"][1])
+        self.assertIsNone(partial["data"]["execution_deadline"])
         spec["reviewer"]["members"][1]["timeout_seconds"] = 75
         good = self.call("validate", args, origin="mcp")
         self.assertTrue(good["ok"], good)

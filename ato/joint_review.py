@@ -140,7 +140,7 @@ def panel_approval_valid(group: dict, cfg: dict) -> bool:
 
 
 def run_panel(task, spec, run_id, *, round_num, store, product_id,
-              previous_findings=None, stop_check=None, on_child=None, runner_override=None) -> ReviewResult:
+              previous_findings=None, stop_check=None, on_child=None, on_activity=None, runner_override=None) -> ReviewResult:
     from ato import host_git, product, review_package
     from ato.reviewer import run_review_turn
 
@@ -193,7 +193,7 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
             result = run_review_turn({**task, "reviewer": member}, spec, run_id, round_num=round_num,
                                      member_id=mid, resume_session_id=sessions.get(mid),
                                      previous_findings=previous_findings, stop_check=stopped,
-                                     on_child=on_child, runner_override=runner_override, store=store,
+                                     on_child=on_child, on_activity=on_activity, runner_override=runner_override, store=store,
                                      product_id=product_id, package=package, cross_review=cross_review,
                                      initial_receipts=initial_receipts, **phase)
         # Never accept an ACP receipt or ordinary approval after STOP/owner loss.
@@ -348,7 +348,7 @@ def member_summary(member: dict, *, include_assessments: bool = False) -> dict:
     verdict = member["verdict"]
     view = {"member_id": member["member_id"], "position": member["position"], "state": member["state"],
             "config_sha256": member["config_sha256"], "agent": member["config"]["agent"],
-            "timeout_seconds": member["config"]["timeout_seconds"], "error": member["error"],
+            "timeout_seconds": member["config"].get("timeout_seconds"), "error": member["error"],
             "verdict": verdict["verdict"] if verdict and member["state"] == "completed" else None,
             "reported_verdict": verdict["verdict"] if verdict else None,
             **(assessment_fields(verdict or {}) if include_assessments else {}),
@@ -413,8 +413,8 @@ def status(store, task: dict) -> dict:
     view.update(policy=cfg["policy"], execution="sequential", history_operation="ato_reviews",
                 config_matches=bool(group and group["config_sha256"] == digest(cfg)),
                 configured_members=[{"id": m["id"], "agent": m["agent"], "session_mode": m["session_mode"],
-                                     "timeout_seconds": m["timeout_seconds"],
-                                     "timeout_source": task.get("reviewer_sources", {}).get(m["id"], "unknown"),
+                                     "timeout_seconds": m.get("timeout_seconds"),
+                                     "timeout_source": task.get("reviewer_sources", {}).get(m["id"], "unknown" if "timeout_seconds" in m else None),
                                      "checklist_count": len(m["checklist"])} for m in cfg["members"]])
     if cfg.get("cross_review"):
         view["cross_review"] = True

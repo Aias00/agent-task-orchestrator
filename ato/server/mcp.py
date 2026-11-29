@@ -36,7 +36,7 @@ def create_server(service, principal):
     task_instructions = (
         " Submit a parent task with children, depends_on and max_parallel. Poll its final_acceptance. "
         "Address a child by task_id or select it on the parent with child_task_id. STOP addresses the parent. "
-        "Task input is stored for the next run. Parent receipt consumers can reconnect with the same consumer name. "
+        "Task input is stored before optional native Codex steering or next-run delivery. Parent receipt consumers can reconnect with the same consumer name. "
         "A receipt acknowledgment advances the cursor without resuming a task or accepting a product."
     )
     if "nodes" in getattr(service, "mcp_operations", MCP_OPERATIONS):
@@ -45,11 +45,10 @@ def create_server(service, principal):
             "integration_node_id, final_node_id and a fixed commit."
         )
     return Server("ato", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool,
-                  instructions="Set explicit worker and configured reviewer execution timeouts before validate/submit; panels require a timeout for every member. "
-                  "Validation previews effective settings and starts no worker. Inspect receipt timeout/source and poll status. "
+                  instructions="Validation previews effective settings and starts no worker. Poll status after submission. "
                   "Use worker_contract.commit_on_completion for explicitly authorized standalone branch commits. "
                   "Use ato_reviews pagination for complete panel/member evidence; a partial group is not approval. "
-                  "Worker file contents cannot change the outer execution deadline. Reconnect/rediscover tools after schema changes. "
+                  "Execution uses the Observer-only policy. Reconnect/rediscover tools after schema changes. "
                   "A submitted task is not a completed task. Human answers require human authority." + task_instructions)
 
 

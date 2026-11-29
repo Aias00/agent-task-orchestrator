@@ -8,8 +8,7 @@
   "reviewer": {
     "agent": {
       "kind": "codex"
-    },
-    "timeout_seconds": 600
+    }
   },
   "worker_contract": {
     "objective": "在两台配置节点执行菱形 DAG，汇合集成并独立验收全部示例文件。",
@@ -18,7 +17,6 @@
     "agent": {
       "kind": "codex"
     },
-    "timeout_seconds": 120,
     "permissions": {
       "network_access": false,
       "writable_roots": []
@@ -53,7 +51,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -87,7 +84,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -121,7 +117,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -156,7 +151,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -179,8 +173,7 @@
       "reviewer": {
         "agent": {
           "kind": "codex"
-        },
-        "timeout_seconds": 300
+        }
       },
       "child_key": "join",
       "execution_node_id": "worker-b"

@@ -32,11 +32,11 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
     def submit_workflow(self):
         return self.call("submit", {"repo": "demo", "spec": self.workflow_spec(), "request_id": "wf-submit"})
 
-    def test_schema_discovery_requires_all_timeouts_and_no_remote(self):
+    def test_schema_discovery_has_no_required_timeouts_or_remote_placement(self):
         shape = MCP_OPERATIONS["submit"][1]["properties"]["spec"]["oneOf"][1]
-        self.assertIn("timeout_seconds", shape["properties"]["worker_contract"]["required"])
+        self.assertNotIn("timeout_seconds", shape["properties"]["worker_contract"]["required"])
         child = shape["properties"]["children"]["items"]["properties"]
-        self.assertIn("timeout_seconds", child["worker_contract"]["required"])
+        self.assertNotIn("timeout_seconds", child["worker_contract"]["required"])
         self.assertNotIn("execution_node_id", child)
         self.assertEqual(OPERATIONS["accept"][0], "human")
         self.assertFalse(any(op.startswith("workflow_") for op in OPERATIONS))
@@ -49,7 +49,7 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         self.assertEqual(self.store.list_tasks(), [])
         self.launch.assert_not_called()
         self.driver.assert_not_called()
-        del raw["children"][0]["worker_contract"]["timeout_seconds"]
+        raw["children"][0]["worker_contract"]["timeout_seconds"] = -1
         result = self.call("submit", {"repo": "demo", "spec": raw, "request_id": "bad"})
         self.assertFalse(result["ok"])
         self.assertEqual(self.store.list_tasks(), [])
@@ -153,7 +153,7 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         self.assertEqual(result["error"]["code"], "PARENT_TASK_CONTROL")
         self.assertEqual(result["error"]["task_id"], identity)
         result = self.call("resume", {"task_id": child, "request_id": "override", "timeout_seconds": 60})
-        self.assertEqual(result["error"]["code"], "TASK_CONTROL_UNSUPPORTED")
+        self.assertIn(result["error"]["code"], {"NOT_RESUMABLE", "REQUEST_UNRESOLVED"})
         config = deepcopy(self.raw_config)
         config["principals"]["reader"]["repositories"] = ["demo"]
         self.config_file.write_text(json.dumps(config))

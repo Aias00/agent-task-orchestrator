@@ -91,23 +91,20 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             result = await session.call_tool("ato_reviews", {"task_id": tid, "limit": 2})
             self.assertFalse(result.is_error)
 
-    async def test_nested_discovery_and_raw_timeout_policy_match_http_and_stdio(self):
+    async def test_nested_discovery_and_observer_only_policy_match_http_and_stdio(self):
         before = self.store.list_tasks()
         async with self.sdk() as http, self.stdio_sdk() as stdio:
             for session in (http, stdio):
                 listing = {tool.name: tool for tool in (await session.list_tools()).tools}
                 for operation in ("validate", "submit"):
                     self.assertEqual(listing["ato_" + operation].input_schema, MCP_OPERATIONS[operation][1])
-                for field, code, values in (
-                        ("worker_contract", "MCP_WORKER_TIMEOUT_REQUIRED", (None, True, 0, 4, 7201, "120", 120.0)),
-                        ("reviewer", "MCP_REVIEWER_TIMEOUT_REQUIRED", (None, False, 0, 4, 3601, "300", 300.0))):
-                    for value in ("missing", *values):
+                for field in ("worker_contract", "reviewer"):
+                    for value in (None, True, -1, "120", 120.0):
                         raw = self.spec()
                         if field == "reviewer":
                             raw[field] = {"agent": {"kind": "codex"}}
                         raw[field].pop("timeout_seconds", None)
-                        if value != "missing":
-                            raw[field]["timeout_seconds"] = value
+                        raw[field]["timeout_seconds"] = value
                         for operation in ("validate", "submit"):
                             args = {"repo": "demo", "spec": raw}
                             if operation == "submit":
@@ -115,7 +112,7 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                             reply = await session.call_tool("ato_" + operation, args)
                             self.assertTrue(reply.is_error, reply)
                             result = reply.structured_content
-                            self.assertEqual(result["error"]["code"], code)
+                            self.assertEqual(result["error"]["code"], "INVALID_SPEC")
                             self.assertEqual(json.loads(reply.content[0].text), result)
                             self.assertEqual(result, self.call(operation, args, origin="mcp"))
             self.assertEqual(self.store.list_tasks(), before)
@@ -130,6 +127,7 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(previews[0]["ok"], previews)
                 self.assertEqual(previews[0]["data"]["timeout_seconds"], 120)
                 self.assertEqual(previews[0]["data"]["timeout_source"], "spec")
+                self.assertIsNone(previews[0]["data"]["execution_deadline"])
                 self.assertEqual(previews[0]["data"]["worker_kind"], "codex")
                 self.assertEqual(previews[0]["data"]["sandbox"], "workspace-write")
                 if reviewer:
@@ -138,11 +136,14 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(str(self.root), json.dumps(previews))
             # An earlier rejection did not reserve the key; normal stdio admission
             # now succeeds, and HTTP returns the identical historical receipt.
-            args = {"repo": "demo", "spec": self.spec(), "request_id": "invalid-shared-key"}
+            raw = self.spec()
+            del raw["worker_contract"]["timeout_seconds"]
+            raw["reviewer"] = {"agent": {"kind": "codex"}}
+            args = {"repo": "demo", "spec": raw, "request_id": "invalid-shared-key"}
             submitted = (await stdio.call_tool("ato_submit", args)).structured_content
             self.assertTrue(submitted["ok"], submitted)
-            self.assertEqual(submitted["data"]["execution"]["timeout_seconds"], 120)
-            self.assertEqual(submitted["data"]["execution"]["timeout_source"], "spec")
+            self.assertIsNone(submitted["data"]["execution"]["timeout_seconds"])
+            self.assertIsNone(submitted["data"]["execution"]["execution_deadline"])
             self.assertEqual((await http.call_tool("ato_submit", args)).structured_content, submitted)
             self.assertEqual(len(self.store.list_tasks()), len(before) + 1)
 
@@ -153,8 +154,8 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
         args = {"repo": "demo", "spec": raw}
         validation = await self.client.post("/api/v1/validate", json=args)
         self.assertEqual(validation.status_code, 200)
-        self.assertEqual(validation.json()["data"]["timeout_seconds"], 600)
-        self.assertEqual(validation.json()["data"]["reviewer_timeout_seconds"], 300)
+        self.assertIsNone(validation.json()["data"]["timeout_seconds"])
+        self.assertNotIn("reviewer_timeout_seconds", validation.json()["data"])
         complete = await self.client.post("/api/v1/tasks", json=args, headers={"Idempotency-Key": "legacy-ok"})
         self.assertEqual(complete.status_code, 202)
         with patch("ato.executor.submit_normalized", side_effect=RuntimeError("private fixture error")):
@@ -172,8 +173,6 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                     changed["spec"]["worker_contract"]["timeout_seconds"] = 600
                     conflict = await session.call_tool("ato_submit", {**changed, "request_id": key})
                     self.assertEqual(conflict.structured_content["error"]["code"], "IDEMPOTENCY_CONFLICT")
-                rejected = await session.call_tool("ato_submit", {**args, "request_id": "new-omission"})
-                self.assertEqual(rejected.structured_content["error"]["code"], "MCP_WORKER_TIMEOUT_REQUIRED")
         with self.service.journal.connection() as con:
             self.assertEqual([tuple(row) for row in con.execute("SELECT * FROM requests ORDER BY key_hash")], before)
         self.spawn.assert_called_once()
@@ -299,8 +298,9 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.spawn.call_count, 2)
             fresh = await call(bot, "status", task_id=task_id)
             self.assertEqual(fresh["spec_sha256"], status["spec_sha256"])
-            self.assertEqual(fresh["execution"]["timeout_source"], "resume_override")
-            self.assertEqual(fresh["execution"]["timeout_seconds"], examples["resume"]["timeout_seconds"])
+            self.assertIsNone(fresh["execution"]["timeout_source"])
+            self.assertEqual(fresh["execution"]["execution_policy"], "observer_only")
+            self.assertIsNone(fresh["execution"]["execution_deadline"])
 
     async def test_sdk_principal_isolation_and_separate_human_authority(self):
         own, other = self.task(), self.task("other")

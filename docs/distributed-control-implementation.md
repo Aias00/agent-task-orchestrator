@@ -1,5 +1,7 @@
 # 跨设备 worker 与分布式主控首版实现交付
 
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+
 **Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
 
 后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。

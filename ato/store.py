@@ -438,10 +438,16 @@ class Store:
     def create_run(self, task_id: str, kind: str, *, timeout_seconds: int | None = None,
                    timeout_source: str | None = None, expected_revision: int | None = None,
                    owner: tuple[int, str] | None = None) -> dict:
+        from ato import runtime_control, runtime_failure, runtime_live, task_material
+
         run_id = new_id("run")
         now = time.time()
         def op():
             with self.tx(write=True, admission=kind == "host_finalize") as con:
+                if kind == "resume" and expected_revision is not None:
+                    runtime_control.require_admission(con)
+                require(runtime_failure.pending(con, task_id) is None, "EXECUTION_UNKNOWN", task_id)
+                require(not runtime_live.unknown(con, task_id), "INPUT_DELIVERY_UNKNOWN", task_id)
                 if expected_revision is not None:
                     task = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     require(task is not None and task["revision"] == expected_revision, "BUSY", task_id)
@@ -475,6 +481,8 @@ class Store:
                     state = "stop_requested = 0, status = 'queued', reason = NULL,"
                 elif kind == "recheck" and owner:
                     state = "stop_requested = 0, status = 'running', reason = NULL, next_step = NULL, stage_json = NULL,"
+                    task_material._event(con, task_id, "runtime_run_owner", runtime_control.identity(
+                        "executor", SCHEMA_VERSION, pid=owner[0], birth=owner[1]), run_id)
                 con.execute(f"UPDATE tasks SET {state} active_run_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
                             (run_id, now, task_id))
                 return dict(row)
@@ -632,6 +640,11 @@ class Store:
             FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED} LIMIT 1""", (task_id, task_id)).fetchone()
         if pending:
             blocker = "ACPX_DELIVERY_UNKNOWN" if pending["unknown_delivery"] else "CLEANUP_BLOCKED"
+        from ato import runtime_failure, runtime_live
+        if not blocker and runtime_failure.pending(con, task_id):
+            blocker = "EXECUTION_UNKNOWN"
+        if not blocker and runtime_live.unknown(con, task_id):
+            blocker = "INPUT_DELIVERY_UNKNOWN"
         state, reason = ("blocked", blocker) if blocker else ("stopped", "STOPPED")
         now = time.time()
         # An external cleanup failure may leave the run alive so STOP can retry it.
@@ -675,7 +688,7 @@ class Store:
 
     def settle_owned_run(self, task_id: str, run_id: str, *, reason: str | None,
                          product: dict | None, next_step: str | None, stage: dict | None = None,
-                         worker_timeout: dict | None = None, expected_revision: int | None = None,
+                         expected_revision: int | None = None,
                          acpx: bool = False, notice: dict | None = None,
                          status: str | None = None, outcome: str | None = None,
                          host_pending: bool = False) -> bool:
@@ -752,10 +765,6 @@ class Store:
                              json.dumps(final_stage) if final_stage is not None else None, now, task_id))
                 con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
                             (final_outcome or final_state, final_reason, now, run_id))
-                if worker_timeout is not None:
-                    con.execute("""UPDATE runs SET worker_timed_out = 1, timeout_seconds = ?, timeout_source = ?
-                                   WHERE id = ?""",
-                                (worker_timeout["timeout_seconds"], worker_timeout["timeout_source"], run_id))
                 if final_notice is not None:
                     self._insert_notification(con, **final_notice)
                 return True
@@ -928,17 +937,21 @@ class Store:
             self._insert_notification(con, **notice)
 
     def _transition_running(self, task_id: str, run_id: str, pid: int,
-                            pid_identity: str | None, *, launching_only: bool,
-                            match_owner: bool = False) -> bool:
+                            pid_identity: str | None, *, launching_only: bool) -> bool:
+        from ato import runtime_control, task_material
+
         def op():
-            with self.tx(write=True) as con:
+            with self.tx(write=True, admission=not launching_only) as con:
+                if not launching_only and (not pid_identity or con.execute("""SELECT 1 FROM events
+                      WHERE task_id=? AND run_id=? AND kind='runtime_run_owner' LIMIT 1""",
+                      (task_id, run_id)).fetchone()):
+                    return False
                 phase = "phase = 'launching'" if launching_only else "phase != 'settled'"
                 status = "AND status = 'queued'" if launching_only else ""
                 owner = ""
                 params = (pid, pid_identity, run_id, task_id, task_id, run_id)
-                if match_owner:
-                    # An ACP dispatch is bound to the controller that owns the run.
-                    owner = "AND (phase = 'launching' OR (pid = ? AND (pid_identity IS NULL OR pid_identity = ?)))"
+                if not launching_only:
+                    owner = "AND (phase = 'launching' OR (pid = ? AND pid_identity = ?))"
                     params += (pid, pid_identity)
                 cur = con.execute(
                     f"""UPDATE runs SET phase = 'running', pid = ?, pid_identity = ?
@@ -949,6 +962,9 @@ class Store:
                 )
                 if cur.rowcount != 1:
                     return False
+                if not launching_only:
+                    task_material._event(con, task_id, "runtime_run_owner", runtime_control.identity(
+                        "executor", SCHEMA_VERSION, pid=pid, birth=pid_identity), run_id)
                 con.execute(
                     """UPDATE tasks SET status = 'running', reason = NULL,
                        revision = revision + 1, updated_at = ? WHERE id = ?""",
@@ -960,10 +976,8 @@ class Store:
     def mark_run_running(self, task_id: str, run_id: str, pid: int, pid_identity: str | None) -> bool:
         return self._transition_running(task_id, run_id, pid, pid_identity, launching_only=True)
 
-    def claim_run_execution(self, task_id: str, run_id: str, pid: int, pid_identity: str | None,
-                            *, match_owner: bool = False) -> bool:
-        return self._transition_running(task_id, run_id, pid, pid_identity,
-                                        launching_only=False, match_owner=match_owner)
+    def claim_run_execution(self, task_id: str, run_id: str, pid: int, pid_identity: str | None) -> bool:
+        return self._transition_running(task_id, run_id, pid, pid_identity, launching_only=False)
 
     def update_run(self, run_id: str, **fields) -> dict:
         allowed = {"phase", "pid", "pid_identity", "child_pid", "child_pid_identity", "outcome", "error_code", "settled_at"}
@@ -1534,10 +1548,11 @@ class Store:
                 return {r["state"]: r["n"] for r in rows}
         return _retry(op)
 
-    def append_event(self, task_id: str, kind: str, detail: dict, *, run_id: str | None = None) -> None:
+    def append_event(self, task_id: str, kind: str, detail: dict, *, run_id: str | None = None,
+                     durable: bool = False) -> None:
         now = time.time()
         def op():
-            with self.tx(write=True) as con:
+            with self.tx(write=True, admission=durable) as con:
                 con.execute(
                     "INSERT INTO events(task_id, run_id, kind, detail_json, created_at) VALUES (?, ?, ?, ?, ?)",
                     (task_id, run_id, kind, json.dumps(detail, ensure_ascii=False), now),

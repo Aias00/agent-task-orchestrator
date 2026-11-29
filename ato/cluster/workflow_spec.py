@@ -1,6 +1,6 @@
 """Cluster placement and remote normalization, without controller filesystem access."""
 from copy import deepcopy
-from ato.spec import COMMIT_RE, ID_TOKEN, require
+from ato.spec import COMMIT_RE, EXECUTION_POLICY, ID_TOKEN, require
 from ato.workflows.spec import normalize
 
 
@@ -36,6 +36,9 @@ def local_document(node, alias, raw):
 def worker_capability(spec, facts):
     from ato.cluster.node import require_node_adapter
     contract = spec['worker_contract']
+    if contract['agent'].get('transport') == 'app_server':
+        native = facts.get('codex_app_server') or {}
+        require(native.get('declared') is True and native.get('installed') is True, 'UNSUPPORTED_CAPABILITY')
     if contract['agent']['kind'] == 'dsh':
         from ato.adapters.dsh import DSH_VERSION, require_worker
 
@@ -64,6 +67,8 @@ def freeze(service, principal, alias, raw):
     require(all(service.allowed(principal,n,alias) for n in selected),'NOT_FOUND')
     service.store.ready()
     replies = {n:service.client.call(n,'workflow_validate',{'repo':alias,'spec':raw}) for n in selected}
+    require(all((r["capabilities"].get("runtime") or {}).get("execution_policy") == EXECUTION_POLICY["execution_policy"]
+                for r in replies.values()), "RUNTIME_HANDOVER_INCOMPATIBLE")
     doc = deepcopy(replies[raw['final_node_id']]['document'])
     doc.update(repo_root=alias,repo_key=alias,repo_alias=alias,
                integration_node_id=raw['integration_node_id'],final_node_id=raw['final_node_id'],

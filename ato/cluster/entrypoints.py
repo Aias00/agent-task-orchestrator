@@ -6,7 +6,7 @@ import fcntl
 import os
 import threading
 
-from ato import config
+from ato import config, observer
 from ato.cluster.config import ClusterConfig, NodeConfig
 from ato.cluster.node import NodeService
 from ato.cluster.scheduler import Scheduler
@@ -85,6 +85,10 @@ def run(args):
             except BlockingIOError:
                 raise TaskError("BUSY") from None
             service = NodeService(cfg)
+            try:
+                observer.start_daemon(service.local.db_file, child_env=cfg.worker_environment())
+            except OSError:
+                pass  # Status exposes Observer availability independently of node service.
             listener(node_app(service), args)
         return None
     cfg = ClusterConfig.load(args.config)

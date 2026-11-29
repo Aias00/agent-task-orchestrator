@@ -20,10 +20,10 @@ both `repo` fields. A standalone task uses the existing single-worker spec.
 - Give each of the 1–64 children a unique `child_key`, lists of sibling keys in
   `depends_on`, a `worker_contract`, and optionally a `reviewer`. The graph
   must be acyclic. `max_parallel` is an integer from 1 through 16.
-- Set `timeout_seconds` explicitly on the parent and all child contracts
-  (5–7200 seconds), and on each configured reviewer or panel member (5–3600).
-  The parent timeout bounds each final command check. A reviewer uses its own
-  deadline. The DAG has no shared wall-clock deadline.
+- Parents, children and final verification use the same execution policy.
+  Omit timeouts from worker and reviewer contracts. Each command remains
+  independently witnessed and STOP can interrupt the run.
+  [Observer execution policy](observer-execution-policy.md)
 - Child authorization text equals the parent's. The parent objective and scope
   are included in each child contract. Children inherit bounded sandbox and
   network permissions. Parent and child specs reject extra writable roots.

@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import time
 
-from ato import joint_review, worktree
+from ato import joint_review, runtime_recovery, worktree
 from ato.spec import TaskError, canonical_json, require
 from ato.workflows.backend import LocalBackend
 from ato.workflows import collaboration
@@ -32,6 +32,7 @@ class FencedBackend(LocalBackend):
         def authorize():
             with self.pg.authority.tx() as con:
                 current = self.pg.fence(con, self.control, stop_ok=False)
+                self.pg.authority.require_admission(con)
                 require(current['state']['nodes'][name]['generation'] == workflow['state']['nodes'][name]['generation'],
                         'STALE_REQUEST')
         super().launch(workflow, name, run, on_prepared=authorize)
@@ -133,23 +134,25 @@ def call(node, operation, args):
                 bundle, _ = expected_bundle(wf,name,payload['source'])
                 site = placement(wf,name,integration=payload['source'] != '__integration__')
             require(site == node.config.node_id,'NOT_FOUND')
+            if operation in {'workflow_integrate','workflow_submit','workflow_resume'}:
+                node.authority.require_admission(con)
             if operation in {'workflow_integrate','workflow_submit','workflow_resume','workflow_bundle_receive','workflow_bundle_publish'}:
                 require(con.execute('SELECT 1 FROM ato_cluster.workflow_slots WHERE workflow_id=%s AND name=%s AND node_id=%s',
                                     (wf['id'],name,site)).fetchone(),'NODE_CAPACITY')
             owner = policy['principals'].get(wf['owner'],{})
             require('control' in owner.get('scopes',[]) and wf['spec']['repo_alias'] in owner.get('grants',{}).get(site,[]),'FORBIDDEN')
             require(wf['state']['nodes'][name]['task_id'] == task_id, 'BINDING_CHANGED')
-            if operation in {'workflow_answer', 'workflow_resolve'}:
+            if operation in {'workflow_answer', 'workflow_resolve', 'workflow_recover'}:
                 command = con.execute(
                     'SELECT * FROM ato_cluster.workflow_commands WHERE id=%s AND workflow_id=%s',
                     (payload['command_id'], wf['id'])).fetchone()
                 control = operation.removeprefix('workflow_')
                 require(command and command['state'] == 'executing' and command['operation'] == control, 'FORBIDDEN')
                 actor = policy['principals'].get(command['principal'], {})
-                scope = 'human' if control == 'answer' else 'control'
+                scope = 'human' if control in {'answer', 'recover'} else 'control'
                 require(scope in actor.get('scopes', []) and wf['spec']['repo_alias'] in actor.get('grants', {}).get(site, [])
-                        and (control == 'answer' or command['principal'] == wf['owner']), 'FORBIDDEN')
-                command_args = command['arguments']
+                        and (scope == 'human' or command['principal'] == wf['owner']), 'FORBIDDEN')
+                command_args = {**command['arguments'], 'actor': command['principal']}
                 current = wf['state']['nodes'][name]
                 require(command_args['node_id'] == name and command_args['_control_epoch'] == wf['control_epoch']
                         and command_args['_generation'] == current['generation'] and command_args['_run_id'] == current['run_id']
@@ -196,6 +199,18 @@ def _effect(node, pg, operation, control, wf, name, payload, *, read_only, bundl
             # No run may start until the input manifest is committed in shared authority.
             return {'state':'absent'}
         return joint_review.public(backend.query(view, name), view["spec"])
+    if operation == 'workflow_sync_input':
+        require(set(payload) == {"run_id", "generation"}, "USAGE")
+        with node.authority.tx() as con:
+            current = pg.fence(con, control, stop_ok=False)
+            live = current["state"]["nodes"][name]
+            require(placement(current, name) == site and live["run_id"] == payload["run_id"]
+                    and live["generation"] == payload["generation"] and live["task_id"] == task_id, "STALE_REQUEST")
+            backend.sync_live(local_view(node, current), name, authority={
+                "kind": "cluster_parent", "epoch": control["fence"],
+                "control_epoch": current["control_epoch"], "node_id": site,
+            })
+        return {"stored": True}
     if operation == 'workflow_stop':
         backend.stop(task_id)
         return {'stopped':True}
@@ -205,6 +220,11 @@ def _effect(node, pg, operation, control, wf, name, payload, *, read_only, bundl
         evidence = execution_evidence(Engine(node.local, backend=backend, store=journal),
                                       view, name, payload['operation'], payload['arguments'])
         return joint_review.public(evidence, view['spec'])
+    if operation == 'workflow_recover':
+        with node.authority.tx() as con:
+            pg.fence(con, control)
+            return runtime_recovery.record(node.local, task_id, cluster_host=True,
+                **{key: command[key] for key in ("run_id", "recovery_token", "evidence_sha256", "actor")})
     if operation == 'workflow_answer':
         from ato.workflows.engine import Engine
         return Engine(node.local, backend=backend, store=journal).record_answer(
