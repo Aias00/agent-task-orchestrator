@@ -16,7 +16,9 @@ from ato.workflows.spec import FINAL, digest
 from ato.task_identity import current_parent, new_parent_id, require_parent
 
 
-ACTIVE = "status NOT IN ('completed', 'stopped', 'blocked', 'waiting_input') OR stop_requested = 1"
+ACTIVE = """(status NOT IN ('completed', 'stopped', 'blocked', 'waiting_input')
+             OR (stop_requested = 1 AND status != 'stopped'))
+            AND COALESCE(json_extract(state_json, '$.cluster_mirror'), 0) = 0"""
 
 
 def stable_task_id(workflow_id: str, node: str) -> str:
@@ -32,13 +34,13 @@ class WorkflowStore:
         if self.path.exists():
             with self.connection(write=False) as con:
                 self.version = con.execute("PRAGMA user_version").fetchone()[0]
-            require(self.version == 2 or (not readonly and self.version == 0), "UNSUPPORTED_VERSION")
+            require(self.version in (2, 3) or (not readonly and self.version == 0), "UNSUPPORTED_VERSION")
         if readonly:
             return
         config.ensure_private_dir(self.locks)
-        if self.version == 2:
+        if self.version == 3:
             return
-        self.version = 2
+        self.version = 3
         # Changing journal mode cannot run inside the DDL transaction. Serialize initializers
         # across both operations and recheck the version after acquiring the lock.
         with (self.locks / "schema.lock").open("a+") as lock:
@@ -48,23 +50,27 @@ class WorkflowStore:
             os.chmod(self.path, 0o600)
             with self.connection(write=True) as con:
                 version = con.execute("PRAGMA user_version").fetchone()[0]
-                require(version in (0, 2), "UNSUPPORTED_VERSION")
-                if version == 2:
+                require(version in (0, 2, 3), "UNSUPPORTED_VERSION")
+                if version == 3:
                     return
-                con.execute("PRAGMA journal_mode=WAL")
+                if version == 0:
+                    con.execute("PRAGMA journal_mode=WAL")
                 con.execute("BEGIN IMMEDIATE")
-                con.execute("""CREATE TABLE workflows (
-                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL,
-                    request_digest TEXT NOT NULL, spec_json TEXT NOT NULL, spec_digest TEXT NOT NULL,
-                    state_json TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
-                    control_epoch INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL, updated_at REAL NOT NULL, status TEXT NOT NULL,
-                    UNIQUE(owner, request_key))""")
-                con.execute("CREATE INDEX workflows_status ON workflows(status, stop_requested, created_at)")
-                con.execute(f"CREATE INDEX workflows_active ON workflows(created_at) WHERE {ACTIVE}")
-                con.execute("CREATE TABLE workflow_tasks(task_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL)")
-                con.execute("CREATE INDEX workflow_tasks_workflow ON workflow_tasks(workflow_id)")
-                con.execute("PRAGMA user_version=2")
+                if version == 0:
+                    con.execute("""CREATE TABLE workflows (
+                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL,
+                        request_digest TEXT NOT NULL, spec_json TEXT NOT NULL, spec_digest TEXT NOT NULL,
+                        state_json TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
+                        control_epoch INTEGER NOT NULL DEFAULT 0,
+                        created_at REAL NOT NULL, updated_at REAL NOT NULL, status TEXT NOT NULL,
+                        UNIQUE(owner, request_key))""")
+                    con.execute("CREATE INDEX workflows_status ON workflows(status, stop_requested, created_at)")
+                    con.execute("CREATE TABLE workflow_tasks(task_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL)")
+                    con.execute("CREATE INDEX workflow_tasks_workflow ON workflow_tasks(workflow_id)")
+                else:
+                    con.execute("DROP INDEX IF EXISTS workflows_active")
+                con.execute(f"CREATE INDEX workflows_active ON workflows(created_at DESC, id) WHERE {ACTIVE}")
+                con.execute("PRAGMA user_version=3")
                 con.commit()
 
     @contextmanager
@@ -189,12 +195,20 @@ class WorkflowStore:
             require(row is not None, "NOT_FOUND")
             return bool(row[0])
 
-    def list_active(self, limit=100, offset=0):
+    def list_active(self, limit=100, offset=0, *, before=None):
         """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
+        if self.version == 0:
+            return []
+        where = f"id LIKE 'task-%' AND ({ACTIVE})"
+        params = []
+        if before is not None:
+            stamp, identity = before
+            where += " AND (created_at < ? OR (created_at = ? AND id > ?))"
+            params.extend((stamp, stamp, identity))
         with self.tx(write=False) as con:
-            rows = con.execute(f"SELECT id, status, stop_requested, json_extract(state_json, '$.cluster_mirror') AS cluster_mirror FROM workflows WHERE id LIKE 'task-%' AND ({ACTIVE}) "
-                               "ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
-                               (limit, offset)).fetchall()
+            rows = con.execute(f"""SELECT id, status, stop_requested, created_at,
+                json_extract(state_json, '$.cluster_mirror') AS cluster_mirror FROM workflows WHERE {where}
+                ORDER BY created_at DESC, id LIMIT ? OFFSET ?""", (*params, limit, offset)).fetchall()
         return [dict(row) for row in rows]
 
     def list(self, *, limit=100, offset=0):

@@ -1,16 +1,20 @@
 """Authorization, schemas and routing for workflows; all effects are synthetic."""
 from copy import deepcopy
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from threading import Event, Thread
 
+from ato import worktree
 from ato.server.config import ServerConfig
 from ato.server.http import openapi
 from ato.server.service import MCP_OPERATIONS, OPERATIONS, Service
+from ato.workflows import products
 from ato.workflows.engine import Engine
 from ato.workflows.spec import digest
+from ato.workflows.store import stable_task_id
 from server_fixtures import ServerFixture
 from test_workflows import specification
 
@@ -189,8 +193,13 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         engine.store.stop(identity, False)
         row = engine.store.get(identity)
         node = row["state"]["nodes"]["a"]
-        node.update(state="awaiting_acceptance", manifest={"base_commit": row["spec"]["base_commit"]},
-                    run_id=args["run_id"], artifact={"product_id": pid, "run_id": args["run_id"]})
+        node["manifest"] = {"base_commit": row["spec"]["base_commit"]}
+        engine.backend.prepare(row, "a")
+        args["run_id"] = self.store.create_run(node["task_id"], "initial")["id"]
+        self.store.update_run(args["run_id"], phase="settled", outcome="completed")
+        self.store.update_task(node["task_id"], status="completed", product={"product_id": pid})
+        node.update(state="awaiting_acceptance", run_id=args["run_id"],
+                    artifact={"product_id": pid, "run_id": args["run_id"]})
         row["state"]["status"] = "waiting_input"
         engine.store.save(row)
         args["input_sha256"] = digest(node["manifest"])
@@ -214,9 +223,11 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         def resolve():
             return self.call("resolve", args)
         self.assertEqual(resolve()["error"]["code"], "NOT_RESUMABLE")
-        repo = self.repos["demo"]
         node = row["state"]["nodes"]["a"]
-        node.update(state="integration_conflict", manifest={"integration": {"worktree_path": str(repo)},
+        integration = products.binding(row["spec"], stable_task_id(identity, "input/a/0"), head)
+        products.ensure_worktree(integration)
+        repo = Path(integration["worktree_path"])
+        node.update(state="integration_conflict", manifest={"integration": integration,
                     "conflict": {"previous_head": head, "commit": head}})
         row["state"]["status"] = "blocked"
         engine.store.save(row)
@@ -227,7 +238,7 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         dirty.write_text("unresolved")
         self.assertEqual(resolve()["error"]["code"], "INVALID_EVIDENCE")
         dirty.unlink()
-        merge_head = repo / ".git" / "MERGE_HEAD"
+        merge_head = Path(worktree.git_text(repo, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
         merge_head.write_text(head + "\n")
         self.assertEqual(resolve()["error"]["code"], "INVALID_EVIDENCE")
         merge_head.unlink()
@@ -275,6 +286,10 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
     def test_lease_collision_precedes_journal_and_brief_contention_succeeds(self):
         identity = self.submit_workflow()["data"]["task_id"]
         engine = Engine(self.store)
+        row = engine.store.get(identity)
+        row["state"]["status"] = "blocked"
+        row["state"]["nodes"]["a"]["state"] = "blocked"
+        engine.store.save(row)
         args = {"task_id": identity, "request_id": "contended"}
         with engine.store.lease(identity), patch("ato.workflows.engine.CONTROL_TIMEOUT", .05):
             result = self.call("resume", args)

@@ -6,15 +6,45 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ato import config, executor, observer, watchdog
 from ato.adapters.base import WorkerResult
+from ato.spec import TaskError
 from ato.store import Store
 from test_core_and_store import init_repo, make_spec
 
 
 class ObserverAndWatchdogTests(unittest.TestCase):
+    def test_child_tasks_are_excluded_before_sampling(self):
+        store = Mock()
+        store.list_tasks.return_value = [{"id": "child", "origin_kind": "child_task"},
+                                         {"id": "retired", "origin_kind": "workflow"}]
+        sampler = watchdog.Sampler(store)
+        with patch("ato.watchdog.subprocess.Popen") as spawn:
+            sampler._start_next(10.0)
+        self.assertIsNone(sampler.job)
+        spawn.assert_not_called()
+
+    def test_one_parent_observation_error_does_not_block_next_notice(self):
+        store = Mock()
+        store.pending_notifications.return_value = [
+            {"id": "bad", "task_id": "final", "kind": "parent_task_completion",
+             "dedupe_key": "task-completed:parent:commit", "target_session": "synthetic", "body": "parent"},
+            {"id": "good", "task_id": "standalone", "kind": "completion",
+             "dedupe_key": "standalone", "target_session": "synthetic", "body": "standalone"},
+        ]
+        store.get_task.side_effect = [{"origin_kind": "child_task", "repo_root": "/synthetic"},
+                                      {"origin_kind": "codex", "repo_root": "/synthetic"}]
+        wf = {"id": "parent", "stop_requested": False, "state": {"product": {"commit": "commit"}}}
+        sender = Mock(return_value=(True, "receipt", None))
+        with patch("ato.config.load_settings", return_value={}), patch("ato.config.is_repo_muted", return_value=False), patch(
+                "ato.workflows.store.membership", return_value=wf), patch("ato.workflows.engine.Engine") as engine:
+            engine.return_value.status.side_effect = TaskError("BUSY")
+            result = observer.dispatch_pending(store, sender=sender)
+        self.assertEqual(result["sent"], 1)
+        store.update_notification.assert_called_once_with("good", state="sent", receipt_id="receipt", error=None)
+
     def test_watchdog_reduce_sample_alerts_diff_error_and_baseline(self):
         base_sample = {
             "task_id": "task-" + "a" * 32,

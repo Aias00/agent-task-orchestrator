@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+from types import MappingProxyType
 from urllib.parse import urlsplit
 
 from ato.server.config import Principal, ServerConfig, _NAME, _TOKEN_ENV, boundary, token_secret
@@ -39,6 +40,14 @@ def database(raw):
             "INVALID_SERVER_CONFIG")
     require(bool(os.environ.get(env)), "INVALID_SERVER_CONFIG")
     return os.environ[env], env
+
+
+def immutable(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: immutable(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(immutable(item) for item in value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -114,10 +123,10 @@ class ClusterConfig(ServerConfig):
             lease = raw.get("lease_seconds", 60)
             require(type(lease) is int and 30 <= lease <= 300, "INVALID_SERVER_CONFIG")
             policy = {"nodes": node_policy, "principals": policy_principals}
-            return cls(repositories={r: r for n in nodes.values() for r in n["repositories"]},
-                       principals=principals, token_hashes=hashes, token_envs=frozenset(envs),
+            return cls(repositories=immutable({r: r for n in nodes.values() for r in n["repositories"]}),
+                       principals=immutable(principals), token_hashes=immutable(hashes), token_envs=frozenset(envs),
                        allowed_hosts=hosts, allowed_origins=origins, max_body_bytes=limit, stdio_principal=local,
-                       cluster_id=cluster_id, dsn=dsn, nodes=nodes, grants=grants, policy=policy,
+                       cluster_id=cluster_id, dsn=dsn, nodes=immutable(nodes), grants=immutable(grants), policy=immutable(policy),
                        policy_sha256=hashlib.sha256(canonical_json(policy)).hexdigest(), lease_seconds=lease)
         except (KeyError, TypeError, ValueError, OSError):
             raise TaskError("INVALID_SERVER_CONFIG") from None
@@ -134,7 +143,8 @@ class NodeConfig(ServerConfig):
     def load(cls, path):
         try:
             raw = strict_json(read_regular_file(path, limit=65536)[1])
-            require(set(raw) == {"cluster_id", "node_id", "dsn_env", "token_env", "repositories", "capacity", "allowed_hosts"},
+            required = {"cluster_id", "node_id", "dsn_env", "token_env", "repositories", "capacity", "allowed_hosts"}
+            require(required <= raw.keys() <= required | {"max_body_bytes", "allowed_origins"},
                     "INVALID_SERVER_CONFIG")
             cluster_id, node_id = name(raw["cluster_id"]), name(raw["node_id"])
             dsn, dsn_env = database(raw)
@@ -149,8 +159,8 @@ class NodeConfig(ServerConfig):
             require(type(capacity) is int and 1 <= capacity <= 1024, "INVALID_SERVER_CONFIG")
             hosts, origins, limit = boundary(raw)
             principal = Principal("controller", frozenset(repos), frozenset({"read", "control"}))
-            return cls(repositories=repos, principals={"controller": principal},
-                       token_hashes={"controller": hashlib.sha256(token.encode()).digest()},
+            return cls(repositories=immutable(repos), principals=immutable({"controller": principal}),
+                       token_hashes=immutable({"controller": hashlib.sha256(token.encode()).digest()}),
                        token_envs=frozenset({dsn_env, raw["token_env"]}), allowed_hosts=hosts,
                        allowed_origins=origins, max_body_bytes=limit, cluster_id=cluster_id,
                        node_id=node_id, dsn=dsn, capacity=capacity)

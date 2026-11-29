@@ -1,5 +1,5 @@
 """Durable node command receipts, a pinned instance identity and per-task OS locks."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import json
 from pathlib import Path
@@ -13,6 +13,8 @@ class NodeJournal:
     def __init__(self, directory):
         self.directory = config.ensure_private_dir(Path(directory))
         self.path = self.directory / "node-journal.db"
+        with closing(sqlite3.connect(self.path, timeout=10)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
         with self.tx() as con:
             version = con.execute("PRAGMA user_version").fetchone()[0]
             require(version in (0, 1), "CLUSTER_SCHEMA_MISMATCH")
@@ -36,13 +38,14 @@ class NodeJournal:
             con.execute("UPDATE identity SET cluster_id=?,node_id=? WHERE id=1", (cluster_id, node_id))
 
     @contextmanager
-    def tx(self):
-        con = sqlite3.connect(self.path, timeout=10)
+    def tx(self, *, write=True):
+        con = sqlite3.connect(self.path.absolute().as_uri() + ("?mode=rw" if write else "?mode=ro"),
+                              uri=True, timeout=10)
         con.row_factory = sqlite3.Row
         try:
-            con.execute("PRAGMA journal_mode=WAL")
-            con.execute("PRAGMA synchronous=FULL")
-            con.execute("BEGIN IMMEDIATE")
+            if write:
+                con.execute("PRAGMA synchronous=FULL")
+            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
             con.commit()
         finally:
@@ -64,7 +67,7 @@ class NodeJournal:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
     def get(self, command):
-        with self.tx() as con:
+        with self.tx(write=False) as con:
             row = con.execute("SELECT * FROM commands WHERE id=?", (command["command_id"],)).fetchone()
             if row is None:
                 return None

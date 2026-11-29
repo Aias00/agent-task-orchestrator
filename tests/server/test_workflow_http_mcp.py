@@ -9,6 +9,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from ato.server.http import create_app
 from ato.server.service import MCP_OPERATIONS
+from ato.spec import new_id, result_envelope
 from server_fixtures import BOT_TOKEN, HUMAN_TOKEN, ServerFixture
 from test_http_mcp import lifespan
 from test_workflows import specification
@@ -31,6 +32,18 @@ class WorkflowTransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(*streams, read_timeout_seconds=10) as session:
                     await session.initialize()
                     yield session
+
+    async def test_async_standalone_stop_and_boundary_error_headers(self):
+        task_id = new_id("task")
+        result = result_envelope(data={"task_id": task_id, "role": "standalone", "backend": "cluster",
+                                       "parent_task_id": None, "dispatch": "pending"})
+        with patch.object(self.service, "call", return_value=result):
+            response = await self.client.post("/api/v1/tasks/" + task_id + "/stop", json={},
+                                              headers={"Idempotency-Key": "cluster-stop"})
+        self.assertEqual(response.status_code, 202)
+        rejected = await self.client.get("/health", headers={"Host": "untrusted.invalid"})
+        self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(rejected.headers["X-Content-Type-Options"], "nosniff")
 
     async def test_http_submit_mcp_replay_and_evidence(self):
         args = {"repo": "demo", "spec": specification("demo")}

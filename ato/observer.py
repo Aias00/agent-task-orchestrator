@@ -42,11 +42,21 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
         if notice["kind"] == "parent_task_completion":
             from ato.workflows.store import membership
             from ato.workflows.engine import Engine
-            workflow = membership(store, task["id"])
-            if (not workflow or workflow["stop_requested"]
-                    or notice["dedupe_key"] != "task-completed:" + workflow["id"] + ":"
-                       + (workflow["state"].get("product") or {}).get("commit", "")
-                    or Engine(store).status(workflow["id"])["status"] != "completed"):
+            try:
+                workflow = membership(store, task["id"])
+                current = (
+                    workflow and not workflow["stop_requested"]
+                    and notice["dedupe_key"] == "task-completed:" + workflow["id"] + ":"
+                        + (workflow["state"].get("product") or {}).get("commit", "")
+                )
+                if current:
+                    status = Engine(store).status(workflow["id"])["status"]
+                    if status == "reconciling":
+                        continue
+                    current = status == "completed"
+            except Exception:
+                continue  # Retry this receipt without delaying unrelated notices.
+            if not current:
                 store.update_notification(nid, state="cancelled", error="PARENT_TASK_NOT_COMPLETED")
                 continue
         if (task["origin_kind"] != "codex" and notice["kind"] != "parent_task_completion") or not target:
@@ -183,6 +193,10 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
                     start_workflows(store)
                 except Exception:
                     row["parent_task_error"] = "DRIVER_UNAVAILABLE"
+                else:
+                    row.pop("parent_task_error", None)
+            else:
+                row.pop("parent_task_error", None)
             try:
                 dispatch_pending(store)
             except Exception:

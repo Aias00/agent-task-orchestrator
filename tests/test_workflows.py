@@ -19,6 +19,7 @@ from ato.spec import TaskError
 from ato.store import Store
 from ato.workflows import daemon, products, runner
 from ato.workflows.engine import Engine, CAPACITY
+from ato.workflows.interfaces import execution_evidence
 from ato.workflows.spec import FINAL, digest, normalize
 from ato.workflows.store import WorkflowStore, membership
 from test_core_and_store import init_repo
@@ -225,12 +226,24 @@ class WorkflowTests(WorkflowFixture):
                                generation=a["generation"], input_sha256=digest(a["manifest"]))
         self.engine.accept(identity, node_id="a", product_id=a["artifact"]["product_id"], evidence="human", actor="human", run_id=a["run_id"],
                                generation=a["generation"], input_sha256=digest(a["manifest"]))
+        row = self.engine.store.get(identity)
+        child_evidence = execution_evidence(self.engine, row, "a", "execution", {})
+        self.assertEqual(child_evidence["acceptance"]["disposition"], "accepted")
+        self.assertEqual(child_evidence["criterion_evidence"][0]["state"], "passed")
         state = self.drain(identity)
         self.assertEqual(state["status"], "waiting_input")
         final = self.node(identity, FINAL)
         self.engine.accept(identity, node_id=FINAL, product_id=final["artifact"]["product_id"], evidence="human final", actor="human", run_id=final["run_id"],
                            generation=final["generation"], input_sha256=digest(final["manifest"]))
         self.assertEqual(self.engine.tick(identity)["status"], "completed")
+        row = self.engine.store.get(identity)
+        final_evidence = execution_evidence(self.engine, row, FINAL, "execution", {})
+        self.assertEqual(final_evidence["acceptance"]["disposition"], "accepted")
+        self.assertEqual(final_evidence["criterion_evidence"][0]["state"], "passed")
+        with self.assertRaises(TaskError) as caught:
+            self.engine.resume(identity)
+        self.assertEqual(caught.exception.code, "NOT_RESUMABLE")
+        self.assertEqual(self.engine.store.get(identity)["state"], row["state"])
 
     def test_failed_branch_does_not_block_independent_branch(self):
         identity = self.submit(); self.engine.tick(identity)
@@ -276,7 +289,19 @@ class WorkflowTests(WorkflowFixture):
         worktree.git_run(wt, "add", "collision.txt", env=env)
         worktree.git_run(wt, "-c", "commit.gpgsign=false", "commit", "--no-edit", env=env)
         commit = worktree.git_text(wt, "rev-parse", "HEAD")
+        branch = join["manifest"]["integration"]["branch"]
+        worktree.git_run(wt, "checkout", "--detach", commit)
+        with self.assertRaises(TaskError) as invalid_branch:
+            self.engine.resolve(identity, node_id="join", commit=commit)
+        self.assertEqual(invalid_branch.exception.code, "INVALID_EVIDENCE")
+        worktree.git_run(wt, "checkout", branch)
         self.engine.resolve(identity, node_id="join", commit=commit)
+        row = self.engine.store.get(identity)
+        wrong = deepcopy(row["state"]["nodes"]["join"]["manifest"])
+        wrong["resolution"]["commit"] = row["spec"]["base_commit"]
+        with self.assertRaises(TaskError) as invalid_commit:
+            products.integrate(row, "join", wrong)
+        self.assertEqual(invalid_commit.exception.code, "INVALID_EVIDENCE")
         self.engine.tick(identity)
         self.assertEqual(self.node(identity, "join")["state"], "launching")
         self.assertEqual(self.node(identity, "join")["manifest"]["resolution"]["commit"], commit)
@@ -611,14 +636,82 @@ class WorkflowStoreTests(WorkflowFixture):
             store.save(row)
             identities[status] = identity
         store.stop(identities["blocked"])
+        store.stop(identities["stopped"])
         expected = {identities[s] for s in ("queued", "running", "blocked")}
         self.assertEqual({row["id"] for row in store.list_active()}, expected)
         pages = [store.list_active(limit=1, offset=i)[0]["id"] for i in range(3)]
         self.assertEqual(set(pages), expected)
         self.assertEqual(len(store.list()), len(identities))
 
+        first = store.list_active(limit=1)[0]
+        row = store.get(first["id"])
+        row["state"]["status"] = "stopped"
+        store.save(row)
+        after = store.list_active(limit=100, before=(first["created_at"], first["id"]))
+        self.assertEqual({r["id"] for r in after}, expected - {first["id"]})
+
 
 class WorkflowStabilityTests(WorkflowFixture):
+    def test_stop_continues_to_siblings_when_a_node_is_unreachable(self):
+        identity = self.submit()
+        self.engine.tick(identity)
+        self.engine.store.stop(identity)
+        row = self.engine.store.get(identity)
+        nodes = row["state"]["nodes"]
+
+        def query(workflow, name):
+            if name == "a":
+                raise TaskError("NODE_UNAVAILABLE")
+            return {"state": "stopped"}
+
+        with patch.object(self.engine.backend, "query", side_effect=query), patch.object(
+                self.engine.backend, "stop") as stop:
+            failure = self.engine._propagate_stop(row)
+        self.assertEqual(failure.code, "NODE_UNAVAILABLE")
+        self.assertEqual([c.args[0] for c in stop.call_args_list], [nodes[n]["task_id"] for n in ("a", "b")])
+        self.assertEqual(nodes["b"]["state"], "stopped")
+        self.assertEqual(self.engine.store.get(identity)["state"]["status"], "stopping")
+
+    def test_answer_before_tick_works_after_backward_clock_shift_without_write_lock(self):
+        identity = self.submit()
+        self.engine.tick(identity)
+        self.finish(identity, "a", lambda req: WorkerResult("needs_input", "Select option", "Need decision", "Which option?"))
+        row = self.engine.store.get(identity)
+        node = row["state"]["nodes"]["a"]
+        self.assertEqual(node["state"], "launching")
+        question = self.tasks.list_questions(node["task_id"], state="open")[0]
+        run = self.tasks.get_run(node["run_id"])
+        with self.tasks.tx(write=True) as con:
+            con.execute("UPDATE questions SET created_at=? WHERE id=?", (run["created_at"] - 60, question["id"]))
+        with self.engine.prepare_control(identity, "answer", node_id="a", question_id=question["id"], answer="One") as apply:
+            with sqlite3.connect(self.engine.store.path, timeout=0) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+            self.assertEqual(apply()["state"], "answered")
+        self.assertEqual(self.tasks.get_question(question["id"])["answer"], "One")
+
+    def test_resume_child_rejects_invalidating_sibling(self):
+        identity = self.submit()
+        row = self.engine.store.get(identity)
+        row["state"]["nodes"]["a"]["state"] = "passed"
+        row["state"]["nodes"]["b"]["state"] = "invalidating"
+        self.engine.store.save(row)
+        with self.assertRaises(TaskError) as caught:
+            self.engine.resume(identity, node_id="a")
+        self.assertEqual(caught.exception.code, "NOT_RESUMABLE")
+        self.assertEqual(self.engine.store.get(identity)["state"], row["state"])
+
+    def test_settled_read_and_background_tick_do_not_rehash_pinned_products(self):
+        identity = self.submit()
+        self.engine.tick(identity)
+        self.finish(identity, "a")
+        self.engine.tick(identity, return_status=False)
+        row = self.engine.store.get(identity)
+        self.assertEqual(row["state"]["nodes"]["a"]["state"], "passed")
+        with patch.object(worktree, "tree_fingerprint", side_effect=AssertionError("unexpected full tree scan")):
+            self.assertEqual(execution_evidence(self.engine, row, "a", "inbox", {})["count"], 0)
+            self.assertIn("events", execution_evidence(self.engine, row, "a", "trace", {}))
+            self.engine.tick(identity, return_status=False)
+
     def test_runner_polls_only_the_stop_bit(self):
         identity = self.submit()
         node = self.engine.tick(identity)["nodes"]["a"]

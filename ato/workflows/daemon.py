@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -22,9 +23,19 @@ def recover(db_file, *, child_env=None):
         start(Store(path), child_env=child_env)
 
 
+def _open_private(path, mode):
+    stream = open(path, mode, opener=lambda name, flags: os.open(name, flags, 0o600))
+    try:
+        os.fchmod(stream.fileno(), 0o600)
+    except OSError:
+        stream.close()
+        raise
+    return stream
+
+
 def start(tasks, *, child_env=None):
     engine = Engine(tasks)
-    with (engine.store.locks / "driver.lock").open("a+") as lock:
+    with _open_private(engine.store.locks / "driver.lock", "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -32,7 +43,7 @@ def start(tasks, *, child_env=None):
     env = execution_environment(child_env)
     env.update(ATO_HOME=str(config.ato_home()), CODEX_HOME=str(config.codex_home()))
     path = config.ensure_private_dir(Path(tasks.db_file).parent)
-    with (path / "workflows.log").open("ab") as log:
+    with _open_private(path / "workflows.log", "ab") as log:
         subprocess.Popen([sys.executable, "-m", "ato.workflows.daemon", str(tasks.db_file)],
                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                          start_new_session=True, close_fds=True, env=env)
@@ -40,7 +51,7 @@ def start(tasks, *, child_env=None):
 
 def serve(tasks, *, stop_event=None, poll_seconds=2):
     engine = Engine(tasks)
-    with (engine.store.locks / "driver.lock").open("a+") as lock:
+    with _open_private(engine.store.locks / "driver.lock", "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -50,16 +61,12 @@ def serve(tasks, *, stop_event=None, poll_seconds=2):
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, lambda *_: stop.set())
         while not stop.is_set():
-            offset = 0
+            before = None
             while not stop.is_set():
-                rows = engine.store.list_active(limit=100, offset=offset)
+                rows = engine.store.list_active(limit=100, before=before)
                 for row in rows:
                     if stop.is_set():
                         break
-                    if row["status"] == "stopped" and row["stop_requested"]:
-                        continue  # The durable stop intent has already been propagated.
-                    if row.get("cluster_mirror"):
-                        continue
                     try:
                         engine.tick(row["id"], return_status=False)
                     except TaskError as exc:
@@ -69,7 +76,7 @@ def serve(tasks, *, stop_event=None, poll_seconds=2):
                         print(f"{row['id']}: SCHEDULER_ERROR", flush=True)
                 if len(rows) < 100:
                     break
-                offset += len(rows)
+                before = rows[-1]["created_at"], rows[-1]["id"]
             stop.wait(poll_seconds)
 
 

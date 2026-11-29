@@ -34,7 +34,7 @@ def submit(service, store, principal, operation, args, origin):
     if operation == "validate":
         return {"valid": True, "role": "parent", "backend": "cluster", "repo": args["repo"],
                 "spec_sha256": digest(doc), "order": doc["order"], "max_parallel": doc["max_parallel"],
-                "base_commit": doc["base_commit"], "bindings": doc["bindings"],
+                "base_commit": doc["base_commit"], "bindings": {node: {"repo": args["repo"]} for node in doc["bindings"]},
                 "capabilities": doc["capabilities"]}
     row = store.create(doc, owner=principal.name, key=args["request_id"], request_digest=request_digest,
                        origin=(origin, None))

@@ -55,6 +55,12 @@ def digest(value):
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+def policy_document(policy):
+    from collections.abc import Mapping
+    return {key: policy_document(value) if isinstance(value, Mapping) else value
+            for key, value in policy.items()}
+
+
 def packed(value):
     return canonical_json(value).decode()
 
@@ -109,7 +115,7 @@ class ClusterStore:
             con.execute(WORKFLOW_DDL)
             con.execute("""INSERT INTO ato_cluster.meta(singleton,version,cluster_id,policy_sha256,policy)
                          VALUES(true,%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING""",
-                        (SCHEMA_VERSION, self.cluster_id, config.policy_sha256, packed(config.policy)))
+                        (SCHEMA_VERSION, self.cluster_id, config.policy_sha256, packed(policy_document(config.policy))))
             for nid, node in config.nodes.items():
                 con.execute("""INSERT INTO ato_cluster.nodes(node_id,capacity,repositories) VALUES(%s,%s,%s::jsonb)
                              ON CONFLICT DO NOTHING""", (nid, node["capacity"], packed(node["repositories"])))
@@ -164,7 +170,7 @@ class ClusterStore:
                     ON CONFLICT(node_id) DO UPDATE SET capacity=excluded.capacity,repositories=excluded.repositories,
                     heartbeat=NULL""", (nid, node["capacity"], packed(node["repositories"])))
             con.execute("UPDATE ato_cluster.meta SET policy_sha256=%s,policy=%s::jsonb WHERE singleton",
-                        (config.policy_sha256, packed(config.policy)))
+                        (config.policy_sha256, packed(policy_document(config.policy))))
         return {"cluster_id": self.cluster_id, "policy_sha256": config.policy_sha256, "configured": True}
 
     def ready(self):
@@ -311,7 +317,10 @@ class ClusterStore:
                 WHERE (lease_until IS NULL OR lease_until<=clock_timestamp())
                   AND (reserved OR EXISTS (SELECT 1 FROM ato_cluster.commands c WHERE c.task_id=t.task_id
                        AND c.state IN ('pending','dispatch_unknown')))
-                ORDER BY updated_at,task_id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
+                ORDER BY (EXISTS (SELECT 1 FROM ato_cluster.commands c WHERE c.task_id=t.task_id
+                    AND c.kind='stop' AND c.state IN ('pending','dispatch_unknown'))
+                    AND (t.error IS NULL OR t.updated_at<clock_timestamp()-interval '2 seconds')) DESC,
+                    updated_at,task_id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
             if not row:
                 return None
             return con.execute("""UPDATE ato_cluster.tasks SET owner_id=%s,epoch=epoch+1,
@@ -353,15 +362,28 @@ class ClusterStore:
             return con.execute("""SELECT command_id,seq,kind,version,state,result FROM ato_cluster.commands
                                WHERE task_id=%s AND seq>%s ORDER BY seq LIMIT %s""", (task_id, cursor, limit)).fetchall()
 
-    def unknown(self, task_id, command_id, owner, epoch):
+    def unknown(self, task_id, command_id, owner, epoch, error):
         with self.tx() as con:
             self.fence(con, task_id, owner, epoch)
-            changed = con.execute("""UPDATE ato_cluster.commands SET state='dispatch_unknown' WHERE command_id=%s
-                         AND state='pending'""", (command_id,)).rowcount
-            if not changed:
-                return
-            con.execute("""UPDATE ato_cluster.tasks SET status=CASE WHEN desired='stop' THEN 'stop_requested'
-                         ELSE 'dispatch_unknown' END,error='NODE_UNAVAILABLE' WHERE task_id=%s""", (task_id,))
+            changed = con.execute("""UPDATE ato_cluster.commands SET state='dispatch_unknown'
+                WHERE command_id=%s AND task_id=%s AND state IN ('pending','dispatch_unknown')""",
+                                  (command_id, task_id)).rowcount
+            if changed:
+                con.execute("""UPDATE ato_cluster.tasks SET status=CASE WHEN desired='stop' THEN 'stop_requested'
+                             ELSE 'dispatch_unknown' END,error=%s WHERE task_id=%s""", (error, task_id))
+
+    def reject(self, task_id, command_id, owner, epoch, error):
+        from ato.spec import result_envelope
+        with self.tx() as con:
+            task = self.fence(con, task_id, owner, epoch)
+            changed = con.execute("""UPDATE ato_cluster.commands SET state='failed',result=%s::jsonb
+                WHERE command_id=%s AND task_id=%s AND state IN ('pending','dispatch_unknown')""",
+                (packed(result_envelope(error=TaskError(error))), command_id, task_id)).rowcount
+            if changed:
+                snapshot = task["snapshot"] or {}
+                if snapshot:
+                    self.observe(con, task, snapshot)
+                con.execute("UPDATE ato_cluster.tasks SET error=%s WHERE task_id=%s", (error, task_id))
 
     def unreachable(self, task_id, owner, epoch, error):
         with self.tx() as con:

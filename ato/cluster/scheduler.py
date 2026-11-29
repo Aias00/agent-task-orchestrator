@@ -1,6 +1,7 @@
 """Multi-controller reconciliation loop; no OS execution on control-plane hosts."""
 from __future__ import annotations
 
+import signal
 import threading
 
 from ato.cluster.store import ClusterStore
@@ -32,27 +33,34 @@ class Scheduler:
             if command:
                 self.client.call(task["node_id"], "apply", {**control, "command_id": command["command_id"]})
         except TaskError as exc:
-            if command is None:
-                command = self.store.pending(task_id)
-            if command:
-                self.store.unknown(task_id, command["command_id"], self.owner_id, epoch)
-            else:
-                # A lost response after node settlement is harmless; preserve that confirmed result.
-                current = self.store.get(task_id)
-                if current["reserved"]:
-                    self.store.unreachable(task_id, self.owner_id, epoch, exc.code)
+            if command and exc.code in {"FORBIDDEN", "STALE_REQUEST", "STOPPED"}:
+                self.store.reject(task_id, command["command_id"], self.owner_id, epoch, exc.code)
+            elif command:
+                self.store.unknown(task_id, command["command_id"], self.owner_id, epoch, exc.code)
+            elif self.store.get(task_id)["reserved"]:
+                self.store.unreachable(task_id, self.owner_id, epoch, exc.code)
         finally:
             self.store.release(task_id, self.owner_id, epoch)
         return True
 
     def run(self, stopped=None):
         stopped = stopped or threading.Event()
-        self.store.ready()
-        while not stopped.is_set():
-            busy = False
-            for tick in (self.workflows.tick, self.tick):
-                try:
-                    busy = tick() or busy
-                except TaskError:
-                    pass  # One unavailable workflow cannot starve legacy tasks; DB loss closes both.
-            stopped.wait(0.5 if busy else 2)
+        handlers = {}
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                handlers[sig] = signal.signal(sig, lambda *_: stopped.set())
+        try:
+            self.store.ready()
+            while not stopped.is_set():
+                busy = False
+                for tick in (self.workflows.tick, self.tick):
+                    if stopped.is_set():
+                        break
+                    try:
+                        busy = tick() or busy
+                    except TaskError:
+                        pass  # One unavailable workflow cannot starve standalone tasks.
+                stopped.wait(0.5 if busy else 2)
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)

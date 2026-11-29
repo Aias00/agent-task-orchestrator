@@ -16,6 +16,19 @@ class RemoteBackend:
         return self.client.call(site or placement(workflow,name),operation,{**control,'name':name,'payload':payload or {}})
 
     def transfer(self, workflow, name, source, bundle, source_site, target):
+        if source_site == target:
+            return
+        binding = {'source': source, 'bundle_id': bundle['bundle_id']}
+        try:
+            status = self.rpc(workflow, name, 'workflow_bundle_status', binding, site=target, read=True)
+        except TaskError as exc:
+            # Older nodes lack the status RPC and still support full transfer.
+            if exc.code != 'USAGE':
+                raise
+        else:
+            if status['published']:
+                return {'bundle_id': bundle['bundle_id'], 'commit': bundle['manifest']['commit'],
+                        'tree': bundle['manifest']['tree']}
         offset = 0
         while True:
             # Reads are authorized against current shared dependency state, never caller manifests.
@@ -28,7 +41,7 @@ class RemoteBackend:
                 break
             require(type(part['next_offset']) is int and offset < part['next_offset'] <= bundle['manifest']['bytes'],'INVALID_EVIDENCE')
             offset = part['next_offset']
-        return self.rpc(workflow,name,'workflow_bundle_publish',{'source':source,'bundle_id':bundle['bundle_id']},site=target)
+        return self.rpc(workflow, name, 'workflow_bundle_publish', binding, site=target)
 
     def integrate(self, workflow, name, manifest):
         site = placement(workflow,name,integration=True)
@@ -83,7 +96,7 @@ class ClusterEngine(Engine):
 
     def _open_questions(self, task_id):
         workflow, name = self.backend.member(task_id)
-        if self.backend.query(workflow, name)['state'] == 'absent':
+        if self.backend.query(workflow, name)['state'] in {'absent', 'prepared'}:
             return []
         return self.backend.evidence(task_id)['pending']
 
@@ -99,21 +112,21 @@ class ClusterEngine(Engine):
             # admission and its scheduler will propagate cleanup under that lease.
         return self.status(identity)
 
-    def resume(self, identity, *, node_id=None):
+    def resume(self, identity, *, node_id=None, return_status=True):
         # Reuse the local state planner, but commit against PostgreSQL authority.
         # Never enter the SQLite control journal on a remote controller.
         with self.store.lease(identity):
             workflow = self.store.get(identity)
             self._plan_resume(workflow, [], node_id=node_id)
             self.store.save(workflow, expected_epoch=workflow['control_epoch'], clear_stop=True)
-        return self.status(identity)
+        return self.status(identity) if return_status else None
 
-    def accept(self, identity, **arguments):
+    def accept(self, identity, *, return_status=True, **arguments):
         with self.store.lease(identity):
             workflow = self.store.get(identity)
             self._plan_accept(workflow, [], **arguments)
             self.store.save(workflow, expected_epoch=workflow['control_epoch'], require_running=True)
-        return self.status(identity)
+        return self.status(identity) if return_status else None
 
     def resolve_command(self, workflow, args, command_id):
         name = args['node_id']

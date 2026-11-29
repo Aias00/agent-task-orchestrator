@@ -22,8 +22,7 @@ def local_document(node, alias, raw):
     repo = node._repo(alias)
     doc = normalize(repo.root, raw, alias=alias, cluster=True)
     require(doc['base_commit'] == raw['base_ref'],'INVALID_SPEC')
-    from ato.cluster.node import capabilities
-    facts = capabilities()
+    facts = node.capabilities()
     for child in raw['children']:
         if child['execution_node_id'] == node.config.node_id:
             spec = next(n['spec'] for n in doc['nodes'] if n['id']==child['child_key'])
