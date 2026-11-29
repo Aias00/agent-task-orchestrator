@@ -152,6 +152,9 @@ included. The [prior isolated API/MCP validation](docs/mcp-api-validation.md) an
 [controller regression report](docs/mcp-controller-validation.md) distinguish SDK
 verification from native client and deployment checks still pending.
 
+For colocated roles, `ato serve`, `ato cluster serve`, and `ato node serve`
+accept `--uds` behind [one loopback Apache HTTP listener](docs/colocated-http.md).
+
 ## CLI quick start (operators and authorized fallback)
 
 ```sh

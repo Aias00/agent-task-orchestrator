@@ -2,6 +2,8 @@
 
 These are deployment templates, **not a deployment performed by this change**. Use a dedicated Python 3.12+ environment on each host and install the checkout with `python -m pip install '.[cluster]'` when installation is authorized. PostgreSQL 14+ is the intended baseline; database HA, backups, roles, certificates, firewalls and service supervision belong to the operator. Nothing requires Tailscale.
 
+For roles on the same host, see the [single loopback Apache listener](../../docs/colocated-http.md).
+
 Topology:
 
 - `control-a.example.invalid` and `control-b.example.invalid`: each runs one `ato cluster serve` and one independent `ato cluster scheduler` process. All four use the same database and policy. CLI and MCP stdio can run on either control host without any repository checkout there.

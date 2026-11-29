@@ -12,7 +12,9 @@ from ato.cluster.node import NodeService
 from ato.cluster.scheduler import Scheduler
 from ato.cluster.service import ClusterService
 from ato.cluster.store import ClusterStore
-from ato.server.entrypoints import listener as serve_listener, quiet_logs as quiet_transport_logs
+from ato.server.entrypoints import (
+    listener as serve_listener, listener_options, quiet_logs as quiet_transport_logs,
+)
 from ato.spec import TaskError, read_regular_file, require, strict_json
 
 
@@ -20,8 +22,8 @@ def quiet_logs():
     quiet_transport_logs("psycopg")
 
 
-def listener(app, args):
-    serve_listener(app, args, tls=True)
+def listener(app, args, *, options=None):
+    serve_listener(app, args, tls=True, options=options)
 
 
 def node_app(service):
@@ -72,8 +74,9 @@ def node_app(service):
 
 
 def run(args):
-    quiet_logs()
     sub = args.subcommand.replace("-", "_")
+    options = listener_options(args, tls=True) if sub == "serve" else None
+    quiet_logs()
     if args.operation == "node":
         # Dedicated persistent node state is mandatory, never silently borrow a developer's default home.
         require(bool(os.environ.get("ATO_HOME")) and bool(os.environ.get("CODEX_HOME")), "INVALID_SERVER_CONFIG")
@@ -89,7 +92,7 @@ def run(args):
                 observer.start_daemon(service.local.db_file, child_env=cfg.worker_environment())
             except OSError:
                 pass  # Status exposes Observer availability independently of node service.
-            listener(node_app(service), args)
+            listener(node_app(service), args, options=options)
         return None
     cfg = ClusterConfig.load(args.config)
     store = ClusterStore(cfg.dsn, cfg.cluster_id, policy_sha256=cfg.policy_sha256)
@@ -115,7 +118,7 @@ def run(args):
             anyio.run(run_stdio, service, cfg.principals[cfg.stdio_principal])
         else:
             from ato.server.http import create_app
-            listener(create_app(service), args)
+            listener(create_app(service), args, options=options)
         return None
     require(cfg.stdio_principal is not None, "INVALID_SERVER_CONFIG")
     params = {key: getattr(args, key) for key in service.operations[sub][1]["properties"] if hasattr(args, key)}

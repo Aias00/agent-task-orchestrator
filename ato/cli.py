@@ -68,10 +68,16 @@ def build_parser() -> _Parser:
         _opt(sub, "repo", required=True)
         _opt(sub, "spec", required=True)
 
+    def listener_opts(sub, *, tls=False):
+        for option in ("host", "port", "uds"):
+            _opt(sub, option)
+        if tls:
+            for option in ("tls-cert", "tls-key"):
+                _opt(sub, option)
+
     serve = cmd(daily, "serve", "Serve authenticated REST and MCP Streamable HTTP (requires server extra).")
     _opt(serve, "config", required=True)
-    _opt(serve, "host")
-    _opt(serve, "port")
+    listener_opts(serve)
     mcp = cmd(daily, "mcp", "Serve MCP over local stdio with an explicitly configured principal.")
     _opt(mcp, "config", required=True)
     _opt(mcp, "stdio", required=True, flag=True)
@@ -87,8 +93,7 @@ def build_parser() -> _Parser:
             _opt(entry, "expected-policy-sha256", required=True)
             _opt(entry, "confirm", required=True, flag=True)
         if name == "serve":
-            for option in ("host", "port", "tls-cert", "tls-key"):
-                _opt(entry, option)
+            listener_opts(entry, tls=True)
     # This manifest contains stdlib schemas only; ordinary local commands do not import a database driver.
     from ato.cluster.service import CLUSTER_OPERATIONS
     for name, (_, shape, description) in CLUSTER_OPERATIONS.items():
@@ -101,8 +106,7 @@ def build_parser() -> _Parser:
     nsub = node.add_subparsers(dest="subcommand", required=True)
     entry = cmd(nsub, "serve", "Serve authenticated node protocol v1; does not migrate the database.")
     _opt(entry, "config", required=True)
-    for option in ("host", "port", "tls-cert", "tls-key"):
-        _opt(entry, option)
+    listener_opts(entry, tls=True)
 
     run = cmd(daily, "run", "Submit a task specification.")
     spec_opts(run)
