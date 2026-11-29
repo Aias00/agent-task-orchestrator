@@ -1,0 +1,90 @@
+"""Standalone task writes shared by the host CLI and authorized transports."""
+from dataclasses import dataclass
+
+from ato import executor, inbox, product
+from ato.request_journal import Journal
+from ato.spec import new_id, require, result_envelope
+
+
+@dataclass(frozen=True)
+class LocalRequest:
+    journal: Journal
+    actor: str
+    key: str
+    origin: str
+    arguments: dict
+
+    def perform(self, operation, task_id, prepare, effect):
+        return self.journal.perform(
+            self.actor, self.key, operation, self.arguments, task_id,
+            lambda: result_envelope(data=effect()), prepare=prepare,
+        )
+
+
+def _execution_options(options, worker_environment):
+    if worker_environment is None:
+        return options
+    return {**options, "child_env": worker_environment()}
+
+
+def submit(store, normalize, *, request=None, worker_environment=None, present=None, **execution):
+    task_id = new_id("task") if request else None
+    if request:
+        execution["task_id"] = task_id
+    normalized = None
+
+    def prepare():
+        nonlocal normalized
+        normalized = normalize()
+
+    def effect():
+        data = executor.submit_normalized(store, normalized, **_execution_options(execution, worker_environment))
+        return present(data) if present else data
+
+    if request:
+        return request.perform("submit", task_id, prepare, effect)
+    prepare()
+    return result_envelope(data=effect())
+
+
+def control(store, operation, task_id, args, *, request=None, acceptance_note=None,
+            status_after_acceptance=False, worker_environment=None, present=None, **execution):
+    note = None
+
+    def prepare():
+        nonlocal note
+        if operation == "resume":
+            executor.validate_resume(store, task_id, args.get("timeout_seconds"))
+        elif operation == "stop":
+            store.get_task(task_id)
+        elif operation == "accept":
+            note = acceptance_note()
+            product.validate_acceptance(store.get_task(task_id), note)
+        elif operation == "answer":
+            store.validate_answer(args["question_id"], task_id, args["answer"])
+
+    def effect():
+        if operation == "resume":
+            data = executor.resume(
+                store, task_id, timeout_seconds=args.get("timeout_seconds"),
+                **_execution_options(execution, worker_environment),
+            )
+        elif operation == "stop":
+            data = executor.request_stop(store, task_id)
+        elif operation == "accept":
+            data = inbox.record_acceptance(store, task_id, note_bytes=note if request else acceptance_note())
+            if status_after_acceptance:
+                data = executor.task_status_view(store, task_id)
+        else:
+            require(operation == "answer", "USAGE")
+            if not request:
+                require(store.get_question(args["question_id"])["task_id"] == task_id, "NOT_FOUND")
+            data = inbox.record_answer(store, args["question_id"], args["answer"])
+        if request:
+            store.append_event(task_id, "transport_operation",
+                               {"origin": request.origin, "principal": request.actor, "operation": operation})
+        return present(data) if present else data
+
+    if request:
+        return request.perform(operation, task_id, prepare, effect)
+    return result_envelope(data=effect())

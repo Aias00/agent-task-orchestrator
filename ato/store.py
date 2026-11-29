@@ -10,8 +10,8 @@ from pathlib import Path
 import sqlite3
 import time
 
-from ato import config
-from ato.spec import TaskError, new_id, require, require_id
+from ato import config, host_git
+from ato.spec import TaskError, canonical_json, new_id, require, require_id, sha256_bytes
 
 SCHEMA_VERSION = 5
 SQLITE_BUSY_TIMEOUT = 0.5
@@ -441,19 +441,35 @@ class Store:
         run_id = new_id("run")
         now = time.time()
         def op():
-            with self.tx(write=True) as con:
+            with self.tx(write=True, admission=kind == "host_finalize") as con:
                 if expected_revision is not None:
-                    task = con.execute("SELECT revision FROM tasks WHERE id = ?", (task_id,)).fetchone()
+                    task = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
                     require(task is not None and task["revision"] == expected_revision, "BUSY", task_id)
                     pending = con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                           (task_id,)).fetchone()
                     require(pending is None, "CLEANUP_BLOCKED", task_id)
+                host_retry = kind == "host_finalize"
+                if host_retry:
+                    require(expected_revision is not None and owner and host_git.pending(self._decode_task(task)),
+                            "NOT_RESUMABLE", task_id)
+                    previous = json.loads(task["product_json"])
+                    saved = {**previous["host_finalization"], "state": "pending", "run_id": run_id}
+                    saved.pop("error_code", None)
+                    previous["host_finalization"] = saved
                 row = con.execute(
-                    """INSERT INTO runs(id, task_id, kind, phase, created_at, timeout_seconds, timeout_source, pid, pid_identity)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
-                    (run_id, task_id, kind, 'running' if owner else 'launching', now,
-                     timeout_seconds, timeout_source, *(owner or (None, None))),
+                    """INSERT INTO runs(id, task_id, kind, phase, created_at, timeout_seconds, timeout_source,
+                       pid, pid_identity, outcome, error_code, settled_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
+                    (run_id, task_id, kind, "settled" if host_retry else ("running" if owner else "launching"), now,
+                     timeout_seconds, timeout_source, *(owner or (None, None)),
+                     *(("blocked", host_git.PENDING, now) if host_retry else (None, None, None))),
                 ).fetchone()
+                if host_retry:
+                    con.execute("""UPDATE tasks SET status = 'blocked', reason = ?, stop_requested = 0,
+                                   product_json = ?, stage_json = ?, next_step = ? WHERE id = ?""",
+                                (host_git.PENDING, json.dumps(previous), json.dumps(self._host_git_stage("pending")),
+                                 f"Resume {task_id} to retry pending host Git finalization.", task_id))
+                    self._host_git_event(con, task_id, saved)
                 state = ""
                 if kind == "resume":
                     state = "stop_requested = 0, status = 'queued', reason = NULL,"
@@ -661,7 +677,8 @@ class Store:
                          product: dict | None, next_step: str | None, stage: dict | None = None,
                          worker_timeout: dict | None = None, expected_revision: int | None = None,
                          acpx: bool = False, notice: dict | None = None,
-                         status: str | None = None, outcome: str | None = None) -> bool:
+                         status: str | None = None, outcome: str | None = None,
+                         host_pending: bool = False) -> bool:
         """Settle a result without overwriting STOP or another controller's Run."""
         from ato import process
 
@@ -678,9 +695,9 @@ class Store:
                         and candidate["worktree_state"] == "present" and "members" in (candidate["reviewer"] or {})):
                     from ato.product import product_id
                     panel_snapshot = (candidate["revision"], product_id(candidate))
-            with self.tx() as con:
+            with self.tx(admission=host_pending) as con:
                 row = con.execute(
-                    """SELECT t.revision, t.reviewer_json FROM tasks t JOIN runs r ON r.id = t.active_run_id AND r.task_id = t.id
+                    """SELECT t.*, r.child_pid FROM tasks t JOIN runs r ON r.id = t.active_run_id AND r.task_id = t.id
                        WHERE t.id = ? AND r.id = ? AND r.phase = 'running'
                          AND r.pid = ? AND (r.pid_identity IS NULL OR r.pid_identity = ?)
                          AND t.stop_requested = 0 AND t.worktree_state = 'present'""",
@@ -697,12 +714,29 @@ class Store:
                         return False
                     require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                         (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
+                saved_product = product
+                if host_pending:
+                    task = self._decode_task(row)
+                    require(host_git.enabled(task["spec"]) and reason == host_git.PENDING and product is not None,
+                            "STATE_CORRUPT", task_id)
+                    require(self._acpx_owner(con, task_id, run_id), "STOPPED", task_id)
+                    saved = {"state": "pending", "run_id": run_id, "verified_run_id": run_id,
+                             "spec_sha256": task["spec_sha256"],
+                             "branch": task["branch"], "base_commit": task["base_commit"],
+                             "product_id": product["product_id"], "reviewer_sha256": sha256_bytes(canonical_json(cfg))}
+                    saved_product = {**product, "host_finalization": saved}
+                    self._require_host_evidence(con, task, saved_product, row["child_pid"])
+                    self._host_git_event(con, task_id, saved)
                 if state == "completed":
+                    if host_git.enabled(json.loads(row["spec_json"])):
+                        require(saved_product and saved_product.get("host_finalization", {}).get("state") == "completed"
+                                and saved_product["host_finalization"]["product_id"] == saved_product["product_id"],
+                                "INVALID_EVIDENCE", task_id)
                     self._require_panel_approval(con, task_id, run_id, product, cfg, row["revision"], panel_snapshot)
                 con.execute("""UPDATE tasks SET status = ?, reason = ?, product_json = ?,
                                next_step = ?, stage_json = ?, revision = revision + 1, updated_at = ?
                                WHERE id = ?""",
-                            (state, reason, json.dumps(product) if product is not None else None, next_step,
+                            (state, reason, json.dumps(saved_product) if saved_product is not None else None, next_step,
                              json.dumps(stage) if stage is not None else None, now, task_id))
                 con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
                             (outcome or state, reason, now, run_id))
@@ -715,6 +749,166 @@ class Store:
                 return True
 
         return _retry(op)
+
+    @staticmethod
+    def _host_git_event(con, task_id, saved):
+        con.execute("""INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+                       VALUES (?,?,'host_git_finalization',?,?)""",
+                    (task_id, saved["run_id"], json.dumps(saved), time.time()))
+
+    @classmethod
+    def _require_host_evidence(cls, con, task, saved_product, child_pid):
+        from ato.joint_review import effective_reviewer, is_panel, panel_approval_valid, single_review_matches
+
+        task_id = task["id"]
+        saved = saved_product["host_finalization"]
+        base, identity, source = saved["base_commit"], saved["product_id"], saved["verified_run_id"]
+        require(base == task["base_commit"] == saved_product["base"] and identity == saved_product["product_id"]
+                and saved["spec_sha256"] == task["spec_sha256"]
+                and saved["branch"] == task["branch"] == saved_product["branch"], "INVALID_EVIDENCE", task_id)
+        require(child_pid is None and con.execute(
+            f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}", (task_id,)
+        ).fetchone() is None, "CLEANUP_BLOCKED", task_id)
+        events = {}
+        for kind in ("worker_started", "worker_finished", "checks_finished"):
+            row = con.execute("""SELECT detail_json FROM events WHERE task_id = ? AND run_id = ? AND kind = ?
+                                 ORDER BY id DESC LIMIT 1""", (task_id, source, kind)).fetchone()
+            require(row is not None, "INVALID_EVIDENCE", task_id)
+            events[kind] = json.loads(row["detail_json"])
+        checked = events["checks_finished"]
+        require(events["worker_started"]["attempt"] == checked["attempt"]
+                and events["worker_finished"] == {"status": "completed", "attempt": checked["attempt"]}
+                and checked["passed"] is True, "INVALID_EVIDENCE", task_id)
+        checks = con.execute("""SELECT criterion_id,state,receipt_id,base_commit,product_id FROM checks
+                                 WHERE task_id = ? AND run_id = ? AND attempt = ? ORDER BY id""",
+                             (task_id, source, checked["attempt"])).fetchall()
+        criteria = {c["id"] for c in task["spec"]["worker_contract"]["acceptance"] if c["kind"] == "command"}
+        require(len(checks) == len(criteria) and {c["criterion_id"] for c in checks} == criteria
+                and all((c["state"], c["base_commit"], c["product_id"]) == ("passed", base, identity) for c in checks)
+                and saved_product["checks_sha256"] == sha256_bytes(canonical_json([c["receipt_id"] for c in checks])),
+                "INVALID_EVIDENCE", task_id)
+        cfg = effective_reviewer(task, task["spec"])
+        require(saved["reviewer_sha256"] == sha256_bytes(canonical_json(cfg)), "INVALID_EVIDENCE", task_id)
+        if is_panel(cfg):
+            group = con.execute("SELECT * FROM review_groups WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                                (task_id,)).fetchone()
+            require(group is not None and group["run_id"] == source and group["product_id"] == identity
+                    and panel_approval_valid(cls._decode_group(con, group), cfg), "INVALID_EVIDENCE", task_id)
+        elif cfg:
+            review = con.execute("SELECT * FROM reviews WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                                 (task_id,)).fetchone()
+            require(review is not None and review["run_id"] == source and review["verdict"] == "approve"
+                    and single_review_matches(dict(review), identity, cfg), "INVALID_EVIDENCE", task_id)
+
+    @_retry_sqlite
+    def finalize_host_git(self, task_id, run_id, *, stop_check=None, authority=None, notice=None):
+        """Persist a candidate before fencing ref publication and terminal settlement."""
+        from ato import process
+
+        def owned(con):
+            row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if (not row or row["active_run_id"] != run_id or row["stop_requested"]
+                    or row["reason"] != host_git.PENDING or row["worktree_state"] != "present"):
+                return None
+            task = self._decode_task(row)
+            run = con.execute("SELECT * FROM runs WHERE id = ? AND task_id = ?", (run_id, task_id)).fetchone()
+            require((task["origin_kind"] == host_git.CLUSTER_ORIGIN) == (authority is not None),
+                    "FORBIDDEN", task_id)
+            saved = host_git.receipt(task)
+            require(host_git.enabled(task["spec"]) and saved and saved["state"] == "pending"
+                    and saved["run_id"] == run_id and run and run["phase"] == "settled"
+                    and run["error_code"] == host_git.PENDING, "INVALID_EVIDENCE", task_id)
+            if authority is None and (run["pid"] != os.getpid() or not run["pid_identity"]
+                                      or process.identity(run["pid"]) != run["pid_identity"]):
+                return None
+            return task, run
+
+        def check_stop():
+            if stop_check and stop_check():
+                raise TaskError("STOPPED", task_id)
+
+        with self._worktree_lease(task_id):
+            with self.tx(write=False) as con:
+                bound = owned(con)
+                if bound is None:
+                    return False
+                task, run = bound
+                saved = host_git.receipt(task)
+                prep_error = None
+                try:
+                    self._require_host_evidence(con, task, task["product"], run["child_pid"])
+                except TaskError as exc:
+                    prep_error = exc
+            if prep_error is None and "candidate_commit" not in saved:
+                try:
+                    check_stop()
+                    prepared = host_git.prepare_commit(task, saved)
+                except TaskError as exc:
+                    prep_error = exc
+                else:
+                    with self.tx(admission=True) as con:
+                        bound = owned(con)
+                        if bound is None:
+                            return False
+                        current, _ = bound
+                        saved = {**host_git.receipt(current), **prepared}
+                        con.execute("UPDATE tasks SET product_json = ?, revision = revision + 1 WHERE id = ?",
+                                    (json.dumps({**current["product"], "host_finalization": saved}), task_id))
+                        self._host_git_event(con, task_id, saved)
+
+            # The cluster authority locks its task row before the SQLite writer.
+            # Local STOP and any run/owner changes serialize with the ref update here.
+            gate = authority() if authority else nullcontext()
+            with gate as external_check, self.tx(admission=True) as con:
+                bound = owned(con)
+                if bound is None:
+                    return False
+                task, run = bound
+                saved = host_git.receipt(task)
+
+                def before_ref():
+                    check_stop()
+                    if external_check:
+                        external_check()
+
+                reason = None
+                try:
+                    if prep_error:
+                        raise prep_error
+                    self._require_host_evidence(con, task, task["product"], run["child_pid"])
+                    before_ref()
+                    commit = host_git.publish(task, saved, before_ref=before_ref)
+                    saved = {**saved, "state": "completed", "commit": commit}
+                except TaskError as exc:
+                    if exc.code == "STOPPED" and authority is None:
+                        self._settle_stop(con, task_id, run_id, task)
+                        return False
+                    if exc.code in {"LEASE_LOST", "CLUSTER_UNAVAILABLE", "STOPPED"} and authority:
+                        raise
+                    reason = exc.code
+                    saved = {**saved, "state": "blocked", "error_code": reason}
+                self._settle_host_git(con, task, run_id, saved, reason, notice)
+                return True
+
+    @staticmethod
+    def _host_git_stage(state):
+        return {"stage_id": "host_finalization", "steps": [
+            {"stage_id": "host_finalization", "step_id": "git_commit", "state": state, "attempts": 1}]}
+
+    def _settle_host_git(self, con, task, run_id, saved, reason, notice):
+        task_id = task["id"]
+        now = time.time()
+        state = "blocked" if reason else "completed"
+        stage = self._host_git_stage(state)
+        con.execute("""UPDATE tasks SET status=?, reason=?, product_json=?, next_step=?, stage_json=?,
+                       revision=revision+1, updated_at=? WHERE id=?""",
+                    (state, reason, json.dumps({**task["product"], "host_finalization": saved}),
+                     f"Inspect host Git finalization ({reason}), then resume {task_id}." if reason else None,
+                     json.dumps(stage), now, task_id))
+        con.execute("UPDATE runs SET outcome=?, error_code=?, settled_at=? WHERE id=?", (state, reason, now, run_id))
+        self._host_git_event(con, task_id, saved)
+        if not reason and notice:
+            self._insert_notification(con, **notice)
 
     def _transition_running(self, task_id: str, run_id: str, pid: int,
                             pid_identity: str | None, *, launching_only: bool,
@@ -1098,8 +1292,11 @@ class Store:
                 return None
         if row["cross_review"]:
             task = self.get_task(task_id)
-            snapshot = (task["revision"], row["product_id"],
-                        tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task)))
+            if host_git.enabled(task["spec"]):
+                fingerprint = host_git.current_id(task).removeprefix("product-")
+            else:
+                fingerprint = tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task))
+            snapshot = (task["revision"], row["product_id"], fingerprint)
         with self.tx(admission=True) as con:
             row = self._owned_review_group(con, task_id, group_id)
             if row is None:
@@ -1136,7 +1333,11 @@ class Store:
                 and group["product_id"] == product["product_id"]
                 and group["config_sha256"] == sha256_bytes(canonical_json(cfg))
                 and json.loads(group["verdict_json"])["verdict"] == "approve"
-                and (group["run_id"] == run_id or group["outcome"] == "completed"), "INVALID_EVIDENCE", task_id)
+                and (group["run_id"] == run_id or group["outcome"] == "completed"
+                     or (product.get("host_finalization", {}).get("state") == "completed"
+                         and product["host_finalization"]["verified_run_id"] == group["run_id"]
+                         and product["host_finalization"]["product_id"] == group["product_id"])),
+                "INVALID_EVIDENCE", task_id)
         from ato.joint_review import panel_approval_valid
         require(panel_approval_valid(Store._decode_group(con, group), cfg), "INVALID_EVIDENCE", task_id)
 

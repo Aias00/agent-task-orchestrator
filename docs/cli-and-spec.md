@@ -92,6 +92,12 @@ For a Codex worker, an explicit `worker_contract.agent.model` or
 order. Codex-origin runs still inherit applicable session approval, sandbox
 and reasoning settings.
 
+A standalone spec can authorize a host commit by setting
+`worker_contract.commit_on_completion` to `true`. The default is `false`.
+Validation reports the effective option. For enabled tasks, status and trace
+report the verified product, source run and publication receipt. See
+[host Git finalization](host-git-finalization.md).
+
 For local CLI and REST, worker `timeout_seconds` defaults to 600 (range 5–7200);
 reviewer timeout defaults to 300 (range 5–3600). New MCP validate/submit requests
 require explicit worker timeout and explicit reviewer timeout when configured;

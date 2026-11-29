@@ -168,7 +168,7 @@ ato system status
 
 ## Documentation
 
-- [Architecture](docs/architecture.md) — 4-layer single-package architecture, SQLite schema, and safety invariants
+- [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants
 - [CLI & Spec Reference](docs/cli-and-spec.md) — task specification, verification history, retry policy, and CLI commands
 - [Codex ACP Reviewer](docs/acpx-reviewer.md) — optional runtime and launcher setup
 - [MCP & HTTP API](docs/mcp-api.md) — authenticated transports, scopes, deployment, idempotency and polling

@@ -1,5 +1,6 @@
 """Authorization, schemas and routing for workflows; all effects are synthetic."""
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import unittest
@@ -173,6 +174,27 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         self.assertTrue(self.call("status", {"task_id": identity}, principal=self.human)["ok"])
         # Human authority alone is insufficient: approval still needs the actual verified product.
         self.assertFalse(self.call("accept", approval, principal=self.human)["ok"])
+
+    def test_parent_stop_rechecks_selection_and_grants_before_replay(self):
+        parent = self.submit_workflow()["data"]
+        identity = parent["task_id"]
+        child = parent["children"][0]["task_id"]
+        args = {"task_id": identity, "request_id": "stop-parent"}
+        rejected = self.call("stop", {**args, "task_id": child})
+        self.assertEqual(rejected["error"]["code"], "PARENT_TASK_CONTROL")
+        accepted = self.call("stop", args)
+        self.assertTrue(accepted["ok"], accepted)
+
+        engine = Engine(self.store)
+        self.assertTrue(engine.store.is_stop_requested(identity))
+        reused_name = replace(self.bot, repositories=frozenset({"other"}))
+        cfg = replace(self.cfg, principals={**self.cfg.principals, self.bot.name: reused_name})
+        with patch.object(Engine, "prepare_control", side_effect=AssertionError("Do not replay STOP")) as prepare:
+            self.assertEqual(self.call("stop", args, origin="mcp"), accepted)
+            denied = Service(cfg, self.db).call(reused_name, "stop", args, origin="mcp")
+            self.assertEqual(denied["error"]["code"], "NOT_FOUND")
+            self.assertIsNone(denied["data"])
+            prepare.assert_not_called()
 
     def test_accept_rejections_leave_key_reusable_and_replay_skips_preparation(self):
         raw = self.workflow_spec()

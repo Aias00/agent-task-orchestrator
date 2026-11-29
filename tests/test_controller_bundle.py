@@ -32,9 +32,10 @@ class ControllerBundleTests(ServerFixture, unittest.TestCase):
         result = self.call("validate", examples["validate"], origin="mcp")
         self.assertTrue(result["ok"], result)
         self.assertEqual(set(result["data"]), {"repo", "valid", "spec_sha256", "base_commit",
-                                              "worker_kind", "sandbox", "timeout_seconds", "timeout_source"})
+                                              "worker_kind", "sandbox", "timeout_seconds", "timeout_source", "commit_on_completion"})
         self.assertEqual(result["data"]["timeout_seconds"], examples["validate"]["spec"]["worker_contract"]["timeout_seconds"])
         self.assertEqual(result["data"]["timeout_source"], "spec")
+        self.assertIs(result["data"]["commit_on_completion"], True)
         self.assertTrue(result["data"]["valid"])
         self.spawn.assert_not_called()
 

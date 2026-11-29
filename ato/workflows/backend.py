@@ -192,7 +192,8 @@ class LocalBackend:
         require(run["phase"] == "settled" and run["outcome"] == "completed", "CHECKS_REQUIRED")
         require(not self.tasks.list_questions(task["id"], state="open"), "CHECKS_REQUIRED")
         require(not self.tasks.acpx_review(task["id"], unresolved=True), "CLEANUP_BLOCKED")
-        current = "product-" + worktree.tree_fingerprint(worktree.verify_worktree(task), ignored=worktree.shared_links_for(task))
+        worktree.verify_worktree(task)
+        current = product.product_id(task)
         require(current == task["product"]["product_id"], "PRODUCT_CHANGED")
         if task["spec"].get("guardrails"):
             require(not product.check_guardrails(task, task["spec"]), "GUARDRAIL_VIOLATION")
@@ -200,14 +201,8 @@ class LocalBackend:
         expected = {c["id"] for c in task["spec"]["worker_contract"]["acceptance"] if c["kind"] == "command"}
         require({c["criterion_id"] for c in checks} == expected and all(c["state"] == "passed" for c in checks), "CHECKS_REQUIRED")
         require(task["product"]["checks_sha256"] == sha256_bytes(canonical_json([c["receipt_id"] for c in checks])), "CHECKS_REQUIRED")
-        rev = task.get("reviewer") or task["spec"].get("reviewer")
-        if joint_review.is_panel(rev):
-            require(joint_review.approved_group(self.tasks, task["id"], current, rev), "CHECKS_REQUIRED")
-        elif rev:
-            receipt = self.tasks.latest_review(task["id"])
-            require(receipt is not None and receipt["verdict"] == "approve" and receipt["product_id"] == current
-                    and receipt["reviewer_sha256"] == sha256_bytes(canonical_json(rev))
-                    and self.tasks.get_run(receipt["run_id"])["outcome"] == "completed", "CHECKS_REQUIRED")
+        cfg = joint_review.effective_reviewer(task, task["spec"])
+        require(joint_review.approval_blocker(self.tasks, task["id"], current, cfg) is None, "CHECKS_REQUIRED")
 
     def stop(self, task_id):
         try:

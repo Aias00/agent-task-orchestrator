@@ -186,6 +186,21 @@ def is_clean(worktree: str | Path, ignored: set[str] | None = None) -> bool:
     return True
 
 
+def write_product_tree(wt: Path, env: dict[str, str], lines: bytes) -> str:
+    """Populate a private host index from explicit Git entries."""
+    with TemporaryDirectory(prefix="ato-retain-") as tmp:
+        index_env = {**env, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git_run(wt, "read-tree", "--empty", env=index_env)
+        if lines:
+            git_run(wt, "update-index", "-z", "--index-info", env=index_env, input_data=lines)
+        return git_text(wt, "write-tree", env=index_env)
+
+
+def create_product_commit(wt: Path, env: dict[str, str], tree: str, parent: str, message: str) -> str:
+    return git_text(wt, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", parent,
+                    "-m", message, env=env)
+
+
 def commit_worktree_product(task: dict, *, update_branch: bool = True) -> str:
     """Commit all non-ignored worktree changes onto the task branch cleanly before removal."""
     wt = verify_worktree(task)
@@ -215,45 +230,36 @@ def commit_worktree_product(task: dict, *, update_branch: bool = True) -> str:
         n for n in set(tracked) | set(untracked)
         if n != ".codex/tasks" and not n.startswith(".codex/tasks/") and n not in ignored
     )
-    with TemporaryDirectory(prefix="ato-retain-") as tmp:
-        index = Path(tmp) / "index"
-        env["GIT_INDEX_FILE"] = str(index)
-        git_run(wt, "read-tree", "--empty", env=env)
-        lines = bytearray()
-        for name in names:
-            p = wt / name
-            if entries.get(name, (None,))[0] == "160000":
-                mode, oid = entries[name]
-                lines.extend(f"{mode} {oid}\t".encode("ascii") + os.fsencode(name) + b"\0")
-                continue
-            if not os.path.lexists(p):
-                continue
-            st = p.lstat()
-            if stat.S_ISLNK(st.st_mode):
-                mode = "120000"
-                content = os.fsencode(os.readlink(p))
-            elif stat.S_ISREG(st.st_mode):
-                mode = "100755" if st.st_mode & stat.S_IXUSR else "100644"
-                content = p.read_bytes()
-            else:
-                continue
-            oid = git_run(wt, "hash-object", "-w", "--stdin", env=env, input_data=content)[0].decode("ascii").strip()
-            lines.extend(f"{mode} {oid}\t{name}\0".encode("utf-8"))
-        if lines:
-            git_run(wt, "update-index", "-z", "--index-info", env=env, input_data=bytes(lines))
-        tree = git_run(wt, "write-tree", env=env)[0].decode("ascii").strip()
-        head_tree = git_text(wt, "rev-parse", "--verify", head + "^{tree}", env=env)
-        if tree == head_tree:
-            if update_branch and head != branch_oid:
-                git_run(wt, "update-ref", branch_ref, head, branch_oid, env=env)
-            return head
-        commit = git_run(
-            wt, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", head,
-            "-m", f"Retain ATO product ({task['id']})", env=env,
-        )[0].decode("ascii").strip()
-        if update_branch:
-            git_run(wt, "update-ref", branch_ref, commit, branch_oid, env=env)
-        return commit
+    lines = bytearray()
+    for name in names:
+        p = wt / name
+        if entries.get(name, (None,))[0] == "160000":
+            mode, oid = entries[name]
+            lines.extend(f"{mode} {oid}\t".encode("ascii") + os.fsencode(name) + b"\0")
+            continue
+        if not os.path.lexists(p):
+            continue
+        st = p.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            mode = "120000"
+            content = os.fsencode(os.readlink(p))
+        elif stat.S_ISREG(st.st_mode):
+            mode = "100755" if st.st_mode & stat.S_IXUSR else "100644"
+            content = p.read_bytes()
+        else:
+            continue
+        oid = git_run(wt, "hash-object", "-w", "--stdin", env=env, input_data=content)[0].decode("ascii").strip()
+        lines.extend(f"{mode} {oid}\t{name}\0".encode("utf-8"))
+    tree = write_product_tree(wt, env, bytes(lines))
+    head_tree = git_text(wt, "rev-parse", "--verify", head + "^{tree}", env=env)
+    if tree == head_tree:
+        if update_branch and head != branch_oid:
+            git_run(wt, "update-ref", branch_ref, head, branch_oid, env=env)
+        return head
+    commit = create_product_commit(wt, env, tree, head, f"Retain ATO product ({task['id']})")
+    if update_branch:
+        git_run(wt, "update-ref", branch_ref, commit, branch_oid, env=env)
+    return commit
 
 
 def remove_worktree(task: dict) -> None:

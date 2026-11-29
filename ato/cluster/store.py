@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import hashlib
 
 from ato.cluster import SCHEMA_VERSION
+from ato import host_git
 from ato.spec import TaskError, canonical_json, new_id, require
 
 DDL = """
@@ -397,8 +398,9 @@ class ClusterStore:
         pending = con.execute("""SELECT state FROM ato_cluster.commands WHERE task_id=%s
             AND kind IN ('submit','resume','stop') AND state IN ('pending','dispatch_unknown')""", (task["task_id"],)).fetchone()
         # Capacity cannot be reclaimed merely because a heartbeat/RPC expired.
-        release = idle and not pending
-        status = snapshot.get("status", "reconciling")
+        git_pending = task["desired"] == "run" and snapshot.get("reason") == host_git.PENDING
+        release = idle and not pending and not git_pending
+        status = "reconciling" if git_pending else snapshot.get("status", "reconciling")
         if execution.get("state") == "unknown":
             status = "reconciling"
         if pending and task["desired"] == "run":

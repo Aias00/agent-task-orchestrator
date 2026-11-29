@@ -9,12 +9,12 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from ato.server.config import Principal, ServerConfig, _NAME, _TOKEN_ENV, boundary, token_secret
-from ato.spec import TaskError, canonical_json, normalize_repository, read_regular_file, require, strict_json
+from ato.server.config import Principal, ServerConfig, _TOKEN_ENV, boundary, token_secret
+from ato.spec import ALIAS_RE, TaskError, canonical_json, normalize_repository, read_regular_file, require, strict_json
 
 
 def name(value):
-    require(isinstance(value, str) and _NAME.fullmatch(value) is not None, "INVALID_SERVER_CONFIG")
+    require(isinstance(value, str) and ALIAS_RE.fullmatch(value) is not None, "INVALID_SERVER_CONFIG")
     return value
 
 

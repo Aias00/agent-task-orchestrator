@@ -14,7 +14,7 @@ import time
 
 from ato import config, process
 from ato.process import terminate_popen
-from ato.spec import TaskError, WORKER_RESULT_SCHEMA
+from ato.spec import TaskError, WORKER_RESULT_SCHEMA, validate_review_response, validate_review_verdict
 from ato.store import Store
 
 SENSITIVE_PATHS = (".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh",
@@ -84,6 +84,30 @@ class ReviewResult:
     session_id: str | None = None
     metadata: dict = field(default_factory=dict)
     detail: str = ""
+
+
+def worker_interruption(provider, code, raw_exit) -> WorkerResult | None:
+    if code in ("STOPPED", "TIMEOUT"):
+        return WorkerResult(status="blocked", summary=f"{provider} worker {code.lower()}", blocker=code, raw_exit=raw_exit)
+    return None
+
+
+def worker_process_failure(provider, raw_exit, stderr) -> WorkerResult:
+    detail = redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:]
+    return WorkerResult(status="failed", summary=f"{provider} exited {raw_exit}", blocker=detail, raw_exit=raw_exit)
+
+
+def checked_worker_result(payload, raw_exit, *, metadata=None) -> WorkerResult:
+    return WorkerResult(**validate_worker_result(payload), raw_exit=raw_exit,
+                        metadata={} if metadata is None else metadata)
+
+
+def checked_review_result(payload, req, session_id, secrets, *, response=False) -> ReviewResult:
+    validate = validate_review_response if response else validate_review_verdict
+    verdict = validate(payload, assessments_required=req.assessments_required)
+    if has_secret(verdict, secrets):
+        return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
+    return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=session_id)
 
 
 def prepare_runtime(runtime: Path) -> None:

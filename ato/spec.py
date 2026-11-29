@@ -58,6 +58,10 @@ ERRORS: dict[int, dict[str, str]] = {
         "PRODUCT_CHANGED": "The bound product changed.",
         "GUARDRAIL_VIOLATION": "The product violated a declared specification guardrail.",
         "CHECKS_REQUIRED": "Current independent checks are required.",
+        "HOST_FINALIZATION_PENDING": "The verified product is waiting for host Git finalization.",
+        "HOST_GIT_SCOPE_UNSUPPORTED": "Host Git finalization is available for standalone tasks only.",
+        "HOST_GIT_CONFLICT": "The task ref differs from the frozen base and the verified candidate.",
+        "HOST_GIT_FAILED": "Host Git finalization could not publish the verified product.",
         "LAUNCH_FAILED": "The run failed to start.",
         "CLEANUP_BLOCKED": "Execution cleanup could not be verified.",
         "ACPX_DELIVERY_UNKNOWN": "An ACP review prompt may have been sent. Its outcome is unresolved.",
@@ -71,7 +75,10 @@ ERRORS: dict[int, dict[str, str]] = {
 }
 _ERROR_DETAILS = {code: (status, msg) for status, codes in ERRORS.items() for code, msg in codes.items()}
 
-ID_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+MAX_ID_LENGTH = 128
+MAX_ALIAS_LENGTH = 64
+ID_TOKEN = re.compile(rf"[A-Za-z0-9][A-Za-z0-9_-]{{0,{MAX_ID_LENGTH - 1}}}")
+ALIAS_RE = re.compile(rf"[A-Za-z0-9][A-Za-z0-9_-]{{0,{MAX_ALIAS_LENGTH - 1}}}\Z")
 COMMIT_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 MODEL_RE = re.compile(
     r"(?=.{1,256}\Z)[A-Za-z0-9][A-Za-z0-9_.:/-]*"
@@ -97,6 +104,35 @@ MAX_WORKER_TIMEOUT_SECONDS = 7200
 DEFAULT_REVIEWER_TIMEOUT_SECONDS = 300
 MIN_REVIEWER_TIMEOUT_SECONDS = 5
 MAX_REVIEWER_TIMEOUT_SECONDS = 3600
+
+TASK_SPEC_REQUIRED = ("schema_version", "repo", "base_ref", "worker_contract")
+PARENT_SPEC_REQUIRED = (*TASK_SPEC_REQUIRED, "children", "max_parallel")
+PARENT_CHILD_REQUIRED = ("child_key", "depends_on", "worker_contract")
+MAX_CHILDREN = 64
+MAX_PARALLEL_CHILDREN = 16
+MAX_CHILD_GENERATION = 16
+MAX_BASE_REF_LENGTH = 255
+MAX_RELATIVE_PATH_LENGTH = 1024
+WORKER_TEXT_LIMITS = {"objective": 32768, "scope": 16384, "authorization": 16384}
+WORKER_REQUIRED = (*WORKER_TEXT_LIMITS, "acceptance")
+DEFAULT_WORKER_KIND = "codex"
+DEFAULT_WORKER_SANDBOX = "workspace-write"
+DEFAULT_MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 10
+CRITERION_REQUIRED = ("id", "kind", "description")
+CRITERION_KINDS = ("command", "manual")
+MAX_CRITERIA = 64
+MAX_CRITERION_DESCRIPTION_LENGTH = 4096
+MAX_CHECK_COMMANDS = 32
+MAX_CHECK_ARGV = 128
+DEFAULT_REVIEWER_SESSION_MODE = "fresh_only"
+MIN_PANEL_MEMBERS = 2
+MAX_PANEL_MEMBERS = 8
+MAX_REVIEW_CHECKLIST_ITEMS = 128
+MAX_REVIEW_CHECKLIST_ITEM_LENGTH = 4096
+MAX_REVIEW_DESIGN_DOCS = 128
+GUARDRAIL_PATH_FIELDS = ("protected_paths", "forbid_delete_paths")
+MAX_GUARDRAIL_PATHS = 128
 
 WORKER_RESULT_SCHEMA = {
     "type": "object",
@@ -281,7 +317,7 @@ def _text(value: object, maximum: int = 8192, *, nonblank: bool = True, code: st
     return str(value)
 
 
-def _relative_path(value: object, *, maximum: int = 1024, code: str = "INVALID_SPEC") -> str:
+def _relative_path(value: object, *, maximum: int = MAX_RELATIVE_PATH_LENGTH, code: str = "INVALID_SPEC") -> str:
     text = _text(value, maximum, code=code)
     require(not text.startswith(("/", "\\", "-")) and "\\" not in text
             and all(part not in ("", ".", "..") for part in text.split("/")), code)
@@ -433,6 +469,7 @@ class NormalizedSpec:
             "spec_sha256": self.spec_sha256,
             "timeout_seconds": self.document["worker_contract"]["timeout_seconds"],
             "timeout_source": self.timeout_source,
+            "commit_on_completion": self.document["worker_contract"].get("commit_on_completion", False),
         }
         if (self.document.get("reviewer") or {}).get("members"):
             preview["reviewer"] = {**self.document["reviewer"], "execution": "sequential",
@@ -480,16 +517,16 @@ def normalize_repository(value: str | Path) -> Repository:
 def _normalize_worker_contract(raw: object) -> dict:
     _fields(
         raw,
-        ("objective", "scope", "authorization", "acceptance"),
-        ("agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory"),
+        WORKER_REQUIRED,
+        ("agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory",
+         "commit_on_completion"),
         code="INVALID_SPEC",
     )
     assert isinstance(raw, dict)
-    contract = {
-        "objective": _text(raw["objective"], 32768),
-        "scope": _text(raw["scope"], 16384),
-        "authorization": _text(raw["authorization"], 16384),
-    }
+    contract = {field: _text(raw[field], limit) for field, limit in WORKER_TEXT_LIMITS.items()}
+    if "commit_on_completion" in raw:
+        require(type(raw["commit_on_completion"]) is bool, "INVALID_SPEC")
+        contract["commit_on_completion"] = raw["commit_on_completion"]
     agent = raw.get("agent")
     if agent is not None:
         _fields(agent, ("kind",), ("model",), code="INVALID_SPEC")
@@ -500,11 +537,11 @@ def _normalize_worker_contract(raw: object) -> dict:
             norm_agent["model"] = agent["model"]
         contract["agent"] = norm_agent
     else:
-        contract["agent"] = {"kind": "codex"}
+        contract["agent"] = {"kind": DEFAULT_WORKER_KIND}
     if "model" in raw and raw["model"] is not None:
         require(isinstance(raw["model"], str) and MODEL_RE.fullmatch(raw["model"]) is not None, "INVALID_SPEC")
         contract["model"] = raw["model"]
-    sandbox = raw.get("sandbox", "workspace-write")
+    sandbox = raw.get("sandbox", DEFAULT_WORKER_SANDBOX)
     require(sandbox in WORKER_SANDBOXES, "INVALID_SPEC")
     contract["sandbox"] = sandbox
     if "permissions" in raw and raw["permissions"] is not None:
@@ -520,8 +557,8 @@ def _normalize_worker_contract(raw: object) -> dict:
                     "INVALID_SPEC")
             norm_perms["writable_roots"] = roots
         contract["permissions"] = norm_perms
-    max_attempts = raw.get("max_attempts", 3)
-    require(type(max_attempts) is int and 1 <= max_attempts <= 10, "INVALID_SPEC")
+    max_attempts = raw.get("max_attempts", DEFAULT_MAX_ATTEMPTS)
+    require(type(max_attempts) is int and 1 <= max_attempts <= MAX_ATTEMPTS, "INVALID_SPEC")
     contract["max_attempts"] = max_attempts
     if "max_no_progress_rounds" in raw:
         no_progress = raw["max_no_progress_rounds"]
@@ -532,23 +569,23 @@ def _normalize_worker_contract(raw: object) -> dict:
     contract["timeout_seconds"] = timeout
 
     acc = raw["acceptance"]
-    require(isinstance(acc, list) and 1 <= len(acc) <= 64, "INVALID_SPEC")
+    require(isinstance(acc, list) and 1 <= len(acc) <= MAX_CRITERIA, "INVALID_SPEC")
     seen: set[str] = set()
     criteria = []
     for item in acc:
-        _fields(item, ("id", "kind", "description"), ("checks",), code="INVALID_SPEC")
+        _fields(item, CRITERION_REQUIRED, ("checks",), code="INVALID_SPEC")
         cid = item["id"]
         require(isinstance(cid, str) and ID_TOKEN.fullmatch(cid) is not None and cid not in seen, "INVALID_SPEC")
         seen.add(cid)
         kind = item["kind"]
-        require(kind in ("command", "manual"), "INVALID_SPEC")
-        entry: dict = {"id": cid, "kind": kind, "description": _text(item["description"], 4096)}
+        require(kind in CRITERION_KINDS, "INVALID_SPEC")
+        entry: dict = {"id": cid, "kind": kind, "description": _text(item["description"], MAX_CRITERION_DESCRIPTION_LENGTH)}
         if kind == "command":
             checks = item.get("checks")
-            require(isinstance(checks, list) and 1 <= len(checks) <= 32, "INVALID_SPEC")
+            require(isinstance(checks, list) and 1 <= len(checks) <= MAX_CHECK_COMMANDS, "INVALID_SPEC")
             norm_checks = []
             for argv in checks:
-                require(isinstance(argv, list) and 1 <= len(argv) <= 128
+                require(isinstance(argv, list) and 1 <= len(argv) <= MAX_CHECK_ARGV
                         and all(isinstance(tok, str) and tok != "" and "\x00" not in tok for tok in argv),
                         "INVALID_SPEC")
                 norm_checks.append(list(argv))
@@ -576,7 +613,7 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
         _fields(raw, ("members",), ("policy", "max_review_rounds", "checklist", "design_docs", "cross_review"))
         require(raw.get("policy", "all") == "all", "INVALID_SPEC")
         members = raw["members"]
-        require(isinstance(members, list) and 2 <= len(members) <= 8, "INVALID_SPEC")
+        require(isinstance(members, list) and MIN_PANEL_MEMBERS <= len(members) <= MAX_PANEL_MEMBERS, "INVALID_SPEC")
         # Reuse the single-reviewer constraints without changing its canonical form.
         common = _normalize_reviewer({"agent": {"kind": "codex"},
                     **{k: v for k, v in raw.items() if k not in ("members", "policy", "cross_review")}}, repo, base)
@@ -613,7 +650,7 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
     allowed = raw.get("allowed_kinds", [agent["kind"]])
     require(isinstance(allowed, list) and all(k in REVIEWER_KINDS for k in allowed)
             and len(allowed) == len(set(allowed)) and agent["kind"] in allowed, "INVALID_SPEC")
-    session_mode = raw.get("session_mode", "fresh_only")
+    session_mode = raw.get("session_mode", DEFAULT_REVIEWER_SESSION_MODE)
     require(session_mode in SESSION_MODES, "INVALID_SPEC")
     if agent["kind"] == "codex_acpx":
         require(session_mode == "fresh_only" and set(norm_agent) == {"kind"}, "INVALID_SPEC",
@@ -623,10 +660,10 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
     timeout = raw.get("timeout_seconds", DEFAULT_REVIEWER_TIMEOUT_SECONDS)
     require(type(timeout) is int and MIN_REVIEWER_TIMEOUT_SECONDS <= timeout <= MAX_REVIEWER_TIMEOUT_SECONDS, "INVALID_SPEC")
     checklist = raw.get("checklist", [])
-    require(isinstance(checklist, list) and len(checklist) <= 128, "INVALID_SPEC")
-    checklist = [_text(c, 4096) for c in checklist]
+    require(isinstance(checklist, list) and len(checklist) <= MAX_REVIEW_CHECKLIST_ITEMS, "INVALID_SPEC")
+    checklist = [_text(c, MAX_REVIEW_CHECKLIST_ITEM_LENGTH) for c in checklist]
     design_docs = raw.get("design_docs", [])
-    require(isinstance(design_docs, list) and len(design_docs) <= 128, "INVALID_SPEC")
+    require(isinstance(design_docs, list) and len(design_docs) <= MAX_REVIEW_DESIGN_DOCS, "INVALID_SPEC")
     resolved_docs = []
     from ato.worktree import git_run
     for doc_name in design_docs:
@@ -648,12 +685,12 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
 
 
 def _normalize_guardrails(raw: object) -> dict:
-    _fields(raw, (), ("protected_paths", "forbid_delete_paths"), code="INVALID_SPEC")
+    _fields(raw, (), GUARDRAIL_PATH_FIELDS, code="INVALID_SPEC")
     assert isinstance(raw, dict)
     out: dict[str, list[str]] = {}
-    for key in ("protected_paths", "forbid_delete_paths"):
+    for key in GUARDRAIL_PATH_FIELDS:
         paths = raw.get(key, [])
-        require(isinstance(paths, list) and len(paths) <= 128, "INVALID_SPEC")
+        require(isinstance(paths, list) and len(paths) <= MAX_GUARDRAIL_PATHS, "INVALID_SPEC")
         cleaned = []
         for item in paths:
             require(isinstance(item, str) and item.strip() and all(ord(c) >= 32 and ord(c) != 127 for c in item),
@@ -694,17 +731,39 @@ def normalize_inline_spec(repo: str | Path, alias: str, raw: dict) -> Normalized
     return normalize_spec_document(repo, {**raw, "repo": str(repo)}, spec_directory=Path(repo))
 
 
+def require_explicit_timeouts(raw: dict) -> None:
+    """Require explicit deadlines for new MCP intents and every parent/child spec."""
+    worker = raw.get("worker_contract")
+    timeout = worker.get("timeout_seconds") if isinstance(worker, dict) else None
+    require(type(timeout) is int and MIN_WORKER_TIMEOUT_SECONDS <= timeout <= MAX_WORKER_TIMEOUT_SECONDS,
+            "MCP_WORKER_TIMEOUT_REQUIRED")
+    reviewer = raw.get("reviewer")
+    if isinstance(reviewer, dict) and "members" in reviewer:
+        require(isinstance(reviewer["members"], list), "INVALID_SPEC")
+        for index, member in enumerate(reviewer["members"]):
+            timeout = member.get("timeout_seconds") if isinstance(member, dict) else None
+            require(type(timeout) is int and MIN_REVIEWER_TIMEOUT_SECONDS <= timeout <= MAX_REVIEWER_TIMEOUT_SECONDS,
+                    "MCP_REVIEWER_TIMEOUT_REQUIRED",
+                    detail=(f"spec.reviewer.members[{index}].timeout_seconds must be explicitly set to an integer in "
+                            f"[{MIN_REVIEWER_TIMEOUT_SECONDS}, {MAX_REVIEWER_TIMEOUT_SECONDS}]."))
+        return
+    if reviewer is not None:
+        timeout = reviewer.get("timeout_seconds") if isinstance(reviewer, dict) else None
+        require(type(timeout) is int and MIN_REVIEWER_TIMEOUT_SECONDS <= timeout <= MAX_REVIEWER_TIMEOUT_SECONDS,
+                "MCP_REVIEWER_TIMEOUT_REQUIRED")
+
+
 def normalize_spec_document(repo: str | Path, raw: dict, *, spec_directory: Path) -> NormalizedSpec:
     require("schema_version" in raw and type(raw["schema_version"]) is int, "INVALID_SPEC")
     require(raw["schema_version"] == 1, "UNSUPPORTED_VERSION")
-    _fields(raw, ("schema_version", "repo", "base_ref", "worker_contract"),
+    _fields(raw, TASK_SPEC_REQUIRED,
             ("reviewer", "worktree", "guardrails"), code="INVALID_SPEC")
     repository = normalize_repository(repo)
     spec_repo_raw = _text(raw["repo"], 4096)
     spec_repo = normalize_repository(spec_directory / spec_repo_raw)
     require(spec_repo == repository, "INVALID_REPO")
     root = Path(repository.root)
-    selector = _text(raw["base_ref"], 255)
+    selector = _text(raw["base_ref"], MAX_BASE_REF_LENGTH)
     require(not selector.startswith("-") and not any(
         c.isspace() or ord(c) < 32 or ord(c) == 127 or c in "$`\\;&|<>()" for c in selector), "INVALID_SPEC")
     try:

@@ -1,20 +1,22 @@
 """Offline cluster contract tests. Written for later execution; no live state/providers."""
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ato.cluster.config import ClusterConfig, NodeConfig, endpoint
 from ato.cluster.journal import NodeJournal
-from ato.cluster.service import CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS
+from ato.cluster.service import CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS, ClusterService
 from ato.cluster.store import digest
 from ato.server.http import openapi
 from ato.server.service import OPERATIONS, validate_arguments
 from ato.cli import build_parser
 from ato.spec import TaskError, new_id
+from ato.workflows.spec import FINAL
 
 
 class ClusterContractTests(unittest.TestCase):
@@ -175,6 +177,57 @@ class ClusterContractTests(unittest.TestCase):
         for argv in (["workflow", "list"], ["cluster", "workflow", "list"], ["cluster", "workflow_list"]):
             with self.subTest(argv=argv), self.assertRaises(TaskError):
                 build_parser().parse_args(argv)
+
+    def test_parent_evidence_options_and_partial_inbox_preserve_cluster_authority(self):
+        cfg = self.load()
+        bot = cfg.principals["bot"]
+        identity, a, b, final = (new_id("task") for _ in range(4))
+        parent = {"id": identity, "owner": bot.name, "spec": {
+            "repo_alias": "repo", "bindings": {"node-a": {}}, "order": ["a", "b"],
+            "nodes": [{"id": name, "node_id": "node-a"} for name in ("a", "b")],
+        }, "state": {"nodes": {
+            "a": {"task_id": a, "manifest": {"base_commit": "0" * 40}},
+            "b": {"task_id": b, "manifest": {"base_commit": "0" * 40}},
+            FINAL: {"task_id": final, "manifest": None},
+        }}}
+        authority, parents, client = Mock(), Mock(), Mock()
+        parents.resolve.return_value = (None, parent)
+        parents.context.get.return_value = None
+        questions = [{"request_id": new_id("request"), "task_id": a} for _ in range(2)]
+
+        def evidence(site, operation, args):
+            self.assertEqual((site, operation), ("node-a", "workflow_evidence"))
+            if args["name"] == "b":
+                raise TaskError("NODE_UNAVAILABLE")
+            return {"requests": questions}
+
+        client.call.side_effect = evidence
+        service = ClusterService(cfg, store=authority, client=client)
+        with patch("ato.cluster.service.PgWorkflowStore", return_value=parents):
+            args = {"task_id": identity, "cursor": 1, "limit": 1}
+            page = service.call(bot, "inbox", args, origin="api")
+            self.assertTrue(page["ok"], page)
+            self.assertEqual(page["data"], {"task_id": identity, "requests": questions[1:], "count": 2,
+                "next_cursor": None, "unavailable": [
+                    {"task_id": b, "execution_node_id": "node-a", "error": "NODE_UNAVAILABLE"}]})
+            self.assertEqual(client.call.call_count, 2)
+
+            denied = ClusterService(replace(cfg, grants={bot.name: {}}), store=authority, client=client)
+            self.assertEqual(denied.call(bot, "inbox", args, origin="api")["error"]["code"], "NOT_FOUND")
+            self.assertEqual(client.call.call_count, 2)
+
+            client.call.side_effect = None
+            client.call.return_value = {"items": []}
+            review = service.call(bot, "evidence", {"task_id": identity, "child_task_id": a,
+                "section": "reviews", "review_section": "findings", "group_id": 3, "stat": True}, origin="mcp")
+            self.assertEqual(review["data"], {"items": []})
+            client.call.assert_called_with("node-a", "workflow_evidence", {"workflow_id": identity, "name": "a",
+                "payload": {"operation": "reviews", "arguments": {
+                    "task_id": identity, "section": "findings", "group_id": 3,
+                }}})
+            stop = service.call(bot, "stop", {"task_id": a, "request_id": "unsafe-stop"}, origin="api")
+            self.assertEqual(stop["error"]["code"], "PARENT_TASK_CONTROL")
+            parents.enqueue.assert_not_called()
 
     def test_durable_journal_survives_restart_and_refuses_digest_reuse(self):
         task_id, command_id = new_id("task"), new_id("command")

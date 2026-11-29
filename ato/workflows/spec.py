@@ -4,22 +4,21 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
-from ato.spec import (ID_TOKEN, MAX_SPEC_BYTES, NormalizedSpec, _fields, canonical_json,
-                      normalize_spec_document, require, sha256_bytes)
-from ato.server.spec_schema import require_mcp_timeouts
+from ato.spec import (ID_TOKEN, MAX_CHILDREN, MAX_PARALLEL_CHILDREN, MAX_SPEC_BYTES, PARENT_CHILD_REQUIRED,
+                      PARENT_SPEC_REQUIRED, NormalizedSpec, _fields, canonical_json, normalize_spec_document,
+                      require, require_explicit_timeouts, sha256_bytes)
 
 FINAL = "__final__"
-MAX_NODES = 64
 
 
 def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None, cluster=False) -> dict:
     placement = ("integration_node_id", "final_node_id") if cluster else ()
-    _fields(raw, ("schema_version", "repo", "base_ref", "worker_contract", "children", "max_parallel", *placement),
+    _fields(raw, (*PARENT_SPEC_REQUIRED, *placement),
             ("reviewer", "guardrails"), code="INVALID_SPEC")
     require(type(raw["schema_version"]) is int and raw["schema_version"] == 1, "UNSUPPORTED_VERSION")
     require(len(canonical_json(raw)) <= MAX_SPEC_BYTES, "INVALID_SPEC")
-    require(type(raw["max_parallel"]) is int and 1 <= raw["max_parallel"] <= 16, "INVALID_SPEC")
-    require(isinstance(raw["children"], list) and 1 <= len(raw["children"]) <= MAX_NODES, "INVALID_SPEC")
+    require(type(raw["max_parallel"]) is int and 1 <= raw["max_parallel"] <= MAX_PARALLEL_CHILDREN, "INVALID_SPEC")
+    require(isinstance(raw["children"], list) and 1 <= len(raw["children"]) <= MAX_CHILDREN, "INVALID_SPEC")
     if alias is not None:
         require(raw["repo"] == alias, "INVALID_REPO")
     parent_raw = {"schema_version": 1, "repo": str(repo) if alias else raw["repo"],
@@ -27,27 +26,29 @@ def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None,
                   "reviewer": raw.get("reviewer")}
     if "guardrails" in raw:
         parent_raw["guardrails"] = raw["guardrails"]
-    require_mcp_timeouts(parent_raw)  # Explicit on *every* transport, including CLI.
+    require_explicit_timeouts(parent_raw)  # Explicit on *every* transport, including CLI.
     parent = normalize_spec_document(repo, parent_raw, spec_directory=spec_directory or Path(repo))
     contract = parent.document["worker_contract"]
+    require(not contract.get("commit_on_completion"), "HOST_GIT_SCOPE_UNSUPPORTED")
     require(not (contract.get("permissions") or {}).get("writable_roots"), "FORBIDDEN")
     contract["permissions"] = {**(contract.get("permissions") or {}), "writable_roots": []}
     nodes, seen = [], set()
     for item in raw["children"]:
         placement = ("execution_node_id",) if cluster else ()
-        _fields(item, ("child_key", "depends_on", "worker_contract", *placement), ("reviewer",), code="INVALID_SPEC")
+        _fields(item, (*PARENT_CHILD_REQUIRED, *placement), ("reviewer",), code="INVALID_SPEC")
         name = item["child_key"]
         require(isinstance(name, str) and ID_TOKEN.fullmatch(name) is not None and name not in seen,
                 "INVALID_SPEC")
         seen.add(name)
         deps = item["depends_on"]
-        require(isinstance(deps, list) and len(deps) <= MAX_NODES
+        require(isinstance(deps, list) and len(deps) <= MAX_CHILDREN
                 and all(isinstance(d, str) for d in deps) and len(set(deps)) == len(deps), "INVALID_SPEC")
         child_raw = {**parent_raw, "base_ref": parent.document["base_ref"],
                      "worker_contract": deepcopy(item["worker_contract"]), "reviewer": item.get("reviewer")}
-        require_mcp_timeouts(child_raw)
+        require_explicit_timeouts(child_raw)
         child = normalize_spec_document(repo, child_raw, spec_directory=spec_directory or Path(repo)).document
         cc = child["worker_contract"]
+        require(not cc.get("commit_on_completion"), "HOST_GIT_SCOPE_UNSUPPORTED")
         # Free text cannot be proven to be a subset. In v1 the authorization is inherited verbatim.
         require(cc["authorization"] == contract["authorization"], "FORBIDDEN")
         cp = {**contract["permissions"], **(cc.get("permissions") or {})}

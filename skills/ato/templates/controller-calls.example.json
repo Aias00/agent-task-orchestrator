@@ -9,7 +9,8 @@
       "worker_contract": {
         "objective": "Implement the agreed feature",
         "scope": "Only the agreed repository files",
-        "authorization": "Worktree changes and the specified check are authorized",
+        "authorization": "Worktree changes, the specified check and one verified host commit on the task branch are authorized",
+        "commit_on_completion": true,
         "timeout_seconds": 1800,
         "acceptance": [
           {
@@ -37,7 +38,8 @@
       "worker_contract": {
         "objective": "Implement the agreed feature",
         "scope": "Only the agreed repository files",
-        "authorization": "Worktree changes and the specified check are authorized",
+        "authorization": "Worktree changes, the specified check and one verified host commit on the task branch are authorized",
+        "commit_on_completion": true,
         "timeout_seconds": 1800,
         "acceptance": [
           {
