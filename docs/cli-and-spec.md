@@ -161,8 +161,10 @@ review rework. Only a failed worker execution increments `execution_failures`;
 exhaustion blocks with `WORKER_FAILED`. Guardrail and independent check failures
 use a separate `verification_failures` repair counter with the same cap, reset
 once both pass and execution advances to review. Normal review rework consumes
-neither failure budget. Exhausted command checks and failed rechecks settle as
-`blocked` with reason `CHECKS_FAILED`. Status keeps the product, latest receipts,
+neither failure budget. Exhausted ordinary command checks and failed rechecks settle
+as `blocked` with reason `CHECKS_FAILED`. A diagnosed execution-host restriction
+or missing executable is recorded immediately with a host check error.
+Status keeps the product, latest receipts,
 and a recovery command. The existing failure notification policy applies.
 
 Optional `worker_contract.max_no_progress_rounds` defaults at runtime to **2**
@@ -238,7 +240,8 @@ example, `completed` describes execution and Ubuntu still needs verification.
 }
 ```
 
-`checks` continues to show the latest recorded verification round.
+`checks` continues to show the latest recorded verification round. Use
+`criterion_evidence` for receipts that apply to the current run and product.
 `ato status TASK_ID --check-history` adds `check_history` with criterion states
 and receipt IDs grouped by Run and worker attempt. Recheck starts a new Run with
 attempt 1. Failed checks also show the command index, process code, and return

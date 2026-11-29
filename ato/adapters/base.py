@@ -417,7 +417,7 @@ def get_reviewer_runner(kind: str):
     raise TaskError("UNSUPPORTED_CAPABILITY", detail=f"Unknown reviewer kind: {kind}")
 
 
-def doctor_all(*, probe_versions: bool = False) -> dict:
+def doctor_all(*, probe_versions: bool = False, probe_sandbox: bool = True) -> dict:
     """Report CLI discovery separately from enforcement. Version calls are opt-in."""
     from ato.adapters.acpx import host_configuration
     from ato.adapters.pi import _path_guard_mjs
@@ -443,9 +443,9 @@ def doctor_all(*, probe_versions: bool = False) -> dict:
         outer = kind in OUTER_ROLES[role]
         modes = {}
         for mode in MODES[role]:
-            status = (sandbox_status(role, kind, mode, reports=reports) if outer
+            status = (sandbox_status(role, kind, mode, reports=reports, probe=probe_sandbox) if outer
                       else SandboxStatus(kind))
-            denied = (sandbox_status(role, kind, mode, network=False, reports=reports)
+            denied = (sandbox_status(role, kind, mode, network=False, reports=reports, probe=probe_sandbox)
                       if outer and role == "worker" else status)
             reason = "CLI or configured launcher is unavailable." if not available else ""
             if kind == "pi" and not _path_guard_mjs().is_file():

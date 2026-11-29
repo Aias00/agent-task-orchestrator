@@ -892,7 +892,7 @@ class Store:
 
     @staticmethod
     def _host_git_stage(state):
-        return {"stage_id": "host_finalization", "steps": [
+        return {"stage_id": "host_finalization", "execution_location": "execution_host", "steps": [
             {"stage_id": "host_finalization", "step_id": "git_commit", "state": state, "attempts": 1}]}
 
     def _settle_host_git(self, con, task, run_id, saved, reason, notice):
@@ -1514,12 +1514,22 @@ class Store:
                 )
         _retry(op)
 
-    def list_events(self, task_id: str, *, limit: int = 200) -> list[dict]:
+    def list_events(self, task_id: str, *, limit: int = 200, run_id: str | None = None,
+                    kinds: tuple[str, ...] = ()) -> list[dict]:
+        where = ["task_id = ?"]
+        args = [task_id]
+        if run_id is not None:
+            where.append("run_id = ?")
+            args.append(run_id)
+        if kinds:
+            where.append("kind IN (" + ", ".join("?" for _ in kinds) + ")")
+            args.extend(kinds)
+
         def op():
             with self.tx(write=False) as con:
                 rows = con.execute(
-                    "SELECT id, run_id, kind, detail_json, created_at FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
-                    (task_id, limit),
+                    "SELECT id, run_id, kind, detail_json, created_at FROM events WHERE "
+                    + " AND ".join(where) + " ORDER BY id DESC LIMIT ?", (*args, limit),
                 ).fetchall()
                 return [
                     {"id": r["id"], "run_id": r["run_id"], "kind": r["kind"],

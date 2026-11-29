@@ -1,6 +1,7 @@
 """Claude CLI worker and read-only reviewer adapter."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import uuid
@@ -104,7 +105,9 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, review_environment(req, env), prompt=req.prompt)
     except SandboxUnavailable as exc:
         return exc.review_result()
-    except OSError:
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOEXEC, errno.EACCES, errno.EPERM):
+            return ReviewResult(ok=False, code="REVIEW_LAUNCH_FAILED")
         return ReviewResult(ok=False, code="PROCESS_ERROR")
     record_review_output(req, stdout, stderr)
     if code not in ("OK", "PROCESS_ERROR"):

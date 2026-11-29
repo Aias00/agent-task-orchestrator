@@ -33,15 +33,22 @@ An already dispatched worker executes its task; it must not dispatch nested ATO 
    When an authorized standalone task must deliver a branch commit, set
    `worker_contract.commit_on_completion: true`. Ask the worker for worktree
    files and a truthful `completed` result. The execution host owns Git
-   publication. Omit the option for file-only delivery. Parent, child and final
-   acceptance tasks use the workflow product protocol.
+   publication. Omit the option for file-only delivery. State that ATO runs
+   frozen command criteria and any configured independent reviewer on the
+   execution host. Ask the worker to implement, run only necessary verification
+   authorized in its environment, and report what it ran. An implementation
+   with host work remaining can return `completed` with an empty `blocker`.
+   The worker leaves independent review, sandbox permissions and Git metadata
+   to ATO. Parent, child and final acceptance tasks use the workflow product
+   protocol.
 3. Call `ato_validate({"repo": ALIAS, "spec": SPEC})`. Require `ok:true` and
    `data.valid:true`. The transport preview returns `repo`, `valid`, `spec_sha256`,
    `base_commit`, `worker_kind`, `sandbox`, `commit_on_completion`,
    `timeout_seconds`, `timeout_source`, and
    `reviewer_timeout_seconds` / `reviewer_timeout_source` for single review, or
    `reviewer.members[].timeout_seconds/timeout_source` for a panel. Inspect
-   these effective values before submission; MCP explicit timeouts have source
+   these effective values and `host_validation` before submission. Static reviewer
+   discovery leaves provider availability unverified. MCP explicit timeouts have source
    `spec`. Validation starts no worker. A file read inside the worker cannot change
    its outer execution deadline. MCP network/request timeouts are separate.
 4. Before `ato_submit`, generate a unique operation key, e.g. `submit-` plus a UUID4
@@ -108,7 +115,9 @@ use the current product ID, run ID, generation and input digest.
   `product.diff_summary` / diff `summary` for `files_deleted`, `tests_deleted`,
   `tests_modified` and scope. Missing evidence is not a pass; inspect check history
   and trace. Distinguish engine completion from human acceptance, merge or deploy.
-  Exhausted checks block with `CHECKS_FAILED`. A worker saying “done” is not evidence.
+  Exhausted checks block with `CHECKS_FAILED`. Read an execution-host error in
+  check history and a configured review error in trace before deciding how to
+  resume. Worker `completed` is an implementation handoff.
 - Report Task ID, verified outcome, check/diff evidence, remaining limitations and
   next step. Read `completion_notification` and `watchdog` as separate facts:
   delivery/queued notification does not establish completion or human approval.

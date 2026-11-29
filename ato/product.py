@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import errno
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -9,7 +10,7 @@ import stat
 import subprocess
 
 from ato import host_git
-from ato.adapters.base import run_bounded_subprocess
+from ato.adapters.base import redact_secrets, run_bounded_subprocess, secret_values, without_origin
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.worktree import checkout_env, git_argv, git_run, shared_links_for, tree_fingerprint
 
@@ -21,6 +22,30 @@ _DIFF_FLAGS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "
 _CHANGE = {"A": "added", "D": "deleted", "M": "modified"}
 _TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs"}
 _TEST_FILE = re.compile(r"(?:_test|\.test|\.spec|Tests?)\.[^.]+$")
+_CHECK_CREDENTIAL_NAME = re.compile(
+    r"secret|token|password|passwd|credential|api.?key|private.?key|(?:^|_)(?:dsn|database_url)(?:$|_)", re.I)
+_CHECK_CREDENTIAL_PREFIXES = (
+    "ATO_SERVER_", "ATO_CLUSTER_", "AWS_", "PG", "MYSQL_", "REDIS_", "MONGO",
+    "KUBECONFIG", "GOOGLE_APPLICATION_CREDENTIALS", "SSH_AUTH_SOCK", "GIT_ASKPASS",
+)
+_CHECK_ENVIRONMENT_DENIAL = re.compile(
+    rb"(?im)^(?:sandbox-exec:|bwrap:|aa-exec:|ATO Linux sandbox setup:)[^\n]*"
+    rb"(?:operation not permitted|permission denied|not allowed)"
+    rb"|\b(?:listen tcp[46]?|listen unix(?:gram)?|bind(?:\(2\))?:|socket(?:\(2\))?:)[^\n]{0,200}"
+    rb"(?:operation not permitted|permission denied)"
+    rb"|^[ \t]*[^\n]*(?:\.bind\(|\.listen\(|socket\.socket\()[^\n]*\n"
+    rb"(?:[ \t]+[\^~]+[^\n]*\n)?(?:PermissionError|OSError): \[Errno (?:1|13)\]",
+)
+HOST_CHECK_ERRORS = {"HOST_CHECK_ENVIRONMENT_BLOCKED", "HOST_CHECK_EXECUTABLE_UNAVAILABLE"}
+
+
+def _check_environment() -> tuple[dict[str, str], tuple[str, ...]]:
+    env = without_origin(dict(os.environ))
+    private = {key for key in env if _CHECK_CREDENTIAL_NAME.search(key)
+               or key.startswith(_CHECK_CREDENTIAL_PREFIXES)}
+    secrets = tuple({*secret_values(env), *(env[key] for key in private if len(env[key]) >= 8)})
+    return {key: value for key, value in env.items()
+            if key not in private and not any(secret in value for secret in secrets)}, secrets
 
 
 def is_test_path(name: str) -> bool:
@@ -376,8 +401,7 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
                initial_product_id: str | None = None) -> tuple[list[dict], bool]:
     """Run all frozen host command acceptance checks independently of the worker."""
     wt = Path(task["worktree_path"]).resolve()
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")}
+    env, secrets = _check_environment()
     results: list[dict] = []
     all_passed = True
     snapshot = initial_product_id
@@ -398,24 +422,35 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
                     argv, cwd=wt, env=env, timeout=timeout_per_cmd,
                     stop_check=stop_check, on_child=on_child,
                 )
-            except OSError:
-                rc, stdout, stderr, code = -1, b"[check invocation failed]", b"", "PROCESS_ERROR"
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EPERM):
+                    code = "HOST_CHECK_ENVIRONMENT_BLOCKED"
+                elif exc.errno in (errno.ENOENT, errno.ENOEXEC):
+                    code = "HOST_CHECK_EXECUTABLE_UNAVAILABLE"
+                else:
+                    raise
+                rc, stdout, stderr = -1, b"[check invocation failed]", b""
             if code == "STOPPED":
                 raise TaskError("STOPPED", task["id"])
             if snapshot is not None:
                 snapshot = product_id(task)
                 if snapshot != criterion_snapshot:
                     criterion_snapshot = None
-            text = (stdout + stderr).decode("utf-8", "replace")[-MAX_CHECK_LOG:]
+            if code == "PROCESS_ERROR" and any(
+                _CHECK_ENVIRONMENT_DENIAL.search(stream[-MAX_CHECK_LOG:]) for stream in (stdout, stderr)
+            ):
+                code = "HOST_CHECK_ENVIRONMENT_BLOCKED"
+            output = b"\n".join((stdout, stderr))
+            text = redact_secrets(output.decode("utf-8", "replace"), secrets)
             if code == "TIMEOUT":
                 text += "\n[check timed out]"
             cmd_ok = rc == 0 and code == "OK"
             invocations.append({"argv": argv, "returncode": rc, "passed": cmd_ok})
-            excerpts.append(text)
+            excerpts.append(text[-MAX_CHECK_LOG:])
             if not cmd_ok:
                 passed = False
-                diagnostic = {"command_index": len(invocations), "code": code, "returncode": rc}
-                break
+                if diagnostic is None or (code in HOST_CHECK_ERRORS and diagnostic["code"] not in HOST_CHECK_ERRORS):
+                    diagnostic = {"command_index": len(invocations), "code": code, "returncode": rc}
         state = "passed" if passed else "failed"
         if not passed:
             all_passed = False

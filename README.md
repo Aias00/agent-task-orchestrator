@@ -31,6 +31,9 @@ Codex-origin notifications remain supported; AGY notifications remain unsupporte
 ### Workers and reviewers
 
 Select a worker using `worker_contract.agent.kind`. Reviewers use read-only mode.
+ATO runs frozen command checks and the configured reviewer on the execution host
+after the worker hands off its implementation. See the
+[handoff and recovery guide](docs/host-validation-handoff.md).
 
 | Kind | Roles | macOS | Ubuntu 24.04 LTS |
 | --- | --- | --- | --- |

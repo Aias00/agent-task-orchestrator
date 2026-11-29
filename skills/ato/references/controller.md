@@ -11,7 +11,7 @@ using null. Nested nullable fields are identified in the discovered spec schema.
 | Tool | Exact arguments | Scope | Successful `data` |
 | --- | --- | --- | --- |
 | `ato_repositories` | `{}` | read | `repositories:[{alias}]` |
-| `ato_validate` | `repo`, `spec` object | control | `repo, valid, spec_sha256, base_commit, worker_kind, sandbox, timeout_seconds, timeout_source`; reviewer timeout/source when configured |
+| `ato_validate` | `repo`, `spec` object | control | `repo, valid, spec_sha256, base_commit, worker_kind, sandbox, timeout_seconds, timeout_source, host_validation` for standalone tasks; reviewer timeout/source when configured |
 | `ato_submit` | `repo`, `spec` object, `request_id` | control | admission receipt with `task_id, status`; poll status |
 | `ato_list` | optional `repo`, `parent_task_id`, `cursor`, `limit` | read | `tasks`, `next_cursor` |
 | `ato_status` | `task_id`, optional `check_history` (false) | read | status/execution/checks/review/product/pending and notification facts |
@@ -33,6 +33,21 @@ never use the illustrative keys in the example calls for real work.
 external writable root, spec/evidence path or shell-dispatch argument is accepted.
 A spec can contain executable acceptance checks: control access is trusted code
 execution authority, not a multi-tenant sandbox. Never include credentials in it.
+
+In the dispatch text, identify command criteria as execution-host work and
+manual criteria as human acceptance. Specify any worker-local verification
+limits in the authorization. The worker hands off a finished implementation as
+`completed` with an empty blocker and reports the verification it actually ran.
+Use `blocked` for unfinished worker-owned work and `needs_input` for a needed
+human decision. ATO runs the frozen checks and configured read-only review on
+the execution host. Keep the worker in its assigned sandbox and leave reviewer
+launch and Git metadata to ATO.
+
+Read `host_validation.reviewers` in standalone previews. The report describes
+declared support and static prerequisites on the selected execution host or
+node. `provider_state: unverified` applies even when prerequisites are present.
+At execution, use `worker_handoff`, `host_checks_started` and
+`host_review_started` in trace with check history and the actual review receipt.
 
 For an authorized standalone task whose deliverable includes a task-branch commit,
 set `spec.worker_contract.commit_on_completion` to `true` on the initial request.
@@ -146,6 +161,13 @@ origin binding remains subject to existing verification. CLI and transport previ
 both report timeout/source. Independent verification and STOP rules are the
 same. CLI `project recheck`, `accept`, `project cleanup`, merge and deployment
 remain separate operator actions requiring their own authorization.
+For a settled legacy local worker block, an authorized operator who has
+verified the original contract and implementation can run a full
+`ato project recheck TASK_ID --implementation-product PRODUCT_ID`. Use the
+fresh `current_product_id` of the inspected worktree. This records an explicit
+attestation to that implementation and runs the frozen checks and configured
+review. Use the parent entrypoint for DAG tasks and the configured cluster
+entrypoint for cluster tasks.
 
 Local CLI and REST worker/reviewer timeout defaults remain 600/300 seconds; new
 MCP task requests require explicit values. The optional resume override is for one

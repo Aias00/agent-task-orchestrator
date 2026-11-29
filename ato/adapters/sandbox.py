@@ -162,8 +162,8 @@ def _linux_prefix(worktree: Path, runtime: Path, home: Path, mode: str, network:
     return args
 
 
-def backend_status(mode: str, *, network: bool = True) -> SandboxStatus:
-    """Bounded local proof using only synthetic data and the ATO Python interpreter."""
+def backend_requirements(mode: str) -> SandboxStatus:
+    """Static requirements only. Do not launch a sandbox to answer a preview."""
     if sys.platform == "darwin":
         backend = "seatbelt"
         if not _bin_available(SANDBOX_EXEC):
@@ -176,6 +176,15 @@ def backend_status(mode: str, *, network: bool = True) -> SandboxStatus:
         return SandboxStatus("none", "No outer sandbox is supported on this host.")
     if mode not in MODES["worker"]:
         return SandboxStatus(backend, f"Unsupported outer sandbox mode: {mode}.")
+    return SandboxStatus(backend)
+
+
+def backend_status(mode: str, *, network: bool = True) -> SandboxStatus:
+    """Bounded local proof using only synthetic data and the ATO Python interpreter."""
+    requirements = backend_requirements(mode)
+    if not requirements.available:
+        return requirements
+    backend = requirements.backend
 
     try:
         with tempfile.TemporaryDirectory(prefix="ato-sandbox-", dir="/tmp" if backend == "seatbelt" else "/var/tmp") as tmp:
@@ -216,9 +225,11 @@ def backend_status(mode: str, *, network: bool = True) -> SandboxStatus:
 
 
 def sandbox_status(role: str, kind: str, mode: str, *, network: bool = True,
-                   reports: dict | None = None) -> SandboxStatus:
+                   reports: dict | None = None, probe: bool = True) -> SandboxStatus:
     if mode not in MODES[role] or kind not in OUTER_ROLES[role]:
         return SandboxStatus("none", f"Unsupported outer sandbox for {role} {kind} ({mode}).")
+    if not probe:
+        return backend_requirements(mode)
     key = (mode, network)
     if reports is None:
         return backend_status(mode, network=network)

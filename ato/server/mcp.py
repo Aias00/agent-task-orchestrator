@@ -44,7 +44,8 @@ def create_server(service, principal):
         )
     return Server("ato", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool,
                   instructions="Set explicit worker and configured reviewer execution timeouts before validate/submit; panels require a timeout for every member. "
-                  "Validation previews effective settings and starts no worker. Inspect receipt timeout/source and poll status. "
+                  "Validation previews effective settings and starts no worker. Inspect host_validation, timeout/source and status. "
+                  "ATO runs frozen command criteria and the configured independent reviewer on the execution host after implementation handoff. "
                   "Use worker_contract.commit_on_completion for explicitly authorized standalone branch commits. "
                   "Use ato_reviews pagination for complete panel/member evidence; a partial group is not approval. "
                   "Worker file contents cannot change the outer execution deadline. Reconnect/rediscover tools after schema changes. "

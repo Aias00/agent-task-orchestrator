@@ -58,6 +58,9 @@ ERRORS: dict[int, dict[str, str]] = {
         "PRODUCT_CHANGED": "The bound product changed.",
         "GUARDRAIL_VIOLATION": "The product violated a declared specification guardrail.",
         "CHECKS_REQUIRED": "Current independent checks are required.",
+        "IMPLEMENTATION_REQUIRED": "The current worker run has no completed implementation handoff.",
+        "HOST_CHECK_ENVIRONMENT_BLOCKED": "The execution host could not run a frozen check in its environment.",
+        "HOST_CHECK_EXECUTABLE_UNAVAILABLE": "A frozen check executable is unavailable on the execution host.",
         "HOST_FINALIZATION_PENDING": "The verified product is waiting for host Git finalization.",
         "HOST_GIT_SCOPE_UNSUPPORTED": "Host Git finalization is available for standalone tasks only.",
         "HOST_GIT_CONFLICT": "The task ref differs from the frozen base and the verified candidate.",
@@ -139,10 +142,15 @@ WORKER_RESULT_SCHEMA = {
     "additionalProperties": False,
     "required": ["status", "summary", "blocker", "next_step"],
     "properties": {
-        "status": {"type": "string", "enum": ["completed", "blocked", "needs_input"]},
-        "summary": {"type": "string", "minLength": 1, "maxLength": 8192},
-        "blocker": {"type": "string", "maxLength": 4096},
-        "next_step": {"type": "string", "maxLength": 4096},
+        "status": {"type": "string", "enum": ["completed", "blocked", "needs_input"],
+                   "description": "completed hands a finished implementation to ATO for independent host validation. "
+                                  "Use blocked for unfinished worker-owned work and needs_input for a required human decision."},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 8192,
+                    "description": "Describe the implementation, verification actually performed and relevant worker environment limits."},
+        "blocker": {"type": "string", "maxLength": 4096,
+                    "description": "Use an empty string for completed. Describe an unresolved worker-owned blocker or input need otherwise."},
+        "next_step": {"type": "string", "maxLength": 4096,
+                      "description": "Identify pending frozen host stages or the action needed to resolve the worker blocker."},
     },
 }
 
@@ -463,13 +471,24 @@ class NormalizedSpec:
     reviewer_member_timeout_sources: dict | None = None
 
     def preview(self) -> dict:
+        from ato.reviewer import host_review_preflight
+
+        contract = self.document["worker_contract"]
+        review = self.document.get("reviewer")
         preview = {
             "repo": self.repository.root,
             "base_commit": self.document["base_ref"],
             "spec_sha256": self.spec_sha256,
-            "timeout_seconds": self.document["worker_contract"]["timeout_seconds"],
+            "timeout_seconds": contract["timeout_seconds"],
             "timeout_source": self.timeout_source,
-            "commit_on_completion": self.document["worker_contract"].get("commit_on_completion", False),
+            "commit_on_completion": contract.get("commit_on_completion", False),
+            "host_validation": {
+                "execution_location": "execution_host",
+                "command_criteria": [c["id"] for c in contract["acceptance"] if c["kind"] == "command"],
+                "reviewers": host_review_preflight(review),
+                "git_finalization": contract.get("commit_on_completion", False),
+                "manual_criteria": [c["id"] for c in contract["acceptance"] if c["kind"] == "manual"],
+            },
         }
         if (self.document.get("reviewer") or {}).get("members"):
             preview["reviewer"] = {**self.document["reviewer"], "execution": "sequential",

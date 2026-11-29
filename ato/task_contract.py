@@ -71,7 +71,7 @@ def task_spec_schema(*, mcp: bool):
     }]
     worker = schema({
         **{field: text(limit) for field, limit in WORKER_TEXT_LIMITS.items()},
-        "acceptance": array(criterion, MAX_CRITERIA, 1, description="Unique criterion IDs; command checks are argv arrays; manual criteria await human acceptance."),
+        "acceptance": array(criterion, MAX_CRITERIA, 1, description="Unique criterion IDs. ATO runs the frozen command argv on the execution host after worker handoff. Manual criteria await human acceptance."),
         "agent": {**nullable(schema({"kind": {"type": "string", "enum": list(WORKER_KINDS)},
                                      "model": MODEL}, ("kind",))), "default": {"kind": DEFAULT_WORKER_KIND}},
         "model": {**MODEL, "description": "Legacy model fallback; agent.model takes precedence."},
@@ -100,7 +100,8 @@ def task_spec_schema(*, mcp: bool):
         "checklist": array(text(MAX_REVIEW_CHECKLIST_ITEM_LENGTH), MAX_REVIEW_CHECKLIST_ITEMS, default=[]),
         "design_docs": array(RELATIVE_PATH, MAX_REVIEW_DESIGN_DOCS, default=[], description="Tracked repository blobs at base_ref, at most 1 MiB each; never arbitrary host files."),
     }, ("agent",) + (("timeout_seconds",) if mcp else ())))
-    reviewer["description"] = "Omit or null to disable. codex_acpx requires fresh_only and host launcher model/effort defaults."
+    reviewer["description"] = ("ATO runs the configured read-only reviewer on the execution host after independent checks. "
+                               "Omit or null to disable. codex_acpx requires fresh_only and host launcher model/effort defaults.")
     reviewer["allOf"] = [{
         "if": {"type": "object", "required": ["agent"], "properties": {
             "agent": {"required": ["kind"], "properties": {"kind": {"const": "codex_acpx"}}}}},

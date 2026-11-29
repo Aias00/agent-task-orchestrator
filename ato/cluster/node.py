@@ -24,9 +24,9 @@ from ato.spec import (COMMIT_RE, TaskError, canonical_json, normalize_inline_spe
 from ato.store import Store
 
 
-def capabilities():
+def capabilities(*, probe_sandbox=True):
     from ato.cluster.workflow_products import BUNDLE_FORMAT
-    facts = doctor_all(probe_versions=False)
+    facts = doctor_all(probe_versions=False, probe_sandbox=probe_sandbox)
     modes = {role: {kind: item["modes"] for kind, item in entries.items()}
              for role, entries in (("workers", facts["worker"]), ("reviewers", facts["reviewers"]))}
     return {"protocol": PROTOCOL_VERSION, "platform": platform.system().lower(), "machine": platform.machine(),
@@ -101,13 +101,12 @@ class NodeService:
             raise TaskError("BASE_COMMIT_UNAVAILABLE") from None
         require(actual == raw["base_ref"], "BASE_COMMIT_UNAVAILABLE")
         norm = normalize_inline_spec(repo.root, alias, raw)
-        facts = self.capabilities()
+        facts = capabilities(probe_sandbox=False)
         worker = norm.document["worker_contract"]
         require_node_adapter(facts, "workers", worker["agent"]["kind"], worker["sandbox"],
                              network=(worker.get("permissions") or {}).get("network_access") is not False)
-        review = norm.document.get("reviewer")
-        for member in (review.get("members") or [review]) if review else []:
-            require_node_adapter(facts, "reviewers", member["agent"]["kind"], "read-only")
+        # Configured review is preflighted on this node and enforced by the
+        # reviewer adapter after the implementation and frozen checks.
         return norm
 
     def _local_task(self, task):
@@ -376,6 +375,7 @@ class NodeService:
                     norm = self.freeze(args["repo"], args["spec"])
                     data = {"document": norm.document, "spec_sha256": norm.spec_sha256,
                             "preview": {**norm.preview(), "repo": args["repo"],
+                                        "execution_node_id": self.config.node_id,
                                         "worker_kind": norm.document["worker_contract"]["agent"]["kind"],
                                         "sandbox": norm.document["worker_contract"]["sandbox"]}}
             elif operation == "apply":
