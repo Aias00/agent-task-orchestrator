@@ -6,15 +6,18 @@ arbitrary path/download IDs are accepted. Export never commits, merges or pushes
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
+import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 import threading
 
 from ato import config, executor, worktree
-from ato.spec import canonical_json, require, sha256_bytes, strict_json
+from ato.spec import TaskError, canonical_json, read_regular_file, require, sha256_bytes, strict_json
 
 MAX_ARTIFACT = 4 * 1024 * 1024
 CHUNK_BYTES = 192 * 1024
@@ -23,6 +26,8 @@ CHUNK_BYTES = 192 * 1024
 class Artifacts:
     def __init__(self, directory):
         self.directory = config.ensure_private_dir(Path(directory))
+        self._verified = OrderedDict()
+        self._verified_lock = threading.Lock()
 
     def _dir(self, task_id):
         from ato.spec import require_id
@@ -76,12 +81,17 @@ class Artifacts:
             directory = self._dir(logical["task_id"])
             # Immutable, atomic files. A crash before manifest publication leaves no readable export.
             for suffix, data in (("patch", patch), ("json", canonical_json(manifest))):
-                with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
-                    temp = Path(fh.name)
-                    fh.write(data)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(temp, directory / (artifact_id + "." + suffix))
+                temp = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
+                        temp = Path(fh.name)
+                        fh.write(data)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(temp, directory / (artifact_id + "." + suffix))
+                finally:
+                    if temp is not None:
+                        temp.unlink(missing_ok=True)
             directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory_fd)
@@ -94,20 +104,37 @@ class Artifacts:
         require(isinstance(artifact_id, str) and re.fullmatch(r"[0-9a-f]{64}", artifact_id), "USAGE")
         require(type(offset) is int and 0 <= offset <= MAX_ARTIFACT, "USAGE")
         directory = self._dir(task_id)
-        from ato.spec import read_regular_file
+        manifest_bytes = read_regular_file(directory / (artifact_id + ".json"), limit=65536)[1]
+        require(sha256_bytes(manifest_bytes) == artifact_id, "INVALID_EVIDENCE")
+        manifest = strict_json(manifest_bytes)
+        size = manifest["patch_bytes"]
+        require(manifest["task_id"] == task_id and type(size) is int and 0 <= size <= MAX_ARTIFACT,
+                "INVALID_EVIDENCE")
+        require(offset <= size, "USAGE")
         try:
-            manifest_bytes = read_regular_file(directory / (artifact_id + ".json"), limit=65536)[1]
-            require(sha256_bytes(manifest_bytes) == artifact_id, "INVALID_EVIDENCE")
-            manifest = strict_json(manifest_bytes)
-            patch = read_regular_file(directory / (artifact_id + ".patch"), limit=MAX_ARTIFACT)[1]
+            fd = os.open(directory / (artifact_id + ".patch"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as patch:
+                before = os.fstat(fd)
+                require(stat.S_ISREG(before.st_mode) and before.st_size == size, "INVALID_EVIDENCE")
+                witness = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                with self._verified_lock:
+                    verified = self._verified.get(artifact_id) == witness
+                if not verified:
+                    checksum = hashlib.file_digest(patch, "sha256").hexdigest()
+                    require(checksum == manifest["patch_sha256"], "INVALID_EVIDENCE")
+                patch.seek(offset)
+                chunk = patch.read(CHUNK_BYTES)
+                after = os.fstat(fd)
+                require(len(chunk) == min(CHUNK_BYTES, size - offset)
+                        and (after.st_size, after.st_mtime_ns, after.st_ctime_ns) == witness[2:], "INVALID_EVIDENCE")
+                with self._verified_lock:
+                    self._verified[artifact_id] = witness
+                    self._verified.move_to_end(artifact_id)
+                    if len(self._verified) > 128:
+                        self._verified.popitem(last=False)
         except OSError:
-            from ato.spec import TaskError
             raise TaskError("NOT_FOUND") from None
-        require(manifest["task_id"] == task_id and manifest["patch_bytes"] == len(patch)
-                and manifest["patch_sha256"] == sha256_bytes(patch), "INVALID_EVIDENCE")
-        require(offset <= len(patch), "USAGE")
-        chunk = patch[offset:offset + CHUNK_BYTES]
         end = offset + len(chunk)
         return {"artifact_id": artifact_id, "offset": offset, "data_base64": base64.b64encode(chunk).decode(),
-                "chunk_sha256": sha256_bytes(chunk), "next_offset": end if end < len(patch) else None,
+                "chunk_sha256": sha256_bytes(chunk), "next_offset": end if end < size else None,
                 "manifest": manifest, "manifest_sha256": artifact_id}

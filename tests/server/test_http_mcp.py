@@ -344,13 +344,18 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
                 response = await self.client.post(f"/api/v1/tasks/{task_id}/stop", headers={"Idempotency-Key": "stop"})
                 self.assertEqual(response.status_code, 200)
             stop.assert_called_once()
+        from ato import worktree
+        checkout, branch = worktree.create_worktree(task["repo_root"], task_id, task["base_commit"])
+        self.assertEqual(branch, task["branch"])
+        self.store.update_task(task_id, status="stopped", stop_requested=True, worktree_path=checkout)
         with patch("ato.executor.resume", return_value={"task_id": task_id, "status": "queued"}) as resume:
             response = await self.client.post(f"/api/v1/tasks/{task_id}/resume", json={"timeout_seconds": 60},
                                               headers={"Idempotency-Key": "resume"})
             self.assertEqual(response.status_code, 202)
             self.assertEqual(resume.call_args.kwargs["timeout_seconds"], 60)
-        for path in ("recheck", "accept", "cleanup", "merge", "deploy"):
+        for path in ("recheck", "cleanup", "merge", "deploy"):
             self.assertEqual((await self.client.post(f"/api/v1/tasks/{task_id}/{path}")).status_code, 404)
+        self.assertEqual((await self.client.post(f"/api/v1/tasks/{task_id}/accept")).status_code, 400)
         for query in ("check_history=1", "check_history=true&check_history=false", "task_id=override"):
             self.assertEqual((await self.client.get(f"/api/v1/tasks/{task_id}?{query}")).status_code, 400)
         response = await self.client.post(f"/api/v1/tasks/{task_id}/stop", json={"task_id": task_id},

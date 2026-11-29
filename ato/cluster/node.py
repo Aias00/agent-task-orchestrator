@@ -1,4 +1,4 @@
-"""Execution-node bridge. Every effect is admitted under the authoritative task row lock.
+"""Execution-node bridge. Short authority transactions fence host-local effects.
 
 Lease expiration does not undo an already admitted effect. Host-local locking
 serializes it with a later STOP even when the database connection is lost. An
@@ -6,8 +6,11 @@ uncertain launch is never executed again, including after a node process restart
 """
 from __future__ import annotations
 
-import platform
+from copy import deepcopy
 import os
+import platform
+from threading import Lock
+from time import monotonic
 
 from ato import config, executor, inbox, joint_review, product, worktree
 from ato.adapters.base import doctor_all
@@ -57,9 +60,19 @@ class NodeService:
         self.journal = journal or NodeJournal(self.local.db_file.parent / "cluster-node")
         self.journal.bind(node_config.cluster_id, node_config.node_id)
         self.artifacts = Artifacts(self.journal.directory / "artifacts")
+        self._capabilities_lock = Lock()
+        self._capabilities = None
+        self._capabilities_until = 0
+
+    def capabilities(self):
+        with self._capabilities_lock:
+            if self._capabilities is None or monotonic() >= self._capabilities_until:
+                self._capabilities = capabilities()
+                self._capabilities_until = monotonic() + 45
+            return deepcopy(self._capabilities)
 
     def heartbeat(self):
-        self.authority.heartbeat(self.config, self.journal.instance_id, capabilities())
+        self.authority.heartbeat(self.config, self.journal.instance_id, self.capabilities())
 
     def _binding(self, con):
         row = con.execute("SELECT * FROM ato_cluster.nodes WHERE node_id=%s", (self.config.node_id,)).fetchone()
@@ -86,7 +99,7 @@ class NodeService:
             raise TaskError("BASE_COMMIT_UNAVAILABLE") from None
         require(actual == raw["base_ref"], "BASE_COMMIT_UNAVAILABLE")
         norm = normalize_inline_spec(repo.root, alias, raw)
-        facts = capabilities()
+        facts = self.capabilities()
         worker = norm.document["worker_contract"]
         require_node_adapter(facts, "workers", worker["agent"]["kind"], worker["sandbox"],
                              network=(worker.get("permissions") or {}).get("network_access") is not False)
@@ -147,28 +160,29 @@ class NodeService:
         require_id(args["command_id"], "command")
         require(type(args["epoch"]) is int and args["epoch"] > 0 and isinstance(args["owner_id"], str)
                 and 1 <= len(args["owner_id"]) <= 128, "USAGE")
-        with self.journal.lock(args["task_id"]), self.authority.tx() as con:
-            policy = self._binding(con)
-            task = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"], node_id=self.config.node_id)
+        with self.journal.lock(args["task_id"]):
+            with self.authority.tx() as con:
+                policy = self._binding(con)
+                task = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"], node_id=self.config.node_id)
+                command = self.authority.command(con, args["command_id"], task["task_id"])
+                require(command["digest"] == digest({"task_id": task["task_id"], "kind": command["kind"],
+                                                    "version": command["version"], "payload": command["payload"]}), "STATE_CORRUPT")
+                if command["state"] in {"acknowledged", "failed", "superseded"}:
+                    return {"command_id": command["command_id"], "state": command["state"], "result": command["result"]}
+                principal = policy["principals"].get(command["principal"], {})
+                scope = "human" if command["kind"] in {"answer", "accept"} else "control"
+                require(scope in principal.get("scopes", [])
+                        and task["repo"] in principal.get("grants", {}).get(self.config.node_id, []), "FORBIDDEN")
+                if command["kind"] not in {"answer", "accept"}:
+                    require(command["version"] == task["control_version"], "STALE_REQUEST")
+                if command["kind"] in {"submit", "resume"}:
+                    require(task["desired"] == "run" and task["reserved"], "STOPPED")
+                # Do not skip an earlier unresolved human answer or launch. STOP is the only preemption.
+                if command["kind"] != "stop":
+                    earlier = con.execute("""SELECT 1 FROM ato_cluster.commands WHERE task_id=%s AND seq<%s
+                        AND state IN ('pending','dispatch_unknown')""", (task["task_id"], command["seq"])).fetchone()
+                    require(not earlier, "REQUEST_UNRESOLVED")
             self.journal.record_fence(task["task_id"], args["epoch"], task["control_version"])
-            command = self.authority.command(con, args["command_id"], task["task_id"])
-            require(command["digest"] == digest({"task_id": task["task_id"], "kind": command["kind"],
-                                                "version": command["version"], "payload": command["payload"]}), "STATE_CORRUPT")
-            if command["state"] in {"acknowledged", "failed", "superseded"}:
-                return {"command_id": command["command_id"], "state": command["state"], "result": command["result"]}
-            principal = policy["principals"].get(command["principal"], {})
-            scope = "human" if command["kind"] in {"answer", "accept"} else "control"
-            require(scope in principal.get("scopes", [])
-                    and task["repo"] in principal.get("grants", {}).get(self.config.node_id, []), "FORBIDDEN")
-            if command["kind"] not in {"answer", "accept"}:
-                require(command["version"] == task["control_version"], "STALE_REQUEST")
-            if command["kind"] in {"submit", "resume"}:
-                require(task["desired"] == "run" and task["reserved"], "STOPPED")
-            # Do not skip an earlier unresolved human answer or launch. STOP is the only preemption.
-            if command["kind"] != "stop":
-                earlier = con.execute("""SELECT 1 FROM ato_cluster.commands WHERE task_id=%s AND seq<%s
-                    AND state IN ('pending','dispatch_unknown')""", (task["task_id"], command["seq"])).fetchone()
-                require(not earlier, "REQUEST_UNRESOLVED")
             receipt = self.journal.get(command)
             result = self._recover(task, command, receipt) if receipt else None
             if result is None:
@@ -176,8 +190,10 @@ class NodeService:
                 if receipt is None:
                     self.journal.reserve(command, args["epoch"], local["active_run_id"] if local else None)
                 try:
-                    result = self._effect(task, command, con, args)
+                    result = self._effect(task, command, args)
                 except TaskError as exc:
+                    if exc.code in {"CLUSTER_UNAVAILABLE", "LEASE_LOST"}:
+                        raise
                     # If a launch may have reached Popen, keep the reservation unresolved.
                     entry = self.journal.get(command)
                     current = self._local_task(task)
@@ -187,25 +203,33 @@ class NodeService:
                     result = result_envelope(error=TaskError(exc.code))
                 self.journal.finish(command["command_id"], result)
             state = "acknowledged" if result["ok"] else "failed"
-            con.execute("UPDATE ato_cluster.commands SET state=%s,result=%s::jsonb WHERE command_id=%s",
-                        (state, packed(result), command["command_id"]))
             snap = self.snapshot(task)
             if self._local_task(task) is None and (command["kind"] == "stop" or not result["ok"]):
                 # With the host task lock held, no in-flight launcher can cross this absence proof.
                 snap.update(status="stopped" if command["kind"] == "stop" else "blocked",
                             execution={"state": "idle", "verified": True, "run_id": None,
                                        "stop_requested": command["kind"] == "stop"})
-            self.authority.observe(con, task, snap)
+            with self.authority.tx() as con:
+                current = self.authority.fence(con, task["task_id"], args["owner_id"], args["epoch"],
+                                               node_id=self.config.node_id)
+                latest = self.authority.command(con, command["command_id"], task["task_id"])
+                if latest["state"] in {"pending", "dispatch_unknown"}:
+                    con.execute("UPDATE ato_cluster.commands SET state=%s,result=%s::jsonb WHERE command_id=%s",
+                                (state, packed(result), command["command_id"]))
+                else:
+                    state, result = latest["state"], latest["result"]
+                self.authority.observe(con, current, snap)
             return {"command_id": command["command_id"], "state": state, "result": result}
 
-    def _effect(self, task, command, con, control):
+    def _effect(self, task, command, control):
         kind, payload = command["kind"], command["payload"]
         local_id = task["local_task_id"]
         def prepared(run_id):
             # Worktree preparation may take time. Check live authority again at the actual Popen boundary.
-            current = self.authority.fence(con, task["task_id"], control["owner_id"], control["epoch"],
-                                           node_id=self.config.node_id)
-            require(current["desired"] == "run" and current["control_version"] == command["version"], "STOPPED")
+            with self.authority.tx() as con:
+                current = self.authority.fence(con, task["task_id"], control["owner_id"], control["epoch"],
+                                               node_id=self.config.node_id)
+                require(current["desired"] == "run" and current["control_version"] == command["version"], "STOPPED")
             self.journal.prepared(command["command_id"], run_id)
         if kind == "submit" or (kind == "resume" and self._local_task(task) is None):
             norm = self.freeze(task["repo"], task["raw_spec"])
@@ -245,15 +269,23 @@ class NodeService:
         require(type(args["epoch"]) is int and args["epoch"] > 0 and isinstance(args["owner_id"], str)
                 and 1 <= len(args["owner_id"]) <= 128, "USAGE")
         require_id(args["task_id"], "task")
-        with self.journal.lock(args["task_id"]), self.authority.tx() as con:
-            self._binding(con)
-            task = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"], node_id=self.config.node_id)
+        with self.journal.lock(args["task_id"]):
+            with self.authority.tx() as con:
+                self._binding(con)
+                task = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"], node_id=self.config.node_id)
             self.journal.record_fence(task["task_id"], args["epoch"], task["control_version"])
             snap = self.snapshot(task)
-            # Preserve a durable absence proof from a completed STOP or pre-launch rejection.
-            if self._local_task(task) is None and task["snapshot"] and task["snapshot"]["execution"]["state"] == "idle":
-                snap = task["snapshot"]
-            self.authority.observe(con, task, snap)
+            if self._local_task(task) is None:
+                # The host lock establishes that no launch is in progress for an absent local task.
+                snap = task["snapshot"] or snap
+                if snap["execution"]["state"] != "idle":
+                    snap.update(status="blocked",
+                                execution={"state": "idle", "verified": True, "run_id": None,
+                                           "stop_requested": False})
+            with self.authority.tx() as con:
+                current = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"],
+                                               node_id=self.config.node_id)
+                self.authority.observe(con, current, snap)
             return snap
 
     def evidence(self, args):
@@ -310,7 +342,7 @@ class NodeService:
                     self._binding(con)
                 if operation == "health":
                     require(not args, "USAGE")
-                    data = {"ready": True, "capabilities": capabilities()}
+                    data = {"ready": True, "capabilities": self.capabilities()}
                 else:
                     require(set(args) == {"repo", "spec"}, "USAGE")
                     norm = self.freeze(args["repo"], args["spec"])

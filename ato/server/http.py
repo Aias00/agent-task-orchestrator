@@ -177,7 +177,7 @@ class Boundary:
             await self.app(scope, replay, private_send)
             return
         await JSONResponse(result, status_code=http_status(result),
-                           headers={"Cache-Control": "no-store", **({"WWW-Authenticate": "Bearer"}
+                           headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", **({"WWW-Authenticate": "Bearer"}
                                     if http_status(result) == 401 else {})})(scope, receive, send)
 
 
@@ -236,8 +236,8 @@ def create_app(service):
                 result = await anyio.to_thread.run_sync(
                     lambda: service.call(request.scope["ato.principal"], operation, params, origin="api"))
                 data = result["data"] or {}
-                pending_parent = data.get("parent_task_id") and data.get("dispatch") == "pending"
-                accepted = result["ok"] and (operation in {"submit", "resume"} or pending_parent)
+                pending_dispatch = method != "GET" and data.get("dispatch") == "pending"
+                accepted = result["ok"] and (operation in {"submit", "resume"} or pending_dispatch)
                 status = 202 if accepted else http_status(result)
             except TaskError as exc:
                 result = result_envelope(error=TaskError(exc.code))

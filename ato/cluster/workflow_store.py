@@ -131,7 +131,34 @@ class PgWorkflowStore:
                 WHERE id=%s AND (lease_until IS NULL OR lease_until<=clock_timestamp()) RETURNING fence''',
                 (self.owner,self.seconds,identity)).fetchone()
             require(row, 'BUSY')
-        control = dict(workflow_id=identity, owner_id=self.owner, fence=row['fence'])
+        with self._holding(identity, row['fence']):
+            yield
+
+    @contextmanager
+    def claim(self, cursor=""):
+        with self.authority.tx() as con:
+            row = con.execute("""WITH candidate AS (
+                SELECT w.id FROM ato_cluster.workflows w
+                WHERE w.id>%s AND w.id LIKE 'task-%%'
+                  AND (w.lease_until IS NULL OR w.lease_until<=clock_timestamp())
+                  AND (w.state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
+                       OR (w.stop_requested AND w.state->>'status' != 'stopped')
+                       OR EXISTS (SELECT 1 FROM ato_cluster.workflow_commands c
+                                  WHERE c.workflow_id=w.id AND c.state IN ('pending','executing','unknown')))
+                ORDER BY w.id LIMIT 1 FOR UPDATE SKIP LOCKED
+            ) UPDATE ato_cluster.workflows w SET lease_owner=%s,fence=w.fence+1,
+                lease_until=clock_timestamp()+%s*interval '1 second'
+                FROM candidate WHERE w.id=candidate.id RETURNING w.id,w.fence""",
+                (cursor, self.owner, self.seconds)).fetchone()
+        if row is None:
+            yield None
+            return
+        with self._holding(row['id'], row['fence']):
+            yield row
+
+    @contextmanager
+    def _holding(self, identity, fence):
+        control = dict(workflow_id=identity, owner_id=self.owner, fence=fence)
         token = self.context.set(control)
         try:
             yield
@@ -139,7 +166,7 @@ class PgWorkflowStore:
             self.context.reset(token)
             with self.authority.tx() as con:
                 con.execute('''UPDATE ato_cluster.workflows SET lease_until=NULL WHERE id=%s AND lease_owner=%s AND fence=%s''',
-                            (identity,self.owner,row['fence']))
+                            (identity,self.owner,fence))
 
     def fence(self, con, control, *, stop_ok=True):
         require(type(control.get('fence')) is int and control['fence']>0

@@ -6,7 +6,7 @@ import time
 from ato import joint_review, worktree
 from ato.spec import TaskError, canonical_json, require
 from ato.workflows.backend import LocalBackend
-from ato.workflows.products import integrate, ancestor
+from ato.workflows.products import integrate
 from ato.workflows.spec import FINAL, digest
 from ato.workflows.store import WorkflowStore
 from ato.cluster.workflow_store import PgWorkflowStore, placement
@@ -15,9 +15,9 @@ from ato.cluster.workflow_products import Bundles
 
 
 class FencedBackend(LocalBackend):
-    def __init__(self, node, mirror, pg, con, control):
+    def __init__(self, node, mirror, pg, control):
         super().__init__(node.local,mirror,child_env=node.config.worker_environment())
-        self.node,self.pg,self.con,self.control = node,pg,con,control
+        self.pg, self.control = pg, control
 
     def require_pass(self, task):
         super().require_pass(task)
@@ -28,9 +28,12 @@ class FencedBackend(LocalBackend):
             require(receipt and receipt['run_id']==task['active_run_id'],'CHECKS_REQUIRED')
 
     def launch(self, workflow, name, run):
-        current = self.pg.fence(self.con,self.control,stop_ok=False)
-        require(current['state']['nodes'][name]['generation'] == workflow['state']['nodes'][name]['generation'],'STALE_REQUEST')
-        super().launch(workflow,name,run)
+        def authorize():
+            with self.pg.authority.tx() as con:
+                current = self.pg.fence(con, self.control, stop_ok=False)
+                require(current['state']['nodes'][name]['generation'] == workflow['state']['nodes'][name]['generation'],
+                        'STALE_REQUEST')
+        super().launch(workflow, name, run, on_prepared=authorize)
 
 
 def mirror(node, view):
@@ -50,7 +53,8 @@ def mirror(node, view):
             stop_requested,control_epoch,created_at,updated_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET spec_json=excluded.spec_json,spec_digest=excluded.spec_digest,
             state_json=excluded.state_json,stop_requested=excluded.stop_requested,control_epoch=excluded.control_epoch,
-            updated_at=excluded.updated_at,status=excluded.status''',
+            updated_at=excluded.updated_at,status=excluded.status
+            WHERE workflows.control_epoch<=excluded.control_epoch''',
             (view['id'],'cluster-mirror',view['id'],view['request_digest'],canonical_json(view['spec']).decode(),
              digest(view['spec']),canonical_json(state).decode(),int(view['stop_requested']),view['control_epoch'],view['created_at'],time.time(),state['status']))
         # The current local journal indexes child membership separately. Populate it
@@ -111,119 +115,143 @@ def call(node, operation, args):
     task_id = initial['state']['nodes'][name]['task_id']
     payload = args.get('payload',{})
     require(isinstance(payload,dict),'USAGE')
-    reads = {'workflow_query','workflow_evidence','workflow_bundle_read'}
-    with node.journal.lock(task_id), node.authority.tx() as con:
-        policy = node._binding(con)
-        wf = pg.get(initial['id'],con) if operation in reads else pg.fence(con,args)
-        site = placement(wf,name,integration=operation in {'workflow_integrate','workflow_resolve'})
-        if operation == 'workflow_bundle_read':
-            bundle, site = expected_bundle(wf,name,payload['source'])
-        elif operation in {'workflow_bundle_receive','workflow_bundle_publish'}:
-            bundle, _ = expected_bundle(wf,name,payload['source'])
-            site = placement(wf,name,integration=payload['source'] != '__integration__')
-        require(site == node.config.node_id,'NOT_FOUND')
-        if operation in {'workflow_integrate','workflow_submit','workflow_resume','workflow_bundle_receive','workflow_bundle_publish'}:
-            require(con.execute('SELECT 1 FROM ato_cluster.workflow_slots WHERE workflow_id=%s AND name=%s AND node_id=%s',
-                                (wf['id'],name,site)).fetchone(),'NODE_CAPACITY')
-        owner = policy['principals'].get(wf['owner'],{})
-        require('control' in owner.get('scopes',[]) and wf['spec']['repo_alias'] in owner.get('grants',{}).get(site,[]),'FORBIDDEN')
-        if operation not in reads:
-            node.journal.record_fence(task_id,args['fence'],wf['control_epoch'])
-        view = local_view(node,wf)
-        bundles = Bundles(node.journal.directory/'workflow-bundles')
-        root = view['spec']['repo_root']
-        if operation == 'workflow_bundle_read':
-            require(payload['bundle_id'] == bundle['bundle_id'],'NOT_FOUND')
-            return bundles.read(bundle['bundle_id'],payload.get('offset',0))
-        if operation in {'workflow_bundle_receive','workflow_bundle_publish'}:
-            require(not wf['stop_requested'],'STOPPED')
-            require(payload['bundle_id'] == bundle['bundle_id'],'NOT_FOUND')
-            if operation.endswith('receive'):
-                return bundles.receive(bundle['bundle_id'],bundle['manifest'],payload['offset'],payload['data'],payload['sha256'])
-            return bundles.publish(root,bundle['bundle_id'],bundle['manifest'])
-        journal = WorkflowStore(node.local.db_file, readonly=True) if operation in reads else mirror(node,view)
-        backend = FencedBackend(node,journal,pg,con,args)
-        n = view['state']['nodes'][name]
-        if operation == 'workflow_query':
-            if not (n['manifest'] or {}).get('base_commit'):
-                # No run may start until the input manifest is committed in shared authority.
-                return {'state':'absent'}
-            return backend.query(view,name)
-        if operation == 'workflow_stop':
-            backend.stop(task_id)
-            return {'stopped':True}
-        if operation == 'workflow_evidence':
-            from ato.workflows.interfaces import execution_evidence
-            from ato.workflows.engine import Engine
-            evidence = execution_evidence(Engine(node.local, backend=backend, store=journal),
-                                          view, name, payload['operation'], payload['arguments'])
-            return joint_review.public(evidence, view['spec'])
-        if operation == 'workflow_answer':
-            command = con.execute('SELECT * FROM ato_cluster.workflow_commands WHERE id=%s AND workflow_id=%s',(payload['command_id'],wf['id'])).fetchone()
-            require(command and command['state']=='executing' and command['operation']=='answer','FORBIDDEN')
-            actor = policy['principals'].get(command['principal'],{})
-            require('human' in actor.get('scopes',[]) and wf['spec']['repo_alias'] in actor.get('grants',{}).get(site,[]),'FORBIDDEN')
-            a = command['arguments']
-            require(a['node_id'] == name and a['_control_epoch'] == wf['control_epoch']
-                    and a['_generation'] == n['generation'] and a['_run_id'] == n['run_id']
-                    and a['_input_sha256'] == digest(n['manifest']), 'STALE_REQUEST')
-            from ato.workflows.engine import Engine
-            return Engine(node.local, backend=backend, store=journal).record_answer(
-                view, name, a['question_id'], a['answer'])
+    reads = {'workflow_query','workflow_evidence','workflow_bundle_read','workflow_bundle_status'}
+    with node.journal.lock(task_id):
+        bundle = command_args = None
+        with node.authority.tx() as con:
+            policy = node._binding(con)
+            wf = pg.get(initial['id'],con) if operation in reads else pg.fence(con,args)
+            site = placement(wf,name,integration=operation in {'workflow_integrate','workflow_resolve'})
+            if operation == 'workflow_bundle_read':
+                bundle, site = expected_bundle(wf,name,payload['source'])
+            elif operation in {'workflow_bundle_receive','workflow_bundle_publish','workflow_bundle_status'}:
+                bundle, _ = expected_bundle(wf,name,payload['source'])
+                site = placement(wf,name,integration=payload['source'] != '__integration__')
+            require(site == node.config.node_id,'NOT_FOUND')
+            if operation in {'workflow_integrate','workflow_submit','workflow_resume','workflow_bundle_receive','workflow_bundle_publish'}:
+                require(con.execute('SELECT 1 FROM ato_cluster.workflow_slots WHERE workflow_id=%s AND name=%s AND node_id=%s',
+                                    (wf['id'],name,site)).fetchone(),'NODE_CAPACITY')
+            owner = policy['principals'].get(wf['owner'],{})
+            require('control' in owner.get('scopes',[]) and wf['spec']['repo_alias'] in owner.get('grants',{}).get(site,[]),'FORBIDDEN')
+            require(wf['state']['nodes'][name]['task_id'] == task_id, 'BINDING_CHANGED')
+            if operation in {'workflow_answer', 'workflow_resolve'}:
+                command = con.execute(
+                    'SELECT * FROM ato_cluster.workflow_commands WHERE id=%s AND workflow_id=%s',
+                    (payload['command_id'], wf['id'])).fetchone()
+                control = operation.removeprefix('workflow_')
+                require(command and command['state'] == 'executing' and command['operation'] == control, 'FORBIDDEN')
+                actor = policy['principals'].get(command['principal'], {})
+                scope = 'human' if control == 'answer' else 'control'
+                require(scope in actor.get('scopes', []) and wf['spec']['repo_alias'] in actor.get('grants', {}).get(site, [])
+                        and (control == 'answer' or command['principal'] == wf['owner']), 'FORBIDDEN')
+                command_args = command['arguments']
+                current = wf['state']['nodes'][name]
+                require(command_args['node_id'] == name and command_args['_control_epoch'] == wf['control_epoch']
+                        and command_args['_generation'] == current['generation'] and command_args['_run_id'] == current['run_id']
+                        and command_args['_input_sha256'] == digest(current['manifest']), 'STALE_REQUEST')
+        read_only = operation in reads
+        if not read_only:
+            node.journal.record_fence(task_id, args['fence'], wf['control_epoch'])
+        result = _effect(node, pg, operation, args, wf, name, payload,
+                         read_only=read_only, bundle=bundle, command=command_args)
+        if not read_only:
+            with node.authority.tx() as con:
+                pg.fence(con, args)
+        return result
+
+
+def _effect(node, pg, operation, control, wf, name, payload, *, read_only, bundle, command):
+    view = local_view(node,wf)
+    bundles = Bundles(node.journal.directory/'workflow-bundles')
+    root = view['spec']['repo_root']
+    if operation == 'workflow_bundle_read':
+        require(payload['bundle_id'] == bundle['bundle_id'],'NOT_FOUND')
+        return bundles.read(bundle['bundle_id'],payload.get('offset',0))
+    if operation == 'workflow_bundle_status':
+        require(payload['bundle_id'] == bundle['bundle_id'], 'NOT_FOUND')
+        try:
+            bundles.require_available(root, bundle['bundle_id'], bundle['manifest'])
+        except TaskError as exc:
+            if exc.code != 'INVALID_EVIDENCE':
+                raise
+            return {'published': False}
+        return {'published': True}
+    if operation in {'workflow_bundle_receive','workflow_bundle_publish'}:
         require(not wf['stop_requested'],'STOPPED')
-        if operation in {'workflow_integrate','workflow_resolve'}:
-            manifest = n['manifest']
-            if operation == 'workflow_resolve':
-                command = con.execute('SELECT * FROM ato_cluster.workflow_commands WHERE id=%s AND workflow_id=%s',
-                                      (payload['command_id'],wf['id'])).fetchone()
-                require(command and command['state']=='executing' and command['operation']=='resolve'
-                        and command['arguments']['node_id']==name,'FORBIDDEN')
-                commit = command['arguments']['commit']
-                wt = manifest['integration']['worktree_path']
-                require(worktree.is_clean(wt) and worktree.git_text(wt,'rev-parse','HEAD')==commit,'INVALID_EVIDENCE')
-                require(worktree.git_run(wt,'rev-parse','--verify','--quiet','MERGE_HEAD',allowed=(0,1))[1]==1,'INVALID_EVIDENCE')
-                require(all(ancestor(wt,c,commit) for c in (wf['spec']['base_commit'],manifest['conflict']['previous_head'],manifest['conflict']['commit'])),'INVALID_EVIDENCE')
-                return {'commit':commit,'recorded_at':time.time()}
-            require(n['state'] in {'reserved','preparing'},'STALE_REQUEST')
-            # Each dependency must be published locally with the exact authorized bundle before merging.
-            for dep in manifest['dependencies']:
-                expected, _ = expected_bundle(wf,name,dep['node'])
-                require(dep == {'node':dep['node'],**wf['state']['nodes'][dep['node']]['artifact']},'PRODUCT_CHANGED')
-                require(bundles.path(expected['bundle_id'],'.published.json').exists(),'INVALID_EVIDENCE')
-            try:
-                integrate(view,name,manifest)
-            except TaskError as exc:
-                if exc.code != 'DECISION_CONFLICT':
-                    raise
-                return {'manifest':manifest,'conflict':True}
-            manifest['input_tree'] = worktree.git_text(root,'rev-parse',manifest['base_commit']+'^{tree}')
-            if name == FINAL:
-                manifest.pop('integrated_bundle',None)
-                manifest['integrated_bundle'] = bundles.export(root,bundle_binding(view,name),manifest['base_commit'],manifest['input_tree'],wf['spec']['base_commit'])
-            return {'manifest':manifest,'conflict':False}
-        if operation in {'workflow_submit','workflow_resume'}:
-            require(n['state'] in {'preparing','launching','resuming'},'STALE_REQUEST')
-            require(n['manifest'] and n['manifest'].get('base_commit'),'INVALID_EVIDENCE')
-            if name == FINAL:
-                bm=n['manifest']['integrated_bundle']['manifest']
-                require(bm['commit']==n['manifest']['base_commit'] and bm['tree']==n['manifest']['input_tree'],'INVALID_EVIDENCE')
-                require(bundles.path(n['manifest']['integrated_bundle']['bundle_id'],'.published.json').exists(),'INVALID_EVIDENCE')
-            # Recheck shared dependencies and actual local adapter support at dispatch.
-            for dep in n['manifest']['dependencies']:
-                expected_bundle(wf,name,dep['node'])
-                require(dep == {'node':dep['node'],**wf['state']['nodes'][dep['node']]['artifact']},'PRODUCT_CHANGED')
-            from ato.cluster.node import capabilities
-            from ato.cluster.workflow_spec import review_capability, worker_capability
-            facts = capabilities()
-            spec = view['spec']['parent'] if name == FINAL else next(x['spec'] for x in view['spec']['nodes'] if x['id']==name)
-            if name != FINAL:
-                worker_capability(spec, facts)
-            review_capability(spec,facts)
-            result = backend.resume(view,name) if operation.endswith('resume') else backend.submit(view,name)
-            return {'run_id':result}
-        if operation == 'workflow_artifact':
-            require(backend.query(view,name)['state']=='verified','CHECKS_REQUIRED')
-            artifact = backend.artifact(task_id)
-            artifact['bundle'] = bundles.export(root,bundle_binding(view,name,artifact),artifact['commit'],artifact['tree'],wf['spec']['base_commit'])
-            return artifact
-        raise TaskError('USAGE')
+        require(payload['bundle_id'] == bundle['bundle_id'],'NOT_FOUND')
+        if operation.endswith('receive'):
+            return bundles.receive(bundle['bundle_id'],bundle['manifest'],payload['offset'],payload['data'],payload['sha256'])
+        return bundles.publish(root,bundle['bundle_id'],bundle['manifest'])
+    journal = WorkflowStore(node.local.db_file, readonly=True) if read_only else mirror(node,view)
+    backend = FencedBackend(node,journal,pg,control)
+    n = view['state']['nodes'][name]
+    site, task_id = node.config.node_id, n['task_id']
+    if operation == 'workflow_query':
+        if not (n['manifest'] or {}).get('base_commit'):
+            # No run may start until the input manifest is committed in shared authority.
+            return {'state':'absent'}
+        return backend.query(view,name)
+    if operation == 'workflow_stop':
+        backend.stop(task_id)
+        return {'stopped':True}
+    if operation == 'workflow_evidence':
+        from ato.workflows.interfaces import execution_evidence
+        from ato.workflows.engine import Engine
+        evidence = execution_evidence(Engine(node.local, backend=backend, store=journal),
+                                      view, name, payload['operation'], payload['arguments'])
+        return joint_review.public(evidence, view['spec'])
+    if operation == 'workflow_answer':
+        from ato.workflows.engine import Engine
+        return Engine(node.local, backend=backend, store=journal).record_answer(
+            view, name, command['question_id'], command['answer'])
+    require(not wf['stop_requested'],'STOPPED')
+    if operation in {'workflow_integrate','workflow_resolve'}:
+        manifest = n['manifest']
+        if operation == 'workflow_resolve':
+            from ato.workflows.engine import Engine
+            Engine(node.local, backend=backend, store=journal)._plan_resolve(view, name, command['commit'])
+            return manifest['resolution']
+        require(n['state'] in {'reserved','preparing'},'STALE_REQUEST')
+        # Each dependency must be published locally with the exact authorized bundle before merging.
+        for dep in manifest['dependencies']:
+            expected, source_site = expected_bundle(wf,name,dep['node'])
+            require(dep == {'node':dep['node'],**wf['state']['nodes'][dep['node']]['artifact']},'PRODUCT_CHANGED')
+            bundles.require_available(root, expected['bundle_id'], expected['manifest'],
+                                      exported=source_site == site)
+        try:
+            integrate(view,name,manifest)
+        except TaskError as exc:
+            if exc.code != 'DECISION_CONFLICT':
+                raise
+            return {'manifest':manifest,'conflict':True}
+        manifest['input_tree'] = worktree.git_text(root,'rev-parse',manifest['base_commit']+'^{tree}')
+        if name == FINAL:
+            manifest.pop('integrated_bundle',None)
+            manifest['integrated_bundle'] = bundles.export(root,bundle_binding(view,name),manifest['base_commit'],manifest['input_tree'],wf['spec']['base_commit'])
+        return {'manifest':manifest,'conflict':False}
+    if operation in {'workflow_submit','workflow_resume'}:
+        require(n['state'] in {'preparing','launching','resuming'},'STALE_REQUEST')
+        require(n['manifest'] and n['manifest'].get('base_commit'),'INVALID_EVIDENCE')
+        if name == FINAL:
+            bm=n['manifest']['integrated_bundle']['manifest']
+            require(bm['commit']==n['manifest']['base_commit'] and bm['tree']==n['manifest']['input_tree'],'INVALID_EVIDENCE')
+            bundles.require_available(root, n['manifest']['integrated_bundle']['bundle_id'], bm,
+                                      exported=placement(wf, name, integration=True) == site)
+        # Recheck shared dependencies and actual local adapter support at dispatch.
+        for dep in n['manifest']['dependencies']:
+            expected_bundle(wf,name,dep['node'])
+            require(dep == {'node':dep['node'],**wf['state']['nodes'][dep['node']]['artifact']},'PRODUCT_CHANGED')
+        from ato.cluster.workflow_spec import review_capability, worker_capability
+        facts = node.capabilities()
+        spec = view['spec']['parent'] if name == FINAL else next(x['spec'] for x in view['spec']['nodes'] if x['id']==name)
+        if name != FINAL:
+            worker_capability(spec, facts)
+        review_capability(spec,facts)
+        result = backend.resume(view,name) if operation.endswith('resume') else backend.submit(view,name)
+        return {'run_id':result}
+    if operation == 'workflow_artifact':
+        require(backend.query(view,name)['state']=='verified','CHECKS_REQUIRED')
+        artifact = backend.artifact(task_id)
+        artifact['bundle'] = bundles.export(root,bundle_binding(view,name,artifact),artifact['commit'],artifact['tree'],wf['spec']['base_commit'])
+        return artifact
+    raise TaskError('USAGE')

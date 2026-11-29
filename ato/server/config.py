@@ -115,5 +115,6 @@ class ServerConfig:
         secrets = {os.environ[name] for name in self.token_envs if name in os.environ}
         return {k: v for k, v in os.environ.items()
                 if not k.startswith(("ATO_SERVER_", "ATO_CLUSTER_")) and k not in self.token_envs
-                and k not in {"CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE"}
+                and k not in {"CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE",
+                              "CLAUDE_CODE_SESSION_ID", "PGPASSWORD", "PGPASSFILE", "PGSSLKEY", "PGSSLCERT"}
                 and not any(secret in v for secret in secrets)}

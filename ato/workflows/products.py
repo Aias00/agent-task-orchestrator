@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 
 from ato import config, worktree
 from ato.spec import TaskError, require
@@ -36,8 +37,16 @@ def ancestor(repo, before, after):
 
 def integrate(workflow, name, manifest):
     """Resume after any merge boundary. Conflicts are preserved for explicit resolution."""
+    try:
+        return _integrate(workflow, name, manifest)
+    except subprocess.TimeoutExpired:
+        raise TaskError("LAUNCH_FAILED") from None
+
+
+def _integrate(workflow, name, manifest):
     doc = workflow["spec"]
     if not manifest["dependencies"]:
+        require(not manifest.get("resolution"), "INVALID_EVIDENCE")
         manifest.update(base_commit=doc["base_commit"], integration=None)
         return doc["base_commit"]
     generation = workflow["state"]["nodes"][name]["generation"]
@@ -57,6 +66,11 @@ def integrate(workflow, name, manifest):
             "paths": worktree.git_text(wt, "diff", "--name-only", "--diff-filter=U").splitlines()[:200]}
         raise TaskError("DECISION_CONFLICT")
     require(worktree.is_clean(wt), "PRODUCT_CHANGED")
+    if resolution := manifest.get("resolution"):
+        head = worktree.git_text(wt, "rev-parse", "HEAD")
+        commit = resolution["commit"]
+        require(head == commit or (head == manifest.get("base_commit") and ancestor(wt, commit, head)),
+                "INVALID_EVIDENCE")
     sources = manifest["dependencies"]
     # Integrate maximal heads first. A downstream merge may already contain the explicit
     # resolution of conflicting ancestors; replaying those ancestors first would recreate it.
@@ -107,4 +121,7 @@ def snapshot(task, product_id, *, retain=True):
 
 def retain_artifact(repo, artifact):
     ref = f"refs/ato/workflow-products/{artifact['task_id']}/{artifact['product_id']}"
-    worktree.git_run(repo, "update-ref", ref, artifact["commit"])
+    try:
+        worktree.git_run(repo, "update-ref", ref, artifact["commit"])
+    except subprocess.TimeoutExpired:
+        raise TaskError("INVALID_EVIDENCE") from None

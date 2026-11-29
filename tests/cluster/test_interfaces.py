@@ -69,7 +69,7 @@ class InterfaceTests(ClusterFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status.json()["data"]["node_id"], "node-b")
         self.assertEqual(status.json()["data"]["remote"]["local_task_id"], receipt["local_task_id"])
         stop = await self.clients[1].post("/api/v1/tasks/" + receipt["task_id"] + "/stop", json={}, headers={"Idempotency-Key": "stop"})
-        self.assertEqual(stop.status_code, 200)
+        self.assertEqual(stop.status_code, 202)
         self.scheduler.tick()
         self.assertEqual(self.store.get(receipt["task_id"])["status"], "stopped")
 

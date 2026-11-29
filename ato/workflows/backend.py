@@ -23,7 +23,7 @@ def execution_environment(source=None):
     secrets = {v for k, v in source.items() if k.startswith("ATO_SERVER_TOKEN_") and v}
     return {k: v for k, v in source.items() if not k.startswith(("ATO_SERVER_", "ATO_CLUSTER_"))
             and k not in {"CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE",
-                          "PGPASSWORD", "PGPASSFILE", "PGSSLKEY"}
+                          "PGPASSWORD", "PGPASSFILE", "PGSSLKEY", "PGSSLCERT", "CLAUDE_CODE_SESSION_ID"}
             and not any(secret in v for secret in secrets)}
 
 
@@ -104,7 +104,7 @@ class LocalBackend:
         self.launch(workflow, name, run)
         return run["id"]
 
-    def launch(self, workflow, name, run):
+    def launch(self, workflow, name, run, *, on_prepared=None):
         if run["phase"] != "launching" or self.workflows.is_stop_requested(workflow["id"]):
             return
         # Duplicated Popen attempts for the SAME run are safe: runner has a durable one-shot gate.
@@ -112,11 +112,13 @@ class LocalBackend:
         env.update(ATO_HOME=str(config.ato_home()), CODEX_HOME=str(config.codex_home()))
         directory = config.ensure_private_dir(config.runtime_dir() / run["task_id"] / run["id"])
         with (directory / "runner.log").open("ab") as log:
+            if on_prepared is not None:
+                on_prepared()
             subprocess.Popen([sys.executable, "-m", "ato.workflows.runner", str(self.tasks.db_file),
                               workflow["id"], name, run["id"]], stdin=subprocess.DEVNULL,
                              stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True, close_fds=True)
 
-    def query(self, workflow, name):
+    def query(self, workflow, name, *, verify_product=True):
         node = workflow["state"]["nodes"][name]
         if not (node.get("manifest") or {}).get("base_commit"):
             require(node["state"] not in {"launching", "running"}, "STATE_CORRUPT")
@@ -174,10 +176,14 @@ class LocalBackend:
         if task["status"] != "completed" or task["reason"] or run["outcome"] != "completed":
             return {**common, "state": "waiting_input" if task["status"] == "waiting_input" else "blocked",
                     "error": task["reason"] or "INCOMPLETE"}
+        if not verify_product:
+            return {**common, "state": "settled"}
         try:
             self.require_pass(task)
         except TaskError as exc:
             return {**common, "state": "blocked", "error": exc.code}
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return {**common, "state": "blocked", "error": "INVALID_EVIDENCE"}
         return {**common, "state": "verified", "product_id": task["product"]["product_id"]}
 
     def require_pass(self, task):
@@ -235,10 +241,35 @@ class LocalBackend:
         self.launch(workflow, name, run)
         return run["id"]
 
+    def sync_acceptance(self, node):
+        approval = node.get("acceptance")
+        if (not approval or approval["generation"] != node["generation"]
+                or approval["input_sha256"] != sha256_bytes(canonical_json(node["manifest"]))):
+            return
+        task = self.tasks.get_task(node["task_id"])
+        if (task["status"] != "completed" or approval["run_id"] != task["active_run_id"]
+                or approval["product_id"] != (task.get("product") or {}).get("product_id")):
+            return
+        receipt = {
+            "disposition": "accepted",
+            "criteria": [c["id"] for c in task["spec"]["worker_contract"]["acceptance"] if c["kind"] == "manual"],
+            "product_id": approval["product_id"],
+            "base_commit": task["base_commit"],
+            "run_id": approval["run_id"],
+            "attachment_sha256": approval["evidence_sha256"],
+            "recorded_at": approval["recorded_at"],
+        }
+        receipt["receipt_id"] = sha256_bytes(canonical_json(receipt))
+        if task["acceptance"] != receipt:
+            self.tasks.update_task(task["id"], acceptance=receipt, expected_revision=task["revision"])
+
     def artifact(self, task_id, *, retain=True):
         task = self.tasks.get_task(task_id)
-        self.require_pass(task)
-        return products.snapshot(task, task["product"]["product_id"], retain=retain)
+        try:
+            self.require_pass(task)
+            return products.snapshot(task, task["product"]["product_id"], retain=retain)
+        except subprocess.TimeoutExpired:
+            raise TaskError("INVALID_EVIDENCE") from None
 
     def evidence(self, task_id):
         return executor.task_status_view(self.tasks, task_id)

@@ -46,7 +46,10 @@ def public(value):
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, dict):
-        return {k: public(v) for k, v in value.items()}
+        return {k: ("[host-path]" if isinstance(v, str) and v.startswith("/")
+                    and k in {"repo", "root", "key", "repo_root", "repo_key", "worktree_path", "worktree",
+                              "previous_worktree", "cwd"}
+                    else public(v)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [public(v) for v in value]
     return value
@@ -95,7 +98,7 @@ class ClusterService:
                 request = {k: v for k, v in args.items() if k != "request_id"}
                 replay = self.store.request(principal.name, operation, args["request_id"], request)
                 if replay is not None:
-                    return result_envelope(data=replay)
+                    return result_envelope(data=self._public(replay))
                 frozen = None
                 if operation == "submit":
                     frozen = self._validate(args, origin)

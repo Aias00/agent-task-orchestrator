@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
+import subprocess
 import time
 
 from ato import config, inbox, worktree
@@ -69,6 +70,8 @@ class Engine:
                 observed = self.backend.query(workflow, child)
             except TaskError as exc:
                 observed = {"state": "unknown", "error": exc.code}
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                observed = {"state": "unknown", "error": "INVALID_EVIDENCE"}
             node["execution"] = observed
             if observed["state"] == "unknown":
                 if view["status"] in {"running", "completed", "waiting_input"}:
@@ -136,7 +139,7 @@ class Engine:
                 except TaskError as exc:
                     node.update(state="blocked", error=exc.code)
                     return report
-                except (OSError, ValueError):
+                except (OSError, ValueError, subprocess.TimeoutExpired):
                     node.update(state="blocked", error="INVALID_EVIDENCE")
                     return report
                 if name == FINAL:
@@ -183,6 +186,8 @@ class Engine:
                 node.update(state="invalidated", error="PRODUCT_CHANGED")
             except TaskError as exc:
                 node["error"] = exc.code  # Unknown cleanup continues to occupy capacity.
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                node["error"] = "CLEANUP_BLOCKED"
         self._save(workflow)
 
     def _descendants(self, workflow, name):
@@ -235,7 +240,7 @@ class Engine:
             # Settle the unclaimed run before freeing capacity or allowing a new run.
             try:
                 self.backend.stop(node["task_id"])
-            except (TaskError, OSError, ValueError):
+            except (TaskError, OSError, ValueError, subprocess.TimeoutExpired):
                 node.update(error="CLEANUP_BLOCKED")
                 return
             node.update(state="blocked", error="LAUNCH_FAILED")
@@ -247,7 +252,7 @@ class Engine:
             node.update(run_id=self.backend.submit(workflow, name), error=None)
         except TaskError as exc:
             node["error"] = exc.code
-        except (OSError, ValueError):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             node["error"] = "DISPATCH_UNKNOWN"
 
     def tick(self, identity, *, return_status=True):
@@ -255,19 +260,37 @@ class Engine:
             workflow = self.store.get(identity)
             workflow["_saved_state"] = canonical_json(workflow["state"]).decode()
             state, nodes = workflow["state"], workflow["state"]["nodes"]
+            if state["status"] == "completed" and not workflow["stop_requested"] and (
+                    self.tasks is None or not return_status):
+                return self.status(identity) if return_status else None
             self._finish_invalidations(workflow)
             if not self._finish_resets(workflow):
                 state.update(status="reconciling", reason="CLEANUP_BLOCKED")
                 self._save(workflow)
                 return self.status(identity) if return_status else None
-            # Recovery never allocates a fresh task ID to escape an unresolved side effect.
-            for name in [*workflow["spec"]["order"], FINAL]:
+            # Poll live execution. Pinned products are rechecked when they authorize
+            # a new dependency or completion, or when the caller requests fresh status.
+            verified = set()
+
+            def reconcile(name):
                 try:
                     self._reconcile(workflow, name)
+                    if nodes[name]["state"] == "passed":
+                        verified.add(name)
                 except TaskError as exc:
                     nodes[name].update(state="unknown", error=exc.code)
-                if nodes[name]["state"] != "launching":
-                    nodes[name].pop("launch_attempts", None)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    nodes[name].update(state="unknown", error="INVALID_EVIDENCE")
+
+            for name in [*workflow["spec"]["order"], FINAL]:
+                node = nodes[name]
+                if not return_status and node["state"] == "passed" and node.get("artifact"):
+                    if isinstance(self.backend, LocalBackend):
+                        self.backend.sync_acceptance(node)
+                    continue
+                reconcile(name)
+                if node["state"] != "launching":
+                    node.pop("launch_attempts", None)
             self._save(workflow)
             if self.store.is_stop_requested(identity):
                 self._propagate_stop(workflow)
@@ -297,7 +320,7 @@ class Engine:
                         node.update(state="launching", launch_attempts=1)
                     except TaskError as exc:
                         node.update(state="unknown", error=exc.code)
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
                         node.update(state="unknown", error="DISPATCH_UNKNOWN")
                     self._save(workflow)
                     continue
@@ -307,6 +330,11 @@ class Engine:
                         node["blocked_by"] = [d for d in deps if nodes[d]["state"] != "passed"]
                         continue
                     if sum(n["state"] in CAPACITY for n in nodes.values()) >= workflow["spec"]["max_parallel"]:
+                        continue
+                    for dep in deps:
+                        if dep not in verified:
+                            reconcile(dep)
+                    if node["state"] != "pending" or not all(nodes[d]["state"] == "passed" for d in deps):
                         continue
                     manifest = self._manifest(workflow, name)
                     previous = node.get("manifest")
@@ -334,9 +362,13 @@ class Engine:
                     failed_state = ("unknown" if exc.code in {"NODE_UNAVAILABLE", "CLUSTER_UNAVAILABLE", "REQUEST_UNRESOLVED", "LEASE_LOST", "BUSY"} else
                                     "integration_conflict" if exc.code == "DECISION_CONFLICT" else "blocked")
                     node.update(state=failed_state, error=exc.code)
-                except (OSError, ValueError):
+                except (OSError, ValueError, subprocess.TimeoutExpired):
                     node.update(state="blocked", error="LAUNCH_FAILED")
                 self._save(workflow)
+            if state["status"] not in {"completed", "notifying"} and all(n["state"] == "passed" for n in nodes.values()):
+                for name in nodes:
+                    if nodes[name]["state"] == "passed" and name not in verified:
+                        reconcile(name)
             self._settle(workflow)
             self._save(workflow)
         return self.status(identity) if return_status else None
@@ -383,12 +415,14 @@ class Engine:
             state.update(status="blocked", reason=next((n["error"] for n in nodes.values() if n["error"]), "DEPENDENCIES_BLOCKED"))
 
     def _propagate_stop(self, workflow):
+        error = None
+        self._finish_invalidations(workflow)
         for name, node in workflow["state"]["nodes"].items():
             if node["state"] in {"pending", "passed", "awaiting_acceptance", "invalidated", "integration_conflict",
                                  "blocked", "waiting_input", "stopped"}:
                 continue
             if node["state"] == "invalidating":
-                self._finish_invalidations(workflow)
+                error = error or TaskError(node.get("error") or "CLEANUP_BLOCKED")
                 continue
             if node["state"] == "resetting":
                 try:
@@ -396,10 +430,14 @@ class Engine:
                     node.update(state="pending", error=None)
                 except TaskError as exc:
                     node["error"] = exc.code
+                    error = error or exc
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    node["error"] = "CLEANUP_BLOCKED"
+                    error = error or TaskError(node["error"])
                 continue
             try:
                 report = self.backend.query(workflow, name)
-            except (OSError, ValueError):
+            except (TaskError, OSError, ValueError, subprocess.TimeoutExpired):
                 report = {}  # A failed observation still requires process cleanup.
             if report.get("state") in {"blocked", "waiting_input"}:
                 node.update(state=report["state"], error=report.get("error"), run_id=report.get("run_id"))
@@ -416,11 +454,16 @@ class Engine:
                     node["state"] = "stopped" if report["state"] in {"stopped", "blocked"} else report["state"]
             except TaskError as exc:
                 node.update(state="unknown", error=exc.code)
+                error = error or exc
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                node.update(state="unknown", error="CLEANUP_BLOCKED")
+                error = error or TaskError(node["error"])
         for node in workflow["state"]["nodes"].values():
             if node["state"] != "launching":
                 node.pop("launch_attempts", None)
         workflow["state"]["status"] = "stopping" if any(n["state"] in CAPACITY | {"resetting"} for n in workflow["state"]["nodes"].values()) else "stopped"
         self._save(workflow)
+        return error
 
     def _request_stop(self, identity):
         self.store.stop(identity)  # Persist before acquiring the scheduler lock or invoking process cleanup.
@@ -451,7 +494,12 @@ class Engine:
         require(node_id is None or node_id in nodes, "NOT_FOUND")
         resumable = {"stopped", "blocked", "waiting_input"}
         rebuild = {"passed", "awaiting_acceptance", "invalidated"}
-        if node_id is not None:
+        if node_id is None:
+            require(workflow["state"]["status"] != "completed"
+                    and any(node["state"] in resumable for node in nodes.values()), "NOT_RESUMABLE")
+        else:
+            require(not any(node["state"] == "invalidating" for other, node in nodes.items() if other != node_id),
+                    "NOT_RESUMABLE")
             target = nodes[node_id]["state"]
             require(target in resumable | rebuild | {"unknown"}, "NOT_RESUMABLE")
             for other, node in nodes.items():
@@ -462,6 +510,7 @@ class Engine:
                 self._reset_subtree(workflow, node_id)
                 return
         require(not any(n["state"] in {"invalidated", "invalidating"} for n in nodes.values()), "PRODUCT_CHANGED")
+        resumed = False
         for name in ([node_id] if node_id is not None else nodes):
             node = nodes[name]
             was_waiting = node["state"] == "waiting_input"
@@ -472,6 +521,7 @@ class Engine:
             if node_id is not None:
                 require(node["state"] in resumable | {"passed", "awaiting_acceptance", "preparing"}, "NOT_RESUMABLE")
             if node["state"] in resumable:
+                resumed = True
                 if report is None or report["state"] in {"absent", "prepared"}:
                     node.update(state="pending", error=None)
                 elif report["state"] == "verified" or report.get("task_status") == "completed":
@@ -479,6 +529,7 @@ class Engine:
                     self._reset_subtree(workflow, name)
                 else:
                     node.update(state="retry_pending", resume_from=report.get("run_id"), error=None)
+        require(node_id is not None or resumed, "NOT_RESUMABLE")
         workflow["state"].update(status="queued", reason=None)
 
     def _plan_accept(self, workflow, staged_artifacts, node_id, product_id, evidence, actor,
@@ -512,15 +563,24 @@ class Engine:
         require(node is not None, "NOT_FOUND")
         require(node["state"] == "integration_conflict", "NOT_RESUMABLE")
         manifest = node["manifest"]
-        wt = manifest["integration"]["worktree_path"]
+        expected = products.binding(workflow["spec"], products.stable_task_id(
+            workflow["id"], f"input/{node_id}/{node['generation']}"), workflow["spec"]["base_commit"])
         try:
+            require(manifest["integration"] == expected, "INVALID_EVIDENCE")
+            wt = worktree.verify_worktree(expected)
+            require(worktree.git_text(wt, "symbolic-ref", "HEAD") == "refs/heads/" + expected["branch"],
+                    "INVALID_EVIDENCE")
             require(worktree.is_clean(wt) and worktree.git_text(wt, "rev-parse", "HEAD") == commit, "INVALID_EVIDENCE")
             require(worktree.git_run(wt, "rev-parse", "--verify", "--quiet", "MERGE_HEAD", allowed=(0, 1))[1] == 1,
                     "INVALID_EVIDENCE")
             require(products.ancestor(wt, workflow["spec"]["base_commit"], commit)
                     and products.ancestor(wt, manifest["conflict"]["previous_head"], commit)
                     and products.ancestor(wt, manifest["conflict"]["commit"], commit), "INVALID_EVIDENCE")
-        except (OSError, ValueError) as exc:
+        except TaskError as exc:
+            if exc.code != "BINDING_CHANGED":
+                raise
+            raise TaskError("INVALID_EVIDENCE") from exc
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             raise TaskError("INVALID_EVIDENCE") from exc
         manifest["resolution"] = {"commit": commit, "recorded_at": time.time()}
         node.update(state="pending", error=None)
@@ -528,18 +588,15 @@ class Engine:
 
     def validate_answer(self, workflow, name, question_id, answer):
         node = workflow["state"]["nodes"][name]
-        require(node["state"] in {"waiting_input", "stopped"}
-                and node["run_id"] and node["manifest"], "STALE_REQUEST", workflow["id"])
+        require(node.get("manifest") and not node.get("artifact"), "STALE_REQUEST", workflow["id"])
         report = self.backend.query(workflow, name)
-        require(report.get("run_id") == node["run_id"] and report["state"] in {"waiting_input", "stopped"},
+        require(report.get("run_id") and report["state"] in {"waiting_input", "stopped"},
                 "STALE_REQUEST", workflow["id"])
-        question = self.tasks.get_question(question_id)
-        run = self.tasks.get_run(node["run_id"])
-        require(question["task_id"] == node["task_id"] and question["created_at"] >= run["created_at"]
-                and question["state"] in {"open", "answered"}, "NOT_FOUND", workflow["id"])
-        require(isinstance(answer, str) and answer.strip() and len(answer.encode()) <= 8192
-                and "\x00" not in answer, "USAGE", workflow["id"])
-        require(question["state"] == "open" or question["answer"] == answer, "DECISION_CONFLICT", workflow["id"])
+        reconciled = self._reconcile(workflow, name, report=report)
+        require(reconciled and report["run_id"] == node["run_id"], "STALE_REQUEST", workflow["id"])
+        # Resuming a child requires that all of its questions are answered. An open
+        # question still belongs to the stopped or waiting child across clock shifts.
+        self.tasks.validate_answer(question_id, node["task_id"], answer)
 
     def record_answer(self, workflow, name, question_id, answer):
         self.validate_answer(workflow, name, question_id, answer)
@@ -556,11 +613,11 @@ class Engine:
             workflow = self.store.get(identity)
             staged_artifacts = []
             if operation == "answer":
-                with self.store.tx() as con:
+                self.validate_answer(workflow, arguments["node_id"], arguments["question_id"], arguments["answer"])
+                with self.store.tx(write=False) as con:
                     row = con.execute("SELECT control_epoch FROM workflows WHERE id=?", (identity,)).fetchone()
                     require(row["control_epoch"] == workflow["control_epoch"], "STALE_REQUEST", identity)
-                    self.validate_answer(workflow, arguments["node_id"], arguments["question_id"], arguments["answer"])
-                    yield lambda: inbox.record_answer(self.tasks, arguments["question_id"], arguments["answer"])
+                yield lambda: inbox.record_answer(self.tasks, arguments["question_id"], arguments["answer"])
                 return
             if operation == "resume":
                 self._plan_resume(workflow, staged_artifacts, **arguments)
@@ -583,6 +640,8 @@ class Engine:
                     for artifact in staged_artifacts:
                         products.retain_artifact(workflow["spec"]["repo_root"], artifact)
                     con.commit()
+                    if operation == "accept":
+                        self.backend.sync_acceptance(workflow["state"]["nodes"][arguments["node_id"]])
 
                 yield apply
 

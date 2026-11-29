@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ato.cluster.config import ClusterConfig, endpoint
+from ato.cluster.config import ClusterConfig, NodeConfig, endpoint
 from ato.cluster.journal import NodeJournal
 from ato.cluster.service import CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS
 from ato.cluster.store import digest
@@ -38,6 +38,30 @@ class ClusterContractTests(unittest.TestCase):
         path = self.root / "config.json"
         path.write_text(json.dumps(self.raw))
         return ClusterConfig.load(path)
+
+    def test_worker_environment_removes_database_credentials_and_session(self):
+        private = ["PGPASSWORD", "PGPASSFILE", "PGSSLKEY", "PGSSLCERT", "CLAUDE_CODE_SESSION_ID"]
+        with patch.dict(os.environ, {key: "synthetic-private" for key in private} | {"KEEP": "fixture"}):
+            env = self.load().worker_environment()
+            self.assertEqual(env["KEEP"], "fixture")
+            self.assertFalse(set(private) & env.keys())
+
+    def test_node_config_accepts_optional_boundary_limits_and_freezes_maps(self):
+        path = self.root / "node.json"
+        path.write_text(json.dumps({"cluster_id": "synthetic", "node_id": "node-a", "capacity": 2,
+                                    "dsn_env": "ATO_CLUSTER_DSN", "token_env": "ATO_CLUSTER_NODE_TOKEN",
+                                    "repositories": {"repo": str(self.root)}, "allowed_hosts": ["testserver"],
+                                    "allowed_origins": ["https://testserver"], "max_body_bytes": 2048}))
+        from types import SimpleNamespace
+        repo = SimpleNamespace(root=str(self.root), key=str(self.root / ".git"))
+        with patch("ato.cluster.config.normalize_repository", return_value=repo):
+            cfg = NodeConfig.load(path)
+        self.assertEqual(cfg.allowed_origins, frozenset({"https://testserver"}))
+        self.assertEqual(cfg.max_body_bytes, 2048)
+        with self.assertRaises(TypeError):
+            cfg.repositories["other"] = repo
+        with self.assertRaises(TypeError):
+            self.load().nodes["node-a"]["url"] = "https://other.invalid"
 
     def test_controller_needs_no_local_repository_or_sqlite(self):
         with patch("ato.cluster.config.normalize_repository", side_effect=AssertionError("Controller path lookup")):

@@ -388,7 +388,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         with self.store.tx() as con:
             con.execute("UPDATE ato_cluster.workflow_commands SET state='executing' WHERE id=%s",(command,))
         self.scheduler.workflows.tick()
-        self.assertEqual(self.pg.commands(identity)[0]['state'],'acknowledged')
+        self.assertEqual(self.pg.commands(identity)[0]['state'],'failed')
         self.assertEqual(self.pg.get(identity)['state']['nodes']['a']['generation'],0)
 
     def test_local_mirror_cannot_be_scheduled_as_local_workflow(self):
@@ -398,8 +398,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
             mirror=WorkflowStore(self.nodes[site].local.db_file)
             self.assertTrue(mirror.get(identity)['state']['cluster_mirror'])
             rows = {row['id']: row for row in mirror.list_active()}
-            self.assertTrue(rows[identity]['cluster_mirror'])
-            self.assertEqual(rows[identity]['status'], mirror.get(identity)['state']['status'])
+            self.assertNotIn(identity, rows)
             for child in mirror.get(identity)['state']['nodes'].values():
                 self.assertEqual(mirror.member(child['task_id'])['id'], identity)
             with self.assertRaises(TaskError):
@@ -580,7 +579,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.assertNotEqual(self.pg.get(identity)['state']['status'],'completed')
         args.update(run_id=n['run_id'],request_id='right-run')
         self.assertTrue(self.call('accept',args,principal=self.human)['ok'])
-        self.scheduler.workflows.cursor=0
+        self.scheduler.workflows.cursor=""
         self.scheduler.workflows.tick()
         self.assertEqual(self.pg.get(identity)['state']['status'],'completed')
         self.assertEqual(self.pg.get(identity)['state']['nodes'][FINAL]['acceptance']['actor'],'human')

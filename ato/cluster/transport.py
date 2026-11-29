@@ -26,12 +26,12 @@ class NodeClient:
         body = canonical_json({"protocol": PROTOCOL_VERSION, "cluster_id": self.config.cluster_id,
                                "node_id": node_id, "operation": operation, "arguments": arguments})
         require(len(body) <= 1024 * 1024, "BODY_TOO_LARGE")
-        context = ssl.create_default_context(cafile=node.get("ca_file"))
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
-                                             urllib.request.HTTPSHandler(context=context))
-        req = urllib.request.Request(node["url"] + "/node/v1/rpc", data=body, method="POST", headers={
-            "Authorization": "Bearer " + node["token"], "Content-Type": "application/json"})
         try:
+            context = ssl.create_default_context(cafile=node.get("ca_file"))
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                                 urllib.request.HTTPSHandler(context=context))
+            req = urllib.request.Request(node["url"] + "/node/v1/rpc", data=body, method="POST", headers={
+                "Authorization": "Bearer " + node["token"], "Content-Type": "application/json"})
             try:
                 response = opener.open(req, timeout=45)
             except urllib.error.HTTPError as exc:

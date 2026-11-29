@@ -133,7 +133,12 @@ def execution_evidence(engine, parent, name, operation, args):
         if operation == "inbox":
             return {"requests": [], "count": 0}
         raise TaskError("NOT_FOUND", parent["id"])
-    report = engine.backend.query(parent, name)
+    if operation in {"inbox", "trace", "reviews"} and node["state"] == "passed" and node.get("artifact"):
+        from ato.workflows.backend import LocalBackend
+        report = (engine.backend.query(parent, name, verify_product=False)
+                  if isinstance(engine.backend, LocalBackend) else engine.backend.query(parent, name))
+    else:
+        report = engine.backend.query(parent, name)
     if operation == "inbox" and report["state"] in {"absent", "prepared"}:
         return {"requests": [], "count": 0}
     require(report["state"] not in {"absent", "prepared"}, "NOT_FOUND", parent["id"])
