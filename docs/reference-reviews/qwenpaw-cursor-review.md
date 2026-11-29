@@ -1,163 +1,71 @@
-# QwenPaw 参考设计 — Cursor 独立审查报告
+# QwenPaw 参考设计审查报告（修订版）
 
-**任务 ID：** task-b269d3ab4f1142a0919749fa346ef07d
-**审查基线：** 设计交付提交 `045cab27160a1eaa21231da5212f06d1d3f43a7d`（ATO 源码事实以 `d5f8b8f21072a46405f7778ddc0be8b6d7431cb7` 为准）
-**对照 main（只读）：** `f1f74fc23e342d32caaa98496168ed8a508dcd76`
-**审查方式：** 静态只读源码与公开固定提交取证；未运行服务、测试或参考项目。
+修订日期：2026-11-29。Cursor 独立初稿，主控依据固定源码与原设计反证修订；本版不冒称 Cursor 再审。任务 `task-b269d3ab4f1142a0919749fa346ef07d`。
 
----
+设计基线：`045cab27160a1eaa21231da5212f06d1d3f43a7d`；ATO 源码：`d5f8b8f21072a46405f7778ddc0be8b6d7431cb7`；参考源码：`0853f0cad2ad76e7b96bb87ec9afe4e2a77e727b`。
 
-## 总体意见
+本版替代初稿结论。保留 F 编号以追溯更正；[修订前报告](https://github.com/Aias00/agent-task-orchestrator/blob/0b5160ab03353446f8725bf02b9e82ccf4a50e85/docs/reference-reviews/qwenpaw-cursor-review.md) 可按 Git 历史核对（本地提交尚未推送时，在任务分支历史读取）。
 
-| 项 | 结论 |
-| --- | --- |
-| **采纳建议** | **需修改后采纳** |
-| **覆盖范围** | 四份设计全文；ATO 基线 `ato/` 与 `docs/observer-execution-policy.md` 等交叉文档；QwenPaw `0853f0ca` 许可证与 P1a 对照机制抽样 |
-| **信心水平** | **ATO 侧高**（工作树 `ato/` 与 `d5f8b8f` 无 diff）；**QwenPaw 侧中**（GitHub raw 抽样，未做全树调用链复核）；**行为/部署未验** |
+## 当前结论
 
-设计对 ATO 与 QwenPaw 的职责边界、延期项（Cron/Channel UI/ReAct 宿主/自动换模）和 observer_only 约束的判断**大体正确且由源码支持**。P1a（普通原生通知投递不确定性）与 `codex_notify`「零退出无队列 ID」分支是**真实、可定位的缺口**。主要修订点在于：**P0 不应表述为从零构建三入口状态**，而应明确为在现有 `task_status_view` 上增加带来源/绑定的只读投影；**修正 `projections.py` 与部分 GitHub 行号引用**；P1a 实施顺序上**优先堵住 `sent` 无 receipt 的误报**，再谈 `attempt_id` CAS 扩展。
+保留 P0 只读投影、P1a 通知修复及 P1b 来源交接方向。通知缺口由静态源码确认，原方案已识别；主要新增价值是精确负控和字段映射，不应把既有缺口重复列为设计错误。
 
----
+下列“现有代码缺口”与“原设计错误”分别评价；严重度仅针对保留的具体问题。撤回项不计入缺陷数量。所有结论为静态审查，不代表运行效果或部署验收。
 
-## 发现项（按严重度）
+## 逐项裁决
 
-### F-001 · 高 · 普通原生通知未走 durable outbox（P1a 核心缺口属实）
+### F-001 · 现有代码缺口确认；原方案已覆盖
 
-| | |
-| --- | --- |
-| **原设计位置** | `docs/qwenpaw-reference/ato-design.md` §3；`docs/qwenpaw-reference-design.md` 能力矩阵「shared response driver / 部分具备」 |
-| **原主张** | `dispatch_pending` 仅对父任务完成与 watchdog 进入 `claim/begin`；普通原生通知仍走旧 sender/result 分支，重启后存在发送与记账窗口。 |
-| **ATO 证据** | `d5f8b8f` · `ato/observer.py` · `dispatch_pending` · L67–74：`durable_delivery = parent_completion or watchdog_notice`，仅此时 `claim_notification_delivery` / `begin_notification_delivery`；L74–94 普通路径直接 `send_fn` 后 `update_notification`。 |
-| **QwenPaw 证据** | `0853f0ca` · `src/qwenpaw/channel_protocol/shared_response_driver.py` · `_send` / unknown 归档路径（抽样 raw 取证存在该类与持久 intent/unknown 处理）；与 ATO 父级 pull 机制**不同产品边界**，借鉴点合理。 |
-| **触发条件** | 任务 `origin_kind=codex`、通知 `kind` 非 `parent_task_completion`/`watchdog`、存在 `target_session`。 |
-| **影响** | 进程在 `send_queue_notice` 返回后、DB 更新前崩溃，或网络侧已投递但无 receipt 时，操作者无法像父级通知一样依赖 `unknown` + 对账协议。 |
-| **最小修改建议** | 保留设计 P1a 方向：将**带 `target_session` 的普通 codex 通知** opt-in 纳入与 L67–74 相同的 claim/begin 路径；**不要**新建 Channel Manager。实施前在 `ato-design.md` 明确「仅 codex + 有 target」范围，避免 workflow 类 notice 误扩。 |
-| **后续验证** | 按 `rollout.md` A4：合成 sender + claim 前后 kill-point；查 `notifications.state` 与 `list_notifications` 不回显 claim token（`ato/store.py` L1541）。 |
+**证据与反证。** [observer.py:67](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/observer.py#L67) 仅 parent_task_completion/watchdog 走 claim/begin。[ato-design.md:13](https://github.com/Aias00/agent-task-orchestrator/blob/045cab27160a1eaa21231da5212f06d1d3f43a7d/docs/qwenpaw-reference/ato-design.md#L13) 和 §3 已明确普通通知窗口。[shared_response_driver.py:912](https://github.com/agentscope-ai/QwenPaw/blob/0853f0cad2ad76e7b96bb87ec9afe4e2a77e727b/src/qwenpaw/channel_protocol/shared_response_driver.py#L912) 在平台调用前 checkpoint unknown intent。
 
----
+**影响与最小处置。** 普通 completion/failure/question 在发送后记账前崩溃存在不确定性。P1a 保留既有 origin/target、mute 和问题状态守卫，逐 kind 验收；不扩大通知对象或补发历史。
 
-### F-002 · 高 · `exit 0` 且无队列 ID 仍记为 `sent`（设计已写，实施须列为 P1a 硬门槛）
+### F-002 · 现有代码缺口确认；补充中等级验收细节
 
-| | |
-| --- | --- |
-| **原设计位置** | `ato-design.md` §3 末段对 `send_queue_notice` 的说明 |
-| **原主张** | 严格 stdout 解析可证明队列 ID；零退出无 ID 分支仍缺回执，不能构造 `sent`。 |
-| **ATO 证据** | `d5f8b8f` · `ato/codex_notify.py` · `send_queue_notice` · L90–99：`returncode == 0` 且未匹配 receipt 时 `return True, None, ""`。`ato/observer.py` L86–88：`if ok:` 则 `state="sent"`，`receipt_id` 可为 `None`。 |
-| **QwenPaw 证据** | 不适用（ATO 自有 `codex queue` 集成）；QwenPaw 侧 driver 对 unknown 更保守，**不能**直接映射为 ATO 已具备同等语义。 |
-| **触发条件** | `codex queue` 进程退出 0 但 stdout 未匹配 `Queued message … for thread …`。 |
-| **影响** | 状态投影与 P0「delivery.state」误导为已投递；违背「无 receipt 不 sent」及 observer_only 下人工对账原则。 |
-| **最小修改建议** | P1a 第一处改动：`observer.dispatch_pending` 在普通路径要求 `ok and receipt_id` 才 `sent`，否则 `unknown` 或保留 `begin` 后的 `unknown`；与 `codex_notify` 返回值契约一并文档化。**先于** `attempt_id` CAS。 |
-| **后续验证** | A4/A5：mock sender 返回 `(True, None, "")`；status 不得为 `sent`；重复拉取幂等。 |
+**证据与反证。** [codex_notify.py:90](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/codex_notify.py#L90) 在退出 0 但无合法回执时返回 True,None；[observer.py:86](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/observer.py#L86) 的普通路径会写 sent。[ato-design.md:46](https://github.com/Aias00/agent-task-orchestrator/blob/045cab27160a1eaa21231da5212f06d1d3f43a7d/docs/qwenpaw-reference/ato-design.md#L46) 已要求缺回执保持 unknown。
 
----
+**影响与最小处置。** 将 (True,None,空错误) 写为明确负控。无可信回执不得 sent；与发送前 durable intent、匹配目标和结果 CAS 一起收口。仅改 if 无法消除崩溃窗口。未调用真实队列，不推断现场已经发生误报。
 
-### F-003 · 中 · P0 优先级表述夸大：三入口已共用 `task_status_view`，缺口是投影元数据而非缺失视图
+### F-003 · 撤回从零重建状态层的归因；低风险澄清
 
-| | |
-| --- | --- |
-| **原设计位置** | `qwenpaw-reference-design.md` P0 表；`ato-design.md` §3「最小方案」 |
-| **原主张** | P0「在共享 task 接口体现责任方、时间、回执」「消除三入口证据解释差异」。 |
-| **ATO 证据** | `d5f8b8f` · `ato/executor.py` · `task_status_view` · L1078–1237：已含 `input`（`task_material.local_progress`）、`execution`、`delivery`、`completion_notification` 等。`ato/server/service.py` L186、`ato/workflows/interfaces.py` L236、`ato/cli.py` L330 均调用同一函数。`ato/projections.py` 仅 `task_summary`/`inbox_page` 等列表投影（L1–29），**不参与**任务状态语义。 |
-| **QwenPaw 证据** | Console/channel 多入口各自状态机（`source-trace.md` Q2）；与 ATO 集中式 task authority **不适用照搬**。 |
-| **触发条件** | 操作者对比 CLI / REST / MCP 同一 `task_id`。 |
-| **影响** | 若按 P0 理解为「新建共享状态层」，易重复实现并破坏现有字段兼容；实际工作量应是**薄包装** + 文档契约。 |
-| **最小修改建议** | 将 P0 改名为「统一只读投影契约（v1）」：在 `task_status_view` 输出上**可选**增加 `source`/`observed_at`/`binding`/`reason_code` 子对象；删除或降级对 `projections.py` 的依赖表述；示例 JSON 标注「建议字段」与「已存在字段」对照表。 |
-| **后续验证** | A1：三入口字段子集一致；集群子视图见 `ato/cluster/node.py` L151 仍基于同一函数时的差异说明（node observation 时间戳）。 |
+**证据与反证。** [ato-design.md:29](https://github.com/Aias00/agent-task-orchestrator/blob/045cab27160a1eaa21231da5212f06d1d3f43a7d/docs/qwenpaw-reference/ato-design.md#L29) 已写基线有绝大部分证据，最小方案按已有字段只读投影。[executor.py:1078](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/executor.py#L1078) 提供 status；[projections.py:1](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/projections.py#L1) 主要是列表/元数据投影。
 
----
+**影响与最小处置。** 补已有字段/新增元数据映射，区分 task_status_view 与 projections 的职责。不得新建第二状态权威，也无需把原文已有复用要求再列成遗漏。
 
-### F-004 · 中 · `begin_notification_delivery` 后 `update_notification` 无状态/attempt CAS（P1a 方案必要，但当前基线更弱）
+### F-004 · 确认缺少结果 CAS；撤回未证明的并发故障
 
-| | |
-| --- | --- |
-| **原设计位置** | `ato-design.md` §3 对 `Store claim/begin/update` 与 `attempt_id` 的提案 |
-| **原主张** | `begin` 提交后可能已有外部副作用；结果更新需 `notice_id + attempt_id + binding` CAS；重复结算幂等。 |
-| **ATO 证据** | `d5f8b8f` · `ato/store.py` · `begin_notification_delivery` L1514–1520：提交后 `state='unknown'` 且 `receipt_id=NULL`（claim 丢弃）。`update_notification` L1522–1530：无 `WHERE state=?` 或 attempt 校验。父级路径在 L79–85：`unknown` 统计后 `continue`，依赖 `begin` 已写入的 `unknown`。 |
-| **QwenPaw 证据** | `shared_response_driver` 侧 route/attempt 与 receipt store（`source-trace.md` Q2 外链）；语义上支持设计中的 attempt 绑定思路。 |
-| **触发条件** | 多 Observer 实例、重启、或迟来回执与新一轮 claim 交错（当前 Observer 有锁 `ato/observer.py` L187–193，但**不能**替代 DB CAS）。 |
-| **影响** | 单实例下尚可；版本升级或多写者时可能覆盖 `unknown`/`sent`。 |
-| **最小修改建议** | 采纳设计 §3 的 `attempt_id`（可哈希 claim token）与条件更新；**合并** F-002 修复，避免无 receipt 的 `sent` 抢先写入。 |
-| **后续验证** | A4 多次重启 + 同 `notice_id` 重复 `update`；A7 老 Observer 与新 schema 共存策略（`rollout.md` §2 已述，保留）。 |
+**证据与反证。** [store.py:1492](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/store.py#L1492) 只选 pending/过期 claimed，begin 清 token 写 unknown，update 仅按 ID；[observer.py:185](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/observer.py#L185) 有实例锁。[ato-design.md:46](https://github.com/Aias00/agent-task-orchestrator/blob/045cab27160a1eaa21231da5212f06d1d3f43a7d/docs/qwenpaw-reference/ato-design.md#L46) 已提出 attempt/binding/state CAS。
 
----
+**影响与最小处置。** 保留 CAS 设计作为升级/多写者防护。正常 claim 不重领 unknown，不能声称该分支已出现迟回覆盖新 claim；并发场景需独立构造证据。
 
-### F-005 · 低 · 部分 GitHub 永久链行号漂移
+### F-005 · 低风险导航改进
 
-| | |
-| --- | --- |
-| **原设计位置** | `ato-design.md` §1 派发链 · `Engine` 链接 `#L118` |
-| **原主张** | `Engine._reconcile_execution` 等符号位于引用行。 |
-| **ATO 证据** | `d5f8b8f` · `ato/workflows/engine.py`：`_reconcile_execution` 定义在 **L125**（调用点在 L119）；`Service.call` L62 准确。 |
-| **影响** | 审查与实施时一键跳转失败，不改变世界行为结论。 |
-| **最小修改建议** | 维护文档时改为符号锚点或校正行号；审查报告以 **SHA + 路径 + 符号** 为准。 |
+**证据与反证。** [engine.py:118](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/workflows/engine.py#L118) 为 _reconcile 包装调用，[engine.py:125](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/workflows/engine.py#L125) 为 _reconcile_execution 定义。原链接标签是 Engine。
 
----
+**影响与最小处置。** 指向定义更直接，但原链接未失效；不列行为缺陷。
 
-### F-006 · 低 · main 分支未改变核心 P0/P1 模块（设计基线仍然有效）
+### F-006 · 版本说明；不是缺陷
 
-| | |
-| --- | --- |
-| **原设计位置** | 全文默认 `d5f8b8f` |
-| **事实** | `git diff --name-only d5f8b8f f1f74fc -- ato/` 未包含 `observer.py`/`store.py`/`executor.py`/`task_material.py`/`runtime_live.py`；变更限于 `adapters/codex*.py`、`cli.py`、`server/entrypoints.py` 等。 |
-| **影响** | F-001–F-004 在 main 上**仍成立**；P2 Codex 细节若在 main 有增量，实施前应再读 adapter diff，**非**本设计逻辑错误。 |
-| **最小修改建议** | 在 `ato-design.md` 脚注注明「notification / status 核心链截至 d5f8b8f；adapter 线若在 main 演进，P2 实施前 diff 复核」。 |
+**证据与反证。** 固定 d5f8b8f 到 f1f74fc 的 observer/store/executor/task_material/runtime_live 无差异；其他 adapter/入口存在变更。依据 [observer.py:67](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/observer.py#L67) 的结论限定到固定源码。
 
----
+**影响与最小处置。** 实施前按实际目标提交复核，不能把静态 main 比较说成服务已部署或通知实测。
 
-## 建议矩阵
+## 覆盖与建议矩阵
 
-| 建议 | 裁决 | 说明 |
+表中明确写明抽样或未重审的部分，不以存在链接代替完整调用链验证。ATO 自有契约没有上游等价项时，不强行构造双侧缺陷。
+
+| 建议范围 | 双侧证据及覆盖界限 | 处置 |
 | --- | --- | --- |
-| P0 共享状态投影 | **修改** | 薄契约 + 元数据；不新建状态源；修正 `projections.py` 角色（F-003） |
-| P1a 普通通知 outbox | **保留** | F-001/F-002/F-004 证实必要；先于新 origin |
-| P1b 材料 `source` / handoff refs | **保留** | `runtime_handoff.build`（L23–74）已有 facts，无版本化 `source` 合理增量；与冻结 spec 并列叙述正确 |
-| P2 adapter descriptor | **保留** | `adapters/base.py` 无静态 descriptor（基线检索无匹配）；与 `cluster/node.capabilities` 方向一致 |
-| P3 Basic Memory 试点 | **保留** | 纯流程/人工；不要求 worker 调 BM；符合 AGENTS 边界 |
-| 延期：Cron/Channel UI/ReAct/热加载/全工作区回滚 | **保留** | ATO 已有 DAG/admission/observer；QwenPaw 能力不适用或成本过高 |
-| 条件：独立插件进程 / 只读 advisor | **延期** | 设计 §5–6 已写条件；无源码证明瓶颈前拒绝 |
-| 直接引入 QwenPaw Channel Manager | **拒绝** | 设计 §3 取舍已否定；审查同意 |
+| P0 / P1a 状态与通知 | [shared_response_driver.py:912](https://github.com/agentscope-ai/QwenPaw/blob/0853f0cad2ad76e7b96bb87ec9afe4e2a77e727b/src/qwenpaw/channel_protocol/shared_response_driver.py#L912) 的 intent/checkpoint/perform 与 :1225 的 unknown 归档；[observer.py:67](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/observer.py#L67)、[store.py:1503](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/store.py#L1503)。 | 保留意图/回执分离；不复制 channel manager 或释放 ATO unknown 占用。 |
+| P1b 输入与交接 | [steer.py:98](https://github.com/agentscope-ai/QwenPaw/blob/0853f0cad2ad76e7b96bb87ec9afe4e2a77e727b/src/qwenpaw/runtime/steer.py#L98) 是参考注入边界；[task_material.py:131](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/task_material.py#L131)、[runtime_live.py:100](https://github.com/Aias00/agent-task-orchestrator/blob/d5f8b8f21072a46405f7778ddc0be8b6d7431cb7/ato/runtime_live.py#L100) 区分 snapshot/ack/covered。 | 保留来源引用；QwenPaw 上下文处理不证明 ATO 产品覆盖。参考 steer 仅有限链路核对。 |
+| P2/P3 与延期 | [ato-design.md:79](https://github.com/Aias00/agent-task-orchestrator/blob/045cab27160a1eaa21231da5212f06d1d3f43a7d/docs/qwenpaw-reference/ato-design.md#L79) 后为能力/经验建议；[LICENSE](https://github.com/agentscope-ai/QwenPaw/blob/0853f0cad2ad76e7b96bb87ec9afe4e2a77e727b/LICENSE)。 | 原框架保留；能力不触发 provider 探测，外部记忆按 owner/CAS，未验证运行效果。 |
 
----
+## 后续验证与限制
 
-## 已核对且未见实质性错误项
+后续隔离验收：各通知 kind 的 claim/send/receipt 崩溃点；exit0无ID及绑错目标不得 sent；unknown不得自动再发；迟回结果必须匹配 attempt/binding；同任务三入口只读字段一致。
 
-1. **observer_only**：`ato/spec.py` L116 `EXECUTION_POLICY`；`docs/observer-execution-policy.md` 与 `executor.execution_policy` 一致；设计未偷偷恢复 wall-clock kill。
-2. **输入 / 覆盖 / live steer**：`task_material.freeze` L131–141、`runtime_live.Delivery.event` L68–124、`require_fresh_completion` L173–187 与矩阵「Console steer / 已具备」一致。
-3. **父级 pull 回执**：`workflows/collaboration.py` `read_receipts` L101–118、`acknowledge` L121–135 单调 ack。
-4. **集群 lease / fence**：`cluster/store.py` `fence` L476–481 与文档引用一致。
-5. **请求去重 / 未决**：`request_journal.perform` L62–95 与 `REQUEST_UNRESOLVED` 语义。
-6. **unknown 不盲重放**：`runtime_failure` / `runtime_recovery` 链路与 `ato-design.md` §1 异常恢复表一致（已 spot-check `observer.py` L79–85 与 `runtime_live.unknown` L64–65）。
-7. **QwenPaw 许可证**：`0853f0ca` 根 `LICENSE` raw 取样为 Apache-2.0，与 `source-trace.md` 一致。
-8. **排除项**（自建 Cron、Heartbeat 执行器、Code Mode 入 ATO）：与 `ato/workflows/engine` 显式 DAG 及 adapter 边界一致，**无重复造轮子**。
+上述为未来实现的验收方案，本轮未执行行为测试、构建、模型调用或真实服务探测。已检查的固定源码不能证明当前安装版本；未核对完整第三方仓库、全部许可证/依赖或所有跨节点失败时序。后续如扩展引用范围，应补该范围的独立证据。
 
----
+实施继续保留冻结 spec、授权、独立宿主检查、review/human accept、STOP/PID 身份和 unknown 对账。Observer 周期采样不引入执行时限；可选观测不取得调度或验收权威。
 
-## 未验证 / 取证限制
-
-| 限制 | 说明 |
-| --- | --- |
-| 参考项目运行行为 | 未安装/启动 QwenPaw；channel driver 持久去重、Cron misfire、ReMe 效果等均仍为设计中的**推断/未知**。 |
-| QwenPaw 全树 | 仅对 `LICENSE`、`shared_response_driver.py` 等抽样 raw；`source-trace.md` 大量行号**未逐条回读**。 |
-| 集群多节点现场 | `node_unreachable`、STOP 跨节点脚本见 `rollout.md` S3/A6，**无**本任务 RPC 实测。 |
-| 真实 Codex 队列 | `codex queue` stdout 契约未对真实 provider 拨测；F-002 来自源码分支逻辑。 |
-| 宿主交接 `9ffb100` | 设计已声明未合入；未检该分支 executor/store。 |
-| main 上 adapter 差异 | `f1f74fc` 中 `codex_app_server.py` 等变更未全文 diff；不影响 F-001–F-004 结论。 |
-
----
-
-## 建议修订先后顺序
-
-1. **文档**：修正 P0 范围（F-003）、`projections.py` 与 Engine 行号（F-005）、footnote main/d5f8b8f（F-006）。
-2. **实现（若授权）**：F-002 `sent` 门槛 → F-001 扩大 durable 至普通 codex 通知 → F-004 attempt CAS。
-3. **P1b**：在 F-002/F-001 稳定后交付 `source` descriptor + handoff refs（与 P1a 可并行，但 handoff 不应依赖通知 receipt 误报修复）。
-4. **P2/P3**：维持设计顺序；P2 首版仍不 provider 探测。
-
----
-
-## 总评
-
-QwenPaw 参考设计在**能力矩阵、权威归属、延期边界**上经得起 `d5f8b8f` 源码对照；对 QwenPaw 会话/频道/投递机制的提炼与 ATO task/DAG/evidence 模型的**不对齐**处理得当。需修改处主要是 **P0 实施范围表述**与 **P1a 与现有 `sent` 逻辑的优先级**，避免实施误解为「重建状态层」或「仅文档化已存在 outbox」。在完成上述文档修订并承诺 F-002 为 P1a 第一补丁后，**建议主控采纳为实施输入**；人工 acceptance 仍须按 `rollout.md` 矩阵在隔离 fixture 中执行，本审查**不构成**方案通过。
-
----
-
-*审查人：Cursor worker（task-b269d3ab4f1142a0919749fa346ef07d）· 仅新增本文件*
+修订只修改本报告，原设计保持原样。报告的内容修订、后续实施授权和 ATO 人工 accept 是不同动作；本轮不代用户记录人工接受，也不把初稿的自动检查回执当作本版重新验收。
