@@ -38,16 +38,27 @@ class NodeClient:
                 response = exc
             with response:
                 require(response.status in {200, 400, 401, 403, 404, 409, 413, 500, 503}, "NODE_UNAVAILABLE")
-                require(response.headers.get_content_type() == "application/json", "NODE_UNAVAILABLE")
+                require(response.headers.get_content_type() == "application/json", "NODE_PROTOCOL_ERROR")
                 data = response.read(MAX_RESPONSE + 1)
                 require(len(data) <= MAX_RESPONSE, "BODY_TOO_LARGE")
-                result = strict_json(data)
-                require(type(result.get("protocol")) is int and result.get("protocol") == PROTOCOL_VERSION and result.get("cluster_id") == self.config.cluster_id
-                        and result.get("node_id") == node_id and type(result.get("ok")) is bool, "NODE_IDENTITY_MISMATCH")
+                result = strict_json(data, "NODE_PROTOCOL_ERROR")
+                # The HTTP authentication middleware can reject before creating a node RPC envelope.
+                error = result.get("error")
+                if response.status == 401 and isinstance(error, dict) and error.get("code") == "AUTH_REQUIRED":
+                    raise TaskError("NODE_AUTH_REQUIRED")
+                require(type(result.get("protocol")) is int and result.get("protocol") == PROTOCOL_VERSION
+                        and type(result.get("ok")) is bool, "NODE_PROTOCOL_ERROR")
+                require(result.get("cluster_id") == self.config.cluster_id
+                        and result.get("node_id") == node_id, "NODE_IDENTITY_MISMATCH")
                 if not result["ok"]:
-                    raise TaskError(result.get("error", {}).get("code", "NODE_UNAVAILABLE"))
+                    require(isinstance(error, dict) and isinstance(error.get("code"), str), "NODE_PROTOCOL_ERROR")
+                    raise TaskError(error["code"])
+                require(isinstance(result.get("data"), dict), "NODE_PROTOCOL_ERROR")
                 return result["data"]
         except TaskError:
             raise
+        except (TimeoutError, urllib.error.URLError) as exc:
+            timeout = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            raise TaskError("NODE_TIMEOUT" if timeout else "NODE_UNAVAILABLE") from None
         except Exception:
             raise TaskError("NODE_UNAVAILABLE") from None

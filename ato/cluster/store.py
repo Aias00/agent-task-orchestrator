@@ -9,7 +9,7 @@ from contextlib import contextmanager
 import hashlib
 
 from ato.cluster import SCHEMA_VERSION
-from ato import host_git
+from ato import host_git, task_material, task_status
 from ato.spec import TaskError, canonical_json, new_id, require
 
 DDL = """
@@ -48,6 +48,15 @@ CREATE TABLE IF NOT EXISTS ato_cluster.requests (
  cluster_id text NOT NULL, principal text NOT NULL, operation text NOT NULL, request_id text NOT NULL,
  digest text NOT NULL, receipt jsonb NOT NULL,
  PRIMARY KEY(cluster_id, principal, operation, request_id)
+);
+"""
+
+
+COLLABORATION_DDL = """
+ALTER TABLE ato_cluster.tasks ADD COLUMN IF NOT EXISTS input_publish_run text;
+CREATE TABLE IF NOT EXISTS ato_cluster.task_inputs (
+ task_id text NOT NULL REFERENCES ato_cluster.tasks, revision integer NOT NULL,
+ record jsonb NOT NULL, PRIMARY KEY(task_id, revision)
 );
 """
 
@@ -112,6 +121,7 @@ class ClusterStore:
                         "CLUSTER_SCHEMA_MISMATCH")
                 require(old["policy_sha256"] == config.policy_sha256, "BINDING_CHANGED")
             con.execute(DDL)
+            con.execute(COLLABORATION_DDL)
             from ato.cluster.workflow_store import DDL as WORKFLOW_DDL
             con.execute(WORKFLOW_DDL)
             con.execute("""INSERT INTO ato_cluster.meta(singleton,version,cluster_id,policy_sha256,policy)
@@ -130,7 +140,7 @@ class ClusterStore:
             con.execute("SELECT pg_advisory_xact_lock(817263019)")
             con.execute("SELECT pg_advisory_xact_lock(817263020)")
             old = con.execute("SELECT * FROM ato_cluster.meta WHERE singleton FOR UPDATE").fetchone()
-            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2, SCHEMA_VERSION), "CLUSTER_SCHEMA_MISMATCH")
+            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2, 3, SCHEMA_VERSION), "CLUSTER_SCHEMA_MISMATCH")
             require(old["policy_sha256"] == self.policy_sha256, "BINDING_CHANGED")
             require(not con.execute("""SELECT 1 FROM ato_cluster.tasks WHERE reserved OR lease_until>clock_timestamp()
                 UNION ALL SELECT 1 FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown') LIMIT 1""").fetchone(), "BUSY")
@@ -141,6 +151,7 @@ class ClusterStore:
                 UNION ALL SELECT 1 FROM ato_cluster.workflow_slots
                 UNION ALL SELECT 1 FROM ato_cluster.workflow_commands
                     WHERE state IN ('pending','executing','unknown') LIMIT 1""").fetchone(), "BUSY")
+            con.execute(COLLABORATION_DDL)
             con.execute("UPDATE ato_cluster.meta SET version=%s WHERE singleton", (SCHEMA_VERSION,))
         return {"schema_version": SCHEMA_VERSION, "migrated": True}
 
@@ -231,6 +242,45 @@ class ClusterStore:
             return row["receipt"]
         return None
 
+    def record_request(self, con, principal, operation, key, arguments, receipt):
+        con.execute("""INSERT INTO ato_cluster.requests(cluster_id,principal,operation,request_id,digest,receipt)
+                     VALUES(%s,%s,%s,%s,%s,%s::jsonb)""",
+                    (self.cluster_id, principal, operation, key, digest(arguments), packed(receipt)))
+
+    def material(self, task_id, con=None):
+        if con is None:
+            with self.tx() as tx:
+                return self.material(task_id, tx)
+        return [r["record"] for r in con.execute("""SELECT record FROM ato_cluster.task_inputs
+                WHERE task_id=%s ORDER BY revision""", (task_id,)).fetchall()]
+
+    def material_revision(self, con, task_id):
+        return con.execute("""SELECT coalesce(max(revision),0) AS revision FROM ato_cluster.task_inputs
+                              WHERE task_id=%s""", (task_id,)).fetchone()["revision"]
+
+    def add_material(self, principal, args, origin, *, protected_env=()):
+        task_material.validate_material(args, protected_env=protected_env)
+        operation, key, task_id = "input_add", args["request_id"], args["task_id"]
+        arguments = {k: v for k, v in args.items() if k != "request_id"}
+        with self.tx() as con:
+            self._request_lock(con, principal, operation, key)
+            existing = self.request(principal, operation, key, arguments, con)
+            if existing is not None:
+                return existing
+            task = self.get(task_id, con, lock=True)
+
+            def admit():
+                require(task["status"] != "completed", "INPUT_TASK_COMPLETED", task_id)
+                require(not task["input_publish_run"], "BUSY", task_id)
+
+            receipt, created = task_material.append(self.material(task_id, con), task_id, args,
+                                                     actor=principal, origin=origin, admit=admit)
+            if created:
+                con.execute("INSERT INTO ato_cluster.task_inputs VALUES(%s,%s,%s::jsonb)",
+                            (task_id, receipt["revision"], packed(receipt)))
+            self.record_request(con, principal, operation, key, arguments, receipt)
+            return receipt
+
     def _request_lock(self, con, principal, operation, key):
         # A collision only serializes unrelated keys; uniqueness remains the full tuple.
         lock = int(digest([self.cluster_id, principal, operation, key])[:15], 16)
@@ -308,8 +358,7 @@ class ClusterStore:
                        "spec_sha256": bound["spec_sha256"], "effective": {**bound["frozen"]["preview"],
                            **({"timeout_seconds": arguments["timeout_seconds"], "timeout_source": "resume_override"}
                               if operation == "resume" and "timeout_seconds" in arguments else {})}}
-            con.execute("""INSERT INTO ato_cluster.requests(cluster_id,principal,operation,request_id,digest,receipt)
-                         VALUES(%s,%s,%s,%s,%s,%s::jsonb)""", (self.cluster_id, principal, operation, key, digest(arguments), packed(receipt)))
+            self.record_request(con, principal, operation, key, arguments, receipt)
             return receipt
 
     def claim(self, owner_id, lease_seconds):
@@ -397,10 +446,24 @@ class ClusterStore:
         idle = execution.get("state") == "idle" and execution.get("verified") is True
         pending = con.execute("""SELECT state FROM ato_cluster.commands WHERE task_id=%s
             AND kind IN ('submit','resume','stop') AND state IN ('pending','dispatch_unknown')""", (task["task_id"],)).fetchone()
+        latest = self.material_revision(con, task["task_id"])
+        covered = (snapshot.get("input") or {}).get("covered_revision") or 0
+        if idle and snapshot.get("status") == "completed" and latest > covered:
+            stopped = task["desired"] == "stop" and execution.get("stop_requested")
+            snapshot = {**snapshot, "node_reported_status": "completed",
+                        "status": "stopped" if stopped else "blocked",
+                        "reason": "STOPPED" if stopped else task_material.PENDING,
+                        "input": task_status.input_view(snapshot.get("input"), latest),
+                        "next_step": task_material.resume_hint(task["task_id"])}
+            snapshot["explanation"] = task_status.explain(snapshot, source="cluster_authority",
+                                                          current_execution=False)
+        sealed = task.get("input_publish_run")
+        clear_seal = bool(sealed and idle and execution.get("run_id") == sealed
+                          and snapshot.get("reason") != host_git.PENDING)
         # Capacity cannot be reclaimed merely because a heartbeat/RPC expired.
         git_pending = task["desired"] == "run" and snapshot.get("reason") == host_git.PENDING
-        release = idle and not pending and not git_pending
-        status = "reconciling" if git_pending else snapshot.get("status", "reconciling")
+        release = idle and not pending and not git_pending and (not sealed or clear_seal)
+        status = "reconciling" if git_pending or (sealed and not clear_seal) else snapshot.get("status", "reconciling")
         if execution.get("state") == "unknown":
             status = "reconciling"
         if pending and task["desired"] == "run":
@@ -409,4 +472,5 @@ class ClusterStore:
             status = "stop_requested"
         con.execute("""UPDATE ato_cluster.tasks SET snapshot=%s::jsonb,observed_at=clock_timestamp(),
             status=%s,reserved=CASE WHEN %s THEN false ELSE reserved END,error=NULL,
-            updated_at=clock_timestamp() WHERE task_id=%s""", (packed(snapshot), status, release, task["task_id"]))
+            input_publish_run=CASE WHEN %s THEN NULL ELSE input_publish_run END,
+            updated_at=clock_timestamp() WHERE task_id=%s""", (packed(snapshot), status, release, clear_seal, task["task_id"]))

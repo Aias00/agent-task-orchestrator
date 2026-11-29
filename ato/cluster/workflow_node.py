@@ -6,6 +6,7 @@ import time
 from ato import joint_review, worktree
 from ato.spec import TaskError, canonical_json, require
 from ato.workflows.backend import LocalBackend
+from ato.workflows import collaboration
 from ato.workflows.products import integrate
 from ato.workflows.spec import FINAL, digest
 from ato.workflows.store import WorkflowStore
@@ -39,6 +40,10 @@ class FencedBackend(LocalBackend):
 def mirror(node, view):
     journal = WorkflowStore(node.local.db_file)
     state = {**deepcopy(view['state']), 'cluster_mirror': True}
+    state.pop("task_inputs", None)
+    state.pop("receipt_outbox", None)
+    for child in state["nodes"].values():
+        child.pop("task_inputs", None)
     # This is only the node runner's local STOP/start cache, never scheduler authority.
     with journal.tx() as con:
         existing = con.execute('SELECT state_json FROM workflows WHERE id=?', (view['id'],)).fetchone()
@@ -190,7 +195,7 @@ def _effect(node, pg, operation, control, wf, name, payload, *, read_only, bundl
         if not (n['manifest'] or {}).get('base_commit'):
             # No run may start until the input manifest is committed in shared authority.
             return {'state':'absent'}
-        return backend.query(view,name)
+        return joint_review.public(backend.query(view, name), view["spec"])
     if operation == 'workflow_stop':
         backend.stop(task_id)
         return {'stopped':True}
@@ -250,7 +255,10 @@ def _effect(node, pg, operation, control, wf, name, payload, *, read_only, bundl
         result = backend.resume(view,name) if operation.endswith('resume') else backend.submit(view,name)
         return {'run_id':result}
     if operation == 'workflow_artifact':
-        require(backend.query(view,name)['state']=='verified','CHECKS_REQUIRED')
+        report = backend.query(view, name)
+        require(report["state"] == "verified", "CHECKS_REQUIRED")
+        require((report.get("input_revision") or 0) >= len(collaboration.records(wf, name)),
+                "INPUT_PENDING")
         artifact = backend.artifact(task_id)
         artifact['bundle'] = bundles.export(root,bundle_binding(view,name,artifact),artifact['commit'],artifact['tree'],wf['spec']['base_commit'])
         return artifact

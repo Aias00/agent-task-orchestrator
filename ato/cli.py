@@ -20,7 +20,7 @@ from ato.store import Store
 from ato.request_journal import Journal, request_arguments
 from ato.task_arguments import ACCEPTANCE, KEY, OPERATIONS, validate_arguments
 from ato.task_contract import is_parent_spec
-from ato.workflows import local_tasks
+from ato.workflows import collaboration, local_tasks
 from ato.workflows.interfaces import EVIDENCE_READS, PARENT_CONTROLS, evidence_operation
 
 
@@ -94,7 +94,7 @@ def build_parser() -> _Parser:
     # This manifest contains stdlib schemas only; ordinary local commands do not import a database driver.
     from ato.cluster.service import CLUSTER_OPERATIONS
     for name, (_, shape, description) in CLUSTER_OPERATIONS.items():
-        entry = cmd(csub, name, description)
+        entry = cmd(csub, name.replace("_", "-") if name in collaboration.OPERATIONS else name, description)
         _opt(entry, "config", required=True)
         for field, rule in shape["properties"].items():
             _opt(entry, field.replace("_", "-"), required=field in shape["required"],
@@ -123,6 +123,14 @@ def build_parser() -> _Parser:
     _opt(res, "foreground", flag=True)
     for option in ("timeout-seconds", "child-task-id", "request-id"):
         _opt(res, option)
+
+    # Use the same operation names and fields as REST/OpenAPI and MCP discovery.
+    for operation in sorted(collaboration.OPERATIONS):
+        _, shape, description = OPERATIONS[operation]
+        entry = cmd(daily, operation.replace("_", "-"), description, "task_id")
+        for field in shape["properties"]:
+            if field != "task_id":
+                _opt(entry, field.replace("_", "-"), required=field in shape["required"])
 
     queue = cmd(daily, "inbox", "Read pending human questions.")
     for option in ("task-id", "child-task-id", "cursor", "limit"):
@@ -197,7 +205,15 @@ def _task_args(args, operation, *, exclude=()):
         if rules[key]["type"] == "integer" and type(value) is not int:
             require(isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value), "USAGE")
             params[key] = int(value)
+    if isinstance(params.get("materials"), str):
+        params["materials"] = parse_materials(params["materials"])
     return validate_arguments(operation, params)
+
+
+def parse_materials(value):
+    document = strict_json('{"materials":' + value + '}')
+    require(set(document) == {"materials"}, "USAGE")
+    return document["materials"]
 
 
 def _standalone_acceptance_note(args):
@@ -214,7 +230,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
     if args.operation in {"serve", "mcp"}:
         from ato.server.entrypoints import run
         return run(args)
-    op = args.operation
+    op = args.operation.replace("-", "_")
     timeout = _parse_timeout_seconds(args.timeout_seconds) if op == "resume" and hasattr(args, "timeout_seconds") else None
     st = store if store is not None else Store()
     sub = getattr(args, "subcommand", None)
@@ -271,7 +287,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         if parent:
             local_tasks.require_local(parent)
             operation = sub if op == "project" else op
-            supported = {"status", "inbox"} | PARENT_CONTROLS | EVIDENCE_READS
+            supported = {"status", "inbox"} | PARENT_CONTROLS | EVIDENCE_READS | collaboration.OPERATIONS
             require(op != "agent" and operation in supported and not getattr(args, "foreground", False),
                     "TASK_CONTROL_UNSUPPORTED", parent["id"])
             params = vars(args).copy()
@@ -292,6 +308,9 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         require(not hasattr(args, "child_task_id"), "USAGE")
         require(st.get_task(args.task_id)["origin_kind"] not in {"workflow", "child_task"}, "LEGACY_TASK_STATE")
 
+    if op in collaboration.OPERATIONS:
+        return local_application.material(st, op, st.get_task(args.task_id), _task_args(args, op),
+                                          actor="@local", origin="cli")
     if op in {"stop", "resume", "answer", "accept"}:
         params = {key: value for key, value in vars(args).items() if key != "operation"}
         key = params.get("request_id")

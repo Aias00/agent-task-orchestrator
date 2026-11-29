@@ -13,7 +13,7 @@ import platform
 from threading import Lock
 from time import monotonic
 
-from ato import config, executor, host_git, inbox, joint_review, product, worktree
+from ato import config, executor, host_git, inbox, joint_review, product, task_material, worktree
 from ato.adapters.base import doctor_all
 from ato.cluster import PROTOCOL_VERSION
 from ato.cluster.artifacts import Artifacts
@@ -35,6 +35,7 @@ def capabilities(*, worker_env=None):
             "reviewers": {k: v["read-only"]["available"] for k, v in modes["reviewers"].items()},
             "sandbox_exec": facts["sandbox_available"], "providers_probed": False,
             "host_git_finalization": True,
+            "task_input": task_material.CAPABILITY,
             "adapter_modes": modes,
             "dsh_worker": {key: dsh[key] for key in ("version", "headless_version", "base_version", "node_version",
                                                     "protocol_compatible", "default_model", "models")},
@@ -237,6 +238,8 @@ class NodeService:
                 current = self.authority.fence(con, task["task_id"], control["owner_id"], control["epoch"],
                                                node_id=self.config.node_id)
                 require(current["desired"] == "run" and current["control_version"] == command["version"], "STOPPED")
+                task_material.synchronize(self.local, local_id, self.authority.material(current["task_id"], con),
+                                          cluster_standalone=True)
             self.journal.prepared(command["command_id"], run_id)
         if kind == "submit" or (kind == "resume" and self._local_task(task) is None):
             norm = self.freeze(task["repo"], task["raw_spec"])
@@ -254,6 +257,11 @@ class NodeService:
             return result_envelope(data={"local_task_id": local_id, "run_id": data["execution"]["run_id"]})
         if kind == "resume":
             require(self._local_task(task), "NOT_RESUMABLE")
+            with self.authority.tx() as con:
+                current = self.authority.fence(con, task["task_id"], control["owner_id"], control["epoch"],
+                                               node_id=self.config.node_id)
+                task_material.synchronize(self.local, local_id, self.authority.material(current["task_id"], con),
+                                          cluster_standalone=True)
             data = executor.resume(self.local, local_id, timeout_seconds=payload.get("timeout_seconds"),
                                    child_env=self.config.worker_environment(), on_prepared=prepared, cluster_host=True)
             return result_envelope(data={"local_task_id": local_id, "run_id": data["execution"]["run_id"]})
@@ -264,8 +272,13 @@ class NodeService:
             return result_envelope(data={"stop_acknowledged": True, "local_task_id": local_id})
         if kind == "accept":
             evidence = payload.get("evidence")
-            return result_envelope(data=inbox.record_acceptance(self.local, local_id,
-                                       note_bytes=evidence.encode() if evidence is not None else None))
+            with self.authority.tx() as con:
+                current = self.authority.fence(con, task["task_id"], control["owner_id"], control["epoch"],
+                                               node_id=self.config.node_id)
+                task_material.synchronize(self.local, local_id, self.authority.material(current["task_id"], con),
+                                          cluster_standalone=True)
+                return result_envelope(data=inbox.record_acceptance(
+                    self.local, local_id, note_bytes=evidence.encode() if evidence is not None else None))
         require(kind == "answer", "USAGE")
         question = self.local.get_question(payload["question_id"])
         require(question["task_id"] == local_id, "NOT_FOUND")
@@ -283,6 +296,13 @@ class NodeService:
                 task = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"], node_id=self.config.node_id)
             self.journal.record_fence(task["task_id"], args["epoch"], task["control_version"])
             local = self._local_task(task)
+            if local:
+                with self.authority.tx() as con:
+                    current = self.authority.fence(con, task["task_id"], args["owner_id"], args["epoch"],
+                                                   node_id=self.config.node_id)
+                    task_material.synchronize(self.local, local["id"], self.authority.material(current["task_id"], con),
+                                              cluster_standalone=True)
+                local = self._local_task(task)
             if (local and local["reason"] == host_git.PENDING and not local["stop_requested"]
                     and task["desired"] == "run" and task["reserved"]):
                 self._finalize_git(task, local, args)
@@ -301,6 +321,20 @@ class NodeService:
             return snap
 
     def _finalize_git(self, task, local, args):
+        run_id = local["active_run_id"]
+        # Persist a publication intent before any ref write. Admission stays closed
+        # across a lost response until this exact run has an idle terminal observation.
+        with self.authority.tx() as con:
+            current = self.authority.fence(con, task["task_id"], args["owner_id"], args["epoch"],
+                                           node_id=self.config.node_id)
+            require(current["desired"] == "run" and current["reserved"], "STOPPED")
+            if self.authority.material_revision(con, task["task_id"]) > task_material.revision(local["product"]):
+                task_material.synchronize(self.local, local["id"], self.authority.material(task["task_id"], con),
+                                          cluster_standalone=True)
+                return
+            require(current["input_publish_run"] in (None, run_id), "LEASE_LOST")
+            con.execute("UPDATE ato_cluster.tasks SET input_publish_run=%s WHERE task_id=%s", (run_id, task["task_id"]))
+
         @contextmanager
         def authority():
             # STOP and lease takeover acquire the same task row lock.
@@ -311,7 +345,8 @@ class NodeService:
                     current = self.authority.fence(con, task["task_id"], args["owner_id"], args["epoch"],
                                                    node_id=self.config.node_id)
                     require(current["desired"] == "run" and current["reserved"], "STOPPED")
-                    require(current["control_version"] == task["control_version"], "LEASE_LOST")
+                    require(current["control_version"] == task["control_version"]
+                            and current["input_publish_run"] == run_id, "LEASE_LOST")
                 check()
                 yield check
 

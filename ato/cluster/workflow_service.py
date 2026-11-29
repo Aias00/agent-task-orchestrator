@@ -5,11 +5,12 @@ from ato.cluster.workflow_backend import ClusterEngine
 from ato.cluster.workflow_spec import freeze
 from ato.cluster.workflow_store import placement
 from ato.projections import inbox_page, task_page
-from ato.spec import TaskError, canonical_json, require
+from ato.spec import NODE_OBSERVATION_ERRORS, TaskError, canonical_json, require
 from ato.workflows.interfaces import (EVIDENCE_READS, child_view, control_arguments,
                                       has_execution_manifest, inbox_targets, parent_summary, parent_view,
                                       submission_receipt, target, task_evidence)
 from ato.workflows.spec import FINAL
+from ato.workflows import collaboration
 
 
 def authorized(service, principal, parent, operation="list"):
@@ -59,8 +60,13 @@ def _attach_history(engine, parent, name, args, result):
             result["remote_error"] = exc.code
 
 
-def call(service, store, principal, parent, operation, args):
+def call(service, store, principal, parent, operation, args, *, origin="api"):
     authorized(service, principal, parent, operation)
+    if operation in collaboration.OPERATIONS:
+        if operation in {"receipts", "receipt_ack"}:
+            require(parent["owner"] == principal.name, "NOT_FOUND")
+        return collaboration.call(parent, store, operation, args, actor=principal.name, origin=origin,
+                                  protected_env=service.config.token_envs)
     engine = ClusterEngine(store, service.client)
     name = target(parent, operation, args)
     if operation == "status":
@@ -84,7 +90,7 @@ def call(service, store, principal, parent, operation, args):
             try:
                 requests.extend(read_child(engine, parent, child, "inbox", {})["requests"])
             except TaskError as exc:
-                if exc.code != "NODE_UNAVAILABLE":
+                if exc.code not in NODE_OBSERVATION_ERRORS:
                     raise
                 unavailable.append({"task_id": parent["state"]["nodes"][child]["task_id"],
                                     "execution_node_id": placement(parent, child), "error": exc.code})

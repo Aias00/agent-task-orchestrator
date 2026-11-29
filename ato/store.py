@@ -680,7 +680,7 @@ class Store:
                          status: str | None = None, outcome: str | None = None,
                          host_pending: bool = False) -> bool:
         """Settle a result without overwriting STOP or another controller's Run."""
-        from ato import process
+        from ato import process, task_material
 
         now = time.time()
         state = status or ("blocked" if reason else "completed")
@@ -715,7 +715,19 @@ class Store:
                     require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                         (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
                 saved_product = product
-                if host_pending:
+                final_state, final_reason, final_stage = state, reason, stage
+                final_next, final_notice, final_outcome = next_step, notice, outcome
+                publish = host_pending
+                if state == "completed" or host_pending:
+                    latest = task_material.stored_revision(con, task_id)
+                    if latest > task_material.revision(product):
+                        final_state, final_reason = "blocked", task_material.PENDING
+                        final_outcome, final_notice = None, None
+                        final_next = task_material.resume_hint(task_id)
+                        final_stage = {"stage_id": "input_pending", "steps": []}
+                        task_material.record_uncovered(con, task_id, run_id, latest, product)
+                        publish = False
+                if publish:
                     task = self._decode_task(row)
                     require(host_git.enabled(task["spec"]) and reason == host_git.PENDING and product is not None,
                             "STATE_CORRUPT", task_id)
@@ -727,7 +739,7 @@ class Store:
                     saved_product = {**product, "host_finalization": saved}
                     self._require_host_evidence(con, task, saved_product, row["child_pid"])
                     self._host_git_event(con, task_id, saved)
-                if state == "completed":
+                if final_state == "completed":
                     if host_git.enabled(json.loads(row["spec_json"])):
                         require(saved_product and saved_product.get("host_finalization", {}).get("state") == "completed"
                                 and saved_product["host_finalization"]["product_id"] == saved_product["product_id"],
@@ -736,16 +748,16 @@ class Store:
                 con.execute("""UPDATE tasks SET status = ?, reason = ?, product_json = ?,
                                next_step = ?, stage_json = ?, revision = revision + 1, updated_at = ?
                                WHERE id = ?""",
-                            (state, reason, json.dumps(saved_product) if saved_product is not None else None, next_step,
-                             json.dumps(stage) if stage is not None else None, now, task_id))
+                            (final_state, final_reason, json.dumps(saved_product) if saved_product is not None else None, final_next,
+                             json.dumps(final_stage) if final_stage is not None else None, now, task_id))
                 con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
-                            (outcome or state, reason, now, run_id))
+                            (final_outcome or final_state, final_reason, now, run_id))
                 if worker_timeout is not None:
                     con.execute("""UPDATE runs SET worker_timed_out = 1, timeout_seconds = ?, timeout_source = ?
                                    WHERE id = ?""",
                                 (worker_timeout["timeout_seconds"], worker_timeout["timeout_source"], run_id))
-                if notice is not None:
-                    self._insert_notification(con, **notice)
+                if final_notice is not None:
+                    self._insert_notification(con, **final_notice)
                 return True
 
         return _retry(op)
@@ -803,7 +815,7 @@ class Store:
     @_retry_sqlite
     def finalize_host_git(self, task_id, run_id, *, stop_check=None, authority=None, notice=None):
         """Persist a candidate before fencing ref publication and terminal settlement."""
-        from ato import process
+        from ato import process, task_material
 
         def owned(con):
             row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -865,6 +877,11 @@ class Store:
                     return False
                 task, run = bound
                 saved = host_git.receipt(task)
+                latest = task_material.stored_revision(con, task_id)
+                if latest > task_material.revision(task["product"]):
+                    row = con.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                    task_material.require_fresh_completion(con, row, latest)
+                    return False
 
                 def before_ref():
                     check_stop()
@@ -1462,17 +1479,30 @@ class Store:
         def op():
             with self.tx(write=False) as con:
                 rows = con.execute(
-                    "SELECT * FROM notifications WHERE state = 'pending' ORDER BY created_at ASC"
+                    """SELECT * FROM notifications WHERE state='pending' OR
+                       (state='claimed' AND updated_at < ?) ORDER BY created_at ASC""", (time.time() - 60,)
                 ).fetchall()
                 return [dict(r) for r in rows]
         return _retry(op)
 
     @_retry_sqlite
-    def claim_notification_delivery(self, notice_id: str) -> bool:
-        # Unknown delivery is retained as evidence and is never retried automatically.
-        with self.tx() as con:
-            cursor = con.execute("""UPDATE notifications SET state='unknown', error='DELIVERY_UNCONFIRMED',
-                updated_at=? WHERE id=? AND state='pending'""", (time.time(), notice_id))
+    def claim_notification_delivery(self, notice_id: str) -> str | None:
+        # receipt_id holds the lease token only while claimed, before any send.
+        claim = new_id("claim")
+        with self.tx(admission=True) as con:
+            now = time.time()
+            cursor = con.execute("""UPDATE notifications SET state='claimed', receipt_id=?, error=NULL, updated_at=?
+                WHERE id=? AND (state='pending' OR (state='claimed' AND updated_at < ?))""",
+                (claim, now, notice_id, now - 60))
+            return claim if cursor.rowcount == 1 else None
+
+    @_retry_sqlite
+    def begin_notification_delivery(self, notice_id: str, claim: str) -> bool:
+        # After this commit a sender might have caused an external effect.
+        with self.tx(admission=True) as con:
+            cursor = con.execute("""UPDATE notifications SET state='unknown', receipt_id=NULL,
+                error='DELIVERY_UNCONFIRMED', updated_at=? WHERE id=? AND state='claimed' AND receipt_id=?""",
+                (time.time(), notice_id, claim))
             return cursor.rowcount == 1
 
     def update_notification(self, notice_id: str, *, state: str, receipt_id: str | None = None,
@@ -1494,7 +1524,7 @@ class Store:
                                        (task_id,)).fetchall()
                 else:
                     rows = con.execute("SELECT * FROM notifications ORDER BY created_at ASC").fetchall()
-                return [dict(r) for r in rows]
+                return [{**dict(r), "receipt_id": None} if r["state"] == "claimed" else dict(r) for r in rows]
         return _retry(op)
 
     def notification_counts(self) -> dict[str, int]:

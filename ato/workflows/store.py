@@ -13,6 +13,7 @@ import uuid
 from ato import config
 from ato.spec import TaskError, canonical_json, require, require_id
 from ato.workflows.spec import FINAL, digest
+from ato.workflows.collaboration import capture
 from ato.task_identity import current_parent, new_parent_id, require_parent
 
 
@@ -219,11 +220,12 @@ class WorkflowStore:
                                (limit, offset)).fetchall()
         return [self._decode(row) for row in rows]
 
-    def save(self, workflow, *, serialized=None, connection=None):
+    def save(self, workflow, *, connection=None):
         # Caller holds the workflow lease. STOP lives in a separate column and cannot be overwritten.
         with (self.tx() if connection is None else nullcontext(connection)) as con:
+            capture(workflow)
             con.execute("UPDATE workflows SET state_json=?, status=?, updated_at=? WHERE id=?",
-                        (serialized or canonical_json(workflow["state"]).decode(), workflow["state"]["status"],
+                        (canonical_json(workflow["state"]).decode(), workflow["state"]["status"],
                          time.time(), workflow["id"]))
 
     def stop(self, identity, value=True, *, expected_epoch=None, connection=None):

@@ -1,5 +1,5 @@
 """Durable workflow controls plus fenced DAG reconciliation; no controller-side workers."""
-from ato.spec import TaskError, require
+from ato.spec import NODE_OBSERVATION_ERRORS, TaskError, require
 from ato.cluster.store import packed, digest
 from ato.cluster.workflow_store import PgWorkflowStore
 from ato.cluster.workflow_backend import ClusterEngine
@@ -76,8 +76,8 @@ class WorkflowScheduler:
             result,state = {'ok':True},'acknowledged'
         except TaskError as exc:
             result = {'ok':False,'error':exc.code}
-            state = 'unknown' if propagating or exc.code in {
-                'BUSY','NODE_UNAVAILABLE','LEASE_LOST','CLUSTER_UNAVAILABLE','REQUEST_UNRESOLVED'} else 'failed'
+            state = 'unknown' if propagating or exc.code in NODE_OBSERVATION_ERRORS | {
+                'BUSY','LEASE_LOST','CLUSTER_UNAVAILABLE','REQUEST_UNRESOLVED'} else 'failed'
         control = self.store.control(identity)
         with self.store.authority.tx() as con:
             self.store.fence(con,control)
@@ -95,7 +95,7 @@ class WorkflowScheduler:
                 if self.command(row['id']) != 'stop':
                     self.engine.tick(row['id'], return_status=False)
         except TaskError as exc:
-            if exc.code not in {'BUSY','LEASE_LOST','NODE_UNAVAILABLE','CLUSTER_UNAVAILABLE','NODE_CAPACITY'}:
+            if exc.code not in NODE_OBSERVATION_ERRORS | {'BUSY','LEASE_LOST','CLUSTER_UNAVAILABLE','NODE_CAPACITY'}:
                 raise
             return False
         return True

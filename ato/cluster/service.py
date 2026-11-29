@@ -6,11 +6,12 @@ from datetime import datetime
 
 from ato.cluster.store import ClusterStore
 from ato.cluster.transport import NodeClient
-from ato import joint_review
+from ato import joint_review, task_material, task_status
 from ato.cluster import workflow_service
 from ato.cluster.workflow_store import PgWorkflowStore
 from ato.task_arguments import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
 from ato.task_contract import ALIAS, integer, is_parent_spec, schema, submission_schema
+from ato.workflows import collaboration
 from ato.workflows.interfaces import evidence_operation
 from ato.spec import COMMIT_RE, TaskError, canonical_json, require, require_explicit_timeouts, result_envelope
 
@@ -82,8 +83,8 @@ class ClusterService:
                 return result_envelope(data=self._public(workflow_service.list_tasks(self, parents, principal, args)))
             task, parent = parents.resolve(args["task_id"]) if "task_id" in args else (None, None)
             if parent:
-                data = workflow_service.call(self, parents, principal, parent, operation, args)
-                return result_envelope(data=self._public(data, redact=True))
+                data = workflow_service.call(self, parents, principal, parent, operation, args, origin=origin)
+                return result_envelope(data=self._public(data, redact=operation not in {"input_add", "input_list"}))
             require("child_task_id" not in args, "USAGE")
             if "task_id" in args:
                 require(task and self.allowed(principal, task["node_id"], task["repo"]), "NOT_FOUND")
@@ -93,7 +94,13 @@ class ClusterService:
             require(operation != "resolve", "TASK_CONTROL_UNSUPPORTED", args.get("task_id"))
             if operation == "accept":
                 require(not ACCEPTANCE.keys() & args.keys(), "USAGE")
-            if operation in self.mutations:
+            if operation == "input_add":
+                data = self.store.add_material(principal.name, args, origin, protected_env=self.config.token_envs)
+            elif operation == "input_list":
+                data = task_material.page(self.store.material(task["task_id"]), args)
+            elif operation in collaboration.OPERATIONS:
+                raise TaskError("TASK_CONTROL_UNSUPPORTED", args["task_id"])
+            elif operation in self.mutations:
                 request = {k: v for k, v in args.items() if k != "request_id"}
                 replay = self.store.request(principal.name, operation, args["request_id"], request)
                 if replay is not None:
@@ -173,7 +180,22 @@ class ClusterService:
                     snapshot_source = "node_read"
                 except TaskError as exc:
                     remote_error = exc.code
-            return {**self._summary(task), "snapshot": snapshot, "snapshot_source": snapshot_source, "remote_error": remote_error,
+            shared = self._summary(task)
+            latest = len(self.store.material(task["task_id"]))
+            inputs = task_status.input_view((snapshot or {}).get("input"), latest)
+            observed = snapshot or {}
+            persisted = task["snapshot"] or {}
+            cause = remote_error or task["error"] or persisted.get("reason") or observed.get("reason")
+            explanation = task_status.explain(
+                {**observed, **shared, "reason": cause,
+                 "input": inputs, "stop_requested": task["desired"] == "stop",
+                 "authority_confirmed_idle": not task["reserved"] and not task["error"],
+                 "publication_sealed": bool(task.get("input_publish_run"))},
+                source="execution_node" if snapshot_source == "node_read" else "cluster_authority",
+                at=observed.get("updated_at") if snapshot_source == "node_read" else task["observed_at"],
+                current_execution=snapshot_source == "node_read")
+            return {**shared, "input": inputs, "explanation": explanation,
+                    "snapshot": snapshot, "snapshot_source": snapshot_source, "remote_error": remote_error,
                     "commands": commands, "next_command_cursor": commands[-1]["seq"] if len(commands) == args.get("command_limit", 20) else None,
                     "observation_note": "Snapshot is the last observation, not proof of current connectivity or process exit."}
         return self.client.call(task["node_id"], "evidence", {"task_id": task["task_id"], "operation": operation,

@@ -116,6 +116,19 @@ use the current product ID, run ID, generation and input digest.
   next step. Read `completion_notification` and `watchdog` as separate facts:
   delivery/queued notification does not establish completion or human approval.
 
+## Append task material and consume parent receipts
+
+Use `ato_input_add` with task ID, request ID and bounded text. Inspect
+`ato_input_list` and `ato_status.explanation.input` for stored and run-selected
+revisions. Batch adapters expose next-run delivery. If a run settles with
+`INPUT_PENDING`, use the normal resume operation once execution is verified
+idle and continuation is authorized.
+
+Use `ato_receipts` on the parent with a stable consumer name. Deduplicate on
+`receipt_id`, persist the consumer's work, and use `ato_receipt_ack` with the
+processed cursor and receipt ID. Use current generation and run evidence for
+controls. An ack only advances the receipt cursor.
+
 ## STOP, resume and uncertain delivery
 
 Use `ato_stop({"task_id": ID, "request_id": NEW_KEY})` for an authorized STOP.

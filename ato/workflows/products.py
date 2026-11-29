@@ -114,6 +114,9 @@ def snapshot(task, product_id, *, retain=True):
     require(ancestor(wt, task["base_commit"], commit), "INVALID_EVIDENCE")
     artifact = {"commit": commit, "tree": worktree.git_text(wt, "rev-parse", commit + "^{tree}"),
                 "product_id": product_id, "task_id": task["id"], "run_id": task["active_run_id"]}
+    material = (task["product"] or {}).get("task_input")
+    if material and material["revision"]:
+        artifact.update(input_revision=material["revision"], input_material_sha256=material["sha256"])
     if retain:
         retain_artifact(wt, artifact)
     return artifact

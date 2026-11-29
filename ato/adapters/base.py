@@ -92,14 +92,38 @@ def worker_interruption(provider, code, raw_exit) -> WorkerResult | None:
     return None
 
 
+AUTH_DIAGNOSTIC = re.compile(
+    r"(?:error:\s*)?(?:not logged in|not authenticated|authentication required|auth required|"
+    r"login required|invalid api key|no api key(?: found)?)(?:[.!]|; no api key found)?",
+    re.IGNORECASE,
+)
+
+
+def authentication_failure(output):
+    """Recognize standalone provider diagnostics without searching model prose or JSON."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", "replace")
+    return isinstance(output, str) and bool(AUTH_DIAGNOSTIC.fullmatch(output.strip()))
+
+
+def worker_authentication(provider, raw_exit, witness="stderr"):
+    return WorkerResult("blocked", f"{provider} authentication required", blocker="AUTH_BLOCKED",
+                        raw_exit=raw_exit, metadata={"auth_witness": witness})
+
+
+def reviewer_authentication(witness="stderr"):
+    return ReviewResult(False, "AUTH_BLOCKED", metadata={"auth_witness": witness})
+
+
 def worker_process_failure(provider, raw_exit, stderr) -> WorkerResult:
     detail = redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:]
-    return WorkerResult(status="failed", summary=f"{provider} exited {raw_exit}", blocker=detail, raw_exit=raw_exit)
+    return WorkerResult(status="failed", summary=f"{provider} exited {raw_exit}", blocker=detail, raw_exit=raw_exit,
+                        metadata={"failure_code": "PROCESS_ERROR"})
 
 
 def checked_worker_result(payload, raw_exit, *, metadata=None) -> WorkerResult:
     return WorkerResult(**validate_worker_result(payload), raw_exit=raw_exit,
-                        metadata={} if metadata is None else metadata)
+                        metadata={**(metadata or {}), "reported_result": True})
 
 
 def checked_review_result(payload, req, session_id, secrets, *, response=False) -> ReviewResult:
@@ -469,6 +493,7 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
     from ato.adapters.pi import _path_guard_mjs
     from ato.adapters.sandbox import MODES, OUTER_ROLES, SandboxStatus, sandbox_status
     from ato.adapters.dsh import doctor as dsh_doctor
+    from ato.task_material import CAPABILITY
 
     reports = {}
     executables = {kind: config.resolve_executable(kind)
@@ -513,9 +538,9 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
                 "version": versions.get(kind), "modes": modes}
 
     return {
-        "worker": {**{k: inspect("worker", k) for k in ("codex", "claude", "cursor", "pi")},
+        "worker": {**{k: {**inspect("worker", k), "task_input": CAPABILITY} for k in ("codex", "claude", "cursor", "pi")},
                    "dsh": dsh_doctor(probe=probe_versions or probe_dsh_local or bool(probe_dsh_provider),
-                                     sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env)},
+                                     sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env) | {"task_input": CAPABILITY}},
         "reviewer_kinds": ["codex", "claude", "agy", "codex_acpx"],
         "reviewers": {k: inspect("reviewer", k) for k in ("codex", "claude", "agy", "codex_acpx")},
         "sandbox_available": sys.platform == "darwin" and SANDBOX_EXEC.is_file(),

@@ -16,6 +16,7 @@ from test_workflows import contract
 from ato import executor, worktree, config
 from ato.executor import execute_run as synthetic_execute_run
 from ato.adapters.base import WorkerResult
+from ato.cluster import SCHEMA_VERSION
 from ato.cluster.service import ClusterService
 from ato.cluster.workflow_backend import ClusterEngine
 from ato.cluster.workflow_store import PgWorkflowStore, placement
@@ -484,13 +485,43 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.assertNotEqual(self.pg.commands(identity)[0]['state'],'acknowledged')
         self.assertIsNone(self.pg.get(identity)['state']['nodes'][FINAL].get('acceptance'))
 
+    def test_child_material_reaches_only_its_pinned_node_and_receipt_survives_reconnect(self):
+        identity = self.submit_workflow()
+        b = self.pg.get(identity)["state"]["nodes"]["b"]["task_id"]
+        addition = {"task_id": b, "request_id": "pinned-input", "text": "Synthetic material only for b"}
+        self.assertTrue(self.call("input_add", addition)["ok"])
+        self.engine.tick(identity)
+        prompts = {}
+        def worker(name):
+            def complete(request):
+                prompts[name] = request.prompt
+                (request.worktree / (name + ".txt")).write_text(name)
+                return WorkerResult("completed", "Synthetic result")
+            return complete
+        self.finish(identity, "a", worker("a"))
+        self.finish(identity, "b", worker("b"))
+        self.engine.tick(identity)
+        self.assertIn("Synthetic material only for b", prompts["b"])
+        self.assertNotIn("Synthetic material only for b", prompts["a"])
+        params = {"task_id": identity, "consumer": "durable", "limit": 1}
+        delivered = self.call("receipts", params)["data"]
+        self.assertTrue(delivered["has_more"])
+        event = delivered["receipts"][0]
+        ack = {k: v for k, v in params.items() if k != "limit"}
+        ack.update(request_id="receipt-batch", cursor=event["cursor"], receipt_id=event["receipt_id"])
+        self.assertTrue(self.call("receipt_ack", ack)["ok"])
+        reconnect = ClusterService(self.cfg, store=self.store, client=self.transport)
+        next_page = self.call("receipts", params, service=reconnect)["data"]
+        self.assertEqual(next_page["acknowledged_cursor"], event["cursor"])
+        self.assertNotEqual(next_page["receipts"][0]["receipt_id"], event["receipt_id"])
+
     def test_explicit_migration_preserves_old_single_tasks(self):
         # Disposable fixture only: emulate an idle v1 database then explicitly migrate.
         with self.store.tx() as con:
             con.execute('DROP TABLE ato_cluster.workflow_tasks,ato_cluster.workflow_commands,ato_cluster.workflow_slots,ato_cluster.workflows')
             con.execute('UPDATE ato_cluster.meta SET version=1')
         with self.assertRaises(TaskError): self.store.ready()
-        self.assertEqual(self.store.migrate()['schema_version'],3)
+        self.assertEqual(self.store.migrate()['schema_version'],SCHEMA_VERSION)
         self.assertTrue(self.store.ready())
         self.assertTrue(self.submit(key='after-migration'))
 
@@ -514,7 +545,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
             state["status"] = "stopped"
             con.execute("UPDATE ato_cluster.workflows SET state=%s::jsonb WHERE id=%s",
                         (json.dumps(state), legacy_id))
-        self.assertEqual(self.store.migrate()["schema_version"], 3)
+        self.assertEqual(self.store.migrate()["schema_version"], SCHEMA_VERSION)
         self.assertEqual(self.call("status", {"task_id": legacy_child})["error"]["code"], "LEGACY_TASK_STATE")
         self.assertFalse(self.scheduler.workflows.tick())
         with self.store.tx() as con:

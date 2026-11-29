@@ -4,10 +4,10 @@ from contextlib import ExitStack
 from ato import config, joint_review
 from ato.adapters.base import has_secret, secret_values
 from ato.projections import inbox_page, task_page
-from ato.request_journal import request_arguments
+from ato.request_journal import Journal, request_arguments
 from ato.spec import TaskError, normalize_repository, require, result_envelope
 from ato.task_identity import require_parent
-from ato.workflows import daemon
+from ato.workflows import collaboration, daemon
 from ato.workflows.backend import LocalBackend
 from ato.workflows.engine import Engine
 from ato.workflows.interfaces import (EVIDENCE_READS, child_view, control_arguments, execution_evidence,
@@ -125,7 +125,7 @@ def list_tasks(engine, args, *, standalone_summary, parent_repo):
     return task_page(ordered, args.get("limit", 100))
 
 
-def call(engine, parent, operation, args, *, actor, alias=None, journal=None):
+def call(engine, parent, operation, args, *, actor, alias=None, journal=None, origin="cli", protected_env=()):
     require_local(parent)
     identity = parent["id"]
     try:
@@ -135,6 +135,14 @@ def call(engine, parent, operation, args, *, actor, alias=None, journal=None):
             raise
     else:
         require(args["task_id"] != identity and storage["origin_kind"] == "child_task", "TASK_ID_COLLISION")
+    if operation in collaboration.OPERATIONS:
+        if operation in {"receipts", "receipt_ack"}:
+            require(origin == "cli" or parent["owner"] == actor, "NOT_FOUND")
+        if journal is None and "request_id" in args:
+            journal = Journal.for_task_db(engine.tasks.db_file)
+        result = collaboration.call(parent, engine.store, operation, args, actor=actor, origin=origin,
+                                    journal=journal, protected_env=protected_env)
+        return public(result, parent, alias) if operation in {"receipts", "receipt_ack"} else result
     selected = target(parent, operation, args)
     if operation == "status":
         view = engine.status(identity, name=selected)

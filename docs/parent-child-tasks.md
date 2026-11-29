@@ -53,6 +53,19 @@ authority when using the same principal. A submission only admits the task.
 
 ## Observe and control
 
+Scope material to the parent controller, a named child, or the final acceptance
+task by ID. The current run keeps its selected input revision. A late append
+cannot make its result current for downstream dependencies. Use the existing
+child resume to rebuild an already settled product through its descendants.
+A pinned product needs this explicit rebuild before accepting new input.
+
+Use `ato_receipts` with a stable consumer name to observe child failures,
+human questions, unknown execution, invalidations, and verified completion.
+The DAG scheduler progresses from its own durable checkpoints. External
+controllers resume receipt consumption after reconnect from their acknowledged
+cursor. Human acceptance and task resume retain their existing authorization.
+See [task collaboration](task-collaboration.md) for examples.
+
 All roles use `task-*` IDs. List pages contain standalone, parent, child and
 final acceptance roles. `parent_task_id` lists the children and final verifier
 of one parent. Cursor pagination uses ascending task IDs after authorization

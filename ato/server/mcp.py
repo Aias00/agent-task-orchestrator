@@ -35,7 +35,9 @@ def create_server(service, principal):
 
     task_instructions = (
         " Submit a parent task with children, depends_on and max_parallel. Poll its final_acceptance. "
-        "Address a child by task_id or select it on the parent with child_task_id. STOP addresses the parent."
+        "Address a child by task_id or select it on the parent with child_task_id. STOP addresses the parent. "
+        "Task input is stored for the next run. Parent receipt consumers can reconnect with the same consumer name. "
+        "A receipt acknowledgment advances the cursor without resuming a task or accepting a product."
     )
     if "nodes" in getattr(service, "mcp_operations", MCP_OPERATIONS):
         task_instructions += (

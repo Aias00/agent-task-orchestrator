@@ -6,6 +6,7 @@ import time
 from ato.cluster.store import digest, packed
 from ato.spec import require, require_id, new_id
 from ato.workflows.spec import FINAL
+from ato.workflows import collaboration
 from ato.workflows.store import stable_task_id
 from ato.task_identity import current_parent, new_parent_id, require_parent
 
@@ -192,7 +193,7 @@ class PgWorkflowStore:
     def is_stop_requested(self, identity):
         return bool(self.get(identity)['stop_requested'])
 
-    def save(self, workflow, *, serialized=None, expected_epoch=None, clear_stop=False, require_running=False):
+    def save(self, workflow, *, expected_epoch=None, clear_stop=False, require_running=False):
         control = self.context.get()
         require(control and control['workflow_id'] == workflow['id'], 'LEASE_LOST')
         desired = {(n, placement(workflow,n)) for n,s in workflow['state']['nodes'].items() if s['state'] in ACTIVE}
@@ -228,11 +229,35 @@ class PgWorkflowStore:
                 con.execute('INSERT INTO ato_cluster.workflow_slots VALUES(%s,%s,%s)', (workflow['id'],name,nid))
             for name,nid in old-desired:
                 con.execute('DELETE FROM ato_cluster.workflow_slots WHERE workflow_id=%s AND name=%s AND node_id=%s', (workflow['id'],name,nid))
+            collaboration.capture(workflow)
             con.execute('UPDATE ato_cluster.workflows SET state=%s::jsonb,updated_at=%s WHERE id=%s',
                         (packed(workflow['state']),time.time(),workflow['id']))
             if clear_stop:
                 con.execute('UPDATE ato_cluster.workflows SET stop_requested=false,control_epoch=control_epoch+1 WHERE id=%s',
                             (workflow['id'],))
+
+    def collaborate(self, parent_id, name, operation, args, *, actor, origin):
+        key = args["request_id"]
+        request = {k: v for k, v in args.items() if k != "request_id"}
+        with self.authority.tx() as con:
+            self.authority._request_lock(con, actor, operation, key)
+            existing = self.authority.request(actor, operation, key, request, con)
+        if existing is not None:
+            return existing
+        with self.lease(parent_id):
+            with self.authority.tx() as con:
+                self.authority._request_lock(con, actor, operation, key)
+                existing = self.authority.request(actor, operation, key, request, con)
+                if existing is not None:
+                    return existing
+                parent = self.fence(con, self.context.get())
+                result, changed = collaboration.mutate(parent, name, operation, args, actor=actor, origin=origin)
+                if changed:
+                    collaboration.capture(parent)
+                    con.execute("UPDATE ato_cluster.workflows SET state=%s::jsonb,updated_at=%s WHERE id=%s",
+                                (packed(parent["state"]), time.time(), parent_id))
+                self.authority.record_request(con, actor, operation, key, request, result)
+                return result
 
     def stop(self, identity, value=True, *, expected_epoch=None):
         with self.authority.tx() as con:

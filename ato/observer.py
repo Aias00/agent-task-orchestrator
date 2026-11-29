@@ -21,7 +21,7 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
     enabled = bool(settings.get("notifications_enabled", True))
     queue_bin = settings.get("codex_queue_bin")
     send_fn = sender or codex_notify.send_queue_notice
-    stats = {"sent": 0, "muted": 0, "unsupported": 0, "failed": 0}
+    stats = {"sent": 0, "muted": 0, "unsupported": 0, "failed": 0, "unknown": 0}
 
     for notice in store.pending_notifications():
         nid = notice["id"]
@@ -64,13 +64,20 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
             stats["unsupported"] += 1
             continue
 
-        if notice["kind"] == "parent_task_completion" and not store.claim_notification_delivery(nid):
-            continue
+        parent_completion = notice["kind"] == "parent_task_completion"
+        if parent_completion:
+            claim = store.claim_notification_delivery(nid)
+            if not claim or not store.begin_notification_delivery(nid, claim):
+                continue
         try:
             ok, receipt_id, err = send_fn(config.codex_home(), target, notice["body"], queue_bin=queue_bin)
         except Exception as exc:
             ok, receipt_id, err = False, None, str(exc)[:240]
 
+        if parent_completion and not (ok and receipt_id):
+            # A reply without a verifiable receipt cannot resolve an external send.
+            stats["unknown"] += 1
+            continue
         if ok:
             store.update_notification(nid, state="sent", receipt_id=receipt_id, error=None)
             stats["sent"] += 1

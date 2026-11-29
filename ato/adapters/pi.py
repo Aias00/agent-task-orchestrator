@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
-    worker_interruption, worker_process_failure, checked_worker_result,
+    authentication_failure, worker_authentication, worker_interruption, worker_process_failure, checked_worker_result,
     WorkerRequest, WorkerResult, record_worker_output, without_origin,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
@@ -104,12 +104,12 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     record_worker_output(req, stdout, stderr)
     if interrupted := worker_interruption("pi", code, rc):
         return interrupted
-    if b"no api key found" in stderr.lower():
-        return WorkerResult(status="blocked", summary="Pi authentication required", blocker="AUTH_BLOCKED", raw_exit=rc)
+    if code == "PROCESS_ERROR" and authentication_failure(stderr):
+        return worker_authentication("Pi", rc)
     if rc != 0:
         return worker_process_failure("pi", rc, stderr)
     try:
         raw_val, meta = _decode_pi_cli(stdout)
         return checked_worker_result(raw_val, rc, metadata=meta)
     except Exception as exc:
-        return WorkerResult(status="failed", summary=f"invalid pi result: {exc}", raw_exit=rc)
+        return WorkerResult(status="failed", summary=f"invalid pi result: {exc}", blocker="INVALID_PROTOCOL", raw_exit=rc)

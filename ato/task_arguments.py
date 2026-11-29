@@ -39,6 +39,19 @@ OPERATIONS = {
     "resume": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY,
                                  "timeout_seconds": integer(MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS)},
                                 ("task_id", "request_id")), "Resume an eligible task. A pending or blocked host Git finalization retries only the verified publication."),
+    "input_add": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY, "text": text(8192),
+        "materials": {"type": "array", "maxItems": 8, "items": {
+            "type": "object", "minProperties": 1, "additionalProperties": False,
+            "properties": {"path": text(512), "commit": text(64, pattern="^[0-9a-f]{40}(?:[0-9a-f]{24})?$")}}}},
+        ("task_id", "request_id", "text")), "Append bounded task material for the next run. Does not steer or resume."),
+    "input_list": ("read", schema({"task_id": TASK, **CHILD, **RANGE}, ("task_id",)),
+                   "Read ordered task input records and inspect status for snapshot and pending revisions."),
+    "receipts": ("read", schema({"task_id": TASK, "consumer": KEY, **RANGE}, ("task_id", "consumer")),
+                 "Read a parent receipt page. Omit cursor to start at the consumer's acknowledged position."),
+    "receipt_ack": ("control", schema({"task_id": TASK, "consumer": KEY, "request_id": KEY,
+                    "cursor": integer(1, 2**63 - 1), "receipt_id": text(72, pattern="^receipt-[0-9a-f]{64}$")},
+                   ("task_id", "consumer", "request_id", "cursor", "receipt_id")),
+                   "Acknowledge processing through a receipt cursor for this parent, principal and consumer."),
     "inbox": ("read", schema({"task_id": TASK, **CHILD, **RANGE}, ("task_id",)), "Read open human questions for one allowed task."),
     "answer": ("human", schema({"task_id": TASK, **CHILD, "question_id": {"type": "string", "pattern": "^request-[0-9a-f]{32}$"},
                                 "answer": {"type": "string", "minLength": 1, "maxLength": 8192}, "request_id": KEY},
@@ -60,7 +73,7 @@ OPERATIONS = {
         "member_id": text(MAX_ID_LENGTH, pattern=MEMBER_PATTERN)}, ("task_id",)),
         "Read task evidence. Select a child by task ID or use the parent for final acceptance evidence."),
 }
-MUTATIONS = frozenset({"submit", "resume", "stop", "answer", "accept", "resolve"})
+MUTATIONS = frozenset({"submit", "resume", "stop", "answer", "accept", "resolve", "input_add", "receipt_ack"})
 # Discovery differs only for new MCP task inputs. Top-level argument validation
 # stays shared and nonrecursive so historical journal replay remains reachable.
 MCP_OPERATIONS = dict(OPERATIONS)
@@ -80,7 +93,7 @@ def validate_arguments(operation: str, arguments: dict, *, operations=None) -> d
             <= shape["properties"].keys(), "USAGE")
     for key, value in arguments.items():
         rule = shape["properties"][key]
-        types = {"string": str, "object": dict, "boolean": bool, "integer": int}
+        types = {"string": str, "object": dict, "boolean": bool, "integer": int, "array": list}
         require(type(value) is types[rule["type"]], "USAGE")
         if isinstance(value, str):
             require("\x00" not in value and len(value) >= rule.get("minLength", 0)
@@ -94,4 +107,6 @@ def validate_arguments(operation: str, arguments: dict, *, operations=None) -> d
         args.setdefault("check_history", False)
     if operation == "diff":
         args.setdefault("stat", False)
+    if operation == "input_add":
+        args.setdefault("materials", [])
     return args

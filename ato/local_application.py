@@ -91,3 +91,22 @@ def control(store, operation, task_id, args, *, request=None, acceptance_note=No
     if request:
         return request.perform(operation, task_id, prepare, effect)
     return result_envelope(data=effect())
+
+
+def material(store, operation, task, args, *, actor, origin, journal=None, protected_env=()):
+    from ato import host_git, task_material
+    from ato.spec import normalize_repository
+    from ato.request_journal import Journal
+
+    require(operation in {"input_add", "input_list"}, "TASK_CONTROL_UNSUPPORTED", task["id"])
+    require(task["origin_kind"] != host_git.CLUSTER_ORIGIN
+            and not (store.db_file.parent / "cluster-node" / "node-journal.db").exists(),
+            "CLUSTER_TASK_CONFIG_REQUIRED", task["id"])
+    bound = normalize_repository(task["repo_root"])
+    require(task["repo_key"] == bound.key and task["repo_root"] == bound.root, "BINDING_CHANGED", task["id"])
+    if operation == "input_list":
+        return task_material.read_local(store, args)
+    task_material.validate_material(args, protected_env=protected_env)
+    return task_material.via_journal(
+        journal or Journal.for_task_db(store.db_file), operation, args, actor, task["id"], binding=bound,
+        effect=lambda: task_material.add_local(store, task["id"], args, actor=actor, origin=origin))

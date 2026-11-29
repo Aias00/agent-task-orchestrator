@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from ato import config, host_git, product, review_package
+from ato import config, host_git, product, review_package, task_material
 from ato.adapters.base import (
     MAX_ARG_BYTES, ReviewRequest, ReviewResult, get_reviewer_runner, has_secret, safe_review_detail, secret_values,
 )
@@ -55,6 +55,8 @@ def build_review_prompt(task: dict, spec: dict, *, round_num: int, previous_find
     if safe_lines != lines:
         safe_lines.append("Some frozen context contains redactions. Report gaps and use only permitted repository reads.")
     lines = safe_lines
+    if task.get("appended_material"):
+        lines.append(task_material.prompt_section(task["appended_material"]))
     if previous_findings:
         lines.append("Previous round blocker findings to re-verify:\n"
                      + json.dumps(public(previous_findings, task), ensure_ascii=False))
@@ -186,6 +188,10 @@ def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
                                 detail="Full review context exceeds the inline prompt capacity; no findings were dropped.")
         if member_id:
             req = replace(req, runtime_dir=config.ensure_private_dir(runtime / f"format-{retry}"))
+        if store is not None and task.get("material_snapshot"):
+            task_material.offer(store, task["id"], run_id, task["material_snapshot"], round_num,
+                                recipient="reviewer", prompt=req.prompt, member_id=member_id or None,
+                                format_retry=retry)
         try:
             result = runner(req)
         except Exception:
@@ -218,6 +224,8 @@ def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
             else:
                 if has_secret(result.verdict, secret_values()):
                     return ReviewResult(False, "SECRET_IN_REVIEW")
+        if result.code == "AUTH_BLOCKED" and not result.metadata.get("auth_witness"):
+            return replace(result, code="AUTH_EVIDENCE_UNKNOWN")
         if result.code != "INVALID_PROTOCOL":
             return result
         detail = safe_review_detail(ValueError(result.detail), secret_values())
