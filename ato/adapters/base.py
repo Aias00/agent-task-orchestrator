@@ -67,6 +67,7 @@ class ReviewRequest:
     round_num: int = 1
     member_id: str = ""
     review_phase: str = "initial"
+    assessments_required: bool = False
 
 
 @dataclass(frozen=True)

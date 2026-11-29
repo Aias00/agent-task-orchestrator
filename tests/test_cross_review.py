@@ -125,11 +125,15 @@ class CrossReviewTests(JointFixture):
         self.assertEqual(output["data"], first)
         initial = page("findings", member_id="member-0")
         self.assertEqual(initial["verdict"], "blocked")
+        self.assertEqual(initial["assessments"], verdict()["assessments"])
         self.assertEqual([f["id"] for f in initial["items"]], ids[0])
         for mid in ("member-0", "member-1"):
             revised = page("revised_findings", member_id=mid)
             self.assertEqual(revised["verdict"], "approve")
+            self.assertEqual(revised["assessments"], verdict()["assessments"])
             self.assertEqual(revised["items"][0]["evidence"], "[redacted]")
+        members = page("members")["items"]
+        self.assertEqual(members[0]["revised_assessments"], revised["assessments"])
         events = [e["detail"] for e in self.store.list_events(tid) if e["kind"] == "review_turn_recorded"]
         self.assertEqual([(e["review_phase"], e["member_id"]) for e in events],
                          [(r.review_phase, r.member_id) for r in calls])

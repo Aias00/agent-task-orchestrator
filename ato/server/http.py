@@ -30,8 +30,19 @@ ROUTES = [
     ("POST", "/api/v1/workflows/{workflow_id}/resume", "workflow_resume"),
     ("POST", "/api/v1/workflows/{workflow_id}/resolve", "workflow_resolve"),
     ("POST", "/api/v1/workflows/{workflow_id}/accept", "workflow_accept"),
+]
+
+CLUSTER_ROUTES = [
+    ("GET", "/api/v1/nodes", "nodes"),
+    ("POST", "/api/v1/tasks/{task_id}/accept", "accept"),
+    ("GET", "/api/v1/tasks/{task_id}/artifact", "artifact"),
+    ("GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", "artifact_read"),
     ("POST", "/api/v1/workflows/{workflow_id}/nodes/{node_id}/questions/{question_id}/answer", "workflow_answer"),
 ]
+
+
+def routes_for(operations):
+    return [route for route in (*ROUTES, *CLUSTER_ROUTES) if route[2] in operations]
 
 
 def http_status(result):
@@ -54,7 +65,7 @@ def http_status(result):
 
 def openapi(operations=None, routes=None):
     operations = OPERATIONS if operations is None else operations
-    routes = ROUTES if routes is None else routes
+    routes = routes_for(operations) if routes is None else routes
     paths = {}
     envelope = {"type": "object", "required": ["schema_version", "ok", "data", "error"],
                 "properties": {"schema_version": {"const": 1}, "ok": {"type": "boolean"},
@@ -186,12 +197,7 @@ def create_app(service):
 
     cfg = service.config
     operations = getattr(service, "operations", OPERATIONS)
-    routing = [route for route in ROUTES if route[2] in operations]
-    if "nodes" in operations:
-        routing += [("GET", "/api/v1/nodes", "nodes"),
-                    ("POST", "/api/v1/tasks/{task_id}/accept", "accept"),
-                    ("GET", "/api/v1/tasks/{task_id}/artifact", "artifact"),
-                    ("GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", "artifact_read")]
+    routing = routes_for(operations)
     managers = {name: StreamableHTTPSessionManager(create_server(service, principal),
                 stateless=True, json_response=True,
                 security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=True,

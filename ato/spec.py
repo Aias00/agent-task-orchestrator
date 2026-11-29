@@ -159,6 +159,37 @@ REVIEW_RESPONSE_SCHEMA = {
     },
 }
 
+ASSESSMENT_CONCLUSIONS = ("pass", "fail", "needs_evidence")
+_ASSESSMENT = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["conclusion", "summary"],
+    "properties": {
+        "conclusion": {"type": "string", "enum": list(ASSESSMENT_CONCLUSIONS)},
+        "summary": REVIEW_VERDICT_SCHEMA["properties"]["summary"],
+    },
+}
+REVIEW_ASSESSMENTS_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["requirements", "code_quality", "missing_evidence"],
+    "properties": {
+        "requirements": _ASSESSMENT,
+        "code_quality": _ASSESSMENT,
+        "missing_evidence": REVIEW_VERDICT_SCHEMA["properties"]["checked_items"],
+    },
+}
+
+
+def review_schema(*, response: bool = False, assessments_required: bool = False) -> dict:
+    verdict = REVIEW_VERDICT_SCHEMA
+    if assessments_required:
+        verdict = {**verdict, "required": [*verdict["required"], "assessments"],
+                   "properties": {**verdict["properties"], "assessments": REVIEW_ASSESSMENTS_SCHEMA}}
+    if response:
+        return {**REVIEW_RESPONSE_SCHEMA, "properties": {**REVIEW_RESPONSE_SCHEMA["properties"], "verdict": verdict}}
+    return verdict
+
 
 class TaskError(ValueError):
     """Stable service error mapped to a deterministic CLI exit code."""
@@ -256,7 +287,7 @@ def _fields(obj: object, required: tuple[str, ...], optional: tuple[str, ...] = 
     require(isinstance(obj, dict) and set(required) <= obj.keys() <= (set(required) | set(optional)), code)
 
 
-def validate_review_verdict(value: object) -> dict:
+def validate_review_verdict(value: object, *, assessments_required: bool = False) -> dict:
     def check(condition: bool, field: str, rule: str) -> None:
         require(condition, "INVALID_EVIDENCE", detail=f"{field}: {rule}")
 
@@ -279,7 +310,8 @@ def validate_review_verdict(value: object) -> dict:
         check(isinstance(item, list), field, "must be an array")
         check(len(item) <= 128, field, "must contain at most 128 items")
 
-    fields(value, REVIEW_VERDICT_SCHEMA["required"], "receipt")
+    has_assessments = assessments_required or (isinstance(value, dict) and "assessments" in value)
+    fields(value, review_schema(assessments_required=has_assessments)["required"], "receipt")
     check(value["verdict"] in ("approve", "request_changes", "blocked"), "verdict",
           "must be approve, request_changes, or blocked")
     text(value["summary"], "summary")
@@ -306,6 +338,22 @@ def validate_review_verdict(value: object) -> dict:
         items(value[key], key)
         for idx, item in enumerate(value[key]):
             text(item, f"{key}[{idx}]")
+    if has_assessments:
+        assessments = value["assessments"]
+        fields(assessments, REVIEW_ASSESSMENTS_SCHEMA["required"], "assessments")
+        for key in ("requirements", "code_quality"):
+            assessment = assessments[key]
+            prefix = "assessments." + key
+            fields(assessment, _ASSESSMENT["required"], prefix)
+            check(assessment["conclusion"] in ASSESSMENT_CONCLUSIONS, prefix + ".conclusion",
+                  "must be pass, fail, or needs_evidence")
+            text(assessment["summary"], prefix + ".summary")
+        missing = assessments["missing_evidence"]
+        items(missing, "assessments.missing_evidence")
+        if any(assessments[key]["conclusion"] == "needs_evidence" for key in ("requirements", "code_quality")):
+            check(bool(missing), "assessments.missing_evidence", "list the evidence needed for the assessment")
+        for idx, item in enumerate(missing):
+            text(item, f"assessments.missing_evidence[{idx}]")
     has_blocker = any(f["severity"] == "blocker" for f in value["findings"])
     check(not (value["verdict"] == "approve" and has_blocker), "verdict", "approve must not contain blocker findings")
     check(not (value["verdict"] == "request_changes" and not has_blocker), "verdict",
@@ -313,7 +361,8 @@ def validate_review_verdict(value: object) -> dict:
     return value
 
 
-def validate_review_response(value: object, *, peer_finding_ids: set[str] | None = None) -> dict:
+def validate_review_response(value: object, *, peer_finding_ids: set[str] | None = None,
+                             assessments_required: bool = False) -> dict:
     def check(condition, detail):
         require(condition, "INVALID_EVIDENCE", detail=detail)
 
@@ -339,7 +388,7 @@ def validate_review_response(value: object, *, peer_finding_ids: set[str] | None
               "rationale must contain 1..8192 characters of nonblank text without NUL.")
     check(peer_finding_ids is None or seen == peer_finding_ids,
           "Reply to every finding ID in the frozen peer receipt exactly once, including when the array is empty.")
-    validate_review_verdict(value["verdict"])
+    validate_review_verdict(value["verdict"], assessments_required=assessments_required)
     try:
         canonical_json(value)
     except (ValueError, TypeError, UnicodeError):

@@ -11,6 +11,7 @@ from ato.cluster.config import ClusterConfig, endpoint
 from ato.cluster.journal import NodeJournal
 from ato.cluster.service import CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS
 from ato.cluster.store import digest
+from ato.server.http import openapi
 from ato.server.service import OPERATIONS, validate_arguments
 from ato.cli import build_parser
 from ato.spec import TaskError, new_id
@@ -142,6 +143,12 @@ class ClusterContractTests(unittest.TestCase):
             self.assertIn("timeout_seconds", spec["properties"]["parent"]["required"])
             self.assertIn("run_id", manifest["workflow_accept"][1]["required"])
             self.assertEqual(manifest["workflow_answer"][0], "human")
+        answer_path = "/api/v1/workflows/{workflow_id}/nodes/{node_id}/questions/{question_id}/answer"
+        self.assertNotIn(answer_path, openapi()["paths"])
+        answer = openapi(CLUSTER_OPERATIONS)["paths"][answer_path]["post"]
+        self.assertEqual(answer["operationId"], "workflow_answer")
+        self.assertEqual({p["name"] for p in answer["parameters"]},
+                         {"workflow_id", "node_id", "question_id", "Idempotency-Key"})
         self.assertNotIn("node_id", OPERATIONS["workflow_submit"][1]["properties"]["spec"]["properties"]["nodes"]["items"]["properties"])
 
     def test_durable_journal_survives_restart_and_refuses_digest_reuse(self):

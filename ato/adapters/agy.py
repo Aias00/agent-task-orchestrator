@@ -10,7 +10,7 @@ from ato.adapters.base import (
     record_review_output, review_environment, has_secret, safe_review_detail, secret_values,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
-from ato.spec import (REVIEW_RESPONSE_SCHEMA, REVIEW_VERDICT_SCHEMA, strict_json,
+from ato.spec import (review_schema, strict_json,
                       validate_review_response, validate_review_verdict)
 
 
@@ -22,7 +22,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
     prepare_runtime(req.runtime_dir)
     schema_path = req.runtime_dir / "review-schema.json"
     response = req.review_phase == "response"
-    schema_path.write_text(json.dumps(REVIEW_RESPONSE_SCHEMA if response else REVIEW_VERDICT_SCHEMA), encoding="utf-8")
+    schema_path.write_text(json.dumps(review_schema(response=response, assessments_required=req.assessments_required)), encoding="utf-8")
 
     persistent = req.session_mode != "fresh_only"
     argv = [
@@ -63,7 +63,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         if persistent and req.resume_session_id and sid != req.resume_session_id:
             return ReviewResult(ok=False, code="SESSION_MISMATCH")
         payload = envelope.get("structured_output")
-        verdict = validate_review_response(payload) if response else validate_review_verdict(payload)
+        validate = validate_review_response if response else validate_review_verdict
+        verdict = validate(payload, assessments_required=req.assessments_required)
         if has_secret(verdict, secrets):
             return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
         return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)

@@ -12,7 +12,7 @@ import time
 from ato import config
 from ato.spec import TaskError, new_id, require, require_id
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _REVIEW_RESPONSES_DDL = """
 CREATE TABLE IF NOT EXISTS review_responses (
@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS checks (
   output_excerpt TEXT NOT NULL DEFAULT '',
   attempt INTEGER,
   diagnostic_json TEXT,
+  product_id TEXT,
+  base_commit TEXT,
   created_at REAL NOT NULL
 );
 
@@ -287,7 +289,8 @@ class Store:
                     ("runs", (("timeout_seconds", "INTEGER"), ("timeout_source", "TEXT"),
                               ("child_pid", "INTEGER"), ("child_pid_identity", "TEXT"),
                               ("worker_timed_out", "INTEGER"))),
-                    ("checks", (("attempt", "INTEGER"), ("diagnostic_json", "TEXT"))),
+                    ("checks", (("attempt", "INTEGER"), ("diagnostic_json", "TEXT"),
+                                ("product_id", "TEXT"), ("base_commit", "TEXT"))),
                     ("reviews", (("product_id", "TEXT"), ("reviewer_sha256", "TEXT"))),
                     ("review_groups", (("cross_review", "INTEGER NOT NULL DEFAULT 0 CHECK(cross_review IN (0, 1))"),)),
                 ):
@@ -395,7 +398,7 @@ class Store:
                 return [self._decode_task(r) for r in rows]
         return _retry(op)
 
-    def update_task(self, task_id: str, **fields) -> dict:
+    def update_task(self, task_id: str, *, expected_revision: int | None = None, **fields) -> dict:
         allowed = {
             "status", "reason", "stop_requested", "active_run_id", "worktree_state",
             "worktree_path", "product", "acceptance", "stage", "next_step", "reviewer",
@@ -416,10 +419,13 @@ class Store:
         now = time.time()
         cols.extend(["revision = revision + 1", "updated_at = ?"])
         vals.extend([now, task_id])
+        revision_filter = "" if expected_revision is None else " AND revision = ?"
+        if expected_revision is not None:
+            vals.append(expected_revision)
         def op():
             with self.tx(write=True) as con:
-                cur = con.execute(f"UPDATE tasks SET {', '.join(cols)} WHERE id = ?", vals)
-                require(cur.rowcount == 1, "NOT_FOUND")
+                cur = con.execute(f"UPDATE tasks SET {', '.join(cols)} WHERE id = ?{revision_filter}", vals)
+                require(cur.rowcount == 1, "NOT_FOUND" if expected_revision is None else "BUSY")
         _retry(op)
         return self.get_task(task_id)
 
@@ -601,8 +607,9 @@ class Store:
             task = self.get_task(task_id)
             require(task['revision'] == expected_revision, "BUSY", task_id)
             require(self.acpx_review(task_id, unresolved=True) is None, "CLEANUP_BLOCKED", task_id)
-            yield
-            self.update_task(task_id, worktree_state="removed", stage=None)
+            fields = {}
+            yield fields
+            self.update_task(task_id, worktree_state="removed", stage=None, **fields)
 
     def get_run(self, run_id: str) -> dict:
         def op():
@@ -714,11 +721,13 @@ class Store:
                 return [dict(r) for r in rows]
         return _retry(op)
 
-    def save_checks(self, task_id: str, run_id: str, rows: list[dict], *, attempt: int, passed: bool) -> None:
+    def save_checks(self, task_id: str, run_id: str, rows: list[dict], *, attempt: int, passed: bool,
+                    base_commit: str | None = None) -> None:
         now = time.time()
         detail = {"attempt": attempt, "passed": passed,
                   "failed_criteria": sorted(r["criterion_id"] for r in rows if r["state"] != "passed")}
-        receipts = [(r["criterion_id"], r["state"], r["receipt_id"], json.dumps(r.get("diagnostic"), sort_keys=True))
+        receipts = [(r["criterion_id"], r["state"], r["receipt_id"], json.dumps(r.get("diagnostic"), sort_keys=True),
+                     r.get("product_id"), base_commit)
                     for r in rows]
 
         def op():
@@ -731,17 +740,19 @@ class Store:
                 ).fetchone()
                 if existing:
                     saved = con.execute(
-                        """SELECT criterion_id, state, receipt_id, diagnostic_json FROM checks
+                        """SELECT criterion_id, state, receipt_id, diagnostic_json, product_id, base_commit FROM checks
                            WHERE task_id = ? AND run_id = ? AND attempt = ? ORDER BY id""",
                         (task_id, run_id, attempt),
                     )
                     require(json.loads(existing["detail_json"]) == detail
-                            and [tuple(row) for row in saved] == receipts, "STATE_CORRUPT", task_id)
+                            and ([tuple(row) for row in saved] == receipts if base_commit is not None
+                                 else [tuple(row)[:4] for row in saved] == [receipt[:4] for receipt in receipts]),
+                            "STATE_CORRUPT", task_id)
                     return
                 con.executemany(
                     """INSERT INTO checks(task_id, run_id, attempt, criterion_id, state, receipt_id,
-                                          diagnostic_json, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                          diagnostic_json, product_id, base_commit, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     [(task_id, run_id, attempt, *receipt, now) for receipt in receipts],
                 )
                 con.execute(
@@ -784,6 +795,29 @@ class Store:
                     rounds.setdefault(identity, []).append(check)
                 return [{"run_id": run_id, "attempt": attempt, "checks": checks}
                         for (run_id, attempt), checks in rounds.items()]
+        return _retry(op)
+
+    def criterion_checks(self, task_id: str, run_id: str | None) -> list[dict]:
+        """Latest check batch, including snapshot identity and supersession."""
+        def op():
+            with self.tx(write=False) as con:
+                rows = con.execute(
+                    """WITH latest AS (
+                           SELECT c.run_id, c.attempt FROM checks c
+                           LEFT JOIN runs r ON r.id = c.run_id AND r.task_id = c.task_id WHERE c.task_id = ?
+                           ORDER BY r.rowid DESC, c.attempt DESC, c.id DESC LIMIT 1
+                       ), worker AS (
+                           SELECT json_extract(detail_json, '$.attempt') AS attempt FROM events
+                           WHERE task_id = ? AND run_id = ? AND kind = 'worker_started'
+                           ORDER BY id DESC LIMIT 1
+                       )
+                       SELECT c.run_id, c.attempt, c.criterion_id, c.state, c.receipt_id,
+                              c.product_id, c.base_commit, COALESCE((SELECT attempt FROM worker) > c.attempt, 0) AS superseded
+                       FROM checks c JOIN latest l ON c.run_id = l.run_id AND c.attempt IS l.attempt
+                       WHERE c.task_id = ? ORDER BY c.id""",
+                    (task_id, task_id, run_id, task_id),
+                )
+                return [dict(row) for row in rows]
         return _retry(op)
 
     def settle_panel_stop(self, task_id: str, run_id: str, stage: dict | None = None) -> None:

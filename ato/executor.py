@@ -52,7 +52,7 @@ def _worker_launch_options(task: dict, kind: str, model: str | None) -> tuple[st
         default = config.load_settings().get("codex_worker_default_model")
         if isinstance(default, str) and MODEL_RE.fullmatch(default):
             model = model or default
-            inherit_model = False
+        inherit_model = model is None
     if task["origin_kind"] != "codex" or not task["origin_session_id"]:
         return model, ()
     args = codex_notify.worker_config_args(config.codex_home(), task["origin_session_id"], inherit_model=inherit_model)
@@ -95,11 +95,15 @@ def _guardrail_diff(task: dict, spec: dict) -> tuple[dict, list]:
 
 def _check_product(store: Store, task: dict, spec: dict, run_id: str, diff: dict, *,
                    attempt: int, stop_check, on_child, **check_options) -> tuple[list[dict], bool, dict]:
-    rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child, **check_options)
+    bound_product = product.product_id(task)
+    rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child,
+                                      initial_product_id=bound_product, **check_options)
     if stop_check():
         raise TaskError("STOPPED", task["id"])
-    store.save_checks(task["id"], run_id, rows, attempt=attempt, passed=passed)
-    return rows, passed, product.build_product(task, rows, diff_data=diff)
+    snapshot_id = product.product_id(task)
+    store.save_checks(task["id"], run_id, rows, attempt=attempt, passed=passed, base_commit=task["base_commit"])
+    return rows, passed, product.build_product(task, rows, diff_data=diff if snapshot_id == bound_product else None,
+                                                snapshot_id=snapshot_id)
 
 
 def _is_run_live(run: dict | None) -> bool:
@@ -854,17 +858,23 @@ def cleanup(store: Store, task_id: str) -> dict:
     require(task["status"] in ("completed", "stopped") and not task["legacy_advisory_completion"],
             "CLEANUP_BLOCKED", task_id)
     wt = worktree.verify_worktree(task)
-    with store.remove_worktree(task_id, task["revision"]):
+    with store.remove_worktree(task_id, task["revision"]) as fields:
         if task["status"] == "stopped":
             require(worktree.is_clean(wt, ignored=worktree.shared_links_for(task)), "CLEANUP_BLOCKED", task_id)
         else:
-            worktree.commit_worktree_product(task)
+            verified = task["product"] or {}
+            matches = (verified.get("base") == task["base_commit"]
+                       and verified.get("product_id") == product.product_id(task))
+            commit = worktree.commit_worktree_product(task)
+            if matches:
+                fields["product"] = {**verified, "retained_commit": commit}
         worktree.remove_worktree(task)
     store.append_event(task_id, "worktree_removed", {})
     return task_status_view(store, task_id)
 
 
 def task_status_view(store: Store, task_id: str, *, include_check_history: bool = False) -> dict:
+    from ato.evidence import criterion_evidence, current_product_id
     from ato.watchdog import public_status as watchdog_public_status
 
     task = store.get_task(task_id)
@@ -882,10 +892,15 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         check_history = None
         checks = store.latest_checks(task_id)
     rev = store.latest_review(task_id)
-    panel = joint_review.is_panel(task.get("reviewer") or task["spec"].get("reviewer"))
+    active_reviewer = task.get("reviewer") or task["spec"].get("reviewer")
+    panel = joint_review.is_panel(active_reviewer)
+    snapshot_id = current_product_id(task)
+    criteria = criterion_evidence(store, task, product_id=snapshot_id, run_id=active["id"] if active else None)
     panel_view = joint_review.status(store, task) if panel else None
     if panel:
         rev = None  # Panel partial history must never expose a prior legacy approval.
+        if panel_view.get("product_id") != snapshot_id or task["base_commit"] != task["spec"].get("base_ref"):
+            panel_view["approval_usable"] = False
     open_q = store.list_questions(task_id, state="open")
     notices = store.list_notifications(task_id)
     comp = next((n for n in reversed(notices) if n["kind"] == "completion"), None)
@@ -964,9 +979,17 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         "repeated_worker_timeout": _repeated_worker_timeout(task_id, runs),
         "stage": joint_review.public(task["stage"], task) if panel else task["stage"],
         "checks": [{"criterion_id": c["criterion_id"], "state": c["state"], "receipt_id": c["receipt_id"]} for c in checks],
+        "criterion_evidence": criteria,
         **({"check_history": check_history} if check_history is not None else {}),
         **({"review_panel": panel_view} if panel else {}),
-        "review": ({"round": rev["round"], "reviewer_kind": rev["reviewer_kind"], "verdict": rev["verdict"], "summary": rev["detail"]["summary"]} if rev else None),
+        "review": ({"round": rev["round"], "reviewer_kind": rev["reviewer_kind"], "verdict": rev["verdict"],
+                    "summary": rev["detail"]["summary"], "product_id": rev["product_id"], "run_id": rev["run_id"],
+                    **joint_review.public(joint_review.assessment_fields(rev["detail"]), task),
+                    "current": bool(snapshot_id and snapshot_id == rev["product_id"] and active_reviewer
+                                    and rev["reviewer_sha256"] == _reviewer_digest(active_reviewer)
+                                    and task["base_commit"] == task["spec"].get("base_ref")
+                                    and active and (rev["run_id"] == active["id"]
+                                                    or task["status"] == "completed"))} if rev else None),
         "product": task["product"],
         "acceptance": (task["acceptance"] if not legacy and task["acceptance"] else
                        {"disposition": "not_recorded", "criteria": []}),

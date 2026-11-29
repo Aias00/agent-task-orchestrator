@@ -17,6 +17,7 @@ from ato.spec import TaskError, canonical_json, normalize_spec, sha256_bytes
 from ato.store import Store, _DDL, SCHEMA_VERSION
 from test_core_and_store import init_repo, make_spec
 from test_execution_and_cli import run_cli
+from test_reviewer_and_inbox import assessments
 
 
 def panel(count=2, **changes):
@@ -32,7 +33,7 @@ def finding(identity="F1", **changes):
 
 def verdict(decision="approve", findings=None, **changes):
     return {"verdict": decision, "summary": decision, "findings": findings or [],
-            "checked_items": ["Objective"], "residual_risks": [], **changes}
+            "checked_items": ["Objective"], "residual_risks": [], "assessments": assessments(), **changes}
 
 
 def result(decision="approve", findings=None, **kwargs):

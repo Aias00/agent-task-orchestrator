@@ -74,12 +74,25 @@ def _git_patch(root: Path, env: dict[str, str], args: list[str]) -> bytearray:
 
 
 def _add_untracked(root: Path, env: dict[str, str], tree: dict[str, tuple[str, str]],
-                   name: str, rows: dict[str, dict], patch: bytearray | None, truncated: bool) -> bool:
+                   name: str, rows: dict[str, dict], patch: bytearray | None, truncated: bool,
+                   gaps: dict[str, str] | None = None) -> bool:
     p = root / name
     try:
         st = p.lstat()
     except FileNotFoundError:
+        if gaps is not None and name in tree:
+            gaps[name] = "worktree_path_unavailable"
+            rows[name] = _diff_row(name, "D", None, None, binary=False)
         return truncated
+    if gaps is not None:
+        oldmode = tree.get(name, (None, None))[0]
+        if oldmode == "120000" or stat.S_ISLNK(st.st_mode):
+            gaps[name] = "symlink"
+        elif oldmode == "160000" or not stat.S_ISREG(st.st_mode):
+            gaps[name] = "submodule" if oldmode == "160000" else "non_regular_entry"
+        if name in gaps:
+            rows[name] = _diff_row(name, "M" if name in tree else "A", None, None, binary=False)
+            return truncated
     if stat.S_ISLNK(st.st_mode):
         mode = "120000"
         data = os.fsencode(os.readlink(p))
@@ -134,6 +147,9 @@ def _add_untracked(root: Path, env: dict[str, str], tree: dict[str, tuple[str, s
             hunks = [f"--- {before}\n+++ b/{name}\n@@ -0,0 +1 @@\n".encode(), b"+" + shown + b"\n"]
         elif binary:
             hunks = [f"Binary files {before} and b/{name} differ\n".encode()]
+        elif gaps is not None and (name not in tree or oldmode != mode):
+            mode_change = (f"old mode {oldmode}\nnew mode {mode}" if name in tree else f"new file mode {mode}")
+            hunks[:0] = [f"diff --git a/{name} b/{name}\n{mode_change}\n".encode()]
         elif not old and not data:
             hunks = [f"diff --git a/{name} b/{name}\nnew file mode {mode}\n".encode()]
         for line in hunks:
@@ -160,7 +176,7 @@ def _summary(base: str, files: list[dict]) -> dict:
     return out
 
 
-def _collect_diff_data(task: dict, *, include_patch: bool = False) -> dict:
+def _collect_diff_data(task: dict, *, include_patch: bool = False, for_review: bool = False) -> dict:
     base = task["base_commit"]
     removed = task["worktree_state"] == "removed"
     root = Path(task["repo_root"] if removed else task["worktree_path"]).resolve()
@@ -178,23 +194,60 @@ def _collect_diff_data(task: dict, *, include_patch: bool = False) -> dict:
             if not _ignored(name, task)
         )
     )
-    tree = _base_entries(root, base, env) if untracked else {}
+    # Git can omit worktree edits to tracked paths marked assume-unchanged or skip-worktree.
+    # Compare their visible content directly and leave the real index untouched.
+    hidden = set()
+    if for_review and not removed:
+        hidden = {entry[2:] for entry in _names(git_run(root, "ls-files", "-v", "-z", env=env)[0])
+                  if (entry[0] == "S" or entry[0].islower()) and not _ignored(entry[2:], task)}
+    direct = sorted(set(untracked) | hidden)
+    tree = _base_entries(root, base, env) if direct else {}
     exclusions.extend(name for name in untracked if name in tree)
+    exclusions.extend(sorted(hidden))
     args = [*revisions, "--", ".", *[":(exclude,literal)" + name for name in exclusions]]
     raw = git_run(root, "diff", *_DIFF_FLAGS, "--raw", "-z", *args, env=env)[0].split(b"\0")
     states = {name.decode("utf-8"): header.split()[-1].decode("utf-8") for header, name in zip(raw[::2], raw[1::2]) if name}
+    gaps = {} if for_review else None
+    if gaps is not None:
+        for header, name in zip(raw[::2], raw[1::2]):
+            modes = header.removeprefix(b":").split()[:2]
+            if b"120000" in modes or b"160000" in modes:
+                gaps[name.decode("utf-8")] = "symlink" if b"120000" in modes else "submodule"
     rows: dict[str, dict] = {}
-    for record in _names(git_run(root, "diff", *_DIFF_FLAGS, "--numstat", "-z", *args, env=env)[0]):
+    collection_gaps = []
+    try:
+        stats = _names(git_run(root, "diff", *_DIFF_FLAGS, "--numstat", "-z", *args, env=env)[0])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if not for_review:
+            raise
+        stats = []
+        collection_gaps.append("line_statistics_unavailable")
+        for name, state in states.items():
+            rows[name] = _diff_row(name, state if state in _CHANGE else "M", None, None, binary=False)
+    for record in stats:
         added, deleted, name = record.split("\t", 2)
         state = states.get(name, "M")
         rows[name] = _diff_row(
             name, state if state in _CHANGE else "M",
             None if added == "-" else int(added), None if deleted == "-" else int(deleted),
         )
-    patch = _git_patch(root, env, args) if include_patch else None
+    patch_args = [*args, *[":(exclude,literal)" + name for name in (gaps or {})]]
+    try:
+        patch = _git_patch(root, env, patch_args) if include_patch else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if not for_review:
+            raise
+        patch = bytearray()
+        collection_gaps.append("tracked_patch_unavailable")
     truncated = patch is not None and len(patch) > MAX_PATCH_BYTES
-    for name in untracked:
-        truncated = _add_untracked(root, env, tree, name, rows, patch, truncated)
+    for name in direct:
+        try:
+            truncated = _add_untracked(root, env, tree, name, rows, patch, truncated, gaps)
+        except PermissionError:
+            if gaps is None:
+                raise
+            gaps[name] = "permission_denied"
+            rows[name] = _diff_row(name, "M" if name in tree else "A", None, None, binary=False)
     files = [rows[name] for name in sorted(rows)]
     rendered = patch[:MAX_PATCH_BYTES].decode("utf-8", "replace").encode("utf-8") if include_patch and patch is not None else b""
     return {
@@ -202,6 +255,9 @@ def _collect_diff_data(task: dict, *, include_patch: bool = False) -> dict:
         "files": files,
         "patch": rendered[:MAX_PATCH_BYTES].decode("utf-8", "ignore") if include_patch else None,
         "patch_truncated": truncated or len(rendered) > MAX_PATCH_BYTES,
+        **({"gaps": gaps, "collection_gaps": collection_gaps,
+            "patch_decoding_loss": bytes(patch[:MAX_PATCH_BYTES]) != rendered}
+           if gaps is not None else {}),
     }
 
 
@@ -214,6 +270,10 @@ def collect_diff(task: dict, *, include_patch: bool = False) -> dict:
     data = _collect_diff_data(task, include_patch=include_patch)
     data["files"] = data["files"][:MAX_DIFF_LIST]
     return data
+
+
+def collect_review_diff(task: dict) -> dict:
+    return _collect_diff_data(task, include_patch=True, for_review=True)
 
 
 def _matching_rules(path: str, rules: dict[str, list[str]]) -> list[str]:
@@ -238,11 +298,15 @@ def check_guardrails(task: dict, spec: dict, *, diff: dict | None = None) -> lis
     return violations
 
 
-def build_product(task: dict, checks: list[dict], *, diff_data: dict | None = None) -> dict:
-    fp = tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task))
+def product_id(task: dict) -> str:
+    return "product-" + tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task))
+
+
+def build_product(task: dict, checks: list[dict], *, diff_data: dict | None = None,
+                  snapshot_id: str | None = None) -> dict:
     checks_sha = sha256_bytes(canonical_json([c["receipt_id"] for c in checks]))
     product: dict = {
-        "product_id": "product-" + fp,
+        "product_id": snapshot_id or product_id(task),
         "base": task["base_commit"],
         "branch": task["branch"],
         "worktree": task["worktree_path"],
@@ -257,13 +321,15 @@ def build_product(task: dict, checks: list[dict], *, diff_data: dict | None = No
 
 
 def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
-               stop_check=None, on_child: object = None) -> tuple[list[dict], bool]:
+               stop_check=None, on_child: object = None,
+               initial_product_id: str | None = None) -> tuple[list[dict], bool]:
     """Run all frozen host command acceptance checks independently of the worker."""
     wt = Path(task["worktree_path"]).resolve()
     env = {k: v for k, v in os.environ.items()
            if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")}
     results: list[dict] = []
     all_passed = True
+    snapshot = initial_product_id
     for criterion in spec["worker_contract"]["acceptance"]:
         if criterion["kind"] != "command":
             continue
@@ -272,6 +338,7 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
         excerpts: list[str] = []
         invocations: list[dict] = []
         diagnostic = None
+        criterion_snapshot = snapshot
         for argv in criterion["checks"]:
             if stop_check is not None and stop_check():
                 raise TaskError("STOPPED", task["id"])
@@ -284,6 +351,10 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
                 rc, stdout, stderr, code = -1, b"[check invocation failed]", b"", "PROCESS_ERROR"
             if code == "STOPPED":
                 raise TaskError("STOPPED", task["id"])
+            if snapshot is not None:
+                snapshot = product_id(task)
+                if snapshot != criterion_snapshot:
+                    criterion_snapshot = None
             text = (stdout + stderr).decode("utf-8", "replace")[-MAX_CHECK_LOG:]
             if code == "TIMEOUT":
                 text += "\n[check timed out]"
@@ -306,5 +377,6 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
             "receipt_id": receipt_id,
             "diagnostic": diagnostic,
             "output_excerpt": "\n".join(excerpts)[-MAX_CHECK_LOG:],
+            **({"product_id": criterion_snapshot} if initial_product_id is not None else {}),
         })
     return results, all_passed

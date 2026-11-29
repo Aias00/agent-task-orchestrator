@@ -13,6 +13,11 @@ from test_core_and_store import init_repo, make_spec
 from test_execution_and_cli import run_cli
 
 
+def assessments():
+    return {"requirements": {"conclusion": "pass", "summary": "Reviewed against the frozen objective"},
+            "code_quality": {"conclusion": "pass", "summary": "Inspected the changes"}, "missing_evidence": []}
+
+
 def _verdict(verdict: str, findings: list[dict] | None = None) -> dict:
     return {
         "verdict": verdict,
@@ -20,6 +25,7 @@ def _verdict(verdict: str, findings: list[dict] | None = None) -> dict:
         "findings": findings or [],
         "checked_items": ["checked"],
         "residual_risks": [],
+        "assessments": assessments(),
     }
 
 

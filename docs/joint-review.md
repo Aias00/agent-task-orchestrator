@@ -60,6 +60,8 @@ Schema 4 将回应收据与原始成员 verdict 分开保存，关联到同一�
 
 初审使用 `findings` 加 `member_id` 查询。使用 `responses` 查看整组逐条回应，或加 `member_id` 筛选回应方。使用 `revised_findings` 加 `member_id` 查询修订 verdict、摘要和分页 findings，也可查询 `revised_checked_items`、`revised_residual_risks`。状态显示 `phase`、`current_member`、`initial_completed` 和 `response_completed`。可在 trace 对照组、成员和阶段标识。
 
+每次评审都收到与该产物绑定的审查包，包含冻结任务、逐项证据和从任务基线起的累计改动。材料受限时，提示词会说明缺口和现有权限内的查看方法。成员的新回执含 `assessments.requirements`、`assessments.code_quality` 和 `assessments.missing_evidence`。用 `members` 读取初审结论和 `revised_assessments`，也可在相应的成员 verdict 页面读取。既有裁决规则和人工验收流程继续各自生效。
+
 ### 常规联合审阅
 
 1. Worker 完成后先运行任务已声明的 checks 和 guardrails。产物及审阅配置均取确定指纹。

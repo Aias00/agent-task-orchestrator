@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import time
 
-from ato.spec import TaskError, require, require_id, sha256_bytes
+from ato.evidence import current_product_id
+from ato.spec import TaskError, canonical_json, require, require_id, sha256_bytes
 from ato.projections import inbox_row
 from ato.store import Store
 
@@ -59,9 +60,13 @@ def record_acceptance(store: Store, task_id: str, *, note_bytes: bytes | None = 
     task = store.get_task(task_id)
     require(task["status"] == "completed" and task["product"] is not None
             and not task["legacy_advisory_completion"], "CHECKS_REQUIRED")
+    product_id = task["product"]["product_id"]
+    require(task["product"]["base"] == task["base_commit"]
+            and current_product_id(task) == product_id, "PRODUCT_CHANGED", task_id)
     attachment_sha = sha256_bytes(note_bytes) if note_bytes is not None else None
     existing = task["acceptance"]
-    if existing is not None:
+    if (existing is not None and existing.get("product_id") == product_id
+            and existing.get("base_commit", task["spec"].get("base_ref")) == task["base_commit"]):
         if attachment_sha is not None and existing.get("attachment_sha256") != attachment_sha:
             raise TaskError("DECISION_CONFLICT", task_id)
         return existing
@@ -69,10 +74,14 @@ def record_acceptance(store: Store, task_id: str, *, note_bytes: bytes | None = 
     receipt = {
         "disposition": "accepted",
         "criteria": manual_ids,
-        "product_id": task["product"]["product_id"],
+        "product_id": product_id,
+        "base_commit": task["base_commit"],
+        "run_id": task["active_run_id"],
         "attachment_sha256": attachment_sha,
         "recorded_at": time.time(),
     }
-    store.update_task(task_id, acceptance=receipt)
-    store.append_event(task_id, "acceptance_recorded", {"product_id": receipt["product_id"]})
+    receipt["receipt_id"] = sha256_bytes(canonical_json(receipt))
+    store.update_task(task_id, acceptance=receipt, expected_revision=task["revision"])
+    store.append_event(task_id, "acceptance_recorded",
+                       {k: receipt[k] for k in ("product_id", "base_commit", "receipt_id")}, run_id=receipt["run_id"])
     return receipt

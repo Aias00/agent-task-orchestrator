@@ -12,7 +12,7 @@ from ato.adapters.base import (
     record_worker_output, validate_worker_result,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
-from ato.spec import REVIEW_VERDICT_SCHEMA, WORKER_RESULT_SCHEMA, strict_json, validate_review_verdict
+from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json, validate_review_verdict
 
 
 def _decode_stream(stdout: bytes) -> tuple[dict | None, dict | None]:
@@ -91,7 +91,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",
         "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-        "--json-schema", json.dumps(REVIEW_VERDICT_SCHEMA),
+        "--json-schema", json.dumps(review_schema(assessments_required=req.assessments_required)),
         "--no-session-persistence", "--session-id", sid,
     ]
     if req.model:
@@ -117,7 +117,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         return ReviewResult(ok=False, code="INVALID_PROTOCOL", session_id=sid,
                             detail="receipt: expected a JSON result envelope with structured_output as an object.")
     try:
-        verdict = validate_review_verdict(strict_json(json.dumps(output)))
+        verdict = validate_review_verdict(strict_json(json.dumps(output)), assessments_required=req.assessments_required)
         if has_secret(verdict, secrets):
             return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
         return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)

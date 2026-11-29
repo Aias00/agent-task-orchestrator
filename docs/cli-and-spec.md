@@ -8,7 +8,7 @@
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
 | `ato run --repo PATH --spec FILE [--foreground]` | Submit a task into a new isolated Git worktree |
 | `ato list [--repo PATH]` | List tasks (optionally filtered by repository) |
-| `ato status TASK_ID [--check-history]` | Inspect task state, execution, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
+| `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
 | `ato stop TASK_ID` | Durably request STOP and verify owned execution cleanup |
 | `ato resume TASK_ID [--foreground] [--timeout-seconds SECONDS]` | Continue a `stopped`, `blocked`, or answered `waiting_input` task |
 | `ato inbox` | List open human questions across tasks |
@@ -79,6 +79,11 @@ answer authority use separate credentials; all task access is repository-scoped.
 Supported worker kinds: `codex`, `claude`, `cursor`, `pi`.
 Supported reviewer kinds are `codex`, `claude`, `agy`, and the opt-in
 [Codex ACP Reviewer](acpx-reviewer.md) (`codex_acpx`).
+For a Codex worker, an explicit `worker_contract.agent.model` or
+`worker_contract.model` takes precedence over the local
+`codex_worker_default_model` and the submitting Codex session model, in that
+order. Codex-origin runs still inherit applicable session approval, sandbox
+and reasoning settings.
 
 For local CLI and REST, worker `timeout_seconds` defaults to 600 (range 5–7200);
 reviewer timeout defaults to 300 (range 5–3600). New MCP validate/submit requests
@@ -175,7 +180,52 @@ even after the 180-second freshness window; changed tasks require a new sample.
 
 ## Check receipts and recovery
 
-`ato status TASK_ID` shows the latest recorded verification round in `checks`.
+`ato status TASK_ID` lists every frozen acceptance item in `criterion_evidence`
+in spec order. Each entry gives `criterion_id`, `kind`, `description`, `state`
+(`passed`, `failed`, or `pending`), `reason`, and `evidence`. A recorded result
+identifies its source and includes available receipt, run, attempt, product and
+base identifiers. A pending entry can reference older evidence with a reason
+such as `superseded_check`, `snapshot_mismatch`, or `unbound_receipt`.
+ATO observes the snapshot between commands in a criterion. If the snapshot
+changes while those commands run, the receipt is retained with
+`check_changed_snapshot` and the criterion stays pending.
+
+Use a manual item for a result that must come from another platform. In this
+example, `completed` describes execution and Ubuntu still needs verification.
+
+```json
+{
+  "status": "completed",
+  "criterion_evidence": [
+    {
+      "criterion_id": "macos",
+      "kind": "command",
+      "description": "Run the local macOS suite",
+      "state": "passed",
+      "reason": null,
+      "evidence": {
+        "source": "host_check",
+        "state": "passed",
+        "receipt_id": "<receipt hash>",
+        "run_id": "<run ID>",
+        "attempt": 1,
+        "product_id": "<product ID>",
+        "base_commit": "<base commit>"
+      }
+    },
+    {
+      "criterion_id": "ubuntu",
+      "kind": "manual",
+      "description": "Verify the suite on Ubuntu",
+      "state": "pending",
+      "reason": "no_evidence",
+      "evidence": null
+    }
+  ]
+}
+```
+
+`checks` continues to show the latest recorded verification round.
 `ato status TASK_ID --check-history` adds `check_history` with criterion states
 and receipt IDs grouped by Run and worker attempt. Recheck starts a new Run with
 attempt 1. Failed checks also show the command index, process code, and return
@@ -190,6 +240,9 @@ product fingerprint and effective reviewer configuration. When required approval
 is missing or cannot be linked to this product and reviewer, run a full recheck.
 An applicable rejection remains a review block. Manual acceptance stays a
 separate optional receipt recorded with `ato accept` after completion.
+It attests to all frozen manual items for the recorded product. Record it once
+the manual requirements are verified, optionally with `--evidence FILE`.
+The receipt remains applicable after a recheck of the same product and base.
 
 Historical advisory completions appear as `blocked` with
 `legacy_advisory_completion: true` while retaining their recorded Run outcomes
@@ -214,6 +267,35 @@ appears in `data.status`. AGY-origin tasks report
 
 
 ## Joint-review configuration and history
+
+ATO sends each read-only reviewer an inline package identifying the Run,
+frozen spec, actual base commit, and product. It includes the frozen objective,
+scope, authorization and guardrails, acceptance definitions and current
+evidence, and a cumulative diff from the base through the working copy. The
+diff includes committed changes and non-ignored untracked files. The package
+reports gaps such as size limits, binary content, symlinks and redactions,
+with read-only inspection methods where the reviewer has access. A worker
+repair or a full recheck collects material for the product under review.
+
+New reviewer receipts retain the overall technical `verdict` and also include
+`assessments`. Each assessment has a `conclusion` of `pass`, `fail`, or
+`needs_evidence` and a `summary`. The overall verdict continues to govern
+technical review. Either `needs_evidence` conclusion requires an entry in
+`missing_evidence`. Human acceptance is recorded separately.
+
+```json
+{
+  "requirements": {"conclusion": "needs_evidence", "summary": "The Ubuntu result is pending."},
+  "code_quality": {"conclusion": "pass", "summary": "The cumulative changes were inspected."},
+  "missing_evidence": ["ubuntu: provide the Ubuntu suite receipt for this product"]
+}
+```
+
+Read the assessments in the `review` object from `ato status` for a single
+reviewer, or in each
+member's history for a panel. For cross-review responses, read
+`revised_assessments` on the member summary or `assessments` on the member's
+`revised_findings` page. Historical receipts may lack assessments.
 
 `reviewer` accepts either the existing single `agent` configuration or a panel
 with 2–8 uniquely named `members`; these forms cannot be mixed. See

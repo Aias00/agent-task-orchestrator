@@ -15,6 +15,9 @@ SESSION = "opaque-peer-session-with-private-value"
 VERDICT = {
     "verdict": "approve", "summary": "Synthetic read-only review",
     "findings": [], "checked_items": ["app.py"], "residual_risks": [],
+    "assessments": {"requirements": {"conclusion": "pass", "summary": "Compared with the objective"},
+                    "code_quality": {"conclusion": "pass", "summary": "Inspected app.py"},
+                    "missing_evidence": []},
 }
 
 

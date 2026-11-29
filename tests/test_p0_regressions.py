@@ -22,13 +22,14 @@ from ato.spec import CATEGORIES, REVIEW_VERDICT_SCHEMA, SEVERITIES, TaskError, v
 from ato.store import Store, _DDL
 from test_core_and_store import init_repo, make_spec
 from test_execution_and_cli import run_cli
+from test_reviewer_and_inbox import assessments
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def verdict(kind="approve"):
     return {"verdict": kind, "summary": "Reviewed", "findings": [],
-            "checked_items": ["correctness"], "residual_risks": []}
+            "checked_items": ["correctness"], "residual_risks": [], "assessments": assessments()}
 
 
 def finding():

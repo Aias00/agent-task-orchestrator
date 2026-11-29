@@ -484,18 +484,37 @@ section. Responses include `items`, `total`, `next_cursor` and selected identiti
 The cursor is a group/review ID for listings, otherwise an array offset. Limits
 are 1..20, integer cursors 0..2^63-1. No runtime path, native session or raw log is
 returned. All reads retain principal read-scope and repository binding checks.
+New single-reviewer and member receipts expose `assessments.requirements`,
+`assessments.code_quality`, and `assessments.missing_evidence`. The first two
+contain `conclusion` (`pass`, `fail`, or `needs_evidence`) and `summary`.
+Either `needs_evidence` conclusion requires an entry in `missing_evidence`.
+For example, a reviewer can report `requirements.conclusion: "needs_evidence"`
+when the frozen Ubuntu criterion has no result and `code_quality.conclusion: "pass"`
+for the inspected diff. Read the assessments in the single-reviewer receipt
+listing, in `members`, or on a selected receipt's evidence page. Older receipts
+may lack the field.
 
 For cross-review groups, use `section: "responses"` with `group_id` and an
 optional `member_id` for paginated replies. The member filter selects the author
 of the replies. To read a member's revised verdict and findings, use both IDs
 with `section: "revised_findings"`. The `revised_checked_items` and
 `revised_residual_risks` sections page through the other verdict fields.
+Revised verdict pages include their own `assessments`, also exposed as
+`revised_assessments` in member summaries.
 
 Example: `ato_reviews({"task_id": ID, "group_id": 12, "member_id": "security",
 "section": "findings", "cursor": 0, "limit": 10})`. Continue using `next_cursor`.
 Status carries bounded `review_panel` evidence and never folds a partial group
 into the legacy `review` approval. A group verdict is distinct from checks and
-manual acceptance. No reviewer mutation API or new listener is introduced.
+manual acceptance. `ato_status` and the equivalent HTTP status response expose
+`criterion_evidence` in frozen specification order. Each item has a
+`criterion_id`, `kind`, `description`, `state` (`passed`, `failed`, or
+`pending`), `reason`, and an `evidence` object or `null`. Evidence identifies
+its source (`host_check` or `human_acceptance`) and available receipt, run,
+attempt, product and base identifiers. A product-bound result is current only
+for its applicable snapshot. An older or superseded check can be listed as
+historical evidence on a pending item. The existing `checks` and optional
+`check_history` projections continue to expose recorded check results.
 Reconnect/rediscover schemas only after a separately authorized deployment;
 source changes do not upgrade an already deployed MCP service.
 

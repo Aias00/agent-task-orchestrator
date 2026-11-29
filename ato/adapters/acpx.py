@@ -151,6 +151,10 @@ def _verdict_text(verdict: dict):
     yield from verdict["residual_risks"]
     for finding in verdict["findings"]:
         yield from finding.values()
+    if assessments := verdict.get("assessments"):
+        yield assessments["requirements"]["summary"]
+        yield assessments["code_quality"]["summary"]
+        yield from assessments["missing_evidence"]
 
 
 def delivery_of(row: dict) -> str:
@@ -320,7 +324,8 @@ class _BridgeReview:
             raw = self.done.get("verdict")
             if not isinstance(raw, str) or len(raw.encode("utf-8")) > VERDICT_LIMIT:
                 return ReviewResult(False, "INVALID_EVIDENCE")
-            verdict = validate_review_verdict(strict_json(raw, "INVALID_EVIDENCE"))
+            verdict = validate_review_verdict(strict_json(raw, "INVALID_EVIDENCE"),
+                                              assessments_required=self.req.assessments_required)
             if has_secret(verdict, secret_values()) or any(CREDENTIAL_PATTERN.search(s) for s in _verdict_text(verdict)):
                 return ReviewResult(False, "SECRET_IN_REVIEW")
             if any(CONTROL_PATTERN.search(s) for s in _verdict_text(verdict)):

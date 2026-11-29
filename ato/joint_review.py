@@ -34,6 +34,10 @@ def uses_acpx(cfg) -> bool:
     return bool(cfg and any(m["agent"]["kind"] == "codex_acpx" for m in cfg.get("members", [cfg])))
 
 
+def assessment_fields(verdict: dict) -> dict:
+    return {"assessments": verdict["assessments"]} if "assessments" in verdict else {}
+
+
 def digest(cfg: dict) -> str:
     return sha256_bytes(canonical_json(cfg))
 
@@ -128,6 +132,7 @@ def panel_approval_valid(group: dict, cfg: dict) -> bool:
 
 def run_panel(task, spec, run_id, *, round_num, store, product_id,
               previous_findings=None, stop_check=None, on_child=None, runner_override=None) -> ReviewResult:
+    from ato import review_package
     from ato.reviewer import run_review_turn
 
     require(store is not None and product_id is not None, "INVALID_EVIDENCE")
@@ -138,6 +143,7 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
     wt, ignored = Path(task["worktree_path"]), shared_links_for(task)
     fingerprint = tree_fingerprint(wt, ignored=ignored)
     require(product_id == "product-" + fingerprint, "PRODUCT_CHANGED", task["id"])
+    package = review_package.collect(task, store, run_id, product_id)
     prior = store.review_group(task["id"])
     if not previous_findings and prior and prior["state"] == "completed" and prior["config_sha256"] == config_sha256:
         previous_findings = [f for f in prior["verdict"]["findings"] if f["severity"] == "blocker"]
@@ -175,7 +181,8 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
                                      member_id=mid, resume_session_id=sessions.get(mid),
                                      previous_findings=previous_findings, stop_check=stopped,
                                      on_child=on_child, runner_override=runner_override, store=store,
-                                     cross_review=cross_review, initial_receipts=initial_receipts, **phase)
+                                     product_id=product_id, package=package, cross_review=cross_review,
+                                     initial_receipts=initial_receipts, **phase)
         # Never accept an ACP receipt or ordinary approval after STOP/owner loss.
         if stopped():
             return abort("STOPPED", member_id=mid, result=result)
@@ -286,13 +293,14 @@ def _public_response_receipt(member):
         return None
 
 
-def member_summary(member: dict) -> dict:
+def member_summary(member: dict, *, include_assessments: bool = False) -> dict:
     verdict = member["verdict"]
     view = {"member_id": member["member_id"], "position": member["position"], "state": member["state"],
             "config_sha256": member["config_sha256"], "agent": member["config"]["agent"],
             "timeout_seconds": member["config"]["timeout_seconds"], "error": member["error"],
             "verdict": verdict["verdict"] if verdict and member["state"] == "completed" else None,
             "reported_verdict": verdict["verdict"] if verdict else None,
+            **(assessment_fields(verdict or {}) if include_assessments else {}),
             "finding_count": len(verdict["findings"]) if verdict else 0,
             "started_at": member["started_at"], "finished_at": member["finished_at"],
             **({"acpx": member["acpx"]} if "acpx" in member else {})}
@@ -304,6 +312,8 @@ def member_summary(member: dict) -> dict:
         if response_state == "completed" and receipt is None:
             response_state = "invalid"
         view.update(initial_verdict=view["verdict"], verdict=revised["verdict"] if revised else None,
+                    **({"revised_assessments": revised["assessments"]}
+                       if include_assessments and revised and "assessments" in revised else {}),
                     response_state=response_state, response_error=response.get("error"),
                     revised_verdict=revised["verdict"] if revised else None,
                     revised_finding_count=len(revised["findings"]) if revised else 0,
@@ -402,7 +412,7 @@ def reviews(store, task_id: str, *, group_id=None, member_id=None, review_id=Non
         metadata = {}
     elif section == "members":
         selected = [member] if member else group["members"]
-        items = [{**member_summary(m), "config": m["config"],
+        items = [{**member_summary(m, include_assessments=True), "config": m["config"],
                   "summary": (m["verdict"] or {}).get("summary"),
                   "checked_item_count": len((m["verdict"] or {}).get("checked_items", [])),
                   "residual_risk_count": len((m["verdict"] or {}).get("residual_risks", []))} for m in selected]
@@ -430,7 +440,7 @@ def reviews(store, task_id: str, *, group_id=None, member_id=None, review_id=Non
                 detail="The selected verdict has no receipt." if revised else
                        "No complete aggregate; select a member to read partial evidence.")
         items = verdict[section.removeprefix("revised_")]
-        metadata = {"verdict": verdict["verdict"], "summary": verdict["summary"]}
+        metadata = {"verdict": verdict["verdict"], "summary": verdict["summary"], **assessment_fields(verdict)}
     rows = items[cursor:cursor + limit]
     next_cursor = cursor + len(rows) if cursor + len(rows) < len(items) else None
     return public({"task_id": task_id, "group_id": group_id, "member_id": member_id, "section": section,
@@ -440,24 +450,30 @@ def reviews(store, task_id: str, *, group_id=None, member_id=None, review_id=Non
 def legacy_reviews(store, task, *, review_id, section, cursor, limit):
     """The old reviews table stays available without exposing session IDs."""
     require(review_id is None or (type(review_id) is int and 1 <= review_id <= 2**63 - 1), "USAGE")
+    metadata = {}
     with store.tx(write=False) as con:
         if review_id is None:
             rows = con.execute("""SELECT * FROM reviews WHERE task_id = ? AND reviewer_kind != 'panel'
                                   AND id > ? ORDER BY id LIMIT ?""", (task["id"], cursor, limit + 1)).fetchall()
             total = con.execute("SELECT COUNT(*) FROM reviews WHERE task_id = ? AND reviewer_kind != 'panel'",
                                 (task["id"],)).fetchone()[0]
-            items = [{"review_id": r["id"], "run_id": r["run_id"], "round": r["round"],
-                      "reviewer_kind": r["reviewer_kind"], "verdict": r["verdict"],
-                      "summary": json.loads(r["verdict_json"])["summary"],
-                      "finding_count": len(json.loads(r["verdict_json"])["findings"])} for r in rows[:limit]]
+            items = []
+            for row in rows[:limit]:
+                verdict = json.loads(row["verdict_json"])
+                items.append({"review_id": row["id"], "run_id": row["run_id"], "round": row["round"],
+                              "reviewer_kind": row["reviewer_kind"], "verdict": row["verdict"],
+                              "product_id": row["product_id"], "summary": verdict["summary"],
+                              "finding_count": len(verdict["findings"]), **assessment_fields(verdict)})
             next_cursor = rows[limit - 1]["id"] if len(rows) > limit else None
         else:
             require(section in ("findings", "checked_items", "residual_risks"), "USAGE")
             row = con.execute("SELECT * FROM reviews WHERE task_id = ? AND id = ? AND reviewer_kind != 'panel'",
                               (task["id"], review_id)).fetchone()
             require(row is not None, "NOT_FOUND")
-            data = json.loads(row["verdict_json"])[section]
+            verdict = json.loads(row["verdict_json"])
+            metadata = {"run_id": row["run_id"], "product_id": row["product_id"], **assessment_fields(verdict)}
+            data = verdict[section]
             items, total = data[cursor:cursor + limit], len(data)
             next_cursor = cursor + len(items) if cursor + len(items) < total else None
     return public({"task_id": task["id"], "review_id": review_id, "section": section,
-                   "items": items, "total": total, "next_cursor": next_cursor}, task)
+                   "items": items, "total": total, "next_cursor": next_cursor, **metadata}, task)
