@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from ato import config, worktree
 from ato.adapters import agy, claude, cursor, pi, sandbox
 from ato.adapters.base import ReviewRequest, WorkerRequest, doctor_all
-from ato.cluster.node import NodeService, capabilities
+from ato.cluster.node import NodeService
 from ato.spec import TaskError, normalize_repository
 from test_core_and_store import init_repo, make_spec
 from test_reviewer_and_inbox import _verdict
@@ -287,10 +287,9 @@ class RealLinuxSandboxTests(unittest.TestCase):
         raw.update(repo="repo", base_ref=self.data["head"])
         raw["worker_contract"].update(agent={"kind": "cursor"}, sandbox="workspace-write")
         raw["worker_contract"]["permissions"] = {"network_access": False}
-        node = object.__new__(NodeService)
-        node.config = SimpleNamespace(repositories={"repo": normalize_repository(self.repo)})
-        node.authority = Mock()
-        node.journal = SimpleNamespace(instance_id="fixture")
+        cfg = SimpleNamespace(cluster_id="fixture", node_id="node",
+                              repositories={"repo": normalize_repository(self.repo)})
+        node = NodeService(cfg, authority=Mock())
         node.heartbeat()
         good = node.authority.heartbeat.call_args.args[2]
         self.assertTrue(good["workers"]["cursor"])
@@ -301,7 +300,10 @@ class RealLinuxSandboxTests(unittest.TestCase):
                                        ("LINUX_PROFILE", "ato-test-profile-not-loaded")):
             with self.subTest(backend=attribute), patch.object(sandbox, attribute, replacement):
                 doc = doctor_all()
-                facts = capabilities()
+                # Each simulated host starts with its own capability cache.
+                node = NodeService(cfg, authority=Mock())
+                node.heartbeat()
+                facts = node.authority.heartbeat.call_args.args[2]
                 self.assertTrue(doc["worker"]["cursor"]["available"])
                 mode = doc["worker"]["cursor"]["modes"]["workspace-write"]
                 self.assertFalse(mode["sandbox_available"])

@@ -235,10 +235,16 @@ class _ReviewCases:
             task_id = self.store.list_tasks()[0]["id"]
             row = self.store.acpx_review(task_id)
             self.assertEqual(row["bridge"]["pid"], event["bridge"])
+            # Keep stdin open and prevent the owner from handling bridge loss
+            # until both processes have been selected for crash injection.
+            os.kill(owner.pid, signal.SIGSTOP)
+            _, status = os.waitpid(owner.pid, os.WUNTRACED)
+            self.assertTrue(os.WIFSTOPPED(status))
             self.assertEqual(process.identity(event["bridge"]), row["bridge"]["birth"])
+            os.kill(event["bridge"], signal.SIGKILL)
             owner.kill()
             owner.join(timeout=3)
-            os.kill(event["bridge"], signal.SIGKILL)
+            self.assertEqual(owner.exitcode, -signal.SIGKILL)
             deadline = time.monotonic() + 3
             while not process.owned_group_exited(event["bridge"], row["bridge"]["birth"]):
                 self.assertLess(time.monotonic(), deadline)
