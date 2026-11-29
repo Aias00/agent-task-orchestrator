@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -29,7 +30,7 @@ def session_path(codex_home: str | Path, thread_id: str) -> str:
     tid = normalize_thread_id(thread_id)
     for db in sorted(Path(codex_home).glob("state_*.sqlite"), reverse=True):
         try:
-            with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2) as con:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as con:
                 row = con.execute("SELECT rollout_path FROM threads WHERE id = ?", (tid,)).fetchone()
             if row:
                 path = Path(row[0]).resolve()
@@ -43,8 +44,8 @@ def session_path(codex_home: str | Path, thread_id: str) -> str:
 
 
 def worker_config_args(codex_home: str | Path, thread_id: str | None, *, inherit_model: bool = True) -> list[str]:
-    """Read last recorded turn's model/effort/approval/sandbox policy for Codex-submitted tasks."""
-    if not thread_id:
+    """Read the last recorded turn's model and corresponding reasoning effort."""
+    if not thread_id or not inherit_model:
         return []
     try:
         with Path(session_path(codex_home, thread_id)).open("rb") as fh:
@@ -65,25 +66,10 @@ def worker_config_args(codex_home: str | Path, thread_id: str | None, *, inherit
     if turn is None:
         return []
     args: list[str] = []
-    for field, key in (("model", "model"), ("effort", "model_reasoning_effort"), ("approval_policy", "approval_policy")):
-        if field == "model" and not inherit_model:
-            continue
+    for field, key in (("model", "model"), ("effort", "model_reasoning_effort")):
         val = turn.get(field)
         if isinstance(val, str) and val and "\0" not in val:
             args.extend(["-c", f"{key}={json.dumps(val)}"])
-    sandbox = turn.get("sandbox_policy")
-    if isinstance(sandbox, dict):
-        mode = sandbox.get("type")
-        if mode in ("read-only", "workspace-write", "danger-full-access"):
-            args.extend(["--sandbox", mode])
-        if mode == "workspace-write":
-            for field in ("network_access", "exclude_tmpdir_env_var", "exclude_slash_tmp"):
-                val = sandbox.get(field)
-                if type(val) is bool:
-                    args.extend(["-c", f"sandbox_workspace_write.{field}={json.dumps(val)}"])
-            roots = sandbox.get("writable_roots")
-            if isinstance(roots, list) and all(isinstance(r, str) and os.path.isabs(r) and "\0" not in r for r in roots):
-                args.extend(["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"])
     return args
 
 

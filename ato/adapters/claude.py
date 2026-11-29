@@ -8,8 +8,8 @@ import uuid
 from ato import config
 from ato.adapters.base import (
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
-    record_review_output, review_environment, has_secret, safe_review_detail, secret_values,
-    record_worker_output, validate_worker_result,
+    record_review_output, review_environment, has_secret, redact_secrets, safe_review_detail, secret_values,
+    record_worker_output, validate_worker_result, without_origin,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json, validate_review_verdict
@@ -53,9 +53,12 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
                CLAUDE_CODE_TMPDIR=str(req.runtime_dir / "tmp"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     prompt = req.prompt + "\nFinal response must match this JSON schema:\n" + json.dumps(WORKER_RESULT_SCHEMA)
     try:
-        rc, stdout, stderr, code = run_sandboxed(req, argv, env, prompt=prompt)
+        rc, stdout, stderr, code = run_sandboxed(req, argv, without_origin(env), prompt=prompt)
     except SandboxUnavailable as exc:
         return exc.worker_result()
+    except OSError:
+        return WorkerResult(status="blocked", summary="Claude worker executable could not be launched",
+                            blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
     if code in ("STOPPED", "TIMEOUT"):
         return WorkerResult(status="blocked", summary=f"claude worker {code.lower()}", blocker=code, raw_exit=rc)
@@ -65,7 +68,8 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Claude authentication required", blocker="AUTH_BLOCKED", raw_exit=rc)
     if rc != 0 or terminal is None or terminal.get("is_error") or output is None:
         return WorkerResult(status="failed", summary=f"claude exited {rc}",
-                            blocker=stderr.decode("utf-8", "replace")[-500:], raw_exit=rc)
+                            blocker=redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:],
+                            raw_exit=rc)
     try:
         parsed = validate_worker_result(output)
         return WorkerResult(
@@ -104,6 +108,8 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, review_environment(req, env), prompt=req.prompt)
     except SandboxUnavailable as exc:
         return exc.review_result()
+    except OSError:
+        return ReviewResult(ok=False, code="PROCESS_ERROR")
     record_review_output(req, stdout, stderr)
     if code not in ("OK", "PROCESS_ERROR"):
         return ReviewResult(ok=False, code=code)

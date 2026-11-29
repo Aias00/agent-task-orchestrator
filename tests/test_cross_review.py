@@ -109,7 +109,7 @@ class CrossReviewTests(JointFixture):
             sid = req.resume_session_id or f"native-response-{req.member_id}"
             return response(ids[1 - index], revised=verdict(summary="Revised after examining the repository.",
                             findings=[finding("R1", severity="minor", evidence=sid)]),
-                            rationale="Mutual reply sentinel at /opt/private/output.txt with bearer synthetic-token-value",
+                            rationale="Mutual reply sentinel at /opt/private/output.txt with bearer fake-token",
                             session_id=sid)
 
         view = self.submit(review, cfg)
@@ -134,7 +134,7 @@ class CrossReviewTests(JointFixture):
         self.assertEqual(remaining["items"][0]["finding_id"], "M0-2")
         self.assertIsNone(remaining["next_cursor"])
         self.assertNotIn("/opt/private/output.txt", json.dumps(first))
-        self.assertNotIn("synthetic-token-value", json.dumps(first))
+        self.assertNotIn("fake-token", json.dumps(first))
         code, output = run_cli(["project", "reviews", tid, "--group-id", str(gid), "--section", "responses",
                                 "--limit", "1"], store=self.store)
         self.assertEqual(code, 0)

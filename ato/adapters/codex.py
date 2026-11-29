@@ -9,59 +9,43 @@ from ato import config
 from ato.adapters.base import (
     prepare_runtime, record_worker_output,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
-    record_review_output, review_environment, has_secret, run_bounded_subprocess, safe_review_detail, secret_values, validate_worker_result,
+    record_review_output, review_environment, has_secret, redact_secrets, run_bounded_subprocess,
+    safe_review_detail, secret_values, validate_worker_result, without_origin,
 )
 from ato.spec import (WORKER_RESULT_SCHEMA, review_schema, strict_json,
                       validate_review_response, validate_review_verdict)
 
 
 def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
-    """Preserve explicit controller overrides while keeping sandbox/approval/model defaults (P0-3)."""
-    controller = list(req.controller_args)
-    has_sandbox = False
-    has_approval = False
-    has_model = False
-    idx = 0
-    while idx < len(controller):
-        tok = controller[idx]
-        if tok in ("--sandbox", "-s", "--dangerously-bypass-approvals-and-sandbox") or tok.startswith(("--sandbox=", "-s=")):
-            has_sandbox = True
-        elif tok in ("--model", "-m") or tok.startswith(("--model=", "-m=")):
-            has_model = True
-        elif tok == "-c" and idx + 1 < len(controller):
-            setting = controller[idx + 1]
-            if setting.startswith("sandbox_mode="):
-                has_sandbox = True
-            elif setting.startswith("approval_policy="):
-                has_approval = True
-            elif setting.startswith("model="):
-                has_model = True
-            idx += 1
-        idx += 1
-
-    defaults: list[str] = []
-    if not has_sandbox:
-        defaults.extend(["--sandbox", req.sandbox])
-        perms = req.permissions or {}
-        if req.sandbox == "workspace-write":
-            if "network_access" in perms:
-                defaults.extend(["-c", f"sandbox_workspace_write.network_access={json.dumps(perms['network_access'])}"])
-            if perms.get("writable_roots"):
-                defaults.extend(["-c", f"sandbox_workspace_write.writable_roots={json.dumps(perms['writable_roots'])}"])
-    if not has_approval:
-        defaults.extend(["-c", 'approval_policy="never"'])
-    if not has_model and req.model:
-        defaults.extend(["--model", req.model])
+    """Use the frozen sandbox and inherit only model settings from the origin."""
+    options = ["--sandbox", req.sandbox, "-c", 'approval_policy="never"']
+    perms = req.permissions or {}
+    if req.sandbox == "workspace-write":
+        for key in ("network_access", "writable_roots"):
+            if key in perms:
+                options.extend(["-c", f"sandbox_workspace_write.{key}={json.dumps(perms[key])}"])
+    if req.model:
+        options.extend(["--model", req.model])
+    else:
+        for flag, setting in zip(req.controller_args, req.controller_args[1:]):
+            key, _, encoded = setting.partition("=")
+            if flag != "-c" or key not in {"model", "model_reasoning_effort"}:
+                continue
+            try:
+                value = json.loads(encoded)
+            except ValueError:
+                continue
+            if isinstance(value, str) and value and "\0" not in value:
+                options.extend(["-c", f"{key}={json.dumps(value)}"])
 
     return [
-        executable, "exec", *defaults, *controller,
+        executable, "exec", *options,
         "--json", "--output-schema", str(schema_path), "-o", str(output_path), "-",
     ]
 
 
 def _clean_env(runtime: Path) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")}
+    env = without_origin(os.environ)
     env["TMPDIR"] = str(runtime / "tmp")
     return env
 
@@ -89,7 +73,8 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
                             blocker="AUTH_BLOCKED", next_step="Run codex login and resume.", raw_exit=rc)
     if rc != 0 or not output_path.is_file():
         return WorkerResult(status="failed", summary=f"codex exited {rc}",
-                            blocker=stderr.decode("utf-8", "replace")[-500:], raw_exit=rc)
+                            blocker=redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:],
+                            raw_exit=rc)
     try:
         parsed = validate_worker_result(strict_json(output_path.read_bytes()))
         return WorkerResult(

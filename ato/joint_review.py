@@ -12,7 +12,7 @@ import re
 import unicodedata
 
 from ato import config
-from ato.adapters.base import ReviewResult, has_secret, secret_values
+from ato.adapters.base import ReviewResult, has_secret, redact_secrets, secret_values
 from ato.spec import (FINDING_FIELDS, TaskError, canonical_json, require,
                       sha256_bytes, validate_cross_review, validate_review_response, validate_review_verdict)
 from ato.worktree import shared_links_for, tree_fingerprint
@@ -24,6 +24,10 @@ MAX_PROMPT_BYTES = 128 * 1024
 VERDICT_SECTIONS = ("findings", "checked_items", "residual_risks")
 REVIEW_SECTIONS = ("groups", "members", *VERDICT_SECTIONS, "legacy", "responses",
                    *(f"revised_{section}" for section in VERDICT_SECTIONS))
+HOST_PATH = re.compile(
+    r"""(?:\bfile://|(?<![\w:/\.\]])/(?:Users|home|private|var|tmp|Volumes|opt)/)[^\s"'<>|,;)\]}]*""",
+    re.IGNORECASE,
+)
 
 
 def is_panel(cfg) -> bool:
@@ -185,13 +189,15 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
                                      initial_receipts=initial_receipts, **phase)
         # Never accept an ACP receipt or ordinary approval after STOP/owner loss.
         if stopped():
+            if result.code in ("MUTATION_VIOLATION", "CLEANUP_BLOCKED"):
+                result = replace(result, verdict=None)
             return abort("STOPPED", member_id=mid, result=result)
         if tree_fingerprint(wt, ignored=ignored) != fingerprint:
-            result = replace(result, ok=False, code="MUTATION_VIOLATION")
+            result = replace(result, ok=False, code="MUTATION_VIOLATION", verdict=None)
         pending = store.acpx_review(task["id"], unresolved=True)
         if result.ok and pending:
             from ato.adapters.acpx import recovery_blocker
-            result = replace(result, ok=False, code=recovery_blocker(pending) or "CLEANUP_BLOCKED")
+            result = replace(result, ok=False, code=recovery_blocker(pending) or "CLEANUP_BLOCKED", verdict=None)
         if result.ok:
             if not response:
                 try:
@@ -205,6 +211,8 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
             if result.session_id and any(sid == result.session_id for other, sid in sessions.items()
                                          if other != mid and kinds[other] == kinds[mid]):
                 result = replace(result, ok=False, code="SESSION_MISMATCH")
+        if not result.ok:
+            result = replace(result, verdict=None)
         if not store.save_review_member(task["id"], group_id, mid, result, **phase):
             return abort("STOPPED")
         if not result.ok:
@@ -263,18 +271,14 @@ def public(value, task: dict):
         return [public(v, task) for v in value]
     if not isinstance(value, str):
         return value
-    for secret in sorted((*secret_values(), *task.get("_review_sessions", [])), key=len, reverse=True):
-        value = value.replace(secret, "[redacted]")
+    value = redact_secrets(value, (*secret_values(), *task.get("_review_sessions", [])))
     for path in sorted({str(config.runtime_dir()), str(config.ato_home()), str(config.codex_home()),
                         task.get("worktree_path") or "", task.get("repo_root") or "", str(Path.home())}, key=len, reverse=True):
         if path:
+            value = value.replace("file://" + path, "[host-path]")
             value = value.replace(path, "[host-path]")
-    from ato.adapters.acpx import CREDENTIAL_PATTERN
-    value = CREDENTIAL_PATTERN.sub("[redacted]", value)
     value = re.sub(r"(?i)(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;]+", r"\1[redacted]", value)
-    if task.get("_cross_review"):
-        value = re.sub(r"""(?:file://|(?<![\w:/\.\]]))(/[^\s"'<>|/][^\s"'<>|]*)""", "[host-path]", value)
-    return value
+    return HOST_PATH.sub("[host-path]", value)
 
 
 def _public_context(task, group):

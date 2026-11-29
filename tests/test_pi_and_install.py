@@ -32,7 +32,7 @@ prompt = sys.stdin.read()
 )
 mode = os.environ.get("PI_FIXTURE_MODE", "ok")
 if mode == "auth":
-    print("No API key found", file=sys.stderr)
+    print("NO api KEY found", file=sys.stderr)
     sys.exit(1)
 if mode == "malformed":
     print(json.dumps({"type": "session", "id": "s1"}))
@@ -69,7 +69,8 @@ class PiWorkerAndInstallTests(unittest.TestCase):
         self.runtime = self.root / "runtime"
         self.exe = self._script("pi", PI_SCRIPT)
         self.sandbox = self._script("sandbox-exec", SANDBOX_SCRIPT)
-        self.enterContext(patch.dict(os.environ, {"ATO_PI_BIN": str(self.exe)}, clear=False))
+        self.enterContext(patch.dict(os.environ, {"ATO_PI_BIN": str(self.exe),
+                                                "PI_CODING_AGENT_DIR": str(self.root / "pi-state")}, clear=False))
         self.enterContext(patch.object(sandbox, "SANDBOX_EXEC", self.sandbox))
         def synthetic_seatbelt(mode, *, network=True):
             reason = "" if sandbox._bin_available(sandbox.SANDBOX_EXEC) else "sandbox-exec unavailable"
@@ -124,7 +125,7 @@ class PiWorkerAndInstallTests(unittest.TestCase):
         idx = ro["argv"].index("--tools")
         self.assertEqual(ro["argv"][idx + 1], "read,grep,find,ls")
         prof = (self.runtime / "sandbox.sb").read_text()
-        self.assertNotIn(str(self.worktree.resolve()), prof)
+        self.assertIn(f'(deny file-write* (subpath "{self.worktree}"))', prof)
 
         self.runtime = self.root / "runtime-ws"
         req = base.WorkerRequest(self.req.task_id, "pi", self.worktree, self.runtime, self.req.prompt)
@@ -142,8 +143,8 @@ class PiWorkerAndInstallTests(unittest.TestCase):
         if not node:
             return
         with TemporaryDirectory() as tmp:
-            repo = Path(tmp).resolve() / "repo"
-            repo.mkdir()
+            repo = Path(tmp).resolve() / ".ato" / ".codex" / "repo"
+            repo.mkdir(parents=True)
             (repo / "src.py").write_text("x = 1\n", encoding="utf-8")
             script = f"""
 import {{allowed as workerAllowed}} from {json.dumps(str(guard))};
@@ -152,6 +153,11 @@ if (!workerAllowed(root, 'src.py', 'read', true)) process.exit(10);
 if (workerAllowed(root, 'src.py', 'write', true)) process.exit(11);
 if (workerAllowed(root, '.git/config', 'read', false)) process.exit(12);
 if (workerAllowed(root, '../escape', 'read', false)) process.exit(13);
+if (!workerAllowed(root, root + '/src.py', 'read', true)) process.exit(14);
+for (const name of ['.Claude', '.GEMINI', '.Mcp.Json', '.ENV.Production', '.EnvRc']) {{
+    if (workerAllowed(root, root + '/nested/' + name, 'read', false)) process.exit(15);
+    if (workerAllowed(root, 'nested/' + name, 'write', false)) process.exit(16);
+}}
 console.log('GUARDS_OK');
 """
             res = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True)
@@ -234,6 +240,49 @@ console.log('GUARDS_OK');
             ver = subprocess.run([str(bin_dir / "ato"), "--version"], capture_output=True, text=True)
             self.assertEqual(ver.returncode, 0, ver.stderr)
             self.assertIn(f"ato {__version__}", ver.stdout)
+
+    def test_install_switches_modes_and_quotes_launcher(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            venv = root / """venv '$(touch launcher-injected) `touch backtick-injected` "quoted" """
+            bin_dir, skills = root / "bin", root / "skills"
+            env = dict(os.environ, ATO_INSTALL_PYTHON=sys.executable)
+            cmd = ["sh", str(ROOT / "install.sh"), "--bin-dir", str(bin_dir), "--venv-dir", str(venv),
+                   "--skills-dir", str(skills)]
+            launch = bin_dir / "ato"
+
+            def install(*options):
+                res = subprocess.run([*cmd, *options], cwd=root, env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                version = subprocess.run([str(launch), "--version"], cwd=root, capture_output=True, text=True)
+                self.assertEqual(version.returncode, 0, version.stderr)
+                self.assertIn(f"ato {__version__}", version.stdout)
+                self.assertFalse((root / "launcher-injected").exists())
+                self.assertFalse((root / "backtick-injected").exists())
+
+            install()
+            site, = venv.glob("lib/python*/site-packages")
+            stale = (site / "__editable__.agent_task_orchestrator-2.0.pth",
+                     site / "__editable___agent_task_orchestrator_2_0_finder.py")
+            distribution = site / "agent_task_orchestrator-2.0.dist-info"
+            stale_skills = [skills / "ato" / subdir / "stale.md" for subdir in ("references", "templates")]
+            for path in (*stale, *stale_skills):
+                path.touch()
+            distribution.mkdir()
+            install("--editable")
+            self.assertFalse((site / "ato").exists())
+            self.assertEqual((site / "ato_editable.pth").read_text().strip(), str(ROOT))
+            self.assertTrue(all(not path.exists() for path in (*stale, distribution, *stale_skills)))
+            for path in skills.rglob("*"):
+                if path.is_file():
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+            for path in stale:
+                path.touch()
+            distribution.mkdir()
+            install()
+            self.assertTrue((site / "ato").is_dir())
+            self.assertTrue(all(not path.exists() for path in (*stale, distribution, site / "ato_editable.pth")))
 
     def test_v2_package_has_no_circular_top_level_imports(self):
         graph: dict[str, set[str]] = {}

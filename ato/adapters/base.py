@@ -17,9 +17,15 @@ from ato.process import terminate_popen
 from ato.spec import TaskError, WORKER_RESULT_SCHEMA
 from ato.store import Store
 
-SENSITIVE_PATHS = (".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh", ".env")
+SENSITIVE_PATHS = (".git", ".codex", ".cursor", ".ato", ".pi", ".aws", ".ssh",
+                   ".claude", ".gemini", ".mcp.json", ".env", ".env.*", ".envrc")
 SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
+MAX_ARG_BYTES = 128 * 1024 - 1  # Linux MAX_ARG_STRLEN includes the terminating NUL.
+ORIGIN_ENV = frozenset({
+    "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "ATO_SUBMISSION_KIND",
+    "ATO_ACTOR_FILE", "CLAUDE_CODE_SESSION_ID",
+})
 
 
 @dataclass(frozen=True)
@@ -95,30 +101,25 @@ def record_review_output(req: ReviewRequest, stdout: bytes, stderr: bytes) -> No
     if not req.member_id:
         return
     for name, data in (("stdout.log", stdout), ("stderr.log", stderr)):
-        text = data.decode("utf-8", "replace")
-        for secret in sorted(secret_values(), key=len, reverse=True):
-            text = text.replace(secret, "[redacted]")
+        text = redact_secrets(data.decode("utf-8", "replace"), secret_values())
         path = req.runtime_dir / name
         path.write_text(text, encoding="utf-8")
         path.chmod(0o600)
 
 
 def review_environment(req: ReviewRequest, env: dict[str, str]) -> dict[str, str]:
-    if not req.member_id:
-        return env
-    return {k: v for k, v in env.items() if k not in (
-        "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "ATO_SUBMISSION_KIND", "ATO_ACTOR_FILE",
-        "CLAUDE_CODE_SESSION_ID")}
+    return without_origin(env)
+
+
+def without_origin(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k not in ORIGIN_ENV}
 
 
 def safe_review_detail(exc: Exception, secrets: tuple[str, ...]) -> str:
     if isinstance(exc, TaskError) and exc.code != "INVALID_EVIDENCE":
         return "receipt: must be valid UTF-8 JSON with one object, no duplicate keys or nonfinite numbers."
     detail = str(exc) or "Receipt must be a strict JSON object matching REVIEW_VERDICT_SCHEMA."
-    for secret in sorted(secrets, key=len, reverse=True):
-        for form in (secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]):
-            detail = detail.replace(form, "[redacted]")
-    return detail[:8192]
+    return redact_secrets(detail, secrets)[:8192]
 
 
 def validate_worker_result(value: object) -> dict:
@@ -147,15 +148,54 @@ def secret_values(env: dict[str, str] | None = None) -> tuple[str, ...]:
     )
 
 
+def _secret_forms(secrets: tuple[str, ...]) -> set[str]:
+    return {form for secret in secrets if secret for form in (
+        secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1],
+    )}
+
+
+def redact_secrets(text: str, secrets: tuple[str, ...], *, replacement: str = "[redacted]") -> str:
+    from ato.adapters.acpx import CREDENTIAL_PATTERN
+
+    for form in sorted(_secret_forms(secrets), key=len, reverse=True):
+        text = text.replace(form, replacement)
+    return CREDENTIAL_PATTERN.sub(replacement, text)
+
+
 def has_secret(value: object, secrets: tuple[str, ...]) -> bool:
-    if not secrets:
-        return False
-    encoded = json.dumps(value, ensure_ascii=False, default=str)
-    return any(s in encoded for s in secrets)
+    from ato.adapters.acpx import CREDENTIAL_PATTERN
+
+    forms = _secret_forms(secrets)
+
+    def contains(item: object) -> bool:
+        if isinstance(item, dict):
+            return any(contains(k) or contains(v) for k, v in item.items())
+        if isinstance(item, (list, tuple)):
+            return any(contains(entry) for entry in item)
+        text = str(item)
+        return bool(CREDENTIAL_PATTERN.search(text) or any(form in text for form in forms))
+
+    return contains(value)
+
+
+def sensitive_path_component(name: str) -> bool:
+    name = name.lower()
+    return name in SENSITIVE_PATHS or name.startswith(".env.")
+
+
+def _sbpl_ere_literal(value: str) -> str:
+    # SBPL regex filters use POSIX ERE. Escape only its metacharacters.
+    return "".join(
+        f"[{c.lower()}{c.upper()}]" if c.isascii() and c.isalpha()
+        else "\\" + c if c in r".^$*+?{}[]\|()" else c
+        for c in value
+    )
 
 
 def worker_sandbox_profile(repo: Path, runtime: Path, mode: str, *, writable_native: tuple[Path, ...] = ()) -> str:
-    q = lambda p: json.dumps(str(Path(p).resolve()))
+    if mode == "read-only":
+        return readonly_sandbox_profile(runtime, repo, writable_native=writable_native)
+    q = lambda p: json.dumps(str(Path(p).resolve()), ensure_ascii=False)
     rules = [
         "(version 1)",
         "(allow default)",
@@ -166,16 +206,18 @@ def worker_sandbox_profile(repo: Path, runtime: Path, mode: str, *, writable_nat
         rules.append(f"(allow file-write* (subpath {q(path)}))")
     if mode == "workspace-write":
         exclusions = " ".join(f"(require-not (subpath {q(repo / name)}))" for name in SENSITIVE_PATHS)
-        pattern = "^" + re.escape(str(repo.resolve())) + "/([^/]+/)*(" + "|".join(map(re.escape, SENSITIVE_PATHS)) + ")(/|$)"
+        names = [_sbpl_ere_literal(name.removesuffix("*")) + ("[^/]*" if name.endswith("*") else "")
+                 for name in SENSITIVE_PATHS]
+        pattern = "^" + _sbpl_ere_literal(str(repo.resolve())) + "/([^/]+/)*(" + "|".join(names) + ")(/|$)"
         rules.append(
             f"(allow file-write* (require-all (subpath {q(repo)}) {exclusions} "
-            f"(require-not (regex {json.dumps(pattern)}))))"
+            f"(require-not (regex {json.dumps(pattern, ensure_ascii=False)}))))"
         )
     return "\n".join(rules) + "\n"
 
 
 def readonly_sandbox_profile(runtime: Path, workspace: Path, *, writable_native: tuple[Path, ...] = ()) -> str:
-    q = lambda p: json.dumps(str(Path(p).resolve()))
+    q = lambda p: json.dumps(str(Path(p).resolve()), ensure_ascii=False)
     rules = [
         "(version 1)",
         "(allow default)",
@@ -240,9 +282,9 @@ def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
 
 def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_child):
     """Pass anonymous stdio across the AppArmor transition and cap retained output."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt else subprocess.DEVNULL,
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    pending = memoryview(prompt.encode("utf-8") if prompt else b"")
+    pending = memoryview(prompt.encode("utf-8") if prompt is not None else b"")
     buffers = {proc.stdout: bytearray(), proc.stderr: bytearray()}
     code = "OK"
     with selectors.DefaultSelector() as selector:
@@ -294,12 +336,18 @@ def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_chi
                     terminate_popen(proc)
                 except (OSError, subprocess.SubprocessError):
                     raise TaskError("CLEANUP_BLOCKED") from None
-                # Drain the last pipe buffer after exit without waiting for unowned writers.
-                for _ in range(32):
-                    events = selector.select(0)
-                    if not events:
-                        break
-                    pump(events)
+                if proc.stdin is not None and not proc.stdin.closed:
+                    selector.unregister(proc.stdin)
+                    proc.stdin.close()
+                # Read until EOF or the output cap, with a deadline for escaped writers.
+                drain_deadline = time.monotonic() + 0.25
+                while selector.get_map() and (remaining := drain_deadline - time.monotonic()) > 0:
+                    for stream, output in buffers.items():
+                        if not stream.closed and len(output) >= MAX_OUTPUT_BYTES:
+                            selector.unregister(stream)
+                            stream.close()
+                    if selector.get_map():
+                        pump(selector.select(remaining))
             finally:
                 for stream in (*buffers, proc.stdin):
                     if stream is not None:

@@ -1,19 +1,20 @@
 abi <abi/4.0>,
 
 @{ato_root} = /run/ato
-@{ato_sensitive} = {[.][gG][iI][tT],[.][cC][oO][dD][eE][xX],[.][cC][uU][rR][sS][oO][rR],[.][aA][tT][oO],[.][pP][iI],[.][aA][wW][sS],[.][sS][sS][hH],[.][eE][nN][vV]}
+@{ato_sensitive} = {[.][gG][iI][tT],[.][cC][oO][dD][eE][xX],[.][cC][uU][rR][sS][oO][rR],[.][aA][tT][oO],[.][pP][iI],[.][aA][wW][sS],[.][sS][sS][hH],[.][cC][lL][aA][uU][dD][eE],[.][gG][eE][mM][iI][nN][iI],[.][mM][cC][pP][.][jJ][sS][oO][nN],[.][eE][nN][vV],[.][eE][nN][vV][.]*,[.][eE][nN][vV][rR][cC]}
 
 profile ato-agent-v1 {
   # Mounts are selected by ATO. The read-only worktree mount also applies
   # to the reviewer. No hard links, profile transitions, mounts or ptrace.
-  /** mrkix,
+  /** mrix,
   /dev/{null,zero,random,urandom} rw,
-  @{ato_root}/workspace{/,/**} rw,
-  deny @{ato_root}/workspace/{,**/}@{ato_sensitive}{,/,/**} w,
-  @{ato_root}/runtime{/,/**} rw,
-  @{ato_root}/home/{.claude,.cursor,.gemini/antigravity-cli}{/,/**} rw,
-  @{ato_root}/home/*claude.json* rw,
-  @{ato_root}/pi{/,/**} rw,
+  /tmp{/,/**} rwk,
+  @{ato_root}/workspace{/,/**} rwk,
+  deny @{ato_root}/workspace/{,**/}@{ato_sensitive}{,/,/**} wk,
+  @{ato_root}/runtime{/,/**} rwk,
+  @{ato_root}/home/{.claude,.cursor,.gemini/antigravity-cli}{/,/**} rwk,
+  @{ato_root}/home/*claude.json* rwk,
+  @{ato_root}/pi{/,/**} rwk,
 
   # Permit Internet sockets and anonymous local IPC. Filesystem sockets
   # outside the writable mounts are denied by the file policy.

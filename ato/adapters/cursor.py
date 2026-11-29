@@ -7,7 +7,7 @@ import re
 
 from ato import config
 from ato.adapters.base import (
-    WorkerRequest, WorkerResult, has_secret, secret_values, validate_worker_result,
+    WorkerRequest, WorkerResult, has_secret, redact_secrets, secret_values, validate_worker_result, without_origin,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import MODEL_RE, WORKER_RESULT_SCHEMA, strict_json
@@ -70,11 +70,8 @@ def _decode_stream(stdout: bytes) -> tuple[object, bool, str]:
 
 
 def _redact(data: bytes, secrets: tuple[str, ...]) -> bytes:
-    # Cover both literal CLI diagnostics and JSON-escaped stream content.
-    for secret in sorted(secrets, key=len, reverse=True):
-        for form in (secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]):
-            data = data.replace(form.encode("utf-8"), b"[REDACTED]")
-    return data
+    return redact_secrets(data.decode("utf-8", "surrogateescape"), secrets,
+                          replacement="[REDACTED]").encode("utf-8", "surrogateescape")
 
 
 def run_worker(req: WorkerRequest) -> WorkerResult:
@@ -99,9 +96,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Cursor arguments contain a secret",
                             blocker="SECRET_IN_ARGUMENTS")
 
-    env = {key: val for key, val in os.environ.items() if key not in (
-        "CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE",
-    )}
+    env = without_origin(os.environ)
     env["TMPDIR"] = str(req.runtime_dir / "tmp")
     prompt = req.prompt + (
         "\nFinal response must be exactly one JSON object (or one ```json code block) "

@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 
 from ato import config
-from ato.adapters.base import WorkerRequest, WorkerResult, record_worker_output, validate_worker_result
+from ato.adapters.base import (
+    WorkerRequest, WorkerResult, record_worker_output, redact_secrets, secret_values,
+    validate_worker_result, without_origin,
+)
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import WORKER_RESULT_SCHEMA
 
@@ -78,10 +81,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     ]
     if req.model:
         argv.extend(["--model", req.model])
-    env = {
-        k: v for k, v in os.environ.items()
-        if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")
-    }
+    env = without_origin(os.environ)
     env.update(
         TMPDIR=str(req.runtime_dir / "tmp"),
         JITI_CACHE=str(req.runtime_dir / "jiti"),
@@ -98,16 +98,19 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, env, prompt=prompt)
     except SandboxUnavailable as exc:
         return exc.worker_result()
+    except OSError:
+        return WorkerResult(status="blocked", summary="Pi worker executable could not be launched",
+                            blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
     if code in ("STOPPED", "TIMEOUT"):
         return WorkerResult(status="blocked", summary=f"pi worker {code.lower()}", blocker=code, raw_exit=rc)
-    if b"No API key found" in stderr:
+    if b"no api key found" in stderr.lower():
         return WorkerResult(status="blocked", summary="Pi authentication required", blocker="AUTH_BLOCKED", raw_exit=rc)
     if rc != 0:
         return WorkerResult(
             status="failed",
             summary=f"pi exited {rc}",
-            blocker=stderr.decode("utf-8", "replace")[-500:],
+            blocker=redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:],
             raw_exit=rc,
         )
     try:

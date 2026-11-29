@@ -23,6 +23,7 @@ VERDICT = _verdict("approve")
 
 FIXTURE = '''
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -64,8 +65,12 @@ def denied(action):
         raise AssertionError('unexpectedly allowed a write')
 
 for name in (data['external'], data['metadata'], data['common'], data['original'], data['host_receipt'],
-             '.git', 'alias-external', 'alias-sensitive'):
+             '.git', 'alias-external', 'alias-sensitive', '/proc/self/comm'):
     denied(lambda: Path(name).write_text('no'))
+with open(data['host_receipt']) as host_file:
+    denied(lambda: fcntl.flock(host_file, fcntl.LOCK_EX | fcntl.LOCK_NB))
+with Path(data['private_tmp']).open('w') as local_file:
+    fcntl.flock(local_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 with socket.socket(socket.AF_UNIX) as sock:
     denied(lambda: sock.connect(data['unix_socket']))
 
@@ -138,7 +143,7 @@ class RealLinuxSandboxTests(unittest.TestCase):
                     raise AssertionError(result.reason)
 
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory(prefix="ato-linux-", dir="/tmp")))
+        self.root = Path(self.enterContext(TemporaryDirectory(prefix="ato-linux-", dir="/var/tmp")))
         home = self.root / "home"
         home.mkdir()
         (home / ".claude.json").write_text('{"fixture":"host"}')
@@ -166,7 +171,8 @@ class RealLinuxSandboxTests(unittest.TestCase):
         self.saved = {p: p.read_bytes() for p in (marker, self.metadata, self.common, self.external)}
         parent = self.worktree / "one/two/three"
         parent.mkdir(parents=True)
-        sensitive = (*sandbox.SENSITIVE_PATHS, ".GiT", ".AwS")
+        sensitive = (*(name.replace("*", "local") for name in sandbox.SENSITIVE_PATHS),
+                     ".GiT", ".AwS", ".ENV.production")
         for name in sensitive:
             (parent / name).mkdir()
             (parent / name / "existing").write_text("sensitive")
@@ -183,6 +189,7 @@ class RealLinuxSandboxTests(unittest.TestCase):
                      "verdict": VERDICT, "external": str(self.external), "metadata": str(self.metadata),
                      "common": str(self.common), "original": str(self.worktree / "normal.txt"),
                      "host_receipt": str(self.host_receipt), "unix_socket": str(unix_path),
+                     "private_tmp": str(Path("/tmp") / self.root.name),
                      "port": self.tcp.getsockname()[1]}
 
     def fixture_env(self, **values):
@@ -200,6 +207,7 @@ class RealLinuxSandboxTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before, path)
         self.assertEqual((self.worktree / "one/two/three/.env/existing").read_text(), "sensitive")
         self.assertEqual((Path.home() / ".claude.json").read_text(), '{"fixture":"host"}')
+        self.assertFalse(Path(self.data["private_tmp"]).exists())
 
     def test_workers_workspace_write_and_cursor_network_namespace(self):
         for kind, native in (("cursor", Path.home() / ".cursor"), ("claude", Path.home() / ".claude"),
@@ -226,19 +234,29 @@ class RealLinuxSandboxTests(unittest.TestCase):
         self.assertFalse((self.worktree / "normal.txt").exists())
 
     def test_stop_terminates_detached_namespace_descendant(self):
-        result = self.worker("cursor", sleep=True, stop_check=lambda: any(self.runtime.glob("sandbox-data-*/ready")))
+        handles = []
+
+        def stop():
+            ready = next(self.runtime.glob("sandbox-data-*/ready"), None)
+            if ready is None:
+                return False
+            if not handles:
+                handles.append(self.enterContext(ready.with_name("lock").open()))
+            return True
+
+        result = self.worker("cursor", sleep=True, stop_check=stop)
         self.assertEqual(result.blocker, "STOPPED")
-        lock, = self.runtime.glob("sandbox-data-*/lock")
-        with lock.open() as fh:
-            deadline = time.monotonic() + 2
-            while True:
-                try:
-                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        self.fail("Detached sandbox descendant kept its lock after STOP")
-                    time.sleep(0.02)
+        self.assertEqual(list(self.runtime.glob("sandbox-data-*")), [])
+        fh, = handles
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    self.fail("Detached sandbox descendant kept its lock after STOP")
+                time.sleep(0.02)
         result = self.worker("cursor")
         self.assertEqual(result.status, "completed", (result, (self.runtime / "stderr.log").read_text()))
 

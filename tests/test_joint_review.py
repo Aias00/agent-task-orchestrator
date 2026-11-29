@@ -192,17 +192,20 @@ class JointExecutionTests(JointFixture):
         self.assertEqual(view["review_panel"]["verdict"], "blocked")
 
     def test_errors_stop_next_member_and_preserve_partial_evidence(self):
-        for failure in ("TIMEOUT", "INVALID_PROTOCOL", "ACPX_DELIVERY_UNKNOWN"):
+        for failure in ("TIMEOUT", "INVALID_PROTOCOL", "ACPX_DELIVERY_UNKNOWN", "CLEANUP_BLOCKED"):
             calls = []
             def review(req):
                 calls.append(req.member_id)
-                return ReviewResult(False, failure) if req.member_id == "member-1" else result()
+                if req.member_id == "member-1":
+                    return ReviewResult(False, failure, {"raw": "unvalidated output"})
+                return result()
             view = self.submit(review, panel(3))
             self.assertEqual(view["status"], "blocked", view)
             self.assertEqual(view["reason"], failure)
             self.assertNotIn("member-2", calls)
             group = self.store.review_group(view["task_id"])
             self.assertEqual([m["state"] for m in group["members"]], ["completed", "error", "not_run"])
+            self.assertIsNone(group["members"][1]["verdict"])
             self.assertIsNone(self.store.latest_review(view["task_id"]))
             self.assertIsNone(view["review_panel"]["verdict"])
 
@@ -213,6 +216,7 @@ class JointExecutionTests(JointFixture):
                 calls.append(req.member_id)
                 if mode == "mutation":
                     (req.worktree / "app.py").write_text("rogue write")
+                    return ReviewResult(True, "OK", {"raw": "unvalidated reviewer output"})
                 else:
                     self.store.update_task(req.task_id, stop_requested=True)
                 return result()
@@ -221,6 +225,9 @@ class JointExecutionTests(JointFixture):
             self.assertEqual(view["reason"], "MUTATION_VIOLATION" if mode == "mutation" else "STOPPED")
             self.assertFalse(view["review_panel"]["complete"])
             self.assertIsNone(self.store.latest_review(view["task_id"]))
+            if mode == "mutation":
+                member = self.store.review_group(view["task_id"])["members"][0]
+                self.assertIsNone(member["verdict"])
 
     def test_format_retry_is_member_local_and_session_collision_blocks(self):
         calls = []
@@ -367,14 +374,15 @@ class JointExecutionTests(JointFixture):
     def test_frozen_design_documents_and_public_redaction(self):
         def review(req):
             self.assertIn("Frozen design document README.md:\n# Demo", req.prompt)
-            return result("request_changes", [finding(evidence=str(req.runtime_dir) + " bearer ABCDEFGHIJKLMNOPQRST")], session_id=req.member_id + "-private-session")
+            return result("request_changes", [finding(evidence=str(req.runtime_dir) + " bearer fake-token")],
+                          session_id=req.member_id + "-private-session")
         cfg = panel(design_docs=["README.md"], max_review_rounds=1)
         view = self.submit(review, cfg)
         group = self.store.review_group(view["task_id"])
         page = joint_review.reviews(self.store, view["task_id"], group_id=group["id"], member_id="member-0", section="findings")
         encoded = json.dumps(page)
         self.assertNotIn(str(self.base), encoded)
-        self.assertNotIn("ABCDEFGHIJKLMNOPQRST", encoded)
+        self.assertNotIn("fake-token", encoded)
         self.assertNotIn("private-session", encoded)
 
 

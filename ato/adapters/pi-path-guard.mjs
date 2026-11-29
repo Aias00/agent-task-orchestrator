@@ -2,7 +2,11 @@
 // separate and cannot be targeted through these tools. No Bash/MCP is enabled.
 import fs from 'node:fs';
 import path from 'node:path';
-export const SENSITIVE = new Set(['.git','.codex','.cursor','.ato','.pi','.aws','.ssh','.env']);
+export const SENSITIVE = new Set([
+  '.git','.codex','.cursor','.ato','.pi','.aws','.ssh',
+  '.claude','.gemini','.mcp.json','.env','.env.*','.envrc',
+]);
+const sensitive = part => SENSITIVE.has(part.toLowerCase()) || part.toLowerCase().startsWith('.env.');
 const TOOLS = new Set(['read','grep','find','ls','edit','write']);
 export function resolveExisting(target, inspect=()=>{}, base=path.parse(target).root) {
   if(typeof target!=='string'||target.includes('\0')) throw Error('invalid path');
@@ -20,7 +24,7 @@ export function resolveExisting(target, inspect=()=>{}, base=path.parse(target).
   while(pending.length) {
     const part=pending.shift();
     if(!part||part==='.') continue;
-    if(SENSITIVE.has(part.toLowerCase())) throw Error('sensitive path');
+    if(sensitive(part)) throw Error('sensitive path');
     if(part==='..') {
       current=path.dirname(current);
       inspect(current);
@@ -45,14 +49,13 @@ export function resolveExisting(target, inspect=()=>{}, base=path.parse(target).
 }
 export function allowed(root, target, tool, readonly) {
   if(!TOOLS.has(tool)||typeof target!=='string'||!target||target.includes('\0')) return false;
-  if(target.split(path.sep).some(part=>SENSITIVE.has(part.toLowerCase()))) return false;
   if(readonly&&['edit','write'].includes(tool)) return false;
   try {
     const base=fs.realpathSync(root);
     const inspect=candidate=>{
       const relative=path.relative(base,candidate);
       if(relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative)
-          ||relative.split(path.sep).some(part=>SENSITIVE.has(part.toLowerCase()))) throw Error('outside file policy');
+          ||relative.split(path.sep).some(sensitive)) throw Error('outside file policy');
     };
     resolveExisting(target,inspect,base);
     return true;

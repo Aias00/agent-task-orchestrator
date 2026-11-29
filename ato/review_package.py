@@ -73,6 +73,8 @@ def collect(task: dict, store, run_id: str | None, product_id: str) -> dict:
 
 def render(package: dict, *, budget: int) -> str:
     """Fit whole sections and list any omitted content in the prompt itself."""
+    if budget <= 0:
+        return ""
     gaps = list(package["gaps"])
     files, patch = package["changed_files"], package["patch"]
     metadata = {k: v for k, v in package.items() if k not in ("changed_files", "patch")}
@@ -93,4 +95,9 @@ def render(package: dict, *, budget: int) -> str:
     if suffix and len((header(shown) + suffix).encode()) > budget:
         gaps.append("patch_exceeds_inline_budget")
         suffix = ""
-    return header(shown) + suffix
+    while shown and len(header(shown).encode()) > budget:
+        shown.pop()
+        if "changed_file_list_limited" not in gaps:
+            gaps.append("changed_file_list_limited")
+    rendered = header(shown) + suffix
+    return rendered if len(rendered.encode()) <= budget else ""
