@@ -12,6 +12,7 @@ from ato.workflows.products import ancestor
 
 MAX_BUNDLE = 32 * 1024 * 1024
 CHUNK = 192 * 1024
+BUNDLE_FORMAT = 'ato-parent-task-bundle-v1'
 MAX_OBJECT_BYTES = 128 * 1024 * 1024
 MAX_COMMITS = 4096
 
@@ -67,7 +68,7 @@ class Bundles:
                         process.kill()
                         process.wait()
                     process.stdout.close()
-        manifest = dict(format='ato-workflow-bundle-v1', binding=binding, commit=commit, tree=tree,
+        manifest = dict(format=BUNDLE_FORMAT, binding=binding, commit=commit, tree=tree,
                         initial_base=initial, parents=parents, commits=sorted(commits),
                         bytes=len(data), sha256=sha256_bytes(data), ref=ref)
         identity = sha256_bytes(canonical_json(manifest))
@@ -86,7 +87,7 @@ class Bundles:
                     sha256=sha256_bytes(data), next_offset=offset+len(data) if offset+len(data)<manifest['bytes'] else None)
 
     def receive(self, identity, manifest, offset, encoded, checksum):
-        require(sha256_bytes(canonical_json(manifest)) == identity and manifest.get('format') == 'ato-workflow-bundle-v1', 'INVALID_EVIDENCE')
+        require(sha256_bytes(canonical_json(manifest)) == identity and manifest.get('format') == BUNDLE_FORMAT, 'INVALID_EVIDENCE')
         require(type(manifest['bytes']) is int and 0 <= manifest['bytes'] <= MAX_BUNDLE, 'ARTIFACT_TOO_LARGE')
         require(type(offset) is int and 0 <= offset <= manifest['bytes'] and isinstance(encoded,str) and len(encoded) <= CHUNK*4//3+4, 'USAGE')
         try:

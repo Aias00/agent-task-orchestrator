@@ -117,19 +117,25 @@ class ClusterStore:
                 "policy_sha256": config.policy_sha256}
 
     def migrate(self):
-        """Explicit offline v1 -> v2 migration; never called by ready/serve."""
+        """Explicit offline upgrade; preserve all settled legacy records."""
         from ato.cluster.workflow_store import DDL as WORKFLOW_DDL
         with self.tx(check=False) as con:
             con.execute("SELECT pg_advisory_xact_lock(817263019)")
             con.execute("SELECT pg_advisory_xact_lock(817263020)")
             old = con.execute("SELECT * FROM ato_cluster.meta WHERE singleton FOR UPDATE").fetchone()
-            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2), "CLUSTER_SCHEMA_MISMATCH")
+            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2, SCHEMA_VERSION), "CLUSTER_SCHEMA_MISMATCH")
             require(old["policy_sha256"] == self.policy_sha256, "BINDING_CHANGED")
             require(not con.execute("""SELECT 1 FROM ato_cluster.tasks WHERE reserved OR lease_until>clock_timestamp()
                 UNION ALL SELECT 1 FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown') LIMIT 1""").fetchone(), "BUSY")
             con.execute(WORKFLOW_DDL)
-            con.execute("UPDATE ato_cluster.meta SET version=2 WHERE singleton")
-        return {"schema_version": 2, "migrated": True}
+            require(not con.execute("""SELECT 1 FROM ato_cluster.workflows
+                WHERE lease_until>clock_timestamp() OR (id LIKE 'workflow-%'
+                    AND state->>'status' NOT IN ('completed','stopped'))
+                UNION ALL SELECT 1 FROM ato_cluster.workflow_slots
+                UNION ALL SELECT 1 FROM ato_cluster.workflow_commands
+                    WHERE state IN ('pending','executing','unknown') LIMIT 1""").fetchone(), "BUSY")
+            con.execute("UPDATE ato_cluster.meta SET version=%s WHERE singleton", (SCHEMA_VERSION,))
+        return {"schema_version": SCHEMA_VERSION, "migrated": True}
 
     def configure(self, config, expected_policy_sha256):
         """Explicit quiescent policy replacement. Shared policy locks fence old-policy transactions."""
@@ -248,7 +254,9 @@ class ClusterStore:
                 task_id, local_id = new_id("task"), new_id("task")
                 from ato.cluster.workflow_store import PgWorkflowStore
                 self._request_lock(con, "", "task_identity", task_id)
-                require(PgWorkflowStore(self).member(task_id, con) is None, "TASK_ID_COLLISION")
+                parents = PgWorkflowStore(self)
+                require(parents.member(task_id, con) is None and parents.lookup(task_id, con) is None,
+                        "TASK_ID_COLLISION")
                 con.execute("""INSERT INTO ato_cluster.tasks(task_id,node_id,repo,base_commit,spec_sha256,raw_spec,frozen,local_task_id)
                     VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s)""",
                     (task_id, arguments["node"], arguments["repo"], frozen["document"]["base_ref"], frozen["spec_sha256"],
@@ -285,6 +293,8 @@ class ClusterStore:
                         (command_id, task_id, operation, principal, version, packed(payload), cmd_digest))
             bound = self.get(task_id, con)
             receipt = {"task_id": task_id, "command_id": command_id, "operation": operation,
+                       "role": "standalone", "backend": "cluster", "parent_task_id": None,
+                       "execution_node_id": bound["node_id"],
                        "dispatch": "pending", "cluster_id": self.cluster_id, "node_id": bound["node_id"],
                        "local_task_id": bound["local_task_id"], "base_commit": bound["base_commit"],
                        "execution_id": command_id if operation in {"submit", "resume"} else None,

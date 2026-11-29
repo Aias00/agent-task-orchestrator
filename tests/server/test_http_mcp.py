@@ -260,8 +260,8 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
         async with self.sdk() as bot:
             names = {tool.name for tool in (await bot.list_tools()).tools}
-            self.assertEqual(names, {"ato_" + name for name in examples
-                                     if MCP_OPERATIONS[name][0] in self.bot.scopes})
+            self.assertEqual(names, {"ato_" + name for name, (scope, _, _) in MCP_OPERATIONS.items()
+                                     if scope in self.bot.scopes})
             self.assertEqual((await call(bot, "repositories"))["repositories"], [{"alias": "demo"}])
             self.assertTrue((await call(bot, "validate"))["valid"])
             receipt = await call(bot, "submit")

@@ -20,7 +20,7 @@ from server_fixtures import BOT_TOKEN, ServerFixture
 class SchemaTests(unittest.TestCase):
     def test_complete_nested_schema_and_rest_defaults_are_distinct(self):
         for operation in ("validate", "submit"):
-            shape = MCP_OPERATIONS[operation][1]["properties"]["spec"]
+            shape = MCP_OPERATIONS[operation][1]["properties"]["spec"]["oneOf"][0]
             self.assertEqual(set(shape["required"]), {"schema_version", "repo", "base_ref", "worker_contract"})
             self.assertFalse(shape["additionalProperties"])
             props = shape["properties"]

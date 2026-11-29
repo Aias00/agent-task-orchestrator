@@ -68,7 +68,7 @@ class RemoteBackend:
 
     def evidence(self, task_id):
         wf,name = self.member(task_id)
-        return self.rpc(wf,name,'workflow_evidence',{'section':'execution'},read=True)
+        return self.rpc(wf,name,'workflow_evidence',{'operation':'execution','arguments':{}},read=True)
 
 
 class ClusterEngine(Engine):
@@ -108,10 +108,10 @@ class ClusterEngine(Engine):
             self.store.save(workflow, expected_epoch=workflow['control_epoch'], clear_stop=True)
         return self.status(identity)
 
-    def accept(self, identity, *, node_id, product_id, evidence, actor):
+    def accept(self, identity, **arguments):
         with self.store.lease(identity):
             workflow = self.store.get(identity)
-            self._plan_accept(workflow, [], node_id, product_id, evidence, actor)
+            self._plan_accept(workflow, [], **arguments)
             self.store.save(workflow, expected_epoch=workflow['control_epoch'], require_running=True)
         return self.status(identity)
 

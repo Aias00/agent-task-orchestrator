@@ -1,5 +1,7 @@
 # 跨设备 workflow 设计
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 本任务基线 ccb4ab9。共享权威为 PostgreSQL；每台节点的 SQLite 仅保存执行、一次启动门和本机镜像，不参与跨机锁。原本机 workflow、集群单任务继续独立工作。网络仅依赖配置的认证 HTTP(S) 节点协议，不依赖 Tailscale。
 
 ## 冻结与执行

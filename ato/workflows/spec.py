@@ -12,41 +12,41 @@ FINAL = "__final__"
 MAX_NODES = 64
 
 
-def normalize(repo, raw: dict, *, alias: str | None = None) -> dict:
-    _fields(raw, ("schema_version", "repo", "base_ref", "parent", "nodes", "max_parallel"),
+def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None, cluster=False) -> dict:
+    placement = ("integration_node_id", "final_node_id") if cluster else ()
+    _fields(raw, ("schema_version", "repo", "base_ref", "worker_contract", "children", "max_parallel", *placement),
             ("reviewer", "guardrails"), code="INVALID_SPEC")
     require(type(raw["schema_version"]) is int and raw["schema_version"] == 1, "UNSUPPORTED_VERSION")
     require(len(canonical_json(raw)) <= MAX_SPEC_BYTES, "INVALID_SPEC")
     require(type(raw["max_parallel"]) is int and 1 <= raw["max_parallel"] <= 16, "INVALID_SPEC")
-    require(isinstance(raw["nodes"], list) and 1 <= len(raw["nodes"]) <= MAX_NODES, "INVALID_SPEC")
+    require(isinstance(raw["children"], list) and 1 <= len(raw["children"]) <= MAX_NODES, "INVALID_SPEC")
     if alias is not None:
         require(raw["repo"] == alias, "INVALID_REPO")
     parent_raw = {"schema_version": 1, "repo": str(repo) if alias else raw["repo"],
-                  "base_ref": raw["base_ref"], "worker_contract": raw["parent"],
+                  "base_ref": raw["base_ref"], "worker_contract": raw["worker_contract"],
                   "reviewer": raw.get("reviewer")}
     if "guardrails" in raw:
         parent_raw["guardrails"] = raw["guardrails"]
     require_mcp_timeouts(parent_raw)  # Explicit on *every* transport, including CLI.
-    parent = normalize_spec_document(repo, parent_raw, spec_directory=Path(repo))
+    parent = normalize_spec_document(repo, parent_raw, spec_directory=spec_directory or Path(repo))
     contract = parent.document["worker_contract"]
     require(not (contract.get("permissions") or {}).get("writable_roots"), "FORBIDDEN")
     contract["permissions"] = {**(contract.get("permissions") or {}), "writable_roots": []}
     nodes, seen = [], set()
-    for item in raw["nodes"]:
-        _fields(item, ("id", "depends_on", "worker_contract"), ("reviewer", "backend"), code="INVALID_SPEC")
-        name = item["id"]
+    for item in raw["children"]:
+        placement = ("execution_node_id",) if cluster else ()
+        _fields(item, ("child_key", "depends_on", "worker_contract", *placement), ("reviewer",), code="INVALID_SPEC")
+        name = item["child_key"]
         require(isinstance(name, str) and ID_TOKEN.fullmatch(name) is not None and name not in seen,
                 "INVALID_SPEC")
         seen.add(name)
-        require(item.get("backend", "local") == "local", "UNSUPPORTED_CAPABILITY",
-                detail="Remote workflow backends are not connected; no local fallback is permitted.")
         deps = item["depends_on"]
         require(isinstance(deps, list) and len(deps) <= MAX_NODES
                 and all(isinstance(d, str) for d in deps) and len(set(deps)) == len(deps), "INVALID_SPEC")
         child_raw = {**parent_raw, "base_ref": parent.document["base_ref"],
                      "worker_contract": deepcopy(item["worker_contract"]), "reviewer": item.get("reviewer")}
         require_mcp_timeouts(child_raw)
-        child = normalize_spec_document(repo, child_raw, spec_directory=Path(repo)).document
+        child = normalize_spec_document(repo, child_raw, spec_directory=spec_directory or Path(repo)).document
         cc = child["worker_contract"]
         # Free text cannot be proven to be a subset. In v1 the authorization is inherited verbatim.
         require(cc["authorization"] == contract["authorization"], "FORBIDDEN")
@@ -60,12 +60,15 @@ def normalize(repo, raw: dict, *, alias: str | None = None) -> dict:
         cc["permissions"] = cp
         # The parent objective/scope remain visible constraints, not ambient session knowledge.
         cc["scope"] = "Parent objective: " + contract["objective"] + "\nParent scope: " + contract["scope"] + "\nChild scope: " + cc["scope"]
-        nodes.append({"id": name, "depends_on": sorted(deps), "backend": "local", "spec": child})
+        entry = {"id": name, "depends_on": sorted(deps), "spec": child}
+        if cluster:
+            entry["node_id"] = item["execution_node_id"]
+        nodes.append(entry)
     require(all(set(n["depends_on"]) <= seen and n["id"] not in n["depends_on"] for n in nodes), "INVALID_SPEC")
     order, remaining = [], {n["id"]: n for n in nodes}
     while remaining:
         ready = sorted(k for k, n in remaining.items() if set(n["depends_on"]) <= set(order))
-        require(bool(ready), "INVALID_SPEC", detail="Workflow dependencies contain a cycle.")
+        require(bool(ready), "INVALID_SPEC", detail="Task dependencies contain a cycle.")
         for name in ready:
             order.append(name)
             del remaining[name]

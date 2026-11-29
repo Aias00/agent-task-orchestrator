@@ -21,6 +21,7 @@ from ato.store import Store
 
 
 def capabilities():
+    from ato.cluster.workflow_products import BUNDLE_FORMAT
     facts = doctor_all(probe_versions=False)
     modes = {role: {kind: item["modes"] for kind, item in entries.items()}
              for role, entries in (("workers", facts["worker"]), ("reviewers", facts["reviewers"]))}
@@ -31,7 +32,7 @@ def capabilities():
             "adapter_modes": modes,
             "cli_available": {"workers": {k: v["available"] for k, v in facts["worker"].items()},
                               "reviewers": {k: v["available"] for k, v in facts["reviewers"].items()}},
-            "workflow": {"schema_version": 1, "bundle_format": "ato-workflow-bundle-v1",
+            "parent_tasks": {"schema_version": 1, "bundle_format": BUNDLE_FORMAT,
                          "max_bundle_bytes": 32 * 1024 * 1024, "chunk_bytes": 192 * 1024,
                          "explicit_placement": True, "final_verifier": True}}
 

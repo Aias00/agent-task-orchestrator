@@ -38,7 +38,7 @@ class Journal:
             con.close()
 
     def perform(self, principal: str, key: str, operation: str, args: dict, task_id: str | None, effect,
-                *, prepare=None):
+                *, prepare=None, recover=None):
         key_hash = sha256_bytes(key.encode())
         digest = sha256_bytes(canonical_json({"operation": operation, "arguments": args}))
         with self.connection() as con:
@@ -50,15 +50,19 @@ class Journal:
                 require(row["args_hash"] == digest, "IDEMPOTENCY_CONFLICT")
                 if row["state"] == "complete":
                     return json.loads(row["result_json"])
-                raise TaskError("REQUEST_UNRESOLVED", task_id=row["task_id"])
-            # Read-only validation happens only for a new intent. A replay must not resolve
-            # a moving Git HEAD again, and invalid input must not consume its request key.
-            if prepare is not None:
-                prepare()
-            con.execute("INSERT INTO requests VALUES (?, ?, ?, ?, ?, 'unresolved', NULL, ?)",
-                        (principal, key_hash, digest, operation, task_id, time.time()))
-            con.execute("COMMIT")
-        # No transaction/lock spans execution. Duplicates see unresolved while this call runs.
+                if recover is None:
+                    raise TaskError("REQUEST_UNRESOLVED", task_id=row["task_id"])
+                effect = recover
+            else:
+                # Read-only validation happens only for a new intent. A replay must not resolve
+                # a moving Git HEAD again, and invalid input must not consume its request key.
+                if prepare is not None:
+                    prepare()
+                con.execute("INSERT INTO requests VALUES (?, ?, ?, ?, ?, 'unresolved', NULL, ?)",
+                            (principal, key_hash, digest, operation, task_id, time.time()))
+                con.execute("COMMIT")
+        # Duplicates either see an unresolved intent or recover its durable parent receipt.
+        # A recovery callback may only read an already-persisted effect.
         try:
             result = effect()
             encoded = canonical_json(result).decode()

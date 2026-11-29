@@ -123,5 +123,5 @@ def run(args):
         params["spec"] = strict_json(read_regular_file(params["spec"])[1])
     result = service.call(cfg.principals[cfg.stdio_principal], sub, params, origin="cli")
     if not result["ok"]:
-        raise TaskError(result["error"]["code"])
+        raise TaskError(result["error"]["code"], task_id=result["error"]["task_id"])
     return result["data"]

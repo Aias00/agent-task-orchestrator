@@ -1,5 +1,7 @@
 # 多 worker 编排首版实现报告
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。
 
 后续状态（2026-11-28）：已合并本地 main，完成联合版本的 225 项核心/服务测试、27 项 PostgreSQL 集群测试及实际 HTTP/stdio 检查，见[合并验证记录](combined-validation.md)。下文“未执行”描述原实现交付时状态；跨设备 workflow 后端仍未接入。
@@ -79,7 +81,7 @@ STOP 先独立事务写 `stop_requested/control_epoch`，然后传播到已知�
 
 ## CLI 使用
 
-先按实际授权编辑 [四节点示例](../examples/workflow-spec.json)：alpha/beta/gamma 三个根分支并行，join 消费三者，父有真实文件检查和手工验收。以下为供后续授权运行的命令示例，本轮没有执行：
+先按实际授权编辑 当时的 `examples/workflow-spec.json`：alpha/beta/gamma 三个根分支并行，join 消费三者，父有真实文件检查和手工验收。以下为供后续授权运行的命令示例，本轮没有执行：
 
 ```sh
 ato workflow validate --repo /path/to/repo --spec /path/to/workflow.json

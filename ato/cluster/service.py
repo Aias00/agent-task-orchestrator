@@ -6,31 +6,29 @@ from datetime import datetime
 
 from ato.cluster.store import ClusterStore
 from ato.cluster.transport import NodeClient
-from ato.server.service import OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
+from ato import joint_review
+from ato.cluster import workflow_service
+from ato.cluster.workflow_store import PgWorkflowStore
+from ato.server.service import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
+from ato.task_contract import is_parent_spec, submission_schema
+from ato.workflows.interfaces import evidence_operation
 from ato.server.spec_schema import ALIAS, integer, schema, require_mcp_timeouts
 from ato.spec import COMMIT_RE, TaskError, canonical_json, require, result_envelope
 
-# Keep single-task shapes separate; cluster workflow manifests are wired below.
-# Local SQLite workflow handlers are never invoked by a cluster controller.
-CLUSTER_OPERATIONS = copy.deepcopy({k: v for k, v in OPERATIONS.items() if not k.startswith("workflow_")})
-CLUSTER_MCP_OPERATIONS = copy.deepcopy({k: v for k, v in MCP_OPERATIONS.items() if not k.startswith("workflow_")})
-for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
+CLUSTER_OPERATIONS = copy.deepcopy(OPERATIONS)
+CLUSTER_MCP_OPERATIONS = copy.deepcopy(MCP_OPERATIONS)
+for manifest, mcp in ((CLUSTER_OPERATIONS, False), (CLUSTER_MCP_OPERATIONS, True)):
     for operation in ("validate", "submit"):
         scope, shape, description = manifest[operation]
-        shape["properties"]["node"] = ALIAS
-        shape["required"].append("node")
-        shape["properties"]["spec"]["properties"]["base_ref"] = {
-            "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
-            "description": "Full fixed commit already present on the selected node; symbolic refs and fetch URLs are rejected."}
-        manifest[operation] = (scope, shape, description + " Cluster mode requires an explicit node and fixed base commit.")
-    manifest["accept"] = ("human", schema({
-        "task_id": OPERATIONS["status"][1]["properties"]["task_id"],
-        "request_id": OPERATIONS["answer"][1]["properties"]["request_id"],
-        "evidence": {"type": "string", "minLength": 1, "maxLength": 8192}}, ("task_id", "request_id")),
-        "Record explicit human acceptance against the current completed product; requires separate human authority.")
+        shape["properties"].update(node=ALIAS, spec=submission_schema(mcp=mcp, cluster=True))
+        shape["oneOf"] = [
+            {"required": ["node"], "properties": {"spec": shape["properties"]["spec"]["oneOf"][0]}},
+            {"not": {"required": ["node"]}, "properties": {"spec": shape["properties"]["spec"]["oneOf"][1]}},
+        ]
+        manifest[operation] = (scope, shape, description +
+            " Standalone tasks require node. Parent placement is explicit inside the spec. Both require a fixed commit.")
     manifest["nodes"] = ("read", schema(), "Discover allowed nodes, capacity reservations, heartbeat and actual adapter capabilities.")
-    manifest["list"][1]["properties"].update(node=ALIAS, cursor={"type": "string", "maxLength": 37}, limit=integer(1, 100))
-    manifest["inbox"][1]["properties"].update(cursor=integer(0, 2**63-1), limit=integer(1, 100))
+    manifest["list"][1]["properties"]["node"] = ALIAS
     manifest["status"][1]["properties"].update(command_cursor=integer(0, 2**63-1), command_limit=integer(1, 100))
     manifest["status"] = ("read", manifest["status"][1],
         "Read shared logical status, last node snapshot, lease, remote IDs and paginated command receipts. check_history requests fresh node checks; observation timestamps are not liveness proof.")
@@ -42,10 +40,6 @@ for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
         "offset": integer(0, 4 * 1024 * 1024)}, ("task_id", "artifact_id")),
         "Read a bounded base64 artifact chunk. Verify manifest, chunk and full patch SHA-256; follow next_offset.")
 
-
-from ato.cluster.workflow_service import manifests as workflow_manifests
-for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
-    manifest.update(workflow_manifests())
 
 
 def public(value):
@@ -59,8 +53,7 @@ def public(value):
 
 
 class ClusterService:
-    mutations = (MUTATIONS & CLUSTER_OPERATIONS.keys()) | {"accept", "workflow_answer"}
-    async_operations = {"submit", "resume", "workflow_submit", "workflow_resume", "workflow_stop", "workflow_resolve", "workflow_accept", "workflow_answer"}
+    mutations = MUTATIONS
     operations = CLUSTER_OPERATIONS
     mcp_operations = CLUSTER_MCP_OPERATIONS
 
@@ -72,26 +65,32 @@ class ClusterService:
     def allowed(self, principal, node, repo):
         return repo in self.config.grants.get(principal.name, {}).get(node, [])
 
-    def _task(self, principal, task_id):
-        task = self.store.get(task_id)
-        require(self.allowed(principal, task["node_id"], task["repo"]), "NOT_FOUND")
-        return task
-
     def call(self, principal, operation, arguments, *, origin):
         try:
             require(origin in {"api", "mcp", "cli"} and self.config.principals.get(principal.name) == principal, "FORBIDDEN")
             args = validate_arguments(operation, arguments, operations=self.operations)
             require(self.operations[operation][0] in principal.scopes, "FORBIDDEN")
             require(len(canonical_json(args)) <= self.config.max_body_bytes, "BODY_TOO_LARGE")
-            if operation.startswith("workflow_"):
-                from ato.cluster.workflow_service import call
-                from ato import joint_review
-                data = joint_review.public(public(call(self, principal, operation, args, origin)), {})
-                require(len(canonical_json(data)) <= 8 * 1024 * 1024, "BODY_TOO_LARGE")
-                return result_envelope(data=data)
-            task = self._task(principal, args["task_id"]) if "task_id" in args else None
+            parents = PgWorkflowStore(self.store)
+            if operation in {"submit", "validate"} and is_parent_spec(args["spec"]):
+                require("node" not in args, "INVALID_SPEC")
+                data = workflow_service.submit(self, parents, principal, operation, args, origin)
+                return result_envelope(data=self._public(data, redact=True))
+            if operation == "list":
+                return result_envelope(data=self._public(workflow_service.list_tasks(self, parents, principal, args)))
+            task, parent = parents.resolve(args["task_id"]) if "task_id" in args else (None, None)
+            if parent:
+                data = workflow_service.call(self, parents, principal, parent, operation, args)
+                return result_envelope(data=self._public(data, redact=True))
+            require("child_task_id" not in args, "USAGE")
+            if "task_id" in args:
+                require(task and self.allowed(principal, task["node_id"], task["repo"]), "NOT_FOUND")
             if operation in {"submit", "validate"}:
+                require("node" in args, "USAGE")
                 require(self.allowed(principal, args["node"], args["repo"]), "NOT_FOUND")
+            require(operation != "resolve", "TASK_CONTROL_UNSUPPORTED", args.get("task_id"))
+            if operation == "accept":
+                require(not ACCEPTANCE.keys() & args.keys(), "USAGE")
             if operation in self.mutations:
                 request = {k: v for k, v in args.items() if k != "request_id"}
                 replay = self.store.request(principal.name, operation, args["request_id"], request)
@@ -108,13 +107,18 @@ class ClusterService:
                 data = {**frozen["preview"], "valid": True, "node_id": args["node"], "cluster_id": self.config.cluster_id}
             else:
                 data = self._read(principal, operation, args, task)
-            require(len(canonical_json(public(data))) <= 8 * 1024 * 1024, "BODY_TOO_LARGE")
-            return result_envelope(data=public(data))
+            return result_envelope(data=self._public(data))
         except TaskError as exc:
             detail = str(exc) if exc.code == "MCP_REVIEWER_TIMEOUT_REQUIRED" else None
-            return result_envelope(error=TaskError(exc.code, detail=detail))
+            return result_envelope(error=TaskError(exc.code, task_id=exc.task_id, detail=detail))
         except Exception:
             return result_envelope(error=TaskError("INTERNAL_ERROR"))
+
+    def _public(self, data, *, redact=False):
+        data = public(data)
+        clean = joint_review.public(data, {}) if redact else data
+        require(len(canonical_json(clean)) <= 8 * 1024 * 1024, "BODY_TOO_LARGE")
+        return clean
 
     def _validate(self, args, origin):
         self.store.ready()  # DB unavailable: do not even request new node admission.
@@ -126,6 +130,8 @@ class ClusterService:
 
     def _summary(self, task):
         return {"task_id": task["task_id"], "cluster_id": self.config.cluster_id, "node_id": task["node_id"],
+                "role": "standalone", "backend": "cluster", "parent_task_id": None,
+                "execution_node_id": task["node_id"],
                 "repo": task["repo"], "base_commit": task["base_commit"], "spec_sha256": task["spec_sha256"],
                 "status": task["status"], "desired": task["desired"], "control_version": task["control_version"],
                 "lease": {"owner_id": task["owner_id"], "epoch": task["epoch"], "expires_at": task["lease_until"]},
@@ -141,14 +147,13 @@ class ClusterService:
         if operation == "nodes":
             return {"nodes": [{**row, "repositories": self.config.grants[principal.name][row["node_id"]]}
                               for row in self.store.nodes() if row["node_id"] in self.config.grants[principal.name]]}
-        if operation == "list":
-            rows = self.store.tasks(cursor=args.get("cursor", ""), limit=args.get("limit", 100))
-            selected = [t for t in rows if self.allowed(principal, t["node_id"], t["repo"])
-                        and ("node" not in args or t["node_id"] == args["node"])
-                        and ("repo" not in args or t["repo"] == args["repo"])]
-            # Cursor is the scanned boundary even when this principal sees no row in a page.
-            return {"tasks": [self._summary(t) for t in selected],
-                    "next_cursor": rows[-1]["task_id"] if len(rows) == args.get("limit", 100) else None}
+        if operation == "evidence":
+            section, options = evidence_operation(operation, args)
+            if section in {"manifest", "execution"}:
+                section = "status"
+                options = {**options, "check_history": args.get("check_history", False)}
+            require(section in {"status", "diff", "trace", "reviews"}, "TASK_CONTROL_UNSUPPORTED", task["task_id"])
+            return self._read(principal, section, options, task)
         if operation == "status":
             commands = self.store.command_history(task["task_id"], cursor=args.get("command_cursor", 0),
                                                   limit=args.get("command_limit", 20))

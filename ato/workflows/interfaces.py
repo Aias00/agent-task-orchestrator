@@ -1,167 +1,178 @@
-"""Shared CLI and authenticated REST/MCP workflow facade and discovery schema."""
-from __future__ import annotations
-
-from contextlib import ExitStack
-
-from ato import joint_review, product
-from ato.adapters.base import has_secret, secret_values
-from ato.spec import TaskError, canonical_json, require, result_envelope
-from ato.server.spec_schema import ALIAS, array, integer, schema, task_spec_schema, text
-from ato.workflows import daemon
-from ato.workflows.engine import Engine
-from ato.workflows.spec import digest, normalize
-
-WF = {"type": "string", "pattern": "^workflow-[0-9a-f]{32}$"}
-NODE = {"type": "string", "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,127}|__final__)$"}
-KEY = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
+"""Task projections and evidence for the internal DAG engine."""
+from ato import executor, joint_review, product
+from ato.projections import diff_metadata, inbox_row
+from ato.spec import TaskError, require, require_id
+from ato.workflows.spec import FINAL, digest
 
 
-def spec_schema():
-    task = task_spec_schema(mcp=True)["properties"]
-    child_id = text(128, pattern="^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
-    child = schema({"id": child_id, "depends_on": array(child_id, 64, uniqueItems=True),
-                    "worker_contract": task["worker_contract"], "reviewer": task["reviewer"],
-                    "backend": {"type": "string", "enum": ["local"], "default": "local"}},
-                   ("id", "depends_on", "worker_contract"))
-    return schema({"schema_version": {"type": "integer", "const": 1}, "repo": ALIAS,
-                   "base_ref": task["base_ref"], "parent": task["worker_contract"],
-                   "reviewer": task["reviewer"], "guardrails": task["guardrails"],
-                   "max_parallel": integer(1, 16), "nodes": array(child, 64, 1)},
-                  ("schema_version", "repo", "base_ref", "parent", "nodes", "max_parallel"))
+def select_child(parent, task_id=None):
+    if task_id is not None:
+        require_id(task_id, "task")
+        for name, node in parent["state"]["nodes"].items():
+            if node["task_id"] == task_id:
+                return name
+        raise TaskError("NOT_FOUND", parent["id"])
+    return FINAL
 
 
-def operations():
-    wf = {"workflow_id": WF}
-    mut = {**wf, "request_id": KEY}
-    desc = (" Frozen required-node DAG: 1..64 nodes, max_parallel 1..16, unique IDs, existing dependencies and no cycles; "
-            "all execution timeouts explicit, child authorization inherited verbatim and permissions bounded by parent. "
-            "Local backend only; remote is rejected, never silently substituted. Child completion is not parent acceptance.")
-    return {
-        "workflow_validate": ("control", schema({"repo": ALIAS, "spec": spec_schema()}, ("repo", "spec")), "Validate without launching workers." + desc),
-        "workflow_submit": ("control", schema({"repo": ALIAS, "spec": spec_schema(), "request_id": KEY}, ("repo", "spec", "request_id")), "Persist and start an asynchronous workflow." + desc),
-        "workflow_list": ("read", schema({"repo": ALIAS, "cursor": integer(0, 2**31), "limit": integer(1, 100)}), "List authorized workflows with offset pagination."),
-        "workflow_status": ("read", schema(wf, ("workflow_id",)), "Read persisted parent/child state, exact products and blocking reasons."),
-        "workflow_evidence": ("read", schema({**wf, "node_id": NODE,
-            "section": {"type": "string", "enum": ["manifest", "history", "spec", "execution", "diff", "reviews", "trace"]},
-            "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20), "group_id": integer(1, 2**63 - 1),
-            "member_id": NODE, "review_section": {"type": "string", "enum": list(joint_review.REVIEW_SECTIONS)}},
-            ("workflow_id", "node_id")), "Read one child or __final__ evidence; paginated review details retain complete findings."),
-        "workflow_stop": ("control", schema(mut, ("workflow_id", "request_id")), "Persist STOP before propagation; unknown cleanup is not stopped."),
-        "workflow_resume": ("control", schema({**mut, "node_id": NODE}, ("workflow_id", "request_id")), "Resume incomplete nodes under frozen timeouts. Explicitly selecting a passed/invalidated node rebuilds its subtree with new runs/worktrees and invalidates old approvals; at most 16 generations."),
-        "workflow_resolve": ("control", schema({**mut, "node_id": NODE, "commit": text(64, pattern="^[0-9a-f]{40}(?:[0-9a-f]{24})?$")},
-                                               ("workflow_id", "request_id", "node_id", "commit")), "Record an explicitly resolved merge commit in the retained integration worktree, then continue merging/checks."),
-        "workflow_accept": ("human", schema({**mut, "node_id": NODE,
-            "product_id": text(72, pattern="^product-[0-9a-f]{64}$"), "evidence": text(8192)},
-            ("workflow_id", "request_id", "node_id", "product_id", "evidence")), "Record human acceptance bound to an exact node product/run. Control credentials cannot approve."),
-    }
+def observed_status(node):
+    if (node.get("execution") or {}).get("state") == "unknown":
+        return "unknown"
+    return "blocked" if node.get("artifact_current") is False else node["state"]
 
 
-MUTATIONS = {"workflow_submit", "workflow_stop", "workflow_resume", "workflow_resolve", "workflow_accept"}
+def child_view(engine, parent, view, name):
+    node = view["nodes"][name]
+    dependencies = [{"task_id": view["nodes"][dep]["task_id"],
+                     "child_key": dep, "status": observed_status(view["nodes"][dep])}
+                    for dep in engine._dependencies(parent, name)]
+    spec = parent["spec"]
+    site = integration = "local"
+    if view["backend"] == "cluster":
+        from ato.cluster.workflow_store import placement
+        site = placement(parent, name)
+        integration = placement(parent, name, integration=True)
+    out = {k: v for k, v in node.items() if k not in {"manifest", "history", "state", "replace"}}
+    out.update(role="final_acceptance" if name == FINAL else "child", child_key=name,
+               parent_task_id=parent["id"], parent_status=view["status"], backend=view["backend"],
+               repo=spec.get("repo_alias", spec["repo_root"]), status=observed_status(node),
+               execution_node_id=site, integration_node_id=integration, dependencies=dependencies,
+               input_sha256=digest(node["manifest"]) if node.get("manifest") else None,
+               updated_at=parent["updated_at"])
+    if "blocked_by" in out:
+        out["blocked_by"] = [view["nodes"][dep]["task_id"] for dep in node["blocked_by"]]
+    observed = node.get("execution")
+    if observed and observed["state"] == "unknown":
+        out["error"] = observed.get("error")
+    elif node.get("artifact_current") is False:
+        out["error"] = "PRODUCT_CHANGED"
+    if out["status"] == "waiting_input":
+        out["next_step"] = f"Read the inbox for task {node['task_id']}; answer before resuming through parent task {parent['id']}."
+    elif out["status"] == "awaiting_acceptance":
+        out["next_step"] = f"Record acceptance for task {node['task_id']} using its product, run, generation and input digest."
+    elif out["status"] == "integration_conflict":
+        out["next_step"] = f"Record the resolved integration commit for task {node['task_id']} under parent task {parent['id']}."
+    elif out["status"] in {"blocked", "stopped", "invalidated"}:
+        out["next_step"] = f"Inspect evidence for task {node['task_id']} before resuming under parent task {parent['id']}."
+    return out
 
 
-def evidence(engine, workflow, args):
-    name = args["node_id"]
-    node = workflow["state"]["nodes"].get(name)
-    require(node is not None, "NOT_FOUND")
+def parent_view(engine, parent, view):
+    result = {k: v for k, v in view.items() if k not in {"nodes", "origin", "notification", "cluster_mirror"}}
+    result.update(task_id=parent["id"], parent_task_id=None, role="parent", repo=parent["spec"].get("repo_alias", view["repo"]),
+                  children=[child_view(engine, parent, view, name) for name in parent["spec"]["order"]],
+                  final_acceptance=child_view(engine, parent, view, FINAL))
+    if view["status"] == "waiting_input":
+        result["next_step"] = f"Inspect the inbox and children of task {parent['id']}."
+    for key in ("integration_node_id", "final_node_id"):
+        if key in parent["spec"]:
+            result[key] = parent["spec"][key]
+    return result
+
+
+def submission_receipt(engine, parent):
+    view = engine.view(parent)
+
+    def identity(name):
+        child = child_view(engine, parent, view, name)
+        fields = ("task_id", "role", "parent_task_id", "child_key", "execution_node_id")
+        return {key: child[key] for key in fields}
+
+    return {"task_id": parent["id"], "role": "parent", "backend": view["backend"],
+            "dispatch": "pending", "repo": parent["spec"].get("repo_alias", view["repo"]),
+            "base_commit": view["base_commit"], "spec_sha256": view["spec_sha256"],
+            "children": [identity(name) for name in parent["spec"]["order"]],
+            "final_acceptance": identity(FINAL)}
+
+
+def target(parent, operation, args):
+    """Resolve an addressed child or an explicit selector within this parent."""
+    child_id = args.get("child_task_id")
+    if args["task_id"] != parent["id"]:
+        require(child_id is None, "USAGE", parent["id"])
+        child_id = args["task_id"]
+    if operation == "stop":
+        require(child_id is None, "PARENT_TASK_CONTROL", parent["id"])
+    if operation == "resume":
+        require("timeout_seconds" not in args, "TASK_CONTROL_UNSUPPORTED", parent["id"])
+    if operation == "answer" and child_id is None:
+        raise TaskError("PARENT_TASK_CONTROL", parent["id"], "Select the task that owns the question.")
+    if operation in {"status", "resume", "inbox", "stop"} or (
+            operation == "evidence" and args.get("section", "manifest") == "manifest"):
+        if child_id is None:
+            return None
+    return select_child(parent, child_id)
+
+
+def manifest_evidence(engine, parent, name, args):
+    node = parent["state"]["nodes"][name]
     section = args.get("section", "manifest")
+    ids = {"task_id": node["task_id"], "parent_task_id": parent["id"], "child_key": name}
     if section == "manifest":
-        return {"workflow_id": workflow["id"], "node_id": name, **{k: v for k, v in node.items() if k != "history"}}
+        view = child_view(engine, parent, engine.view(parent), name)
+        manifest = node["manifest"]
+        result = {**view, "manifest": manifest}
+        integration = (manifest or {}).get("integration")
+        if integration and integration.get("id"):
+            result["integration_worktree_relative_to_ato_home"] = "v2/worktrees/" + integration["id"]
+        return result
     if section == "history":
         cursor, limit = args.get("cursor", 0), args.get("limit", 5)
-        require(type(cursor) is int and cursor >= 0 and type(limit) is int and 1 <= limit <= 20, "USAGE")
         rows = node["history"][cursor:cursor + limit]
-        return {"items": rows, "next_cursor": cursor + len(rows) if cursor + len(rows) < len(node["history"]) else None}
+        end = cursor + len(rows)
+        return {**ids, "items": rows, "next_cursor": end if end < len(node["history"]) else None}
     if section == "spec":
-        return {"workflow_sha256": workflow["spec_digest"], "spec": engine._definition(workflow, name)}
-    task = engine.tasks.get_task(node["task_id"])
-    require(task["repo_key"] == workflow["spec"]["repo_key"] and task["repo_root"] == workflow["spec"]["repo_root"], "NOT_FOUND")
-    if section == "diff":
-        return product.collect_diff(task, include_patch=True)
-    if section == "reviews":
-        opts = {k: args[k] for k in ("cursor", "limit", "group_id", "member_id") if k in args}
-        return joint_review.reviews(engine.tasks, task["id"], section=args.get("review_section", "groups"), **opts)
-    if section == "trace":
-        return {"events": engine.tasks.list_events(task["id"])}
-    if section == "execution":
-        result = engine.backend.evidence(task["id"])
-        result["run_history"] = result.get("run_history", [])[-20:]
-        return result
+        return {**ids, "spec_sha256": parent["spec_digest"], "spec": engine._definition(parent, name)}
     raise TaskError("USAGE")
 
 
-def summary(view):
-    # Dependency manifests may be large; evidence reads retrieve one node at a time.
-    return {**{k: v for k, v in view.items() if k != "origin"}, "nodes": {name: {k: v for k, v in node.items() if k not in {"manifest", "history"}}
-                               for name, node in view["nodes"].items()}}
+def execution_evidence(engine, parent, name, operation, args):
+    node = parent["state"]["nodes"][name]
+    task_id = node["task_id"]
+    if not node.get("manifest"):
+        if operation == "inbox":
+            return {"requests": [], "count": 0}
+        raise TaskError("NOT_FOUND", parent["id"])
+    report = engine.backend.query(parent, name)
+    if operation == "inbox" and report["state"] in {"absent", "prepared"}:
+        return {"requests": [], "count": 0}
+    require(report["state"] not in {"absent", "prepared"}, "NOT_FOUND", parent["id"])
+    task = engine.tasks.get_task(task_id)
+    require(task["repo_key"] == parent["spec"]["repo_key"] and task["repo_root"] == parent["spec"]["repo_root"],
+            "BINDING_CHANGED", parent["id"])
+    ids = {"task_id": task_id, "parent_task_id": parent["id"], "child_key": name}
+    if operation == "diff":
+        return {**diff_metadata(task), **ids, **product.collect_diff(task, include_patch=not args.get("stat", False))}
+    if operation == "reviews":
+        opts = {k: args[k] for k in ("cursor", "limit", "group_id", "member_id", "review_id", "section") if k in args}
+        return {**joint_review.reviews(engine.tasks, task_id, **opts), **ids}
+    if operation == "trace":
+        return {**ids, "events": engine.tasks.list_events(task_id)}
+    if operation == "inbox":
+        rows = engine.tasks.list_questions(task_id, state="open")
+        items = [{**inbox_row(row, task_id=task_id), **ids, "run_id": report.get("run_id")}
+                 for row in rows]
+        return {"requests": items, "count": len(items)}
+    if operation == "execution":
+        result = executor.task_status_view(engine.tasks, task_id, include_check_history=args.get("check_history", False))
+        result["run_history"] = result.get("run_history", [])[-20:]
+        if result.get("next_step"):
+            result["next_step"] = f"Inspect task {task_id} and use parent task {parent['id']} for orchestration controls."
+        if isinstance(result.get("repeated_worker_timeout"), dict):
+            result["repeated_worker_timeout"].pop("next_step", None)
+        return {**result, **ids}
+    raise TaskError("USAGE")
 
 
-def authorized(service, principal, workflow):
-    alias = service._alias(principal, workflow["spec"])
-    require(alias is not None, "NOT_FOUND")
-    service._repo(principal, alias)
-    # Human credentials are a separate, repo-scoped authority, never the controller credential.
-    require(workflow["owner"] == principal.name or "human" in principal.scopes, "NOT_FOUND")
-    return alias
-
-
-def call(service, tasks, principal, operation, args, origin):
-    engine = Engine(tasks, child_env=service.config.worker_environment())
-    repo = service._repo(principal, args["repo"]) if "repo" in args else None
-    workflow = engine.store.get(args["workflow_id"]) if "workflow_id" in args else None
-    alias = authorized(service, principal, workflow) if workflow else args.get("repo")
-    if operation in {"workflow_validate", "workflow_submit"}:
-        require(not has_secret(args["spec"], secret_values()), "INVALID_SPEC")
-    if operation == "workflow_validate":
-        doc = normalize(repo.root, args["spec"], alias=alias)
-        result = {"valid": True, "spec_sha256": digest(doc), "repo": alias, "order": doc["order"],
-                  "max_parallel": doc["max_parallel"], "base_commit": doc["base_commit"], "backend": "local"}
-    elif operation == "workflow_list":
-        cursor, limit = args.get("cursor", 0), args.get("limit", 20)
-        rows = engine.store.list(limit=limit, offset=cursor)
-        items = []
-        for row in rows:
-            try:
-                selected_alias = authorized(service, principal, row)
-            except TaskError:
-                continue
-            if repo and row["spec"]["repo_key"] != repo.key:
-                continue
-            items.append({"workflow_id": row["id"], "repo": selected_alias, "status": engine.view(row)["status"],
-                          "updated_at": row["updated_at"]})
-        result = {"workflows": items, "next_cursor": cursor + len(rows) if len(rows) == limit else None}
-    elif operation == "workflow_status":
-        result = summary(engine.status(workflow["id"]))
-    elif operation == "workflow_evidence":
-        result = evidence(engine, workflow, args)
-    elif operation == "workflow_submit":
-        # The workflow journal itself owns submit idempotency, including the crash-before-driver-start window.
-        result = engine.submit(repo.root, args["spec"], key=args["request_id"], owner=principal.name,
-                               alias=alias, origin=(origin, None))
-        daemon.start(tasks, child_env=service.config.worker_environment())
-        result = summary(result)
-    else:
-        identity = workflow["id"]
-        command = operation.removeprefix("workflow_")
-        arguments = {k: v for k, v in args.items() if k not in {"request_id", "workflow_id"}}
-        if command == "accept":
-            arguments["actor"] = principal.name
-        with ExitStack() as held:
-            def prepare():
-                nonlocal apply
-                apply = held.enter_context(engine.prepare_control(identity, command, **arguments))
-
-            def effect():
-                apply()
-                held.close()
-                view = engine.status(identity)
-                daemon.start(tasks, child_env=service.config.worker_environment())
-                return result_envelope(data=joint_review.public({**summary(view), "repo": alias}, workflow["spec"]))
-
-            apply = None
-            return service.journal.perform(principal.name, args["request_id"], operation,
-                {k: v for k, v in args.items() if k != "request_id"}, None, effect, prepare=prepare)
-    result = joint_review.public(result, workflow["spec"] if workflow else {})
-    if isinstance(result, dict) and "repo" in result:
-        result["repo"] = alias
-    require(len(canonical_json(result)) <= 4 * 1024 * 1024, "BODY_TOO_LARGE")
-    return result_envelope(data=result)
+def evidence_operation(operation, args):
+    if operation != "evidence":
+        return operation, args
+    selected = args.get("section", "manifest")
+    if selected in {"diff", "reviews", "trace", "execution"}:
+        fields = {"diff": {"stat"}, "reviews": {"cursor", "limit", "group_id", "member_id", "review_id"},
+                  "trace": set(), "execution": {"check_history"}}
+        options = {k: args[k] for k in {"task_id", *fields[selected]} if k in args}
+        if selected == "reviews" and "review_section" in args:
+            options["section"] = args["review_section"]
+        return selected, options
+    return selected, args

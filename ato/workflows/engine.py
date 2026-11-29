@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 import time
 
-from ato import config, worktree
+from ato import config, inbox, worktree
 from ato.spec import TaskError, canonical_json, normalize_repository, require, sha256_bytes
 from ato.workflows.backend import LocalBackend
 from ato.workflows import products
@@ -23,16 +23,26 @@ class Engine:
         self.store = store or WorkflowStore(tasks.db_file)
         self.backend = backend or LocalBackend(tasks, self.store, child_env=child_env)
 
-    def submit(self, repo, raw, *, key, owner="local", alias=None, origin=None):
+    @staticmethod
+    def submission_digest(bound, raw, spec_directory):
+        return digest({"repo": bound.root, "repo_key": bound.key, "spec": raw,
+                       "spec_directory": str(spec_directory) if spec_directory else None})
+
+    def prepare_submission(self, repo, raw, *, key, owner, alias=None, spec_directory=None):
         require(isinstance(key, str) and 1 <= len(key) <= 128, "USAGE")
         bound = normalize_repository(repo)
-        request_digest = digest({"repo": bound.root, "repo_key": bound.key, "spec": raw})
+        request_digest = self.submission_digest(bound, raw, spec_directory)
         previous = self.store.find(owner, key, request_digest)
         if previous:
-            return self.view(previous)
-        doc = normalize(repo, raw, alias=alias)
-        row = self.store.create(doc, owner=owner, key=key, request_digest=request_digest,
-                                origin=origin or config.detect_submission_origin())
+            return previous, None, request_digest
+        self.store.check_admission()
+        return None, normalize(repo, raw, alias=alias, spec_directory=spec_directory), request_digest
+
+    def submit(self, repo, raw, *, key, owner="local", alias=None, origin=None, spec_directory=None):
+        previous, doc, request_digest = self.prepare_submission(
+            repo, raw, key=key, owner=owner, alias=alias, spec_directory=spec_directory)
+        row = previous or self.store.create(doc, owner=owner, key=key, request_digest=request_digest,
+                                           origin=origin or config.detect_submission_origin())
         return self.view(row)
 
     def view(self, workflow):
@@ -41,30 +51,33 @@ class Engine:
             state["status"] = "completed"
         if workflow["stop_requested"]:
             state["status"] = "stopping" if any(n["state"] in CAPACITY | {"resetting"} for n in state["nodes"].values()) else "stopped"
-        return {"workflow_id": workflow["id"], "repo": workflow["spec"]["repo_root"],
+        return {"task_id": workflow["id"], "repo": workflow["spec"]["repo_root"],
                 "schema_version": 1, "spec_sha256": workflow["spec_digest"],
                 "base_commit": workflow["spec"]["base_commit"], "max_parallel": workflow["spec"]["max_parallel"],
                 "stop_requested": workflow["stop_requested"], "updated_at": workflow["updated_at"], **state}
 
-    def status(self, identity):
+    def status(self, identity, *, name=None):
         workflow = self.store.get(identity)
         view = self.view(workflow)
         view["persisted_status"] = view["status"]
-        for name, node in view["nodes"].items():
+        for child, node in view["nodes"].items():
+            if name is not None and child != name:
+                continue
             if not (node.get("manifest") or {}).get("base_commit"):
                 continue
             try:
-                observed = self.backend.query(workflow, name)
+                observed = self.backend.query(workflow, child)
             except TaskError as exc:
                 observed = {"state": "unknown", "error": exc.code}
             node["execution"] = observed
-            if node["state"] in {"passed", "awaiting_acceptance"} and (
+            if observed["state"] == "unknown":
+                if view["status"] in {"running", "completed", "waiting_input"}:
+                    view.update(status="reconciling", reason="EXECUTION_UNKNOWN", product=None)
+            elif node["state"] in {"passed", "awaiting_acceptance"} and (
                     observed["state"] != "verified" or observed.get("product_id") != (node["artifact"] or {}).get("product_id")
                     or observed.get("run_id") != (node["artifact"] or {}).get("run_id")):
                 node["artifact_current"] = False
                 view.update(status="blocked", reason="PRODUCT_CHANGED", product=None)
-            elif observed["state"] == "unknown" and view["status"] in {"running", "completed"}:
-                view.update(status="reconciling", reason="EXECUTION_UNKNOWN")
         return view
 
     def _definition(self, workflow, name):
@@ -79,7 +92,7 @@ class Engine:
 
     def _manifest(self, workflow, name):
         nodes = workflow["state"]["nodes"]
-        return {"workflow_sha256": workflow["spec_digest"], "initial_base": workflow["spec"]["base_commit"],
+        return {"parent_spec_sha256": workflow["spec_digest"], "initial_base": workflow["spec"]["base_commit"],
                 "dependencies": [{"node": dep, **nodes[dep]["artifact"]}
                                  for dep in self._dependencies(workflow, name)]}
 
@@ -90,6 +103,11 @@ class Engine:
         if not (node.get("manifest") or {}).get("base_commit"):
             if node["state"] in {"launching", "running"}:
                 node.update(state="unknown", error="STATE_CORRUPT")
+            elif (node["state"] == "unknown" and node.get("manifest") and not node["run_id"]
+                  and node["error"] != "STATE_CORRUPT"):
+                # A worker cannot start before its integrated base is persisted.
+                # Retry the same retained integration input after an uncertain reply.
+                node.update(state="preparing", error=None)
             return
         if report is None:
             report = self.backend.query(workflow, name)
@@ -132,7 +150,9 @@ class Engine:
                 return report
             manuals = [c["id"] for c in self._definition(workflow, name)["worker_contract"]["acceptance"] if c["kind"] == "manual"]
             receipt = node.get("acceptance") or {}
-            accepted = receipt.get("product_id") == node["artifact"]["product_id"] and receipt.get("run_id") == node["run_id"]
+            accepted = (receipt.get("product_id") == node["artifact"]["product_id"] and receipt.get("run_id") == node["run_id"]
+                        and receipt.get("generation") == node["generation"]
+                        and receipt.get("input_sha256") == digest(node["manifest"]))
             node.update(state="passed" if not manuals or accepted else "awaiting_acceptance", error=None,
                         manual_criteria=manuals)
         elif node["artifact"] is not None:
@@ -175,7 +195,7 @@ class Engine:
     def _reset_subtree(self, workflow, name):
         names = self._descendants(workflow, name)
         require(all(workflow["state"]["nodes"][child]["generation"] < 16 for child in names), "NOT_RESUMABLE",
-                detail="Workflow generation limit reached; submit a new explicit workflow.")
+                detail="Task generation limit reached. Submit a new parent task.")
         for child in names:
             node = workflow["state"]["nodes"][child]
             previous = {key: deepcopy(node.get(key)) for key in
@@ -345,10 +365,10 @@ class Engine:
                 origin_kind, target = state["origin"]
                 final = self.tasks.get_task(nodes[FINAL]["task_id"])
                 notice = self.tasks.enqueue_notification(
-                    dedupe_key="workflow-completed:" + workflow["id"] + ":" + nodes[FINAL]["artifact"]["commit"],
-                    task_id=final["id"], kind="workflow_completion",
+                    dedupe_key="task-completed:" + workflow["id"] + ":" + nodes[FINAL]["artifact"]["commit"],
+                    task_id=final["id"], kind="parent_task_completion",
                     target_session=target,
-                    body=f"ATO workflow {workflow['id']} 已通过最终验收。产物 {nodes[FINAL]['artifact']['commit']}",
+                    body=f"ATO 父任务 {workflow['id']} 已通过最终验收。产物 {nodes[FINAL]['artifact']['commit']}",
                     initial_state="pending" if origin_kind == "codex" and target else "unsupported")
                 state.update(notification=notice["id"], status="completed")
         elif any(n["state"] in CAPACITY for n in nodes.values()):
@@ -461,19 +481,24 @@ class Engine:
                     node.update(state="retry_pending", resume_from=report.get("run_id"), error=None)
         workflow["state"].update(status="queued", reason=None)
 
-    def _plan_accept(self, workflow, staged_artifacts, node_id, product_id, evidence, actor):
+    def _plan_accept(self, workflow, staged_artifacts, node_id, product_id, evidence, actor,
+                     run_id, generation, input_sha256):
         require(isinstance(evidence, str) and bool(evidence.strip()) and "\x00" not in evidence
                 and len(evidence.encode()) <= 8192, "INVALID_EVIDENCE")
         require(not workflow["stop_requested"], "STOPPED")
         node = workflow["state"]["nodes"].get(node_id)
         require(node is not None, "NOT_FOUND")
+        require(node["generation"] == generation and node["run_id"] == run_id
+                and node["manifest"] is not None and digest(node["manifest"]) == input_sha256,
+                "PRODUCT_CHANGED", workflow["id"])
         report = self._reconcile(workflow, node_id, staged_artifacts=staged_artifacts)
         if report and report["state"] == "verified" and node["state"] == "blocked":
             raise TaskError(node["error"])
         require(report and report["state"] == "verified" and report["product_id"] == product_id
                 and node["state"] in {"awaiting_acceptance", "passed"} and node["artifact"]
-                and node["artifact"]["product_id"] == product_id, "PRODUCT_CHANGED")
+                and node["artifact"]["product_id"] == product_id and report["run_id"] == run_id, "PRODUCT_CHANGED")
         receipt = {"actor": actor, "product_id": product_id, "run_id": node["run_id"],
+                   "generation": generation, "input_sha256": input_sha256,
                    "evidence_sha256": sha256_bytes(evidence.encode()), "recorded_at": time.time()}
         prior = node.get("acceptance")
         require(prior is None or prior["evidence_sha256"] == receipt["evidence_sha256"], "DECISION_CONFLICT")
@@ -482,6 +507,7 @@ class Engine:
         node.update(acceptance=prior or receipt, state="passed")
 
     def _plan_resolve(self, workflow, node_id, commit):
+        require(not workflow["stop_requested"], "STOPPED", workflow["id"])
         node = workflow["state"]["nodes"].get(node_id)
         require(node is not None, "NOT_FOUND")
         require(node["state"] == "integration_conflict", "NOT_RESUMABLE")
@@ -500,6 +526,25 @@ class Engine:
         node.update(state="pending", error=None)
         workflow["state"].update(status="queued", reason=None)
 
+    def validate_answer(self, workflow, name, question_id, answer):
+        node = workflow["state"]["nodes"][name]
+        require(node["state"] in {"waiting_input", "stopped"}
+                and node["run_id"] and node["manifest"], "STALE_REQUEST", workflow["id"])
+        report = self.backend.query(workflow, name)
+        require(report.get("run_id") == node["run_id"] and report["state"] in {"waiting_input", "stopped"},
+                "STALE_REQUEST", workflow["id"])
+        question = self.tasks.get_question(question_id)
+        run = self.tasks.get_run(node["run_id"])
+        require(question["task_id"] == node["task_id"] and question["created_at"] >= run["created_at"]
+                and question["state"] in {"open", "answered"}, "NOT_FOUND", workflow["id"])
+        require(isinstance(answer, str) and answer.strip() and len(answer.encode()) <= 8192
+                and "\x00" not in answer, "USAGE", workflow["id"])
+        require(question["state"] == "open" or question["answer"] == answer, "DECISION_CONFLICT", workflow["id"])
+
+    def record_answer(self, workflow, name, question_id, answer):
+        self.validate_answer(workflow, name, question_id, answer)
+        return inbox.record_answer(self.tasks, question_id, answer)
+
     @contextmanager
     def prepare_control(self, identity, operation, **arguments):
         """Validate under the lease. Publish the staged transaction only after journal admission."""
@@ -510,6 +555,13 @@ class Engine:
         with self.store.lease(identity, timeout=CONTROL_TIMEOUT):
             workflow = self.store.get(identity)
             staged_artifacts = []
+            if operation == "answer":
+                with self.store.tx() as con:
+                    row = con.execute("SELECT control_epoch FROM workflows WHERE id=?", (identity,)).fetchone()
+                    require(row["control_epoch"] == workflow["control_epoch"], "STALE_REQUEST", identity)
+                    self.validate_answer(workflow, arguments["node_id"], arguments["question_id"], arguments["answer"])
+                    yield lambda: inbox.record_answer(self.tasks, arguments["question_id"], arguments["answer"])
+                return
             if operation == "resume":
                 self._plan_resume(workflow, staged_artifacts, **arguments)
             elif operation == "accept":
@@ -523,7 +575,7 @@ class Engine:
                 con.execute("BEGIN IMMEDIATE")
                 if operation == "resume":
                     self.store.stop(identity, False, expected_epoch=workflow["control_epoch"], connection=con)
-                elif operation == "accept":
+                elif operation in {"accept", "resolve"}:
                     require(not self.store.is_stop_requested(identity, connection=con), "STOPPED")
                 self.store.save(workflow, connection=con)
 
@@ -545,8 +597,8 @@ class Engine:
     def resume(self, identity, *, node_id=None):
         return self._control(identity, "resume", node_id=node_id)
 
-    def accept(self, identity, *, node_id, product_id, evidence, actor):
-        return self._control(identity, "accept", node_id=node_id, product_id=product_id, evidence=evidence, actor=actor)
+    def accept(self, identity, **arguments):
+        return self._control(identity, "accept", **arguments)
 
     def resolve(self, identity, *, node_id, commit):
         return self._control(identity, "resolve", node_id=node_id, commit=commit)

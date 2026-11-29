@@ -1,48 +1,105 @@
 # Parent and child tasks
 
-A task has a role of `standalone`, `parent`, `child` or `final_acceptance`. Submit
-a parent once with `children` in its spec. Dependencies in the spec name sibling
-`child_key` values. Status resolves those keys to concrete task IDs and states.
-A cluster spec adds `execution_node_id` per child and explicit
-`integration_node_id` and `final_node_id`. The parent contract constrains all
-children and supplies the final checks and reviewer. There is no parent worker.
-The final acceptance task has its own task and run IDs.
+Submit one task for the overall objective. When its spec includes `children`,
+ATO records a parent task and schedules the submitted child dependency graph.
+Each child gets its own worker, worktree, checks and configured review. The
+parent's `worker_contract` defines the shared constraints and final checks.
+ATO runs final acceptance in a separate task on the integrated product without
+starting a generating worker for either the parent or the final verifier.
 
-## Identity and authority
+## Submit and validate
 
-Identity mapping version 1 is a reversible encoding of the immutable UUIDv4
-journal key. The UUID version nibble becomes 8 for a local parent, 9 for a
-cluster parent. The other 124 bits remain unchanged. The original journal key
-and durable backend binding are the source of truth. New records also record
-the mapping version. Historical records have version 1 by definition. This
-encoding is disjoint from generated standalone IDs (UUIDv4) and existing child
-IDs (UUIDv5). A conflicting imported task, membership, or invalid journal key
-fails closed. Child, run, product, approval and generation identities remain
-exactly as recorded. Resolving an ID never writes an alias row or starts a driver.
+Use `ato run` and `ato project validate` with a JSON file. For inline calls use
+`ato_submit` or `POST /api/v1/tasks` and `ato_validate` or `POST /api/v1/validate`.
+Select an authorized repository alias for inline calls and use that alias in
+both `repo` fields. A standalone task uses the existing single-worker spec.
 
-Each backend owns its identity resolution and list. A controller uses the
-configured cluster authority and routes child evidence to the frozen placement.
-A local node mirror is a cache for worker startup and STOP, and directs public
-controls to the cluster. Cluster calls never use the controller's local store.
-Access to a parent and its children requires the same owner/repo checks and
-explicit human scope for answers and acceptance.
+- A parent specifies `schema_version: 1`, `repo`, `base_ref`,
+  `worker_contract`, `children` and `max_parallel`. It can also specify
+  `reviewer` and `guardrails`.
+- Give each of the 1–64 children a unique `child_key`, lists of sibling keys in
+  `depends_on`, a `worker_contract`, and optionally a `reviewer`. The graph
+  must be acyclic. `max_parallel` is an integer from 1 through 16.
+- Set `timeout_seconds` explicitly on the parent and all child contracts
+  (5–7200 seconds), and on each configured reviewer or panel member (5–3600).
+  The parent timeout bounds each final command check. A reviewer uses its own
+  deadline. The DAG has no shared wall-clock deadline.
+- Child authorization text equals the parent's. The parent objective and scope
+  are included in each child contract. Children inherit bounded sandbox and
+  network permissions. Parent and child specs reject extra writable roots.
+- Cluster submissions require a full fixed commit present at every named
+  node, `execution_node_id` on every child, and explicit `integration_node_id`
+  and `final_node_id` on the parent. Submit these to the configured cluster
+  service. The outer `node` argument is for standalone cluster tasks.
 
-## Public operations
+From the source checkout, the local [example](../examples/parent-task.json)
+runs three independent branches and then a join. Commands for a configured
+cluster use the [two-device example](../examples/cluster/parent-task-two-devices.json),
+where the cluster alias and fixed base must match the operator's repositories.
 
-The ordinary task commands, REST task routes and MCP tools accept parent and
-child IDs. STOP targets the parent. Resume can target the parent or explicitly
-select a child, which can invalidate descendants and final acceptance. Evidence,
-manual acceptance, answers and conflict resolution take a child ID directly
-or a parent ID with `child_task_id`. Acceptance binds the current product, run,
-generation and input hash. A submitted parent, an individual passed child and
-an acknowledged command are separate from final acceptance.
+```sh
+ato project validate --repo . --spec examples/parent-task.json
+ato run --repo . --spec examples/parent-task.json --request-id "$PARENT_SUBMIT_KEY"
 
-Task lists return each public task once. `parent_task_id` selects one parent's
-children, including its final acceptance task, and pagination applies after
-authorization and filtering. Read-only status and evidence preserve unknown
-execution instead of asserting liveness from a command receipt.
+ato cluster validate --config "$CLUSTER_CONFIG" --repo application --spec examples/cluster/parent-task-two-devices.json
+ato cluster submit --config "$CLUSTER_CONFIG" --repo application --spec examples/cluster/parent-task-two-devices.json --request-id "$PARENT_SUBMIT_KEY"
+```
 
-The legacy request spec and commands are adapters to the same journal. New
-specs translate to the historical canonical input before submit digesting. Public
-controls use the same internal target and operation for replay. Legacy discovery
-is available in the compatibility documentation.
+Use a fresh request key for a new action. Persist the key and exact arguments
+before dispatch. Replay uses the same principal and persistent authority.
+Local authenticated REST and MCP share an owner and journal. Local CLI keys are
+scoped to the host operator. Cluster CLI, REST and MCP share the PostgreSQL
+authority when using the same principal. A submission only admits the task.
+
+## Observe and control
+
+All roles use `task-*` IDs. List pages contain standalone, parent, child and
+final acceptance roles. `parent_task_id` lists the children and final verifier
+of one parent. Cursor pagination uses ascending task IDs after authorization
+and filtering. Use the returned cursor with the same filters.
+
+| Operation | Parent ID | Child or final ID |
+| --- | --- | --- |
+| Status | Summary, children, final acceptance and current product | Execution, dependency task IDs and statuses, generation, input digest and parent ID |
+| Inbox | Open questions across the parent and its children | Questions for the selected execution |
+| Evidence | Overall summary by default. Select a child or an evidence section | Manifest, history, frozen spec, execution, diff, reviews or trace |
+| Diff, reviews, trace | Final verifier by default | Evidence from the selected child |
+| STOP | Records STOP and propagates to active children | Rejected with the parent ID |
+| Resume | Reconciles eligible work. A child selector can request a subtree rebuild | Routes a selected resume through the parent |
+| Answer | Select the child that owns the question | Records a current question's answer without resuming |
+| Accept | Final verifier by default | Records explicit human acceptance for the selected product |
+| Resolve | Final verifier by default | Records the resolved commit at the selected integration site |
+
+Commands that offer a selector accept `--child-task-id` or `child_task_id` with
+the parent ID. Direct child IDs need no selector. The cluster routes execution
+evidence to the frozen execution node. Local child projections identify the execution node as `local`. The retained conflict manifest identifies
+the integration node and worktree. Resolve requires a clean committed result
+that contains the previous head, incoming dependency and original base.
+
+```sh
+ato list --parent-task-id "$PARENT_ID"
+ato status "$PARENT_ID" --check-history
+ato project evidence "$CHILD_ID" --section manifest
+ato inbox --task-id "$PARENT_ID"
+ato answer "$QUESTION_ID" --task-id "$CHILD_ID" --answer "$HUMAN_ANSWER"
+ato resume "$PARENT_ID" --child-task-id "$CHILD_ID"
+ato resolve "$CHILD_ID" --commit "$RESOLVED_COMMIT"
+ato accept "$FINAL_ID" --product-id "$PRODUCT_ID" --run-id "$RUN_ID" \
+  --generation "$GENERATION" --input-sha256 "$INPUT_SHA256" --evidence "$EVIDENCE_FILE"
+```
+
+REST and MCP acceptance take the evidence text inline and require human
+authority. The cluster CLI takes inline `--evidence`. The receipt binds the
+current product, run, generation and input digest. Answering a question leaves
+STOP in place. Unknown execution retains its blocking state and capacity until
+reconciled. A child rebuild retains old evidence, invalidates affected
+approvals and re-verifies downstream inputs and the final product.
+
+The parent reaches `completed` after every required child and the final
+verifier pass for the current products. Use the final verifier's status and
+evidence to inspect independent checks, review and any human acceptance.
+Parent completion notices from supported local Codex origins use the existing
+outbox and are deduplicated by parent and integrated commit.
+
+See the [implementation report](parent-child-tasks-implementation.md) for the
+breaking API change, upgrade procedure and verification status.

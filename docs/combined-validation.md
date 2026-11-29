@@ -1,5 +1,7 @@
 # 分布式主控与多 worker 合并验证
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。
 
 2026-11-28，用户授权「合并到 main 然后一起测试」后，将分布式实现 `88f727b` 和本机多 worker 实现 `c79db35` 合并到 main，合并提交 `3f71815`。原任务的冻结验收记录未改写，本记录是后续独立验证。

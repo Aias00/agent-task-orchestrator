@@ -264,12 +264,6 @@ class Store:
         self.db_file = Path(db_file) if db_file is not None else config.db_path()
         self._init_schema()
 
-    @classmethod
-    def open_existing(cls, db_file=None):
-        store = cls.__new__(cls)
-        store.db_file = (Path(db_file) if db_file is not None else config.db_path()).absolute()
-        return store
-
     def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
         if not readonly:
             config.ensure_private_dir(self.db_file.parent)
@@ -1194,6 +1188,13 @@ class Store:
                 ).fetchall()
                 return [dict(r) for r in rows]
         return _retry(op)
+
+    def claim_notification_delivery(self, notice_id: str) -> bool:
+        # Unknown delivery is retained as evidence and is never retried automatically.
+        with self.tx() as con:
+            cursor = con.execute("""UPDATE notifications SET state='unknown', error='DELIVERY_UNCONFIRMED',
+                updated_at=? WHERE id=? AND state='pending'""", (time.time(), notice_id))
+            return cursor.rowcount == 1
 
     def update_notification(self, notice_id: str, *, state: str, receipt_id: str | None = None,
                             error: str | None = None) -> None:

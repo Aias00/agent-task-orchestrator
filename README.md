@@ -175,14 +175,15 @@ ato system status
 - [MCP controller migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
 - [Agent Skill](skills/ato/SKILL.md) — MCP-first controller instructions and authorized CLI fallback
 
-### Multi-worker DAGs
+### Parent and child tasks
 
-`ato workflow` coordinates frozen parent/child DAGs with bounded local parallelism,
-independent worktrees, exact dependency products, retained merge conflicts and
-final checks/review/manual acceptance. CLI, REST and MCP use the same workflow
-engine. See the [implementation and command reference](docs/multi-worker-implementation.md)
-and [three-branch join example](examples/workflow-spec.json).
-The [combined validation report](docs/combined-validation.md) records isolated
-local workflow and transport coverage of the merged implementation; it is not
-validation of later changes. The [code slimming changes](docs/code-slimming.md)
-remain untested. Remote workflow backends are not connected.
+Submit a task with `children` to run a bounded dependency graph in isolated
+worktrees. The parent owns the overall objective and final acceptance. The same
+CLI, REST and MCP task operations submit and inspect standalone tasks, parents
+and children. In a cluster, assign each child, integration and final acceptance
+to configured nodes.
+
+See the [task contract](docs/parent-child-tasks.md), [local example](examples/parent-task.json)
+and [two-node example](examples/cluster/parent-task-two-devices.json).
+The [implementation report](docs/parent-child-tasks-implementation.md) records
+the breaking API change, upgrade boundary and pending runtime verification.

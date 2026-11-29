@@ -11,50 +11,71 @@ from ato.projections import diff_metadata, inbox_row, task_summary
 from ato.store import Store
 from ato.server.config import Principal, ServerConfig
 from ato.server.idempotency import Journal
-from ato.server.spec_schema import ALIAS, integer, require_mcp_timeouts, schema, task_spec_schema
+from ato.server.spec_schema import ALIAS, integer, require_mcp_timeouts, schema, text
+from ato.task_contract import is_parent_spec, submission_schema
+from ato.workflows import local_tasks
 
 
 TEXT = {"type": "string", "minLength": 1}
 TASK = {"type": "string", "pattern": "^task-[0-9a-f]{32}$"}
 KEY = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
-SPEC = schema({"repo": TEXT, "spec": task_spec_schema(mcp=False)}, ("repo", "spec"))
+CURSOR = {"type": "string", "pattern": TASK["pattern"], "maxLength": 37}
+CHILD = {"child_task_id": TASK}
+RANGE = {"cursor": integer(0, 2**63 - 1), "limit": integer(1, 100)}
+ACCEPTANCE = {"product_id": text(72, pattern="^product-[0-9a-f]{64}$"),
+              "run_id": text(36, pattern="^run-[0-9a-f]{32}$"), "generation": integer(0, 16),
+              "input_sha256": text(64, pattern="^[0-9a-f]{64}$")}
+SPEC = schema({"repo": TEXT, "spec": submission_schema(mcp=False)}, ("repo", "spec"))
 OPERATIONS = {
     "repositories": ("read", schema(), "List repository aliases available to this principal."),
     "validate": ("control", SPEC, "Validate an inline spec naming an allowed repository alias."),
     "submit": ("control", schema({**SPEC["properties"], "request_id": KEY}, ("repo", "spec", "request_id")),
                "Submit asynchronously. Poll status; submission is not completion. Trusted controllers only."),
-    "list": ("read", schema({"repo": TEXT}), "List tasks within the caller's allowed repositories."),
-    "status": ("read", schema({"task_id": TASK, "check_history": {"type": "boolean"}}, ("task_id",)),
+    "list": ("read", schema({"repo": TEXT, "parent_task_id": TASK, "cursor": CURSOR, "limit": integer(1, 100)}),
+             "List authorized standalone tasks, parents and children. Filter children by parent_task_id."),
+    "status": ("read", schema({"task_id": TASK, **CHILD, "check_history": {"type": "boolean"}}, ("task_id",)),
                "Read current task, run, check, reviewer and STOP facts."),
-    "diff": ("read", schema({"task_id": TASK, "stat": {"type": "boolean"}}, ("task_id",)), "Read bounded task changes."),
-    "reviews": ("read", schema({"task_id": TASK, "group_id": integer(1, 2**63 - 1),
+    "diff": ("read", schema({"task_id": TASK, **CHILD, "stat": {"type": "boolean"}}, ("task_id",)), "Read bounded task changes."),
+    "reviews": ("read", schema({"task_id": TASK, **CHILD, "group_id": integer(1, 2**63 - 1),
                                 "review_id": integer(1, 2**63 - 1),
                                 "member_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"},
                                 "section": {"type": "string", "enum": list(joint_review.REVIEW_SECTIONS)},
                                 "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20)}, ("task_id",)),
                 "Read paginated review history. Cross-review groups support responses and per-member revised_findings, revised_checked_items and revised_residual_risks."),
-    "trace": ("read", schema({"task_id": TASK}, ("task_id",)), "Read the bounded task event timeline."),
+    "trace": ("read", schema({"task_id": TASK, **CHILD}, ("task_id",)), "Read the bounded task event timeline."),
     "stop": ("control", schema({"task_id": TASK, "request_id": KEY}, ("task_id", "request_id")), "Request durable STOP."),
-    "resume": ("control", schema({"task_id": TASK, "request_id": KEY,
+    "resume": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY,
                                  "timeout_seconds": integer(MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS)},
                                 ("task_id", "request_id")), "Resume an eligible task asynchronously."),
-    "inbox": ("read", schema({"task_id": TASK}, ("task_id",)), "Read open human questions for one allowed task."),
-    "answer": ("human", schema({"task_id": TASK, "question_id": {"type": "string", "pattern": "^request-[0-9a-f]{32}$"},
+    "inbox": ("read", schema({"task_id": TASK, **CHILD, **RANGE}, ("task_id",)), "Read open human questions for one allowed task."),
+    "answer": ("human", schema({"task_id": TASK, **CHILD, "question_id": {"type": "string", "pattern": "^request-[0-9a-f]{32}$"},
                                 "answer": {"type": "string", "minLength": 1, "maxLength": 8192}, "request_id": KEY},
                                ("task_id", "question_id", "answer", "request_id")),
                "Record an explicit human answer. Requires separate human authority; does not resume or accept."),
+    "accept": ("human", schema({"task_id": TASK, **CHILD, "request_id": KEY, **ACCEPTANCE,
+                                 "evidence": text(8192)}, ("task_id", "request_id")),
+               "Record human acceptance. For a child or final verifier supply evidence, product_id, run_id, generation and input_sha256."),
+    "resolve": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY,
+                                    "commit": text(64, pattern="^[0-9a-f]{40}(?:[0-9a-f]{24})?$")},
+                                   ("task_id", "request_id", "commit")),
+                "Record the exact resolved integration commit for a child or final verifier."),
+    "evidence": ("read", schema({"task_id": TASK, **CHILD,
+        "section": {"type": "string", "enum": ["manifest", "history", "spec", "execution", "diff", "reviews", "trace"]},
+        "review_section": {"type": "string", "enum": list(joint_review.REVIEW_SECTIONS)},
+        "stat": {"type": "boolean"}, "check_history": {"type": "boolean"},
+        "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20),
+        "group_id": integer(1, 2**63 - 1), "review_id": integer(1, 2**63 - 1),
+        "member_id": text(128, pattern="^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")}, ("task_id",)),
+        "Read task evidence. Select a child by task ID or use the parent for final acceptance evidence."),
 }
-from ato.workflows.interfaces import operations as workflow_operations, MUTATIONS as WORKFLOW_MUTATIONS
-
-OPERATIONS.update(workflow_operations())
-MUTATIONS = frozenset({"submit", "resume", "stop", "answer"} | WORKFLOW_MUTATIONS)
+MUTATIONS = frozenset({"submit", "resume", "stop", "answer", "accept", "resolve"})
 # Discovery differs only for new MCP task inputs. Top-level argument validation
 # stays shared and nonrecursive so historical journal replay remains reachable.
 MCP_OPERATIONS = dict(OPERATIONS)
 for _operation in ("validate", "submit"):
     _scope, _shape, _description = OPERATIONS[_operation]
     MCP_OPERATIONS[_operation] = (_scope, schema(
-        {**_shape["properties"], "repo": ALIAS, "spec": task_spec_schema(mcp=True)}, _shape["required"]),
+        {**_shape["properties"], "repo": ALIAS, "spec": submission_schema(mcp=True)}, _shape["required"]),
         _description + " Explicit worker timeout_seconds is required, plus single reviewer timeout_seconds or every panel members[i].timeout_seconds. "
         "Validate previews effective settings without starting a worker; inspect timeout/source in receipts.")
 
@@ -101,17 +122,22 @@ class Service:
         alias = self._alias(principal, task)
         require(alias is not None, "NOT_FOUND")
         self._repo(principal, alias)
-        from ato.workflows.store import membership
-        workflow = membership(store, task_id)
-        if workflow:
-            from ato.workflows.interfaces import authorized
-            authorized(self, principal, workflow)
+        if task["origin_kind"] in {"workflow", "child_task"}:
+            raise TaskError("LEGACY_TASK_STATE")
         return task
 
     def _alias(self, principal: Principal, task: dict):
         return next((alias for alias in sorted(principal.repositories)
                      if task["repo_root"] == self.config.repositories[alias].root
                      and task["repo_key"] == self.config.repositories[alias].key), None)
+
+    def _parent_repo(self, principal, parent, operation="list"):
+        alias = self._alias(principal, parent["spec"])
+        require(alias is not None, "NOT_FOUND")
+        require(parent["owner"] == principal.name or (
+            "human" in principal.scopes and OPERATIONS[operation][0] != "control"), "NOT_FOUND")
+        self._repo(principal, alias)
+        return alias
 
     def call(self, principal: Principal, operation: str, arguments: dict, *, origin: str) -> dict:
         """Return the same envelope for REST and MCP; never return exception/request text."""
@@ -122,14 +148,52 @@ class Service:
             require(OPERATIONS[operation][0] in principal.scopes, "FORBIDDEN")
             require(len(canonical_json(args)) <= self.config.max_body_bytes, "BODY_TOO_LARGE")
             store = Store(self.db_file)  # Store opens/closes its own connection for every transaction.
-            if operation.startswith("workflow_"):
-                from ato.workflows.interfaces import call as workflow_call
-                return workflow_call(self, store, principal, operation, args, origin)
-            task = self._task(store, principal, args["task_id"]) if "task_id" in args else None
-            if task and operation in {"resume", "stop"}:
-                from ato.workflows.store import membership
-                require(membership(store, task["id"]) is None, "FORBIDDEN")
             repo = self._repo(principal, args["repo"]) if "repo" in args else None
+            if operation in {"validate", "submit"} and is_parent_spec(args["spec"]):
+                if operation == "validate":
+                    data = local_tasks.validate(repo.root, args["spec"], alias=args["repo"])
+                else:
+                    data = local_tasks.submit(store, repo.root, args["spec"], key=args["request_id"],
+                        owner=principal.name, alias=args["repo"], origin=(origin, None),
+                        child_env=self.config.worker_environment(), journal=self.journal)
+                return result_envelope(data=data)
+            tasks = local_tasks.engine_for(store, child_env=self.config.worker_environment()) if (
+                "task_id" in args or operation == "list") else None
+            if operation == "list":
+                if "parent_task_id" in args:
+                    self._parent_repo(principal, tasks.store.get(args["parent_task_id"]))
+
+                def parent_repo(row):
+                    try:
+                        alias = self._parent_repo(principal, row)
+                    except TaskError as exc:
+                        if exc.code == "NOT_FOUND":
+                            return None
+                        raise
+                    return alias if not repo or row["spec"]["repo_key"] == repo.key else None
+
+                def standalone_summary(task):
+                    alias = self._alias(principal, task)
+                    return task_summary(task, repo=alias) if alias and (not repo or task["repo_key"] == repo.key) else None
+
+                return result_envelope(data=local_tasks.list_tasks(
+                    tasks, args, standalone_summary=standalone_summary, parent_repo=parent_repo))
+            parent = local_tasks.resolve(tasks.store, args["task_id"]) if tasks else None
+            if parent:
+                # A node-local mirror has no controller ownership or effect authority.
+                if parent["state"].get("cluster_mirror"):
+                    require(self._alias(principal, parent["spec"]) is not None, "NOT_FOUND")
+                    raise TaskError("CLUSTER_TASK_CONFIG_REQUIRED", parent["id"])
+                alias = self._parent_repo(principal, parent, operation)
+                data = local_tasks.call(tasks, parent, operation, args, actor=principal.name,
+                                        alias=alias, journal=self.journal)
+                require(len(canonical_json(data)) <= 4 * 1024 * 1024, "BODY_TOO_LARGE")
+                return result_envelope(data=data)
+            require("child_task_id" not in args, "USAGE")
+            task = self._task(store, principal, args["task_id"]) if "task_id" in args else None
+            require(operation != "resolve", "TASK_CONTROL_UNSUPPORTED", args.get("task_id"))
+            if operation == "accept":
+                require(not ACCEPTANCE.keys() & args.keys(), "USAGE")
             if operation == "answer":
                 question = store.get_question(args["question_id"])
                 require(question["task_id"] == task["id"], "NOT_FOUND")
@@ -167,6 +231,10 @@ class Service:
                                                  child_env=self.config.worker_environment())
                     elif operation == "stop":
                         result = executor.request_stop(store, task_id)
+                    elif operation == "accept":
+                        evidence = args.get("evidence")
+                        result = inbox.record_acceptance(store, task_id,
+                            note_bytes=evidence.encode() if evidence else None)
                     else:
                         result = inbox.record_answer(store, args["question_id"], args["answer"])
                 if "repo" in result:
@@ -192,29 +260,29 @@ class Service:
             # Replace the canonical filesystem root with the public alias.
             return {**preview, "repo": args["repo"], "valid": True,
                     "worker_kind": contract["agent"]["kind"], "sandbox": contract["sandbox"]}
-        if operation == "list":
-            rows = []
-            for item in store.list_tasks(repo_key=repo.key if repo else None):
-                from ato.workflows.store import membership
-                workflow = membership(store, item["id"])
-                if workflow and workflow["owner"] != principal.name and "human" not in principal.scopes:
-                    continue
-                alias = self._alias(principal, item)
-                if alias is not None:
-                    rows.append(task_summary(item, repo=alias))
-            return {"tasks": rows}
         task_id = task["id"]
+        if operation == "evidence":
+            from ato.workflows.interfaces import evidence_operation
+            section, options = evidence_operation(operation, args)
+            if section in {"manifest", "execution"}:
+                section = "status"
+                options = {**options, "check_history": args.get("check_history", False)}
+            require(section in {"status", "diff", "trace", "reviews"}, "TASK_CONTROL_UNSUPPORTED", task_id)
+            return self._read(store, principal, section, options, task, repo)
         if operation == "status":
-            return {**executor.task_status_view(store, task_id, include_check_history=args["check_history"]),
+            return {"role": "standalone", "backend": "local", "parent_task_id": None, "execution_node_id": None,
+                    **executor.task_status_view(store, task_id, include_check_history=args.get("check_history", False)),
                     "repo": self._alias(principal, task)}
         if operation == "diff":
             return {**diff_metadata(task),
-                    **product.collect_diff(task, include_patch=not args["stat"])}
+                    **product.collect_diff(task, include_patch=not args.get("stat", False))}
         if operation == "reviews":
             return joint_review.reviews(store, task_id, **{k: v for k, v in args.items() if k != "task_id"})
         if operation == "trace":
             return {"task_id": task_id, "events": store.list_events(task_id)}
         if operation == "inbox":
             rows = store.list_questions(task_id, state="open")
-            return {"requests": [inbox_row(row, task_id=task_id) for row in rows], "count": len(rows)}
+            cursor, limit = args.get("cursor", 0), args.get("limit", 100)
+            return {"requests": [inbox_row(row, task_id=task_id) for row in rows[cursor:cursor + limit]],
+                    "count": len(rows), "next_cursor": cursor + limit if cursor + limit < len(rows) else None}
         raise TaskError("NOT_FOUND")

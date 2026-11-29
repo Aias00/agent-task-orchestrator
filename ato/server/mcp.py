@@ -33,27 +33,21 @@ def create_server(service, principal):
         return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
                                     structuredContent=result, isError=not result["ok"])
 
-    workflow_instructions = (
-        " Use ato_workflow_* for frozen parallel DAGs with separate worktrees and final product acceptance. "
-        "All workflow execution timeouts are explicit. "
-        "Use workflow controls for children; child completion never proves parent completion."
-        if "workflow_submit" in getattr(service, "mcp_operations", MCP_OPERATIONS)
-        else " Cluster tasks require an explicit execution node and fixed commit."
+    task_instructions = (
+        " Submit a parent task with children, depends_on and max_parallel. Poll its final_acceptance. "
+        "Address a child by task_id or select it on the parent with child_task_id. STOP addresses the parent."
     )
-    if "workflow_submit" in getattr(service, "mcp_operations", MCP_OPERATIONS):
-        shape = getattr(service, "mcp_operations", MCP_OPERATIONS)["workflow_submit"][1]["properties"]["spec"]
-        workflow_instructions += (
-            " Cluster DAG nodes require node_id; integration_node_id and final_node_id are explicit. "
-            "Human acceptance binds product, run, generation and input_sha256. Poll durable commands and paginated evidence."
-            if "integration_node_id" in shape["properties"] else
-            " This local workflow service rejects remote nodes; use a configured cluster entrypoint for cross-device DAGs."
+    if "nodes" in getattr(service, "mcp_operations", MCP_OPERATIONS):
+        task_instructions += (
+            " Standalone cluster tasks require node. Parent tasks require execution_node_id on each child, "
+            "integration_node_id, final_node_id and a fixed commit."
         )
     return Server("ato", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool,
                   instructions="Set explicit worker and configured reviewer execution timeouts before validate/submit; panels require a timeout for every member. "
                   "Validation previews effective settings and starts no worker. Inspect receipt timeout/source and poll status. "
                   "Use ato_reviews pagination for complete panel/member evidence; a partial group is not approval. "
                   "Worker file contents cannot change the outer execution deadline. Reconnect/rediscover tools after schema changes. "
-                  "A submitted task is not a completed task. Human answers require human authority." + workflow_instructions)
+                  "A submitted task is not a completed task. Human answers require human authority." + task_instructions)
 
 
 async def run_stdio(service, principal):

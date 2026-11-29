@@ -6,14 +6,14 @@
 | --- | --- |
 | `ato serve --config FILE [--host ADDRESS] [--port PORT]` | Optional authenticated REST and MCP Streamable HTTP listener, default `127.0.0.1:8765`; requires server extra |
 | `ato mcp --stdio --config FILE` | Official SDK MCP over local stdio using the host-configured principal |
-| `ato run --repo PATH --spec FILE [--foreground]` | Submit a task into a new isolated Git worktree |
-| `ato list [--repo PATH]` | List tasks (optionally filtered by repository) |
+| `ato run --repo PATH --spec FILE [--request-id KEY] [--foreground]` | Submit a standalone task or a parent with children. Foreground is for standalone tasks |
+| `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
 | `ato stop TASK_ID` | Durably request STOP and verify owned execution cleanup |
-| `ato resume TASK_ID [--foreground] [--timeout-seconds SECONDS]` | Continue a `stopped`, `blocked`, or answered `waiting_input` task |
-| `ato inbox` | List open human questions across tasks |
+| `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` and `--timeout-seconds` |
+| `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
-| `ato accept TASK_ID [--evidence FILE]` | Record optional manual user approval receipt |
+| `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
 | `ato project validate --repo PATH --spec FILE` | Validate and preview normalized spec digest |
 | `ato project diff TASK_ID [--stat]` | Show structured diff summary (and unified patch unless `--stat`) |
 | `ato project trace TASK_ID` | Show bounded task lifecycle event timeline |
@@ -27,8 +27,15 @@
 | `ato system status` | Inspect v2 runtime, Observer heartbeat, and notification counts |
 | `ato system notification-policy [--repo PATH]` | Inspect global notification and repo mute policy |
 | `ato system observer-start` / `observer-stop` | Start or stop the background Observer/Watchdog daemon |
-| `ato workflow validate/submit/list/status/stop/resume/evidence/accept/resolve` | Frozen multi-worker DAGs with independent worktrees and final product acceptance; see [workflow reference](multi-worker-implementation.md) |
-| `ato workflow serve` / `ato workflow tick WORKFLOW_ID` | Drive persisted local workflows continuously / once |
+
+`ato project evidence TASK_ID` reads task evidence, with `--section` to select a
+manifest, history, spec, execution, diff, reviews or trace. Use the child ID or
+`--child-task-id` on the parent to select the execution. `ato resolve TASK_ID
+--commit SHA` records a retained integration conflict resolution.
+
+Use `ato cluster validate` and `ato cluster submit` for the shared cluster, plus
+`ato cluster status/list/stop/resume/inbox/answer/accept/resolve/evidence`.
+[Parent submissions and control examples](parent-child-tasks.md) cover both backends.
 
 ## Task Specification (`schema_version: 1`)
 

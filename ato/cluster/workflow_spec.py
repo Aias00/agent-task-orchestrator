@@ -1,47 +1,52 @@
 """Cluster placement and remote normalization, without controller filesystem access."""
 from copy import deepcopy
-from ato.spec import COMMIT_RE, require
-from ato.workflows.spec import normalize, FINAL
+from ato.spec import COMMIT_RE, ID_TOKEN, require
+from ato.workflows.spec import normalize
 
 
 def sites(raw):
     require(isinstance(raw,dict) and {'integration_node_id','final_node_id'} <= raw.keys(), 'INVALID_SPEC')
     require(isinstance(raw.get('base_ref'),str) and COMMIT_RE.fullmatch(raw['base_ref']), 'INVALID_SPEC')
-    require(isinstance(raw.get('nodes'),list) and raw['nodes'], 'INVALID_SPEC')
+    require(isinstance(raw.get('children'),list) and raw['children'], 'INVALID_SPEC')
     values = [raw['integration_node_id'],raw['final_node_id']]
-    for n in raw['nodes']:
-        require(isinstance(n,dict) and isinstance(n.get('node_id'),str),'INVALID_SPEC')
-        values.append(n['node_id'])
-    require(all(isinstance(n,str) for n in values),'INVALID_SPEC')
+    for n in raw['children']:
+        require(isinstance(n,dict) and isinstance(n.get('execution_node_id'),str),'INVALID_SPEC')
+        values.append(n['execution_node_id'])
+    require(all(isinstance(n, str) and ID_TOKEN.fullmatch(n) for n in values),'INVALID_SPEC')
     return sorted(set(values))
 
 
 def local_document(node, alias, raw):
     selected = sites(raw)
     require(node.config.node_id in selected,'NOT_FOUND')
-    local = deepcopy(raw)
-    del local['integration_node_id'], local['final_node_id']
-    for child in local['nodes']:
-        del child['node_id']
     repo = node._repo(alias)
-    doc = normalize(repo.root, local, alias=alias)
+    doc = normalize(repo.root, raw, alias=alias, cluster=True)
     require(doc['base_commit'] == raw['base_ref'],'INVALID_SPEC')
     from ato.cluster.node import capabilities
     facts = capabilities()
-    for child in raw['nodes']:
-        if child['node_id'] == node.config.node_id:
-            spec = next(n['spec'] for n in doc['nodes'] if n['id']==child['id'])
-            require(facts['workers'].get(spec['worker_contract']['agent']['kind']),'UNSUPPORTED_CAPABILITY')
+    for child in raw['children']:
+        if child['execution_node_id'] == node.config.node_id:
+            spec = next(n['spec'] for n in doc['nodes'] if n['id']==child['child_key'])
+            worker_capability(spec, facts)
             review_capability(spec, facts)
     if raw['final_node_id'] == node.config.node_id:
         review_capability(doc['parent'],facts)
     return {'document':doc,'capabilities':facts, 'binding':{'root':repo.root,'key':repo.key}}
 
 
+def worker_capability(spec, facts):
+    from ato.cluster.node import require_node_adapter
+    contract = spec['worker_contract']
+    permissions = contract.get('permissions') or {}
+    require_node_adapter(facts, 'workers', contract['agent']['kind'], contract['sandbox'],
+                         network=permissions.get('network_access', True))
+
+
 def review_capability(spec, facts):
+    from ato.cluster.node import require_node_adapter
     rev = spec.get('reviewer')
     for r in (rev.get('members') or [rev]) if rev else []:
-        require(facts['reviewers'].get(r['agent']['kind']),'UNSUPPORTED_CAPABILITY')
+        require_node_adapter(facts, 'reviewers', r['agent']['kind'], 'read-only')
 
 
 def freeze(service, principal, alias, raw):
@@ -56,8 +61,8 @@ def freeze(service, principal, alias, raw):
                bindings={n:r['binding'] for n,r in replies.items()},
                capabilities={n:r['capabilities'] for n,r in replies.items()})
     for child in doc['nodes']:
-        nid = next(n['node_id'] for n in raw['nodes'] if n['id']==child['id'])
-        child.update(node_id=nid,backend='cluster',
+        nid = next(n['execution_node_id'] for n in raw['children'] if n['child_key']==child['id'])
+        child.update(node_id=nid,
                      spec=next(n['spec'] for n in replies[nid]['document']['nodes'] if n['id']==child['id']))
     return doc
 

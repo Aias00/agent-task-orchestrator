@@ -1,5 +1,7 @@
 # 跨设备 worker 与分布式主控首版实现交付
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 后续实现：跨设备 workflow 已另行补充代码与隔离测试源码，见 [实现交付报告](cross-device-workflow-implementation.md)。该后续改造尚未运行测试；本文既有验证结果不覆盖它。
 
 后续状态（2026-11-28）：已合并本地 main，完成联合版本的 225 项核心/服务测试、27 项 PostgreSQL 集群测试及实际 HTTP/stdio 检查，见[合并验证记录](combined-validation.md)。下文“未执行”描述原实现交付时状态；真实多设备/provider/生产部署仍未验证。

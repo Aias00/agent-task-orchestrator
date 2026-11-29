@@ -1,7 +1,7 @@
 # Controller contract and recovery
 
 Discovery is defined by `ato/server/service.py::MCP_OPERATIONS` and
-`ato/server/spec_schema.py`; REST/OpenAPI retain optional timeout defaults.
+`ato/server/spec_schema.py`; Standalone REST retains optional timeout defaults.
 The explicit-timeout schema/preview change has regression code but is not yet
 runtime qualified. Earlier SDK/native reports apply only to their recorded revisions.
 Runtime discovery is authoritative. No unknown arguments are accepted. Boolean
@@ -13,7 +13,7 @@ using null. Nested nullable fields are identified in the discovered spec schema.
 | `ato_repositories` | `{}` | read | `repositories:[{alias}]` |
 | `ato_validate` | `repo`, `spec` object | control | `repo, valid, spec_sha256, base_commit, worker_kind, sandbox, timeout_seconds, timeout_source`; reviewer timeout/source when configured |
 | `ato_submit` | `repo`, `spec` object, `request_id` | control | admission receipt with `task_id, status`; poll status |
-| `ato_list` | optional `repo` | read | `tasks:[{task_id,repo,status,reason,updated_at}]` |
+| `ato_list` | optional `repo`, `parent_task_id`, `cursor`, `limit` | read | `tasks`, `next_cursor` |
 | `ato_status` | `task_id`, optional `check_history` (false) | read | status/execution/checks/review/product/pending and notification facts |
 | `ato_diff` | `task_id`, optional `stat` (false) | read | `task_id, base, branch, worktree_state, summary, files`; bounded `patch` unless stat |
 | `ato_reviews` | `task_id`; optional `group_id`, `member_id`, `review_id`, `section`, `cursor`, `limit` | read | paginated `items`, `total`, `next_cursor`; full member/aggregate evidence |
@@ -86,7 +86,7 @@ proof that a submission did or did not happen.
 The host journal keys on principal name plus a hash of the key, and checks the
 operation/argument digest and repository binding. Cross-MCP/HTTP replay works
 only with the same principal and persistent journal; HTTP uses `Idempotency-Key`
-instead of the tool argument. CLI does not participate in this journal. Do not
+instead of the tool argument. Local CLI keys use the host operator namespace. Do not
 change identity, server store or transport to evade a denial or unresolved write.
 
 On unknown delivery a same-key retry cannot execute a second effect. It returns
@@ -97,7 +97,7 @@ state and journal. A reserved task ID can precede task persistence; `NOT_FOUND`
 does not authorize a replacement. No timeout/lease expiry, reset or automated
 recovery endpoint exists. Never delete the journal to force a retry.
 
-Legacy intents with omitted timeouts remain replayable with exact original
+Standalone intents with omitted timeouts remain replayable with exact original
 arguments/key, including unresolved intents. The server reauthorizes and checks
 the shared REST/MCP journal before applying new-submission timeout validation.
 Changing a legacy payload to add a timeout with the same key is a collision.
@@ -190,7 +190,8 @@ require separate authorization. Refresh discovery only after the actual update.
 ## Optional cluster discovery
 
 When connected to a cluster endpoint, use its discovered schema: submit/validate
-require `node` plus a logical repo alias and a full fixed base commit. `ato_nodes`
+require a logical repo alias and a full fixed base commit. Standalone tasks
+use `node`; parent tasks supply placement inside the spec. `ato_nodes`
 lists allowed node/repo combinations; the controller does not resolve host paths.
 The same shared task/request IDs work across endpoints in that cluster. Submission
 returns a pending command receipt, not completion. Inspect `ato_status` shared
@@ -204,3 +205,30 @@ known idle. Human answer/accept require actual human authority. See the source
 checkout's `docs/distributed-control-implementation.md` for the v1 protocol,
 known unknown-launch window and migration/rollback boundaries. This cluster
 implementation and its tests have not yet been runtime-qualified.
+
+## Parent task details
+
+Use `children` with unique `child_key` values and sibling-key dependencies in
+`depends_on`. Supply `max_parallel` and the explicit parent and child
+`worker_contract.timeout_seconds`, plus each configured reviewer timeout.
+The parent contract controls authorization and final acceptance. Each child
+worker runs in its own worktree. Keep the submitted graph fixed.
+
+The parent status contains `children` and `final_acceptance`. Pass the child
+`task_id` to the normal status, inbox, diff, reviews and trace tools. Use
+`ato_evidence` with `section` for the input manifest, history or execution.
+Use `ato_list` with `parent_task_id` and follow `next_cursor`. Parent STOP
+covers all children. A selected `ato_resume` takes a child ID or
+`child_task_id` on the parent and uses the frozen contract.
+
+Use `ato_resolve` with a task ID, exact resolved `commit` and durable mutation
+key when the retained integration state has been explicitly resolved.
+`ato_accept` requires a separate human principal. Pass the current
+`product_id`, `run_id`, `generation`, `input_sha256` and actual `evidence`
+for the selected child or final verifier. Retain the task IDs and inspect
+fresh parent status after answering, resolving or accepting.
+
+In a cluster, supply an `execution_node_id` for every child, and specify
+`integration_node_id` and `final_node_id` on the parent spec. All placements
+must be configured and authorized. Evidence follows the recorded execution
+node. Use the current [call examples](../templates/controller-calls.example.json).

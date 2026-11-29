@@ -34,33 +34,41 @@ class WorkflowTransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_http_submit_mcp_replay_and_evidence(self):
         args = {"repo": "demo", "spec": specification("demo")}
-        response = await self.client.post("/api/v1/workflows", json=args, headers={"Idempotency-Key": "wf"})
+        response = await self.client.post("/api/v1/tasks", json=args, headers={"Idempotency-Key": "wf"})
         self.assertEqual(response.status_code, 202)
-        identity = response.json()["data"]["workflow_id"]
+        identity = response.json()["data"]["task_id"]
+        child = response.json()["data"]["children"][0]["task_id"]
         async with self.sdk() as session:
             listing = {t.name: t for t in (await session.list_tools()).tools}
-            self.assertEqual(listing["ato_workflow_submit"].input_schema, MCP_OPERATIONS["workflow_submit"][1])
-            self.assertNotIn("ato_workflow_accept", listing)
-            replay = await session.call_tool("ato_workflow_submit", {**args, "request_id": "wf"})
-            self.assertEqual(replay.structured_content["data"]["workflow_id"], identity)
-            evidence = await session.call_tool("ato_workflow_evidence", {"workflow_id": identity,
-                                                                         "node_id": "a", "section": "spec"})
+            self.assertEqual(listing["ato_submit"].input_schema, MCP_OPERATIONS["submit"][1])
+            self.assertNotIn("ato_accept", listing)
+            self.assertFalse(any(name.startswith("ato_workflow_") for name in listing))
+            removed = await session.call_tool("ato_workflow_status", {"workflow_id": identity})
+            self.assertTrue(removed.is_error)
+            replay = await session.call_tool("ato_submit", {**args, "request_id": "wf"})
+            self.assertEqual(replay.structured_content["data"]["task_id"], identity)
+            evidence = await session.call_tool("ato_evidence", {"task_id": child, "section": "spec"})
             self.assertFalse(evidence.is_error)
-        state = await self.client.get(f"/api/v1/workflows/{identity}")
+        state = await self.client.get(f"/api/v1/tasks/{identity}")
         self.assertEqual(state.status_code, 200)
         self.assertEqual(state.json()["data"]["status"], "queued")
         async with self.sdk(HUMAN_TOKEN) as session:
             names = {t.name for t in (await session.list_tools()).tools}
-            self.assertIn("ato_workflow_accept", names)
-            self.assertNotIn("ato_workflow_submit", names)
+            self.assertIn("ato_accept", names)
+            self.assertNotIn("ato_submit", names)
         self.assertEqual(self.store.list_tasks(), [])
 
     async def test_invalid_graph_and_duplicate_authoritative_ids_rejected(self):
-        spec = specification("demo"); spec["nodes"][0]["depends_on"] = ["join"]
-        result = await self.client.post("/api/v1/workflows", json={"repo": "demo", "spec": spec},
+        spec = specification("demo"); spec["children"][0]["depends_on"] = ["join"]
+        result = await self.client.post("/api/v1/tasks", json={"repo": "demo", "spec": spec},
                                         headers={"Idempotency-Key": "bad"})
         self.assertEqual(result.status_code, 400)
-        result = await self.client.post("/api/v1/workflows/" + "workflow-" + "0" * 32 + "/stop",
-            json={"workflow_id": "workflow-" + "0" * 32}, headers={"Idempotency-Key": "duplicate"})
+        retired_id = "workflow-" + "0" * 32
+        result = await self.client.get("/api/v1/tasks/" + retired_id)
+        self.assertEqual(result.status_code, 400)
+        result = await self.client.get("/api/v1/workflows/" + retired_id)
+        self.assertEqual(result.status_code, 404)
+        result = await self.client.post("/api/v1/tasks/" + "task-" + "0" * 32 + "/stop",
+            json={"task_id": "task-" + "0" * 32}, headers={"Idempotency-Key": "duplicate"})
         self.assertEqual(result.status_code, 400)
         self.driver.assert_not_called()

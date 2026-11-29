@@ -36,6 +36,7 @@ ERRORS: dict[int, dict[str, str]] = {
         "AUTH_REQUIRED": "A valid bearer credential is required.",
     },
     4: {
+        "LEGACY_TASK_STATE": "This record belongs to a retired orchestration format.",
         "TASK_ID_COLLISION": "A task identity is ambiguous.",
         "PARENT_TASK_CONTROL": "Use the parent task and select a child task where required.",
         "TASK_CONTROL_UNSUPPORTED": "The parent task's frozen contract does not support this operation.",
