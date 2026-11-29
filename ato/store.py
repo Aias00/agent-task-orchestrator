@@ -264,6 +264,12 @@ class Store:
         self.db_file = Path(db_file) if db_file is not None else config.db_path()
         self._init_schema()
 
+    @classmethod
+    def open_existing(cls, db_file=None):
+        store = cls.__new__(cls)
+        store.db_file = (Path(db_file) if db_file is not None else config.db_path()).absolute()
+        return store
+
     def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
         if not readonly:
             config.ensure_private_dir(self.db_file.parent)
@@ -325,7 +331,7 @@ class Store:
 
     @contextmanager
     def tx(self, *, write: bool = True, admission: bool = False):
-        con = self._connect(readonly=not write and self.db_file.exists())
+        con = self._connect(readonly=not write)
         try:
             if admission:
                 con.execute("PRAGMA synchronous = FULL")
