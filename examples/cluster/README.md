@@ -71,3 +71,13 @@ REST uses the existing `/api/v1` routes plus `/api/v1/nodes`, `/tasks/{task_id}/
 Credential/capacity/grant changes require a drained cluster and the explicit `ato cluster configure --config NEW_FILE --expected-policy-sha256 OLD_DIGEST --confirm` command, followed by service configuration reloads. The initialization receipt contains the old digest. Existing node/home bindings cannot be replaced by this command.
 
 See [implementation, safety boundaries and rollback](../../docs/distributed-control-implementation.md). No tests or deployment commands above were run during implementation.
+
+## Two-device parent task
+
+`parent-task-two-devices.json` uses the same worker-a and worker-b aliases as
+the example control configuration. Set the full base commit to one available
+on both configured repositories. Use `ato cluster validate` and
+`ato cluster submit` with the parent spec and omit the standalone `--node`
+flag. Inspect the parent with `ato cluster status --task-id ID` and each
+child's retained evidence with `ato cluster evidence --task-id ID`.
+See the [parent task contract](../../docs/parent-child-tasks.md).

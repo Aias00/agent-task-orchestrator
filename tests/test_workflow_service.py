@@ -7,10 +7,10 @@ from unittest.mock import patch
 from threading import Event, Thread
 
 from ato.server.config import ServerConfig
-from ato.server.http import ROUTES, openapi
+from ato.server.http import openapi
 from ato.server.service import MCP_OPERATIONS, OPERATIONS, Service
 from ato.workflows.engine import Engine
-from ato.workflows.spec import FINAL
+from ato.workflows.spec import digest
 from server_fixtures import ServerFixture
 from test_workflows import specification
 
@@ -25,28 +25,27 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         return specification("demo")
 
     def submit_workflow(self):
-        return self.call("workflow_submit", {"repo": "demo", "spec": self.workflow_spec(), "request_id": "wf-submit"})
+        return self.call("submit", {"repo": "demo", "spec": self.workflow_spec(), "request_id": "wf-submit"})
 
     def test_schema_discovery_requires_all_timeouts_and_no_remote(self):
-        shape = MCP_OPERATIONS["workflow_submit"][1]["properties"]["spec"]
-        self.assertIn("timeout_seconds", shape["properties"]["parent"]["required"])
-        node = shape["properties"]["nodes"]["items"]["properties"]
-        self.assertIn("timeout_seconds", node["worker_contract"]["required"])
-        self.assertEqual(node["backend"]["enum"], ["local"])
-        self.assertEqual(OPERATIONS["workflow_accept"][0], "human")
-        self.assertEqual({op for _, _, op in ROUTES if op.startswith("workflow_")},
-                         {op for op in OPERATIONS if op.startswith("workflow_")})
-        self.assertIn("/api/v1/workflows/{workflow_id}/accept", openapi()["paths"])
+        shape = MCP_OPERATIONS["submit"][1]["properties"]["spec"]["oneOf"][1]
+        self.assertIn("timeout_seconds", shape["properties"]["worker_contract"]["required"])
+        child = shape["properties"]["children"]["items"]["properties"]
+        self.assertIn("timeout_seconds", child["worker_contract"]["required"])
+        self.assertNotIn("execution_node_id", child)
+        self.assertEqual(OPERATIONS["accept"][0], "human")
+        self.assertFalse(any(op.startswith("workflow_") for op in OPERATIONS))
+        self.assertFalse(any("/workflows" in path for path in openapi()["paths"]))
 
     def test_validate_has_no_worker_side_effects(self):
         raw = self.workflow_spec()
-        result = self.call("workflow_validate", {"repo": "demo", "spec": raw}, origin="mcp")
+        result = self.call("validate", {"repo": "demo", "spec": raw}, origin="mcp")
         self.assertTrue(result["ok"])
         self.assertEqual(self.store.list_tasks(), [])
         self.launch.assert_not_called()
         self.driver.assert_not_called()
-        del raw["nodes"][0]["worker_contract"]["timeout_seconds"]
-        result = self.call("workflow_submit", {"repo": "demo", "spec": raw, "request_id": "bad"})
+        del raw["children"][0]["worker_contract"]["timeout_seconds"]
+        result = self.call("submit", {"repo": "demo", "spec": raw, "request_id": "bad"})
         self.assertFalse(result["ok"])
         self.assertEqual(self.store.list_tasks(), [])
 
@@ -55,23 +54,101 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         self.assertTrue(first["ok"])
         self.assertEqual(first["data"]["repo"], "demo")
         other_service = Service(self.cfg, self.db)
-        second = other_service.call(self.bot, "workflow_submit", {"repo": "demo", "spec": self.workflow_spec(),
+        second = other_service.call(self.bot, "submit", {"repo": "demo", "spec": self.workflow_spec(),
                                                                 "request_id": "wf-submit"}, origin="mcp")
-        self.assertEqual(first["data"]["workflow_id"], second["data"]["workflow_id"])
+        self.assertEqual(first["data"]["task_id"], second["data"]["task_id"])
         changed = self.workflow_spec(); changed["max_parallel"] = 3
-        result = self.call("workflow_submit", {"repo": "demo", "spec": changed, "request_id": "wf-submit"})
+        result = self.call("submit", {"repo": "demo", "spec": changed, "request_id": "wf-submit"})
         self.assertEqual(result["error"]["code"], "IDEMPOTENCY_CONFLICT")
 
+    def test_paging_after_authority_filters_and_parent_membership_are_stable(self):
+        hidden = self.task("other")
+        ordinary = self.task()
+        parent = self.submit_workflow()["data"]
+        allowed = {ordinary["id"], parent["task_id"], parent["final_acceptance"]["task_id"],
+                   *(n["task_id"] for n in parent["children"])}
+        seen, cursor = [], None
+        for _ in range(len(allowed) + 1):
+            args = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+            response = self.call("list", args)["data"]
+            seen.extend(entry["task_id"] for entry in response["tasks"])
+            cursor = response["next_cursor"]
+            if cursor is None:
+                break
+        self.assertEqual(seen, sorted(allowed))
+        self.assertNotIn(hidden["id"], seen)
+        children = self.call("list", {"parent_task_id": parent["task_id"]})["data"]["tasks"]
+        self.assertEqual({n["task_id"] for n in children}, allowed - {ordinary["id"], parent["task_id"]})
+        self.assertTrue(all(n["parent_task_id"] == parent["task_id"] for n in children))
+        join = next(n for n in children if n["child_key"] == "join")
+        self.assertEqual({dep["task_id"] for dep in join["dependencies"]},
+                         {n["task_id"] for n in children if n["child_key"] in {"a", "b", "c"}})
+
+    def test_parent_submit_recovers_created_receipt_and_conflicts_with_single(self):
+        from ato.workflows.store import WorkflowStore
+        create = WorkflowStore.create
+        parent_ids = []
+        def lost_reply(store, *args, **kwargs):
+            parent_ids.append(create(store, *args, **kwargs)["id"])
+            raise OSError("synthetic crash after persisting parent")
+        with patch.object(WorkflowStore, "create", new=lost_reply):
+            first = self.submit_workflow()
+        self.assertEqual(first["error"]["code"], "REQUEST_UNRESOLVED")
+        self.assertEqual(self.submit_workflow()["data"]["task_id"], parent_ids[0])
+        single = {"repo": "demo", "spec": self.spec(), "request_id": "wf-submit"}
+        self.assertEqual(self.call("submit", single)["error"]["code"], "IDEMPOTENCY_CONFLICT")
+        self.assertEqual(len(Engine(self.store).store.list()), 1)
+        self.spawn.assert_not_called()
+
+    def test_reserved_child_id_cannot_be_adopted_from_a_standalone_row(self):
+        from ato.spec import TaskError
+        from ato.workflows.store import stable_task_id
+
+        ordinary = self.task()
+        parent_id = "task-" + "a" * 32
+        forced_child = stable_task_id(parent_id, "a")
+        with self.store.tx() as con:
+            con.execute("UPDATE tasks SET id=? WHERE id=?", (forced_child, ordinary["id"]))
+        engine = Engine(self.store)
+        with patch("ato.workflows.store.new_parent_id", return_value=parent_id):
+            with self.assertRaises(TaskError) as caught:
+                engine.submit(self.repos["demo"], self.workflow_spec(), key="collision", alias="demo")
+        self.assertEqual(caught.exception.code, "TASK_ID_COLLISION")
+        self.assertIsNone(engine.store.lookup(parent_id))
+        self.assertIsNone(engine.store.member(forced_child))
+        self.assertEqual(self.store.get_task(forced_child)["origin_kind"], "cli")
+
+    def test_legacy_parent_history_remains_non_dispatchable(self):
+        from ato.workflows.store import WorkflowStore
+        from ato.spec import new_id
+        workspace = WorkflowStore(self.db)
+        legacy = "workflow-" + "0" * 32
+        child = new_id("task")
+        doc = {"repo_root": str(self.repos["demo"]), "repo_key": self.cfg.repositories["demo"].key}
+        state = {"nodes": {"old": {"task_id": child}}, "status": "stopped"}
+        with workspace.tx() as con:
+            con.execute("INSERT INTO workflows VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?)",
+                        (legacy, self.bot.name, "legacy", "digest", json.dumps(doc), digest(doc), json.dumps(state), "stopped"))
+            con.execute("INSERT INTO workflow_tasks VALUES (?, ?)", (child, legacy))
+        self.assertEqual(self.call("status", {"task_id": legacy})["error"]["code"], "USAGE")
+        self.assertEqual(self.call("status", {"task_id": child})["error"]["code"], "LEGACY_TASK_STATE")
+        self.assertEqual(self.call("list")["data"]["tasks"], [])
+        self.assertEqual(workspace.list_active(), [])
+        self.assertEqual(workspace.member(child)["id"], legacy)
+
     def test_repo_and_owner_controls_cannot_be_bypassed_with_child_task_id(self):
-        identity = self.submit_workflow()["data"]["workflow_id"]
+        identity = self.submit_workflow()["data"]["task_id"]
         engine = Engine(self.store); state = engine.tick(identity)
         child = state["nodes"]["a"]["task_id"]
-        result = self.call("workflow_status", {"workflow_id": identity}, principal=self.cfg.principals["reader"])
+        result = self.call("status", {"task_id": identity}, principal=self.cfg.principals["reader"])
         self.assertEqual(result["error"]["code"], "NOT_FOUND")
         result = self.call("status", {"task_id": child}, principal=self.cfg.principals["reader"])
         self.assertEqual(result["error"]["code"], "NOT_FOUND")
-        result = self.call("resume", {"task_id": child, "request_id": "bypass"})
-        self.assertEqual(result["error"]["code"], "FORBIDDEN")
+        result = self.call("stop", {"task_id": child, "request_id": "bypass"})
+        self.assertEqual(result["error"]["code"], "PARENT_TASK_CONTROL")
+        self.assertEqual(result["error"]["task_id"], identity)
+        result = self.call("resume", {"task_id": child, "request_id": "override", "timeout_seconds": 60})
+        self.assertEqual(result["error"]["code"], "TASK_CONTROL_UNSUPPORTED")
         config = deepcopy(self.raw_config)
         config["principals"]["reader"]["repositories"] = ["demo"]
         self.config_file.write_text(json.dumps(config))
@@ -83,26 +160,27 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         self.assertEqual(listed["data"]["tasks"], [])
 
     def test_controller_cannot_approve_and_human_cannot_control(self):
-        identity = self.submit_workflow()["data"]["workflow_id"]
-        approval = {"workflow_id": identity, "node_id": FINAL, "product_id": "product-" + "0" * 64,
+        identity = self.submit_workflow()["data"]["task_id"]
+        approval = {"task_id": identity, "product_id": "product-" + "0" * 64,
                     "evidence": "human decision", "request_id": "approve"}
-        self.assertEqual(self.call("workflow_accept", approval)["error"]["code"], "FORBIDDEN")
-        self.assertEqual(self.call("workflow_stop", {"workflow_id": identity, "request_id": "stop"},
+        self.assertEqual(self.call("accept", approval)["error"]["code"], "FORBIDDEN")
+        self.assertEqual(self.call("stop", {"task_id": identity, "request_id": "stop"},
                                    principal=self.human)["error"]["code"], "FORBIDDEN")
-        self.assertTrue(self.call("workflow_status", {"workflow_id": identity}, principal=self.human)["ok"])
+        self.assertTrue(self.call("status", {"task_id": identity}, principal=self.human)["ok"])
         # Human authority alone is insufficient: approval still needs the actual verified product.
-        self.assertFalse(self.call("workflow_accept", approval, principal=self.human)["ok"])
+        self.assertFalse(self.call("accept", approval, principal=self.human)["ok"])
 
     def test_accept_rejections_leave_key_reusable_and_replay_skips_preparation(self):
         raw = self.workflow_spec()
-        raw["nodes"][0]["worker_contract"]["acceptance"] = [{"id": "human", "kind": "manual", "description": "Inspect"}]
-        submitted = self.call("workflow_submit", {"repo": "demo", "spec": raw, "request_id": "manual"})
-        identity = submitted["data"]["workflow_id"]
+        raw["children"][0]["worker_contract"]["acceptance"] = [{"id": "human", "kind": "manual", "description": "Inspect"}]
+        submitted = self.call("submit", {"repo": "demo", "spec": raw, "request_id": "manual"})
+        identity = submitted["data"]["task_id"]
         engine = Engine(self.store)
         pid = "product-" + "0" * 64
-        args = {"workflow_id": identity, "node_id": "a", "product_id": pid, "evidence": "界" * 3000, "request_id": "human-key"}
+        args = {"task_id": engine.store.get(identity)["state"]["nodes"]["a"]["task_id"], "product_id": pid, "evidence": "界" * 3000, "request_id": "human-key",
+                "run_id": "run-" + "1" * 32, "generation": 0, "input_sha256": "1" * 64}
         def accept():
-            return self.call("workflow_accept", args, principal=self.human)
+            return self.call("accept", args, principal=self.human)
         self.assertEqual(accept()["error"]["code"], "INVALID_EVIDENCE")
         args["evidence"] = "checked exact product"
         self.assertEqual(accept()["error"]["code"], "PRODUCT_CHANGED")
@@ -112,10 +190,11 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         row = engine.store.get(identity)
         node = row["state"]["nodes"]["a"]
         node.update(state="awaiting_acceptance", manifest={"base_commit": row["spec"]["base_commit"]},
-                    run_id="run", artifact={"product_id": pid, "run_id": "run"})
+                    run_id=args["run_id"], artifact={"product_id": pid, "run_id": args["run_id"]})
         row["state"]["status"] = "waiting_input"
         engine.store.save(row)
-        report = {"state": "verified", "run_id": "run", "product_id": pid}
+        args["input_sha256"] = digest(node["manifest"])
+        report = {"state": "verified", "run_id": args["run_id"], "product_id": pid}
         with patch("ato.workflows.backend.LocalBackend.query", return_value=report):
             result = accept()
             self.assertTrue(result["ok"], result)
@@ -127,13 +206,13 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
             self.assertTrue(accept()["ok"])
 
     def test_resolve_checks_worktree_and_ancestry_before_admission(self):
-        identity = self.submit_workflow()["data"]["workflow_id"]
+        identity = self.submit_workflow()["data"]["task_id"]
         engine = Engine(self.store)
         row = engine.store.get(identity)
         head = row["spec"]["base_commit"]
-        args = {"workflow_id": identity, "node_id": "a", "commit": head, "request_id": "resolve-key"}
+        args = {"task_id": engine.store.get(identity)["state"]["nodes"]["a"]["task_id"], "commit": head, "request_id": "resolve-key"}
         def resolve():
-            return self.call("workflow_resolve", args)
+            return self.call("resolve", args)
         self.assertEqual(resolve()["error"]["code"], "NOT_RESUMABLE")
         repo = self.repos["demo"]
         node = row["state"]["nodes"]["a"]
@@ -160,11 +239,11 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         self.assertEqual(engine.store.list_active()[0]["id"], identity)
 
     def test_resume_rejection_checks_open_questions_and_explicit_node_state(self):
-        identity = self.submit_workflow()["data"]["workflow_id"]
+        identity = self.submit_workflow()["data"]["task_id"]
         engine = Engine(self.store)
-        args = {"workflow_id": identity, "node_id": "a", "request_id": "resume-key"}
+        args = {"task_id": engine.store.get(identity)["state"]["nodes"]["a"]["task_id"], "request_id": "resume-key"}
         def resume():
-            return self.call("workflow_resume", args)
+            return self.call("resume", args)
         self.assertEqual(resume()["error"]["code"], "NOT_RESUMABLE")
         engine.tick(identity)
         row = engine.store.get(identity)
@@ -182,17 +261,23 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
         with patch("ato.workflows.backend.LocalBackend.query", return_value=report):
             self.assertEqual(resume()["error"]["code"], "NOT_RESUMABLE")
             self.assertEqual(engine.store.get(identity)["state"], row["state"])
-            self.store.answer_question(question["id"], "Synthetic fixture")
+            answer = {"task_id": node["task_id"], "question_id": question["id"],
+                      "answer": "Synthetic fixture", "request_id": "human-answer"}
+            self.assertEqual(self.call("answer", answer)["error"]["code"], "FORBIDDEN")
+            answered = self.call("answer", answer, principal=self.human)
+            self.assertTrue(answered["ok"], answered)
+            self.assertEqual(self.call("answer", answer, principal=self.human), answered)
+            self.assertTrue(engine.store.is_stop_requested(identity))
             result = resume()
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["data"]["nodes"]["a"]["state"], "retry_pending")
+        self.assertEqual(next(n for n in result["data"]["children"] if n["child_key"] == "a")["status"], "retry_pending")
 
     def test_lease_collision_precedes_journal_and_brief_contention_succeeds(self):
-        identity = self.submit_workflow()["data"]["workflow_id"]
+        identity = self.submit_workflow()["data"]["task_id"]
         engine = Engine(self.store)
-        args = {"workflow_id": identity, "request_id": "contended"}
+        args = {"task_id": identity, "request_id": "contended"}
         with engine.store.lease(identity), patch("ato.workflows.engine.CONTROL_TIMEOUT", .05):
-            result = self.call("workflow_resume", args)
+            result = self.call("resume", args)
             self.assertEqual(result["error"]["code"], "BUSY")
         acquired, release = Event(), Event()
         def scheduler():
@@ -209,7 +294,7 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
                 release.set()
                 sleep(seconds)
             with patch("ato.workflows.store.time.sleep", side_effect=during_wait):
-                result = self.call("workflow_resume", args)
+                result = self.call("resume", args)
             self.assertTrue(result["ok"], result)
         finally:
             release.set()
@@ -219,9 +304,9 @@ class WorkflowServiceTests(ServerFixture, unittest.TestCase):
     def test_remote_and_expanded_permissions_are_rejected_before_dispatch(self):
         for change in ("remote", "permission"):
             raw = self.workflow_spec()
-            if change == "remote": raw["nodes"][0]["backend"] = "node:remote"
-            else: raw["nodes"][0]["worker_contract"]["permissions"] = {"writable_roots": ["/tmp"]}
-            result = self.call("workflow_submit", {"repo": "demo", "spec": raw, "request_id": change})
+            if change == "remote": raw["children"][0]["execution_node_id"] = "remote"
+            else: raw["children"][0]["worker_contract"]["permissions"] = {"writable_roots": ["/tmp"]}
+            result = self.call("submit", {"repo": "demo", "spec": raw, "request_id": change})
             self.assertFalse(result["ok"])
         self.driver.assert_not_called()
         self.launch.assert_not_called()

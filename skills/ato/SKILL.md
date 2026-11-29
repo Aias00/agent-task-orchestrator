@@ -57,6 +57,21 @@ JSON text content if the client omits structured content. Require the canonical
 (Python `is_error`); missing/malformed results are not success. Do not retry a
 mutation merely because the client could not parse its reply.
 
+## Parent tasks
+
+For a frozen multi-worker scope, submit the overall objective once with
+`children` and `max_parallel` through the same `ato_validate` and `ato_submit`
+tools. Use explicit timeouts for the parent, every child and configured
+reviewers. On a cluster, set each child's `execution_node_id` and the parent's
+`integration_node_id` and `final_node_id` using authorized placement from
+`ato_nodes`. Use the returned parent and child task IDs.
+
+Poll parent status and inspect `final_acceptance`. Use `parent_task_id` in
+`ato_list` for child pages. Read a child's evidence or inbox using its ID.
+Send STOP to the parent. Record an authorized human decision using the exact
+question or product identified by that child. For a final acceptance receipt,
+use the current product ID, run ID, generation and input digest.
+
 ## Observe, handle questions and finish
 
 - `ato_list({"repo": ALIAS})` returns allowed tasks; omitting `repo` lists all

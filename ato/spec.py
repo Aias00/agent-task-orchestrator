@@ -36,6 +36,11 @@ ERRORS: dict[int, dict[str, str]] = {
         "AUTH_REQUIRED": "A valid bearer credential is required.",
     },
     4: {
+        "LEGACY_TASK_STATE": "This record belongs to a retired orchestration format.",
+        "TASK_ID_COLLISION": "A task identity is ambiguous.",
+        "PARENT_TASK_CONTROL": "Use the parent task and select a child task where required.",
+        "TASK_CONTROL_UNSUPPORTED": "The parent task's frozen contract does not support this operation.",
+        "CLUSTER_TASK_CONFIG_REQUIRED": "Use the configured cluster task entrypoint for this task.",
         "CLUSTER_SCHEMA_MISMATCH": "Initialize or migrate the cluster schema explicitly with the matching release.",
         "CLUSTER_UNAVAILABLE": "Shared authority is unavailable; new dispatch is closed.",
         "LEASE_LOST": "The task lease or fencing epoch is no longer valid.",

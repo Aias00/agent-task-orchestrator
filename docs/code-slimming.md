@@ -1,5 +1,7 @@
 # Code slimming audit implementation
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 Implemented against `915a6ab` (including workflow hardening after `ccb4ab9`).
 **Untested:** source and diffs were manually inspected; no tests, smoke tests,
 compilation checks, builds or provider calls were run for this change. Coordinator

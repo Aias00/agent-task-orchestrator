@@ -19,10 +19,15 @@ TEMPLATES = BUNDLE / "templates"
 class ControllerBundleTests(ServerFixture, unittest.TestCase):
     def test_call_examples_match_manifest_and_validate_inline_spec(self):
         examples = json.loads((TEMPLATES / "controller-calls.example.json").read_text())
-        self.assertEqual(set(examples), set(OPERATIONS))
-        for operation, arguments in examples.items():
-            with self.subTest(operation=operation):
-                validate_arguments(operation, arguments)
+        parent = examples.pop("parent_task_examples")
+        self.assertEqual(set(examples) | set(parent), set(OPERATIONS))
+        for calls in (examples, parent):
+            for operation, arguments in calls.items():
+                with self.subTest(operation=operation):
+                    validate_arguments(operation, arguments)
+        preview = self.call("validate", parent["validate"], origin="mcp")
+        self.assertTrue(preview["ok"], preview)
+        self.assertEqual(preview["data"]["role"], "parent")
         self.assertEqual(examples["validate"], {k: v for k, v in examples["submit"].items() if k != "request_id"})
         result = self.call("validate", examples["validate"], origin="mcp")
         self.assertTrue(result["ok"], result)

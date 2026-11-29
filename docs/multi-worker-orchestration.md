@@ -1,5 +1,7 @@
 # 多 worker 父子任务编排
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 状态：2026-11-28 首版代码已在独立任务工作树接线；设计基线 v2.2.0 / c65583a。仅完成实现与静态审查，测试/真实 provider/人工验收待通知，未部署。具体决策、入口、恢复边界及逐项交付见 [实现报告](multi-worker-implementation.md)。
 
 ## 范围与独立交付

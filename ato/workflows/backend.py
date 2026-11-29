@@ -47,6 +47,8 @@ class LocalBackend:
         except TaskError as exc:
             if exc.code != "NOT_FOUND":
                 raise
+        if existing:
+            require(existing["origin_kind"] == "child_task", "TASK_ID_COLLISION")
         if existing and existing["worktree_path"] == target["worktree_path"]:
             require(existing["spec_sha256"] == norm.spec_sha256 and existing["repo_key"] == doc["repo_key"]
                     and existing["repo_root"] == doc["repo_root"] and existing["branch"] == target["branch"]
@@ -76,10 +78,10 @@ class LocalBackend:
                     (norm.document["base_ref"], task["branch"], task["worktree_path"], norm.canonical.decode(),
                      norm.spec_sha256, json.dumps(norm.document.get("reviewer")), time.time(), existing["id"], existing["revision"]))
                 require(changed.rowcount == 1, "BUSY")
-                con.execute("UPDATE questions SET state='superseded' WHERE task_id=? AND state='open'", (existing["id"],))
+                con.execute("UPDATE questions SET state='superseded' WHERE task_id=? AND state IN ('open','answered')", (existing["id"],))
             node.pop("replace", None)
-            self.tasks.append_event(existing["id"], "workflow_generation", {
-                "workflow_id": workflow["id"], "generation": node["generation"],
+            self.tasks.append_event(existing["id"], "task_generation", {
+                "parent_task_id": workflow["id"], "generation": node["generation"],
                 "previous_worktree": existing["worktree_path"], "worktree": task["worktree_path"],
                 "input_digest": sha256_bytes(canonical_json(node["manifest"]))})
             return self.tasks.get_task(existing["id"])
@@ -87,7 +89,7 @@ class LocalBackend:
             base_commit=norm.document["base_ref"], branch=task["branch"], worktree_path=task["worktree_path"],
             spec_doc=norm.document, spec_sha256=norm.spec_sha256, spec_timeout_source="spec",
             reviewer_sources=norm.reviewer_member_timeout_sources,
-            origin_kind="workflow", origin_session_id=None)
+            origin_kind="child_task", origin_session_id=None)
         node.pop("replace", None)
         return created
 
@@ -125,6 +127,7 @@ class LocalBackend:
             if exc.code == "NOT_FOUND":
                 return {"state": "absent"}
             raise
+        require(task["origin_kind"] == "child_task", "TASK_ID_COLLISION")
         doc = workflow["spec"]
         spec = doc["parent"] if name == FINAL else next(n["spec"] for n in doc["nodes"] if n["id"] == name)
         expected = task_spec(spec, doc["base_commit"] if name == FINAL else node["manifest"]["base_commit"])
@@ -202,6 +205,8 @@ class LocalBackend:
 
     def stop(self, task_id):
         try:
+            task = self.tasks.get_task(task_id)
+            require(task["origin_kind"] == "child_task", "TASK_ID_COLLISION")
             executor.request_stop(self.tasks, task_id)
             task = self.tasks.get_task(task_id)
             run = self.tasks.get_run(task["active_run_id"]) if task["active_run_id"] else None

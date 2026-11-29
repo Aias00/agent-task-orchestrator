@@ -1,8 +1,9 @@
 """Node effects for shared workflows; all effect parameters derive from PostgreSQL."""
 from copy import deepcopy
+import json
 import time
 
-from ato import inbox, joint_review, worktree
+from ato import joint_review, worktree
 from ato.spec import TaskError, canonical_json, require
 from ato.workflows.backend import LocalBackend
 from ato.workflows.products import integrate, ancestor
@@ -37,6 +38,14 @@ def mirror(node, view):
     state = {**deepcopy(view['state']), 'cluster_mirror': True}
     # This is only the node runner's local STOP/start cache, never scheduler authority.
     with journal.tx() as con:
+        existing = con.execute('SELECT state_json FROM workflows WHERE id=?', (view['id'],)).fetchone()
+        if existing:
+            prior = json.loads(existing['state_json'])
+            require(prior.get('cluster_mirror') and prior.get('cluster_id') == node.config.cluster_id
+                    and prior.get('mirror_node_id') == node.config.node_id, 'TASK_ID_COLLISION')
+        else:
+            journal.reserve_identities(con, view['id'], [child['task_id'] for child in state['nodes'].values()])
+        state.update(cluster_id=node.config.cluster_id, mirror_node_id=node.config.node_id)
         con.execute('''INSERT INTO workflows(id,owner,request_key,request_digest,spec_json,spec_digest,state_json,
             stop_requested,control_epoch,created_at,updated_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET spec_json=excluded.spec_json,spec_digest=excluded.spec_digest,
@@ -56,7 +65,7 @@ def mirror(node, view):
 
 def bundle_binding(workflow, name, artifact=None):
     n = workflow['state']['nodes'][name]
-    return {'workflow_id':workflow['id'],'workflow_sha256':workflow['spec_digest'],
+    return {'parent_task_id':workflow['id'],'parent_spec_sha256':workflow['spec_digest'],
             'repo':workflow['spec']['repo_alias'],'name':name,'task_id':n['task_id'],'generation':n['generation'],
             'run_id':(artifact or {}).get('run_id'), 'product_id':(artifact or {}).get('product_id'),
             'input_sha256':digest(n['manifest'])}
@@ -132,7 +141,7 @@ def call(node, operation, args):
             if operation.endswith('receive'):
                 return bundles.receive(bundle['bundle_id'],bundle['manifest'],payload['offset'],payload['data'],payload['sha256'])
             return bundles.publish(root,bundle['bundle_id'],bundle['manifest'])
-        journal = WorkflowStore(node.local.db_file) if operation in reads else mirror(node,view)
+        journal = WorkflowStore(node.local.db_file, readonly=True) if operation in reads else mirror(node,view)
         backend = FencedBackend(node,journal,pg,con,args)
         n = view['state']['nodes'][name]
         if operation == 'workflow_query':
@@ -144,24 +153,30 @@ def call(node, operation, args):
             backend.stop(task_id)
             return {'stopped':True}
         if operation == 'workflow_evidence':
-            from ato.workflows.interfaces import evidence
+            from ato.workflows.interfaces import execution_evidence
             from ato.workflows.engine import Engine
-            return evidence(Engine(node.local,backend=backend,store=journal),view,{'node_id':name,**payload})
+            evidence = execution_evidence(Engine(node.local, backend=backend, store=journal),
+                                          view, name, payload['operation'], payload['arguments'])
+            return joint_review.public(evidence, view['spec'])
         if operation == 'workflow_answer':
             command = con.execute('SELECT * FROM ato_cluster.workflow_commands WHERE id=%s AND workflow_id=%s',(payload['command_id'],wf['id'])).fetchone()
-            require(command and command['state']=='executing' and command['operation']=='workflow_answer','FORBIDDEN')
+            require(command and command['state']=='executing' and command['operation']=='answer','FORBIDDEN')
             actor = policy['principals'].get(command['principal'],{})
             require('human' in actor.get('scopes',[]) and wf['spec']['repo_alias'] in actor.get('grants',{}).get(site,[]),'FORBIDDEN')
             a = command['arguments']
-            require(a['node_id']==name and node.local.get_question(a['question_id'])['task_id']==task_id,'NOT_FOUND')
-            return inbox.record_answer(node.local,a['question_id'],a['answer'])
+            require(a['node_id'] == name and a['_control_epoch'] == wf['control_epoch']
+                    and a['_generation'] == n['generation'] and a['_run_id'] == n['run_id']
+                    and a['_input_sha256'] == digest(n['manifest']), 'STALE_REQUEST')
+            from ato.workflows.engine import Engine
+            return Engine(node.local, backend=backend, store=journal).record_answer(
+                view, name, a['question_id'], a['answer'])
         require(not wf['stop_requested'],'STOPPED')
         if operation in {'workflow_integrate','workflow_resolve'}:
             manifest = n['manifest']
             if operation == 'workflow_resolve':
                 command = con.execute('SELECT * FROM ato_cluster.workflow_commands WHERE id=%s AND workflow_id=%s',
                                       (payload['command_id'],wf['id'])).fetchone()
-                require(command and command['state']=='executing' and command['operation']=='workflow_resolve'
+                require(command and command['state']=='executing' and command['operation']=='resolve'
                         and command['arguments']['node_id']==name,'FORBIDDEN')
                 commit = command['arguments']['commit']
                 wt = manifest['integration']['worktree_path']
@@ -198,11 +213,11 @@ def call(node, operation, args):
                 expected_bundle(wf,name,dep['node'])
                 require(dep == {'node':dep['node'],**wf['state']['nodes'][dep['node']]['artifact']},'PRODUCT_CHANGED')
             from ato.cluster.node import capabilities
-            from ato.cluster.workflow_spec import review_capability
+            from ato.cluster.workflow_spec import review_capability, worker_capability
             facts = capabilities()
             spec = view['spec']['parent'] if name == FINAL else next(x['spec'] for x in view['spec']['nodes'] if x['id']==name)
             if name != FINAL:
-                require(facts['workers'].get(spec['worker_contract']['agent']['kind']),'UNSUPPORTED_CAPABILITY')
+                worker_capability(spec, facts)
             review_capability(spec,facts)
             result = backend.resume(view,name) if operation.endswith('resume') else backend.submit(view,name)
             return {'run_id':result}

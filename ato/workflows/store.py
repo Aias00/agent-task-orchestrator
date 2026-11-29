@@ -1,7 +1,7 @@
 """SQLite intent journal plus OS leases. No two-database atomicity is assumed."""
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import fcntl
 import json
 import os
@@ -13,6 +13,7 @@ import uuid
 from ato import config
 from ato.spec import TaskError, canonical_json, require, require_id
 from ato.workflows.spec import FINAL, digest
+from ato.task_identity import current_parent, new_parent_id, require_parent
 
 
 ACTIVE = "status NOT IN ('completed', 'stopped', 'blocked', 'waiting_input') OR stop_requested = 1"
@@ -23,15 +24,21 @@ def stable_task_id(workflow_id: str, node: str) -> str:
 
 
 class WorkflowStore:
-    def __init__(self, task_db: Path):
+    def __init__(self, task_db: Path, *, readonly=False):
         self.path = Path(task_db).with_name(Path(task_db).stem + "-workflows.db")
-        self.locks = config.ensure_private_dir(self.path.parent / (self.path.stem + "-locks"))
+        self.task_db = Path(task_db)
+        self.locks = self.path.parent / (self.path.stem + "-locks")
+        self.version = 0
         if self.path.exists():
-            with self.tx(write=False) as con:
-                version = con.execute("PRAGMA user_version").fetchone()[0]
-            require(version <= 2, "UNSUPPORTED_VERSION")
-            if version == 2:
-                return
+            with self.connection(write=False) as con:
+                self.version = con.execute("PRAGMA user_version").fetchone()[0]
+            require(self.version == 2 or (not readonly and self.version == 0), "UNSUPPORTED_VERSION")
+        if readonly:
+            return
+        config.ensure_private_dir(self.locks)
+        if self.version == 2:
+            return
+        self.version = 2
         # Changing journal mode cannot run inside the DDL transaction. Serialize initializers
         # across both operations and recheck the version after acquiring the lock.
         with (self.locks / "schema.lock").open("a+") as lock:
@@ -41,27 +48,22 @@ class WorkflowStore:
             os.chmod(self.path, 0o600)
             with self.connection(write=True) as con:
                 version = con.execute("PRAGMA user_version").fetchone()[0]
-                require(version in (0, 1, 2), "UNSUPPORTED_VERSION")
+                require(version in (0, 2), "UNSUPPORTED_VERSION")
                 if version == 2:
                     return
                 con.execute("PRAGMA journal_mode=WAL")
                 con.execute("BEGIN IMMEDIATE")
-                if version == 0:
-                    con.execute("""CREATE TABLE workflows (
-                        id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL,
-                        request_digest TEXT NOT NULL, spec_json TEXT NOT NULL, spec_digest TEXT NOT NULL,
-                        state_json TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
-                        control_epoch INTEGER NOT NULL DEFAULT 0,
-                        created_at REAL NOT NULL, updated_at REAL NOT NULL,
-                        UNIQUE(owner, request_key))""")
-                con.execute("ALTER TABLE workflows ADD COLUMN status TEXT")
-                con.execute("UPDATE workflows SET status=json_extract(state_json, '$.status')")
+                con.execute("""CREATE TABLE workflows (
+                    id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL,
+                    request_digest TEXT NOT NULL, spec_json TEXT NOT NULL, spec_digest TEXT NOT NULL,
+                    state_json TEXT NOT NULL, stop_requested INTEGER NOT NULL DEFAULT 0,
+                    control_epoch INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL, updated_at REAL NOT NULL, status TEXT NOT NULL,
+                    UNIQUE(owner, request_key))""")
                 con.execute("CREATE INDEX workflows_status ON workflows(status, stop_requested, created_at)")
                 con.execute(f"CREATE INDEX workflows_active ON workflows(created_at) WHERE {ACTIVE}")
                 con.execute("CREATE TABLE workflow_tasks(task_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL)")
                 con.execute("CREATE INDEX workflow_tasks_workflow ON workflow_tasks(workflow_id)")
-                con.execute("""INSERT INTO workflow_tasks SELECT json_extract(n.value, '$.task_id'), w.id
-                               FROM workflows w, json_each(w.state_json, '$.nodes') n""")
                 con.execute("PRAGMA user_version=2")
                 con.commit()
 
@@ -86,8 +88,9 @@ class WorkflowStore:
 
     @contextmanager
     def lease(self, identity: str, *, blocking: bool = False, timeout=None):
-        require_id(identity, "workflow")
+        require_id(identity, "task")
         require(not self.get(identity)["state"].get("cluster_mirror"), "FORBIDDEN")
+        config.ensure_private_dir(self.locks)
         deadline = time.monotonic() + timeout if timeout is not None else None
         flags = fcntl.LOCK_EX | (0 if blocking and deadline is None else fcntl.LOCK_NB)
         with (self.locks / (identity + ".lock")).open("a+") as stream:
@@ -111,27 +114,52 @@ class WorkflowStore:
             row = con.execute("SELECT * FROM workflows WHERE owner=? AND request_key=?", (owner, key)).fetchone()
         if row is None:
             return None
+        require(current_parent(row), "LEGACY_TASK_STATE")
         require(row["request_digest"] == request_digest, "IDEMPOTENCY_CONFLICT")
-        return self._decode(row)
+        return require_parent(self._decode(row), "local")
 
     def create(self, doc, *, owner, key, request_digest, origin):
-        identity = "workflow-" + uuid.uuid4().hex
+        identity = new_parent_id()
         now = time.time()
         nodes = {name: {"task_id": stable_task_id(identity, name), "state": "pending", "run_id": None,
                         "manifest": None, "artifact": None, "error": None, "generation": 0, "history": []}
                  for name in [*doc["order"], FINAL]}
-        state = {"status": "queued", "reason": None, "nodes": nodes, "origin": origin, "notification": None}
+        state = {"status": "queued", "reason": None, "nodes": nodes, "origin": origin,
+                 "notification": None, "backend": "local", "format_version": 1}
         with self.tx() as con:
             existing = con.execute("SELECT * FROM workflows WHERE owner=? AND request_key=?", (owner, key)).fetchone()
             if existing:
+                require(current_parent(existing), "LEGACY_TASK_STATE")
                 require(existing["request_digest"] == request_digest, "IDEMPOTENCY_CONFLICT")
-                return self._decode(existing)
+                return require_parent(self._decode(existing), "local")
+            self.check_admission(con)
+            self.reserve_identities(con, identity, [n["task_id"] for n in nodes.values()])
             con.execute("INSERT INTO workflows VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
                         (identity, owner, key, request_digest, canonical_json(doc).decode(), digest(doc),
                          canonical_json(state).decode(), now, now, state["status"]))
             con.executemany("INSERT INTO workflow_tasks VALUES (?, ?)",
                             ((node["task_id"], identity) for node in nodes.values()))
         return self.get(identity)
+
+    def check_admission(self, con=None):
+        with (self.tx(write=False) if con is None else nullcontext(con)) as db:
+            require(not db.execute("""SELECT 1 FROM workflows WHERE id LIKE 'workflow-%'
+                AND status NOT IN ('completed','stopped') AND coalesce(json_extract(state_json, '$.cluster_mirror'), 0)=0
+                LIMIT 1""").fetchone(), "LEGACY_TASK_STATE")
+
+    def reserve_identities(self, con, identity, children):
+        ids = [identity, *children]
+        require(len(ids) == len(set(ids)), "TASK_ID_COLLISION")
+        if self.task_db.exists():
+            uri = self.task_db.absolute().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as tasks:
+                rows = tasks.execute(
+                    f"SELECT id FROM tasks WHERE id IN ({','.join('?' for _ in ids)})", ids).fetchall()
+            require(not rows, "TASK_ID_COLLISION")
+        for task_id in ids:
+            require(not con.execute("""SELECT 1 FROM workflow_tasks WHERE task_id=?
+                UNION ALL SELECT 1 FROM workflows WHERE id=? LIMIT 1""",
+                (task_id, task_id)).fetchone(), "TASK_ID_COLLISION")
 
     def _decode(self, row):
         out = dict(row)
@@ -142,14 +170,20 @@ class WorkflowStore:
         return out
 
     def get(self, identity):
-        require_id(identity, "workflow")
+        row = self.lookup(identity)
+        require(row is not None, "NOT_FOUND")
+        return row
+
+    def lookup(self, identity):
+        require_id(identity, "task")
+        if self.version == 0:
+            return None
         with self.tx(write=False) as con:
             row = con.execute("SELECT * FROM workflows WHERE id=?", (identity,)).fetchone()
-            require(row is not None, "NOT_FOUND")
-            return self._decode(row)
+        return require_parent(self._decode(row)) if row else None
 
     def is_stop_requested(self, identity, *, connection=None):
-        require_id(identity, "workflow")
+        require_id(identity, "task")
         with (self.tx(write=False) if connection is None else nullcontext(connection)) as con:
             row = con.execute("SELECT stop_requested FROM workflows WHERE id=?", (identity,)).fetchone()
             require(row is not None, "NOT_FOUND")
@@ -158,14 +192,16 @@ class WorkflowStore:
     def list_active(self, limit=100, offset=0):
         """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
         with self.tx(write=False) as con:
-            rows = con.execute(f"SELECT id, status, stop_requested, json_extract(state_json, '$.cluster_mirror') AS cluster_mirror FROM workflows WHERE {ACTIVE} "
-                               "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            rows = con.execute(f"SELECT id, status, stop_requested, json_extract(state_json, '$.cluster_mirror') AS cluster_mirror FROM workflows WHERE id LIKE 'task-%' AND ({ACTIVE}) "
+                               "ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
                                (limit, offset)).fetchall()
         return [dict(row) for row in rows]
 
     def list(self, *, limit=100, offset=0):
+        if self.version == 0:
+            return []
         with self.tx(write=False) as con:
-            rows = con.execute("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            rows = con.execute("SELECT * FROM workflows WHERE id LIKE 'task-%' ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
                                (limit, offset)).fetchall()
         return [self._decode(row) for row in rows]
 
@@ -186,12 +222,14 @@ class WorkflowStore:
                         (int(value), time.time(), identity))
 
     def member(self, task_id):
+        if self.version == 0:
+            return None
         with self.tx(write=False) as con:
             row = con.execute("""SELECT w.* FROM workflow_tasks t JOIN workflows w ON w.id=t.workflow_id
                                  WHERE t.task_id=?""", (task_id,)).fetchone()
         return self._decode(row) if row else None
 
 
+
 def membership(tasks, task_id):
-    path = tasks.db_file.with_name(tasks.db_file.stem + "-workflows.db")
-    return WorkflowStore(tasks.db_file).member(task_id) if path.exists() else None
+    return WorkflowStore(tasks.db_file, readonly=True).member(task_id)

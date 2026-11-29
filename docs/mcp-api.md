@@ -169,7 +169,7 @@ launcher to avoid request/credential disclosure. Do not enable SDK debug logging
 proxy body logging, or Authorization-header logging. `/health` is authenticated
 liveness only, not a provider, worker or functional qualification check.
 
-## REST workflow
+## REST task API
 
 All business results use the existing envelope:
 
@@ -231,15 +231,19 @@ curl --fail-with-body -H "Authorization: Bearer $ATO_SERVER_TOKEN_BOT" \
 | GET | `/api/v1/repositories` | none |
 | POST | `/api/v1/validate` | JSON `repo`, `spec` |
 | POST | `/api/v1/tasks` | JSON `repo`, `spec`; Idempotency-Key |
-| GET | `/api/v1/tasks` | optional query `repo` alias |
-| GET | `/api/v1/tasks/{task_id}` | optional query `check_history=true\|false` |
+| GET | `/api/v1/tasks` | optional `repo`, `parent_task_id`, `cursor`, `limit` |
+| GET | `/api/v1/tasks/{task_id}` | optional `child_task_id`, `check_history=true\|false` |
 | GET | `/api/v1/tasks/{task_id}/diff` | optional query `stat=true\|false` |
 | GET | `/api/v1/tasks/{task_id}/reviews` | optional `group_id`, `member_id`, `review_id`, `section`, `cursor`, `limit` (1..20); read scope |
 | GET | `/api/v1/tasks/{task_id}/trace` | none; bounded existing event timeline |
-| GET | `/api/v1/tasks/{task_id}/inbox` | none; open questions for this task only |
+| GET | `/api/v1/tasks/{task_id}/inbox` | optional `child_task_id`, `cursor`, `limit` |
 | POST | `/api/v1/tasks/{task_id}/stop` | empty body or `{}`; Idempotency-Key |
 | POST | `/api/v1/tasks/{task_id}/resume` | optional JSON `timeout_seconds` integer 5..7200; Idempotency-Key |
-| POST | `/api/v1/tasks/{task_id}/questions/{question_id}/answer` | JSON `answer`; human token and Idempotency-Key |
+| POST | `/api/v1/tasks/{task_id}/questions/{question_id}/answer` | JSON `answer` and optional `child_task_id`. Human token and Idempotency-Key |
+| GET | `/api/v1/tasks/{task_id}/evidence` | optional `section`, `child_task_id` and evidence filters |
+| POST | `/api/v1/tasks/{task_id}/resolve` | JSON `commit` and optional `child_task_id`. Idempotency-Key |
+| POST | `/api/v1/tasks/{task_id}/accept` | Human scope and Idempotency-Key. See parent/child acceptance fields below |
+
 
 Path IDs must not also occur in the body; REST mutation keys appear only in the
 `Idempotency-Key` header. Unknown fields/query parameters and duplicate JSON keys
@@ -258,10 +262,10 @@ A JSON-RPC message ID is **not** an operation idempotency key.
 
 The tools are `ato_repositories`, `ato_validate`, `ato_submit`, `ato_list`,
 `ato_status`, `ato_diff`, `ato_trace`, `ato_reviews`, `ato_stop`, `ato_resume`, `ato_inbox`,
-`ato_answer`. `tools/list` shows only tools permitted by the principal's scopes;
+`ato_answer`, `ato_evidence`, `ato_resolve` and `ato_accept`. `tools/list` shows only tools permitted by the principal's scopes;
 direct calls are independently authorized. Task and question IDs are tool
 arguments and mutations require a `request_id` argument. New MCP validate/submit
-calls require explicit nested execution timeouts; REST retains its defaults.
+calls require explicit nested execution timeouts. Standalone REST keeps its defaults.
 Structured results contain the canonical envelope; the text block contains the
 same JSON. Business errors have `isError:true` plus the structured error envelope.
 SDK protocol errors retain the SDK's JSON-RPC behavior.
@@ -368,7 +372,7 @@ not apply to a local pipe, while service argument-size limits still apply.
 
 ## Idempotency and recovery
 
-Every submit, resume, stop and answer requires a key (1..128 characters matching
+Every submit, resume, stop, answer, accept and resolve requires a key (1..128 characters matching
 `[A-Za-z0-9][A-Za-z0-9_.:-]*`). REST and MCP share a private
 `$ATO_HOME/v2/transport-requests.db` journal. Its identity is `(principal name,
 SHA-256(key))`; the canonical argument digest includes the operation and pinned
@@ -385,14 +389,12 @@ Authorization is checked again before serving any cached task result. Inline
 validation of a new request occurs before intent persistence; a cached submit does
 not re-resolve a moving HEAD. The same key submitted via REST and MCP deduplicates.
 
-Timeout strictness applies inside the journal's prepare step **only for new MCP
-submit intents**. Successful or unresolved historical submissions with omitted
-timeouts still return their original result or `REQUEST_UNRESOLVED` for exact
+Standalone MCP timeout strictness applies to new submit intents. Parent submissions require explicit timeouts across all transports. Historical standalone submissions with omitted timeouts still return their original result or `REQUEST_UNRESOLVED` for exact
 principal/key/arguments retries. Reauthorization, binding checks and collisions
 run first. No stored arguments, digests or frozen specs are rewritten. Adding
 a timeout to an old same-key retry causes `IDEMPOTENCY_CONFLICT`.
 
-A refreshed client may reject a legacy payload locally against the new schema.
+A refreshed client may reject a prior standalone payload locally against the new schema.
 Do not add fields, invent a key or require a successful `ato_validate` before
 reconciling an already-sent intent: validation has no journal identity and now
 rejects omissions. Preserve the original intent and known task ID for authorized
@@ -402,8 +404,9 @@ key and arguments against the same journal. This does not authorize changing
 identity, bypassing client approvals or resubmitting via CLI. Follow unresolved
 intent recovery below even when a reserved task ID returns 404.
 
-A duplicate while the first call is running, a process crash after recording
-intent, or an exception after mutation starts returns `REQUEST_UNRESOLVED` (409),
+An unconfirmed effect returns `REQUEST_UNRESOLVED` (409). A parent submission can
+recover the receipt when its parent ID was durably recorded before the reply was lost.
+Other operations use operator reconciliation,
 with the reserved/known task ID when available. It is intentionally conservative:
 even a rejection from an engine operation after intent creation is unresolved;
 the service does not infer that no effect occurred. **There is no exactly-once
@@ -518,18 +521,33 @@ historical evidence on a pending item. The existing `checks` and optional
 Reconnect/rediscover schemas only after a separately authorized deployment;
 source changes do not upgrade an already deployed MCP service.
 
-## Multi-worker workflows (implementation pending execution validation)
+## Parent and child tasks
 
-The new `ato_workflow_*` tools and `/api/v1/workflows` endpoints expose frozen DAG
-validation/submission, listing/status, STOP/resume, node evidence, explicit merge
-resolution receipts and separate human product acceptance. The local driver runs
-children in independent worktrees and verifies the final integrated product.
-Every workflow worker and reviewer timeout is explicit on CLI, REST and MCP.
-Remote workflow nodes are rejected; there is no silent local fallback.
+`POST /api/v1/tasks` and `ato_submit` accept either a standalone task or a parent
+specification with `children` and `max_parallel`. Validate with
+`POST /api/v1/validate` or `ato_validate`. Both transports use the same parent
+specification. Set explicit deadlines in every worker contract and for every
+configured reviewer or panel member.
 
-Access checks cover both workflow IDs and their child task IDs: repository
-binding plus submitting principal, with separate repository-scoped human
-credentials for answers/acceptance. Direct single-task controls cannot change a
-workflow child's frozen execution. Full routes, limits, conflict recovery,
-examples, migration boundaries and unexecuted verification are documented in
-[the workflow implementation report](multi-worker-implementation.md).
+Use `GET /api/v1/tasks/{task_id}` or `ato_status` for a parent or child. List
+with `parent_task_id` to select children and the final verifier. Follow the
+returned `next_cursor` while keeping filters fixed. The parent response
+includes `children` and `final_acceptance`. Children carry `parent_task_id`,
+dependency IDs and statuses, and their `execution_node_id` in cluster mode.
+
+`GET /api/v1/tasks/{task_id}/evidence` and `ato_evidence` read the selected
+manifest, history, spec, execution or diff/review/trace evidence. The dedicated
+diff, reviews and trace entries use the final verifier when given the parent ID
+alone. Where offered, `child_task_id` selects a child of that parent.
+`POST /api/v1/tasks/{task_id}/resolve` and `ato_resolve` record the exact
+resolved integration commit. `POST /api/v1/tasks/{task_id}/accept` and
+`ato_accept` require human scope. Child acceptance binds `product_id`, `run_id`,
+`generation`, `input_sha256` and user-provided `evidence`.
+
+STOP addresses the parent. Resume, answer, acceptance and resolve route through
+the recorded parent when given a child ID. Parent/child overrides of a frozen
+timeout, reviewer configuration or check contract are rejected. The error's
+`task_id` identifies the parent for unsupported child controls.
+
+For placement, authorization, final acceptance and upgrade details, see
+[Parent and child tasks](parent-child-tasks.md).

@@ -357,7 +357,7 @@ class Sampler:
     def _start_next(self, now: float) -> None:
         if self.job is not None:
             return
-        tasks = self.store.list_tasks()
+        tasks = [task for task in self.store.list_tasks() if task.get("origin_kind") != "workflow"]
         live = {t["id"] for t in tasks}
         self.due = {k: v for k, v in self.due.items() if k in live}
         self.terminal_scope = {k: v for k, v in self.terminal_scope.items() if k in live}

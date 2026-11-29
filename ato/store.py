@@ -325,7 +325,7 @@ class Store:
 
     @contextmanager
     def tx(self, *, write: bool = True, admission: bool = False):
-        con = self._connect(readonly=not write and self.db_file.exists())
+        con = self._connect(readonly=not write)
         try:
             if admission:
                 con.execute("PRAGMA synchronous = FULL")
@@ -1188,6 +1188,13 @@ class Store:
                 ).fetchall()
                 return [dict(r) for r in rows]
         return _retry(op)
+
+    def claim_notification_delivery(self, notice_id: str) -> bool:
+        # Unknown delivery is retained as evidence and is never retried automatically.
+        with self.tx() as con:
+            cursor = con.execute("""UPDATE notifications SET state='unknown', error='DELIVERY_UNCONFIRMED',
+                updated_at=? WHERE id=? AND state='pending'""", (time.time(), notice_id))
+            return cursor.rowcount == 1
 
     def update_notification(self, notice_id: str, *, state: str, receipt_id: str | None = None,
                             error: str | None = None) -> None:

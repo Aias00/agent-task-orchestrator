@@ -115,11 +115,9 @@ class ClusterContractTests(unittest.TestCase):
 
     def test_cluster_schema_requires_node_and_fixed_commit_without_changing_local(self):
         self.assertNotIn("node", OPERATIONS["submit"][1]["properties"])
-        self.assertIn("node", CLUSTER_OPERATIONS["submit"][1]["required"])
+        self.assertIn("node", CLUSTER_OPERATIONS["submit"][1]["oneOf"][0]["required"])
         for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
             self.assertIn("[0-9a-f]{40}", manifest["submit"][1]["properties"]["spec"]["properties"]["base_ref"]["pattern"])
-        with self.assertRaises(TaskError):
-            validate_arguments("submit", {"repo": "repo", "spec": {}, "request_id": "key"}, operations=CLUSTER_OPERATIONS)
         with self.assertRaises(TaskError):
             validate_arguments("artifact_read", {"task_id": new_id("task"), "artifact_id": "../../secret"}, operations=CLUSTER_OPERATIONS)
 
@@ -131,25 +129,28 @@ class ClusterContractTests(unittest.TestCase):
                                          "--command-cursor", "12"])
         self.assertEqual(args.command_cursor, "12")
 
-    def test_cluster_workflow_cli_and_shared_timeout_schema(self):
-        args = build_parser().parse_args(["cluster", "workflow", "submit", "--config", "cluster.json",
+    def test_cluster_parent_cli_and_shared_timeout_schema(self):
+        args = build_parser().parse_args(["cluster", "submit", "--config", "cluster.json",
             "--repo", "repo", "--spec", "dag.json", "--request-id", "dag-v1"])
-        self.assertEqual(args.subcommand, "workflow_submit")
+        self.assertEqual(args.subcommand, "submit")
         for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
-            spec = manifest["workflow_submit"][1]["properties"]["spec"]
+            spec = manifest["submit"][1]["properties"]["spec"]["oneOf"][1]
             self.assertIn("integration_node_id", spec["required"])
             self.assertIn("final_node_id", spec["required"])
-            self.assertIn("node_id", spec["properties"]["nodes"]["items"]["required"])
-            self.assertIn("timeout_seconds", spec["properties"]["parent"]["required"])
-            self.assertIn("run_id", manifest["workflow_accept"][1]["required"])
-            self.assertEqual(manifest["workflow_answer"][0], "human")
-        answer_path = "/api/v1/workflows/{workflow_id}/nodes/{node_id}/questions/{question_id}/answer"
-        self.assertNotIn(answer_path, openapi()["paths"])
+            self.assertIn("execution_node_id", spec["properties"]["children"]["items"]["required"])
+            self.assertIn("timeout_seconds", spec["properties"]["worker_contract"]["required"])
+            self.assertIn("run_id", manifest["accept"][1]["properties"])
+            self.assertEqual(manifest["answer"][0], "human")
+        answer_path = "/api/v1/tasks/{task_id}/questions/{question_id}/answer"
         answer = openapi(CLUSTER_OPERATIONS)["paths"][answer_path]["post"]
-        self.assertEqual(answer["operationId"], "workflow_answer")
+        self.assertEqual(answer["operationId"], "answer")
         self.assertEqual({p["name"] for p in answer["parameters"]},
-                         {"workflow_id", "node_id", "question_id", "Idempotency-Key"})
-        self.assertNotIn("node_id", OPERATIONS["workflow_submit"][1]["properties"]["spec"]["properties"]["nodes"]["items"]["properties"])
+                         {"task_id", "question_id", "Idempotency-Key"})
+        local_parent = OPERATIONS["submit"][1]["properties"]["spec"]["oneOf"][1]
+        self.assertNotIn("execution_node_id", local_parent["properties"]["children"]["items"]["properties"])
+        for argv in (["workflow", "list"], ["cluster", "workflow", "list"], ["cluster", "workflow_list"]):
+            with self.subTest(argv=argv), self.assertRaises(TaskError):
+                build_parser().parse_args(argv)
 
     def test_durable_journal_survives_restart_and_refuses_digest_reuse(self):
         task_id, command_id = new_id("task"), new_id("command")

@@ -43,13 +43,13 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         if diamond:
             entries = [('a',[],'node-a'),('b',['a'],'node-b'),('c',['a'],'node-a'),('join',['b','c'],'node-b')]
         return dict(schema_version=1,repo='repo',base_ref=self.base,max_parallel=2,
-                    integration_node_id='node-a',final_node_id='node-b',parent=contract('parent',manual=manual),
-                    nodes=[dict(id=n,depends_on=deps,node_id=site,worker_contract=contract(n)) for n,deps,site in entries])
+                    integration_node_id='node-a',final_node_id='node-b',worker_contract=contract('parent',manual=manual),
+                    children=[dict(child_key=n,depends_on=deps,execution_node_id=site,worker_contract=contract(n)) for n,deps,site in entries])
 
     def submit_workflow(self, raw=None, key='workflow-fixture'):
-        result = self.call('workflow_submit',dict(repo='repo',spec=raw or self.workflow_spec(),request_id=key))
+        result = self.call('submit',dict(repo='repo',spec=raw or self.workflow_spec(),request_id=key))
         self.assertTrue(result['ok'],result)
-        return result['data']['workflow_id']
+        return result['data']['task_id']
 
     def finish(self, identity, name, effect=None, reviewer=None):
         wf = self.pg.get(identity)
@@ -116,11 +116,11 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
     def test_missing_placement_and_symbolic_base_never_fall_back(self):
         for mutation in ('node','base','timeout','authorization'):
             raw=self.workflow_spec()
-            if mutation=='node': del raw['nodes'][0]['node_id']
+            if mutation=='node': del raw['children'][0]['execution_node_id']
             if mutation=='base': raw['base_ref']='HEAD'
-            if mutation=='timeout': del raw['parent']['timeout_seconds']
-            if mutation=='authorization': raw['nodes'][0]['worker_contract']['authorization']='extra powers'
-            result=self.call('workflow_submit',dict(repo='repo',spec=raw,request_id=mutation))
+            if mutation=='timeout': del raw['worker_contract']['timeout_seconds']
+            if mutation=='authorization': raw['children'][0]['worker_contract']['authorization']='extra powers'
+            result=self.call('submit',dict(repo='repo',spec=raw,request_id=mutation))
             self.assertFalse(result['ok'],mutation)
         self.assertFalse(self.pg.list())
         self.assertFalse(self.launches)
@@ -129,20 +129,20 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         identity=self.submit_workflow()
         reader=self.cfg.principals['reader']
         for principal in (reader,self.human):
-            result=self.call('workflow_status',{'workflow_id':identity},principal=principal)
+            result=self.call('status',{'task_id':identity},principal=principal)
             self.assertFalse(result['ok'])
-        raw=self.workflow_spec(); raw['nodes'][0]['node_id']='unconfigured'
-        self.assertFalse(self.call('workflow_validate',{'repo':'repo','spec':raw})['ok'])
-        self.assertFalse(self.call('workflow_validate',{'repo':'/tmp/repo','spec':self.workflow_spec()})['ok'])
+        raw=self.workflow_spec(); raw['children'][0]['execution_node_id']='unconfigured'
+        self.assertFalse(self.call('validate',{'repo':'repo','spec':raw})['ok'])
+        self.assertFalse(self.call('validate',{'repo':'/tmp/repo','spec':self.workflow_spec()})['ok'])
 
     def test_submit_idempotency_survives_node_outage(self):
         identity=self.submit_workflow()
         self.transport.fail_before='workflow_validate'
         other=ClusterService(self.cfg,client=self.transport)
-        result=self.call('workflow_submit',dict(repo='repo',spec=self.workflow_spec(),request_id='workflow-fixture'),service=other)
-        self.assertEqual(result['data']['workflow_id'],identity)
+        result=self.call('submit',dict(repo='repo',spec=self.workflow_spec(),request_id='workflow-fixture'),service=other)
+        self.assertEqual(result['data']['task_id'],identity)
         raw=self.workflow_spec(); raw['max_parallel']=1
-        self.assertEqual(self.call('workflow_submit',dict(repo='repo',spec=raw,request_id='workflow-fixture'))['error']['code'],'IDEMPOTENCY_CONFLICT')
+        self.assertEqual(self.call('submit',dict(repo='repo',spec=raw,request_id='workflow-fixture'))['error']['code'],'IDEMPOTENCY_CONFLICT')
 
     def test_node_capacity_counts_single_tasks_and_workflow_unknowns(self):
         self.submit(key='single-1',node='node-a')
@@ -152,6 +152,54 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.assertEqual(state['nodes']['a']['state'],'pending')
         self.assertEqual(state['nodes']['b']['state'],'launching')
         self.assertEqual(next(n for n in self.store.nodes() if n['node_id']=='node-a')['reserved'],2)
+
+    def test_cluster_cli_validates_submits_and_reads_parent_through_authority(self):
+        import json
+        from test_execution_and_cli import run_cli
+
+        spec_path = self.root / "parent.json"
+        spec_path.write_text(json.dumps(self.workflow_spec()))
+        config_flags = ["--config", str(self.config_path)]
+        spec_flags = ["--repo", "repo", "--spec", str(spec_path)]
+        with patch("ato.cluster.service.NodeClient", return_value=self.transport):
+            code, validation = run_cli(["cluster", "validate", *config_flags, *spec_flags], store=None)
+            self.assertEqual(code, 0, validation)
+            code, submission = run_cli(["cluster", "submit", *config_flags, *spec_flags,
+                                        "--request-id", "cli-parent"], store=None)
+            self.assertEqual(code, 0, submission)
+            parent_id = submission["data"]["task_id"]
+            code, result = run_cli(["cluster", "status", *config_flags, "--task-id", parent_id], store=None)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["data"]["final_acceptance"]["execution_node_id"], "node-b")
+        self.assertEqual(self.launches, [])
+
+    def test_mixed_listing_and_node_evidence_use_the_shared_task_ids(self):
+        parent_id = self.submit_workflow()
+        single_id = self.submit(key="ordinary", node="node-b")["task_id"]
+        nodes = self.pg.get(parent_id)["state"]["nodes"]
+        expected = {parent_id, single_id, *(node["task_id"] for node in nodes.values())}
+        seen, cursor = [], None
+        for _ in range(len(expected) + 1):
+            options = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+            page = self.call("list", options)["data"]
+            seen.extend(task["task_id"] for task in page["tasks"])
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+        self.assertEqual(seen, sorted(expected))
+        filtered = self.call("list", {"parent_task_id": parent_id, "node": "node-b"})["data"]["tasks"]
+        self.assertEqual({task["task_id"] for task in filtered}, {nodes["b"]["task_id"], nodes[FINAL]["task_id"]})
+        self.assertFalse(self.call("list", {"parent_task_id": parent_id}, principal=self.human)["ok"])
+        self.engine.tick(parent_id)
+        self.finish(parent_id, "b")
+        self.engine.tick(parent_id)
+        evidence = self.call("diff", {"task_id": nodes["b"]["task_id"]})
+        self.assertTrue(evidence["ok"], evidence)
+        self.assertIn("b.txt", evidence["data"]["summary"]["files_added"])
+        self.assertEqual(evidence["data"]["parent_task_id"], parent_id)
+        self.assertEqual(self.call("stop", {"task_id": nodes["b"]["task_id"], "request_id": "no"})["error"],
+                         {"task_id": parent_id, "code": "PARENT_TASK_CONTROL",
+                          "message": str(TaskError("PARENT_TASK_CONTROL"))})
 
     def test_two_controllers_have_one_owner_and_old_fence_is_rejected(self):
         identity=self.submit_workflow()
@@ -191,6 +239,22 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.assertEqual(self.finish(identity,'a'),[])
         for task,site in zip(tasks,['node-a','node-b']):
             self.assertEqual(len(self.nodes[site].local.list_runs(task['id'])),1)
+
+    def test_unknown_integration_retries_the_same_admission_before_provider_dispatch(self):
+        identity = self.submit_workflow()
+        self.transport.fail_after = "workflow_integrate"
+        state = self.engine.tick(identity)
+        child = state["nodes"]["a"]
+        self.assertEqual(child["state"], "unknown")
+        self.assertIsNone(child["run_id"])
+        self.assertEqual(self.launches, [])
+        self.assertEqual(sum(n["reserved"] for n in self.store.nodes()), 2)
+        self.transport.fail_after = None
+        recovered = self.engine.tick(identity)["nodes"]["a"]
+        self.assertEqual(recovered["task_id"], child["task_id"])
+        self.assertEqual(recovered["state"], "launching")
+        self.assertIsNotNone(recovered["run_id"])
+        self.assertEqual([entry[1] for entry in self.launches].count("a"), 1)
 
     def test_uncertain_marker_preserves_slot_and_blocks_join(self):
         identity=self.submit_workflow()
@@ -247,12 +311,13 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         identity=self.submit_workflow(self.workflow_spec(manual=True))
         self.assertEqual(self.drain(identity)['status'],'waiting_input')
         n=self.pg.get(identity)['state']['nodes'][FINAL]
-        args=dict(workflow_id=identity,node_id=FINAL,product_id=n['artifact']['product_id'],run_id=n['run_id'],
+        args=dict(task_id=identity,product_id=n['artifact']['product_id'],run_id=n['run_id'],
                   generation=n['generation'],input_sha256=digest(n['manifest']),evidence='actual fixture inspection',request_id='accept')
-        self.assertEqual(self.call('workflow_accept',args)['error']['code'],'FORBIDDEN')
+        self.assertEqual(self.call('accept',args)['error']['code'],'FORBIDDEN')
         # The fixture human lacks node-b: no cross-node authorization inferred from node-a.
-        self.assertEqual(self.call('workflow_accept',args,principal=self.human)['error']['code'],'NOT_FOUND')
-        self.engine.accept(identity,node_id=FINAL,product_id=n['artifact']['product_id'],evidence='synthetic human',actor='fixture-human')
+        self.assertEqual(self.call('accept',args,principal=self.human)['error']['code'],'NOT_FOUND')
+        self.engine.accept(identity,node_id=FINAL,product_id=n['artifact']['product_id'],evidence='synthetic human', actor='fixture-human', run_id=n['run_id'],
+                           generation=n['generation'], input_sha256=digest(n['manifest']))
         self.assertEqual(self.engine.tick(identity)['status'],'completed')
 
     def test_completed_string_without_check_receipts_is_not_a_product(self):
@@ -306,9 +371,9 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
     def test_control_intents_are_shared_and_replayed_without_double_generation(self):
         identity=self.submit_workflow()
         self.drain(identity)
-        args={'workflow_id':identity,'node_id':'a','request_id':'reset-one'}
-        a=self.call('workflow_resume',args)['data']
-        b=self.call('workflow_resume',args)['data']
+        args={'task_id':self.pg.get(identity)['state']['nodes']['a']['task_id'],'request_id':'reset-one'}
+        a=self.call('resume',args)['data']
+        b=self.call('resume',args)['data']
         self.assertEqual(a,b)
         self.scheduler.workflows.tick()
         self.assertEqual(self.pg.get(identity)['state']['nodes']['a']['generation'],1)
@@ -318,7 +383,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
 
     def test_crashed_control_reconciles_frozen_intent_without_new_generation(self):
         identity=self.submit_workflow()
-        result=self.call('workflow_resume',{'workflow_id':identity,'request_id':'control-crash'})
+        result=self.call('resume',{'task_id':identity,'request_id':'control-crash'})
         command=result['data']['command_id']
         with self.store.tx() as con:
             con.execute("UPDATE ato_cluster.workflow_commands SET state='executing' WHERE id=%s",(command,))
@@ -377,7 +442,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         worktree.git_run(wt,'add','app.py')
         worktree.git_run(wt,'-c','commit.gpgsign=false','commit','-m','synthetic resolution',env={**worktree.GIT_ENV,**worktree.RETENTION_IDENTITY})
         commit=worktree.git_text(wt,'rev-parse','HEAD')
-        result=self.call('workflow_resolve',dict(workflow_id=identity,node_id='join',commit=commit,request_id='resolved'))
+        result=self.call('resolve',dict(task_id=state['nodes']['join']['task_id'],commit=commit,request_id='resolved'))
         self.assertTrue(result['ok'],result)
         self.scheduler.workflows.tick()
         self.assertEqual(self.pg.commands(identity)[0]['state'],'acknowledged')
@@ -395,7 +460,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
     def test_final_check_mutation_invalidates_parent_acceptance(self):
         raw=self.workflow_spec()
         import sys
-        raw['parent']['acceptance'][0]['checks']=[[sys.executable,'-c',"from pathlib import Path; Path('changed-by-check').write_text('bad')"]]
+        raw['worker_contract']['acceptance'][0]['checks']=[[sys.executable,'-c',"from pathlib import Path; Path('changed-by-check').write_text('bad')"]]
         identity=self.submit_workflow(raw)
         for _ in range(8):
             state=self.engine.tick(identity)
@@ -411,9 +476,10 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.drain(identity)
         n=self.pg.get(identity)['state']['nodes'][FINAL]
         # Enqueue with internal store to exercise scheduler's separate actor and epoch checks.
-        args=dict(workflow_id=identity,node_id=FINAL,product_id=n['artifact']['product_id'],run_id=n['run_id'],
+        args=dict(task_id=identity,product_id=n['artifact']['product_id'],run_id=n['run_id'],
                   generation=n['generation'],input_sha256=digest(n['manifest']),evidence='old observation')
-        self.pg.enqueue('human','workflow_accept','stale-accept',args)
+        self.pg.enqueue('human', 'accept', 'stale-accept', args, identity,
+                        {**{k: v for k, v in args.items() if k != 'task_id'}, 'node_id': FINAL})
         self.pg.stop(identity)
         self.scheduler.workflows.tick()
         self.assertNotEqual(self.pg.commands(identity)[0]['state'],'acknowledged')
@@ -422,12 +488,40 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
     def test_explicit_migration_preserves_old_single_tasks(self):
         # Disposable fixture only: emulate an idle v1 database then explicitly migrate.
         with self.store.tx() as con:
-            con.execute('DROP TABLE ato_cluster.workflow_commands,ato_cluster.workflow_slots,ato_cluster.workflows')
+            con.execute('DROP TABLE ato_cluster.workflow_tasks,ato_cluster.workflow_commands,ato_cluster.workflow_slots,ato_cluster.workflows')
             con.execute('UPDATE ato_cluster.meta SET version=1')
         with self.assertRaises(TaskError): self.store.ready()
-        self.assertEqual(self.store.migrate()['schema_version'],2)
+        self.assertEqual(self.store.migrate()['schema_version'],3)
         self.assertTrue(self.store.ready())
         self.assertTrue(self.submit(key='after-migration'))
+
+    def test_v2_migration_retains_retired_parent_history_without_scheduling(self):
+        import json
+        from ato.spec import new_id
+
+        legacy_id = "workflow-" + "0" * 32
+        legacy_child = new_id("task")
+        state = {"status": "running", "nodes": {"old": {"task_id": legacy_child}}}
+        with self.store.tx() as con:
+            con.execute("DROP TABLE ato_cluster.workflow_tasks")
+            con.execute("""INSERT INTO ato_cluster.workflows(id,owner,request_key,request_digest,spec,spec_digest,
+                state,created_at,updated_at) VALUES(%s,%s,%s,%s,'{}',%s,%s::jsonb,0,0)""",
+                (legacy_id, self.bot.name, "old", "old-digest", digest({}), json.dumps(state)))
+            con.execute("UPDATE ato_cluster.meta SET version=2")
+        with self.assertRaises(TaskError) as busy:
+            self.store.migrate()
+        self.assertEqual(busy.exception.code, "BUSY")
+        with self.store.tx(check=False) as con:
+            state["status"] = "stopped"
+            con.execute("UPDATE ato_cluster.workflows SET state=%s::jsonb WHERE id=%s",
+                        (json.dumps(state), legacy_id))
+        self.assertEqual(self.store.migrate()["schema_version"], 3)
+        self.assertEqual(self.call("status", {"task_id": legacy_child})["error"]["code"], "LEGACY_TASK_STATE")
+        self.assertFalse(self.scheduler.workflows.tick())
+        with self.store.tx() as con:
+            row = con.execute("SELECT id,state FROM ato_cluster.workflows WHERE id=%s", (legacy_id,)).fetchone()
+        self.assertEqual(row, {"id": legacy_id, "state": state})
+        self.assertEqual(self.launches, [])
 
     def test_final_review_sees_complete_product_and_explicit_timeout(self):
         from test_joint_review import panel, result
@@ -478,14 +572,14 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         identity=self.submit_workflow(self.workflow_spec(manual=True))
         self.drain(identity)
         n=self.pg.get(identity)['state']['nodes'][FINAL]
-        args=dict(workflow_id=identity,node_id=FINAL,product_id=n['artifact']['product_id'],run_id='run-'+'0'*32,
+        args=dict(task_id=identity,product_id=n['artifact']['product_id'],run_id='run-'+'0'*32,
                   generation=n['generation'],input_sha256=digest(n['manifest']),evidence='actual synthetic human observation',request_id='wrong-run')
-        self.assertTrue(self.call('workflow_accept',args,principal=self.human)['ok'])
+        self.assertTrue(self.call('accept',args,principal=self.human)['ok'])
         self.scheduler.workflows.tick()
         self.assertEqual(self.pg.commands(identity)[0]['state'],'failed')
         self.assertNotEqual(self.pg.get(identity)['state']['status'],'completed')
         args.update(run_id=n['run_id'],request_id='right-run')
-        self.assertTrue(self.call('workflow_accept',args,principal=self.human)['ok'])
+        self.assertTrue(self.call('accept',args,principal=self.human)['ok'])
         self.scheduler.workflows.cursor=0
         self.scheduler.workflows.tick()
         self.assertEqual(self.pg.get(identity)['state']['status'],'completed')
@@ -494,7 +588,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
     def test_human_can_answer_stopped_workflow_without_implicit_resume(self):
         raw=self.workflow_spec()
         raw['final_node_id']='node-a'
-        for child in raw['nodes']: child['node_id']='node-a'
+        for child in raw['children']: child['execution_node_id']='node-a'
         identity=self.submit_workflow(raw)
         self.engine.tick(identity)
         self.finish(identity,'a',lambda req: WorkerResult('needs_input','Choose a fixture option','Need real human answer','Choose one'))
@@ -503,9 +597,9 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         n=self.pg.get(identity)['state']['nodes']['a']
         questions=self.nodes['node-a'].local.list_questions(n['task_id'],state='open')
         self.assertTrue(questions)
-        a=dict(workflow_id=identity,node_id='a',question_id=questions[0]['id'],answer='User selected option one',request_id='human-answer')
-        self.assertEqual(self.call('workflow_answer',a)['error']['code'],'FORBIDDEN')
-        self.assertTrue(self.call('workflow_answer',a,principal=self.human)['ok'])
+        a=dict(task_id=n['task_id'],question_id=questions[0]['id'],answer='User selected option one',request_id='human-answer')
+        self.assertEqual(self.call('answer',a)['error']['code'],'FORBIDDEN')
+        self.assertTrue(self.call('answer',a,principal=self.human)['ok'])
         self.scheduler.workflows.tick()
         self.assertEqual(self.nodes['node-a'].local.get_question(questions[0]['id'])['state'],'answered')
         self.assertTrue(self.pg.get(identity)['stop_requested'])

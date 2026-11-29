@@ -2,12 +2,12 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 import time
-import uuid
 
 from ato.cluster.store import digest, packed
 from ato.spec import require, require_id, new_id
 from ato.workflows.spec import FINAL
 from ato.workflows.store import stable_task_id
+from ato.task_identity import current_parent, new_parent_id, require_parent
 
 DDL = """
 CREATE TABLE IF NOT EXISTS ato_cluster.workflows (
@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS ato_cluster.workflows (
  control_epoch bigint NOT NULL DEFAULT 0, lease_owner text, fence bigint NOT NULL DEFAULT 0,
  lease_until timestamptz, created_at double precision NOT NULL, updated_at double precision NOT NULL,
  UNIQUE(owner,request_key)
+);
+CREATE TABLE IF NOT EXISTS ato_cluster.workflow_tasks (
+ task_id text PRIMARY KEY, workflow_id text NOT NULL REFERENCES ato_cluster.workflows,
+ name text NOT NULL, UNIQUE(workflow_id,name)
 );
 CREATE TABLE IF NOT EXISTS ato_cluster.workflow_slots (
  workflow_id text NOT NULL REFERENCES ato_cluster.workflows, name text NOT NULL,
@@ -46,46 +50,77 @@ class PgWorkflowStore:
         self.context = ContextVar('workflow_fence', default=None)
 
     def get(self, identity, con=None, *, lock=False):
-        require_id(identity, 'workflow')
+        require_id(identity, 'task')
         if con is None:
             with self.authority.tx() as tx:
                 return self.get(identity, tx)
-        row = con.execute('SELECT * FROM ato_cluster.workflows WHERE id=%s' + (' FOR UPDATE' if lock else ''), (identity,)).fetchone()
+        row = self.lookup(identity, con, lock=lock)
         require(row, 'NOT_FOUND')
-        require(digest(row['spec']) == row['spec_digest'], 'STATE_CORRUPT')
+        return row
+
+    def lookup(self, identity, con=None, *, lock=False):
+        require_id(identity, 'task')
+        if con is None:
+            with self.authority.tx() as tx:
+                return self.lookup(identity, tx, lock=lock)
+        row = con.execute('SELECT * FROM ato_cluster.workflows WHERE id=%s' + (' FOR UPDATE' if lock else ''),
+                          (identity,)).fetchone()
+        if row:
+            require_parent(row, 'cluster')
+            require(row['state'].get('cluster_id') == self.authority.cluster_id, 'BINDING_CHANGED')
+            require(digest(row['spec']) == row['spec_digest'], 'STATE_CORRUPT')
         return row
 
     def list(self, *, limit=100, offset=0):
         with self.authority.tx() as con:
-            return con.execute('SELECT * FROM ato_cluster.workflows ORDER BY created_at,id LIMIT %s OFFSET %s', (limit, offset)).fetchall()
+            return con.execute("SELECT * FROM ato_cluster.workflows WHERE id LIKE 'task-%%' ORDER BY created_at,id LIMIT %s OFFSET %s", (limit, offset)).fetchall()
 
     def find(self, owner, key, request_digest):
         with self.authority.tx() as con:
             row = con.execute('SELECT * FROM ato_cluster.workflows WHERE owner=%s AND request_key=%s', (owner,key)).fetchone()
             if row:
+                require(current_parent(row), 'LEGACY_TASK_STATE')
                 require(row['request_digest'] == request_digest, 'IDEMPOTENCY_CONFLICT')
-            return row
+                return self.get(row['id'], con)
+            return None
 
     def create(self, doc, *, owner, key, request_digest, origin):
         with self.authority.tx() as con:
-            self.authority._request_lock(con, owner, 'workflow_submit', key)
+            self.authority._request_lock(con, owner, 'submit', key)
             old = con.execute('SELECT * FROM ato_cluster.workflows WHERE owner=%s AND request_key=%s', (owner,key)).fetchone()
             if old:
+                require(current_parent(old), 'LEGACY_TASK_STATE')
                 require(old['request_digest'] == request_digest, 'IDEMPOTENCY_CONFLICT')
-                return old
-            identity = 'workflow-' + uuid.uuid4().hex
+                return self.get(old['id'], con)
+            require(not con.execute('''SELECT 1 FROM ato_cluster.requests
+                WHERE cluster_id=%s AND principal=%s AND operation='submit' AND request_id=%s''',
+                (self.authority.cluster_id, owner, key)).fetchone(), 'IDEMPOTENCY_CONFLICT')
+            identity = new_parent_id()
             nodes = {n: dict(task_id=stable_task_id(identity,n), state='pending', run_id=None,
                             manifest=None, artifact=None, error=None, generation=0, history=[])
                      for n in [*doc['order'], FINAL]}
-            state = dict(status='queued', reason=None, nodes=nodes, origin=origin, notification=None)
+            state = dict(status='queued', reason=None, nodes=nodes, origin=origin, notification=None,
+                         backend='cluster', format_version=1, cluster_id=self.authority.cluster_id)
+            ids = sorted([identity,
+                          *(n['task_id'] for n in nodes.values())])
+            require(len(set(ids)) == len(ids), 'TASK_ID_COLLISION')
+            for task_id in ids:
+                self.authority._request_lock(con, '', 'task_identity', task_id)
+                require(not self.authority.lookup(task_id, con) and not self.member(task_id, con)
+                        and not self.lookup(task_id, con),
+                        'TASK_ID_COLLISION')
             now = time.time()
             con.execute('''INSERT INTO ato_cluster.workflows(id,owner,request_key,request_digest,spec,spec_digest,state,created_at,updated_at)
                 VALUES(%s,%s,%s,%s,%s::jsonb,%s,%s::jsonb,%s,%s)''',
                 (identity,owner,key,request_digest,packed(doc),digest(doc),packed(state),now,now))
+            for name, node in nodes.items():
+                con.execute("INSERT INTO ato_cluster.workflow_tasks VALUES(%s,%s,%s)",
+                            (node['task_id'], identity, name))
             return self.get(identity, con)
 
     @contextmanager
     def lease(self, identity, *, blocking=False):
+        require_id(identity, "task")
         current = self.context.get()
         if current and current['workflow_id'] == identity:
             yield
@@ -178,32 +213,64 @@ class PgWorkflowStore:
             require(expected_epoch is None or row['control_epoch'] == expected_epoch, 'BUSY')
             con.execute('UPDATE ato_cluster.workflows SET stop_requested=%s,control_epoch=control_epoch+1,updated_at=%s WHERE id=%s', (value,time.time(),identity))
 
-    def member(self, task_id):
-        with self.authority.tx() as con:
-            return con.execute('''SELECT w.* FROM ato_cluster.workflows w, jsonb_each(w.state->'nodes') n
-                WHERE n.value->>'task_id'=%s LIMIT 1''', (task_id,)).fetchone()
+    def member(self, task_id, con=None):
+        if con is None:
+            with self.authority.tx() as tx:
+                return self.member(task_id, tx)
+        member = con.execute("SELECT workflow_id,name FROM ato_cluster.workflow_tasks WHERE task_id=%s",
+                             (task_id,)).fetchone()
+        if member:
+            parent = self.get(member["workflow_id"], con)
+            require(parent["state"]["nodes"].get(member["name"], {}).get("task_id") == task_id, "STATE_CORRUPT")
+            return parent
+        old = con.execute("""SELECT 1 FROM ato_cluster.workflows w, jsonb_each(w.state->'nodes') n
+            WHERE w.id LIKE 'workflow-%%' AND n.value->>'task_id'=%s LIMIT 1""", (task_id,)).fetchone()
+        require(not old, "LEGACY_TASK_STATE")
+        return None
 
-    def enqueue(self, principal, operation, key, arguments):
+    def resolve(self, task_id):
+        with self.authority.tx() as con:
+            task = self.authority.lookup(task_id, con)
+            parent = self.lookup(task_id, con)
+            member = self.member(task_id, con)
+            require(sum(row is not None for row in (task, parent, member)) <= 1, "TASK_ID_COLLISION")
+            return task, parent or member
+
+    def identities(self, *, cursor, limit):
+        with self.authority.tx() as con:
+            return con.execute("""SELECT task_id FROM (
+                SELECT task_id FROM ato_cluster.tasks
+                UNION
+                SELECT id AS task_id FROM ato_cluster.workflows WHERE id LIKE 'task-%%'
+                UNION
+                SELECT task_id FROM ato_cluster.workflow_tasks
+            ) ids WHERE task_id > %s ORDER BY task_id LIMIT %s""", (cursor, limit)).fetchall()
+
+    def enqueue(self, principal, operation, key, request, parent_id, arguments):
         with self.authority.tx() as con:
             self.authority._request_lock(con,principal,operation,key)
-            replay = self.authority.request(principal,operation,key,arguments,con)
+            replay = self.authority.request(principal,operation,key,request,con)
             if replay is not None:
                 return replay
-            row = self.get(arguments['workflow_id'],con,lock=True)
-            if operation == 'workflow_stop':
+            row = self.get(parent_id, con, lock=True)
+            if operation == 'stop':
                 con.execute('UPDATE ato_cluster.workflows SET stop_requested=true,control_epoch=control_epoch+1 WHERE id=%s', (row['id'],))
-                con.execute("UPDATE ato_cluster.workflow_commands SET state='superseded' WHERE workflow_id=%s AND state IN ('pending','executing','unknown') AND operation='workflow_resume'", (row['id'],))
+                con.execute("UPDATE ato_cluster.workflow_commands SET state='superseded' WHERE workflow_id=%s AND state IN ('pending','executing','unknown') AND operation='resume'", (row['id'],))
             frozen_arguments = dict(arguments, _control_epoch=row['control_epoch'])
             if 'node_id' in arguments:
                 node = row['state']['nodes'].get(arguments['node_id'])
                 require(node, 'NOT_FOUND')
                 frozen_arguments['_generation'] = node['generation']
+                if operation in {'answer', 'resolve', 'resume'}:
+                    frozen_arguments['_run_id'] = node['run_id']
+                    frozen_arguments['_input_sha256'] = digest(node['manifest'])
             identity = new_id('command')
             con.execute('''INSERT INTO ato_cluster.workflow_commands(id,workflow_id,operation,principal,arguments)
                 VALUES(%s,%s,%s,%s,%s::jsonb)''', (identity,row['id'],operation,principal,packed(frozen_arguments)))
-            receipt = dict(workflow_id=row['id'],command_id=identity,dispatch='pending',operation=operation)
+            receipt = dict(task_id=request['task_id'], parent_task_id=row['id'], command_id=identity,
+                           dispatch='pending', operation=operation)
             con.execute('INSERT INTO ato_cluster.requests VALUES(%s,%s,%s,%s,%s,%s::jsonb)',
-                        (self.authority.cluster_id,principal,operation,key,digest(arguments),packed(receipt)))
+                        (self.authority.cluster_id,principal,operation,key,digest(request),packed(receipt)))
             return receipt
 
     def commands(self, identity, cursor=0, limit=20):

@@ -31,27 +31,31 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
             store.update_notification(nid, state="cancelled", error="TASK_NOT_FOUND")
             continue
 
+        if task["origin_kind"] == "workflow":
+            continue  # Retired task evidence and delivery receipts are preserved.
         if not enabled or config.is_repo_muted(task["repo_root"], settings):
             store.update_notification(nid, state="muted")
             stats["muted"] += 1
             continue
 
         target = notice.get("target_session")
-        if notice["kind"] == "workflow_completion":
+        if notice["kind"] == "parent_task_completion":
             from ato.workflows.store import membership
             from ato.workflows.engine import Engine
             workflow = membership(store, task["id"])
             if (not workflow or workflow["stop_requested"]
-                    or notice["dedupe_key"] != "workflow-completed:" + workflow["id"] + ":"
+                    or notice["dedupe_key"] != "task-completed:" + workflow["id"] + ":"
                        + (workflow["state"].get("product") or {}).get("commit", "")
                     or Engine(store).status(workflow["id"])["status"] != "completed"):
-                store.update_notification(nid, state="cancelled", error="WORKFLOW_NOT_COMPLETED")
+                store.update_notification(nid, state="cancelled", error="PARENT_TASK_NOT_COMPLETED")
                 continue
-        if (task["origin_kind"] != "codex" and notice["kind"] != "workflow_completion") or not target:
+        if (task["origin_kind"] != "codex" and notice["kind"] != "parent_task_completion") or not target:
             store.update_notification(nid, state="unsupported")
             stats["unsupported"] += 1
             continue
 
+        if notice["kind"] == "parent_task_completion" and not store.claim_notification_delivery(nid):
+            continue
         try:
             ok, receipt_id, err = send_fn(config.codex_home(), target, notice["body"], queue_bin=queue_bin)
         except Exception as exc:
@@ -178,7 +182,7 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
                     from ato.workflows.daemon import start as start_workflows
                     start_workflows(store)
                 except Exception:
-                    row["workflow_error"] = "DRIVER_UNAVAILABLE"
+                    row["parent_task_error"] = "DRIVER_UNAVAILABLE"
             try:
                 dispatch_pending(store)
             except Exception:

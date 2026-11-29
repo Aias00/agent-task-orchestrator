@@ -19,7 +19,7 @@ from ato.spec import TaskError
 from ato.store import Store
 from ato.workflows import daemon, products, runner
 from ato.workflows.engine import Engine, CAPACITY
-from ato.workflows.spec import FINAL, normalize
+from ato.workflows.spec import FINAL, digest, normalize
 from ato.workflows.store import WorkflowStore, membership
 from test_core_and_store import init_repo
 
@@ -34,8 +34,8 @@ def contract(name, *, manual=False, agent="codex"):
 
 def specification(repo, *, manual=False):
     return {"schema_version": 1, "repo": str(repo), "base_ref": "HEAD", "max_parallel": 2,
-            "parent": contract("Integrated result", manual=manual),
-            "nodes": [{"id": name, "depends_on": deps, "worker_contract": contract(name, agent=agent)}
+            "worker_contract": contract("Integrated result", manual=manual),
+            "children": [{"child_key": name, "depends_on": deps, "worker_contract": contract(name, agent=agent)}
                       for name, deps, agent in (("a", [], "codex"), ("b", [], "claude"),
                                                 ("c", [], "pi"), ("join", ["a", "b", "c"], "cursor"))]}
 
@@ -55,7 +55,7 @@ class WorkflowFixture(unittest.TestCase):
         self.enterContext(patch("ato.reviewer.get_reviewer_runner", side_effect=AssertionError("No provider allowed")))
 
     def submit(self, raw=None):
-        return self.engine.submit(self.repo, raw or specification(self.repo), key="fixture")["workflow_id"]
+        return self.engine.submit(self.repo, raw or specification(self.repo), key="fixture")["task_id"]
 
     def node(self, identity, name):
         return self.engine.status(identity)["nodes"][name]
@@ -84,15 +84,15 @@ class WorkflowTests(WorkflowFixture):
     def test_invalid_dag_never_creates_task_or_worktree(self):
         raw = specification(self.repo)
         variants = []
-        bad = deepcopy(raw); bad["nodes"][0]["depends_on"] = ["missing"]; variants.append(bad)
-        bad = deepcopy(raw); bad["nodes"][0]["depends_on"] = ["join"]; variants.append(bad)
-        bad = deepcopy(raw); bad["nodes"][1]["id"] = "a"; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][0]["depends_on"] = ["missing"]; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][0]["depends_on"] = ["join"]; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][1]["child_key"] = "a"; variants.append(bad)
         bad = deepcopy(raw); bad["max_parallel"] = True; variants.append(bad)
-        bad = deepcopy(raw); del bad["nodes"][0]["worker_contract"]["timeout_seconds"]; variants.append(bad)
-        bad = deepcopy(raw); bad["nodes"][0]["backend"] = "remote:node1"; variants.append(bad)
-        bad = deepcopy(raw); bad["nodes"][0]["worker_contract"]["authorization"] = "Expanded authority"; variants.append(bad)
-        bad = deepcopy(raw); bad["nodes"][0]["worker_contract"]["permissions"] = {"network_access": True}; variants.append(bad)
-        bad = deepcopy(raw); bad["parent"]["permissions"] = {"writable_roots": [str(self.root)]}; variants.append(bad)
+        bad = deepcopy(raw); del bad["children"][0]["worker_contract"]["timeout_seconds"]; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][0]["backend"] = "remote:node1"; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][0]["worker_contract"]["authorization"] = "Expanded authority"; variants.append(bad)
+        bad = deepcopy(raw); bad["children"][0]["worker_contract"]["permissions"] = {"network_access": True}; variants.append(bad)
+        bad = deepcopy(raw); bad["worker_contract"]["permissions"] = {"writable_roots": [str(self.root)]}; variants.append(bad)
         for value in variants:
             with self.subTest(value=value), self.assertRaises(TaskError):
                 self.submit(value)
@@ -120,10 +120,10 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(final["base_commit"], complete["base_commit"])
         self.assertIn("a.txt", product.collect_diff(final)["summary"]["files_added"])
         self.assertEqual(worktree.git_text(self.repo, "rev-parse", "HEAD"), complete["base_commit"])
-        notices = [n for n in self.tasks.list_notifications() if n["kind"] == "workflow_completion"]
+        notices = [n for n in self.tasks.list_notifications() if n["kind"] == "parent_task_completion"]
         self.engine.tick(identity)
         self.assertEqual(len(notices), 1)
-        self.assertEqual(len([n for n in self.tasks.list_notifications() if n["kind"] == "workflow_completion"]), 1)
+        self.assertEqual(len([n for n in self.tasks.list_notifications() if n["kind"] == "parent_task_completion"]), 1)
 
     def test_parallel_workers_have_distinct_worktrees_and_agent_kinds(self):
         identity = self.submit(); self.engine.tick(identity)
@@ -164,7 +164,7 @@ class WorkflowTests(WorkflowFixture):
         for task in self.tasks.list_tasks():
             self.assertEqual(len(self.tasks.list_runs(task["id"])), 1)
         same = self.engine.submit(self.repo, specification(self.repo), key="fixture")
-        self.assertEqual(same["workflow_id"], identity)
+        self.assertEqual(same["task_id"], identity)
         with self.assertRaises(TaskError):
             self.engine.submit(self.repo, {**specification(self.repo), "max_parallel": 3}, key="fixture")
 
@@ -213,7 +213,7 @@ class WorkflowTests(WorkflowFixture):
 
     def test_manual_gates_on_child_and_final_are_bound_to_product(self):
         raw = specification(self.repo, manual=True)
-        raw["nodes"][0]["worker_contract"] = contract("a", manual=True)
+        raw["children"][0]["worker_contract"] = contract("a", manual=True)
         identity = self.submit(raw); self.engine.tick(identity)
         self.finish(identity, "a"); self.finish(identity, "b")
         self.engine.tick(identity); self.finish(identity, "c"); self.engine.tick(identity)
@@ -221,12 +221,15 @@ class WorkflowTests(WorkflowFixture):
         self.assertEqual(a["state"], "awaiting_acceptance")
         self.assertEqual(self.node(identity, "join")["state"], "pending")
         with self.assertRaises(TaskError):
-            self.engine.accept(identity, node_id="a", product_id="product-" + "0" * 64, evidence="human", actor="human")
-        self.engine.accept(identity, node_id="a", product_id=a["artifact"]["product_id"], evidence="human", actor="human")
+            self.engine.accept(identity, node_id="a", product_id="product-" + "0" * 64, evidence="human", actor="human", run_id=a["run_id"],
+                               generation=a["generation"], input_sha256=digest(a["manifest"]))
+        self.engine.accept(identity, node_id="a", product_id=a["artifact"]["product_id"], evidence="human", actor="human", run_id=a["run_id"],
+                               generation=a["generation"], input_sha256=digest(a["manifest"]))
         state = self.drain(identity)
         self.assertEqual(state["status"], "waiting_input")
         final = self.node(identity, FINAL)
-        self.engine.accept(identity, node_id=FINAL, product_id=final["artifact"]["product_id"], evidence="human final", actor="human")
+        self.engine.accept(identity, node_id=FINAL, product_id=final["artifact"]["product_id"], evidence="human final", actor="human", run_id=final["run_id"],
+                           generation=final["generation"], input_sha256=digest(final["manifest"]))
         self.assertEqual(self.engine.tick(identity)["status"], "completed")
 
     def test_failed_branch_does_not_block_independent_branch(self):
@@ -243,8 +246,8 @@ class WorkflowTests(WorkflowFixture):
 
     def test_diamond_shared_ancestor_is_merged_once(self):
         raw = specification(self.repo)
-        raw["nodes"][1]["depends_on"] = ["a"]
-        raw["nodes"][2]["depends_on"] = ["a"]
+        raw["children"][1]["depends_on"] = ["a"]
+        raw["children"][2]["depends_on"] = ["a"]
         identity = self.submit(raw)
         state = self.drain(identity)
         self.assertEqual(state["status"], "completed")
@@ -299,7 +302,7 @@ class WorkflowTests(WorkflowFixture):
 
     def test_final_check_cannot_mutate_product_and_still_complete(self):
         raw = specification(self.repo)
-        raw["parent"]["acceptance"][0]["checks"] = [[sys.executable, "-c", "from pathlib import Path; Path('changed.txt').write_text('x')"]]
+        raw["worker_contract"]["acceptance"][0]["checks"] = [[sys.executable, "-c", "from pathlib import Path; Path('changed.txt').write_text('x')"]]
         identity = self.submit(raw)
         for _ in range(12):
             state = self.engine.tick(identity)
@@ -314,16 +317,17 @@ class WorkflowBoundaryTests(WorkflowFixture):
         from test_execution_and_cli import run_cli
         path = self.root / "workflow.json"
         path.write_text(json.dumps(specification(self.repo)))
-        code, result = run_cli(["workflow", "validate", "--repo", str(self.repo), "--spec", str(path)], store=self.tasks)
+        code, result = run_cli(["project", "validate", "--repo", str(self.repo), "--spec", str(path)], store=self.tasks)
         self.assertEqual(code, 0, result)
-        code, result = run_cli(["workflow", "submit", "--repo", str(self.repo), "--spec", str(path), "--key", "cli"], store=self.tasks)
+        code, result = run_cli(["run", "--repo", str(self.repo), "--spec", str(path), "--request-id", "cli"], store=self.tasks)
         self.assertEqual(code, 0, result)
-        identity = result["data"]["workflow_id"]
+        identity = result["data"]["task_id"]
         self.engine.tick(identity)
         child = self.node(identity, "a")["task_id"]
-        code, result = run_cli(["resume", child], store=self.tasks)
-        self.assertEqual(result["error"]["code"], "FORBIDDEN")
-        code, result = run_cli(["workflow", "evidence", identity, "--node-id", "a", "--section", "manifest"], store=self.tasks)
+        code, result = run_cli(["stop", child], store=self.tasks)
+        self.assertEqual(result["error"]["code"], "PARENT_TASK_CONTROL")
+        self.assertEqual(result["error"]["task_id"], identity)
+        code, result = run_cli(["project", "evidence", identity, "--child-task-id", child, "--section", "manifest"], store=self.tasks)
         self.assertEqual(code, 0, result)
         self.assertEqual(result["data"]["task_id"], child)
 
@@ -470,8 +474,8 @@ class WorkflowBoundaryTests(WorkflowFixture):
 
     def test_explicit_network_policy_rejects_adapters_that_cannot_enforce_it(self):
         raw = specification(self.repo)
-        raw["parent"]["permissions"] = {"network_access": True}
-        raw["nodes"][0]["worker_contract"].update(sandbox="read-only", permissions={"network_access": True})
+        raw["worker_contract"]["permissions"] = {"network_access": True}
+        raw["children"][0]["worker_contract"].update(sandbox="read-only", permissions={"network_access": True})
         with self.assertRaises(TaskError) as caught:
             self.submit(raw)
         self.assertEqual(caught.exception.code, "UNSUPPORTED_CAPABILITY")
@@ -511,7 +515,7 @@ class WorkflowBoundaryTests(WorkflowFixture):
     def test_notification_checks_current_product_before_sending(self):
         from ato import observer
         identity = self.submit(); state = self.drain(identity)
-        notice = next(n for n in self.tasks.list_notifications() if n["kind"] == "workflow_completion")
+        notice = next(n for n in self.tasks.list_notifications() if n["kind"] == "parent_task_completion")
         self.tasks.update_notification(notice["id"], state="pending")
         task = self.tasks.get_task(state["nodes"]["a"]["task_id"])
         (Path(task["worktree_path"]) / "a.txt").write_text("stale")
@@ -523,8 +527,26 @@ class WorkflowBoundaryTests(WorkflowFixture):
         self.assertIsNone(self.engine.status(identity)["product"])
 
 
+    def test_ambiguous_parent_notification_delivery_is_not_retried(self):
+        from ato import observer
+
+        identity = self.submit()
+        self.drain(identity)
+        notice = next(n for n in self.tasks.list_notifications() if n["kind"] == "parent_task_completion")
+        with self.tasks.tx() as con:
+            con.execute("UPDATE notifications SET state='pending', target_session=? WHERE id=?",
+                        ("11111111-2222-3333-4444-555555555555", notice["id"]))
+        with patch("ato.observer.codex_notify.send_queue_notice", side_effect=SystemExit) as sender:
+            with self.assertRaises(SystemExit):
+                observer.dispatch_pending(self.tasks)
+            observer.dispatch_pending(self.tasks)
+        sender.assert_called_once()
+        receipt = next(n for n in self.tasks.list_notifications() if n["id"] == notice["id"])
+        self.assertEqual(receipt["state"], "unknown")
+
+
 class WorkflowStoreTests(WorkflowFixture):
-    def test_v1_migration_preserves_rows_and_indexes_every_child(self):
+    def test_v1_layout_is_rejected_without_rewriting_history(self):
         identity = self.submit()
         store = self.engine.store
         workflow = store.get(identity)
@@ -537,25 +559,13 @@ class WorkflowStoreTests(WorkflowFixture):
             con.execute("DROP INDEX workflows_status")
             con.execute("ALTER TABLE workflows DROP COLUMN status")
             con.execute("PRAGMA user_version=1")
-        with store.connection(write=True) as con:
-            con.execute("PRAGMA journal_mode=DELETE")
-        migrated = WorkflowStore(self.tasks.db_file)
-        self.assertEqual(migrated.find("local", "fixture", workflow["request_digest"])["state"], workflow["state"])
-        with migrated.tx(write=False) as con:
-            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 2)
-            self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-            self.assertEqual(con.execute("SELECT status FROM workflows").fetchone()[0], "blocked")
-            self.assertEqual({r[0] for r in con.execute("SELECT task_id FROM workflow_tasks")},
-                             {n["task_id"] for n in workflow["state"]["nodes"].values()})
-        for node in workflow["state"]["nodes"].values():
-            self.assertEqual(membership(self.tasks, node["task_id"])["id"], identity)
-        self.assertIsNone(migrated.member("task-" + "0" * 32))
-        self.assertEqual(migrated.list_active(), [])
-        with migrated.tx() as con:
-            con.execute("PRAGMA user_version=3")
-        with self.assertRaises(TaskError) as err:
-            WorkflowStore(self.tasks.db_file)
-        self.assertEqual(err.exception.code, "UNSUPPORTED_VERSION")
+        for readonly in (True, False):
+            with self.assertRaises(TaskError) as err:
+                WorkflowStore(self.tasks.db_file, readonly=readonly)
+            self.assertEqual(err.exception.code, "UNSUPPORTED_VERSION")
+        with store.tx(write=False) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(con.execute("SELECT id FROM workflows").fetchone()[0], identity)
 
     def test_initialized_store_reads_during_writer_without_ddl_json_scan_or_stop_rehash(self):
         identity = self.submit()
@@ -574,7 +584,7 @@ class WorkflowStoreTests(WorkflowFixture):
             with patch("ato.workflows.store.digest", side_effect=AssertionError), patch("json.loads", side_effect=AssertionError):
                 self.assertFalse(reader.is_stop_requested(identity))
                 with self.assertRaises(TaskError) as err:
-                    reader.is_stop_requested("workflow-" + "0" * 32)
+                    reader.is_stop_requested("task-" + "0" * 32)
                 self.assertEqual(err.exception.code, "NOT_FOUND")
             with reader.tx(write=False) as con:
                 with self.assertRaises(sqlite3.OperationalError):
@@ -593,7 +603,7 @@ class WorkflowStoreTests(WorkflowFixture):
         store = self.engine.store
         identities = {}
         for status in ("queued", "running", "completed", "blocked", "waiting_input", "stopped"):
-            identity = self.engine.submit(self.repo, raw, key=status)["workflow_id"]
+            identity = self.engine.submit(self.repo, raw, key=status)["task_id"]
             row = store.get(identity)
             row["state"]["status"] = status
             store.save(row)
@@ -622,12 +632,13 @@ class WorkflowStabilityTests(WorkflowFixture):
 
     def test_prepared_accept_publishes_neither_state_nor_ref_until_applied(self):
         raw = specification(self.repo)
-        raw["nodes"][0]["worker_contract"] = contract("a", manual=True)
+        raw["children"][0]["worker_contract"] = contract("a", manual=True)
         identity = self.submit(raw)
         node = self.engine.tick(identity)["nodes"]["a"]
         self.finish(identity, "a")
         task = self.tasks.get_task(node["task_id"])
-        args = {"actor": "human", "node_id": "a", "product_id": task["product"]["product_id"], "evidence": "checked"}
+        args = {"actor": "human", "node_id": "a", "product_id": task["product"]["product_id"], "evidence": "checked",
+                "run_id": node["run_id"], "generation": node["generation"], "input_sha256": digest(node["manifest"])}
         ref = f"refs/ato/workflow-products/{task['id']}/{args['product_id']}"
         before = self.engine.store.get(identity)["state"]
         with self.engine.prepare_control(identity, "accept", **args):

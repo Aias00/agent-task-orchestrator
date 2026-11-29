@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "repo": ".",
+  "repo": "..",
   "base_ref": "HEAD",
   "max_parallel": 3,
-  "parent": {
+  "worker_contract": {
     "objective": "汇合三个并行分支，生成互相一致的示例文件与说明",
-    "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+    "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
     "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
     "agent": {
       "kind": "codex"
@@ -24,7 +24,7 @@
           [
             "python3",
             "-c",
-            "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+            "from pathlib import Path; p=Path('examples/task-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
           ]
         ]
       },
@@ -35,14 +35,12 @@
       }
     ]
   },
-  "nodes": [
+  "children": [
     {
-      "id": "alpha",
       "depends_on": [],
-      "backend": "local",
       "worker_contract": {
-        "objective": "创建 examples/workflow-demo/alpha.txt，包含 alpha。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "创建 examples/task-demo/alpha.txt，包含 alpha。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -61,20 +59,19 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; assert Path('examples/workflow-demo/alpha.txt').read_text().strip()=='alpha'"
+                "from pathlib import Path; assert Path('examples/task-demo/alpha.txt').read_text().strip()=='alpha'"
               ]
             ]
           }
         ]
-      }
+      },
+      "child_key": "alpha"
     },
     {
-      "id": "beta",
       "depends_on": [],
-      "backend": "local",
       "worker_contract": {
-        "objective": "创建 examples/workflow-demo/beta.txt，包含 beta。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "创建 examples/task-demo/beta.txt，包含 beta。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -93,20 +90,19 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; assert Path('examples/workflow-demo/beta.txt').read_text().strip()=='beta'"
+                "from pathlib import Path; assert Path('examples/task-demo/beta.txt').read_text().strip()=='beta'"
               ]
             ]
           }
         ]
-      }
+      },
+      "child_key": "beta"
     },
     {
-      "id": "gamma",
       "depends_on": [],
-      "backend": "local",
       "worker_contract": {
-        "objective": "创建 examples/workflow-demo/gamma.txt，包含 gamma。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "创建 examples/task-demo/gamma.txt，包含 gamma。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -125,24 +121,23 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; assert Path('examples/workflow-demo/gamma.txt').read_text().strip()=='gamma'"
+                "from pathlib import Path; assert Path('examples/task-demo/gamma.txt').read_text().strip()=='gamma'"
               ]
             ]
           }
         ]
-      }
+      },
+      "child_key": "gamma"
     },
     {
-      "id": "join",
       "depends_on": [
         "alpha",
         "beta",
         "gamma"
       ],
-      "backend": "local",
       "worker_contract": {
-        "objective": "读取三个依赖文件，创建 examples/workflow-demo/README.md 解释其内容；保留三个文件。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "读取三个依赖文件，创建 examples/task-demo/README.md 解释其内容；保留三个文件。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -161,12 +156,13 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+                "from pathlib import Path; p=Path('examples/task-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
               ]
             ]
           }
         ]
-      }
+      },
+      "child_key": "join"
     }
   ]
 }

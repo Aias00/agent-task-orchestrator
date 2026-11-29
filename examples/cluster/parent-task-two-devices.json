@@ -1,11 +1,19 @@
 {
   "schema_version": 1,
-  "repo": "agent-task-orchestrator",
+  "repo": "application",
   "base_ref": "ccb4ab925fa40eb353093369aa2c0bef8534c673",
   "max_parallel": 2,
-  "parent": {
+  "integration_node_id": "worker-a",
+  "final_node_id": "worker-b",
+  "reviewer": {
+    "agent": {
+      "kind": "codex"
+    },
+    "timeout_seconds": 600
+  },
+  "worker_contract": {
     "objective": "在两台配置节点执行菱形 DAG，汇合集成并独立验收全部示例文件。",
-    "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+    "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
     "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
     "agent": {
       "kind": "codex"
@@ -24,7 +32,7 @@
           [
             "python3",
             "-c",
-            "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+            "from pathlib import Path; p=Path('examples/task-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
           ]
         ]
       },
@@ -35,13 +43,12 @@
       }
     ]
   },
-  "nodes": [
+  "children": [
     {
-      "id": "alpha",
       "depends_on": [],
       "worker_contract": {
-        "objective": "创建 examples/workflow-demo/alpha.txt，包含 alpha。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "创建 examples/task-demo/alpha.txt，包含 alpha。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -60,22 +67,22 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; assert Path('examples/workflow-demo/alpha.txt').read_text().strip()=='alpha'"
+                "from pathlib import Path; assert Path('examples/task-demo/alpha.txt').read_text().strip()=='alpha'"
               ]
             ]
           }
         ]
       },
-      "node_id": "aiass-mac-mini"
+      "child_key": "alpha",
+      "execution_node_id": "worker-a"
     },
     {
-      "id": "beta",
       "depends_on": [
         "alpha"
       ],
       "worker_contract": {
-        "objective": "创建 examples/workflow-demo/beta.txt，包含 beta。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "创建 examples/task-demo/beta.txt，包含 beta。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -94,22 +101,22 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; assert Path('examples/workflow-demo/beta.txt').read_text().strip()=='beta'"
+                "from pathlib import Path; assert Path('examples/task-demo/beta.txt').read_text().strip()=='beta'"
               ]
             ]
           }
         ]
       },
-      "node_id": "macbook-pro-m4"
+      "child_key": "beta",
+      "execution_node_id": "worker-b"
     },
     {
-      "id": "gamma",
       "depends_on": [
         "alpha"
       ],
       "worker_contract": {
-        "objective": "创建 examples/workflow-demo/gamma.txt，包含 gamma。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "创建 examples/task-demo/gamma.txt，包含 gamma。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -128,23 +135,23 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; assert Path('examples/workflow-demo/gamma.txt').read_text().strip()=='gamma'"
+                "from pathlib import Path; assert Path('examples/task-demo/gamma.txt').read_text().strip()=='gamma'"
               ]
             ]
           }
         ]
       },
-      "node_id": "aiass-mac-mini"
+      "child_key": "gamma",
+      "execution_node_id": "worker-a"
     },
     {
-      "id": "join",
       "depends_on": [
         "beta",
         "gamma"
       ],
       "worker_contract": {
-        "objective": "读取三个依赖文件，创建 examples/workflow-demo/README.md 解释其内容；保留三个文件。",
-        "scope": "仅 examples/workflow-demo/；禁止推送、部署或修改凭据。",
+        "objective": "读取三个依赖文件，创建 examples/task-demo/README.md 解释其内容；保留三个文件。",
+        "scope": "仅 examples/task-demo/；禁止推送、部署或修改凭据。",
         "authorization": "允许在独立工作树修改示例文件和执行规范中声明的检查；禁止外部副作用。",
         "agent": {
           "kind": "codex"
@@ -163,27 +170,20 @@
               [
                 "python3",
                 "-c",
-                "from pathlib import Path; p=Path('examples/workflow-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
+                "from pathlib import Path; p=Path('examples/task-demo'); assert all((p/(n+'.txt')).read_text().strip()==n for n in ('alpha','beta','gamma')); assert (p/'README.md').read_text().strip()"
               ]
             ]
           }
         ]
       },
-      "node_id": "macbook-pro-m4",
       "reviewer": {
         "agent": {
           "kind": "codex"
         },
         "timeout_seconds": 300
-      }
+      },
+      "child_key": "join",
+      "execution_node_id": "worker-b"
     }
-  ],
-  "integration_node_id": "aiass-mac-mini",
-  "final_node_id": "macbook-pro-m4",
-  "reviewer": {
-    "agent": {
-      "kind": "codex"
-    },
-    "timeout_seconds": 600
-  }
+  ]
 }

@@ -1,5 +1,7 @@
 # 跨设备 workflow 实现交付
 
+**Historical record.** The separate workflow commands, routes, tools and IDs shown here have been retired. Use the [current parent task contract](parent-child-tasks.md). Results below apply to the revisions recorded here.
+
 ## 合并当前 main 的兼容调整（2026-11-28）
 
 与 main 的 workflow 控制修复（915a6ab）及运行时重构（bfbc1ff）合并时，保留本机有限启动重试、控制事务、停止轮询和状态增量保存。PostgreSQL store 接入 `serialized` 保存参数及停止查询；远端 resume/accept 使用共享数据库中的 epoch 校验与原子状态提交，不进入本机 SQLite 控制事务。节点镜像同步当前 SQLite v2 的 status 与 child membership 索引，daemon 的轻量候选查询包含镜像标记，继续禁止本机调度镜像。保留远端 integrate/input-tree 钩子、容量不足等待和网络未知占位。
@@ -93,7 +95,7 @@ PostgreSQL `SELECT ... FOR UPDATE` 也需要对应表 UPDATE 权限，因此 nod
 
 ## 双机示例及待通知命令
 
-[workflow-two-devices.json](../examples/cluster/workflow-two-devices.json) 使用 `repo=agent-task-orchestrator`，固定基线 ccb4ab9 的完整 commit：alpha 在 `aiass-mac-mini`，beta 在 `macbook-pro-m4`，gamma 在 mini，join 在 M4；alpha→beta/gamma→join 是跨机 diamond。集成在 mini、最终检查/审阅在 M4。父检查 timeout=120，子 worker=900，join reviewer=300，父 reviewer=600；父额外需要 human。示例中的检查与 provider 只有获得后续运行通知才执行，JSON 文件自身不授予本次运行权限。
+`examples/cluster/workflow-two-devices.json`（当时路径） 使用 `repo=agent-task-orchestrator`，固定基线 ccb4ab9 的完整 commit：alpha 在 `aiass-mac-mini`，beta 在 `macbook-pro-m4`，gamma 在 mini，join 在 M4；alpha→beta/gamma→join 是跨机 diamond。集成在 mini、最终检查/审阅在 M4。父检查 timeout=120，子 worker=900，join reviewer=300，父 reviewer=600；父额外需要 human。示例中的检查与 provider 只有获得后续运行通知才执行，JSON 文件自身不授予本次运行权限。
 
 ```sh
 # 待通知、完成部署后才运行；配置路径由主控提供。

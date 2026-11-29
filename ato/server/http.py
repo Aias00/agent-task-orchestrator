@@ -21,23 +21,15 @@ ROUTES = [
     ("POST", "/api/v1/tasks/{task_id}/resume", "resume"),
     ("GET", "/api/v1/tasks/{task_id}/inbox", "inbox"),
     ("POST", "/api/v1/tasks/{task_id}/questions/{question_id}/answer", "answer"),
-    ("POST", "/api/v1/workflows/validate", "workflow_validate"),
-    ("POST", "/api/v1/workflows", "workflow_submit"),
-    ("GET", "/api/v1/workflows", "workflow_list"),
-    ("GET", "/api/v1/workflows/{workflow_id}", "workflow_status"),
-    ("GET", "/api/v1/workflows/{workflow_id}/nodes/{node_id}/evidence", "workflow_evidence"),
-    ("POST", "/api/v1/workflows/{workflow_id}/stop", "workflow_stop"),
-    ("POST", "/api/v1/workflows/{workflow_id}/resume", "workflow_resume"),
-    ("POST", "/api/v1/workflows/{workflow_id}/resolve", "workflow_resolve"),
-    ("POST", "/api/v1/workflows/{workflow_id}/accept", "workflow_accept"),
+    ("POST", "/api/v1/tasks/{task_id}/accept", "accept"),
+    ("POST", "/api/v1/tasks/{task_id}/resolve", "resolve"),
+    ("GET", "/api/v1/tasks/{task_id}/evidence", "evidence"),
 ]
 
 CLUSTER_ROUTES = [
     ("GET", "/api/v1/nodes", "nodes"),
-    ("POST", "/api/v1/tasks/{task_id}/accept", "accept"),
     ("GET", "/api/v1/tasks/{task_id}/artifact", "artifact"),
     ("GET", "/api/v1/tasks/{task_id}/artifacts/{artifact_id}", "artifact_read"),
-    ("POST", "/api/v1/workflows/{workflow_id}/nodes/{node_id}/questions/{question_id}/answer", "workflow_answer"),
 ]
 
 
@@ -92,10 +84,13 @@ def openapi(operations=None, routes=None):
         entry = {"operationId": operation, "description": description + " Required scope: " + scope,
                  "parameters": params, "responses": responses}
         if method == "POST":
-            entry["requestBody"] = {"required": any(key in shape["required"] for key in body),
-                                    "content": {"application/json": {"schema": {
-                "type": "object", "additionalProperties": False, "properties": body,
-                "required": [key for key in shape["required"] if key in body]}}}}
+            body_schema = {"type": "object", "properties": body,
+                           "required": [key for key in shape["required"] if key in body],
+                           "additionalProperties": False}
+            if "oneOf" in shape:
+                body_schema["oneOf"] = shape["oneOf"]
+            entry["requestBody"] = {"required": bool(body_schema["required"]),
+                                    "content": {"application/json": {"schema": body_schema}}}
         paths.setdefault(path, {})[method.lower()] = entry
     for path, description in (("/health", "Authenticated database/schema/policy readiness; does not check providers" if "nodes" in operations
                               else "Authenticated liveness only; does not check workers/providers"),
@@ -240,7 +235,10 @@ def create_app(service):
                         params["request_id"] = request.headers.get("idempotency-key")
                 result = await anyio.to_thread.run_sync(
                     lambda: service.call(request.scope["ato.principal"], operation, params, origin="api"))
-                status = 202 if result["ok"] and operation in getattr(service, "async_operations", {"submit", "resume", "workflow_submit", "workflow_resume"}) else http_status(result)
+                data = result["data"] or {}
+                pending_parent = data.get("parent_task_id") and data.get("dispatch") == "pending"
+                accepted = result["ok"] and (operation in {"submit", "resume"} or pending_parent)
+                status = 202 if accepted else http_status(result)
             except TaskError as exc:
                 result = result_envelope(error=TaskError(exc.code))
                 status = http_status(result)
