@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 from dataclasses import dataclass
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -452,6 +453,27 @@ def run_sandboxed(req: WorkerRequest | ReviewRequest, argv: list[str], env: dict
                 prepare_runtime(req.runtime_dir)
                 profile = req.runtime_dir / ("sandbox.sb" if worker else "review.sb")
                 policy = worker_sandbox_profile(worktree, runtime, mode, writable_native=native)
+                if dsh_overlay is not None:
+                    # The filesystem tool executes in the Node process. Give it the
+                    # same read boundary even on a shared macOS login.
+                    package = Path(argv[1]).resolve().parent
+                    while not (package / "package.json").is_file() and package != package.parent:
+                        package = package.parent
+                    if package == package.parent:
+                        raise SandboxUnavailable("The DSH installation has no package root.")
+                    roots = [worktree, runtime, package]
+                    files = [Path(argv[0]), dsh_overlay]
+                    if env.get("NODE_EXTRA_CA_CERTS"):
+                        files.append(Path(env["NODE_EXTRA_CA_CERTS"]))
+                    filters = [f"(subpath {json.dumps(str(p.resolve()))})" for p in roots]
+                    filters.extend(f"(literal {json.dumps(str(p.resolve()))})" for p in files)
+                    # macOS dyld needs the system shared cache and boot-volume
+                    # metadata before Node starts. Protect user data volumes.
+                    protected_reads = [home, Path("/Users"), Path("/Volumes"), Path("/private/tmp"),
+                                       Path("/private/var/tmp"), Path("/private/var/folders")]
+                    policy += "(deny file-read-data " + " ".join(
+                        f"(subpath {json.dumps(str(p.resolve()))})" for p in protected_reads
+                    ) + ")\n(allow file-read-data " + " ".join(filters) + ")\n"
                 if not network:
                     policy += "(deny network*)\n"
                 profile.write_text(policy, encoding="utf-8")

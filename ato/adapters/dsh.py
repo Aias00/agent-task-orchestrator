@@ -79,7 +79,7 @@ class Settings:
             *({"id": name, "disabled": True} for name in DISABLED_ROWS),
             {"id": "agent-default-model", "config": selection},
             {"id": "permission", "config": {"defaultPreset": mode, "presets": {
-                name: {"sandbox": name, "approval": "never"} for name in MODES["worker"],
+                name: {"sandbox": name, "approval": "never"} for name in MODES["worker"]
             }}},
             {"id": "approval", "config": {"policy": "never"}},
             {"id": "llm-deepseek", "config": provider},
