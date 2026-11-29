@@ -8,7 +8,7 @@ from pathlib import Path
 from ato import config
 from ato.adapters.base import (
     authentication_failure, reviewer_authentication, worker_authentication, worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
-    prepare_runtime, record_worker_output,
+    prepare_runtime, record_worker_output, SpawnTemporarilyUnavailable,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
     record_review_output, review_environment, run_bounded_subprocess,
     safe_review_detail, secret_values, without_origin,
@@ -16,17 +16,14 @@ from ato.adapters.base import (
 from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json
 
 
-def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
-    """Use the frozen sandbox and inherit only model settings from the origin."""
-    options = ["--sandbox", req.sandbox, "-c", 'approval_policy="never"']
+def worker_overrides(req: WorkerRequest) -> dict:
+    options = {"approval_policy": "never"}
     perms = req.permissions or {}
     if req.sandbox == "workspace-write":
         for key in ("network_access", "writable_roots"):
             if key in perms:
-                options.extend(["-c", f"sandbox_workspace_write.{key}={json.dumps(perms[key])}"])
-    if req.model:
-        options.extend(["--model", req.model])
-    else:
+                options[f"sandbox_workspace_write.{key}"] = perms[key]
+    if req.model is None:
         for flag, setting in zip(req.controller_args, req.controller_args[1:]):
             key, _, encoded = setting.partition("=")
             if flag != "-c" or key not in {"model", "model_reasoning_effort"}:
@@ -36,12 +33,18 @@ def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, ou
             except ValueError:
                 continue
             if isinstance(value, str) and value and "\0" not in value:
-                options.extend(["-c", f"{key}={json.dumps(value)}"])
+                options[key] = value
+    return options
 
-    return [
-        executable, "exec", *options,
-        "--json", "--output-schema", str(schema_path), "-o", str(output_path), "-",
-    ]
+
+def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
+    """Use the frozen sandbox and inherit only model settings from the origin."""
+    options = ["--sandbox", req.sandbox]
+    for key, value in worker_overrides(req).items():
+        options.extend(["-c", f"{key}={json.dumps(value)}"])
+    if req.model:
+        options.extend(["--model", req.model])
+    return [executable, "exec", *options, "--json", "--output-schema", str(schema_path), "-o", str(output_path), "-"]
 
 
 def _clean_env(runtime: Path) -> dict[str, str]:
@@ -51,6 +54,9 @@ def _clean_env(runtime: Path) -> dict[str, str]:
 
 
 def run_worker(req: WorkerRequest) -> WorkerResult:
+    if req.transport == "app_server":
+        from ato.adapters.codex_app_server import run_worker as run_native
+        return run_native(req)
     exe = config.resolve_executable("codex")
     if not exe:
         return WorkerResult(status="blocked", summary="codex CLI is not installed",
@@ -69,7 +75,14 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     except FileNotFoundError:
         return WorkerResult("blocked", "Codex worker executable could not be launched.",
                             blocker="EXECUTABLE_UNAVAILABLE")
+    except SpawnTemporarilyUnavailable:
+        from ato.runtime_failure import Failure
+        return WorkerResult("failed", "Codex could not start because local process resources are temporarily unavailable.",
+                            metadata={"failure": Failure("codex", "batch", "spawn", "EAGAIN", "provider_error",
+                                                         "pre_execution", "none", "none", "ato")})
     record_worker_output(req, stdout, stderr)
+    if req.usage_sample:
+        _record_usage(req, stdout)
     if interrupted := worker_interruption("codex", code, rc):
         return interrupted
     if code == "PROCESS_ERROR" and authentication_failure(stderr):
@@ -80,6 +93,25 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return checked_worker_result(strict_json(output_path.read_bytes()), rc)
     except Exception as exc:
         return WorkerResult(status="failed", summary=f"invalid worker JSON: {exc}", blocker="INVALID_PROTOCOL", raw_exit=rc)
+
+
+def _record_usage(req, stdout):
+    from ato.runtime_usage import sample
+    from ato.spec import TaskError
+
+    thread = None
+    turns = 0
+    for line in stdout.splitlines():
+        try:
+            event = strict_json(line)
+        except TaskError:
+            continue
+        if event.get("type") == "thread.started":
+            thread = event.get("thread_id")
+        elif event.get("type") == "turn.completed" and turns == 0:
+            turns += 1
+            req.usage_sample(sample("codex_exec", event.get("usage"), event="turn.completed",
+                                    scope="invocation", thread=thread))
 
 
 def run_review(req: ReviewRequest) -> ReviewResult:

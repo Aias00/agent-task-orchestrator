@@ -102,7 +102,7 @@ class ClusterConfig(ServerConfig):
                         and digest.hex() not in {n["token_sha256"] for n in node_policy.values()}, "INVALID_SERVER_CONFIG")
                 require(isinstance(item["scopes"], list), "INVALID_SERVER_CONFIG")
                 scopes = frozenset(item["scopes"])
-                require(scopes and scopes <= {"read", "control", "human"} and not {"control", "human"} <= scopes,
+                require(scopes and scopes <= {"read", "control", "human", "maintain"} and not {"control", "human"} <= scopes,
                         "INVALID_SERVER_CONFIG")
                 require(isinstance(item["grants"], dict) and item["grants"], "INVALID_SERVER_CONFIG")
                 grant = {}

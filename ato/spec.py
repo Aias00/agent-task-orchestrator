@@ -52,6 +52,11 @@ ERRORS: dict[int, dict[str, str]] = {
         "NODE_CAPACITY": "The selected node has no verified free capacity.",
         "BASE_COMMIT_UNAVAILABLE": "The fixed base commit is not available in the node repository.",
         "ARTIFACT_TOO_LARGE": "The complete artifact exceeds the export limit.",
+        "RUNTIME_HANDOVER_INCOMPATIBLE": "The live process did not report a compatible runtime and startup identity.",
+        "RUNTIME_DRAINING": "Maintenance drain blocks new execution admission.",
+        "EXECUTION_UNKNOWN": "A submitted worker request has no verified outcome.",
+        "INPUT_DELIVERY_UNKNOWN": "Live input may have reached its turn. Reconcile delivery before replay.",
+        "CODEX_APP_UNSUPPORTED": "The Codex app-server failed its protocol or sandbox preflight.",
         "BUSY": "The record is busy or its state changed concurrently.",
         "NOT_RESUMABLE": "The task cannot resume.",
         "STOPPED": "The run was stopped.",
@@ -540,9 +545,12 @@ def _normalize_worker_contract(raw: object) -> dict:
         contract["commit_on_completion"] = raw["commit_on_completion"]
     agent = raw.get("agent")
     if agent is not None:
-        _fields(agent, ("kind",), ("model",), code="INVALID_SPEC")
+        _fields(agent, ("kind",), ("model", "transport"), code="INVALID_SPEC")
         require(agent["kind"] in WORKER_KINDS, "INVALID_SPEC")
         norm_agent = {"kind": agent["kind"]}
+        if "transport" in agent:
+            require(agent["kind"] == "codex" and agent["transport"] == "app_server", "INVALID_SPEC")
+            norm_agent["transport"] = agent["transport"]
         if "model" in agent and agent["model"] is not None:
             require(isinstance(agent["model"], str) and MODEL_RE.fullmatch(agent["model"]) is not None, "INVALID_SPEC")
             norm_agent["model"] = agent["model"]

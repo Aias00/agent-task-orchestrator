@@ -82,7 +82,7 @@ class ServerConfig:
                         "INVALID_SERVER_CONFIG")
                 aliases, scopes = frozenset(entry["repositories"]), frozenset(entry["scopes"])
                 require(bool(aliases) and aliases <= repos.keys() and bool(scopes)
-                        and scopes <= {"read", "control", "human"}, "INVALID_SERVER_CONFIG")
+                        and scopes <= {"read", "control", "human", "maintain"}, "INVALID_SERVER_CONFIG")
                 # A controller credential can never answer human questions, even by configuration mistake.
                 require(not {"control", "human"} <= scopes, "INVALID_SERVER_CONFIG")
                 digest = hashlib.sha256(secret.encode()).digest()

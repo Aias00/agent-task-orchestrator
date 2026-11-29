@@ -73,6 +73,7 @@ def task_spec_schema(*, mcp: bool):
         **{field: text(limit) for field, limit in WORKER_TEXT_LIMITS.items()},
         "acceptance": array(criterion, MAX_CRITERIA, 1, description="Unique criterion IDs; command checks are argv arrays; manual criteria await human acceptance."),
         "agent": {**nullable(schema({"kind": {"type": "string", "enum": list(WORKER_KINDS)},
+                                     "transport": {"type": "string", "const": "app_server", "description": "Optional Codex native stdio transport."},
                                      "model": {**MODEL, "description": "DSH uses a model alias registered on the execution node."}},
                                     ("kind",))), "default": {"kind": DEFAULT_WORKER_KIND}},
         "model": {**MODEL, "description": "Legacy model fallback; agent.model takes precedence."},

@@ -369,3 +369,18 @@ or removal belongs in a new task spec. Full recheck invokes the whole panel.
 
 The implementation is present in source; tests and deployment await separate
 user authorization. See [the pending acceptance report](joint-review-implementation.md).
+
+## Runtime controls and worker evidence
+
+Use `ato system runtime-status` to inspect maintenance and running process
+identity. `ato system drain --mode drain` pauses new work, and `--mode open`
+reopens admission. Existing STOP and status commands remain available.
+`ato recover TASK --run-id RUN --recovery-token SHA256 --evidence-sha256 SHA256
+--request-id KEY` records a human reconciliation from an unresolved task's
+status. An explicitly authorized resume remains separate.
+
+Read worker statistics with `ato project evidence TASK --section runtime`.
+Use `--section usage` or `--section incidents` for cursor pages. Select a
+child for page-level evidence under a parent. Per-task opt-in Codex stdio is
+`worker_contract.agent: {"kind":"codex","transport":"app_server"}`.
+See [runtime reliability](runtime-reliability.md) for operating boundaries.

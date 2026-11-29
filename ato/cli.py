@@ -8,7 +8,7 @@ import json
 import re
 import sys
 
-from ato import __version__, config, executor, inbox, joint_review, local_application, observer, product
+from ato import __version__, config, executor, inbox, joint_review, local_application, observer, product, runtime_control, runtime_usage
 from ato.adapters.base import doctor_all
 from ato.spec import (
     DEFAULT_MAX_REVIEW_ROUNDS, EFFORTS, REVIEWER_KINDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
@@ -94,7 +94,7 @@ def build_parser() -> _Parser:
     # This manifest contains stdlib schemas only; ordinary local commands do not import a database driver.
     from ato.cluster.service import CLUSTER_OPERATIONS
     for name, (_, shape, description) in CLUSTER_OPERATIONS.items():
-        entry = cmd(csub, name.replace("_", "-") if name in collaboration.OPERATIONS else name, description)
+        entry = cmd(csub, name.replace("_", "-") if name in collaboration.OPERATIONS or name.startswith("runtime_") else name, description)
         _opt(entry, "config", required=True)
         for field, rule in shape["properties"].items():
             _opt(entry, field.replace("_", "-"), required=field in shape["required"],
@@ -125,7 +125,7 @@ def build_parser() -> _Parser:
         _opt(res, option)
 
     # Use the same operation names and fields as REST/OpenAPI and MCP discovery.
-    for operation in sorted(collaboration.OPERATIONS):
+    for operation in sorted(collaboration.OPERATIONS | {"recover"}):
         _, shape, description = OPERATIONS[operation]
         entry = cmd(daily, operation.replace("_", "-"), description, "task_id")
         for field in shape["properties"]:
@@ -188,6 +188,8 @@ def build_parser() -> _Parser:
     system = cmd(daily, "system", "Runtime diagnostics and Observer controls.")
     ssub = system.add_subparsers(dest="subcommand", required=True)
     cmd(ssub, "status", "Read runtime, observer, and notification status.")
+    cmd(ssub, "runtime-status", "Read runtime identity and drain inventory.")
+    _opt(cmd(ssub, "drain", "Persist drain or reopen new execution admission."), "mode", required=True)
     _opt(cmd(ssub, "notification-policy", "Read notification policy and mute status."), "repo")
     cmd(ssub, "observer-start", "Start the background Observer/Watchdog daemon.")
     cmd(ssub, "observer-stop", "Stop the background Observer/Watchdog daemon.")
@@ -311,12 +313,14 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
     if op in collaboration.OPERATIONS:
         return local_application.material(st, op, st.get_task(args.task_id), _task_args(args, op),
                                           actor="@local", origin="cli")
-    if op in {"stop", "resume", "answer", "accept"}:
+    if op in {"stop", "resume", "answer", "accept", "recover"}:
         params = {key: value for key, value in vars(args).items() if key != "operation"}
         key = params.get("request_id")
         request = (local_application.LocalRequest(
             _journal(st), "@local", key, "cli", request_arguments(params),
         ) if key else None)
+        if op == "recover":
+            _task_args(args, "recover")
         return local_application.control(
             st, op, args.task_id, {**params, "timeout_seconds": timeout}, request=request,
             acceptance_note=lambda: _standalone_acceptance_note(args), status_after_acceptance=True,
@@ -348,6 +352,9 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             section, options = evidence_operation("evidence", _task_args(args, "evidence"))
             if section in {"manifest", "execution"}:
                 return executor.task_status_view(st, args.task_id, include_check_history=options.get("check_history", False))
+            if section in runtime_usage.SECTIONS:
+                st.get_task(args.task_id)
+                return {"task_id": args.task_id, **runtime_usage.read(st, args.task_id, section, options)}
             require(section in {"reviews", "trace", "diff"}, "TASK_CONTROL_UNSUPPORTED", args.task_id)
             nested = argparse.Namespace(**{**options, "operation": "project", "subcommand": section})
             return dispatch(nested, store=st)
@@ -425,12 +432,18 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             return {"request_id": q["id"], "task_id": q["task_id"], "state": q["state"]}
 
     if op == "system":
+        if sub == "drain":
+            require(args.mode in {"drain", "open"}, "USAGE")
+            return runtime_control.set_drain(st, args.mode == "drain", "local_operator")
+        if sub == "runtime-status":
+            return runtime_control.local_report(st)
         if sub == "status":
             return {
                 "schema_version": 2,
                 "version": __version__,
                 "state_dir": str(config.state_dir()),
                 "observer": observer.observer_status(),
+                "runtime": runtime_control.local_report(st),
                 "notifications": st.notification_counts(),
             }
         if sub == "notification-policy":

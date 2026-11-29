@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import signal
 import threading
+import time
+
+from ato.runtime_control import identity
+from ato.cluster import SCHEMA_VERSION
 
 from ato.cluster.store import ClusterStore
 from ato.cluster.transport import NodeClient
@@ -33,6 +37,8 @@ class Scheduler:
             if command:
                 self.client.call(task["node_id"], "apply", {**control, "command_id": command["command_id"]})
         except TaskError as exc:
+            if exc.code == "RUNTIME_DRAINING":
+                return False
             if command and exc.code in {"FORBIDDEN", "STALE_REQUEST", "STOPPED"}:
                 self.store.reject(task_id, command["command_id"], self.owner_id, epoch, exc.code)
             elif command:
@@ -51,7 +57,15 @@ class Scheduler:
                 handlers[sig] = signal.signal(sig, lambda *_: stopped.set())
         try:
             self.store.ready()
+            runtime = identity("scheduler", SCHEMA_VERSION)
+            report_after = 0.0
             while not stopped.is_set():
+                if time.monotonic() >= report_after:
+                    try:
+                        self.store.record_runtime(self.owner_id, runtime)
+                    except TaskError:
+                        pass
+                    report_after = time.monotonic() + 15
                 busy = False
                 for tick in (self.workflows.tick, self.tick):
                     if stopped.is_set():

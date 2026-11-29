@@ -573,3 +573,19 @@ timeout, reviewer configuration or check contract are rejected. The error's
 
 For placement, authorization, final acceptance and upgrade details, see
 [Parent and child tasks](parent-child-tasks.md).
+
+## Runtime operations
+
+`ato_runtime_status` and `ato_runtime_drain` require the optional,
+explicit `maintain` scope. REST equivalents are `GET /api/v1/runtime`
+and `POST /api/v1/runtime/drain`. The mutation takes `mode` of `drain`
+or `open` and the usual request key. Existing controller and human scopes
+continue to operate on their authorized tasks during maintenance.
+
+`ato_recover` and `POST /api/v1/tasks/{task_id}/recover` require human
+scope and repository access. Pass the run and recovery token from status,
+an evidence SHA-256, and an idempotency key. The record leaves execution
+stopped or blocked pending a separate controller decision. Use
+`ato_evidence` with `runtime`, `usage`, or `incidents` on the same
+authorized task interface. The latter two accept cursor and limit and are
+specific to a child when used under a parent.

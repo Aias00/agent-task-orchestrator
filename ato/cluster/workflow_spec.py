@@ -36,6 +36,9 @@ def local_document(node, alias, raw):
 def worker_capability(spec, facts):
     from ato.cluster.node import require_node_adapter
     contract = spec['worker_contract']
+    if contract['agent'].get('transport') == 'app_server':
+        native = facts.get('codex_app_server') or {}
+        require(native.get('declared') is True and native.get('installed') is True, 'UNSUPPORTED_CAPABILITY')
     if contract['agent']['kind'] == 'dsh':
         from ato.adapters.dsh import DSH_VERSION, require_worker
 

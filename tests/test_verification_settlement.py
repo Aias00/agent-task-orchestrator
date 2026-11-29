@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from ato import config, executor, observer, product, watchdog
 from ato.adapters.base import ReviewResult, WorkerResult
+from ato.runtime_failure import Failure
 from ato.spec import TaskError, canonical_json, sha256_bytes
 from ato.store import SCHEMA_VERSION, Store
 from test_core_and_store import init_repo, make_spec
@@ -26,7 +27,9 @@ def complete(req):
 
 
 def timeout(req):
-    return WorkerResult(status="blocked", blocker="TIMEOUT", summary="Synthetic worker timeout")
+    return WorkerResult(status="blocked", blocker="TIMEOUT", summary="Synthetic worker timeout",
+                        metadata={"failure": Failure("codex", "batch", "fixture", "TIMEOUT", "unknown",
+                                                     "pre_execution", "none", "none")})
 
 
 def approve(req):

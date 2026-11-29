@@ -13,6 +13,8 @@ from ato.task_arguments import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS
 from ato.task_contract import ALIAS, integer, is_parent_spec, schema, submission_schema
 from ato.workflows import collaboration
 from ato.workflows.interfaces import evidence_operation
+from ato import runtime_control, runtime_usage
+from ato.cluster import SCHEMA_VERSION
 from ato.spec import COMMIT_RE, TaskError, canonical_json, require, require_explicit_timeouts, result_envelope
 
 CLUSTER_OPERATIONS = copy.deepcopy(OPERATIONS)
@@ -62,6 +64,7 @@ class ClusterService:
 
     def __init__(self, config, *, store=None, client=None):
         self.config = config
+        self.runtime = runtime_control.identity("cluster_service", SCHEMA_VERSION)
         self.store = store or ClusterStore(config.dsn, config.cluster_id, policy_sha256=config.policy_sha256)
         self.client = client or NodeClient(config)
 
@@ -74,6 +77,10 @@ class ClusterService:
             args = validate_arguments(operation, arguments, operations=self.operations)
             require(self.operations[operation][0] in principal.scopes, "FORBIDDEN")
             require(len(canonical_json(args)) <= self.config.max_body_bytes, "BODY_TOO_LARGE")
+            if operation == "runtime_status":
+                return result_envelope(data=self._public({**self.store.runtime_report(), "service": self.runtime}))
+            if operation == "runtime_drain":
+                return result_envelope(data=self._public(self.store.set_drain(principal.name, args)))
             parents = PgWorkflowStore(self.store)
             if operation in {"submit", "validate"} and is_parent_spec(args["spec"]):
                 require("node" not in args, "INVALID_SPEC")
@@ -165,6 +172,11 @@ class ClusterService:
             if section in {"manifest", "execution"}:
                 section = "status"
                 options = {**options, "check_history": args.get("check_history", False)}
+            if section in runtime_usage.SECTIONS:
+                return self.client.call(task["node_id"], "evidence", {
+                    "task_id": task["task_id"], "operation": "evidence",
+                    "arguments": {**{k: v for k, v in options.items() if k != "task_id"}, "section": section},
+                })
             require(section in {"status", "diff", "trace", "reviews"}, "TASK_CONTROL_UNSUPPORTED", task["task_id"])
             return self._read(principal, section, options, task)
         if operation == "status":
@@ -195,6 +207,8 @@ class ClusterService:
                 at=observed.get("updated_at") if snapshot_source == "node_read" else task["observed_at"],
                 current_execution=snapshot_source == "node_read")
             return {**shared, "input": inputs, "explanation": explanation,
+                    "runtime_evidence": runtime_usage.rebind(observed.get("runtime_evidence"), task["task_id"]),
+                    "recovery": observed.get("recovery"),
                     "snapshot": snapshot, "snapshot_source": snapshot_source, "remote_error": remote_error,
                     "commands": commands, "next_command_cursor": commands[-1]["seq"] if len(commands) == args.get("command_limit", 20) else None,
                     "observation_note": "Snapshot is the last observation, not proof of current connectivity or process exit."}

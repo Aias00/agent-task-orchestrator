@@ -19,6 +19,10 @@ ACCEPTANCE = {"product_id": text(72, pattern="^product-[0-9a-f]{64}$"),
               "input_sha256": text(64, pattern="^[0-9a-f]{64}$")}
 SPEC = schema({"repo": TEXT, "spec": submission_schema(mcp=False)}, ("repo", "spec"))
 OPERATIONS = {
+    "runtime_status": ("maintain", schema(), "Read witnessed service identity, compatibility and drain inventory."),
+    "runtime_drain": ("maintain", schema({"mode": {"type": "string", "enum": ["drain", "open"]},
+                                          "request_id": KEY}, ("mode", "request_id")),
+                      "Persist a runtime admission drain or reopen admission."),
     "repositories": ("read", schema(), "List repository aliases available to this principal."),
     "validate": ("control", SPEC, "Validate an inline spec naming an allowed repository alias."),
     "submit": ("control", schema({**SPEC["properties"], "request_id": KEY}, ("repo", "spec", "request_id")),
@@ -36,6 +40,11 @@ OPERATIONS = {
                 "Read paginated review history. Cross-review groups support responses and per-member revised_findings, revised_checked_items and revised_residual_risks."),
     "trace": ("read", schema({"task_id": TASK, **CHILD}, ("task_id",)), "Read the bounded task event timeline, including host Git finalization receipts when enabled."),
     "stop": ("control", schema({"task_id": TASK, "request_id": KEY}, ("task_id", "request_id")), "Request durable STOP."),
+    "recover": ("human", schema({"task_id": TASK, **CHILD, "request_id": KEY,
+        "run_id": {"type": "string", "pattern": "^run-[0-9a-f]{32}$"}, "recovery_token": text(64, pattern="^[0-9a-f]{64}$"),
+        "evidence_sha256": text(64, pattern="^[0-9a-f]{64}$")},
+        ("task_id", "request_id", "run_id", "recovery_token", "evidence_sha256")),
+        "Record a human reconciliation of the specific unknown execution or input delivery. Does not resume."),
     "resume": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY,
                                  "timeout_seconds": integer(MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS)},
                                 ("task_id", "request_id")), "Resume an eligible task. A pending or blocked host Git finalization retries only the verified publication."),
@@ -43,7 +52,7 @@ OPERATIONS = {
         "materials": {"type": "array", "maxItems": 8, "items": {
             "type": "object", "minProperties": 1, "additionalProperties": False,
             "properties": {"path": text(512), "commit": text(64, pattern="^[0-9a-f]{40}(?:[0-9a-f]{24})?$")}}}},
-        ("task_id", "request_id", "text")), "Append bounded task material for the next run. Does not steer or resume."),
+        ("task_id", "request_id", "text")), "Persist bounded task material. An enabled native turn can receive it before the next run."),
     "input_list": ("read", schema({"task_id": TASK, **CHILD, **RANGE}, ("task_id",)),
                    "Read ordered task input records and inspect status for snapshot and pending revisions."),
     "receipts": ("read", schema({"task_id": TASK, "consumer": KEY, **RANGE}, ("task_id", "consumer")),
@@ -65,7 +74,7 @@ OPERATIONS = {
                                    ("task_id", "request_id", "commit")),
                 "Record the exact resolved integration commit for a child or final verifier."),
     "evidence": ("read", schema({"task_id": TASK, **CHILD,
-        "section": {"type": "string", "enum": ["manifest", "history", "spec", "execution", "diff", "reviews", "trace"]},
+        "section": {"type": "string", "enum": ["manifest", "history", "spec", "execution", "diff", "reviews", "trace", "runtime", "usage", "incidents"]},
         "review_section": {"type": "string", "enum": list(REVIEW_SECTIONS)},
         "stat": {"type": "boolean"}, "check_history": {"type": "boolean"},
         "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20),
@@ -73,7 +82,7 @@ OPERATIONS = {
         "member_id": text(MAX_ID_LENGTH, pattern=MEMBER_PATTERN)}, ("task_id",)),
         "Read task evidence. Select a child by task ID or use the parent for final acceptance evidence."),
 }
-MUTATIONS = frozenset({"submit", "resume", "stop", "answer", "accept", "resolve", "input_add", "receipt_ack"})
+MUTATIONS = frozenset({"runtime_drain", "submit", "resume", "recover", "stop", "answer", "accept", "resolve", "input_add", "receipt_ack"})
 # Discovery differs only for new MCP task inputs. Top-level argument validation
 # stays shared and nonrecursive so historical journal replay remains reachable.
 MCP_OPERATIONS = dict(OPERATIONS)

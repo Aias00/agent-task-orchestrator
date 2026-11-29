@@ -1,5 +1,6 @@
 """Remote workflow backend. No task database or Git checkout on controllers."""
 from ato.spec import TaskError, require
+from ato.workflows import collaboration
 from ato.workflows.engine import Engine
 from ato.workflows.spec import FINAL
 from ato.cluster.workflow_store import placement
@@ -62,6 +63,16 @@ class RemoteBackend:
 
     def resume(self, workflow, name):
         return self.rpc(workflow,name,'workflow_resume')['run_id']
+
+    def sync_live(self, workflow, name):
+        node = workflow["state"]["nodes"][name]
+        if (name == FINAL or workflow["stop_requested"] or node["state"] not in {"launching", "running"}
+                or not node.get("run_id") or not collaboration.records(workflow, name)):
+            return
+        spec = next(item["spec"] for item in workflow["spec"]["nodes"] if item["id"] == name)
+        if spec["worker_contract"]["agent"].get("transport") == "app_server":
+            self.rpc(workflow, name, "workflow_sync_input",
+                     {"run_id": node["run_id"], "generation": node["generation"]})
 
     def query(self, workflow, name):
         return self.rpc(workflow,name,'workflow_query',read=True)

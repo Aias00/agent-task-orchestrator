@@ -90,3 +90,13 @@
 - 原始 spec 要求完整固定 commit，节点冻结有效规范并复核；不实现 fetch。无仓库挂载需求，无跨节点迁移。
 - 产物采用完整 binary patch + SHA-256 manifest，最大 4 MiB、按块读取；保留分页审阅和原 diff/trace 边界，另加 inbox/commands/list 分页及单独 human 验收。
 - [部署模板](../examples/cluster/README.md) 包含两主控、共享 PostgreSQL、两节点和不同路径映射。所有测试代码和部署命令均待后续明确授权执行，未声明已通过运行验收。
+
+## Runtime drain and handover
+
+Cluster schema 5 adds explicitly migrated drain state and scheduler witnesses.
+Use a configured maintenance principal with `ato cluster runtime-status`
+and `ato cluster runtime-drain --mode drain --request-id KEY`. Existing
+controller leases reconcile node journal and run identities during drain.
+New dispatch waits. STOP and human reconciliation remain available. Treat
+disconnected nodes, unknown effects, and mismatched protocol or process
+identities as outstanding work. See [upgrade boundaries and procedures](runtime-reliability.md).

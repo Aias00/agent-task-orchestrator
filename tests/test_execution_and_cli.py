@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from ato import cli, executor
 from ato.adapters.base import WorkerResult
+from ato.runtime_failure import Failure
 from ato.spec import TaskError
 from ato.store import Store
 from test_core_and_store import init_repo, make_spec
@@ -49,7 +50,9 @@ class ExecutionAndCLITests(unittest.TestCase):
 
                     def worker(req):
                         requests.append(req)
-                        return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT")
+                        return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT",
+                            metadata={"failure": Failure("codex", "batch", "fixture", "TIMEOUT", "unknown",
+                                                         "pre_execution", "none", "none")})
 
                     code, initial = run_cli(["run", "--repo", str(repo), "--spec", str(sp), "--foreground"],
                                             store=store, worker_runner=worker)
@@ -118,7 +121,9 @@ class ExecutionAndCLITests(unittest.TestCase):
 
                 def worker(req):
                     requests.append(req.timeout_seconds)
-                    return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT")
+                    return WorkerResult(status="blocked", summary="Synthetic timeout", blocker="TIMEOUT",
+                            metadata={"failure": Failure("codex", "batch", "fixture", "TIMEOUT", "unknown",
+                                                         "pre_execution", "none", "none")})
 
                 with patch.object(executor, "get_worker_runner", return_value=worker):
                     with patch.object(executor.sys, "argv", ["ato.executor", "_run", tid, rid, str(store.db_file)]):

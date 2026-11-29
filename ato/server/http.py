@@ -9,6 +9,8 @@ from ato.server.service import OPERATIONS
 
 # One routing manifest also generates OpenAPI, avoiding a drifting checked-in schema.
 ROUTES = [
+    ("GET", "/api/v1/runtime", "runtime_status"),
+    ("POST", "/api/v1/runtime/drain", "runtime_drain"),
     ("GET", "/api/v1/repositories", "repositories"),
     ("POST", "/api/v1/validate", "validate"),
     ("POST", "/api/v1/tasks", "submit"),
@@ -19,6 +21,7 @@ ROUTES = [
     ("GET", "/api/v1/tasks/{task_id}/reviews", "reviews"),
     ("POST", "/api/v1/tasks/{task_id}/stop", "stop"),
     ("POST", "/api/v1/tasks/{task_id}/resume", "resume"),
+    ("POST", "/api/v1/tasks/{task_id}/recover", "recover"),
     ("POST", "/api/v1/tasks/{task_id}/inputs", "input_add"),
     ("GET", "/api/v1/tasks/{task_id}/inputs", "input_list"),
     ("GET", "/api/v1/tasks/{task_id}/receipts", "receipts"),

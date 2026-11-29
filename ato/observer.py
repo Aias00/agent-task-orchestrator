@@ -126,6 +126,7 @@ def observer_status() -> dict:
         "pid": pid if live else None,
         "state": data.get("state", "watching") if live else "stopped",
         "watchdog_error": data.get("watchdog_error"),
+        "runtime": data.get("runtime") if live else None,
         "heartbeat": data.get("heartbeat"),
     }
 
@@ -189,7 +190,9 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
     birth = process.identity(pid)
     state_path = config.observer_state_path()
     sampler = watchdog.Sampler(store)
-    row = {"pid": pid, "pid_identity": birth, "state": "watching", "watchdog_error": None, "heartbeat": time.time()}
+    from ato.runtime_control import identity
+    from ato.store import SCHEMA_VERSION
+    row = {"runtime": identity("observer", SCHEMA_VERSION, pid=pid, birth=birth), "pid": pid, "pid_identity": birth, "state": "watching", "watchdog_error": None, "heartbeat": time.time()}
     _write_state(state_path, row)
     try:
         while not stop.is_set():

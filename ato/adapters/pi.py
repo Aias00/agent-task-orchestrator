@@ -43,7 +43,8 @@ def _decode_pi_cli(stdout: bytes) -> tuple[dict, dict]:
         if isinstance(c, dict) and c.get("type") == "text"
     )
     session = next((r for r in records if r.get("type") == "session"), {})
-    return json.loads(text), {"session_id": session.get("id"), "usage": msg.get("usage")}
+    return json.loads(text), {"session_id": session.get("id"), "usage": msg.get("usage"),
+                              "assistant_usage": [(m.get("id"), m.get("timestamp"), m.get("usage")) for m in messages]}
 
 
 def run_worker(req: WorkerRequest) -> WorkerResult:
@@ -98,7 +99,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         rc, stdout, stderr, code = run_sandboxed(req, argv, env, prompt=prompt)
     except SandboxUnavailable as exc:
         return exc.worker_result()
-    except OSError:
+    except FileNotFoundError:
         return WorkerResult(status="blocked", summary="Pi worker executable could not be launched",
                             blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
@@ -110,6 +111,16 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return worker_process_failure("pi", rc, stderr)
     try:
         raw_val, meta = _decode_pi_cli(stdout)
+        if req.usage_sample:
+            from ato.runtime_usage import sample
+            from ato.spec import canonical_json, sha256_bytes
+            for index, (message_id, timestamp, usage) in enumerate(meta.pop("assistant_usage")):
+                key = [message_id, timestamp] if isinstance(message_id, str) or type(timestamp) is int else [index]
+                event = sha256_bytes(canonical_json(key))
+                req.usage_sample(sample("pi", usage, event=event, scope="invocation",
+                                        thread=meta["session_id"], mode="delta"))
+        else:
+            meta.pop("assistant_usage", None)
         return checked_worker_result(raw_val, rc, metadata=meta)
     except Exception as exc:
         return WorkerResult(status="failed", summary=f"invalid pi result: {exc}", blocker="INVALID_PROTOCOL", raw_exit=rc)

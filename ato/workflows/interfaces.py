@@ -1,5 +1,5 @@
 """Task projections and evidence for the internal DAG engine."""
-from ato import executor, joint_review, product, task_material, task_status
+from ato import runtime_usage, executor, joint_review, product, task_material, task_status
 from ato.projections import diff_metadata, inbox_row
 from ato.spec import TaskError, require, require_id
 from ato.task_arguments import ACCEPTANCE
@@ -49,7 +49,7 @@ def child_view(engine, parent, view, name):
     elif node.get("artifact_current") is False:
         out["error"] = node.get("error") or "PRODUCT_CHANGED"
     observed = observed or {}
-    for field in ("reviewer_configured", "authentication_evidence", "criterion_evidence", "review", "pending"):
+    for field in ("reviewer_configured", "authentication_evidence", "criterion_evidence", "review", "pending", "runtime_evidence", "recovery"):
         if field in observed:
             out[field] = observed[field]
     capability = collaboration.FINAL_VERIFIER if name == FINAL else task_material.CAPABILITY
@@ -76,6 +76,7 @@ def parent_view(engine, parent, view):
     result.update(task_id=parent["id"], parent_task_id=None, role="parent", repo=parent["spec"].get("repo_alias", view["repo"]),
                   children=[child_view(engine, parent, view, name) for name in parent["spec"]["order"]],
                   final_acceptance=child_view(engine, parent, view, FINAL))
+    result["runtime_evidence"] = runtime_usage.parent_report(result["children"], result["final_acceptance"])
     result["input"] = task_status.input_view(None, len(collaboration.records(parent, None)),
                                             capability=collaboration.CONTROLLER)
     result["explanation"] = task_status.explain(result, source="dag_checkpoint", at=parent["updated_at"],
@@ -113,10 +114,10 @@ def target(parent, operation, args):
         require(child_id is None, "PARENT_TASK_CONTROL", parent["id"])
     if operation == "resume":
         require("timeout_seconds" not in args, "TASK_CONTROL_UNSUPPORTED", parent["id"])
-    if operation == "answer" and child_id is None:
+    if operation in {"answer", "recover"} and child_id is None:
         raise TaskError("PARENT_TASK_CONTROL", parent["id"], "Select the task that owns the question.")
     if operation in {"status", "resume", "inbox", "stop"} or (
-            operation == "evidence" and args.get("section", "manifest") == "manifest"):
+            operation == "evidence" and args.get("section", "manifest") in {"manifest", "runtime", "usage", "incidents"}):
         if child_id is None:
             return None
     return select_child(parent, child_id)
@@ -125,6 +126,7 @@ def target(parent, operation, args):
 _CONTROL_FIELDS = {
     "stop": (),
     "resume": (),
+    "recover": ("run_id", "recovery_token", "evidence_sha256"),
     "accept": (*ACCEPTANCE, "evidence"),
     "resolve": ("commit",),
     "answer": ("question_id", "answer"),
@@ -153,9 +155,13 @@ def parent_summary(parent, view, repo):
 
 
 def task_evidence(engine, parent, name, operation, args, *, read_execution):
-    if name is None:
-        return parent_view(engine, parent, engine.status(parent["id"]))
     section, options = evidence_operation(operation, args)
+    if name is None:
+        require(section not in {"usage", "incidents"}, "PARENT_TASK_CONTROL", parent["id"])
+        result = parent_view(engine, parent, engine.status(parent["id"]))
+        if section == "runtime":
+            return {"task_id": parent["id"], **result["runtime_evidence"]}
+        return result
     if section in {"manifest", "history", "spec"}:
         return manifest_evidence(engine, parent, name, options)
     return read_execution(engine, parent, name, section, options)
@@ -207,6 +213,8 @@ def execution_evidence(engine, parent, name, operation, args):
     require(task["repo_key"] == parent["spec"]["repo_key"] and task["repo_root"] == parent["spec"]["repo_root"],
             "BINDING_CHANGED", parent["id"])
     ids = {"task_id": task_id, "parent_task_id": parent["id"], "child_key": name}
+    if operation in runtime_usage.SECTIONS:
+        return {**ids, **runtime_usage.read(engine.tasks, task_id, operation, args)}
     if operation == "diff":
         return {**diff_metadata(task), **ids, **product.collect_diff(task, include_patch=not args.get("stat", False))}
     if operation == "reviews":
@@ -234,6 +242,8 @@ def evidence_operation(operation, args):
     if operation != "evidence":
         return operation, args
     selected = args.get("section", "manifest")
+    if selected in runtime_usage.SECTIONS:
+        return selected, {k: args[k] for k in ("cursor", "limit") if k in args}
     if selected in {"diff", "reviews", "trace", "execution"}:
         fields = {"diff": {"stat"}, "reviews": {"cursor", "limit", "group_id", "member_id", "review_id"},
                   "trace": set(), "execution": {"check_history"}}

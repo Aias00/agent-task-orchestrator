@@ -215,3 +215,12 @@ See the [task contract](docs/parent-child-tasks.md), [local example](examples/pa
 and [two-node example](examples/cluster/parent-task-two-devices.json).
 The [implementation report](docs/parent-child-tasks-implementation.md) records
 the breaking API change, upgrade boundary and pending runtime verification.
+
+### Runtime reliability
+
+Task status and evidence include structured failures, recovery receipts, and
+observed worker usage. Keep batch as the default or opt one Codex worker into
+`agent.transport = "app_server"` for live inputs. Operators can persist a
+drain, inspect process identities, and reconcile existing runs through the
+same task interfaces. See [runtime reliability](docs/runtime-reliability.md)
+for commands, schema migration and the verification boundary.

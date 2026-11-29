@@ -185,3 +185,16 @@ and does not bind or wake Codex, Cursor, AGY, Grok Bot or DSH. Do not synthesize
 IDs, set origin variables to impersonate a client, or replace existing notification
 mechanisms. Existing native-origin tasks retain their provenance when controlled
 through MCP. See [setup and migration](references/setup.md).
+
+## Runtime reliability operations
+
+Inspect task `runtime_evidence` and `recovery` before recommending a
+retry. Reconcile a specific unknown run through the human `recover`
+operation using verified external evidence and the status token. Recording
+reconciliation preserves STOP. A later authorized resume is separate.
+
+Use `ato system runtime-status` or cluster `runtime-status` to verify
+maintenance, process identities and unknown or waiting execution. Drain
+changes require explicit operator authority. Use per-task Codex
+`agent.transport = "app_server"` only when requested. Treat stored input,
+runtime acknowledgement and verified product coverage as separate facts.

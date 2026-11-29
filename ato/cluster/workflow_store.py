@@ -96,6 +96,7 @@ class PgWorkflowStore:
             require(not con.execute('''SELECT 1 FROM ato_cluster.requests
                 WHERE cluster_id=%s AND principal=%s AND operation='submit' AND request_id=%s''',
                 (self.authority.cluster_id, owner, key)).fetchone(), 'IDEMPOTENCY_CONFLICT')
+            self.authority.require_admission(con)
             identity = new_parent_id()
             nodes = {n: dict(task_id=stable_task_id(identity,n), state='pending', run_id=None,
                             manifest=None, artifact=None, error=None, generation=0, history=[])
@@ -304,6 +305,8 @@ class PgWorkflowStore:
             replay = self.authority.request(principal,operation,key,request,con)
             if replay is not None:
                 return replay
+            if operation == 'resume':
+                self.authority.require_admission(con)
             row = self.get(parent_id, con, lock=True)
             if operation == 'stop':
                 con.execute('UPDATE ato_cluster.workflows SET stop_requested=true,control_epoch=control_epoch+1 WHERE id=%s', (row['id'],))
@@ -313,7 +316,7 @@ class PgWorkflowStore:
                 node = row['state']['nodes'].get(arguments['node_id'])
                 require(node, 'NOT_FOUND')
                 frozen_arguments['_generation'] = node['generation']
-                if operation in {'answer', 'resolve', 'resume'}:
+                if operation in {'answer', 'resolve', 'resume', 'recover'}:
                     frozen_arguments['_run_id'] = node['run_id']
                     frozen_arguments['_input_sha256'] = digest(node['manifest'])
             identity = new_id('command')

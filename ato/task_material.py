@@ -216,5 +216,9 @@ def local_progress(store, task, run_id):
         latest = stored_revision(con, task["id"])
         snapshot = selected(con, task["id"], run_id)
         offered = _latest(con, task["id"], OFFER, run_id)
-    return progress(latest, run_id=run_id, snapshot=snapshot, offered=offered,
-                    covered=revision(task["product"]) if (task["product"] or {}).get("task_input") else None)
+        from ato import runtime_live
+        native = runtime_live.enabled(task)
+        live = runtime_live.progress(con, task["id"], run_id, snapshot, latest) if native else {}
+    capability = runtime_live.CAPABILITY if native else CAPABILITY
+    return {**progress(latest, run_id=run_id, snapshot=snapshot, offered=offered, capability=capability,
+                      covered=revision(task["product"]) if (task["product"] or {}).get("task_input") else None), **live}

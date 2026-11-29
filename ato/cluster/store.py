@@ -8,7 +8,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 
-from ato.cluster import SCHEMA_VERSION
+from ato.cluster import PROTOCOL_VERSION, SCHEMA_VERSION
+from ato import runtime_control
 from ato import host_git, task_material, task_status
 from ato.spec import TaskError, canonical_json, new_id, require
 
@@ -57,6 +58,15 @@ ALTER TABLE ato_cluster.tasks ADD COLUMN IF NOT EXISTS input_publish_run text;
 CREATE TABLE IF NOT EXISTS ato_cluster.task_inputs (
  task_id text NOT NULL REFERENCES ato_cluster.tasks, revision integer NOT NULL,
  record jsonb NOT NULL, PRIMARY KEY(task_id, revision)
+);
+"""
+
+
+RUNTIME_DDL = """
+ALTER TABLE ato_cluster.meta ADD COLUMN IF NOT EXISTS draining boolean NOT NULL DEFAULT false;
+ALTER TABLE ato_cluster.meta ADD COLUMN IF NOT EXISTS maintenance_changed_at timestamptz;
+CREATE TABLE IF NOT EXISTS ato_cluster.runtime_instances (
+ instance_id text PRIMARY KEY, report jsonb NOT NULL, observed_at timestamptz NOT NULL
 );
 """
 
@@ -122,6 +132,7 @@ class ClusterStore:
                 require(old["policy_sha256"] == config.policy_sha256, "BINDING_CHANGED")
             con.execute(DDL)
             con.execute(COLLABORATION_DDL)
+            con.execute(RUNTIME_DDL)
             from ato.cluster.workflow_store import DDL as WORKFLOW_DDL
             con.execute(WORKFLOW_DDL)
             con.execute("""INSERT INTO ato_cluster.meta(singleton,version,cluster_id,policy_sha256,policy)
@@ -140,7 +151,7 @@ class ClusterStore:
             con.execute("SELECT pg_advisory_xact_lock(817263019)")
             con.execute("SELECT pg_advisory_xact_lock(817263020)")
             old = con.execute("SELECT * FROM ato_cluster.meta WHERE singleton FOR UPDATE").fetchone()
-            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2, 3, SCHEMA_VERSION), "CLUSTER_SCHEMA_MISMATCH")
+            require(old and old["cluster_id"] == self.cluster_id and old["version"] in (1, 2, 3, 4, SCHEMA_VERSION), "CLUSTER_SCHEMA_MISMATCH")
             require(old["policy_sha256"] == self.policy_sha256, "BINDING_CHANGED")
             require(not con.execute("""SELECT 1 FROM ato_cluster.tasks WHERE reserved OR lease_until>clock_timestamp()
                 UNION ALL SELECT 1 FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown') LIMIT 1""").fetchone(), "BUSY")
@@ -152,6 +163,7 @@ class ClusterStore:
                 UNION ALL SELECT 1 FROM ato_cluster.workflow_commands
                     WHERE state IN ('pending','executing','unknown') LIMIT 1""").fetchone(), "BUSY")
             con.execute(COLLABORATION_DDL)
+            con.execute(RUNTIME_DDL)
             con.execute("UPDATE ato_cluster.meta SET version=%s WHERE singleton", (SCHEMA_VERSION,))
         return {"schema_version": SCHEMA_VERSION, "migrated": True}
 
@@ -188,6 +200,68 @@ class ClusterStore:
     def ready(self):
         with self.tx():
             return {"cluster_id": self.cluster_id, "schema_version": SCHEMA_VERSION, "database": "ready"}
+
+    def require_admission(self, con):
+        row = con.execute("SELECT draining FROM ato_cluster.meta WHERE singleton FOR SHARE").fetchone()
+        require(row and not row["draining"], "RUNTIME_DRAINING")
+
+    def admission_open(self):
+        with self.tx() as con:
+            return not con.execute("SELECT draining FROM ato_cluster.meta WHERE singleton").fetchone()["draining"]
+
+    def set_drain(self, principal, args):
+        request = {"mode": args["mode"]}
+        operation, key = "runtime_drain", args["request_id"]
+        with self.tx() as con:
+            self._request_lock(con, principal, operation, key)
+            replay = self.request(principal, operation, key, request, con)
+            if replay is not None:
+                return replay
+            draining = args["mode"] == "drain"
+            con.execute("""UPDATE ato_cluster.meta SET draining=%s,maintenance_changed_at=clock_timestamp()
+                        WHERE singleton AND draining<>%s""", (draining, draining))
+            result = {"draining": draining}
+            self.record_request(con, principal, operation, key, request, result)
+            return result
+
+    def record_runtime(self, instance, report):
+        with self.tx() as con:
+            con.execute("""INSERT INTO ato_cluster.runtime_instances(instance_id,report,observed_at)
+                VALUES(%s,%s::jsonb,clock_timestamp()) ON CONFLICT(instance_id) DO UPDATE SET
+                report=excluded.report,observed_at=excluded.observed_at""", (instance, packed(report)))
+
+    def runtime_report(self):
+        with self.tx() as con:
+            meta = con.execute("SELECT draining,maintenance_changed_at,version FROM ato_cluster.meta WHERE singleton").fetchone()
+            tasks = con.execute("""SELECT count(*) FILTER (WHERE reserved) AS reserved,
+                count(*) FILTER (WHERE status IN ('queued','dispatch_unknown','reconciling','stop_requested')) AS unsettled,
+                count(*) FILTER (WHERE status='waiting_input') AS waiting_human,
+                count(*) FILTER (WHERE snapshot->'execution'->>'state'='unknown') AS unknown,
+                count(*) FILTER (WHERE snapshot->'execution'->>'state'='active') AS active
+                FROM ato_cluster.tasks""").fetchone()
+            workflows = con.execute("""SELECT count(*) FILTER (WHERE state->>'status' NOT IN ('completed','stopped','blocked','waiting_input')
+                    OR stop_requested AND state->>'status'<>'stopped') AS unsettled,
+                count(*) FILTER (WHERE state->>'status' IN ('waiting_input','awaiting_acceptance')) AS waiting_human
+                FROM ato_cluster.workflows""").fetchone()
+            slots = con.execute("SELECT count(*) AS n FROM ato_cluster.workflow_slots").fetchone()["n"]
+            commands = con.execute("""SELECT
+                (SELECT count(*) FROM ato_cluster.commands WHERE state IN ('pending','dispatch_unknown'))+
+                (SELECT count(*) FROM ato_cluster.workflow_commands WHERE state IN ('pending','executing','unknown'))
+                AS n""").fetchone()["n"]
+            instances = con.execute("""SELECT instance_id,report,observed_at FROM ato_cluster.runtime_instances
+                WHERE observed_at > clock_timestamp()-interval '90 seconds' ORDER BY observed_at DESC LIMIT 50""").fetchall()
+            nodes = con.execute("""SELECT node_id,instance_id,heartbeat,
+                  CASE WHEN heartbeat>clock_timestamp()-interval '90 seconds' THEN capabilities->'runtime' END AS runtime,
+                  CASE WHEN heartbeat>clock_timestamp()-interval '90 seconds' THEN capabilities->'codex_app_server' END AS codex_app_server
+                  FROM ato_cluster.nodes ORDER BY node_id LIMIT 50""").fetchall()
+        return {"maintenance": dict(meta), "node_protocol": PROTOCOL_VERSION,
+                "software": runtime_control.declaration("reporting_code", SCHEMA_VERSION),
+                "tasks": dict(tasks), "workflows": dict(workflows), "workflow_slots": slots, "unsettled_commands": commands,
+                "scheduler_observations": [dict(row) for row in instances],
+                "node_observations": [{**dict(row), "handover": (
+                    "compatible" if runtime_control.compatible(row["runtime"], SCHEMA_VERSION)
+                    else "incompatible" if row["runtime"] else "unknown")} for row in nodes],
+                "quiescent": not any([*tasks.values(), *workflows.values(), slots, commands])}
 
     def heartbeat(self, config, instance_id, capabilities):
         binding = {k: {"root": r.root, "key": r.key} for k, r in config.repositories.items()}
@@ -301,6 +375,8 @@ class ClusterStore:
             replay = self.request(principal, operation, key, arguments, con)
             if replay is not None:
                 return replay
+            if operation in {"submit", "resume"}:
+                self.require_admission(con)
             command_id = new_id("command")
             if operation == "submit":
                 require(not con.execute("SELECT 1 FROM ato_cluster.workflows WHERE owner=%s AND request_key=%s",

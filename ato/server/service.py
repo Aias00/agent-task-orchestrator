@@ -4,11 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 
-from ato import executor, product, joint_review, local_application
+from ato import executor, product, joint_review, local_application, runtime_control, runtime_usage
 from ato.spec import (TaskError, canonical_json, normalize_inline_spec, normalize_repository,
                       require, require_explicit_timeouts as require_mcp_timeouts, require_id, result_envelope)
 from ato.projections import diff_metadata, inbox_row, task_summary
-from ato.store import Store
+from ato.store import SCHEMA_VERSION, Store
 from ato.server.config import Principal, ServerConfig
 from ato.request_journal import Journal, request_arguments
 from ato.task_arguments import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
@@ -19,6 +19,7 @@ from ato.workflows import collaboration, local_tasks
 class Service:
     def __init__(self, config: ServerConfig, db_file: Path):
         self.config, self.db_file = config, Path(db_file).resolve()
+        self.runtime = runtime_control.identity("service", SCHEMA_VERSION)
         self.journal = Journal.for_task_db(self.db_file)
         self._store: Store | None = None
         self._store_lock = threading.Lock()
@@ -69,6 +70,12 @@ class Service:
             if operation == "repositories":
                 return result_envelope(data={"repositories": [{"alias": alias} for alias in sorted(principal.repositories)]})
             store = self._task_store()
+            if operation == "runtime_status":
+                return result_envelope(data={**runtime_control.local_report(store), "service": self.runtime})
+            if operation == "runtime_drain":
+                return self.journal.perform(principal.name, args["request_id"], operation,
+                    {"mode": args["mode"]}, None,
+                    lambda: result_envelope(data=runtime_control.set_drain(store, args["mode"] == "drain", principal.name)))
             repo = self._repo(principal, args["repo"]) if "repo" in args else None
             if operation in {"validate", "submit"} and is_parent_spec(args["spec"]):
                 if operation == "validate":
@@ -176,6 +183,8 @@ class Service:
             if section in {"manifest", "execution"}:
                 section = "status"
                 options = {**options, "check_history": args.get("check_history", False)}
+            if section in runtime_usage.SECTIONS:
+                return {"task_id": task_id, **runtime_usage.read(store, task_id, section, options)}
             require(section in {"status", "diff", "trace", "reviews"}, "TASK_CONTROL_UNSUPPORTED", task_id)
             return self._read(store, principal, section, options, task, repo)
         if operation == "status":

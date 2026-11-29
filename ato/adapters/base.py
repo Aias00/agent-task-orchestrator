@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import errno
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,10 @@ class WorkerRequest:
     timeout_seconds: int = 600
     stop_check: object = None
     on_child: object = None
+    transport: str = "batch"
+    live_input: object = None
+    runtime_event: object = None
+    usage_sample: object = None
 
 
 @dataclass(frozen=True)
@@ -140,8 +145,10 @@ def prepare_runtime(runtime: Path) -> None:
 
 
 def record_worker_output(req: WorkerRequest, stdout: bytes, stderr: bytes) -> None:
-    (req.runtime_dir / "stdout.jsonl").write_bytes(stdout)
-    (req.runtime_dir / "stderr.log").write_bytes(stderr)
+    secrets = secret_values()
+    for name, data in (("stdout.jsonl", stdout), ("stderr.log", stderr)):
+        safe = redact_secrets(data.decode("utf-8", "replace"), secrets)
+        (req.runtime_dir / name).write_text(safe, encoding="utf-8")
 
 
 def record_review_output(req: ReviewRequest, stdout: bytes, stderr: bytes) -> None:
@@ -279,6 +286,19 @@ def readonly_sandbox_profile(runtime: Path, workspace: Path, *, writable_native:
     return "\n".join(rules) + "\n"
 
 
+class SpawnTemporarilyUnavailable(OSError):
+    """The OS rejected Popen before any worker process was created."""
+
+
+def _spawn(argv, **kwargs):
+    try:
+        return subprocess.Popen(argv, **kwargs)
+    except OSError as exc:
+        if exc.errno == errno.EAGAIN:
+            raise SpawnTemporarilyUnavailable(exc.errno, "process resources temporarily unavailable") from None
+        raise
+
+
 def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
                            prompt: str | None = None, timeout: int = 300,
                            stop_check=None, on_child: object = None,
@@ -294,7 +314,7 @@ def run_bounded_subprocess(argv: list[str], *, cwd: Path, env: dict[str, str],
             in_fh.write(prompt.encode("utf-8"))
             in_fh.flush()
             in_fh.seek(0)
-        proc = subprocess.Popen(
+        proc = _spawn(
             argv, cwd=cwd, env=env,
             stdin=in_fh if prompt is not None else subprocess.DEVNULL,
             stdout=out_fh, stderr=err_fh, start_new_session=True,
@@ -363,7 +383,7 @@ class BoundedLines:
 def _run_piped_subprocess(argv, *, cwd, env, prompt, timeout, stop_check, on_child,
                           stdout_lines, stderr_limit):
     """Drain anonymous stdio while bounding captures and optionally consuming stdout records."""
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
+    proc = _spawn(argv, cwd=cwd, env=env, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     pending = memoryview(prompt.encode("utf-8") if prompt is not None else b"")
     buffers = {proc.stdout: bytearray(), proc.stderr: bytearray()}
@@ -538,7 +558,11 @@ def doctor_all(*, probe_versions: bool = False, probe_dsh_local: bool = False,
                 "version": versions.get(kind), "modes": modes}
 
     return {
-        "worker": {**{k: {**inspect("worker", k), "task_input": CAPABILITY} for k in ("codex", "claude", "cursor", "pi")},
+        "worker": {**{k: {**inspect("worker", k), "task_input": CAPABILITY} for k in ("claude", "cursor", "pi")},
+                   "codex": {**inspect("worker", "codex"), "task_input": CAPABILITY,
+                             "app_server": {"declared": True, "installed_cli": bool(executables["codex"]),
+                                            "protocol_verified": None, "authentication_verified": None,
+                                            "provider_verified": None}},
                    "dsh": dsh_doctor(probe=probe_versions or probe_dsh_local or bool(probe_dsh_provider),
                                      sandbox_reports=reports, provider_mode=probe_dsh_provider, env=dsh_env) | {"task_input": CAPABILITY}},
         "reviewer_kinds": ["codex", "claude", "agy", "codex_acpx"],

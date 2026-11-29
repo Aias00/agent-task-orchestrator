@@ -218,10 +218,13 @@ class CursorTests(unittest.TestCase):
                  ("sandbox-exec: sandbox_init: Operation not permitted", "UNSUPPORTED_CAPABILITY")]
         for diagnostic, code in cases:
             with self.subTest(diagnostic=diagnostic):
-                for output, stderr, rc in (("", diagnostic, 1), (diagnostic, "", 1),
-                                           (json.dumps({"type": "result", "is_error": True, "result": diagnostic}), "", 0)):
-                    result = self.output(output, stderr, rc)
-                    self.assertEqual((result.status, result.blocker), ("blocked", code))
+                result = self.output("", diagnostic, 1)
+                self.assertEqual((result.status, result.blocker), ("blocked", code))
+                dialects = ((diagnostic, 1),
+                            (json.dumps({"type": "result", "is_error": True, "result": diagnostic}), 0))
+                for output, rc in dialects:
+                    result = self.output(output, "", rc)
+                    self.assertEqual((result.status, result.blocker), ("failed", "PROCESS_ERROR"))
         # Ordinary assistant text mentioning quota is not a provider error.
         self.assertEqual(self.output(self.event(dict(DONE, summary="Fixed quota handling"))).status, "completed")
 
@@ -342,19 +345,20 @@ class CursorTests(unittest.TestCase):
         self.assertTrue(any("Use 4 spaces" in row["prompt"] for row in captures))
         self.assertTrue(all(row["origin"] == {} for row in captures))
 
-    def test_malformed_json_and_nonzero_exit_retry_to_host_checked_completion(self):
-        repo, sp = self.spec(checks=[["sh", "-c", 'test "$(cat repaired.txt)" = "ok"']])
-        store = Store()
+    def test_malformed_json_and_nonzero_exit_preserve_unknown_without_replay(self):
         for mode in ("retry-json", "retry-exit"):
             with self.subTest(mode=mode):
+                repo, sp = self.spec()
                 os.environ["CURSOR_FIXTURE_MODE"] = mode
+                store = Store()
                 code, result = run_cli(["run", "--repo", str(repo), "--spec", str(sp), "--foreground"], store=store)
-                self.assertEqual((code, result["data"]["status"]), (0, "completed"))
-                self.assertEqual(result["data"]["checks"][0]["state"], "passed")
-                tid = result["data"]["task_id"]
-                captures = list((config.runtime_dir() / tid).rglob("capture.json"))
-                self.assertEqual(len(captures), 2)
-                self.assertTrue(any("Worker failed:" in json.loads(path.read_text())["prompt"] for path in captures))
+                view = result["data"]
+                self.assertEqual((code, view["status"], view["reason"]), (0, "blocked", "EXECUTION_UNKNOWN"))
+                self.assertEqual(view["execution"]["state"], "unknown")
+                self.assertFalse(view["checks"])
+                captures = list((config.runtime_dir() / view["task_id"]).rglob("capture.json"))
+                self.assertEqual(len(captures), 1)
+                self.assertNotIn("Worker failed:", json.loads(captures[0].read_text())["prompt"])
 
     def test_blocked_results_propagate_without_retry(self):
         repo, sp = self.spec()

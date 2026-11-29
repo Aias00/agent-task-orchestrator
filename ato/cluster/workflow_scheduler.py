@@ -17,7 +17,7 @@ class WorkflowScheduler:
             self.store.fence(con,control)
             # Adopt unfinished controls by their frozen epoch/generation preconditions.
             cmd = con.execute("""SELECT * FROM ato_cluster.workflow_commands WHERE workflow_id=%s AND state IN ('pending','executing','unknown')
-                ORDER BY (operation='stop') DESC,seq LIMIT 1 FOR UPDATE""",(identity,)).fetchone()
+                ORDER BY (operation='recover') DESC,(operation='stop') DESC,seq LIMIT 1 FOR UPDATE""",(identity,)).fetchone()
             if not cmd:
                 return
             con.execute("UPDATE ato_cluster.workflow_commands SET state='executing' WHERE id=%s",(cmd['id'],))
@@ -30,7 +30,7 @@ class WorkflowScheduler:
             with self.store.authority.tx() as con:
                 policy = con.execute('SELECT policy FROM ato_cluster.meta WHERE singleton').fetchone()['policy']
             actor = policy['principals'].get(cmd['principal'],{})
-            scope = 'human' if op in {'answer','accept'} else 'control'
+            scope = 'human' if op in {'answer','accept','recover'} else 'control'
             require(scope in actor.get('scopes',[]) and (cmd['principal']==wf['owner'] or scope=='human')
                     and all(wf['spec']['repo_alias'] in actor.get('grants',{}).get(n,[]) for n in wf['spec']['bindings']),'FORBIDDEN')
             resumed = recovering and op=='resume' and not wf['stop_requested'] and wf['control_epoch']==a['_control_epoch']+1
@@ -71,8 +71,8 @@ class WorkflowScheduler:
                     require(a['_run_id'] == node['run_id'] and a['_input_sha256'] == digest(node['manifest']),
                             'PRODUCT_CHANGED')
                     self.engine.resolve_command(wf,a,cmd['id'])
-            elif op=='answer':
-                self.engine.backend.rpc(wf,a['node_id'],'workflow_answer',{'command_id':cmd['id']})
+            elif op in {'answer', 'recover'}:
+                self.engine.backend.rpc(wf,a['node_id'],'workflow_'+op,{'command_id':cmd['id']})
             result,state = {'ok':True},'acknowledged'
         except TaskError as exc:
             result = {'ok':False,'error':exc.code}
