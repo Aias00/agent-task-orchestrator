@@ -196,6 +196,7 @@ continuation rules.
 ## Documentation
 
 - [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants
+- [LobeHub reference design](docs/lobehub-reference-design.md) — proposed ATO improvements and acceptance criteria (Chinese)
 - [CLI & Spec Reference](docs/cli-and-spec.md) — task specification, verification history, retry policy, and CLI commands
 - [Host Git finalization](docs/host-git-finalization.md) — opt-in host commit for standalone tasks after acceptance
 - [Codex ACP Reviewer](docs/acpx-reviewer.md) — optional runtime and launcher setup
