@@ -1,6 +1,7 @@
 """Isolated Git worktree lifecycle, branch retention, and mutation tripwire."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -133,13 +134,22 @@ def tree_fingerprint(worktree: str | Path, ignored: set[str] | None = None) -> s
     env = checkout_env(wt)
     ignore_set = ignored or set()
     head = git_text(wt, "rev-parse", "--verify", "HEAD", env=env)
-    tracked = [p for p in git_run(wt, "ls-files", "-z", env=env)[0].decode("utf-8").split("\x00") if p]
+    staged = git_run(wt, "ls-files", "--stage", "-v", "-z", env=env)[0]
+    tracked, gitlinks = set(), set()
+    for entry in staged.split(b"\0"):
+        if not entry:
+            continue
+        metadata, name_bytes = entry.split(b"\t", 1)
+        name = os.fsdecode(name_bytes)
+        tracked.add(name)
+        if metadata.split()[1] == b"160000":
+            gitlinks.add(name)
     untracked = [
-        p for p in git_run(wt, "ls-files", "--others", "--exclude-standard", "-z", env=env)[0].decode("utf-8").split("\x00")
+        p for p in git_run(wt, "ls-files", "--others", "--exclude-standard", "-z", env=env)[0].split(b"\0")
         if p
     ]
     rows = []
-    for name in sorted(set(tracked) | set(untracked)):
+    for name in sorted(tracked | {os.fsdecode(p) for p in untracked}):
         if name == ".codex/tasks" or name.startswith(".codex/tasks/") or name in ignore_set:
             continue
         p = wt / name
@@ -150,10 +160,15 @@ def tree_fingerprint(worktree: str | Path, ignored: set[str] | None = None) -> s
         if stat.S_ISLNK(st.st_mode):
             rows.append([name, "link", os.readlink(p)])
         elif stat.S_ISREG(st.st_mode):
-            rows.append([name, "file", stat.S_IMODE(st.st_mode), sha256_bytes(p.read_bytes())])
+            with p.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            rows.append([name, "file", stat.S_IMODE(st.st_mode), digest])
+        elif name in gitlinks and stat.S_ISDIR(st.st_mode):
+            submodule_head = git_text(p, "rev-parse", "--verify", "HEAD", env=env) if os.path.lexists(p / ".git") else None
+            rows.append([name, "gitlink", submodule_head])
         else:
             rows.append([name, "other", stat.S_IFMT(st.st_mode)])
-    return sha256_bytes(canonical_json({"head": head, "entries": rows}))
+    return sha256_bytes(canonical_json({"head": head, "index": sha256_bytes(staged), "entries": rows}))
 
 
 def is_clean(worktree: str | Path, ignored: set[str] | None = None) -> bool:

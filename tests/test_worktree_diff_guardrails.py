@@ -14,6 +14,36 @@ from test_core_and_store import init_repo, make_spec
 
 
 class WorktreeDiffGuardrailsTests(unittest.TestCase):
+    def test_fingerprint_tracks_index_changes_without_file_changes(self):
+        with TemporaryDirectory() as tmp:
+            repo = init_repo(Path(tmp) / "repo")
+            path = repo / "app.py"
+            path.write_text("# Unstaged edit\n")
+            unstaged = worktree.tree_fingerprint(repo)
+            worktree.git_run(repo, "add", "app.py")
+            staged = worktree.tree_fingerprint(repo)
+            self.assertNotEqual(staged, unstaged)
+            worktree.git_run(repo, "rm", "--cached", "-f", "app.py")
+            removed = worktree.tree_fingerprint(repo)
+            self.assertNotIn(removed, {staged, unstaged})
+            self.assertEqual(path.read_text(), "# Unstaged edit\n")
+            worktree.git_run(repo, "add", "app.py")
+            self.assertEqual(worktree.tree_fingerprint(repo), staged)
+            worktree.git_run(repo, "update-index", "--assume-unchanged", "app.py")
+            self.assertNotEqual(worktree.tree_fingerprint(repo), staged)
+
+    def test_fingerprint_tracks_submodule_head_and_gitlink(self):
+        with TemporaryDirectory() as tmp:
+            repo = init_repo(Path(tmp) / "repo")
+            sub = init_repo(repo / "sub")
+            worktree.git_run(repo, "add", "sub")
+            staged = worktree.tree_fingerprint(repo)
+            worktree.git_run(sub, "commit", "--allow-empty", "-m", "Second commit")
+            changed_head = worktree.tree_fingerprint(repo)
+            self.assertNotEqual(changed_head, staged)
+            worktree.git_run(repo, "add", "sub")
+            self.assertNotEqual(worktree.tree_fingerprint(repo), changed_head)
+
     def test_worktree_diff_guardrails_and_branch_retention(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

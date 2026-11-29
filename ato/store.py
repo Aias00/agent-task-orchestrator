@@ -1,7 +1,8 @@
 """Single-source-of-truth SQLite WAL store for ATO v2."""
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
+from functools import wraps
 import fcntl
 import json
 import os
@@ -13,6 +14,7 @@ from ato import config
 from ato.spec import TaskError, new_id, require, require_id
 
 SCHEMA_VERSION = 5
+SQLITE_BUSY_TIMEOUT = 0.5
 
 _REVIEW_RESPONSES_DDL = """
 CREATE TABLE IF NOT EXISTS review_responses (
@@ -245,7 +247,7 @@ def _is_busy(exc: sqlite3.Error) -> bool:
 
 
 def _retry(fn):
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + 5.0
     delay = 0.01
     while True:
         try:
@@ -255,6 +257,13 @@ def _retry(fn):
                 raise TaskError("BUSY" if _is_busy(exc) else "STATE_CORRUPT") from None
             time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
             delay = min(delay * 2, 0.1)
+
+
+def _retry_sqlite(method):
+    @wraps(method)
+    def call(*args, **kwargs):
+        return _retry(lambda: method(*args, **kwargs))
+    return call
 
 
 class Store:
@@ -267,23 +276,34 @@ class Store:
     def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
         if not readonly:
             config.ensure_private_dir(self.db_file.parent)
-            con = sqlite3.connect(str(self.db_file), timeout=5.0, isolation_level=None)
+            con = sqlite3.connect(str(self.db_file), timeout=SQLITE_BUSY_TIMEOUT, isolation_level=None)
         else:
-            con = sqlite3.connect(self.db_file.as_uri() + "?mode=ro", uri=True, timeout=5.0, isolation_level=None)
+            con = sqlite3.connect(self.db_file.absolute().as_uri() + "?mode=ro", uri=True, timeout=SQLITE_BUSY_TIMEOUT, isolation_level=None)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys = ON")
-        con.execute("PRAGMA busy_timeout = 5000")
         return con
 
     def _init_schema(self) -> None:
         def op():
-            con = self._connect()
-            try:
+            if self.db_file.exists():
+                with closing(self._connect(readonly=True)) as con:
+                    version = con.execute("PRAGMA user_version").fetchone()[0]
+                require(version <= SCHEMA_VERSION, "STATE_CORRUPT")
+                if version == SCHEMA_VERSION:
+                    return
+
+            with closing(self._connect()) as con:
                 con.execute("PRAGMA journal_mode = WAL")
                 con.execute("PRAGMA synchronous = NORMAL")
-                con.executescript(_DDL)
-                # Serialize inspection and alteration so concurrent openers are safe.
+                # Serialize schema creation and migration, including the version check.
                 con.execute("BEGIN IMMEDIATE")
+                version = con.execute("PRAGMA user_version").fetchone()[0]
+                require(version <= SCHEMA_VERSION, "STATE_CORRUPT")
+                if version == SCHEMA_VERSION:
+                    return
+                for statement in _DDL.split(";"):
+                    if statement.strip():
+                        con.execute(statement)
                 for table, additions in (
                     ("tasks", (("spec_timeout_source", "TEXT"), ("reviewer_sources_json", "TEXT"))),
                     ("runs", (("timeout_seconds", "INTEGER"), ("timeout_source", "TEXT"),
@@ -319,31 +339,17 @@ class Store:
                     os.chmod(self.db_file, 0o600)
                 except OSError:
                     pass
-            finally:
-                con.close()
         _retry(op)
 
     @contextmanager
     def tx(self, *, write: bool = True, admission: bool = False):
-        con = self._connect(readonly=not write)
-        try:
+        with closing(self._connect(readonly=not write)) as con:
             if admission:
                 con.execute("PRAGMA synchronous = FULL")
-                con.execute("PRAGMA busy_timeout = 200")
-            if write:
-                con.execute("BEGIN IMMEDIATE")
-            yield con
-            if write:
-                con.execute("COMMIT")
-        except Exception:
-            if write:
-                try:
-                    con.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-            raise
-        finally:
-            con.close()
+            with con:
+                if write:
+                    con.execute("BEGIN IMMEDIATE")
+                yield con
 
     def create_task(self, *, task_id: str, repo_root: str, repo_key: str, base_commit: str,
                     branch: str, worktree_path: str, spec_doc: dict, spec_sha256: str,
@@ -442,12 +448,12 @@ class Store:
                     pending = con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                           (task_id,)).fetchone()
                     require(pending is None, "CLEANUP_BLOCKED", task_id)
-                con.execute(
+                row = con.execute(
                     """INSERT INTO runs(id, task_id, kind, phase, created_at, timeout_seconds, timeout_source, pid, pid_identity)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
                     (run_id, task_id, kind, 'running' if owner else 'launching', now,
                      timeout_seconds, timeout_source, *(owner or (None, None))),
-                )
+                ).fetchone()
                 state = ""
                 if kind == "resume":
                     state = "stop_requested = 0, status = 'queued', reason = NULL,"
@@ -455,9 +461,9 @@ class Store:
                     state = "stop_requested = 0, status = 'running', reason = NULL, next_step = NULL, stage_json = NULL,"
                 con.execute(f"UPDATE tasks SET {state} active_run_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
                             (run_id, now, task_id))
+                return dict(row)
         with self._worktree_lease(task_id) if expected_revision is not None else nullcontext():
-            _retry(op)
-        return self.get_run(run_id)
+            return _retry(op)
 
     @staticmethod
     def _acpx_owner(con, task_id: str, run_id: str) -> bool:
@@ -481,6 +487,7 @@ class Store:
                                 AND m.member_id = ? AND m.state = 'running'""",
                            (row["task_id"], row["run_id"], row["round"], row["member_id"])).fetchone() is not None
 
+    @_retry_sqlite
     def begin_acpx_review(self, task_id: str, run_id: str, round_num: int, request_id: str, bridge: dict, *, member_id: str = "") -> bool:
         with self.tx(admission=True) as con:
             if not self._acpx_owner(con, task_id, run_id):
@@ -499,6 +506,7 @@ class Store:
                         (request_id, task_id, run_id, round_num, json.dumps(bridge), member_id))
             return True
 
+    @_retry_sqlite
     def record_acpx_launch(self, request_id: str, launch: dict) -> bool:
         # Journal a verified child even if STOP already revoked dispatch authority.
         with self.tx(admission=True) as con:
@@ -506,6 +514,7 @@ class Store:
                                   WHERE request_id = ? AND launch_json IS NULL AND bridge_closed = 0""",
                                (json.dumps(launch), request_id)).rowcount == 1
 
+    @_retry_sqlite
     def authorize_acpx_dispatch(self, request_id: str, dispatch: dict, witnesses: dict[int, str]) -> bool:
         with self.tx(admission=True) as con:
             row = con.execute("SELECT * FROM acpx_reviews WHERE request_id = ?", (request_id,)).fetchone()
@@ -521,19 +530,32 @@ class Store:
 
     def ack_acpx(self, request_id: str, record: str, send) -> bool:
         # The prior commit is durable. Serialize the final nonblocking ACK with STOP.
-        with self.tx(admission=True) as con:
-            row = con.execute("SELECT * FROM acpx_reviews WHERE request_id = ?", (request_id,)).fetchone()
-            if (row and not row['bridge_closed'] and row[record] and row['cleanup'] == 'pending'
-                    and self._acpx_member_owned(con, row)):
-                send()
-                return True
-            return False
+        def op():
+            sent = False
+            try:
+                with self.tx(admission=True) as con:
+                    row = con.execute("SELECT * FROM acpx_reviews WHERE request_id = ?", (request_id,)).fetchone()
+                    if (row and not row['bridge_closed'] and row[record] and row['cleanup'] == 'pending'
+                            and self._acpx_member_owned(con, row)):
+                        sent = True
+                        send()
+                        return True
+                    return False
+            except sqlite3.Error as exc:
+                # An attempted ACK must never be repeated on a commit failure.
+                if sent:
+                    raise TaskError("BUSY" if _is_busy(exc) else "STATE_CORRUPT") from None
+                raise
 
+        return _retry(op)
+
+    @_retry_sqlite
     def record_acpx_receipt(self, request_id: str, receipt: dict) -> None:
         with self.tx(admission=True) as con:
             con.execute("UPDATE acpx_reviews SET receipt_json = ? WHERE request_id = ? AND receipt_json IS NULL",
                         (json.dumps(receipt), request_id))
 
+    @_retry_sqlite
     def record_acpx_cleanup(self, request_id: str, cleanup: str, *, bridge_closed: bool = False) -> None:
         with self.tx(admission=True) as con:
             con.execute("""UPDATE acpx_reviews SET cleanup = CASE
@@ -541,13 +563,20 @@ class Store:
                              bridge_closed = MAX(bridge_closed, ?) WHERE request_id = ?""",
                         (cleanup, bridge_closed, request_id))
 
-    def acpx_review(self, task_id: str, *, unresolved: bool = False, request_id: str | None = None) -> dict | None:
+    @_retry_sqlite
+    def acpx_review(self, task_id: str, *, unresolved: bool = False, request_id: str | None = None,
+                    run_id: str | None = None) -> dict | None:
         with self.tx(write=False) as con:
             where = f"AND {_ACPX_UNRESOLVED}" if unresolved else ""
+            params = [task_id]
             if request_id is not None:
                 where += " AND request_id = ?"
+                params.append(request_id)
+            if run_id is not None:
+                where += " AND run_id = ?"
+                params.append(run_id)
             row = con.execute(f"SELECT * FROM acpx_reviews WHERE task_id = ? {where} ORDER BY rowid DESC LIMIT 1",
-                              (task_id, request_id) if request_id is not None else (task_id,)).fetchone()
+                              params).fetchone()
         if row is None:
             return None
         result = dict(row)
@@ -558,36 +587,45 @@ class Store:
 
     def complete_acpx_run(self, task_id: str, run_id: str, product: dict, *,
                           stage: dict | None = None, reason: str | None = None) -> bool:
-        now = time.time()
-        with self.tx() as con:
-            if not self._acpx_owner(con, task_id, run_id):
-                return False
-            require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
-                                (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
-            self._require_panel_approval(con, task_id, run_id, product)
-            con.execute("UPDATE runs SET phase = 'settled', outcome = 'completed', settled_at = ? WHERE id = ?",
-                        (now, run_id))
-            con.execute("""UPDATE tasks SET status = 'completed', reason = ?, product_json = ?,
-                             stage_json = COALESCE(?, stage_json), next_step = NULL,
-                             revision = revision + 1, updated_at = ? WHERE id = ?""",
-                        (reason, json.dumps(product, ensure_ascii=False),
-                         json.dumps(stage) if stage is not None else None, now, task_id))
-            return True
+        return self.settle_owned_run(task_id, run_id, reason=reason, product=product, next_step=None,
+                                     stage=stage, acpx=True, status="completed")
 
     def settle_acpx_stop(self, task_id: str, run_id: str, blocker: str | None) -> None:
-        now = time.time()
-        status, reason = ("blocked", blocker) if blocker else ("stopped", "STOPPED")
+        self.settle_requested_stop(task_id, run_id, blocker=blocker)
+
+    @_retry_sqlite
+    def settle_requested_stop(self, task_id: str, run_id: str | None, *, blocker: str | None = None,
+                              clear_child: bool = False, cleanup_failed: bool = False) -> None:
         with self.tx() as con:
             row = con.execute("SELECT active_run_id, status, reason, stop_requested FROM tasks WHERE id = ?",
                               (task_id,)).fetchone()
-            if row['active_run_id'] != run_id or not row['stop_requested'] or row['status'] == 'completed':
+            if not row or row["active_run_id"] != run_id or not row["stop_requested"]:
                 return
-            if row['reason'] == 'MUTATION_VIOLATION' or (row['status'], row['reason']) == (status, reason):
-                return
-            con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
-                        (status, reason, now, run_id))
-            con.execute("UPDATE tasks SET status = ?, reason = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-                        (status, reason, now, task_id))
+            if clear_child and run_id:
+                con.execute("UPDATE runs SET child_pid = NULL, child_pid_identity = NULL WHERE id = ?", (run_id,))
+            self._settle_stop(con, task_id, run_id, row, blocker=blocker, cleanup_failed=cleanup_failed)
+
+    @staticmethod
+    def _settle_stop(con, task_id, run_id, task, *, blocker=None, stage=None, cleanup_failed=False):
+        if task["status"] == "completed" or task["reason"] == "MUTATION_VIOLATION":
+            return
+        pending = con.execute(f"""SELECT 1,
+            EXISTS (SELECT 1 FROM acpx_reviews WHERE task_id = ? AND (
+                json_extract(receipt_json, '$.delivery') = 'unknown' OR
+                (dispatch_json IS NOT NULL AND receipt_json IS NULL))) AS unknown_delivery
+            FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED} LIMIT 1""", (task_id, task_id)).fetchone()
+        if pending:
+            blocker = "ACPX_DELIVERY_UNKNOWN" if pending["unknown_delivery"] else "CLEANUP_BLOCKED"
+        state, reason = ("blocked", blocker) if blocker else ("stopped", "STOPPED")
+        now = time.time()
+        # An external cleanup failure may leave the run alive so STOP can retry it.
+        if run_id and not cleanup_failed:
+            con.execute("""UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ?
+                           WHERE id = ? AND phase != 'settled'""", (state, reason, now, run_id))
+        if (task["status"], task["reason"]) != (state, reason) or stage is not None:
+            con.execute("""UPDATE tasks SET status = ?, reason = ?, stage_json = COALESCE(?, stage_json),
+                           revision = revision + 1, updated_at = ? WHERE id = ?""",
+                        (state, reason, json.dumps(stage) if stage is not None else None, now, task_id))
 
     @contextmanager
     def _worktree_lease(self, task_id: str):
@@ -622,22 +660,36 @@ class Store:
     def settle_owned_run(self, task_id: str, run_id: str, *, reason: str | None,
                          product: dict | None, next_step: str | None, stage: dict | None = None,
                          worker_timeout: dict | None = None, expected_revision: int | None = None,
-                         acpx: bool = False, notice: dict | None = None) -> bool:
+                         acpx: bool = False, notice: dict | None = None,
+                         status: str | None = None, outcome: str | None = None) -> bool:
         """Settle a result without overwriting STOP or another controller's Run."""
+        from ato import process
+
         now = time.time()
+        state = status or ("blocked" if reason else "completed")
+        pid = os.getpid()
+        birth = process.identity(pid)
 
         def op():
+            panel_snapshot = None
+            if state == "completed":
+                candidate = self.get_task(task_id)
+                if (candidate["active_run_id"] == run_id and not candidate["stop_requested"]
+                        and candidate["worktree_state"] == "present" and "members" in (candidate["reviewer"] or {})):
+                    from ato.product import product_id
+                    panel_snapshot = (candidate["revision"], product_id(candidate))
             with self.tx() as con:
                 row = con.execute(
-                    """SELECT t.revision FROM tasks t JOIN runs r ON r.id = t.active_run_id AND r.task_id = t.id
+                    """SELECT t.revision, t.reviewer_json FROM tasks t JOIN runs r ON r.id = t.active_run_id AND r.task_id = t.id
                        WHERE t.id = ? AND r.id = ? AND r.phase = 'running'
+                         AND r.pid = ? AND (r.pid_identity IS NULL OR r.pid_identity = ?)
                          AND t.stop_requested = 0 AND t.worktree_state = 'present'""",
-                    (task_id, run_id),
+                    (task_id, run_id, pid, birth),
                 ).fetchone()
                 if row is None:
                     return False
                 require(expected_revision is None or row["revision"] == expected_revision, "BUSY", task_id)
-                cfg = json.loads(con.execute("SELECT reviewer_json FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] or "null")
+                cfg = json.loads(row["reviewer_json"] or "null")
                 if cfg and "members" in cfg and not self._acpx_owner(con, task_id, run_id):
                     return False
                 if acpx:
@@ -645,16 +697,15 @@ class Store:
                         return False
                     require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                         (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
-                if reason is None:
-                    self._require_panel_approval(con, task_id, run_id, product)
-                status = "blocked" if reason else "completed"
+                if state == "completed":
+                    self._require_panel_approval(con, task_id, run_id, product, cfg, row["revision"], panel_snapshot)
                 con.execute("""UPDATE tasks SET status = ?, reason = ?, product_json = ?,
                                next_step = ?, stage_json = ?, revision = revision + 1, updated_at = ?
                                WHERE id = ?""",
-                            (status, reason, json.dumps(product) if product is not None else None, next_step,
+                            (state, reason, json.dumps(product) if product is not None else None, next_step,
                              json.dumps(stage) if stage is not None else None, now, task_id))
                 con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
-                            (status, reason, now, run_id))
+                            (outcome or state, reason, now, run_id))
                 if worker_timeout is not None:
                     con.execute("""UPDATE runs SET worker_timed_out = 1, timeout_seconds = ?, timeout_source = ?
                                    WHERE id = ?""",
@@ -820,22 +871,23 @@ class Store:
                 return [dict(row) for row in rows]
         return _retry(op)
 
+    @_retry_sqlite
     def settle_panel_stop(self, task_id: str, run_id: str, stage: dict | None = None) -> None:
         from ato import process
-        with self.tx() as con:
-            row = con.execute("""SELECT r.pid, r.pid_identity FROM runs r JOIN tasks t ON t.active_run_id = r.id
-                               WHERE t.id = ? AND r.id = ? AND r.phase = 'running'""", (task_id, run_id)).fetchone()
-            if not row or row["pid"] != os.getpid() or process.identity(os.getpid()) != row["pid_identity"]:
-                return
-            pending = con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
-                                  (task_id,)).fetchone()
-            state, reason = ("blocked", "CLEANUP_BLOCKED") if pending else ("stopped", "STOPPED")
-            now = time.time()
-            con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
-                        (state, reason, now, run_id))
-            con.execute("""UPDATE tasks SET status = ?, reason = ?, stage_json = ?, revision = revision + 1,
-                           updated_at = ? WHERE id = ?""", (state, reason, json.dumps(stage), now, task_id))
 
+        pid = os.getpid()
+        birth = process.identity(pid)
+        with self.tx() as con:
+            row = con.execute("""SELECT t.status, t.reason
+                                 FROM runs r JOIN tasks t ON t.active_run_id = r.id
+                                 WHERE t.id = ? AND r.id = ? AND r.phase = 'running'
+                                   AND r.pid = ? AND (r.pid_identity IS NULL OR r.pid_identity = ?)""",
+                              (task_id, run_id, pid, birth)).fetchone()
+            if not row:
+                return
+            self._settle_stop(con, task_id, run_id, row, stage=stage)
+
+    @_retry_sqlite
     def set_reviewer(self, task_id: str, reviewer: dict, *, expected_revision: int) -> None:
         """CAS under the same worktree lease as run admission and cleanup."""
         from ato.executor import _ensure_idle
@@ -881,6 +933,7 @@ class Store:
             group["members"].append(member)
         return group
 
+    @_retry_sqlite
     def review_group(self, task_id: str, group_id: int | None = None) -> dict | None:
         with self.tx(write=False) as con:
             # Read the phase states and their receipts from one SQLite snapshot.
@@ -905,6 +958,7 @@ class Store:
                                       **{k: receipt.get(k) for k in ("transport", "cancel_requested", "cancel_written", "cancel_acknowledged")}}
             return group
 
+    @_retry_sqlite
     def review_group_ids(self, task_id: str, *, cursor: int, limit: int) -> tuple[list[int], int]:
         with self.tx(write=False) as con:
             rows = con.execute("SELECT id FROM review_groups WHERE task_id = ? AND id > ? ORDER BY id LIMIT ?",
@@ -912,6 +966,7 @@ class Store:
             total = con.execute("SELECT COUNT(*) FROM review_groups WHERE task_id = ?", (task_id,)).fetchone()[0]
             return [r["id"] for r in rows], total
 
+    @_retry_sqlite
     def begin_review_group(self, task_id: str, run_id: str, round_num: int, *, product_id: str,
                            product_fingerprint: str, config_sha256: str, members: list[dict],
                            cross_review: bool = False) -> int:
@@ -945,6 +1000,7 @@ class Store:
                 return group
         return None
 
+    @_retry_sqlite
     def review_group_owned(self, task_id: str, group_id: int) -> bool:
         with self.tx(write=False) as con:
             return self._owned_review_group(con, task_id, group_id) is not None
@@ -956,6 +1012,7 @@ class Store:
         con.execute("INSERT INTO events(task_id, run_id, kind, detail_json, created_at) VALUES (?, ?, ?, ?, ?)",
                     (group["task_id"], group["run_id"], kind, json.dumps(detail), now))
 
+    @_retry_sqlite
     def start_review_member(self, task_id: str, group_id: int, member_id: str, *, review_phase="initial") -> bool:
         with self.tx(admission=True) as con:
             group = self._owned_review_group(con, task_id, group_id)
@@ -982,6 +1039,7 @@ class Store:
                 self._review_turn_event(con, group, member_id, review_phase, "review_turn_started", now)
             return changed
 
+    @_retry_sqlite
     def save_review_member(self, task_id: str, group_id: int, member_id: str, result, *, review_phase="initial") -> bool:
         with self.tx(admission=True) as con:
             group = self._owned_review_group(con, task_id, group_id)
@@ -1000,6 +1058,7 @@ class Store:
                 self._review_turn_event(con, group, member_id, review_phase, kind, now)
             return changed
 
+    @_retry_sqlite
     def interrupt_review_group(self, task_id: str, group_id: int, code: str, *, member_id=None, result=None) -> None:
         # Evidence only: never settle a task, grant approval, or overwrite completed members.
         with self.tx(admission=True) as con:
@@ -1028,9 +1087,19 @@ class Store:
                                VALUES (?, ?, 'review_group_interrupted', ?, ?)""",
                             (task_id, row["run_id"], json.dumps({"group_id": group_id, "round": row["round"]}), now))
 
+    @_retry_sqlite
     def finish_review_group(self, task_id: str, group_id: int) -> dict | None:
         from ato.joint_review import panel_verdict
         from ato.worktree import shared_links_for, tree_fingerprint
+        snapshot = None
+        with self.tx(write=False) as con:
+            row = self._owned_review_group(con, task_id, group_id)
+            if row is None:
+                return None
+        if row["cross_review"]:
+            task = self.get_task(task_id)
+            snapshot = (task["revision"], row["product_id"],
+                        tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task)))
         with self.tx(admission=True) as con:
             row = self._owned_review_group(con, task_id, group_id)
             if row is None:
@@ -1039,9 +1108,8 @@ class Store:
             require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                                 (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
             if row["cross_review"]:
-                task_doc = {**dict(task), "spec": json.loads(task["spec_json"])}
-                require(row["product_fingerprint"] == tree_fingerprint(task["worktree_path"],
-                        ignored=shared_links_for(task_doc)), "PRODUCT_CHANGED", task_id)
+                require(snapshot == (task["revision"], row["product_id"], row["product_fingerprint"]),
+                        "PRODUCT_CHANGED", task_id)
             verdict = panel_verdict(self._decode_group(con, row), json.loads(task["reviewer_json"]))
             now = time.time()
             con.execute("UPDATE review_groups SET state = 'completed', verdict_json = ?, finished_at = ? WHERE id = ?",
@@ -1053,16 +1121,12 @@ class Store:
             return verdict
 
     @staticmethod
-    def _require_panel_approval(con, task_id: str, run_id: str, product: dict | None) -> None:
+    def _require_panel_approval(con, task_id: str, run_id: str, product: dict | None,
+                                cfg: dict | None, revision: int, snapshot: tuple[int, str] | None) -> None:
         from ato.spec import canonical_json, sha256_bytes
-        cfg = json.loads(con.execute("SELECT reviewer_json FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] or "null")
         if not cfg or "members" not in cfg:
             return
-        task = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        from ato.worktree import tree_fingerprint, shared_links_for
-        task_doc = {**dict(task), "spec": json.loads(task["spec_json"])}
-        require(product is not None and product["product_id"] == "product-" + tree_fingerprint(
-                    task["worktree_path"], ignored=shared_links_for(task_doc)), "PRODUCT_CHANGED", task_id)
+        require(product is not None and snapshot == (revision, product["product_id"]), "PRODUCT_CHANGED", task_id)
         require(Store._acpx_owner(con, task_id, run_id), "STOPPED", task_id)
         require(con.execute(f"SELECT 1 FROM acpx_reviews WHERE task_id = ? AND {_ACPX_UNRESOLVED}",
                             (task_id,)).fetchone() is None, "CLEANUP_BLOCKED", task_id)
@@ -1142,16 +1206,29 @@ class Store:
                 return [dict(r) for r in rows]
         return _retry(op)
 
+    @staticmethod
+    def _require_answerable(row, answer: str) -> None:
+        require(row is not None, "NOT_FOUND")
+        if row["state"] == "answered":
+            require(row["answer"] == answer, "DECISION_CONFLICT")
+        else:
+            require(row["state"] == "open", "STALE_REQUEST")
+
+    def validate_answer(self, request_id: str, task_id: str, answer: str) -> None:
+        row = self.get_question(request_id)
+        require(row["task_id"] == task_id, "NOT_FOUND")
+        require(isinstance(answer, str) and bool(answer.strip())
+                and len(answer.encode("utf-8")) <= 8192 and "\x00" not in answer, "USAGE")
+        self._require_answerable(row, answer)
+
     def answer_question(self, request_id: str, answer: str) -> dict:
         now = time.time()
         def op():
             with self.tx(write=True) as con:
                 row = con.execute("SELECT * FROM questions WHERE id = ?", (request_id,)).fetchone()
-                require(row is not None, "NOT_FOUND")
+                self._require_answerable(row, answer)
                 if row["state"] == "answered":
-                    require(row["answer"] == answer, "DECISION_CONFLICT")
                     return
-                require(row["state"] == "open", "STALE_REQUEST")
                 con.execute(
                     "UPDATE questions SET answer = ?, state = 'answered', answered_at = ? WHERE id = ?",
                     (answer, now, request_id),
@@ -1189,6 +1266,7 @@ class Store:
                 return [dict(r) for r in rows]
         return _retry(op)
 
+    @_retry_sqlite
     def claim_notification_delivery(self, notice_id: str) -> bool:
         # Unknown delivery is retained as evidence and is never retried automatically.
         with self.tx() as con:

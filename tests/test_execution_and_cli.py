@@ -145,10 +145,14 @@ class ExecutionAndCLITests(unittest.TestCase):
             invalid = ["", "0", "4", "7201", "-5", "+5", "5.0", "3.6e3", " 5", "5 ", "5\n",
                        "0x10", "1_000", "NaN", "５", "٣٦٠٠", "9" * 5000]
             for value in invalid:
-                with self.subTest(value=value[:30]):
+                with (self.subTest(value=value[:30]),
+                      patch.object(store, "get_task") as get_task,
+                      patch("ato.workflows.local_tasks.engine_for") as engine_for):
                     code, result = run_cli(["resume", tid, "--timeout-seconds=" + value], store=store)
                     self.assertEqual(code, 2)
                     self.assertEqual(result["error"]["code"], "USAGE")
+                    get_task.assert_not_called()
+                    engine_for.assert_not_called()
             for options in (["--timeout-seconds"], ["--timeout-seconds", "5", "--timeout-seconds", "6"]):
                 code, result = run_cli(["resume", tid, *options], store=store)
                 self.assertEqual((code, result["error"]["code"]), (2, "USAGE"))

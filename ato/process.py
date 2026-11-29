@@ -232,30 +232,44 @@ def stop_owned_group(pid: int, birth: str, *, witnesses: dict[int, str] | None =
 def stop_pid_group(pid: int, birth: str, *, grace_seconds: float = 2.0) -> bool:
     """Stop a verified process group without signaling a reused PID."""
     state = disposition(pid, birth)
-    if state in ("absent", "reused"):
-        return True
-    if state != "live":
+    if state == "unknown":
         return False
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    deadline = time.monotonic() + grace_seconds
-    while time.monotonic() < deadline:
-        if disposition(pid, birth) != "live" and not group_members(pid):
+    members = group_members(pid)
+    if members is None:
+        return False
+    if state == "reused":
+        return not members
+
+    witnesses = members
+    for sig, grace in ((signal.SIGTERM, grace_seconds), (signal.SIGKILL, 2.0)):
+        state = disposition(pid, birth)
+        members = group_members(pid)
+        if state == "unknown" or members is None:
+            return False
+        if state != "live" and not members:
             return True
-        time.sleep(0.05)
-    if disposition(pid, birth) == "live":
+        if state == "reused":
+            return False
+        # Once the leader is gone, use birth-verified members to anchor the group.
+        if state != "live" and not any(witnesses.get(member) == stamp for member, stamp in members.items()):
+            return False
+        witnesses = members
         try:
-            os.killpg(pid, signal.SIGKILL)
+            os.killpg(pid, sig)
         except (ProcessLookupError, PermissionError):
             pass
-        end = time.monotonic() + 2.0
-        while time.monotonic() < end:
-            if disposition(pid, birth) != "live" and not group_members(pid):
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            state = disposition(pid, birth)
+            members = group_members(pid)
+            if state == "unknown" or members is None:
+                return False
+            if state != "live" and not members:
                 return True
+            if state == "reused":
+                return False
             time.sleep(0.05)
-    return disposition(pid, birth) != "live" and not group_members(pid)
+    return False
 
 
 def terminate_popen(process: subprocess.Popen, *, grace_seconds: float = 2.0) -> int | None:

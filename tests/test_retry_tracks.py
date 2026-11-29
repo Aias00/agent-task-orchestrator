@@ -68,6 +68,8 @@ class RetryTracksTests(unittest.TestCase):
             status = executor.submit(self.store, self.repo, self.sp, foreground=True,
                                      worker_runner=work, reviewer_runner=rev)
         self.assertTrue(self.stages)
+        if status["status"] == "blocked":
+            self.stages.append(status["stage"])
         required = {"stage_id", "category", "turn", "attempts", "max_attempts", "execution_failures",
                     "max_execution_failures", "verification_failures", "review_rework_rounds", "max_review_rounds",
                     "no_progress_streak", "max_no_progress", "progress_made", "repeated_kind", "repeated_items",

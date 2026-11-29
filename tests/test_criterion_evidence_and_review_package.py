@@ -134,6 +134,7 @@ replies.write_text(json.dumps(queue))
         del old["assessments"]
         self.assertEqual(validate_review_verdict(old), old)
         with sqlite3.connect(self.store.db_file) as con:
+            con.execute("PRAGMA user_version = 2")
             con.execute("ALTER TABLE checks DROP COLUMN product_id")
             con.execute("ALTER TABLE checks DROP COLUMN base_commit")
             con.execute("UPDATE reviews SET verdict_json = ?, product_id = NULL WHERE task_id = ?", (json.dumps(old), tid))
@@ -163,6 +164,7 @@ replies.write_text(json.dumps(queue))
         host_check["checks"][0][-1] = "from pathlib import Path; Path('app.py').write_text('# check edit')"
         spec.write_text(json.dumps(raw))
         edited = self.submit(spec, worker=synthetic_worker)
+        self.assertEqual((edited["status"], edited["reason"]), ("blocked", "PRODUCT_CHANGED"))
         self.assertEqual(edited["checks"][0]["state"], "passed")
         (Path(edited["product"]["worktree"]) / "app.py").write_bytes((self.repo / "app.py").read_bytes())
         evidence = self.cli("status", edited["task_id"])["criterion_evidence"][0]
@@ -173,6 +175,7 @@ replies.write_text(json.dumps(queue))
                                     f"from pathlib import Path; Path('app.py').write_bytes({original!r})"])
         spec.write_text(json.dumps(raw))
         restored = self.submit(spec, worker=synthetic_worker)
+        self.assertEqual((restored["status"], restored["reason"]), ("blocked", "PRODUCT_CHANGED"))
         self.assertEqual(restored["checks"][0]["state"], "passed")
         self.assertEqual(restored["criterion_evidence"][0]["reason"], "check_changed_snapshot")
 

@@ -5,17 +5,19 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
+from pathlib import Path
 import sqlite3
 import threading
 import unittest
 from unittest.mock import patch
 
-from ato import config
+from ato import config, product
 from ato.cli import main
 from ato.server.config import ServerConfig
 from ato.server.idempotency import Journal
 from ato.server.service import Service
 from ato.spec import TaskError
+from test_execution_and_cli import run_cli
 from server_fixtures import BOT_TOKEN, ServerFixture
 
 
@@ -112,7 +114,8 @@ class ServiceTests(ServerFixture, unittest.TestCase):
                          "FORBIDDEN")
 
     def test_resume_uses_existing_engine_with_timeout_and_scrubbed_environment(self):
-        task = self.task()
+        task = self.admitted_task()
+        self.store.update_task(task["id"], status="stopped")
         with patch("ato.executor.resume", return_value={"task_id": task["id"], "status": "queued"}) as resume:
             args = {"task_id": task["id"], "request_id": "resume-1", "timeout_seconds": 120}
             first = self.call("resume", args, origin="mcp")
@@ -121,6 +124,104 @@ class ServiceTests(ServerFixture, unittest.TestCase):
             self.assertEqual(resume.call_args.kwargs["timeout_seconds"], 120)
             self.assertNotIn("ATO_SERVER_TOKEN_BOT", resume.call_args.kwargs["child_env"])
             self.assertNotIn("foreground", resume.call_args.kwargs)
+
+    def admitted_task(self):
+        result = self.call("submit", {"repo": "demo", "spec": self.spec(), "request_id": "admit-for-preflight"})
+        self.assertTrue(result["ok"], result)
+        task = self.store.get_task(result["data"]["task_id"])
+        self.store.update_run(task["active_run_id"], phase="settled", outcome="stopped")
+        return task
+
+    def assert_preflight_rejections_have_no_effect(self, task_id, expected, calls):
+        with sqlite3.connect(self.service.journal.path) as con:
+            before = con.execute("SELECT * FROM requests").fetchall()
+            events = self.store.list_events(task_id)
+            for call in calls:
+                for _ in range(2):
+                    self.assertEqual(call()["error"]["code"], expected)
+            self.assertEqual(con.execute("SELECT * FROM requests").fetchall(), before)
+            self.assertEqual(self.store.list_events(task_id), events)
+
+    def test_standalone_resume_and_stop_rejections_leave_key_reusable(self):
+        task = self.admitted_task()
+        tid, missing = task["id"], "task-" + "0" * 32
+
+        def cli(op, identity):
+            return run_cli([op, identity, "--request-id", "control"], store=self.store)[1]
+
+        def api(op, identity):
+            return self.call(op, {"task_id": identity, "request_id": "control"})
+
+        self.assert_preflight_rejections_have_no_effect(
+            tid, "NOT_RESUMABLE", [lambda: cli("resume", tid), lambda: api("resume", tid)])
+        self.store.update_run(task["active_run_id"], phase="launching")
+        self.assert_preflight_rejections_have_no_effect(
+            tid, "BUSY", [lambda: cli("resume", tid), lambda: api("resume", tid)])
+        self.assert_preflight_rejections_have_no_effect(
+            missing, "NOT_FOUND", [lambda: cli("stop", missing), lambda: api("stop", missing)])
+        self.assertTrue(api("stop", tid)["ok"])
+        self.assertTrue(cli("resume", tid)["ok"])
+
+    def test_standalone_accept_rejections_leave_key_reusable(self):
+        task = self.admitted_task()
+        tid = task["id"]
+
+        def cli(*args, key="decision"):
+            return run_cli(["accept", tid, "--request-id", key, *args], store=self.store)[1]
+
+        def api(key="decision", **args):
+            return self.call("accept", {"task_id": tid, "request_id": key, **args}, self.human)
+
+        self.assert_preflight_rejections_have_no_effect(tid, "CHECKS_REQUIRED", [cli, api])
+        self.assert_preflight_rejections_have_no_effect(
+            tid, "INVALID_EVIDENCE", [lambda: cli("--evidence", str(self.root / "missing"))])
+        self.store.update_task(tid, status="completed", product=product.build_product(task, []))
+        changed = Path(task["worktree_path"]) / "change.txt"
+        changed.write_text("change")
+        self.assert_preflight_rejections_have_no_effect(tid, "PRODUCT_CHANGED", [cli, api])
+        changed.unlink()
+        note = self.root / "acceptance.txt"
+        note.write_text("accepted")
+        self.assertTrue(api(evidence="accepted")["ok"])
+        self.assertTrue(cli("--evidence", str(note))["ok"])
+        note.write_text("different")
+        self.assert_preflight_rejections_have_no_effect(tid, "DECISION_CONFLICT", [
+            lambda: cli("--evidence", str(note), key="another-decision"),
+            lambda: api(key="another-decision", evidence="different"),
+        ])
+
+    def test_standalone_answer_rejections_leave_key_reusable(self):
+        tid = self.task()["id"]
+        first, second = (self.store.create_question(tid, "permission", "Proceed?", "Synthetic")["id"]
+                         for _ in range(2))
+        self.store.answer_question(first, "yes")
+        with self.store.tx() as con:
+            con.execute("UPDATE questions SET state = 'cancelled' WHERE id = ?", (second,))
+
+        def cli(question, answer):
+            return run_cli(["answer", question, "--answer", answer, "--request-id", "answer"], store=self.store)[1]
+
+        def api(question, answer):
+            return self.call("answer", {"task_id": tid, "question_id": question, "answer": answer,
+                                       "request_id": "answer"}, self.human)
+
+        for code, question, answer in (("DECISION_CONFLICT", first, "no"), ("STALE_REQUEST", second, "yes"),
+                                       ("USAGE", first, " ")):
+            self.assert_preflight_rejections_have_no_effect(
+                tid, code, [lambda: cli(question, answer), lambda: api(question, answer)])
+        self.assertTrue(cli(first, "yes")["ok"])
+        self.assertTrue(api(first, "yes")["ok"])
+
+    def test_repositories_skips_task_database_and_service_reuses_store(self):
+        db = self.root / "unused" / "ato.db"
+        service = Service(self.cfg, db)
+        with patch("ato.server.service.Store", wraps=type(self.store)) as create:
+            self.assertTrue(service.call(self.bot, "repositories", {}, origin="api")["ok"])
+            self.assertFalse(db.exists())
+            create.assert_not_called()
+            for _ in range(2):
+                self.assertTrue(service.call(self.bot, "list", {}, origin="api")["ok"])
+            create.assert_called_once_with(db)
 
     def test_worker_environment_removes_renamed_copies(self):
         with patch.dict(os.environ, {"COPIED_SECRET": "prefix:" + BOT_TOKEN}):
@@ -202,6 +303,31 @@ class ServiceTests(ServerFixture, unittest.TestCase):
 
 
 class JournalTests(ServerFixture, unittest.TestCase):
+    def test_wal_prepare_allows_independent_writer_and_rechecks_duplicate(self):
+        entered, release = threading.Event(), threading.Event()
+        journal = self.service.journal
+
+        def prepare():
+            entered.set()
+            self.assertTrue(release.wait(5))
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(journal.perform, "bot", "racing-key", "stop", {}, None,
+                                 lambda: self.fail("Duplicate effect"), prepare=prepare)
+            try:
+                self.assertTrue(entered.wait(5))
+                with journal.connection() as con:
+                    self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+                    con.execute("PRAGMA busy_timeout = 0")
+                    con.execute("BEGIN IMMEDIATE")
+                    self.assertEqual(con.execute("SELECT count(*) FROM requests").fetchone()[0], 0)
+                    con.execute("ROLLBACK")
+                self.assertEqual(journal.perform("bot", "racing-key", "stop", {}, None, lambda: {"winner": True}),
+                                 {"winner": True})
+            finally:
+                release.set()
+            self.assertEqual(future.result(timeout=5), {"winner": True})
+
     def test_concurrent_intent_precedes_effect_and_duplicates_cannot_execute(self):
         entered, finish = threading.Event(), threading.Event()
         calls = []

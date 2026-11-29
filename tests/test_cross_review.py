@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from unittest.mock import patch
 
-from ato import executor, joint_review, process
+from ato import executor, joint_review, process, product, worktree
 from ato.adapters import agy, codex, sandbox
 from ato.adapters.base import ReviewRequest, ReviewResult
 from ato.spec import REVIEW_RESPONSE_SCHEMA, REVIEW_VERDICT_SCHEMA, TaskError, normalize_spec
@@ -34,6 +34,22 @@ def approve(req):
 
 
 class CrossReviewTests(JointFixture):
+    def test_panel_fingerprints_run_without_store_writer_lock(self):
+        fingerprint = worktree.tree_fingerprint
+        calls = []
+
+        def check_lock(root, *, ignored=None):
+            with self.store.tx():
+                calls.append(root)
+            return fingerprint(root, ignored=ignored)
+
+        with (patch.object(worktree, "tree_fingerprint", side_effect=check_lock) as finish,
+              patch.object(product, "tree_fingerprint", side_effect=check_lock)):
+            view = self.submit(approve, cross_panel())
+        self.assertEqual(view["status"], "completed", view)
+        finish.assert_called_once()
+        self.assertGreaterEqual(len(calls), 3)
+
     def test_opt_in_preserves_old_digests_and_revalidates_member_kind_edits(self):
         cfg = panel(8)
         omitted = normalize_spec(self.repo, self.specification(cfg))

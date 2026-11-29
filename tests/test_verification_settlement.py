@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -270,6 +271,7 @@ class VerificationSettlementTests(unittest.TestCase):
             self.store.update_task(view["task_id"], reason="CHECKS_FAILED")
         notices, runs = self.store.list_notifications(tid), self.store.list_runs(tid)
         with sqlite3.connect(self.store.db_file) as con:
+            con.execute("PRAGMA user_version = 2")
             con.execute("DROP INDEX idx_checks_attempt")
             for table, columns in {
                 "checks": ("attempt", "diagnostic_json"),
@@ -378,6 +380,53 @@ class VerificationSettlementTests(unittest.TestCase):
         self.assertEqual((rechecked["status"], rechecked["reason"]), ("stopped", "STOPPED"))
         self.assertEqual(rechecked["run_history"][-1]["outcome"], "stopped")
         self.assertEqual(rechecked["delivery"], initial["delivery"])
+
+    def test_exception_settles_non_panel_recheck(self):
+        initial = self.submit()
+        tid = initial["task_id"]
+        for error, reason in ((TaskError("PRODUCT_CHANGED"), "PRODUCT_CHANGED"),
+                              (OSError("synthetic"), "INTERNAL_ERROR"),
+                              (ValueError("synthetic"), "INTERNAL_ERROR"),
+                              (sqlite3.OperationalError("synthetic"), "INTERNAL_ERROR"),
+                              (subprocess.SubprocessError("synthetic"), "INTERNAL_ERROR")):
+            with (self.subTest(error=type(error)),
+                  patch("ato.executor._recheck", side_effect=error), self.assertRaises(type(error))):
+                executor.recheck(self.store, tid)
+            task = self.store.get_task(tid)
+            run = self.store.get_run(task["active_run_id"])
+            self.assertEqual((task["status"], task["reason"]), ("blocked", reason))
+            self.assertEqual((run["phase"], run["error_code"]), ("settled", reason))
+
+    def test_worker_block_cannot_overwrite_stop(self):
+        settle = self.store.settle_owned_run
+
+        def stop_before_settlement(task_id, run_id, **kwargs):
+            current = self.store.get_task(task_id)
+            self.store.update_task(task_id, stop_requested=True, expected_revision=current["revision"])
+            return settle(task_id, run_id, **kwargs)
+
+        with patch.object(self.store, "settle_owned_run", side_effect=stop_before_settlement) as settle_block:
+            result = self.submit(worker=lambda req: WorkerResult("blocked", "Synthetic worker block"))
+        self.assertEqual(settle_block.call_args.kwargs["reason"], "WORKER_BLOCKED")
+        self.assertEqual((result["status"], result["reason"]), ("stopped", "STOPPED"))
+        run = self.store.get_run(result["execution"]["run_id"])
+        self.assertEqual((run["phase"], run["outcome"]), ("settled", "stopped"))
+        self.assertEqual(self.store.list_notifications(result["task_id"]), [])
+
+    def test_checks_that_edit_protected_path_block_execution_and_recheck(self):
+        self.configure(criteria=[("writes", [[sys.executable, "-c",
+            "from pathlib import Path; Path('README.md').write_text('check edit')"]])])
+        raw = json.loads(self.spec.read_text())
+        raw["guardrails"] = {"protected_paths": ["README.md"]}
+        self.spec.write_text(json.dumps(raw))
+        initial = self.submit()
+        tid = initial["task_id"]
+        self.assertEqual((initial["status"], initial["reason"]), ("blocked", "GUARDRAIL_VIOLATION"))
+        (Path(initial["product"]["worktree"]) / "README.md").write_bytes((self.repo / "README.md").read_bytes())
+        rechecked = self.cli("project", "recheck", tid)
+        self.assertEqual((rechecked["status"], rechecked["reason"]), ("blocked", "GUARDRAIL_VIOLATION"))
+        violations = [event for event in self.store.list_events(tid) if event["kind"] == "guardrail_violation"]
+        self.assertEqual(len(violations), 2)
 
     def test_worker_timeout_streak_is_derived_from_settled_worker_runs(self):
         self.configure(review=True)
