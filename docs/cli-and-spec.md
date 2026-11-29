@@ -93,6 +93,13 @@ For a Codex worker, an explicit `worker_contract.agent.model` or
 order. Codex-origin runs still inherit applicable session approval, sandbox
 and reasoning settings.
 
+To disable user-configured MCP servers for new Codex workers on one host, set
+`"codex_worker_disabled_mcp_servers": ["basic-memory"]` in its
+`$ATO_HOME/v2/settings.json` (default `~/.local/share/ato/v2/settings.json`).
+Both batch and app-server workers apply this at startup. The list refers to
+server IDs registered in that worker's `$CODEX_HOME/config.toml`. Remove the
+entry to inherit the Codex setting again.
+
 A standalone spec can authorize a host commit by setting
 `worker_contract.commit_on_completion` to `true`. The default is `false`.
 Validation reports the effective option. For enabled tasks, status and trace

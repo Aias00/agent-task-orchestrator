@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
+import tomllib
 
 from ato import config
 from ato.adapters.base import (
@@ -14,6 +16,23 @@ from ato.adapters.base import (
     safe_review_detail, secret_values, without_origin,
 )
 from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json
+
+
+def worker_mcp_args() -> list[str]:
+    disabled = config.load_settings().get("codex_worker_disabled_mcp_servers")
+    if not isinstance(disabled, list) or not disabled:
+        return []
+    # Codex rejects enabled=false on a missing server because it lacks a transport.
+    try:
+        with (config.codex_home() / "config.toml").open("rb") as stream:
+            servers = tomllib.load(stream).get("mcp_servers", {})
+    except (OSError, ValueError):
+        return []
+    args = []
+    for name in disabled:
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_-]+", name) and name in servers:
+            args.extend(["-c", f"mcp_servers.{name}.enabled=false"])
+    return args
 
 
 def worker_overrides(req: WorkerRequest) -> dict:
@@ -39,7 +58,7 @@ def worker_overrides(req: WorkerRequest) -> dict:
 
 def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
     """Use the frozen sandbox and inherit only model settings from the origin."""
-    options = ["--sandbox", req.sandbox]
+    options = ["--sandbox", req.sandbox, *worker_mcp_args()]
     for key, value in worker_overrides(req).items():
         options.extend(["-c", f"{key}={json.dumps(value)}"])
     if req.model:

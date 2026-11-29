@@ -9,7 +9,7 @@ import time
 
 from ato import __version__, config, process, runtime_usage, task_material
 from ato.adapters.base import BoundedLines, WorkerResult, checked_worker_result, prepare_runtime
-from ato.adapters.codex import _clean_env, worker_overrides
+from ato.adapters.codex import _clean_env, worker_mcp_args, worker_overrides
 from ato.runtime_failure import Failure
 from ato.spec import TaskError, WORKER_RESULT_SCHEMA, canonical_json, sha256_bytes, strict_json
 
@@ -374,7 +374,7 @@ def run_worker(req):
         return WorkerResult("blocked", "Codex CLI is unavailable.", blocker="EXECUTABLE_UNAVAILABLE")
     prepare_runtime(req.runtime_dir)
     try:
-        child = subprocess.Popen([executable, "app-server", "--listen", "stdio://"], cwd=req.worktree,
+        child = subprocess.Popen([executable, "app-server", *worker_mcp_args(), "--listen", "stdio://"], cwd=req.worktree,
                                  env=_clean_env(req.runtime_dir), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
