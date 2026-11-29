@@ -11,10 +11,21 @@ Controllers use [MCP first](skills/ato/SKILL.md) for discovery, validate/submit,
 list/status/diff/trace/inbox and STOP/resume. HTTP API and CLI remain supported for
 operators and scripts. See the [migration and qualification guide](docs/mcp-controller.md)
 for Codex, Cursor agent, AGY (Antigravity) and Grok Bot setup and limitations.
-The [DeepSeek Harness controller guide](skills/ato/references/dsh-controller.md)
-provides HTTP and stdio profile patches, private request storage and reconnect
-instructions for using DSH to dispatch existing Codex workers. Live qualification
-is pending.
+DeepSeek Harness (DSH) can act as either the controller or the worker. Both
+directions passed independent file-content checks on a Mac mini with DSH
+`0.2.2-rc.2`, Magpie for DSH model access, and `gpt-6.2-sol` for Codex.
+
+| Controller → worker | What ran on the Mac mini |
+| --- | --- |
+| DSH → Codex | DSH validated and submitted a task over stdio MCP. Codex wrote a report. After resuming its session, DSH retrieved the passing check and the report diff. |
+| Codex → DSH | Codex submitted a workspace-write task through the ATO CLI. DSH read a batch of numbers and wrote the sum and count. ATO recomputed both from the input. |
+
+To dispatch from DSH, configure the ATO MCP client in a dedicated controller
+profile. For a headless controller, explicitly enable the `credentials` plugin
+so the MCP token reference resolves. To dispatch **to** DSH, configure the
+execution node's provider and model alias, then select `"agent": {"kind": "dsh"}`
+in the worker contract. See the [controller setup](skills/ato/references/dsh-controller.md)
+and [worker setup](docs/dsh-worker.md).
 
 Workers and reviewers run on the execution host. See the platform matrix
 below and the [ACP setup](docs/acpx-reviewer.md) for `codex_acpx`.
@@ -29,6 +40,7 @@ Codex-origin notifications remain supported; AGY notifications remain unsupporte
 | Origin | How it works |
 | --- | --- |
 | Codex | Submit with `ato run` from a Codex session. The Observer can send completion notifications to a verified origin session. |
+| DeepSeek Harness | Submit through ATO MCP. Resume the DSH session to query the task and its evidence. |
 | AGY (Antigravity) | Prefix submission with `ATO_SUBMISSION_KIND=agy` and query the result with `ato status TASK_ID`. Session notifications are currently unsupported. |
 | Terminal or script | Use `ato run` and query by Task ID. Set `ATO_SUBMISSION_KIND=cursor` from a Cursor terminal to record the source. |
 
@@ -41,6 +53,7 @@ Select a worker using `worker_contract.agent.kind`. Reviewers use read-only mode
 | `codex` (default) | Worker, reviewer | Native Codex sandbox | Native Codex sandbox |
 | `claude` | Worker, reviewer | Seatbelt | Bubblewrap + AppArmor |
 | `cursor` (`cursor-agent`) | Worker | Seatbelt | Bubblewrap + AppArmor |
+| `dsh` (DeepSeek Harness) | Worker | Seatbelt; workspace-write verified | Bubblewrap + AppArmor; DSH node qualification pending |
 | `pi` | Worker | Seatbelt | Bubblewrap + AppArmor |
 | `agy` | Reviewer | Seatbelt | Bubblewrap + AppArmor |
 | `codex_acpx` | Reviewer | ACP launcher | ACP launcher |
@@ -70,8 +83,8 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main
 Set `ATO_INSTALL_REF` on the installer process to fetch a specific tag. Use the same tag in the URL to pin the installer script too.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.2.0/install.sh \
-  | ATO_INSTALL_REF=refs/tags/v2.2.0 sh
+curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.3.0/install.sh \
+  | ATO_INSTALL_REF=refs/tags/v2.3.0 sh
 ```
 
 ### Install from a local checkout
@@ -174,6 +187,7 @@ ato system status
 
 - [Architecture](docs/architecture.md) — task contracts, local and cluster execution, and safety invariants
 - [CLI & Spec Reference](docs/cli-and-spec.md) — task specification, verification history, retry policy, and CLI commands
+- [Host Git finalization](docs/host-git-finalization.md) — opt-in host commit for standalone tasks after acceptance
 - [Codex ACP Reviewer](docs/acpx-reviewer.md) — optional runtime and launcher setup
 - [MCP & HTTP API](docs/mcp-api.md) — authenticated transports, scopes, deployment, idempotency and polling
 - [MCP controller migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries

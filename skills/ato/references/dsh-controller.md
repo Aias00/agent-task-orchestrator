@@ -1,10 +1,9 @@
 # DeepSeek Harness as an ATO controller
 
-These recipes target DSH `0.2.2-rc.2` at `e8f7b93a34`. The patch format and
-client behavior were checked in source. Live connection, provider tool-schema
-handling and the recovery exercise are pending. Use the existing Codex worker
-for the first qualification. The controller's DSH model is selected in its own
-profile.
+DSH `0.2.2-rc.2` submitted a real Codex task over stdio MCP on a Mac mini.
+The same DSH session resumed and inspected the passing check and diff. The
+controller used Magpie and the Codex worker used `gpt-6.2-sol`. The HTTP
+transport and lost-submit-reply exercise still need a DSH-specific run.
 
 ## Configure the controller profile
 
@@ -31,6 +30,15 @@ and check later layers for an `mcp-ato` or `serverName: ato` collision.
 | --- | --- | --- |
 | Deployed standalone or cluster service | [Streamable HTTP patch](../templates/dsh-http.patch.yml) | Use the approved `https://…/mcp` URL and a bearer credential bound to the controller principal. Host/Origin policy stays with the service. |
 | Local standalone ATO | [stdio patch](../templates/dsh-stdio.patch.yml) | Supply the absolute ATO executable, host config and existing cwd, plus paths to the intended persistent `ATO_HOME` and `CODEX_HOME`. The [bot-only host example](../templates/server-stdio.example.json) sets `stdio_principal` to `coordinator`. |
+
+For a controller based on the `headless` profile, include this operation in
+the controller patch. That profile disables the credentials service by default,
+and the MCP entry waits for it before registering its tools.
+
+```yaml
+- id: credentials
+  disabled: false
+```
 
 The templates resolve `${credential:ATO_CONTROLLER_TOKEN}` at connection time.
 Provision the reference through the controller's DSH credential store. The local

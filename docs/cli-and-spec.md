@@ -83,7 +83,7 @@ answer authority use separate credentials; all task access is repository-scoped.
 }
 ```
 
-Supported worker kinds: `codex`, `claude`, `cursor`, `pi`.
+Supported worker kinds include `codex`, `claude`, `cursor`, `pi`, and [`dsh`](dsh-worker.md).
 Supported reviewer kinds are `codex`, `claude`, `agy`, and the opt-in
 [Codex ACP Reviewer](acpx-reviewer.md) (`codex_acpx`).
 For a Codex worker, an explicit `worker_contract.agent.model` or
