@@ -19,19 +19,15 @@ Use the discovered `mcp__ato__…` names and retain the private intent store acr
    Match the `ato_*` names below to the actual connection. Do not guess a tool,
    server identity, permission or repository from a filesystem path.
    Reconnect or refresh tool discovery after a server schema upgrade; cached
-   schemas may still hide required nested execution fields.
+   schemas may describe a prior policy.
 2. Call `ato_repositories({})` and select an authorized `data.repositories[].alias`.
    Use that alias as both `repo` and inline `spec.repo`. Specs are objects, not file
    paths or JSON strings. Read [the exact contract](references/controller.md) and
    [example calls](templates/controller-calls.example.json). Include the complete
    objective, scope, authorization and acceptance criteria (command checks when
-   authorized, manual criteria when human acceptance is required). Explicitly set
-   `worker_contract.timeout_seconds` to an integer 5..7200 based on the task.
-   If a reviewer is configured, explicitly set `reviewer.timeout_seconds` to an
-   integer 5..3600. For a 2–8 member joint panel, set that timeout on every
-   `reviewer.members[i]` instead; IDs must be unique and `policy` is `all`.
-   See [the panel spec example](templates/joint-review-spec.example.json).
-   New MCP requests have no implicit execution timeout defaults.
+   authorized, manual criteria when human acceptance is required). Omit legacy
+   timeout fields. For a 2–8 member panel give members unique IDs and use
+   `policy: all`. See [the panel spec example](templates/joint-review-spec.example.json).
    Optional guardrails are `protected_paths` and `forbid_delete_paths`.
    When an authorized standalone task must deliver a branch commit, set
    `worker_contract.commit_on_completion: true`. Ask the worker for worktree
@@ -41,12 +37,9 @@ Use the discovered `mcp__ato__…` names and retain the private intent store acr
 3. Call `ato_validate({"repo": ALIAS, "spec": SPEC})`. Require `ok:true` and
    `data.valid:true`. The transport preview returns `repo`, `valid`, `spec_sha256`,
    `base_commit`, `worker_kind`, `sandbox`, `commit_on_completion`,
-   `timeout_seconds`, `timeout_source`, and
-   `reviewer_timeout_seconds` / `reviewer_timeout_source` for single review, or
-   `reviewer.members[].timeout_seconds/timeout_source` for a panel. Inspect
-   these effective values before submission; MCP explicit timeouts have source
-   `spec`. Validation starts no worker. A file read inside the worker cannot change
-   its outer execution deadline. MCP network/request timeouts are separate.
+   `execution_policy: "observer_only"` and `execution_deadline: null`. Inspect
+   these settings before submission. Validation starts no worker. MCP
+   network/request timeouts govern only the connection or request.
 4. Before `ato_submit`, generate a unique operation key, e.g. `submit-` plus a UUID4
    (`python3 -c 'import uuid; print("submit-" + uuid.uuid4().hex)'` where available).
    Durably save it with the server identity, principal name (no token), operation,
@@ -55,8 +48,8 @@ Use the discovered `mcp__ato__…` names and retain the private intent store acr
    state is unavailable, stop before a write and explain the missing capability.
 5. Call `ato_submit({"repo": ALIAS, "spec": SPEC, "request_id": KEY})` once.
    Save `data.task_id` immediately. An accepted/queued reply is not completion.
-   Inspect `data.execution.timeout_seconds` / `timeout_source`; use fresh status
-   for effective run settings after a replay or resume.
+   Use fresh status for the execution policy and latest Observer sample.
+   A quiet or unavailable sample does not authorize a replacement or STOP.
    All later operations follow that Task ID; do not create a replacement task to
    continue the same objective. New stop/resume actions each get their own key.
 
@@ -70,8 +63,7 @@ mutation merely because the client could not parse its reply.
 
 For a frozen multi-worker scope, submit the overall objective once with
 `children` and `max_parallel` through the same `ato_validate` and `ato_submit`
-tools. Use explicit timeouts for the parent, every child and configured
-reviewers. On a cluster, set each child's `execution_node_id` and the parent's
+tools. The Observer policy covers every child, reviewer and final check. On a cluster, set each child's `execution_node_id` and the parent's
 `integration_node_id` and `final_node_id` using authorized placement from
 `ato_nodes`. Use the returned parent and child task IDs.
 
@@ -140,11 +132,9 @@ completed after STOP. Do not kill arbitrary PIDs or auto-resume an explicit STOP
 
 Resume only when authorized, pending human input is resolved and the task is
 eligible (`stopped`, `blocked`, `waiting_input`; legacy completion needs inspection).
-Call `ato_resume({"task_id": ID, "request_id": NEW_KEY})`; optional
-`timeout_seconds` is an integer 5..7200 for this run only. Omit it to use the
-frozen spec timeout (including the original default in legacy/local/API specs),
-not a previous run override. Task ID, worktree, spec digest and acceptance stay unchanged.
-Read execution/run_history/trace for the actual new run, not a cached receipt.
+Call `ato_resume({"task_id": ID, "request_id": NEW_KEY})`. The new run uses
+the Observer policy. Task ID, worktree, spec digest and acceptance stay bound.
+Read fresh execution status and run history for the actual run.
 For opted-in tasks, read `host_finalization` in status, product and trace.
 Resume a failed host finalization after resolving its reported error. This run
 reuses the original checks and reviews for the verified product and only retries
@@ -159,10 +149,9 @@ If still unresolved, retain the key and escalate for host reconciliation; do not
 change keys, switch to CLI submission, erase journal rows or infer rollback.
 `IDEMPOTENCY_CONFLICT` means the key was used for other arguments/operation; inspect
 the saved intent instead of guessing. See [recovery details](references/controller.md).
-Historical submissions may lack explicit timeouts. Do not add fields to a retry:
-the server looks up exact historical intents before applying the new policy.
-If the client's new schema blocks that retry locally, retain the intent and use
-the authorized host reconciliation path described in the reference.
+Historical retries preserve the exact original arguments, including whether
+a legacy timeout field was supplied. The shared request journal returns the
+original receipt. Check fresh status for the observed run.
 
 ## Availability, authority and fallback
 

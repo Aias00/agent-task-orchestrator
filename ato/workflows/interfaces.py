@@ -1,7 +1,7 @@
 """Task projections and evidence for the internal DAG engine."""
 from ato import runtime_usage, executor, joint_review, product, task_material, task_status
 from ato.projections import diff_metadata, inbox_row
-from ato.spec import TaskError, require, require_id
+from ato.spec import EXECUTION_POLICY, NODE_OBSERVATION_ERRORS, TaskError, require, require_id
 from ato.task_arguments import ACCEPTANCE
 from ato.workflows.spec import FINAL, digest
 from ato.workflows import collaboration
@@ -52,6 +52,11 @@ def child_view(engine, parent, view, name):
     for field in ("reviewer_configured", "authentication_evidence", "criterion_evidence", "review", "pending", "runtime_evidence", "recovery"):
         if field in observed:
             out[field] = observed[field]
+    if "watchdog" in observed:
+        out["observation"] = observed["watchdog"]["observation"]
+    if observed.get("error") in NODE_OBSERVATION_ERRORS:
+        out["observation"] = {"state": "node_unreachable", "current": False,
+                              "sampled_at": None, "transport_error": observed["error"]}
     capability = collaboration.FINAL_VERIFIER if name == FINAL else task_material.CAPABILITY
     out["input"] = task_status.input_view(observed.get("input"), len(collaboration.records(parent, name)),
                                          capability=capability)
@@ -59,7 +64,8 @@ def child_view(engine, parent, view, name):
         out["stop_requested"] = True
     out["explanation"] = task_status.explain(
         out, source="execution_node" if observed else "dag_checkpoint",
-        at=observed.get("observed_at") or parent["updated_at"], current_execution=bool(observed))
+        at=observed.get("observed_at") or parent["updated_at"],
+        current_execution=bool(observed and observed["state"] != "unknown"))
     if out["status"] == "waiting_input":
         out["next_step"] = f"Read the inbox for task {node['task_id']}; answer before resuming through parent task {parent['id']}."
     elif out["status"] == "awaiting_acceptance":
@@ -73,6 +79,7 @@ def child_view(engine, parent, view, name):
 
 def parent_view(engine, parent, view):
     result = {k: v for k, v in view.items() if k not in {"nodes", "origin", "notification", "cluster_mirror", "task_inputs", "receipt_outbox"}}
+    result.update(EXECUTION_POLICY)
     result.update(task_id=parent["id"], parent_task_id=None, role="parent", repo=parent["spec"].get("repo_alias", view["repo"]),
                   children=[child_view(engine, parent, view, name) for name in parent["spec"]["order"]],
                   final_acceptance=child_view(engine, parent, view, FINAL))
@@ -112,8 +119,6 @@ def target(parent, operation, args):
         child_id = args["task_id"]
     if operation == "stop":
         require(child_id is None, "PARENT_TASK_CONTROL", parent["id"])
-    if operation == "resume":
-        require("timeout_seconds" not in args, "TASK_CONTROL_UNSUPPORTED", parent["id"])
     if operation in {"answer", "recover"} and child_id is None:
         raise TaskError("PARENT_TASK_CONTROL", parent["id"], "Select the task that owns the question.")
     if operation in {"status", "resume", "inbox", "stop"} or (

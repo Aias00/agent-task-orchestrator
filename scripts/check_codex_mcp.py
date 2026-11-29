@@ -164,7 +164,7 @@ class Qualification:
                          'versions': {p: importlib.metadata.version(p) for p in ('mcp', 'mcp-types', 'uvicorn', 'starlette')},
                          'model': original.get('model'), 'auth': 'private native auth.json and selected native provider config',
                          'max_controller_turns': 4, 'controller_deadline_seconds': 240,
-                         'approval': 'native --approve-for-me; workspace-write; no bypass', 'worker_timeout_seconds': 120, 'sessions': self.sessions}
+                         'approval': 'native --approve-for-me; workspace-write; no bypass', 'execution_policy': 'observer_only', 'sessions': self.sessions}
 
     def private_config(self, home, mcp):
         content = '\n'.join(toml_fields(self.base)) + '\n' + mcp
@@ -283,8 +283,8 @@ class Qualification:
         contract = {'objective': ('Write marker.txt containing exactly native-codex-mcp-ok followed by newline. '
                                   'Do not dispatch any task or use external tools/services; only write this file.'),
                     'scope': 'Only marker.txt in this disposable worktree',
-                    'authorization': 'One bounded native Codex worker writes the harmless marker; no delegation.',
-                    'agent': {'kind': 'codex'}, 'timeout_seconds': 120, 'max_attempts': 1,
+                    'authorization': 'One native Codex worker writes the harmless marker; no delegation.',
+                    'agent': {'kind': 'codex'}, 'max_attempts': 1,
                     'acceptance': [{'id': 'marker', 'kind': 'command', 'description': 'Host verifies exact marker',
                                     'checks': [[sys.executable, '-c',
                                                 "from pathlib import Path; assert Path('marker.txt').read_text() == 'native-codex-mcp-ok\\n'"]]}]}
@@ -336,7 +336,7 @@ class Qualification:
         keys = {op: 'synthetic-' + op + '-' + uuid.uuid4().hex for op in ('stop', 'resume', 'stop-final')}
         save(self.out / 'lifecycle-keys.json', {'keys': keys, 'prepared_at': time.time()})
         text += ('Using the returned task_id, call ato_stop with request_id ' + json.dumps(keys['stop'])
-                 + ', then ato_resume with timeout_seconds 15 and request_id ' + json.dumps(keys['resume'])
+                 + ', then ato_resume with request_id ' + json.dumps(keys['resume'])
                  + ', then ato_stop with request_id ' + json.dumps(keys['stop-final']) + '.\n'
                  'Then call ato_status with that task_id and check_history true, ato_trace and ato_inbox.\n')
         calls = self.native('http-lifecycle', 'http', text,
@@ -528,7 +528,10 @@ def verify(out):
             require(sum(e['kind'] == 'synthetic_native_boundary' for e in events) == 2, 'Synthetic dispatch mismatch')
             require(sum(e['kind'] == 'task_resumed' for e in events) == 1, 'Missing resume')
             resume = next(r for r in store.list_runs(task_id) if r['kind'] == 'resume')
-            require(resume['timeout_seconds'] == 15, 'Resume override missing')
+            require(resume['timeout_seconds'] is None, 'Unexpected legacy timeout on resume')
+            event = next(e for e in events if e['kind'] == 'task_resumed')
+            require(event['detail']['execution_policy'] == 'observer_only' and event['detail']['execution_deadline'] is None,
+                    'Resume execution policy missing')
     authority = read(out / 'authority.json')
     require(authority['missing_bearer'] == authority['wrong_bearer'] == 401, 'HTTP auth not enforced')
     require(set(authority['READER']['tools']) == READS, 'Read principal tools mismatch')

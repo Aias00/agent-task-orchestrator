@@ -164,7 +164,7 @@ class ClusterContractTests(unittest.TestCase):
             self.assertIn("integration_node_id", spec["required"])
             self.assertIn("final_node_id", spec["required"])
             self.assertIn("execution_node_id", spec["properties"]["children"]["items"]["required"])
-            self.assertIn("timeout_seconds", spec["properties"]["worker_contract"]["required"])
+            self.assertNotIn("timeout_seconds", spec["properties"]["worker_contract"]["required"])
             self.assertIn("run_id", manifest["accept"][1]["properties"])
             self.assertEqual(manifest["answer"][0], "human")
         answer_path = "/api/v1/tasks/{task_id}/questions/{question_id}/answer"

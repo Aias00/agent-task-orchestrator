@@ -110,7 +110,7 @@ class CrossReviewTests(JointFixture):
             self.assertEqual(view["current_member"], req.member_id)
             self.assertEqual(view["response_completed"], index if req.review_phase == "response" else 0)
             self.assertIn("Frozen design document README.md:\n# Demo", req.prompt)
-            self.assertEqual(req.timeout_seconds, (37, 30)[index])
+            self.assertIsNone(req.timeout_seconds)
             sid = f"native-initial-{req.member_id}"
             if req.review_phase == "initial":
                 self.assertTrue(all(text not in req.prompt for text in evidence))

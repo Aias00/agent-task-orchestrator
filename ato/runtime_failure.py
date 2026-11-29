@@ -1,12 +1,13 @@
 """Machine failure evidence and the worker replay gate."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import json
 import random
 import time
 
-from ato.spec import canonical_json, sha256_bytes
+from ato.spec import TaskError, canonical_json, sha256_bytes
 
 CATEGORIES = {
     "network", "rate_limit", "overload", "provider_error", "quota", "billing", "auth",
@@ -87,11 +88,31 @@ def classify(provider, runtime, result):
     return None
 
 
+@contextmanager
+def verification_dispatch(store, task_id, run_id, phase):
+    """Fence a launched verification phase whose owner might die before collecting the result."""
+    store.append_event(task_id, "verification_dispatch_open", {
+        "source": phase, "execution": "unknown", "side_effects": "unknown",
+    }, run_id=run_id, durable=True)
+    try:
+        yield
+    except TaskError as exc:
+        if exc.code != "STOPPED":
+            raise
+        # STOP from the command runner follows verified cleanup.
+        store.append_event(task_id, "verification_dispatch_resolved", {"source": phase, "stopped": True},
+                           run_id=run_id, durable=True)
+        raise
+    else:
+        store.append_event(task_id, "verification_dispatch_resolved", {"source": phase}, run_id=run_id, durable=True)
+
+
 def pending(con, task_id):
     """Find the most recent dispatch fence, including interrupted controller writes."""
     row = con.execute("""
         SELECT kind, id, run_id, detail_json FROM events WHERE task_id=?
-        AND kind IN ('worker_dispatch_open','worker_dispatch_resolved','worker_failure_evidence')
+        AND kind IN ('worker_dispatch_open','worker_dispatch_resolved','worker_failure_evidence',
+                     'verification_dispatch_open','verification_dispatch_resolved')
         ORDER BY id DESC LIMIT 1
         """, (task_id,)).fetchone()
     if row is None:
@@ -100,12 +121,12 @@ def pending(con, task_id):
                 AND f.kind='worker_finished' AND f.id>e.id) ORDER BY e.id DESC LIMIT 1""", (task_id,)).fetchone()
         return ({"event_id": legacy["id"], "run_id": legacy["run_id"], "execution": "unknown",
                  "side_effects": "unknown", "source": "legacy_worker_start"} if legacy else None)
-    if row["kind"] == "worker_dispatch_resolved":
+    if row["kind"] in {"worker_dispatch_resolved", "verification_dispatch_resolved"}:
         return None
     detail = json.loads(row["detail_json"])
     if row["kind"] == "worker_failure_evidence" and detail["execution"] != "unknown":
         return None
-    return {"event_id": row["id"], "run_id": row["run_id"], **detail}
+    return {"event_id": row["id"], "run_id": row["run_id"], "dispatch_kind": row["kind"], **detail}
 
 
 def latest_failure(store, task_id, *, run_id=None):

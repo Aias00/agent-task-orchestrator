@@ -137,13 +137,11 @@ authorized operator workflow; do not invent a Bot config or silently use an API.
    role and mode before submitting.
 3. Select one connection, provision read/control only, import controller
    instructions, initialize and inspect actual tools/schemas and repositories.
-   Reconnect/rediscover after schema upgrades so nested timeout requirements are
-   visible. Historical retries may need the reconciliation path in
+   Reconnect or rediscover after schema upgrades to refresh nested contracts. Historical retries may need the reconciliation path in
    [the controller contract](controller.md#durable-intent-and-recovery).
    Test a read principal separately; missing control tools should stay missing.
-4. In a separately authorized synthetic repository, explicitly choose worker
-   timeout (5..7200) and configured reviewer timeout (5..3600); inspect effective
-   values/sources in validate (which starts no worker). Validate and submit with a
+4. In a separately authorized synthetic repository, omit timeouts and inspect
+   the Observer policy and other effective settings in validate. Submit with a
    durable key, reconnect/replay the SAME key, then poll status/diff/trace/inbox.
    Verify one task/admission, independent checks and final pending/review facts.
    Exercise STOP cleanup and eligible resume, preserving Task ID. Route a question
@@ -164,8 +162,7 @@ follow-up when this controller is not running.
 
 Joint-review schema upgrades add `ato_reviews` (read scope) and a nested panel
 branch in `reviewer`. Clients must refresh discovery after an authorized update.
-For new MCP submissions, supply each `members[i].timeout_seconds`; the worker
-execution deadline is separate. See [the controller contract](controller.md) and
+The same execution policy applies to each panel member. See [the controller contract](controller.md) and
 [panel template](../templates/joint-review-spec.example.json). Source availability
 does not establish that a running MCP service has been updated or tested.
 

@@ -6,7 +6,7 @@ import threading
 
 from ato import executor, product, joint_review, local_application, runtime_control, runtime_usage
 from ato.spec import (TaskError, canonical_json, normalize_inline_spec, normalize_repository,
-                      require, require_explicit_timeouts as require_mcp_timeouts, require_id, result_envelope)
+                      require, require_id, result_envelope)
 from ato.projections import diff_metadata, inbox_row, task_summary
 from ato.store import SCHEMA_VERSION, Store
 from ato.server.config import Principal, ServerConfig
@@ -127,8 +127,6 @@ class Service:
                     store, operation, task, args, actor=principal.name, origin=origin, journal=self.journal,
                     protected_env=self.config.token_envs))
             if operation not in MUTATIONS:
-                if origin == "mcp" and operation == "validate":
-                    require_mcp_timeouts(args["spec"])
                 return result_envelope(data=self._read(store, principal, operation, args, task, repo))
             # Include the current repository binding so rebound aliases cannot expose old receipts.
             request = local_application.LocalRequest(
@@ -143,8 +141,6 @@ class Service:
 
             if operation == "submit":
                 def normalize():
-                    if origin == "mcp":
-                        require_mcp_timeouts(args["spec"])
                     return normalize_inline_spec(repo.root, args["repo"], args["spec"])
 
                 return local_application.submit(
@@ -161,9 +157,7 @@ class Service:
                 worker_environment=self.config.worker_environment, present=present,
             )
         except TaskError as exc:
-            # Only this field-only diagnostic is safe to return verbatim.
-            detail = str(exc) if exc.code == "MCP_REVIEWER_TIMEOUT_REQUIRED" else None
-            return result_envelope(error=TaskError(exc.code, task_id=exc.task_id, detail=detail))
+            return result_envelope(error=TaskError(exc.code, task_id=exc.task_id))
         except Exception:
             return result_envelope(error=TaskError("INTERNAL_ERROR"))
 

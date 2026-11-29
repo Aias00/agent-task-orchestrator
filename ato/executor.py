@@ -18,7 +18,7 @@ from ato import (
 from ato.adapters.base import WorkerRequest, get_worker_runner, redact_secrets, safe_review_detail, secret_values
 from ato.adapters.dsh import require_worker as require_dsh_worker
 from ato.spec import (
-    DEFAULT_WORKER_TIMEOUT_SECONDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
+    EXECUTION_POLICY, legacy_timeout,
     DEFAULT_MAX_REVIEW_ROUNDS, DEFAULT_MAX_NO_PROGRESS_ROUNDS, MODEL_RE,
     NormalizedSpec, TaskError, blocker_fingerprint, canonical_json, new_id, normalize_spec, require, sha256_bytes,
 )
@@ -117,8 +117,9 @@ def _guardrail_diff(task: dict, spec: dict) -> tuple[dict, list]:
 def _check_product(store: Store, task: dict, spec: dict, run_id: str, diff: dict, *,
                    attempt: int, stop_check, on_child, **check_options) -> tuple[list[dict], bool, dict, str | None]:
     bound_product = product.product_id(task)
-    rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child,
-                                      initial_product_id=bound_product, **check_options)
+    with runtime_failure.verification_dispatch(store, task["id"], run_id, "host_checks"):
+        rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child,
+                                          initial_product_id=bound_product, **check_options)
     if stop_check():
         raise TaskError("STOPPED", task["id"])
     snapshot_id = product.product_id(task)
@@ -174,19 +175,18 @@ def _run_timeout(task: dict, run: dict | None = None) -> dict:
         return {"timeout_seconds": None, "timeout_source": "not_applicable"}
     seconds = run.get("timeout_seconds")
     if seconds is None:
-        seconds = task["spec"]["worker_contract"].get("timeout_seconds", DEFAULT_WORKER_TIMEOUT_SECONDS)
+        seconds = task["spec"]["worker_contract"].get("timeout_seconds")
     return {
         "timeout_seconds": seconds,
-        "timeout_source": run.get("timeout_source") or task.get("spec_timeout_source") or "legacy",
+        "timeout_source": run.get("timeout_source") or ((task.get("spec_timeout_source") or "legacy") if seconds is not None else None),
     }
 
 
-def _timeout_next_step(task_id: str, seconds: int) -> str:
-    if seconds == MAX_WORKER_TIMEOUT_SECONDS:
-        return (f"Inspect worker progress before retrying. To retry at the {seconds}s limit, "
-                f"use `ato resume {task_id} --timeout-seconds {seconds}`.")
-    suggested = min(seconds * 2, MAX_WORKER_TIMEOUT_SECONDS)
-    return f"To retry with more time for one Run, use `ato resume {task_id} --timeout-seconds {suggested}`."
+def execution_policy(task, run=None, owner=None):
+    legacy = _run_timeout(task, run)
+    return {**EXECUTION_POLICY, **legacy, "legacy_timeout_seconds": legacy["timeout_seconds"],
+            "owner_execution_policy": ((owner or {}).get("execution_policy", "legacy_or_unknown")
+                                       if run and run["phase"] == "running" else None)}
 
 
 def _repeated_worker_timeout(task_id: str, runs: list[dict]) -> dict | None:
@@ -210,7 +210,7 @@ def _repeated_worker_timeout(task_id: str, runs: list[dict]) -> dict | None:
         "timeout_sources": list(dict.fromkeys(r["timeout_source"] for r in reversed(streak))),
         "first_run_id": streak[-1]["id"],
         "last_run_id": streak[0]["id"],
-        "next_step": _timeout_next_step(task_id, seconds),
+        "next_step": f"Inspect the historical timeout evidence before using `ato resume {task_id}`.",
     }
 
 
@@ -250,8 +250,9 @@ def submit_normalized(store: Store, norm: NormalizedSpec, *, foreground: bool = 
     # A cluster task may have been stopped before it ever acquired a local worktree.
     # Its first local preparation can still belong to a new logical resume attempt.
     require(run_kind in {"initial", "resume"}, "USAGE")
-    require(timeout_seconds is None or (run_kind == "resume" and type(timeout_seconds) is int
-            and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS), "USAGE")
+    if timeout_seconds is not None:
+        require(run_kind == "resume", "USAGE")
+        legacy_timeout(timeout_seconds, "USAGE")
     require_dsh_worker(norm.document["worker_contract"], env=child_env)
     task_id = task_id or new_id("task")
     origin_kind, origin_session = origin if origin is not None else config.detect_submission_origin()
@@ -280,13 +281,12 @@ def submit_normalized(store: Store, norm: NormalizedSpec, *, foreground: bool = 
             origin_kind=origin_kind,
             origin_session_id=origin_session,
         )
-        timeout = {"timeout_seconds": norm.document["worker_contract"]["timeout_seconds"],
-                   "timeout_source": norm.timeout_source}
+        timeout = norm.legacy_worker_timeout()
         if timeout_seconds is not None:
             timeout = {"timeout_seconds": timeout_seconds, "timeout_source": "resume_override"}
         run = store.create_run(task_id, run_kind, **timeout)
         store.append_event(task_id, "task_submitted" if run_kind == "initial" else "task_resumed",
-                           {"origin": origin_kind, "run_id": run["id"], **timeout,
+                           {"origin": origin_kind, "run_id": run["id"], **EXECUTION_POLICY, **timeout,
                             **({"initial_preparation": True} if run_kind == "resume" else {})},
                            run_id=run["id"])
 
@@ -330,7 +330,7 @@ def _spawn_background_run(store: Store, task_id: str, run_id: str, *, child_env:
 
 
 def execute_run(store: Store, task_id: str, run_id: str, *,
-                worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300,
+                worker_runner=None, reviewer_runner=None,
                 external_stop_check=None, verification_only=False, lineage=None) -> dict:
     """Drive one Run synchronously: worker -> checks -> guardrails -> reviewer -> settle."""
     stopped = False
@@ -355,8 +355,7 @@ def execute_run(store: Store, task_id: str, run_id: str, *,
         if not store.claim_run_execution(task_id, run_id, pid, process.identity(pid)):
             return store.get_task(task_id)
         return _execute_claimed_run(store, task_id, run_id, stop_requested=stop_requested,
-                                    on_child=on_child, worker_runner=worker_runner,
-                                    reviewer_runner=reviewer_runner, check_timeout_seconds=check_timeout_seconds,
+                                    on_child=on_child, worker_runner=worker_runner, reviewer_runner=reviewer_runner,
                                     verification_only=verification_only, lineage=lineage)
     finally:
         if old_handler is not None:
@@ -364,12 +363,12 @@ def execute_run(store: Store, task_id: str, run_id: str, *,
 
 
 def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_requested,
-                         on_child, worker_runner=None, reviewer_runner=None, check_timeout_seconds: int = 300,
+                         on_child, worker_runner=None, reviewer_runner=None,
                          verification_only=False, lineage=None) -> dict:
     started = time.monotonic()
+    on_activity = runtime_control.activity_recorder(task_id, run_id)
     task = store.get_task(task_id)
     run = store.get_run(run_id)
-    timeout = _run_timeout(task, run)
     spec = task["spec"]
     contract = spec["worker_contract"]
     active_reviewer = joint_review.effective_reviewer(task, spec)
@@ -420,10 +419,10 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
             "steps": [{"stage_id": sid, "step_id": step_id, "state": state, "attempts": turn}],
         }
 
-    def settle_blocked(reason, next_step, *, outcome="blocked", worker_timeout=None, incident=None) -> dict:
+    def settle_blocked(reason, next_step, *, outcome="blocked", incident=None) -> dict:
         if stop_requested() or not store.settle_owned_run(
             task_id, run_id, reason=reason, product=prod, next_step=next_step, stage=stage(state="blocked"),
-            worker_timeout=worker_timeout, outcome=outcome,
+            outcome=outcome,
             notice={**_failure_notice(task, run_id, reason),
                     **({"dedupe_key": f"failure:{task_id}:{incident}"} if incident else {})},
         ):
@@ -499,7 +498,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                                             materials=() if verification_only else materials, handoff=handoff),
                 sandbox=contract.get("sandbox", "workspace-write"), model=model,
                 permissions=contract.get("permissions"), controller_args=controller_args,
-                timeout_seconds=timeout["timeout_seconds"], stop_check=stop_requested, on_child=on_child,
+                stop_check=stop_requested, on_child=on_child, on_activity=on_activity,
                 transport=runtime, live_input=native_delivery.next if native_delivery else None,
                 runtime_event=native_delivery.event if native_delivery else None,
                 usage_sample=lambda item, attempt=turn: runtime_usage.record(
@@ -566,7 +565,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 if not runtime_failure.wait(retry_delay, stop_requested):
                     raise TaskError("STOPPED", task_id)
                 continue
-            if failure and wres.blocker != "TIMEOUT":
+            if failure:
                 category = "execution_failure"
                 reason = wres.blocker if wres.blocker in {
                     "AUTH_BLOCKED", "EXECUTABLE_UNAVAILABLE", "SANDBOX_UNAVAILABLE", "UNSUPPORTED_CAPABILITY",
@@ -588,10 +587,6 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 )
                 return store.get_task(task_id)
             if wres.status == "blocked":
-                if wres.blocker == "TIMEOUT" and not dsh_reported_result:
-                    category = "execution_failure"
-                    return settle_blocked("TIMEOUT", _timeout_next_step(task_id, timeout["timeout_seconds"]),
-                                          worker_timeout=timeout, incident=(previous_failure or {}).get("fingerprint"))
                 reason = wres.blocker or "WORKER_BLOCKED"
                 if wres.metadata.get("reported_result") or dsh_reported_result:
                     reason = "WORKER_BLOCKED"
@@ -640,7 +635,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
 
             check_rows, checks_passed, prod, snapshot_error = _check_product(
                 store, task, spec, run_id, diff_data, attempt=turn, stop_check=stop_requested,
-                on_child=on_child, timeout_per_cmd=check_timeout_seconds)
+                on_child=on_child, on_activity=on_activity)
             if snapshot_error:
                 return settle_blocked(snapshot_error, _changed_check_next_step(task_id, snapshot_error))
             if not checks_passed:
@@ -679,11 +674,13 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 store.update_task(task_id, stage=stage(stage_id="review", step_id="reviewer"))
                 review_task = ({**task, "appended_material": materials, "material_snapshot": input_snapshot}
                                if verification_only else task)
-                rev = reviewer.run_review_turn(
-                    review_task, spec, run_id, round_num=review_round, previous_findings=previous_findings,
-                    resume_session_id=review_session, stop_check=stop_requested, on_child=on_child,
-                    runner_override=reviewer_runner, store=store, product_id=prod["product_id"],
-                )
+                with runtime_failure.verification_dispatch(store, task_id, run_id, "reviewer"):
+                    rev = reviewer.run_review_turn(
+                        review_task, spec, run_id, round_num=review_round, previous_findings=previous_findings,
+                        resume_session_id=review_session, stop_check=stop_requested, on_child=on_child,
+                        on_activity=on_activity, runner_override=reviewer_runner, store=store,
+                        product_id=prod["product_id"],
+                    )
                 if rev.code == "STOPPED" or (not uses_acpx and stop_requested()):
                     raise TaskError("STOPPED", task_id)
                 review_session = rev.session_id or review_session
@@ -848,9 +845,7 @@ def _finalize_host_git(store, task, run_id, *, stop_check=None, authority=None):
 
 def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = None, *, cluster_host=False, child_env=None) -> dict:
     if timeout_seconds is not None:
-        require(type(timeout_seconds) is int
-                and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS,
-                "USAGE", detail="timeout_seconds must be an integer in [5, 7200].")
+        legacy_timeout(timeout_seconds, "USAGE")
     task = store.get_task(task_id)
     require(task["origin_kind"] != host_git.CLUSTER_ORIGIN or cluster_host, "CLUSTER_TASK_CONFIG_REQUIRED", task_id)
     require(not host_git.receipt(task) or host_git.pending(task), "NOT_RESUMABLE", task_id)
@@ -896,7 +891,7 @@ def resume(store: Store, task_id: str, *, foreground: bool = False,
         timeout = {"timeout_seconds": timeout_seconds, "timeout_source": "resume_override"}
     run = store.create_run(task_id, "resume", expected_revision=task["revision"], **timeout)
     store.append_event(task_id, "task_resumed", {
-        "run_id": run["id"], **timeout, "previous_timeout_seconds": previous_timeout,
+        "run_id": run["id"], **EXECUTION_POLICY, **timeout, "previous_timeout_seconds": previous_timeout,
         "timeout_overridden": timeout_seconds is not None,
     }, run_id=run["id"])
     if on_prepared is not None:
@@ -968,6 +963,13 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
                            run_id=run_id)
         return task_status_view(store, task_id)
 
+    started = time.monotonic()
+    on_activity = runtime_control.activity_recorder(task_id, run_id)
+
+    def recheck_stage(phase):
+        store.update_task(task_id, stage={"stage_id": phase, "elapsed_seconds": time.monotonic() - started})
+
+    recheck_stage("verify")
     prod = task["product"]
     diff_data, violations = _guardrail_diff(task, spec)
     if violations:
@@ -975,7 +977,8 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
             return stopped()
         return task_status_view(store, task_id)
     check_rows, passed, checked_product, snapshot_error = _check_product(
-        store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child)
+        store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child,
+        on_activity=on_activity)
     if (task["product"] or {}).get("task_input"):
         checked_product = {**checked_product, "task_input": task["product"]["task_input"]}
     if host_git.receipt(task):
@@ -1016,8 +1019,11 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
         return record_result(reason)
 
     if active_rev:
-        rev = reviewer.run_review_turn(task, spec, run_id, round_num=1, runner_override=reviewer_runner,
-                                       stop_check=stop_requested, on_child=on_child, store=store, product_id=prod["product_id"])
+        recheck_stage("review")
+        with runtime_failure.verification_dispatch(store, task_id, run_id, "reviewer"):
+            rev = reviewer.run_review_turn(task, spec, run_id, round_num=1, runner_override=reviewer_runner,
+                                           stop_check=stop_requested, on_child=on_child, on_activity=on_activity,
+                                           store=store, product_id=prod["product_id"])
         if rev.code == "STOPPED":
             return stopped()
         detail = _record_review_result(store, task, active_rev, run_id, 1, prod["product_id"],
@@ -1176,13 +1182,15 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         "authentication_evidence": task_status.auth_evidence(store, task_id, active["id"] if active else None, reason),
         "spec_sha256": task["spec_sha256"],
         "execution": {
-            **_run_timeout(task, active),
+            **execution_policy(task, active, owner_runtime),
             "state": exec_state,
             "run_id": active["id"] if active else None,
             "pid": active["pid"] if active and exec_state == "active" else None,
             "runtime": owner_runtime,
             "verified": exec_state != "unknown",
             "stop_requested": task["stop_requested"],
+            "elapsed_seconds": (max(0, (active["settled_at"] or time.time()) - active["created_at"])
+                                if active else None),
         },
         "run_history": [
             {"run_id": r["id"], "kind": r["kind"], "phase": r["phase"], "outcome": r["outcome"],

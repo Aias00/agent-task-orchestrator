@@ -16,15 +16,22 @@ from test_core_and_store import init_repo, make_spec
 
 
 class ObserverAndWatchdogTests(unittest.TestCase):
-    def test_child_tasks_are_excluded_before_sampling(self):
+    def test_child_tasks_are_sampled_and_retired_workflows_are_excluded(self):
         store = Mock()
-        store.list_tasks.return_value = [{"id": "child", "origin_kind": "child_task"},
+        store.db_file = Path("/synthetic/ato.db")
+        store.list_tasks.return_value = [{"id": "child", "origin_kind": "child_task", "revision": 1,
+                                          "active_run_id": "run", "status": "running"},
                                          {"id": "retired", "origin_kind": "workflow"}]
-        sampler = watchdog.Sampler(store)
-        with patch("ato.watchdog.subprocess.Popen") as spawn:
-            sampler._start_next(10.0)
-        self.assertIsNone(sampler.job)
-        spawn.assert_not_called()
+        store.get_watchdog.return_value = None, []
+        sampler = watchdog.Sampler(store, interval=60)
+        with patch("ato.watchdog.subprocess.Popen") as spawn, patch("ato.watchdog.config.ato_home"), patch(
+                "ato.watchdog.config.codex_home"):
+            try:
+                sampler._start_next(10.0)
+                self.assertEqual(sampler.job["task_id"], "child")
+                self.assertIn("child", spawn.call_args.args[0])
+            finally:
+                sampler._close_job()
 
     def test_one_parent_observation_error_does_not_block_next_notice(self):
         store = Mock()

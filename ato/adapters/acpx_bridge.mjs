@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const MAX_INPUT = 2 * 1024 * 1024;
 const MAX_VERDICT = 64 * 1024;
+const HANDSHAKE_MS = 10_000;
 const MODE = "read-only";
 const controller = new AbortController();
 let runtime, turn, stopping = false, started = false, pending;
@@ -89,7 +90,7 @@ async function review(input) {
             },
             maxMessageBytes: 256 * 1024,
             processGroupCleanup: true,
-            timeoutMs: input.timeout_ms,
+            timeoutMs: HANDSHAKE_MS,
             processLifecycle: {
                 onBeforeSpawn: () => {
                     assertActive();
@@ -161,9 +162,11 @@ async function review(input) {
         assertReadOnly();
         modeVerified = true;
         code = "ACPX_SETUP_FAILED";
+        let dispatched = false;
         turn = runtime.startTurn({
             handle, text: input.prompt, mode: "prompt", requestId: input.request_id,
-            timeoutMs: input.timeout_ms, assurance: true, signal: controller.signal,
+            // The fork inherits the runtime timeout when unset. Zero disables only the prompt timer.
+            timeoutMs: 0, assurance: true, signal: controller.signal,
             assertActive: assertReadOnly,
             async beforePromptDispatch(ctx) {
                 assertReadOnly();
@@ -175,14 +178,21 @@ async function review(input) {
                     record_id: ctx.acpxRecordId, session_sha256: ctx.backendSessionIdSha256,
                     rpc_id: ctx.rpcRequestId, launch_id: ctx.launchId,
                 }, ctx.signal);
-                return ok && !stopping && currentMode === MODE && !modeBreached && !prohibitedRequest;
+                dispatched = ok && !stopping && currentMode === MODE && !modeBreached && !prohibitedRequest;
+                return dispatched;
             },
         });
         void turn.promptStarted.catch(() => {});
         let text = "";
         let oversized = false;
+        let nextActivity = 0;
         const readOutput = async () => {
             for await (const event of turn.events) {
+                const now = performance.now();
+                if (input.observe_activity && dispatched && now >= nextActivity) {
+                    nextActivity = now + 5000;
+                    send({ type: "activity", request_id: input.request_id });
+                }
                 if (event.type !== "text_delta" || event.tag !== "agent_message_chunk" || oversized) continue;
                 text += event.text;
                 if (Buffer.byteLength(text) > MAX_VERDICT) {

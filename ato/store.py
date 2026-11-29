@@ -438,7 +438,7 @@ class Store:
     def create_run(self, task_id: str, kind: str, *, timeout_seconds: int | None = None,
                    timeout_source: str | None = None, expected_revision: int | None = None,
                    owner: tuple[int, str] | None = None) -> dict:
-        from ato import runtime_control, runtime_failure, runtime_live
+        from ato import runtime_control, runtime_failure, runtime_live, task_material
 
         run_id = new_id("run")
         now = time.time()
@@ -481,6 +481,8 @@ class Store:
                     state = "stop_requested = 0, status = 'queued', reason = NULL,"
                 elif kind == "recheck" and owner:
                     state = "stop_requested = 0, status = 'running', reason = NULL, next_step = NULL, stage_json = NULL,"
+                    task_material._event(con, task_id, "runtime_run_owner", runtime_control.identity(
+                        "executor", SCHEMA_VERSION, pid=owner[0], birth=owner[1]), run_id)
                 con.execute(f"UPDATE tasks SET {state} active_run_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
                             (run_id, now, task_id))
                 return dict(row)
@@ -686,7 +688,7 @@ class Store:
 
     def settle_owned_run(self, task_id: str, run_id: str, *, reason: str | None,
                          product: dict | None, next_step: str | None, stage: dict | None = None,
-                         worker_timeout: dict | None = None, expected_revision: int | None = None,
+                         expected_revision: int | None = None,
                          acpx: bool = False, notice: dict | None = None,
                          status: str | None = None, outcome: str | None = None,
                          host_pending: bool = False) -> bool:
@@ -763,10 +765,6 @@ class Store:
                              json.dumps(final_stage) if final_stage is not None else None, now, task_id))
                 con.execute("UPDATE runs SET phase = 'settled', outcome = ?, error_code = ?, settled_at = ? WHERE id = ?",
                             (final_outcome or final_state, final_reason, now, run_id))
-                if worker_timeout is not None:
-                    con.execute("""UPDATE runs SET worker_timed_out = 1, timeout_seconds = ?, timeout_source = ?
-                                   WHERE id = ?""",
-                                (worker_timeout["timeout_seconds"], worker_timeout["timeout_source"], run_id))
                 if final_notice is not None:
                     self._insert_notification(con, **final_notice)
                 return True

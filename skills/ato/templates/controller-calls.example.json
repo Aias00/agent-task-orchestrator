@@ -11,7 +11,6 @@
         "scope": "Only the agreed repository files",
         "authorization": "Worktree changes, the specified check and one verified host commit on the task branch are authorized",
         "commit_on_completion": true,
-        "timeout_seconds": 1800,
         "acceptance": [
           {
             "id": "whitespace",
@@ -40,7 +39,6 @@
         "scope": "Only the agreed repository files",
         "authorization": "Worktree changes, the specified check and one verified host commit on the task branch are authorized",
         "commit_on_completion": true,
-        "timeout_seconds": 1800,
         "acceptance": [
           {
             "id": "whitespace",
@@ -86,8 +84,7 @@
   },
   "resume": {
     "task_id": "task-00000000000000000000000000000001",
-    "request_id": "example-resume-00000000000000000000000000000003",
-    "timeout_seconds": 600
+    "request_id": "example-resume-00000000000000000000000000000003"
   },
   "answer": {
     "task_id": "task-00000000000000000000000000000001",
@@ -110,7 +107,6 @@
           "agent": {
             "kind": "codex"
           },
-          "timeout_seconds": 120,
           "permissions": {
             "network_access": false,
             "writable_roots": []
@@ -145,7 +141,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -176,7 +171,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -207,7 +201,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -242,7 +235,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -281,7 +273,6 @@
           "agent": {
             "kind": "codex"
           },
-          "timeout_seconds": 120,
           "permissions": {
             "network_access": false,
             "writable_roots": []
@@ -316,7 +307,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -347,7 +337,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -378,7 +367,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []
@@ -413,7 +401,6 @@
               "agent": {
                 "kind": "codex"
               },
-              "timeout_seconds": 900,
               "permissions": {
                 "network_access": false,
                 "writable_roots": []

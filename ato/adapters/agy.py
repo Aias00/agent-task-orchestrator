@@ -31,7 +31,6 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         exe,
         "-p", req.prompt, "--output-format", "json",
         "--json-schema", str(schema_path), "--disable-slash-commands",
-        "--print-timeout", f"{req.timeout_seconds}s",
     ]
     if persistent and req.resume_session_id:
         argv.extend(["--conversation", req.resume_session_id])

@@ -10,7 +10,7 @@
 | `ato list [--repo PATH] [--parent-task-id ID] [--cursor ID] [--limit N]` | Page through authorized tasks or one parent's children |
 | `ato status TASK_ID [--check-history]` | Inspect task state, execution, per-criterion evidence, latest checks, review, product, notifications, and watchdog. Add check history to inspect individual rounds. |
 | `ato stop TASK_ID` | Durably request STOP and verify owned execution cleanup |
-| `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` and `--timeout-seconds` |
+| `ato resume TASK_ID [--child-task-id ID]` | Continue a task under its recorded contract. Standalone tasks also accept `--foreground` |
 | `ato inbox [--task-id ID] [--child-task-id ID]` | List open human questions across tasks or in one task |
 | `ato answer REQUEST_ID --answer TEXT` | Record a user reply to an open question |
 | `ato accept TASK_ID [--evidence FILE]` | Record human acceptance. Parent/child acceptance binds the product, run, generation and input digest |
@@ -98,34 +98,15 @@ Validation reports the effective option. For enabled tasks, status and trace
 report the verified product, source run and publication receipt. See
 [host Git finalization](host-git-finalization.md).
 
-For local CLI and REST, worker `timeout_seconds` defaults to 600 (range 5–7200);
-reviewer timeout defaults to 300 (range 5–3600). New MCP validate/submit requests
-require explicit worker timeout and explicit reviewer timeout when configured;
-see [MCP compatibility and recovery](mcp-api.md#idempotency-and-recovery).
-`ato project validate` shows `timeout_seconds` and
-`timeout_source` (`default` or `spec`), plus `reviewer_timeout_seconds` and
-`reviewer_timeout_source` when configured. `ato run`, `ato resume`, and `ato status`
-receipts expose the effective worker timeout and source in `execution` and each
-`run_history` entry. Submission/resume events in `ato project trace` record them too;
-old records with unknown provenance report `legacy`.
-
-Use `ato resume TASK_ID --timeout-seconds 3600` to override only the new run
-(`timeout_source: resume_override`), in foreground or background. The value must
-contain only base-10 digits in 5–7200. This preserves the Task ID, isolated
-worktree, frozen spec digest, and acceptance criteria. A later resume without
-the option returns to the frozen spec timeout, including its original default,
-not the previous run's override. Reading a file inside a worker cannot change
-this outer deadline; an MCP request timeout is a separate transport setting.
-The `task_resumed` event also
-records `previous_timeout_seconds` and `timeout_overridden`.
-
-`run_history` includes `error_code` and `worker_timed_out`. After two or more
-consecutive settled worker Runs time out at the same effective budget,
-`repeated_worker_timeout` reports the count, budget, sources, first and last Run,
-and a suggested manual resume command. Rechecks are ignored. A different
-worker Run outcome or budget ends the streak. Older Runs without recorded worker
-timeout evidence also end it. Command-check and reviewer timeouts have their own
-outcomes.
+For new specs, omit `timeout_seconds` on the worker and any reviewer.
+Validation and fresh execution status show `execution_policy: "observer_only"`
+and `execution_deadline: null`. Resume uses the existing task and worktree.
+The deprecated `--timeout-seconds` option can be retained by older clients as
+metadata. The run history and trace preserve the frozen value and its source
+when present. A historical `repeated_worker_timeout` still summarizes two or
+more consecutive settled worker runs with the same recorded timeout. A new
+run uses the Observer policy regardless of the frozen value.
+[Observer execution policy](observer-execution-policy.md)
 
 The `pi` worker runs `pi --mode json --print` under the [outer sandbox](ubuntu.md) with `pi-path-guard.mjs` (see [ato/adapters/pi.py](../ato/adapters/pi.py)).
 
@@ -317,8 +298,7 @@ with 2–8 uniquely named `members`; these forms cannot be mixed. See
 execute sequentially and use `policy: "all"`. Shared and member checklists both
 apply. `max_review_rounds` counts full panel rounds (default 10, range 1..50).
 Each member retains the ordinary reviewer kind/model/effort/session validation.
-CLI/REST default each member timeout to 300 seconds; MCP requires an explicit
-integer 5..3600 for every member. Worker timeout remains independent.
+Each member runs under the Observer execution policy.
 
 Set `reviewer.cross_review: true` with one AGY member and one native Codex CLI
 member to exchange findings and collect revised verdicts on the same product.
@@ -327,7 +307,7 @@ The two initial reviews and two responses count as one round. See the
 [exchange rules](joint-review.md#agy-与-codex-双向回应).
 
 `status.review` keeps its single-reviewer shape. Panels use `review_panel`, with
-configuration, timeout sources, member states, current member, group verdict and
+configuration, legacy timeout metadata, member states, current member, group verdict and
 counts. `complete` means the entire group produced valid results, not that the
 Task passed. Inspect `run_completed`, `config_matches`, `approval_usable` and the
 Task's checks/status/acceptance. Incomplete groups never supply approval.

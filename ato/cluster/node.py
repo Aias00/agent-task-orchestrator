@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 import os
 import platform
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 from ato import config, executor, host_git, inbox, joint_review, product, runtime_control, runtime_live, runtime_recovery, task_material, worktree
 from ato.adapters.base import doctor_all
@@ -19,7 +20,8 @@ from ato.cluster import PROTOCOL_VERSION, SCHEMA_VERSION
 from ato.cluster.artifacts import Artifacts
 from ato.cluster.journal import NodeJournal
 from ato.cluster.store import ClusterStore, digest, packed
-from ato.spec import (COMMIT_RE, TaskError, canonical_json, normalize_inline_spec, normalize_repository,
+from ato.spec import (COMMIT_RE, EXECUTION_POLICY, TaskError, canonical_json, legacy_frozen_input,
+                      normalize_inline_spec, normalize_repository,
                       require, require_id, result_envelope)
 from ato.store import Store
 
@@ -99,7 +101,7 @@ class NodeService:
         require(normalize_repository(repo.root) == repo, "BINDING_CHANGED")
         return repo
 
-    def freeze(self, alias, raw):
+    def freeze(self, alias, raw, *, historical=False):
         repo = self._repo(alias)
         require(isinstance(raw, dict) and isinstance(raw.get("base_ref"), str)
                 and COMMIT_RE.fullmatch(raw["base_ref"]), "INVALID_SPEC")
@@ -108,7 +110,15 @@ class NodeService:
         except (ValueError, OSError):
             raise TaskError("BASE_COMMIT_UNAVAILABLE") from None
         require(actual == raw["base_ref"], "BASE_COMMIT_UNAVAILABLE")
-        norm = normalize_inline_spec(repo.root, alias, raw)
+        if historical:
+            prior = normalize_inline_spec(repo.root, alias, legacy_frozen_input(raw))
+            reviewer = raw.get("reviewer") or {}
+            norm = replace(prior, timeout_source="spec" if "timeout_seconds" in raw["worker_contract"] else "default",
+                           reviewer_timeout_source=("spec" if "timeout_seconds" in reviewer else "default") if reviewer else None,
+                           reviewer_member_timeout_sources={m["id"]: "spec" if "timeout_seconds" in m else "default"
+                                                            for m in reviewer.get("members", [])} or None)
+        else:
+            norm = normalize_inline_spec(repo.root, alias, raw)
         facts = self.capabilities()
         from ato.cluster.workflow_spec import review_capability, worker_capability
         worker_capability(norm.document, facts)
@@ -134,8 +144,10 @@ class NodeService:
         if local is None:
             run_id = (task.get("snapshot") or {}).get("execution", {}).get("run_id") or self.journal.last_run(task["task_id"])
             return {"task_id": task["task_id"], "repo": task["repo"], "status": "reconciling",
-                    "execution": {"state": "unknown", "verified": False, "run_id": run_id, "stop_requested": False},
-                    "reason": "BINDING_CHANGED" if run_id else None, "pending": [], "local_task_id": task["local_task_id"]}
+                    "execution": {**EXECUTION_POLICY, "state": "unknown", "verified": False,
+                                  "run_id": run_id, "stop_requested": False},
+                    "node_observed_at": time(), "reason": "BINDING_CHANGED" if run_id else None,
+                    "pending": [], "local_task_id": task["local_task_id"]}
         result = executor.task_status_view(self.local, local["id"], include_check_history=check_history)
         hints = {
             "waiting_input": "Read cluster inbox; only an authorized human may answer. Resume separately after answers are recorded.",
@@ -148,6 +160,7 @@ class NodeService:
         from ato import runtime_usage
         result["runtime_evidence"] = runtime_usage.rebind(result.get("runtime_evidence"), task["task_id"])
         return {**result, "task_id": task["task_id"], "repo": task["repo"], "local_task_id": local["id"],
+                "node_observed_at": time(),
                 "node_next_step": result.get("next_step"),
                 "next_step": hints.get(result["status"], "Poll this cluster task; never use local IDs at a controller entrypoint.")}
 
@@ -260,7 +273,8 @@ class NodeService:
                                           cluster_standalone=True)
             self.journal.prepared(command["command_id"], run_id)
         if kind == "submit" or (kind == "resume" and self._local_task(task) is None):
-            norm = self.freeze(task["repo"], task["raw_spec"])
+            historical = "execution_policy" not in task["frozen"]["preview"]
+            norm = self.freeze(task["repo"], task["raw_spec"], historical=historical)
             require(norm.spec_sha256 == task["spec_sha256"] and norm.document == task["frozen"]["document"], "BINDING_CHANGED")
             # Original single-host creation assumes a fresh ID. A recovered cluster ID may
             # have an orphan branch/worktree; never enter its cleanup-on-error path in that case.
@@ -355,7 +369,7 @@ class NodeService:
                 current = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"],
                                                node_id=self.config.node_id)
                 self.authority.observe(con, current, snap)
-            return snap
+            return {**snap, **EXECUTION_POLICY}
 
     def _finalize_git(self, task, local, args):
         run_id = local["active_run_id"]

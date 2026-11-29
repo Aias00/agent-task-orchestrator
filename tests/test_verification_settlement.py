@@ -99,10 +99,7 @@ class VerificationSettlementTests(unittest.TestCase):
         def run_checks(*args, **kwargs):
             steps.append("checks")
             self.assertFalse(kwargs["stop_check"]())
-            if len(diffs) == 1:
-                self.assertEqual(kwargs["timeout_per_cmd"], 300)
-            else:
-                self.assertNotIn("timeout_per_cmd", kwargs)  # Recheck retains product's default.
+            self.assertNotIn("timeout_per_cmd", kwargs)
             return checks(*args, **kwargs)
 
         def save_checks(*args, **kwargs):
@@ -431,46 +428,50 @@ class VerificationSettlementTests(unittest.TestCase):
         violations = [event for event in self.store.list_events(tid) if event["kind"] == "guardrail_violation"]
         self.assertEqual(len(violations), 2)
 
-    def test_worker_timeout_streak_is_derived_from_settled_worker_runs(self):
+    def test_historical_worker_timeout_streak_survives_recheck_and_unlimited_resume(self):
         self.configure(review=True)
         initial = self.submit(worker=timeout)
         tid = initial["task_id"]
+        second = self.cli("resume", tid, "--foreground", "--timeout-seconds", "600", worker=timeout)
+        first_run = initial["execution"]["run_id"]
+        second_run = second["execution"]["run_id"]
+        with self.store.tx() as con:
+            for run_id, source in ((first_run, "default"), (second_run, "resume_override")):
+                con.execute("""UPDATE runs SET worker_timed_out=1, timeout_seconds=600, timeout_source=?
+                               WHERE id=? AND phase='settled' AND error_code='TIMEOUT'""", (source, run_id))
+        old_runs = self.store.list_runs(tid)
 
-        def resume(worker=timeout, *opts, review=None):
-            return self.cli("resume", tid, "--foreground", *opts, worker=worker, review=review)
-
-        with patch("ato.product.run_bounded_subprocess", return_value=(-1, b"", b"", "TIMEOUT")):
+        with patch("ato.product.run_bounded_subprocess", return_value=(7, b"", b"", "PROCESS_ERROR")) as run_check:
             rechecked = self.cli("project", "recheck", tid)
+        self.assertIsNone(run_check.call_args.kwargs["timeout"])
         self.assertEqual(rechecked["reason"], "CHECKS_FAILED")
-        self.assertIsNone(rechecked["repeated_worker_timeout"])
         self.assertFalse(rechecked["run_history"][-1]["worker_timed_out"])
         detail = self.cli("status", tid, "--check-history")["check_history"][0]["checks"][0]["diagnostic"]
-        self.assertEqual(detail["code"], "TIMEOUT")
+        self.assertEqual(detail["code"], "PROCESS_ERROR")
 
-        repeated = resume(timeout, "--timeout-seconds", "600")
-        streak = repeated["repeated_worker_timeout"]
+        self.store = Store(self.store.db_file)
+        streak = self.cli("status", tid)["repeated_worker_timeout"]
         self.assertEqual((streak["count"], streak["timeout_seconds"], streak["timeout_source"]),
                          (2, 600, "resume_override"))
-        self.assertEqual(streak["first_run_id"], initial["execution"]["run_id"])
-        self.assertEqual(streak["last_run_id"], repeated["execution"]["run_id"])
+        self.assertEqual((streak["first_run_id"], streak["last_run_id"]), (first_run, second_run))
         self.assertEqual(streak["timeout_sources"], ["default", "resume_override"])
-        self.assertIn(f"ato resume {tid} --timeout-seconds 1200", streak["next_step"])
-        self.assertEqual(resume()["repeated_worker_timeout"]["count"], 3)
-        self.store = Store(self.store.db_file)
-        self.assertEqual(self.cli("status", tid)["repeated_worker_timeout"]["count"], 3)
+        self.assertIn(f"ato resume {tid}", streak["next_step"])
 
-        self.assertIsNone(resume(timeout, "--timeout-seconds", "1200")["repeated_worker_timeout"])
-        self.assertIsNone(resume()["repeated_worker_timeout"])
-        rejected = resume(complete, review=lambda req: ReviewResult(ok=False, code="TIMEOUT"))
-        self.assertEqual(rejected["reason"], "TIMEOUT")
-        self.assertFalse(rejected["run_history"][-1]["worker_timed_out"])
-        self.assertIsNone(resume()["repeated_worker_timeout"])
-        old_run = self.store.get_task(tid)["active_run_id"]
-        with self.store.tx() as con:
-            con.execute("UPDATE runs SET worker_timed_out=NULL WHERE id=?", (old_run,))
-        self.assertIsNone(resume()["repeated_worker_timeout"])
-        self.assertEqual(resume()["repeated_worker_timeout"]["count"], 2)
-        self.assertEqual(self.cli("status", tid)["spec_sha256"], initial["spec_sha256"])
+        def worker(req):
+            self.assertIsNone(req.timeout_seconds)
+            return complete(req)
+
+        def reject(req):
+            self.assertIsNone(req.timeout_seconds)
+            return ReviewResult(ok=False, code="PROCESS_ERROR")
+
+        resumed = self.cli("resume", tid, "--foreground", worker=worker, review=reject)
+        self.assertEqual(resumed["reason"], "PROCESS_ERROR")
+        self.assertIsNone(resumed["execution"]["execution_deadline"])
+        self.assertFalse(resumed["run_history"][-1]["worker_timed_out"])
+        self.assertIsNone(resumed["repeated_worker_timeout"])
+        self.assertEqual(self.store.list_runs(tid)[:2], old_runs)
+        self.assertEqual(resumed["spec_sha256"], initial["spec_sha256"])
 
     def test_codex_failure_notices_use_existing_policy_without_duplicate_watchdog_notices(self):
         session = "11111111-2222-3333-4444-555555555555"

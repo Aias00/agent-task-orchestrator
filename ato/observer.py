@@ -65,7 +65,9 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
             continue
 
         parent_completion = notice["kind"] == "parent_task_completion"
-        if parent_completion:
+        watchdog_notice = notice["kind"] == "watchdog"
+        durable_delivery = parent_completion or watchdog_notice
+        if durable_delivery:
             claim = store.claim_notification_delivery(nid)
             if not claim or not store.begin_notification_delivery(nid, claim):
                 continue
@@ -74,9 +76,12 @@ def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
         except Exception as exc:
             ok, receipt_id, err = False, None, str(exc)[:240]
 
-        if parent_completion and not (ok and receipt_id):
+        if durable_delivery and not (ok and receipt_id):
             # A reply without a verifiable receipt cannot resolve an external send.
             stats["unknown"] += 1
+            if watchdog_notice:
+                _mirror_alert_state(store, task["id"], notice["dedupe_key"].removeprefix("watchdog:"),
+                                    "unknown", "DELIVERY_UNCONFIRMED")
             continue
         if ok:
             store.update_notification(nid, state="sent", receipt_id=receipt_id, error=None)
@@ -106,13 +111,13 @@ def _mirror_alert_state(store: Store, task_id: str, alert_id: str, state: str, e
 
 def _write_state(path: Path, payload: dict) -> None:
     config.ensure_private_dir(path.parent)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
-def observer_status() -> dict:
+def observer_status(db_file: Path | None = None) -> dict:
     path = config.observer_state_path()
     if not path.is_file():
         return {"pid": None, "state": "stopped", "watchdog_error": None, "heartbeat": None}
@@ -122,23 +127,29 @@ def observer_status() -> dict:
         return {"pid": None, "state": "unknown", "watchdog_error": None, "heartbeat": None}
     pid, birth = data.get("pid"), data.get("pid_identity")
     live = bool(pid and birth and process.disposition(pid, birth) == "live")
+    if db_file is not None and data.get("database") != str(db_file.resolve()):
+        live = False
     return {
         "pid": pid if live else None,
         "state": data.get("state", "watching") if live else "stopped",
         "watchdog_error": data.get("watchdog_error"),
         "runtime": data.get("runtime") if live else None,
         "heartbeat": data.get("heartbeat"),
+        "started_at": data.get("started_at"),
+        "sample_interval_seconds": data.get("sample_interval_seconds"),
+        "heartbeat_fresh_seconds": data.get("heartbeat_fresh_seconds", 15),
     }
 
 
-def start_daemon(db_file: Path | None = None) -> dict:
-    current = observer_status()
+def start_daemon(db_file: Path | None = None, *, child_env: dict[str, str] | None = None) -> dict:
+    current = observer_status(db_file or config.db_path())
     if current["state"] == "watching" and current["pid"]:
         return current
     config.ensure_private_dir(config.state_dir())
     log_path = config.state_dir() / "observer.log"
     target_db = str(db_file or config.db_path())
-    env = dict(os.environ, ATO_HOME=str(config.ato_home()), CODEX_HOME=str(config.codex_home()))
+    env = dict(os.environ if child_env is None else child_env,
+               ATO_HOME=str(config.ato_home()), CODEX_HOME=str(config.codex_home()))
     with log_path.open("ab") as log:
         subprocess.Popen(
             [sys.executable, "-m", "ato.observer", "_serve", target_db],
@@ -147,11 +158,11 @@ def start_daemon(db_file: Path | None = None) -> dict:
         )
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        st = observer_status()
+        st = observer_status(Path(target_db))
         if st["state"] == "watching" and st["pid"]:
             return st
         time.sleep(0.1)
-    return observer_status()
+    return observer_status(Path(target_db))
 
 
 def stop_daemon() -> dict:
@@ -163,8 +174,8 @@ def stop_daemon() -> dict:
     except (OSError, ValueError):
         return {"pid": None, "state": "stopped"}
     pid, birth = data.get("pid"), data.get("pid_identity")
-    if pid and birth:
-        process.stop_pid_group(pid, birth)
+    if pid and birth and not process.stop_pid_group(pid, birth):
+        return observer_status()
     data["state"] = "stopped"
     data["heartbeat"] = time.time()
     _write_state(path, data)
@@ -189,15 +200,20 @@ def serve(store: Store, *, poll_seconds: float = 2.0, stop_event: Event | None =
     pid = os.getpid()
     birth = process.identity(pid)
     state_path = config.observer_state_path()
-    sampler = watchdog.Sampler(store)
+    started = time.time()
+    sampler = watchdog.Sampler(store, started_at=started)
     from ato.runtime_control import identity
     from ato.store import SCHEMA_VERSION
-    row = {"runtime": identity("observer", SCHEMA_VERSION, pid=pid, birth=birth), "pid": pid, "pid_identity": birth, "state": "watching", "watchdog_error": None, "heartbeat": time.time()}
+    row = {"runtime": identity("observer", SCHEMA_VERSION, pid=pid, birth=birth),
+           "pid": pid, "pid_identity": birth, "state": "watching", "watchdog_error": None,
+           "database": str(store.db_file.resolve()), "started_at": started, "heartbeat": started,
+           "sample_interval_seconds": sampler.interval, "heartbeat_fresh_seconds": max(15, 3 * poll_seconds)}
     _write_state(state_path, row)
+    workflow_db = store.db_file.with_name(store.db_file.stem + "-workflows.db")
+    node_journal = store.db_file.parent / "cluster-node" / "node-journal.db"
     try:
         while not stop.is_set():
-            workflow_db = store.db_file.with_name(store.db_file.stem + "-workflows.db")
-            if workflow_db.exists():
+            if workflow_db.exists() and not node_journal.exists():
                 try:
                     from ato.workflows.daemon import start as start_workflows
                     start_workflows(store)

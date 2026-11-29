@@ -179,7 +179,7 @@ class DshWorkerTests(unittest.TestCase):
         self.assertIs(get_worker_runner("dsh"), run_worker)
         self.assertEqual(_worker_launch_options({"origin_kind": "codex", "origin_session_id": "legacy"}, "dsh", None),
                          (None, ()))
-        schema = task_spec_schema(mcp=True)
+        schema = task_spec_schema()
         agent = schema["properties"]["worker_contract"]["properties"]["agent"]
         self.assertIn("dsh", agent["properties"]["kind"]["enum"])
 

@@ -2,9 +2,8 @@
 import re
 
 from ato.joint_review import REVIEW_SECTIONS
-from ato.spec import (ID_TOKEN, MAX_CHILD_GENERATION, MAX_ID_LENGTH, MAX_WORKER_TIMEOUT_SECONDS,
-                      MIN_WORKER_TIMEOUT_SECONDS, require)
-from ato.task_contract import ALIAS, integer, schema, submission_schema, text
+from ato.spec import (ID_TOKEN, MAX_CHILD_GENERATION, MAX_ID_LENGTH, require)
+from ato.task_contract import ALIAS, LEGACY_TIMEOUT, integer, schema, submission_schema, text
 
 
 MEMBER_PATTERN = "^" + ID_TOKEN.pattern + "$"
@@ -17,7 +16,7 @@ RANGE = {"cursor": integer(0, 2**63 - 1), "limit": integer(1, 100)}
 ACCEPTANCE = {"product_id": text(72, pattern="^product-[0-9a-f]{64}$"),
               "run_id": text(36, pattern="^run-[0-9a-f]{32}$"), "generation": integer(0, MAX_CHILD_GENERATION),
               "input_sha256": text(64, pattern="^[0-9a-f]{64}$")}
-SPEC = schema({"repo": TEXT, "spec": submission_schema(mcp=False)}, ("repo", "spec"))
+SPEC = schema({"repo": TEXT, "spec": submission_schema()}, ("repo", "spec"))
 OPERATIONS = {
     "runtime_status": ("maintain", schema(), "Read witnessed service identity, compatibility and drain inventory."),
     "runtime_drain": ("maintain", schema({"mode": {"type": "string", "enum": ["drain", "open"]},
@@ -30,7 +29,7 @@ OPERATIONS = {
     "list": ("read", schema({"repo": TEXT, "parent_task_id": TASK, "cursor": CURSOR, "limit": integer(1, 100)}),
              "List authorized standalone tasks, parents and children. Filter children by parent_task_id."),
     "status": ("read", schema({"task_id": TASK, **CHILD, "check_history": {"type": "boolean"}}, ("task_id",)),
-               "Read current task, run, check, reviewer, STOP and opt-in host Git finalization facts."),
+               "Read current task, run, Observer samples, checks, reviewer, STOP and opt-in host Git finalization facts."),
     "diff": ("read", schema({"task_id": TASK, **CHILD, "stat": {"type": "boolean"}}, ("task_id",)), "Read bounded task changes."),
     "reviews": ("read", schema({"task_id": TASK, **CHILD, "group_id": integer(1, 2**63 - 1),
                                 "review_id": integer(1, 2**63 - 1),
@@ -46,7 +45,7 @@ OPERATIONS = {
         ("task_id", "request_id", "run_id", "recovery_token", "evidence_sha256")),
         "Record a human reconciliation of the specific unknown execution or input delivery. Does not resume."),
     "resume": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY,
-                                 "timeout_seconds": integer(MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS)},
+                                 "timeout_seconds": LEGACY_TIMEOUT},
                                 ("task_id", "request_id")), "Resume an eligible task. A pending or blocked host Git finalization retries only the verified publication."),
     "input_add": ("control", schema({"task_id": TASK, **CHILD, "request_id": KEY, "text": text(8192),
         "materials": {"type": "array", "maxItems": 8, "items": {
@@ -89,9 +88,8 @@ MCP_OPERATIONS = dict(OPERATIONS)
 for _operation in ("validate", "submit"):
     _scope, _shape, _description = OPERATIONS[_operation]
     MCP_OPERATIONS[_operation] = (_scope, schema(
-        {**_shape["properties"], "repo": ALIAS, "spec": submission_schema(mcp=True)}, _shape["required"]),
-        _description + " Explicit worker timeout_seconds is required, plus single reviewer timeout_seconds or every panel members[i].timeout_seconds. "
-        "Validate previews effective settings without starting a worker; inspect timeout/source in receipts.")
+        {**_shape["properties"], "repo": ALIAS}, _shape["required"]),
+        _description + " ATO execution has no deadline. Validate previews effective settings without starting a worker.")
 
 
 def validate_arguments(operation: str, arguments: dict, *, operations=None) -> dict:

@@ -11,7 +11,7 @@ import hashlib
 from ato.cluster import PROTOCOL_VERSION, SCHEMA_VERSION
 from ato import runtime_control
 from ato import host_git, task_material, task_status
-from ato.spec import TaskError, canonical_json, new_id, require
+from ato.spec import EXECUTION_POLICY, TaskError, canonical_json, new_id, require
 
 DDL = """
 CREATE SCHEMA IF NOT EXISTS ato_cluster;
@@ -285,6 +285,12 @@ class ClusterStore:
                  +(SELECT count(*) FROM ato_cluster.workflow_slots s WHERE s.node_id=n.node_id)) AS reserved
                 FROM ato_cluster.nodes n ORDER BY node_id""").fetchall()
 
+    def node_health(self, node_id):
+        with self.tx() as con:
+            return con.execute("""SELECT node_id,heartbeat,heartbeat > clock_timestamp()-interval '90 seconds' AS ready,
+                                  capabilities->'runtime'->>'execution_policy' AS execution_policy
+                                  FROM ato_cluster.nodes WHERE node_id=%s""", (node_id,)).fetchone() or {}
+
     def get(self, task_id, con=None, *, lock=False):
         if con is None:
             with self.tx() as tx:
@@ -400,7 +406,9 @@ class ClusterStore:
                 # Lock node before task when reserving a new capacity slot.
                 if operation == "resume":
                     previous = self.get(task_id, con)
-                    self._capacity(con, previous["node_id"])
+                    node = self._capacity(con, previous["node_id"])
+                    require(((node["capabilities"] or {}).get("runtime") or {}).get("execution_policy")
+                            == EXECUTION_POLICY["execution_policy"], "RUNTIME_HANDOVER_INCOMPATIBLE")
                 task = self.get(task_id, con, lock=True)
                 version = task["control_version"]
                 payload = {k: v for k, v in arguments.items() if k != "task_id"}
@@ -431,7 +439,7 @@ class ClusterStore:
                        "dispatch": "pending", "cluster_id": self.cluster_id, "node_id": bound["node_id"],
                        "local_task_id": bound["local_task_id"], "base_commit": bound["base_commit"],
                        "execution_id": command_id if operation in {"submit", "resume"} else None,
-                       "spec_sha256": bound["spec_sha256"], "effective": {**bound["frozen"]["preview"],
+                       "spec_sha256": bound["spec_sha256"], "effective": {**bound["frozen"]["preview"], **EXECUTION_POLICY,
                            **({"timeout_seconds": arguments["timeout_seconds"], "timeout_source": "resume_override"}
                               if operation == "resume" and "timeout_seconds" in arguments else {})}}
             self.record_request(con, principal, operation, key, arguments, receipt)

@@ -199,7 +199,6 @@ Create `request.json` (your actual objective and acceptance replace these exampl
       "objective": "Implement the agreed feature",
       "scope": "Only the agreed repository files",
       "authorization": "Worktree changes and the specified check are authorized",
-      "timeout_seconds": 1800,
       "acceptance": [{
         "id": "whitespace", "kind": "command",
         "description": "No whitespace errors",
@@ -238,7 +237,7 @@ curl --fail-with-body -H "Authorization: Bearer $ATO_SERVER_TOKEN_BOT" \
 | GET | `/api/v1/tasks/{task_id}/trace` | none; bounded existing event timeline |
 | GET | `/api/v1/tasks/{task_id}/inbox` | optional `child_task_id`, `cursor`, `limit` |
 | POST | `/api/v1/tasks/{task_id}/stop` | empty body or `{}`; Idempotency-Key |
-| POST | `/api/v1/tasks/{task_id}/resume` | optional JSON `timeout_seconds` integer 5..7200; Idempotency-Key |
+| POST | `/api/v1/tasks/{task_id}/resume` | Idempotency-Key |
 | POST | `/api/v1/tasks/{task_id}/questions/{question_id}/answer` | JSON `answer` and optional `child_task_id`. Human token and Idempotency-Key |
 | GET | `/api/v1/tasks/{task_id}/evidence` | optional `section`, `child_task_id` and evidence filters |
 | POST | `/api/v1/tasks/{task_id}/resolve` | JSON `commit` and optional `child_task_id`. Idempotency-Key |
@@ -264,8 +263,8 @@ The tools are `ato_repositories`, `ato_validate`, `ato_submit`, `ato_list`,
 `ato_status`, `ato_diff`, `ato_trace`, `ato_reviews`, `ato_stop`, `ato_resume`, `ato_inbox`,
 `ato_answer`, `ato_evidence`, `ato_resolve` and `ato_accept`. `tools/list` shows only tools permitted by the principal's scopes;
 direct calls are independently authorized. Task and question IDs are tool
-arguments and mutations require a `request_id` argument. New MCP validate/submit
-calls require explicit nested execution timeouts. Standalone REST keeps its defaults.
+arguments and mutations require a `request_id` argument. Specs and resume
+requests can omit legacy timeout metadata on both transports.
 Structured results contain the canonical envelope; the text block contains the
 same JSON. Business errors have `isError:true` plus the structured error envelope.
 SDK protocol errors retain the SDK's JSON-RPC behavior.
@@ -273,8 +272,6 @@ SDK protocol errors retain the SDK's JSON-RPC behavior.
 `ato_validate` and `ato_submit` publish the full nested inline spec: version 1,
 alias `repo`, `base_ref`, worker objective/scope/authorization/acceptance, optional
 agent/model/sandbox/permissions/retry settings, reviewer, worktree and guardrails.
-Their schema requires `spec.worker_contract.timeout_seconds` (integer 5..7200)
-and `spec.reviewer.timeout_seconds` (integer 5..3600) when reviewer is enabled.
 Omit reviewer or set it to null to disable it. Worker kind defaults to `codex`,
 sandbox to `workspace-write`; the other documented optional choices remain
 optional. Client-chosen writable roots remain forbidden (only an empty list is
@@ -284,28 +281,12 @@ JSON Schema string lengths describe character ceilings; the server also enforces
 UTF-8 byte limits, nonblank text, total spec size, unique acceptance IDs,
 reviewer membership, normalized paths and Git bindings.
 
-Both HTTP-MCP and stdio enforce explicit timeouts in the service even when a
-client skips schema validation. Missing, null, boolean, string, float or
-out-of-range timeout values fail with a static `MCP_WORKER_TIMEOUT_REQUIRED` or
-`MCP_REVIEWER_TIMEOUT_REQUIRED` error identifying the field path. New invalid
-requests do not persist an intent, consume the key, admit a task or spawn a worker.
-This policy does not change CLI/REST normalization (worker 600, reviewer 300),
-legacy execution, retries, STOP or hard timeout enforcement.
+Validation returns the alias, effective worker and sandbox, base commit and
+spec digest. The policy fields report `execution_policy: "observer_only"` and
+`execution_deadline: null`. Validation creates no task. Fresh status provides
+Observer samples, while frozen timeout metadata and historical receipts retain
+their original values. [Observer execution policy](observer-execution-policy.md)
 
-Validation returns `repo` (alias), `valid`, `base_commit`, `spec_sha256`,
-`worker_kind`, `sandbox`, `timeout_seconds`, `timeout_source`, and configured
-`reviewer_timeout_seconds` / `reviewer_timeout_source`. Sources are `spec` for
-explicit values and `default` for omitted REST values. Validation starts no worker
-and creates no task. Inspect these effective settings before submission and
-`execution.timeout_seconds` / `timeout_source` in submit/resume/fresh status.
-Resume's timeout override remains optional and affects only that run; absent an
-override, the engine uses the frozen spec timeout (including a legacy default),
-not a previous run override, without changing the spec or its digest.
-
-The example's 1800 seconds is a workload choice, not a new default. For an enabled
-reviewer, add e.g. `"reviewer":{"agent":{"kind":"codex"},"timeout_seconds":300}`.
-Loading a file inside a worker cannot alter its outer execution deadline. Native
-MCP client/network request timeouts are separate from worker execution timeouts.
 After upgrading this schema, reconnect/refresh tool discovery in clients that
 cache `tools/list`. See the historical retry caveat below before modifying any
 already-sent intent.
@@ -345,7 +326,7 @@ async def main():
                 validation = await session.call_tool("ato_validate", request)
                 if validation.is_error or not validation.structured_content["ok"]:
                     raise RuntimeError("Validation failed; inspect the error envelope")
-                print(validation.structured_content["data"])  # Inspect effective timeouts/sources before submit.
+                print(validation.structured_content["data"])  # Inspect policy and other effective settings before submit.
                 result = await session.call_tool("ato_submit", intent)
                 envelope = result.structured_content
                 if not envelope["ok"]:
@@ -411,20 +392,11 @@ Authorization is checked again before serving any cached task result. Inline
 validation of a new request occurs before intent persistence; a cached submit does
 not re-resolve a moving HEAD. The same key submitted via REST and MCP deduplicates.
 
-Standalone MCP timeout strictness applies to new submit intents. Parent submissions require explicit timeouts across all transports. Historical standalone submissions with omitted timeouts still return their original result or `REQUEST_UNRESOLVED` for exact
-principal/key/arguments retries. Reauthorization, binding checks and collisions
-run first. No stored arguments, digests or frozen specs are rewritten. Adding
-a timeout to an old same-key retry causes `IDEMPOTENCY_CONFLICT`.
-
-A refreshed client may reject a prior standalone payload locally against the new schema.
-Do not add fields, invent a key or require a successful `ato_validate` before
-reconciling an already-sent intent: validation has no journal identity and now
-rejects omissions. Preserve the original intent and known task ID for authorized
-host reconciliation. Raw MCP calls reaching the service retain the exact replay
-path; an already-authorized operator can also use REST with the same principal,
-key and arguments against the same journal. This does not authorize changing
-identity, bypassing client approvals or resubmitting via CLI. Follow unresolved
-intent recovery below even when a reserved task ID returns 404.
+Exact retries retain the original principal, request key and arguments,
+including whether the deprecated timeout field was present. The shared journal
+returns the historical receipt or `REQUEST_UNRESOLVED` and checks binding and
+authorization. Editing the request under the same key conflicts. Use status
+for current execution and keep the original intent for reconciliation.
 
 An unconfirmed effect returns `REQUEST_UNRESOLVED` (409). A parent submission can
 recover the receipt when its parent ID was durably recorded before the reply was lost.
@@ -452,9 +424,8 @@ from the engine's durable final status and its independent check/reviewer eviden
 
 ## Repeating isolated validation
 
-The explicit nested schema/timeout patch is implementation-only and has **not**
-been tested. Prior qualification reports remain historical evidence for their
-recorded revisions, not this change. See [the pending regression plan](mcp-explicit-timeouts.md).
+The Observer execution policy has static validation and pending behavior tests.
+Prior qualification reports apply to their recorded revisions.
 Run the commands below only after explicit testing authorization.
 
 All fixtures use temporary ATO_HOME/CODEX_HOME and synthetic Git repositories;
@@ -493,12 +464,8 @@ object or a panel object. The latter has `members` (2..8), `policy` (`all`),
 `max_review_rounds`, `checklist`, `design_docs` and optional `cross_review`.
 `cross_review: true` requires exactly one AGY and one native Codex CLI member.
 Each member has a stable unique
-`id`, `agent`, and optional `allowed_kinds`, `session_mode`, `checklist`;
-`timeout_seconds` is mandatory for new MCP validate/submit intents. Missing or
-invalid values return `MCP_REVIEWER_TIMEOUT_REQUIRED` naming
-`spec.reviewer.members[i].timeout_seconds`. Existing journal replay still precedes
-new-intent validation. REST retains per-member defaults. Validation previews
-`reviewer.execution: "sequential"` and every member's effective timeout/source.
+`id`, `agent`, and optional `allowed_kinds`, `session_mode`, `checklist`.
+Validation previews `reviewer.execution: "sequential"`.
 
 Read evidence using `ato_reviews` or `GET /api/v1/tasks/{task_id}/reviews` with the
 same arguments. `section` is `groups` (default), `members`, `findings`,
@@ -548,8 +515,7 @@ source changes do not upgrade an already deployed MCP service.
 `POST /api/v1/tasks` and `ato_submit` accept either a standalone task or a parent
 specification with `children` and `max_parallel`. Validate with
 `POST /api/v1/validate` or `ato_validate`. Both transports use the same parent
-specification. Set explicit deadlines in every worker contract and for every
-configured reviewer or panel member.
+specification. The Observer policy covers every child and the final verifier.
 
 Use `GET /api/v1/tasks/{task_id}` or `ato_status` for a parent or child. List
 with `parent_task_id` to select children and the final verifier. Follow the
@@ -567,8 +533,7 @@ resolved integration commit. `POST /api/v1/tasks/{task_id}/accept` and
 `generation`, `input_sha256` and user-provided `evidence`.
 
 STOP addresses the parent. Resume, answer, acceptance and resolve route through
-the recorded parent when given a child ID. Parent/child overrides of a frozen
-timeout, reviewer configuration or check contract are rejected. The error's
+the recorded parent when given a child ID. The reviewer configuration and check contract remain frozen through these controls. The error's
 `task_id` identifies the parent for unsupported child controls.
 
 For placement, authorization, final acceptance and upgrade details, see

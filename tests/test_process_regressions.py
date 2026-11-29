@@ -52,7 +52,7 @@ class SubprocessRegressions(unittest.TestCase):
 
     def test_exit_probe_and_cleanup_precede_release_of_child_record(self):
         events = []
-        proc = Mock(pid=123, returncode=0)
+        proc = Mock(pid=123, returncode=0, stdin=None)
         proc.poll.side_effect = AssertionError("poll must not reap before group sweep")
         def probe(child):
             self.assertIs(child, proc)
@@ -66,7 +66,10 @@ class SubprocessRegressions(unittest.TestCase):
         with patch("ato.adapters.base.subprocess.Popen", return_value=proc), \
              patch.object(process, "identity", return_value="birth"), \
              patch.object(process, "probe_exited", side_effect=probe), \
-             patch("ato.adapters.base.terminate_popen", side_effect=cleanup):
+             patch("ato.adapters.base.terminate_popen", side_effect=cleanup), \
+             patch("ato.adapters.base.os.set_blocking"), \
+             patch("ato.adapters.base.selectors.DefaultSelector") as selector:
+            selector.return_value.__enter__.return_value.get_map.return_value = {}
             result = run_bounded_subprocess(["fixture"], cwd=self.root, env={}, on_child=on_child)
         self.assertEqual(result[-1], "OK")
         self.assertEqual(events, ["spawn", "probe", "cleanup", "clear"])

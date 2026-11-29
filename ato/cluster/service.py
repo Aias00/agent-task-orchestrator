@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime
+import time
 
 from ato.cluster.store import ClusterStore
 from ato.cluster.transport import NodeClient
@@ -15,14 +16,14 @@ from ato.workflows import collaboration
 from ato.workflows.interfaces import evidence_operation
 from ato import runtime_control, runtime_usage
 from ato.cluster import SCHEMA_VERSION
-from ato.spec import COMMIT_RE, TaskError, canonical_json, require, require_explicit_timeouts, result_envelope
+from ato.spec import COMMIT_RE, EXECUTION_POLICY, NODE_OBSERVATION_ERRORS, TaskError, canonical_json, require, result_envelope
 
 CLUSTER_OPERATIONS = copy.deepcopy(OPERATIONS)
 CLUSTER_MCP_OPERATIONS = copy.deepcopy(MCP_OPERATIONS)
-for manifest, mcp in ((CLUSTER_OPERATIONS, False), (CLUSTER_MCP_OPERATIONS, True)):
+for manifest in (CLUSTER_OPERATIONS, CLUSTER_MCP_OPERATIONS):
     for operation in ("validate", "submit"):
         scope, shape, description = manifest[operation]
-        shape["properties"].update(node=ALIAS, spec=submission_schema(mcp=mcp, cluster=True))
+        shape["properties"].update(node=ALIAS, spec=submission_schema(cluster=True))
         shape["oneOf"] = [
             {"required": ["node"], "properties": {"spec": shape["properties"]["spec"]["oneOf"][0]}},
             {"not": {"required": ["node"]}, "properties": {"spec": shape["properties"]["spec"]["oneOf"][1]}},
@@ -55,6 +56,30 @@ def public(value):
     if isinstance(value, (list, tuple)):
         return [public(v) for v in value]
     return value
+
+
+def node_observation(health, observed, *, remote_error=None):
+    """Qualify node-authored samples using the controller's own reachability evidence."""
+    sample = (observed.get("watchdog") or {}).get("observation") or {}
+    unreachable = remote_error in NODE_OBSERVATION_ERRORS or not health.get("ready")
+    heartbeat = health.get("heartbeat")
+    # A persisted snapshot may outlive the Observer or the entire node service.
+    freshness = max(180, 3 * ((sample.get("last_sample") or {}).get("interval_seconds") or 60))
+    sampled = sample.get("sampled_at")
+    fresh = isinstance(sampled, (int, float)) and 0 <= time.time() - sampled <= freshness
+    observer_heartbeat = sample.get("observer_heartbeat")
+    observer_fresh = isinstance(observer_heartbeat, (int, float)) and (
+        0 <= time.time() - observer_heartbeat <= sample.get("heartbeat_fresh_seconds", 15))
+    current = bool(sample.get("current") and fresh and observer_fresh and not unreachable)
+    state = "node_unreachable" if unreachable else "observer_unavailable" if not observer_fresh else "unknown"
+    if not unreachable and sample.get("state") == "observer_unavailable":
+        state = "observer_unavailable"
+    if current or (sample.get("state") == "exited" and (sample.get("last_sample") or {}).get("execution_verified")
+                   and fresh and not unreachable):
+        state = sample["state"]
+    return {**sample, "state": state, "current": current, "node_id": health.get("node_id"),
+            "node_heartbeat": heartbeat, "node_observed_at": observed.get("node_observed_at", observed.get("observed_at")),
+            "transport_error": remote_error}
 
 
 class ClusterService:
@@ -114,19 +139,18 @@ class ClusterService:
                     return result_envelope(data=self._public(replay))
                 frozen = None
                 if operation == "submit":
-                    frozen = self._validate(args, origin)
+                    frozen = self._validate(args)
                 if operation == "answer":
                     require(args["answer"].strip() and len(args["answer"].encode()) <= 8192, "USAGE")
                 data = self.store.admit(principal.name, operation, args["request_id"], request, frozen=frozen)
             elif operation == "validate":
-                frozen = self._validate(args, origin)
+                frozen = self._validate(args)
                 data = {**frozen["preview"], "valid": True, "node_id": args["node"], "cluster_id": self.config.cluster_id}
             else:
                 data = self._read(principal, operation, args, task)
             return result_envelope(data=self._public(data))
         except TaskError as exc:
-            detail = str(exc) if exc.code == "MCP_REVIEWER_TIMEOUT_REQUIRED" else None
-            return result_envelope(error=TaskError(exc.code, task_id=exc.task_id, detail=detail))
+            return result_envelope(error=TaskError(exc.code, task_id=exc.task_id))
         except Exception:
             return result_envelope(error=TaskError("INTERNAL_ERROR"))
 
@@ -136,13 +160,13 @@ class ClusterService:
         require(len(canonical_json(clean)) <= 8 * 1024 * 1024, "BODY_TOO_LARGE")
         return clean
 
-    def _validate(self, args, origin):
+    def _validate(self, args):
         self.store.ready()  # DB unavailable: do not even request new node admission.
-        if origin == "mcp":
-            require_explicit_timeouts(args["spec"])
         require(isinstance(args["spec"].get("base_ref"), str)
                 and COMMIT_RE.fullmatch(args["spec"]["base_ref"]), "INVALID_SPEC")
         frozen = self.client.call(args["node"], "validate", {"repo": args["repo"], "spec": args["spec"]})
+        require(frozen["preview"].get("execution_policy") == EXECUTION_POLICY["execution_policy"],
+                "RUNTIME_HANDOVER_INCOMPATIBLE")
         if (args["spec"].get("worker_contract") or {}).get("commit_on_completion") is True:
             require(frozen["document"]["worker_contract"].get("commit_on_completion") is True,
                     "UNSUPPORTED_CAPABILITY")
@@ -206,7 +230,9 @@ class ClusterService:
                 source="execution_node" if snapshot_source == "node_read" else "cluster_authority",
                 at=observed.get("updated_at") if snapshot_source == "node_read" else task["observed_at"],
                 current_execution=snapshot_source == "node_read")
-            return {**shared, "input": inputs, "explanation": explanation,
+            health = self.store.node_health(task["node_id"])
+            observation = node_observation(health, observed, remote_error=remote_error or task["error"])
+            return {**shared, "input": inputs, "explanation": explanation, "observation": observation,
                     "runtime_evidence": runtime_usage.rebind(observed.get("runtime_evidence"), task["task_id"]),
                     "recovery": observed.get("recovery"),
                     "snapshot": snapshot, "snapshot_source": snapshot_source, "remote_error": remote_error,

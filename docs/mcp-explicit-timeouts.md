@@ -1,5 +1,7 @@
 # Explicit MCP task parameters — implementation, verification pending
 
+Historical design or implementation record. The current execution contract is described in the [Observer execution policy](observer-execution-policy.md).
+
 Task `task-860fa8b8db25472c8fe86a2edcd680a3`, based on
 `41cd0b091820953371e04356393c18d6d8efb8d8`, 2026-11-27.
 Implementation-only work in the isolated worktree. No tests, compilation, lint,

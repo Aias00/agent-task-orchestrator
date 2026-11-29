@@ -11,8 +11,8 @@ import sys
 from ato import __version__, config, executor, inbox, joint_review, local_application, observer, product, runtime_control, runtime_usage
 from ato.adapters.base import doctor_all
 from ato.spec import (
-    DEFAULT_MAX_REVIEW_ROUNDS, EFFORTS, REVIEWER_KINDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
-    TaskError, normalize_repository, _normalize_reviewer,
+    DEFAULT_MAX_REVIEW_ROUNDS, EFFORTS, REVIEWER_KINDS,
+    TaskError, legacy_timeout, normalize_repository, _normalize_reviewer,
     new_id, normalize_spec_document, read_regular_file, require, require_id, result_envelope, strict_json,
 )
 from ato.projections import diff_metadata, inbox_page, task_summary
@@ -45,14 +45,12 @@ def _opt(parser, name: str, *, required: bool = False, flag: bool = False) -> No
 
 
 def _parse_timeout_seconds(value: str) -> int:
-    detail = "--timeout-seconds must contain only base-10 digits and be in [5, 7200]."
+    detail = "--timeout-seconds is deprecated and accepts a nonnegative base-10 integer."
     require(re.fullmatch(r"[0-9]+", value) is not None, "USAGE", detail=detail)
-    # Bound conversion even for inputs exceeding Python's integer digit limit.
-    digits = value.lstrip("0") or "0"
-    require(len(digits) <= len(str(MAX_WORKER_TIMEOUT_SECONDS)), "USAGE", detail=detail)
-    seconds = int(digits, 10)
-    require(MIN_WORKER_TIMEOUT_SECONDS <= seconds <= MAX_WORKER_TIMEOUT_SECONDS, "USAGE", detail=detail)
-    return seconds
+    try:
+        return legacy_timeout(int(value, 10), "USAGE")
+    except ValueError:
+        raise TaskError("USAGE", detail=detail) from None
 
 
 def build_parser() -> _Parser:
@@ -408,7 +406,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
                 agent_cfg["model"] = args.model
             if effort:
                 agent_cfg["effort"] = effort
-            existing = copy.deepcopy(task.get("reviewer") or {"session_mode": "fresh_only", "max_review_rounds": DEFAULT_MAX_REVIEW_ROUNDS, "timeout_seconds": 300, "checklist": [], "design_docs": []})
+            existing = copy.deepcopy(task.get("reviewer") or {"session_mode": "fresh_only", "max_review_rounds": DEFAULT_MAX_REVIEW_ROUNDS, "checklist": [], "design_docs": []})
             mid = getattr(args, "reviewer_id", None)
             if joint_review.is_panel(existing):
                 require(mid is not None, "USAGE", detail="Panel editing requires --reviewer-id ID; members cannot be added or removed.")

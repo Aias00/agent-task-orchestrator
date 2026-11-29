@@ -7,14 +7,12 @@ Schema validation must not run ahead of the journal's historical replay lookup.
 from ato.spec import (
     ALIAS_RE, COMMIT_RE, CRITERION_KINDS, CRITERION_REQUIRED, DEFAULT_MAX_ATTEMPTS,
     DEFAULT_MAX_NO_PROGRESS_ROUNDS, DEFAULT_MAX_REVIEW_ROUNDS, DEFAULT_REVIEWER_SESSION_MODE,
-    DEFAULT_REVIEWER_TIMEOUT_SECONDS, DEFAULT_WORKER_KIND, DEFAULT_WORKER_SANDBOX,
-    DEFAULT_WORKER_TIMEOUT_SECONDS, EFFORTS, GUARDRAIL_PATH_FIELDS, ID_TOKEN,
+    DEFAULT_WORKER_KIND, DEFAULT_WORKER_SANDBOX, EFFORTS, GUARDRAIL_PATH_FIELDS, ID_TOKEN,
     MAX_ALIAS_LENGTH, MAX_ATTEMPTS, MAX_BASE_REF_LENGTH, MAX_CHECK_ARGV, MAX_CHECK_COMMANDS,
     MAX_CHILDREN, MAX_CRITERIA, MAX_CRITERION_DESCRIPTION_LENGTH, MAX_GUARDRAIL_PATHS, MAX_ID_LENGTH,
     MAX_NO_PROGRESS_ROUNDS, MAX_PANEL_MEMBERS, MAX_PARALLEL_CHILDREN, MAX_RELATIVE_PATH_LENGTH,
     MAX_REVIEW_CHECKLIST_ITEM_LENGTH, MAX_REVIEW_CHECKLIST_ITEMS, MAX_REVIEW_DESIGN_DOCS,
-    MAX_REVIEW_ROUNDS, MAX_REVIEWER_TIMEOUT_SECONDS, MAX_SPEC_BYTES, MAX_WORKER_TIMEOUT_SECONDS,
-    MIN_PANEL_MEMBERS, MIN_REVIEWER_TIMEOUT_SECONDS, MIN_WORKER_TIMEOUT_SECONDS, MODEL_RE,
+    MAX_REVIEW_ROUNDS, MAX_SPEC_BYTES, MAX_LEGACY_TIMEOUT_VALUE, MIN_PANEL_MEMBERS, MODEL_RE,
     PARENT_CHILD_REQUIRED, PARENT_SPEC_REQUIRED, REVIEWER_KINDS, SESSION_MODES, SHARED_ENV_LINKS,
     TASK_SPEC_REQUIRED, WORKER_KINDS, WORKER_REQUIRED, WORKER_SANDBOXES, WORKER_TEXT_LIMITS,
 )
@@ -47,14 +45,11 @@ RELATIVE_PATH["description"] = "Repository-relative path; no empty, dot, dot-dot
 MODEL = nullable(text(256, pattern="^" + MODEL_RE.pattern.replace(r"\Z", "$") + "$"))
 
 
-def task_spec_schema(*, mcp: bool):
-    """REST keeps historical optional defaults; new MCP submissions require timeouts."""
-    worker_timeout = integer(MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
-                             description="Worker execution deadline in seconds, not an MCP network timeout.")
-    reviewer_timeout = integer(MIN_REVIEWER_TIMEOUT_SECONDS, MAX_REVIEWER_TIMEOUT_SECONDS)
-    if not mcp:
-        worker_timeout["default"] = DEFAULT_WORKER_TIMEOUT_SECONDS
-        reviewer_timeout["default"] = DEFAULT_REVIEWER_TIMEOUT_SECONDS
+LEGACY_TIMEOUT = {"type": "integer", "minimum": 0, "maximum": MAX_LEGACY_TIMEOUT_VALUE, "deprecated": True,
+                  "description": "Optional historical value. ATO task execution has no deadline."}
+
+
+def task_spec_schema():
     criterion = schema({
         "id": text(MAX_ID_LENGTH, pattern="^" + ID_TOKEN.pattern + "$"),
         "kind": {"type": "string", "enum": list(CRITERION_KINDS)},
@@ -88,9 +83,9 @@ def task_spec_schema(*, mcp: bool):
         },
         "max_attempts": integer(1, MAX_ATTEMPTS, default=DEFAULT_MAX_ATTEMPTS),
         "max_no_progress_rounds": integer(1, MAX_NO_PROGRESS_ROUNDS, default=DEFAULT_MAX_NO_PROGRESS_ROUNDS),
-        "timeout_seconds": worker_timeout,
+        "timeout_seconds": LEGACY_TIMEOUT,
         "memory": {"description": "Legacy compatibility field, ignored by normalization; does not load files or alter execution.", "deprecated": True},
-    }, WORKER_REQUIRED + (("timeout_seconds",) if mcp else ()))
+    }, WORKER_REQUIRED)
     reviewer = nullable(schema({
         "agent": schema({"kind": {"type": "string", "enum": list(REVIEWER_KINDS)}, "model": MODEL,
                          "effort": {"type": ["string", "null"], "enum": list(EFFORTS)}}, ("kind",)),
@@ -98,10 +93,10 @@ def task_spec_schema(*, mcp: bool):
                                uniqueItems=True, description="Defaults to [agent.kind]; must include agent.kind."),
         "session_mode": {"type": "string", "enum": list(SESSION_MODES), "default": DEFAULT_REVIEWER_SESSION_MODE},
         "max_review_rounds": integer(1, MAX_REVIEW_ROUNDS, default=DEFAULT_MAX_REVIEW_ROUNDS),
-        "timeout_seconds": reviewer_timeout,
+        "timeout_seconds": LEGACY_TIMEOUT,
         "checklist": array(text(MAX_REVIEW_CHECKLIST_ITEM_LENGTH), MAX_REVIEW_CHECKLIST_ITEMS, default=[]),
         "design_docs": array(RELATIVE_PATH, MAX_REVIEW_DESIGN_DOCS, default=[], description="Tracked repository blobs at base_ref, at most 1 MiB each; never arbitrary host files."),
-    }, ("agent",) + (("timeout_seconds",) if mcp else ())))
+    }, ("agent",)))
     reviewer["description"] = "Omit or null to disable. codex_acpx requires fresh_only and host launcher model/effort defaults."
     reviewer["allOf"] = [{
         "if": {"type": "object", "required": ["agent"], "properties": {
@@ -112,7 +107,7 @@ def task_spec_schema(*, mcp: bool):
     member = schema({"id": text(MAX_ID_LENGTH, pattern="^" + ID_TOKEN.pattern + "$"),
                      **{k: v for k, v in reviewer["properties"].items()
                         if k not in ("max_review_rounds", "design_docs")}},
-                    ("id", "agent") + (("timeout_seconds",) if mcp else ()))
+                    ("id", "agent"))
     member["allOf"] = reviewer["allOf"]
     panel = schema({"policy": {"type": "string", "enum": ["all"], "default": "all"},
                     **{k: reviewer["properties"][k] for k in ("max_review_rounds", "checklist", "design_docs")},
@@ -154,10 +149,9 @@ def is_parent_spec(raw):
     return bool(PARENT_FIELDS & raw.keys())
 
 
-def submission_schema(*, mcp, cluster=False):
-    single = task_spec_schema(mcp=mcp)
-    task = task_spec_schema(mcp=True)
-    fields = task["properties"]
+def submission_schema(*, cluster=False):
+    single = task_spec_schema()
+    fields = single["properties"]
     key = text(MAX_ID_LENGTH, pattern="^" + ID_TOKEN.pattern + "$")
     worker = fields["worker_contract"]
     workflow_worker = {**worker, "properties": {**worker["properties"],
@@ -181,4 +175,4 @@ def submission_schema(*, mcp, cluster=False):
         child["required"].append("execution_node_id")
     parent = schema(properties, required)
     return {**schema({**properties, **single["properties"]}, single["required"]), "oneOf": [single, parent],
-            "description": "A standalone task or a parent task with children and explicit execution timeouts."}
+            "description": "A standalone task or a parent task with children. Execution uses the Observer-only policy."}

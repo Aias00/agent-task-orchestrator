@@ -5,7 +5,7 @@ from ato.cluster.workflow_backend import ClusterEngine
 from ato.cluster.workflow_spec import freeze
 from ato.cluster.workflow_store import placement
 from ato.projections import inbox_page, task_page
-from ato.spec import NODE_OBSERVATION_ERRORS, TaskError, canonical_json, require
+from ato.spec import EXECUTION_POLICY, NODE_OBSERVATION_ERRORS, TaskError, canonical_json, require
 from ato.workflows.interfaces import (EVIDENCE_READS, child_view, control_arguments,
                                       has_execution_manifest, inbox_targets, parent_summary, parent_view,
                                       submission_receipt, target, task_evidence)
@@ -35,7 +35,7 @@ def submit(service, store, principal, operation, args, origin):
     doc = freeze(service, principal, args["repo"], args["spec"])
     require(len(canonical_json(doc)) <= 4 * 1024 * 1024, "BODY_TOO_LARGE")
     if operation == "validate":
-        return {"valid": True, "role": "parent", "backend": "cluster", "repo": args["repo"],
+        return {**EXECUTION_POLICY, "valid": True, "role": "parent", "backend": "cluster", "repo": args["repo"],
                 "spec_sha256": digest(doc), "order": doc["order"], "max_parallel": doc["max_parallel"],
                 "base_commit": doc["base_commit"], "bindings": {node: {"repo": args["repo"]} for node in doc["bindings"]},
                 "capabilities": doc["capabilities"]}
@@ -71,14 +71,25 @@ def call(service, store, principal, parent, operation, args, *, origin="api"):
     name = target(parent, operation, args)
     if operation == "status":
         view = engine.status(parent["id"], name=name)
+        from ato.cluster.service import node_observation
+        health = {row["node_id"]: row for row in service.store.nodes()}
+
+        def attach_node_evidence(child):
+            observed = child.get("execution") or {}
+            child["observation"] = node_observation(health.get(child["execution_node_id"], {}), observed,
+                                                   remote_error=observed.get("error"))
+
         if name is not None:
             result = child_view(engine, parent, view, name)
             _attach_history(engine, parent, name, args, result)
+            attach_node_evidence(result)
             return {**result, "cluster_id": service.config.cluster_id}
         cursor, limit = args.get("command_cursor", 0), args.get("command_limit", 20)
         commands = store.commands(parent["id"], cursor, limit + 1)
         result = parent_view(engine, parent, view)
         _attach_history(engine, parent, FINAL, args, result["final_acceptance"])
+        for member in [*result["children"], result["final_acceptance"]]:
+            attach_node_evidence(member)
         return {**result, "cluster_id": service.config.cluster_id,
                 "commands": commands[:limit], "control_epoch": parent["control_epoch"],
                 "lease": {"owner_id": parent["lease_owner"], "fence": parent["fence"],

@@ -10,7 +10,7 @@ from ato.cluster import SCHEMA_VERSION
 
 from ato.cluster.store import ClusterStore
 from ato.cluster.transport import NodeClient
-from ato.spec import TaskError, new_id
+from ato.spec import EXECUTION_POLICY, TaskError, new_id
 
 
 class Scheduler:
@@ -31,10 +31,14 @@ class Scheduler:
         command = None
         try:
             # Adopt the exact existing remote task/run before considering any persistent intent.
-            self.client.call(task["node_id"], "reconcile", control)
+            observed = self.client.call(task["node_id"], "reconcile", control)
             self.store.renew(task_id, self.owner_id, epoch, self.config.lease_seconds)
             command = self.store.pending(task_id)
             if command:
+                if command["kind"] in {"submit", "resume"} and (
+                        observed.get("execution_policy") != EXECUTION_POLICY["execution_policy"]):
+                    self.store.unreachable(task_id, self.owner_id, epoch, "RUNTIME_HANDOVER_INCOMPATIBLE")
+                    return True
                 self.client.call(task["node_id"], "apply", {**control, "command_id": command["command_id"]})
         except TaskError as exc:
             if exc.code == "RUNTIME_DRAINING":

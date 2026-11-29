@@ -47,7 +47,7 @@ STOP 后保留 intent，恢复需要显式 resume。CAS 遇到其他提交时保
 `HOST_GIT_CONFLICT` 表示绑定 ref 已移动，`HOST_GIT_FAILED` 表示 Git 对象准备或发布
 失败。`PRODUCT_CHANGED`、`GUARDRAIL_VIOLATION`、`BINDING_CHANGED`、
 `INVALID_EVIDENCE` 与清理错误指示相应的门禁。修复原因后，resume 创建宿主收尾 run，
-保留原验证 run，不重投 worker、重跑检查或重跑审阅。宿主收尾 run 的 worker timeout
+保留原验证 run，不重投 worker、重跑检查或重跑审阅。宿主收尾 run 的历史 worker timeout
 为 `not_applicable`。worker 真实失败仍走原 resume。
 已发布的本地独立任务可在相同产物上 recheck。落盘失败时按现有请求日志处理不确定回执，
 用 status 和 trace 核对结果。

@@ -43,8 +43,10 @@ def record(store, task_id, *, run_id, recovery_token, evidence_sha256, actor, cl
         receipt = {**recovery, "actor": actor, "task_id": task_id, "evidence_sha256": evidence_sha256,
                    "state": "operator_reconciled"}
         if recovery["worker_event_id"]:
-            task_material._event(con, task_id, "worker_dispatch_resolved",
-                                 {"reconciled_event_id": recovery["worker_event_id"]}, run_id)
+            failure = runtime_failure.pending(con, task_id)
+            kind = ("verification_dispatch_resolved" if failure.get("dispatch_kind") == "verification_dispatch_open"
+                    else "worker_dispatch_resolved")
+            task_material._event(con, task_id, kind, {"reconciled_event_id": recovery["worker_event_id"]}, run_id)
         for offer in runtime_live.unresolved_offers(con, task_id):
             data = json.loads(offer["detail_json"])
             task_material._event(con, task_id, "native_input_reconciled", data, offer["run_id"])

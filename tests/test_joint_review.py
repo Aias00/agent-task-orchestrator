@@ -77,8 +77,8 @@ class JointConfigurationTests(JointFixture):
             effective = norm.preview()["reviewer"]
             self.assertEqual(effective["execution"], "sequential")
             self.assertEqual(effective["policy"], "all")
-            self.assertEqual(effective["members"][0]["timeout_seconds"], 300)
-            self.assertEqual(effective["members"][0]["timeout_source"], "default")
+            self.assertNotIn("timeout_seconds", effective["members"][0])
+            self.assertIsNone(effective["members"][0]["timeout_source"])
             self.assertEqual(effective["members"][1]["timeout_source"], "spec")
 
     def test_rejects_mixed_shapes_ids_counts_and_nested_invalid_values(self):
@@ -100,11 +100,11 @@ class JointConfigurationTests(JointFixture):
         cfg = {"agent": {"kind": "codex"}}
         norm = normalize_spec(self.repo, self.specification(cfg))
         expected = {"agent": {"kind": "codex"}, "allowed_kinds": ["codex"], "session_mode": "fresh_only",
-                    "max_review_rounds": 10, "timeout_seconds": 300, "checklist": [], "design_docs": []}
+                    "max_review_rounds": 10, "checklist": [], "design_docs": []}
         self.assertEqual(norm.document["reviewer"], expected)
         self.assertEqual(norm.spec_sha256, sha256_bytes(canonical_json({**norm.document, "reviewer": expected})))
         norm2 = normalize_spec(self.repo, self.specification({**cfg, "timeout_seconds": 300}))
-        self.assertEqual(norm.spec_sha256, norm2.spec_sha256)
+        self.assertNotEqual(norm.spec_sha256, norm2.spec_sha256)
         self.assertNotIn("reviewer", norm.preview())
 
 

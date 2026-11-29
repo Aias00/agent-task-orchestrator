@@ -1,6 +1,6 @@
 """Cluster placement and remote normalization, without controller filesystem access."""
 from copy import deepcopy
-from ato.spec import COMMIT_RE, ID_TOKEN, require
+from ato.spec import COMMIT_RE, EXECUTION_POLICY, ID_TOKEN, require
 from ato.workflows.spec import normalize
 
 
@@ -67,6 +67,8 @@ def freeze(service, principal, alias, raw):
     require(all(service.allowed(principal,n,alias) for n in selected),'NOT_FOUND')
     service.store.ready()
     replies = {n:service.client.call(n,'workflow_validate',{'repo':alias,'spec':raw}) for n in selected}
+    require(all((r["capabilities"].get("runtime") or {}).get("execution_policy") == EXECUTION_POLICY["execution_policy"]
+                for r in replies.values()), "RUNTIME_HANDOVER_INCOMPATIBLE")
     doc = deepcopy(replies[raw['final_node_id']]['document'])
     doc.update(repo_root=alias,repo_key=alias,repo_alias=alias,
                integration_node_id=raw['integration_node_id'],final_node_id=raw['final_node_id'],

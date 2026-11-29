@@ -76,7 +76,7 @@ class Engine:
             try:
                 observed = self.backend.query(workflow, child)
             except TaskError as exc:
-                observed = {"state": "unknown", "error": exc.code}
+                observed = {"state": "unknown", "error": exc.code, "observed_at": time.time()}
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 observed = {"state": "unknown", "error": "INVALID_EVIDENCE"}
             node["execution"] = observed
@@ -156,6 +156,9 @@ class Engine:
         node["observed_product_id"] = report.get("product_id")
         if self._uncovered(workflow, name, report):
             node.update(state="blocked", error=task_material.PENDING)
+            return report
+        if report["state"] == "unknown":
+            node.update(state="unknown", error=report.get("error"))
             return report
         if report["state"] == "verified":
             if node["artifact"] is None:
@@ -286,7 +289,7 @@ class Engine:
             node.update(run_id=self.backend.submit(workflow, name), error=None)
         except TaskError as exc:
             node["error"] = exc.code
-            if exc.code == "RUNTIME_DRAINING":
+            if exc.code in {"RUNTIME_DRAINING", "RUNTIME_HANDOVER_INCOMPATIBLE"}:
                 node["launch_attempts"] = attempts
         except (OSError, ValueError, subprocess.TimeoutExpired):
             node["error"] = "DISPATCH_UNKNOWN"
@@ -377,7 +380,8 @@ class Engine:
                     node["run_id"] = self.backend.resume(workflow, name)
                     node.update(state="launching", launch_attempts=1)
                 except TaskError as exc:
-                    node.update(state="resuming" if exc.code == "RUNTIME_DRAINING" else "unknown",
+                    node.update(state="resuming" if exc.code in {"RUNTIME_DRAINING", "RUNTIME_HANDOVER_INCOMPATIBLE"}
+                                else "unknown",
                                 error=exc.code)
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     node.update(state="unknown", error="DISPATCH_UNKNOWN")

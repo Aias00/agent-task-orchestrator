@@ -103,7 +103,7 @@ class CoreAndStoreTests(unittest.TestCase):
                     writer.result(timeout=5)
             self.assertEqual(connections, [False, False])
 
-    def test_timeout_preview_preserves_canonical_spec_and_hash(self):
+    def test_new_canonical_spec_and_legacy_frozen_digest(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             with patch.dict(os.environ, {"ATO_HOME": str(base / "ato"), "CODEX_HOME": str(base / "codex")}):
@@ -115,19 +115,20 @@ class CoreAndStoreTests(unittest.TestCase):
                     "schema_version": 1, "repo": str(repo), "repo_key": str(repo / ".git"),
                     "base_ref": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
                     "worker_contract": {**raw["worker_contract"], "agent": {"kind": "codex"},
-                                        "sandbox": "workspace-write", "max_attempts": 3, "timeout_seconds": 600},
+                                        "sandbox": "workspace-write", "max_attempts": 3},
                     "reviewer": None, "worktree": {"shared_env_links": []},
                 }
                 for explicit in (False, True):
                     if explicit:
                         raw["worker_contract"]["timeout_seconds"] = 600
+                        expected["worker_contract"]["timeout_seconds"] = 600
                     sp.write_text(json.dumps(raw))
                     norm = normalize_spec(repo, sp)
                     canonical = json.dumps(expected, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
                     self.assertEqual(norm.canonical, canonical)
                     self.assertEqual(norm.spec_sha256, hashlib.sha256(canonical).hexdigest())
-                    self.assertEqual(norm.preview()["timeout_seconds"], 600)
-                    self.assertEqual(norm.timeout_source, "spec" if explicit else "default")
+                    self.assertEqual(norm.preview()["timeout_seconds"], 600 if explicit else None)
+                    self.assertEqual(norm.timeout_source, "spec" if explicit else None)
                     self.assertEqual(norm.preview()["timeout_source"], norm.timeout_source)
                     self.assertIsNone(norm.reviewer_timeout_source)
                     self.assertNotIn("reviewer_timeout_seconds", norm.preview())
@@ -138,11 +139,19 @@ class CoreAndStoreTests(unittest.TestCase):
                         raw["reviewer"]["timeout_seconds"] = 300
                     sp.write_text(json.dumps(raw))
                     norm = normalize_spec(repo, sp)
-                    self.assertEqual(norm.preview()["reviewer_timeout_seconds"], 300)
-                    self.assertEqual(norm.reviewer_timeout_source, "spec" if explicit else "default")
-                    self.assertEqual(norm.preview()["reviewer_timeout_source"], norm.reviewer_timeout_source)
+                    self.assertIsNone(norm.preview()["execution_deadline"])
+                    self.assertEqual(norm.preview().get("reviewer_timeout_seconds"), 300 if explicit else None)
+                    self.assertEqual(norm.reviewer_timeout_source, "spec" if explicit else None)
                     if explicit:
-                        self.assertEqual(norm.spec_sha256, default_reviewer_hash)
+                        self.assertNotEqual(norm.spec_sha256, default_reviewer_hash)
+                        from ato.spec import legacy_frozen_input, normalize_spec_document
+
+                        old_input = {"repo": str(repo), **raw, "reviewer": {"agent": {"kind": "codex"}}}
+                        old_input["worker_contract"] = {k: v for k, v in raw["worker_contract"].items()
+                                                        if k != "timeout_seconds"}
+                        replayed = normalize_spec_document(repo, legacy_frozen_input(old_input), spec_directory=base)
+                        self.assertEqual(replayed.canonical, norm.canonical)
+                        self.assertEqual(replayed.spec_sha256, norm.spec_sha256)
                     else:
                         default_reviewer_hash = norm.spec_sha256
 

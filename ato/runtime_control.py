@@ -5,10 +5,11 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import stat
 import time
 
 from ato import __version__, config, process
-from ato.spec import require
+from ato.spec import EXECUTION_POLICY, require
 
 HANDOVER_PROTOCOL = 1
 MAINTENANCE_DDL = """CREATE TABLE IF NOT EXISTS runtime_maintenance(
@@ -17,7 +18,7 @@ MAINTENANCE_DDL = """CREATE TABLE IF NOT EXISTS runtime_maintenance(
 
 
 def declaration(role, schema):
-    return {"role": role, "version": __version__, "handover_protocol": HANDOVER_PROTOCOL,
+    return {**EXECUTION_POLICY, "role": role, "version": __version__, "handover_protocol": HANDOVER_PROTOCOL,
             "schema_version": schema, "capabilities": ["drain", "run_reconciliation", "stop_fencing"]}
 
 
@@ -26,6 +27,34 @@ def identity(role, schema, *, pid=None, birth=None):
     birth = birth or process.identity(pid)
     return {**declaration(role, schema), "pid": pid, "startup_identity": birth,
             "reported_at": time.time()}
+
+
+def activity_recorder(task_id, run_id):
+    """Publish a throttled timestamp when an adapter observes output or a tool event."""
+    path = config.runtime_dir() / task_id / run_id / "last-activity"
+    due = 0.0
+
+    def record():
+        nonlocal due
+        now = time.monotonic()
+        if now >= due:
+            due = now + 5
+            try:
+                config.ensure_private_dir(path.parent)
+                path.touch(mode=0o600)
+            except OSError:
+                pass  # Observation is advisory.
+
+    return record
+
+
+def activity_at(task_id, run_id):
+    path = config.runtime_dir() / task_id / run_id / "last-activity"
+    try:
+        info = path.lstat()
+        return info.st_mtime if stat.S_ISREG(info.st_mode) else None
+    except OSError:
+        return None
 
 
 def compatible(record, schema):

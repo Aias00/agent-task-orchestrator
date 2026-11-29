@@ -2,12 +2,14 @@
 
 ATO retains the existing task, run, worktree, product, input, and receipt
 interfaces. Independent checks and configured review still verify the product.
-Worker claims and provider acknowledgements are separate evidence.
+Worker claims and provider acknowledgements are separate evidence. The
+Observer policy permits long or quiet runs. See [Observer execution policy](observer-execution-policy.md) for sampling, STOP and rollout behavior.
 
 ## Failure, STOP, and recovery
 
 Before invoking a worker adapter, the executor writes a durable dispatch intent.
-A trusted result closes the intent. A structured failure records the adapter,
+A trusted result closes the intent. Acceptance commands and reviews record a
+dispatch fence before execution so abrupt owner loss retains uncertainty. A structured failure records the adapter,
 runtime, diagnostic source and code, category, phase, execution and side-effect
 certainty, retry eligibility, scheduled retry time and attempt count. The
 incidents projection groups these fixed fields without retaining diagnostic text.
@@ -77,6 +79,7 @@ through the existing locks, durable execution claim, node journal and authority
 fence. It cannot substitute a different PID or start a second worker for a
 claimed run. Observer handover keeps the existing lock and outbox. A recorded
 delivery remains recorded, and an uncertain delivery stays unknown.
+The owner runtime witness identifies the execution policy for a live Run.
 
 For an operator-approved upgrade, drain first and inspect process identity,
 handover compatibility, pending control intents, workflow reservations and

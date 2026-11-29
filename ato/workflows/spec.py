@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ato.spec import (ID_TOKEN, MAX_CHILDREN, MAX_PARALLEL_CHILDREN, MAX_SPEC_BYTES, PARENT_CHILD_REQUIRED,
                       PARENT_SPEC_REQUIRED, NormalizedSpec, _fields, canonical_json, normalize_spec_document,
-                      require, require_explicit_timeouts, sha256_bytes)
+                      require, sha256_bytes)
 
 FINAL = "__final__"
 
@@ -26,7 +26,6 @@ def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None,
                   "reviewer": raw.get("reviewer")}
     if "guardrails" in raw:
         parent_raw["guardrails"] = raw["guardrails"]
-    require_explicit_timeouts(parent_raw)  # Explicit on *every* transport, including CLI.
     parent = normalize_spec_document(repo, parent_raw, spec_directory=spec_directory or Path(repo))
     contract = parent.document["worker_contract"]
     require(not contract.get("commit_on_completion"), "HOST_GIT_SCOPE_UNSUPPORTED")
@@ -45,7 +44,6 @@ def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None,
                 and all(isinstance(d, str) for d in deps) and len(set(deps)) == len(deps), "INVALID_SPEC")
         child_raw = {**parent_raw, "base_ref": parent.document["base_ref"],
                      "worker_contract": deepcopy(item["worker_contract"]), "reviewer": item.get("reviewer")}
-        require_explicit_timeouts(child_raw)
         child = normalize_spec_document(repo, child_raw, spec_directory=spec_directory or Path(repo)).document
         cc = child["worker_contract"]
         require(not cc.get("commit_on_completion"), "HOST_GIT_SCOPE_UNSUPPORTED")
@@ -106,5 +104,6 @@ def task_spec(document: dict, base: str) -> NormalizedSpec:
     data = canonical_json(doc)
     reviewer = doc.get("reviewer") or {}
     return NormalizedSpec(Repository(doc["repo"], doc["repo_key"]), doc, data, sha256_bytes(data),
-                          timeout_source="spec", reviewer_timeout_source="spec" if reviewer else None,
-                          reviewer_member_timeout_sources={m["id"]: "spec" for m in reviewer.get("members", [])} or None)
+                          timeout_source="spec" if "timeout_seconds" in doc["worker_contract"] else None,
+                          reviewer_timeout_source="spec" if "timeout_seconds" in reviewer else None,
+                          reviewer_member_timeout_sources={m["id"]: "spec" for m in reviewer.get("members", []) if "timeout_seconds" in m} or None)

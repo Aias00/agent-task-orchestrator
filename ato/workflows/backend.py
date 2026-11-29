@@ -87,7 +87,7 @@ class LocalBackend:
             return self.tasks.get_task(existing["id"])
         created = self.tasks.create_task(task_id=node["task_id"], repo_root=doc["repo_root"], repo_key=doc["repo_key"],
             base_commit=norm.document["base_ref"], branch=task["branch"], worktree_path=task["worktree_path"],
-            spec_doc=norm.document, spec_sha256=norm.spec_sha256, spec_timeout_source="spec",
+            spec_doc=norm.document, spec_sha256=norm.spec_sha256, spec_timeout_source=norm.timeout_source,
             reviewer_sources=norm.reviewer_member_timeout_sources,
             origin_kind="child_task", origin_session_id=None)
         node.pop("replace", None)
@@ -102,7 +102,7 @@ class LocalBackend:
         task_material.synchronize(self.tasks, task["id"], collaboration.records(workflow, name))
         if task["active_run_id"] is None:
             run = self.tasks.create_run(task["id"], "resume" if task["stop_requested"] or node_generation(workflow, name) else "initial",
-                timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"], timeout_source="spec")
+                **executor._run_timeout(task))
         else:
             run = self.tasks.get_run(task["active_run_id"])
         self.launch(workflow, name, run)
@@ -181,13 +181,16 @@ class LocalBackend:
         run = self.tasks.get_run(task["active_run_id"])
         require(run["task_id"] == node["task_id"], "STATE_CORRUPT")
         material = task_material.local_progress(self.tasks, task, run["id"])
-        common = {"run_id": run["id"], "task_status": task["status"], "run_outcome": run["outcome"],
+        from ato.watchdog import public_status
+        common = {**executor.execution_policy(task, run), "watchdog": public_status(self.tasks, task["id"]),
+                  "run_id": run["id"], "task_status": task["status"], "run_outcome": run["outcome"],
                   "run_error": run["error_code"], "settled_at": run["settled_at"],
                   "input_revision": material["covered_revision"] if run["outcome"] == "completed" else
                                     (material["snapshot"] or {}).get("revision"),
                   "input": material, "input_material_sha256": (material["snapshot"] or {}).get("sha256"),
                   "runtime_evidence": runtime_usage.report(self.tasks, task["id"], limit=10),
                   "stage": task["stage"], "observed_at": time.time(),
+                  "elapsed_seconds": max(0, (run["settled_at"] or time.time()) - run["created_at"]),
                   "reviewer_configured": bool(joint_review.effective_reviewer(task, task["spec"])),
                   "authentication_evidence": task_status.auth_evidence(
                       self.tasks, task["id"], run["id"], task["reason"])}
@@ -203,6 +206,7 @@ class LocalBackend:
             with self.tasks.tx(write=False) as con:
                 owner = runtime_control.run_identity(con, task["id"], run["id"], run["pid"], run["pid_identity"]) if live else None
             return {**common, "state": "running" if live else "unknown",
+                    **executor.execution_policy(task, run, owner),
                     "runtime": owner, "handover": "compatible" if runtime_control.compatible(owner, SCHEMA_VERSION) else "unknown",
                     "error": None if live else "EXECUTION_UNKNOWN"}
         # A settled controller is not proof that its subprocess cleanup completed.
@@ -284,7 +288,7 @@ class LocalBackend:
             require(task["status"] in ("blocked", "stopped", "waiting_input"), "NOT_RESUMABLE")
             require(not self.tasks.list_questions(task["id"], state="open"), "NOT_RESUMABLE")
             run = self.tasks.create_run(task["id"], "resume", expected_revision=task["revision"],
-                timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"], timeout_source="spec")
+                **executor._run_timeout(task))
         else:
             run = self.tasks.get_run(task["active_run_id"])
         self.launch(workflow, name, run)

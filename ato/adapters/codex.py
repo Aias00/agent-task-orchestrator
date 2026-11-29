@@ -71,6 +71,7 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         rc, stdout, stderr, code = run_bounded_subprocess(
             argv, cwd=req.worktree, env=_clean_env(req.runtime_dir),
             prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
+            on_activity=req.on_activity,
         )
     except FileNotFoundError:
         return WorkerResult("blocked", "Codex worker executable could not be launched.",
@@ -144,6 +145,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         rc, stdout, stderr, code = run_bounded_subprocess(
             argv, cwd=req.worktree, env=review_environment(req, _clean_env(req.runtime_dir)),
             prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
+            on_activity=req.on_activity,
         )
     except FileNotFoundError:
         return ReviewResult(False, "EXECUTABLE_UNAVAILABLE")

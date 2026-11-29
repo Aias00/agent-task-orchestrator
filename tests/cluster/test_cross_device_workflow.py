@@ -119,7 +119,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
             raw=self.workflow_spec()
             if mutation=='node': del raw['children'][0]['execution_node_id']
             if mutation=='base': raw['base_ref']='HEAD'
-            if mutation=='timeout': del raw['worker_contract']['timeout_seconds']
+            if mutation=='timeout': raw['worker_contract']['timeout_seconds'] = -1
             if mutation=='authorization': raw['children'][0]['worker_contract']['authorization']='extra powers'
             result=self.call('submit',dict(repo='repo',spec=raw,request_id=mutation))
             self.assertFalse(result['ok'],mutation)
@@ -553,7 +553,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.assertEqual(row, {"id": legacy_id, "state": state})
         self.assertEqual(self.launches, [])
 
-    def test_final_review_sees_complete_product_and_explicit_timeout(self):
+    def test_final_review_sees_complete_product_without_deadline(self):
         from test_joint_review import panel, result
         raw=self.workflow_spec(); raw['reviewer']=panel()
         identity=self.submit_workflow(raw)
@@ -570,7 +570,7 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
             if state['status']=='completed': break
         self.assertEqual(self.engine.status(identity)['status'],'completed')
         self.assertEqual(len(seen),2)
-        self.assertEqual({r.timeout_seconds for r in seen},{30})
+        self.assertEqual({r.timeout_seconds for r in seen}, {None})
         self.assertTrue(all(str(self.root/'node-b') in str(r.worktree) for r in seen))
 
     def test_final_reviewer_mutation_tripwire_rejects_approval(self):

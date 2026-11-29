@@ -7,6 +7,11 @@ boundary.
 
 ## Input and execution
 
+Worker, review and final verification runs can continue without an execution
+deadline. Parent and child status link to the phase's execution-node
+observation. Input revision, STOP, generation and evidence binding continue to
+control resume and acceptance. [Observer execution policy](observer-execution-policy.md)
+
 An append stores ordered, bounded task material under one task ID. It records the
 authenticated actor, transport, request key, timestamp, revision and digest.
 Path and commit references are descriptors for the task's existing repository

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from ato import config, executor, process, product, worktree
+from ato import config, executor, process, product, runtime_control, runtime_failure, worktree
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.store import Store
 
@@ -24,13 +24,34 @@ WAITING = {"waiting_input"}
 TERMINAL = {"completed", "stopped"}
 
 
+def sample_interval() -> int:
+    value = config.load_settings().get("observer_sample_seconds", INTERVAL)
+    return value if type(value) is int and 1 <= value <= 3600 else INTERVAL
+
+
+def _fresh_seconds(interval: int) -> int:
+    return max(STALE_SECONDS, 3 * interval)
+
+
 def public_status(store: Store, task_id: str, *, now: float | None = None) -> dict:
     now = time.time() if now is None else now
+    from ato.observer import observer_status
+
     try:
         task = store.get_task(task_id)
+        heartbeat = observer_status(store.db_file)
+        available = heartbeat["state"] == "watching" and heartbeat["heartbeat"] is not None and (
+            0 <= now - heartbeat["heartbeat"] <= heartbeat.get("heartbeat_fresh_seconds", 15))
         rec, alerts = store.get_watchdog(task_id)
         if rec is None:
-            return {"state": "not_observed", "alerts": []}
+            return {"state": "not_observed", "alerts": [], "observation": {
+                "state": "unknown" if available else "observer_unavailable", "current": False,
+                "observer_heartbeat": heartbeat["heartbeat"],
+            }}
+        metrics = dict(rec.get("metrics") or {})
+        metrics.pop("diff_signature", None)
+        observation = metrics.pop("observation", {})
+        same_observer = observation.get("observer_started_at") == heartbeat.get("started_at")
         sampled = rec.get("sampled_at")
         matches = rec.get("revision") == task["revision"] and rec.get("run_id") == task["active_run_id"]
         state = "observing"
@@ -42,7 +63,7 @@ def public_status(store: Store, task_id: str, *, now: float | None = None) -> di
               and not rec.get("sample_error")
               and all(a["state"] != "active" and a["notification_state"] != "pending" for a in alerts)):
             state = "settled"
-        elif not (0 <= now - sampled <= STALE_SECONDS) or rec.get("sample_error"):
+        elif not (0 <= now - sampled <= _fresh_seconds(observation.get("interval_seconds", INTERVAL))) or rec.get("sample_error"):
             state = "stale"
         pub_alerts = [
             {
@@ -58,18 +79,29 @@ def public_status(store: Store, task_id: str, *, now: float | None = None) -> di
             }
             for a in alerts
         ]
+        current = state == "observing" and available and same_observer
         return {
             "state": state,
             "sampled_at": sampled,
+            "observation": {
+                "state": (observation.get("state", "unknown") if current or state == "settled"
+                          else "unknown" if available else "observer_unavailable"),
+                "current": current,
+                "sampled_at": sampled,
+                "observer_heartbeat": heartbeat["heartbeat"],
+                "heartbeat_fresh_seconds": heartbeat.get("heartbeat_fresh_seconds", 15),
+                "last_sample": observation or None,
+            },
             "sample_error": rec.get("sample_error"),
             "diff_error": rec.get("diff_error"),
             "alerts": pub_alerts,
-            "metrics": rec.get("metrics"),
+            "metrics": metrics,
             "last_progress_at": rec.get("last_progress_at"),
             "evidence_complete": rec.get("evidence_complete", False),
         }
     except Exception:
-        return {"state": "unavailable", "alerts": [], "sample_error": "MONITOR_RECORD_UNAVAILABLE"}
+        return {"state": "unavailable", "alerts": [], "sample_error": "MONITOR_RECORD_UNAVAILABLE",
+                "observation": {"state": "observer_unavailable", "current": False}}
 
 
 def collect(store: Store, task_id: str, *, now: float | None = None) -> dict:
@@ -77,6 +109,46 @@ def collect(store: Store, task_id: str, *, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     task = store.get_task(task_id)
     status = executor.task_status_view(store, task_id)
+    run_id = task["active_run_id"]
+    run = store.get_run(run_id) if run_id else None
+    execution = status["execution"]
+    stage = status.get("stage") or {}
+    step = next(iter(stage.get("steps", [])), {}).get("step_id")
+
+    def witnessed(pid, birth):
+        return ({"pid": pid, "startup_identity": birth, "disposition": process.disposition(pid, birth)}
+                if pid else None)
+
+    owner = witnessed(run["pid"], run["pid_identity"]) if run else None
+    if execution["state"] == "active" and (owner or {}).get("disposition") != "live":
+        execution = {**execution, "state": "unknown", "verified": False}
+    child = witnessed(run["child_pid"], run["child_pid_identity"]) if run else None
+    reviewing = step == "reviewer" or stage.get("stage_id") == "review"
+    acpx = store.acpx_review(task_id, run_id=run_id) if run and reviewing else None
+    bridge = witnessed(acpx["bridge"]["pid"], acpx["bridge"]["birth"]) if acpx and not acpx["bridge_closed"] else None
+    peer = acpx["launch"] if bridge else None
+    activity = runtime_control.activity_at(task_id, run_id) if run else None
+    transport = (task["spec"]["worker_contract"].get("agent") or {}).get("transport", "batch")
+    turn = None
+    if transport == "app_server" and run_id and step == "worker" and stage.get("turn") is not None:
+        with store.tx(write=False) as con:
+            native = con.execute("""SELECT kind,created_at FROM events WHERE task_id=? AND run_id=?
+              AND kind IN ('native_turn_started','native_turn_terminal')
+              AND json_extract(detail_json,'$.attempt')=? ORDER BY id DESC LIMIT 1""",
+                                 (task_id, run_id, stage["turn"])).fetchone()
+            if native:
+                turn = {"state": "terminal" if native["kind"] == "native_turn_terminal" else "started",
+                        "at": native["created_at"]}
+    started = (execution.get("runtime") or {}).get("reported_at")
+    observation = {
+        "run_id": run_id, "phase": run["phase"] if run else None,
+        "stage": stage.get("stage_id"), "step": step,
+        "responsible": "reviewer" if reviewing else "worker" if step == "worker" else "execution_host",
+        "native_turn": turn, "owner": owner, "child": child, "acpx_bridge": bridge,
+        "acpx_peer": witnessed(peer["pid"], peer["birth"]) if peer else None,
+        "output_or_tool_at": activity if activity is not None and run["created_at"] <= activity <= now else None,
+        "started_at": started or (run["created_at"] if run else None),
+    }
     diff = None
     diff_error = None
     if task["worktree_path"]:
@@ -90,14 +162,21 @@ def collect(store: Store, task_id: str, *, now: float | None = None) -> dict:
     require(latest["revision"] == task["revision"] and latest["active_run_id"] == task["active_run_id"], "BUSY")
     complete = diff is not None and not diff["summary"]["truncated"]
     violations = product.check_guardrails(task, task["spec"], diff=diff) if diff else []
-    stage = status.get("stage") or {}
+    if run:
+        latest_run = store.get_run(run["id"])
+        require(all(run[k] == latest_run[k] for k in ("phase", "pid", "pid_identity", "child_pid", "child_pid_identity")),
+                "BUSY")
     progress_obj = {
         "run": task["active_run_id"],
         "status": status["status"],
         "steps": stage.get("steps", []),
         "checks": status["checks"],
-        "summary": diff["summary"] if diff else None,
+        "native_turn": turn,
+        "activity": observation["output_or_tool_at"],
+        "phase": observation["phase"], "stage": observation["stage"],
+        "child": child, "bridge": bridge,
     }
+    runs = status["run_history"]
     return {
         "task_id": task_id,
         "revision": task["revision"],
@@ -106,14 +185,18 @@ def collect(store: Store, task_id: str, *, now: float | None = None) -> dict:
         "status": status["status"],
         "reason": status["reason"],
         "legacy_advisory_completion": status.get("legacy_advisory_completion", False),
-        "execution": status["execution"],
+        "execution": execution,
+        "observation": observation,
         "stage": stage,
-        "run_history": status["run_history"],
+        "run_history": runs[-1:],
+        "run_counts": {"run_count": len(runs), "resume_count": sum(r["kind"] == "resume" for r in runs),
+                       "recheck_count": sum(r["kind"] == "recheck" for r in runs)},
         "created_at": task["created_at"],
         "evidence_complete": complete,
         "diff_error": diff_error,
         "violations": violations[:32],
         "progress": sha256_bytes(canonical_json(progress_obj)),
+        "diff_signature": sha256_bytes(canonical_json(diff["summary"])) if complete else None,
     }
 
 
@@ -121,7 +204,10 @@ def findings(sample: dict) -> dict[str, dict]:
     found: dict[str, dict] = {}
     execution, stage, history = sample["execution"], sample["stage"], sample["run_history"]
     if execution["state"] == "unknown" and history and history[-1]["phase"] != "settled":
-        found["EXECUTION_UNVERIFIED"] = {"run_id": execution["run_id"], "state": execution["state"]}
+        witnessed = sample.get("observation") or {}
+        if witnessed.get("phase") != "launching":
+            found["EXECUTION_UNVERIFIED"] = {"run_id": execution["run_id"], "state": execution["state"],
+                                              "phase": witnessed.get("phase"), "owner": witnessed.get("owner")}
     category = stage.get("category")
     legacy = "category" not in stage and "execution_failures" not in stage
     repeated = [
@@ -165,11 +251,12 @@ def reduce_sample(prev_state: dict | None, prev_alerts: list[dict], sample: dict
     alerts = deepcopy(prev_alerts)
     prev = deepcopy(prev_state) if prev_state else {}
     same_run = prev.get("run_id") == sample["run_id"]
+    interval = sample.get("interval_seconds", INTERVAL)
     consecutive = (
         same_run
         and prev.get("sample_error") not in {"SAMPLE_UNAVAILABLE", "SAMPLE_START_FAILED"}
         and prev.get("sampled_at") is not None
-        and 0 <= now - prev["sampled_at"] <= STALE_SECONDS
+        and 0 < now - prev["sampled_at"] <= _fresh_seconds(interval)
     )
     candidates = findings(sample)
     prev_pending = prev.get("pending") or {}
@@ -179,6 +266,8 @@ def reduce_sample(prev_state: dict | None, prev_alerts: list[dict], sample: dict
         if code == "EXECUTION_UNVERIFIED" and pending[code] < 2:
             del candidates[code]
 
+    if same_run and prev.get("sampled_at") == now:
+        return prev, alerts
     active = {a["code"]: a for a in alerts if a["state"] == "active"}
     for code, row in active.items():
         if not same_run or (
@@ -223,19 +312,43 @@ def reduce_sample(prev_state: dict | None, prev_alerts: list[dict], sample: dict
     history = sample["run_history"]
     end = history[-1].get("settled_at") if sample["status"] in TERMINAL and history else None
     waiting = (prev.get("metrics") or {}).get("observed_wait_seconds", 0)
-    if consecutive and now - prev["sampled_at"] <= 2 * INTERVAL and prev.get("status") in WAITING and sample["status"] in WAITING:
-        waiting += now - prev["sampled_at"]
+    active_seconds = (prev.get("metrics") or {}).get("observed_active_seconds", 0)
+    observation = {**sample.get("observation", {}), "interval_seconds": interval,
+                   "observer_started_at": sample.get("observer_started_at")}
+    execution = sample["execution"]["state"]
+    previous_diff = (prev.get("metrics") or {}).get("diff_signature") if same_run else None
+    diff_signature = sample.get("diff_signature")
+    changed = (not same_run or prev.get("progress_hash") != sample["progress"]
+               or (previous_diff is not None and diff_signature is not None and diff_signature != previous_diff))
+    if execution == "active":
+        observation["state"] = ("progressing" if changed and consecutive else
+                                "quiet" if consecutive else "active")
+    elif execution == "idle" and observation.get("phase") == "settled":
+        observation["state"] = "exited"
+    else:
+        owner = observation.get("owner") or {}
+        observation["state"] = "exited" if owner.get("disposition") in {"absent", "reused"} else "unknown"
+    observation["execution_verified"] = execution != "unknown"
+    if consecutive and now - prev["sampled_at"] <= 2 * interval:
+        if prev.get("status") in WAITING and sample["status"] in WAITING:
+            waiting += now - prev["sampled_at"]
+        if execution == "active" and ((prev.get("metrics") or {}).get("observation") or {}).get("state") in {
+                "active", "progressing", "quiet"}:
+            active_seconds += now - prev["sampled_at"]
     metrics = {
         "wall_seconds": max(0, (end or now) - sample["created_at"]),
-        "run_count": len(history),
-        "resume_count": sum(r["kind"] == "resume" for r in history),
-        "recheck_count": sum(r["kind"] == "recheck" for r in history),
+        **sample.get("run_counts", {"run_count": len(history),
+                                    "resume_count": sum(r["kind"] == "resume" for r in history),
+                                    "recheck_count": sum(r["kind"] == "recheck" for r in history)}),
         "extra_step_attempts": sum(max(0, s["attempts"] - 1) for s in sample["stage"].get("steps", [])),
         "kernel_execution_seconds": sample["stage"].get("elapsed_seconds"),
         "observed_wait_seconds": waiting,
+        "observed_active_seconds": active_seconds,
+        "observation": observation,
+        "diff_signature": diff_signature or previous_diff,
         "efficiency_assessment": "insufficient_baseline",
     }
-    last_progress = now if prev.get("progress_hash") != sample["progress"] else prev.get("last_progress_at")
+    last_progress = now if changed else prev.get("last_progress_at")
     new_state = {
         "revision": sample["revision"],
         "run_id": sample["run_id"],
@@ -259,23 +372,26 @@ def sync_alert_notifications(store: Store, task_id: str) -> None:
     if state is None:
         return
     muted = config.is_repo_muted(task["repo_root"])
+    observation = (state.get("metrics") or {}).get("observation") or {}
     fresh = (
         state.get("revision") == task["revision"]
         and state.get("sampled_at") is not None
-        and 0 <= time.time() - state["sampled_at"] <= STALE_SECONDS
+        and 0 <= time.time() - state["sampled_at"] <= _fresh_seconds(observation.get("interval_seconds", INTERVAL))
         and not state.get("sample_error")
     )
     changed = False
     failure_keys = {n["dedupe_key"] for n in store.list_notifications(task_id) if n["kind"] == "failure"}
+    failure = runtime_failure.latest_failure(store, task_id, run_id=state.get("run_id")) if failure_keys else None
+    if failure and f"failure:{task_id}:{failure.get('fingerprint')}" in failure_keys:
+        failure_keys.add(f"failure:{task_id}:{failure['run_id']}")
     for alert in alerts:
-        if alert["notification_state"] in ("baseline_only", "sent", "cancelled", "unsupported", "muted"):
+        if alert["notification_state"] in ("baseline_only", "sent", "unknown", "cancelled", "unsupported", "muted"):
             continue
         if alert["state"] != "active":
             alert["notification_state"] = "cancelled"
             changed = True
             continue
-        if (alert["code"] == "UNHANDLED_FAILURE" and alert["evidence"].get("reason") in {"CHECKS_FAILED", "TIMEOUT"}
-                and f"failure:{task_id}:{alert['run_id']}" in failure_keys):
+        if alert["code"] == "UNHANDLED_FAILURE" and f"failure:{task_id}:{alert['run_id']}" in failure_keys:
             alert["notification_state"] = "cancelled"
             changed = True
             continue
@@ -313,14 +429,15 @@ def sync_alert_notifications(store: Store, task_id: str) -> None:
 class Sampler:
     """One bounded read-only sampler child at a time; skips unchanged settled terminal tasks (P1-3)."""
 
-    def __init__(self, store: Store, *, clock=time.monotonic):
+    def __init__(self, store: Store, *, clock=time.monotonic, interval=None, started_at=None):
         self.store = store
         self.clock = clock
+        self.interval = sample_interval() if interval is None else interval
         self.due: dict[str, float] = {}
         self.terminal_scope: dict[str, tuple] = {}
         self.job: dict | None = None
         self.last_error: str | None = None
-        self.started_at = time.time()
+        self.started_at = time.time() if started_at is None else started_at
 
     def _close_job(self, *, kill: bool = False) -> None:
         job = self.job
@@ -357,7 +474,7 @@ class Sampler:
     def _start_next(self, now: float) -> None:
         if self.job is not None:
             return
-        tasks = [task for task in self.store.list_tasks() if task.get("origin_kind") not in {"workflow", "child_task"}]
+        tasks = [task for task in self.store.list_tasks() if task.get("origin_kind") != "workflow"]
         live = {t["id"] for t in tasks}
         self.due = {k: v for k, v in self.due.items() if k in live}
         self.terminal_scope = {k: v for k, v in self.terminal_scope.items() if k in live}
@@ -379,7 +496,7 @@ class Sampler:
         ready.sort()
 
         for _, _, tid in ready:
-            self.due[tid] = now + INTERVAL
+            self.due[tid] = now + self.interval
             output = tempfile.TemporaryFile()
             env = dict(os.environ, ATO_HOME=str(config.ato_home()), CODEX_HOME=str(config.codex_home()))
             try:
@@ -412,7 +529,7 @@ class Sampler:
             if not exited and now - job["started"] < SAMPLE_TIMEOUT:
                 return None
             tid = job["task_id"]
-            retry_delay = INTERVAL
+            retry_delay = self.interval
             try:
                 if exited:
                     if isinstance(proc, subprocess.Popen) and proc.returncode is None:
@@ -434,7 +551,9 @@ class Sampler:
                 require(isinstance(sample, dict) and sample.get("task_id") == tid, "STATE_CORRUPT")
                 task = self.store.get_task(tid)
                 require(sample["revision"] == task["revision"] and sample["run_id"] == task["active_run_id"], "BUSY")
-                sample["baseline"] = task["created_at"] < self.started_at
+                sample["baseline"] = task["updated_at"] < self.started_at
+                sample["interval_seconds"] = self.interval
+                sample["observer_started_at"] = self.started_at
                 prev_state, prev_alerts = self.store.get_watchdog(tid)
                 new_state, new_alerts = reduce_sample(prev_state, prev_alerts, sample)
                 self.store.save_watchdog(tid, new_state, new_alerts)

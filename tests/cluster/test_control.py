@@ -11,10 +11,28 @@ from ato.cluster.node import NodeService
 from ato.cluster.scheduler import Scheduler
 from ato.cluster.service import ClusterService
 from ato.cluster.store import ClusterStore
-from ato.spec import TaskError, new_id
+from ato.spec import TaskError, legacy_frozen_input, new_id
 
 
 class ControlTests(ClusterFixture, unittest.TestCase):
+    def test_undispatched_legacy_frozen_spec_launches_with_its_original_digest(self):
+        raw = self.spec()
+        del raw["worker_contract"]["timeout_seconds"]
+        frozen = self.transport.call("node-a", "validate", {"repo": "repo", "spec": legacy_frozen_input(raw)})
+        del frozen["preview"]["execution_policy"]
+        del frozen["preview"]["execution_deadline"]
+        frozen["preview"]["timeout_source"] = "default"
+        receipt = self.store.admit(self.bot.name, "submit", "pre-upgrade", {
+            "repo": "repo", "node": "node-a", "spec": raw,
+        }, frozen=frozen)
+        self.assertTrue(self.scheduler.tick())
+        result = self.call("status", {"task_id": receipt["task_id"]})["data"]
+        self.assertIsNone(result["snapshot"]["execution"]["execution_deadline"])
+        local = self.nodes["node-a"].local.get_task(receipt["local_task_id"])
+        self.assertEqual(local["spec"], frozen["document"])
+        self.assertEqual(local["spec_sha256"], frozen["spec_sha256"])
+        self.assertEqual(result["snapshot"]["execution"]["legacy_timeout_seconds"], 600)
+
     def test_two_controllers_compete_and_expired_owner_is_fenced_at_node(self):
         receipt = self.submit()
         barrier = threading.Barrier(2)

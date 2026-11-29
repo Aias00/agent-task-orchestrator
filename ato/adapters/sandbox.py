@@ -487,7 +487,8 @@ def run_sandboxed(req: WorkerRequest | ReviewRequest, argv: list[str], env: dict
         try:
             result = run_bounded_subprocess(argv, cwd=req.worktree, env=env, prompt=prompt,
                                             timeout=req.timeout_seconds, stop_check=req.stop_check,
-                                            on_child=req.on_child, **({"pipe_io": True} if linux else {}),
+                                            on_child=req.on_child, on_activity=req.on_activity,
+                                            **({"pipe_io": True} if linux else {}),
                                             **({"stdout_lines": stdout_lines, "stderr_limit": 16384}
                                                if stdout_lines is not None else {}))
         except OSError as exc:

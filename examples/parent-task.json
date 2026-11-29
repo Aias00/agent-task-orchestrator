@@ -10,7 +10,6 @@
     "agent": {
       "kind": "codex"
     },
-    "timeout_seconds": 120,
     "permissions": {
       "network_access": false,
       "writable_roots": []
@@ -45,7 +44,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -76,7 +74,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -107,7 +104,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []
@@ -142,7 +138,6 @@
         "agent": {
           "kind": "codex"
         },
-        "timeout_seconds": 900,
         "permissions": {
           "network_access": false,
           "writable_roots": []

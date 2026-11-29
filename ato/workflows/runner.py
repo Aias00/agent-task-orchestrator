@@ -46,7 +46,6 @@ def run(tasks, workflow_id, name, run_id, *, worker_runner=None, reviewer_runner
                              verification_only=name == FINAL,
                              lineage={"parent_id": workflow_id, "generation": node["generation"],
                                       "control_epoch": workflow["control_epoch"]},
-                             check_timeout_seconds=task["spec"]["worker_contract"]["timeout_seconds"],
                              external_stop_check=lambda: journal.is_stop_requested(workflow_id))
 
 

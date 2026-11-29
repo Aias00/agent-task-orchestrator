@@ -22,8 +22,6 @@ ERRORS: dict[int, dict[str, str]] = {
         "INVALID_JSON": "Invalid JSON document.",
         "UNSUPPORTED_VERSION": "Unsupported schema version.",
         "INVALID_SPEC": "Invalid task specification.",
-        "MCP_WORKER_TIMEOUT_REQUIRED": "spec.worker_contract.timeout_seconds must be explicitly set to an integer in [5, 7200].",
-        "MCP_REVIEWER_TIMEOUT_REQUIRED": "spec.reviewer.timeout_seconds must be explicitly set to an integer in [5, 3600] when reviewer is configured.",
         "INVALID_EVIDENCE": "Invalid evidence.",
         "UNSUPPORTED_CAPABILITY": "The requested capability is unavailable.",
         "INVALID_SERVER_CONFIG": "Invalid server configuration or missing token environment variable.",
@@ -113,12 +111,11 @@ SHARED_ENV_LINKS = frozenset((".venv", "venv", "node_modules"))
 SEVERITIES = ("blocker", "major", "minor", "nit")
 CATEGORIES = ("security", "correctness", "architecture", "tests", "scope", "docs")
 MAX_SPEC_BYTES = 1024 * 1024
+# Read-only compatibility for previously frozen cluster submissions.
 DEFAULT_WORKER_TIMEOUT_SECONDS = 600
-MIN_WORKER_TIMEOUT_SECONDS = 5
-MAX_WORKER_TIMEOUT_SECONDS = 7200
+EXECUTION_POLICY = {"execution_policy": "observer_only", "execution_deadline": None}
 DEFAULT_REVIEWER_TIMEOUT_SECONDS = 300
-MIN_REVIEWER_TIMEOUT_SECONDS = 5
-MAX_REVIEWER_TIMEOUT_SECONDS = 3600
+MAX_LEGACY_TIMEOUT_VALUE = 2**63 - 1  # SQLite integer storage
 
 TASK_SPEC_REQUIRED = ("schema_version", "repo", "base_ref", "worker_contract")
 PARENT_SPEC_REQUIRED = (*TASK_SPEC_REQUIRED, "children", "max_parallel")
@@ -474,7 +471,7 @@ class NormalizedSpec:
     document: dict
     canonical: bytes
     spec_sha256: str
-    timeout_source: str = "default"
+    timeout_source: str | None = None
     reviewer_timeout_source: str | None = None
     reviewer_member_timeout_sources: dict | None = None
 
@@ -483,21 +480,26 @@ class NormalizedSpec:
             "repo": self.repository.root,
             "base_commit": self.document["base_ref"],
             "spec_sha256": self.spec_sha256,
-            "timeout_seconds": self.document["worker_contract"]["timeout_seconds"],
-            "timeout_source": self.timeout_source,
+            **EXECUTION_POLICY,
+            **self.legacy_worker_timeout(),
             "commit_on_completion": self.document["worker_contract"].get("commit_on_completion", False),
         }
         if (self.document.get("reviewer") or {}).get("members"):
             preview["reviewer"] = {**self.document["reviewer"], "execution": "sequential",
-                "members": [{**m, "timeout_source": (self.reviewer_member_timeout_sources or {}).get(m["id"], "unknown")}
+                "members": [{**m, **EXECUTION_POLICY,
+                             "timeout_source": (self.reviewer_member_timeout_sources or {}).get(m["id"])}
                             for m in self.document["reviewer"]["members"]]}
             return preview
-        if self.document.get("reviewer"):
+        if (self.document.get("reviewer") or {}).get("timeout_seconds") is not None:
             preview.update(
                 reviewer_timeout_seconds=self.document["reviewer"]["timeout_seconds"],
                 reviewer_timeout_source=self.reviewer_timeout_source,
             )
         return preview
+
+    def legacy_worker_timeout(self) -> dict:
+        seconds = self.document["worker_contract"].get("timeout_seconds")
+        return {"timeout_seconds": seconds, "timeout_source": self.timeout_source}
 
 
 def _git_quick(repo: Path, *args: str) -> str:
@@ -583,9 +585,8 @@ def _normalize_worker_contract(raw: object) -> dict:
         no_progress = raw["max_no_progress_rounds"]
         require(type(no_progress) is int and 1 <= no_progress <= MAX_NO_PROGRESS_ROUNDS, "INVALID_SPEC")
         contract["max_no_progress_rounds"] = no_progress
-    timeout = raw.get("timeout_seconds", DEFAULT_WORKER_TIMEOUT_SECONDS)
-    require(type(timeout) is int and MIN_WORKER_TIMEOUT_SECONDS <= timeout <= MAX_WORKER_TIMEOUT_SECONDS, "INVALID_SPEC")
-    contract["timeout_seconds"] = timeout
+    if "timeout_seconds" in raw:
+        contract["timeout_seconds"] = legacy_timeout(raw["timeout_seconds"])
 
     acc = raw["acceptance"]
     require(isinstance(acc, list) and 1 <= len(acc) <= MAX_CRITERIA, "INVALID_SPEC")
@@ -676,8 +677,6 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
                 detail="codex_acpx requires fresh_only with the host launcher defaults.")
     rounds = raw.get("max_review_rounds", DEFAULT_MAX_REVIEW_ROUNDS)
     require(type(rounds) is int and 1 <= rounds <= MAX_REVIEW_ROUNDS, "INVALID_SPEC")
-    timeout = raw.get("timeout_seconds", DEFAULT_REVIEWER_TIMEOUT_SECONDS)
-    require(type(timeout) is int and MIN_REVIEWER_TIMEOUT_SECONDS <= timeout <= MAX_REVIEWER_TIMEOUT_SECONDS, "INVALID_SPEC")
     checklist = raw.get("checklist", [])
     require(isinstance(checklist, list) and len(checklist) <= MAX_REVIEW_CHECKLIST_ITEMS, "INVALID_SPEC")
     checklist = [_text(c, MAX_REVIEW_CHECKLIST_ITEM_LENGTH) for c in checklist]
@@ -697,7 +696,7 @@ def _normalize_reviewer(raw: object, repo: Path, base: str) -> dict | None:
         "allowed_kinds": list(allowed),
         "session_mode": session_mode,
         "max_review_rounds": rounds,
-        "timeout_seconds": timeout,
+        **({"timeout_seconds": legacy_timeout(raw["timeout_seconds"])} if "timeout_seconds" in raw else {}),
         "checklist": checklist,
         "design_docs": resolved_docs,
     }
@@ -750,26 +749,24 @@ def normalize_inline_spec(repo: str | Path, alias: str, raw: dict) -> Normalized
     return normalize_spec_document(repo, {**raw, "repo": str(repo)}, spec_directory=Path(repo))
 
 
-def require_explicit_timeouts(raw: dict) -> None:
-    """Require explicit deadlines for new MCP intents and every parent/child spec."""
-    worker = raw.get("worker_contract")
-    timeout = worker.get("timeout_seconds") if isinstance(worker, dict) else None
-    require(type(timeout) is int and MIN_WORKER_TIMEOUT_SECONDS <= timeout <= MAX_WORKER_TIMEOUT_SECONDS,
-            "MCP_WORKER_TIMEOUT_REQUIRED")
+def legacy_timeout(value, code="INVALID_SPEC") -> int:
+    require(type(value) is int and 0 <= value <= MAX_LEGACY_TIMEOUT_VALUE, code,
+            detail="Deprecated timeout_seconds must be a nonnegative 64-bit integer.")
+    return value
+
+
+def legacy_frozen_input(raw: dict) -> dict:
+    """Reproduce defaults from the former normalizer when checking an old frozen admission."""
+    worker = {"timeout_seconds": DEFAULT_WORKER_TIMEOUT_SECONDS, **raw["worker_contract"]}
     reviewer = raw.get("reviewer")
-    if isinstance(reviewer, dict) and "members" in reviewer:
-        require(isinstance(reviewer["members"], list), "INVALID_SPEC")
-        for index, member in enumerate(reviewer["members"]):
-            timeout = member.get("timeout_seconds") if isinstance(member, dict) else None
-            require(type(timeout) is int and MIN_REVIEWER_TIMEOUT_SECONDS <= timeout <= MAX_REVIEWER_TIMEOUT_SECONDS,
-                    "MCP_REVIEWER_TIMEOUT_REQUIRED",
-                    detail=(f"spec.reviewer.members[{index}].timeout_seconds must be explicitly set to an integer in "
-                            f"[{MIN_REVIEWER_TIMEOUT_SECONDS}, {MAX_REVIEWER_TIMEOUT_SECONDS}]."))
-        return
-    if reviewer is not None:
-        timeout = reviewer.get("timeout_seconds") if isinstance(reviewer, dict) else None
-        require(type(timeout) is int and MIN_REVIEWER_TIMEOUT_SECONDS <= timeout <= MAX_REVIEWER_TIMEOUT_SECONDS,
-                "MCP_REVIEWER_TIMEOUT_REQUIRED")
+    if isinstance(reviewer, dict):
+        if "members" in reviewer:
+            reviewer = {**reviewer, "members": [
+                {"timeout_seconds": DEFAULT_REVIEWER_TIMEOUT_SECONDS, **member} for member in reviewer["members"]
+            ]}
+        else:
+            reviewer = {"timeout_seconds": DEFAULT_REVIEWER_TIMEOUT_SECONDS, **reviewer}
+    return {**raw, "worker_contract": worker, "reviewer": reviewer}
 
 
 def normalize_spec_document(repo: str | Path, raw: dict, *, spec_directory: Path) -> NormalizedSpec:
@@ -812,10 +809,8 @@ def normalize_spec_document(repo: str | Path, raw: dict, *, spec_directory: Path
     require(len(canonical) <= MAX_SPEC_BYTES, "INVALID_SPEC")
     return NormalizedSpec(
         repository=repository, document=doc, canonical=canonical, spec_sha256=sha256_bytes(canonical),
-        timeout_source="spec" if "timeout_seconds" in raw["worker_contract"] else "default",
-        reviewer_member_timeout_sources={m["id"]: "spec" if "timeout_seconds" in m else "default"
-                                         for m in (raw.get("reviewer") or {}).get("members", [])} or None,
-        reviewer_timeout_source=(
-            "spec" if "timeout_seconds" in raw["reviewer"] else "default"
-        ) if doc["reviewer"] is not None else None,
+        timeout_source="spec" if "timeout_seconds" in raw["worker_contract"] else None,
+        reviewer_member_timeout_sources={m["id"]: "spec" for m in (doc["reviewer"] or {}).get("members", [])
+                                         if "timeout_seconds" in m} or None,
+        reviewer_timeout_source="spec" if "timeout_seconds" in (doc["reviewer"] or {}) else None,
     )

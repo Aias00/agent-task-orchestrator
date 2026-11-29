@@ -122,7 +122,7 @@ def build_review_prompt(task: dict, spec: dict, *, round_num: int, previous_find
 def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
                     resume_session_id: str | None = None,
                     previous_findings: list[dict] | None = None,
-                    stop_check=None, on_child: object = None, runner_override=None,
+                    stop_check=None, on_child: object = None, on_activity=None, runner_override=None,
                     max_format_retries: int = 2, store: Store | None = None,
                     member_id: str = "", product_id: str | None = None,
                     cross_review: bool = False, review_phase: str = "initial",
@@ -136,7 +136,7 @@ def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
         try:
             return run_panel(task, spec, run_id, round_num=round_num, store=store, product_id=product_id,
                              previous_findings=previous_findings, stop_check=stop_check,
-                             on_child=on_child, runner_override=runner_override)
+                             on_child=on_child, on_activity=on_activity, runner_override=runner_override)
         except TaskError as exc:
             return ReviewResult(False, exc.code)
 
@@ -170,8 +170,7 @@ def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
         effort=agent.get("effort"),
         session_mode=reviewer_cfg.get("session_mode", "fresh_only"),
         resume_session_id=resume_session_id if reviewer_cfg.get("session_mode", "fresh_only") != "fresh_only" else None,
-        timeout_seconds=reviewer_cfg.get("timeout_seconds", 300),
-        stop_check=stop_check, on_child=on_child,
+        stop_check=stop_check, on_child=on_child, on_activity=on_activity,
         store=store, run_id=run_id, round_num=round_num, member_id=member_id, review_phase=review_phase,
         assessments_required=True,
     )

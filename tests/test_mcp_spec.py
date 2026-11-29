@@ -9,16 +9,14 @@ from unittest.mock import patch
 from ato.server.http import openapi
 from ato.server.service import MCP_OPERATIONS, OPERATIONS, Service
 from ato.spec import (
-    DEFAULT_REVIEWER_TIMEOUT_SECONDS, DEFAULT_WORKER_TIMEOUT_SECONDS,
-    MAX_REVIEWER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
-    MIN_REVIEWER_TIMEOUT_SECONDS, MIN_WORKER_TIMEOUT_SECONDS,
+    MAX_LEGACY_TIMEOUT_VALUE,
     REVIEWER_KINDS, SHARED_ENV_LINKS, WORKER_KINDS, WORKER_SANDBOXES,
 )
 from server_fixtures import BOT_TOKEN, ServerFixture
 
 
 class SchemaTests(unittest.TestCase):
-    def test_complete_nested_schema_and_rest_defaults_are_distinct(self):
+    def test_complete_nested_schema_and_legacy_metadata(self):
         for operation in ("validate", "submit"):
             shape = MCP_OPERATIONS[operation][1]["properties"]["spec"]["oneOf"][0]
             self.assertEqual(set(shape["required"]), {"schema_version", "repo", "base_ref", "worker_contract"})
@@ -28,7 +26,7 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(props["schema_version"]["const"], 1)
             self.assertIsNone(re.fullmatch(props["repo"]["pattern"], "/tmp/repo"))
             worker = props["worker_contract"]
-            self.assertEqual(set(worker["required"]), {"objective", "scope", "authorization", "acceptance", "timeout_seconds"})
+            self.assertEqual(set(worker["required"]), {"objective", "scope", "authorization", "acceptance"})
             self.assertFalse(worker["additionalProperties"])
             fields = worker["properties"]
             self.assertEqual(set(fields), {"objective", "scope", "authorization", "acceptance", "agent", "model",
@@ -49,23 +47,23 @@ class SchemaTests(unittest.TestCase):
             checks = acceptance["items"]["properties"]["checks"]["anyOf"][0]
             self.assertEqual((checks["maxItems"], checks["items"]["maxItems"]), (32, 128))
             reviewer = props["reviewer"]["oneOf"][0]
-            self.assertEqual(set(reviewer["required"]), {"agent", "timeout_seconds"})
+            self.assertEqual(set(reviewer["required"]), {"agent"})
             self.assertIn("null", reviewer["type"])
             self.assertEqual(reviewer["properties"]["agent"]["properties"]["kind"]["enum"], list(REVIEWER_KINDS))
             self.assertEqual(props["worktree"]["properties"]["shared_env_links"]["items"]["enum"], sorted(SHARED_ENV_LINKS))
             self.assertEqual(set(props["guardrails"]["properties"]), {"protected_paths", "forbid_delete_paths"})
-            for name, minimum, maximum, default in (
-                    ("worker_contract", MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS, DEFAULT_WORKER_TIMEOUT_SECONDS),
-                    ("reviewer", MIN_REVIEWER_TIMEOUT_SECONDS, MAX_REVIEWER_TIMEOUT_SECONDS, DEFAULT_REVIEWER_TIMEOUT_SECONDS)):
+            for name in ("worker_contract", "reviewer"):
                 branch = props[name]["oneOf"][0] if name == "reviewer" else props[name]
                 timeout = branch["properties"]["timeout_seconds"]
-                self.assertEqual((timeout["type"], timeout["minimum"], timeout["maximum"]), ("integer", minimum, maximum))
+                self.assertEqual((timeout["type"], timeout["minimum"], timeout["maximum"]),
+                                 ("integer", 0, MAX_LEGACY_TIMEOUT_VALUE))
+                self.assertTrue(timeout["deprecated"])
                 self.assertNotIn("default", timeout)
                 rest = OPERATIONS[operation][1]["properties"]["spec"]["properties"][name]
                 if name == "reviewer":
                     rest = rest["oneOf"][0]
                 self.assertNotIn("timeout_seconds", rest["required"])
-                self.assertEqual(rest["properties"]["timeout_seconds"]["default"], default)
+                self.assertEqual(rest["properties"]["timeout_seconds"], timeout)
         rest_body = openapi()["paths"]["/api/v1/tasks"]["post"]["requestBody"]["content"]["application/json"]["schema"]
         self.assertNotIn("timeout_seconds", rest_body["properties"]["spec"]["properties"]["worker_contract"]["required"])
         self.assertNotIn("timeout_seconds", MCP_OPERATIONS["resume"][1]["required"])
@@ -82,48 +80,40 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
         raw["reviewer"] = {"agent": {"kind": "codex"}}
         return {"repo": "demo", "spec": raw, "request_id": key}
 
-    def test_invalid_timeouts_fail_before_normalization_journal_admission_or_spawn(self):
-        missing = object()
+    def test_invalid_legacy_values_never_reserve_or_spawn(self):
         before = self.journal_rows()
         tasks = self.store.list_tasks()
         worktrees = list((self.root / "ato").rglob("worktrees/*"))
-        for field, code, maximum in (
-                ("worker_contract", "MCP_WORKER_TIMEOUT_REQUIRED", MAX_WORKER_TIMEOUT_SECONDS),
-                ("reviewer", "MCP_REVIEWER_TIMEOUT_REQUIRED", MAX_REVIEWER_TIMEOUT_SECONDS)):
-            for value in (missing, None, False, True, 0, 4, maximum + 1, "120", 120.0, [], {}, BOT_TOKEN):
+        for field in ("worker_contract", "reviewer"):
+            for value in (None, False, True, -1, MAX_LEGACY_TIMEOUT_VALUE + 1, "120", 120.0, [], {}, BOT_TOKEN):
                 raw = self.spec()
                 if field == "reviewer":
                     raw[field] = {"agent": {"kind": "codex"}}
-                raw[field].pop("timeout_seconds", None)
-                if value is not missing:
-                    raw[field]["timeout_seconds"] = value
+                raw[field]["timeout_seconds"] = value
                 for operation in ("validate", "submit"):
                     args = {"repo": "demo", "spec": raw}
                     if operation == "submit":
                         args["request_id"] = "not-consumed"
-                    with self.subTest(field=field, value=value, operation=operation), \
-                         patch("ato.server.service.normalize_inline_spec") as normalize, \
-                         patch("ato.executor.submit_normalized") as submit:
+                    with self.subTest(field=field, value=value, operation=operation):
                         result = self.call(operation, args, origin="mcp")
-                        self.assertFalse(result["ok"], result)
-                        self.assertEqual(result["error"]["code"], code)
-                        self.assertIn("spec." + field + ".timeout_seconds", result["error"]["message"])
+                        self.assertEqual(result["error"]["code"], "INVALID_SPEC")
                         self.assertNotIn(BOT_TOKEN, json.dumps(result))
-                        normalize.assert_not_called()
-                        submit.assert_not_called()
         self.assertEqual(self.journal_rows(), before)
         self.assertEqual(self.store.list_tasks(), tasks)
         self.assertEqual(list((self.root / "ato").rglob("worktrees/*")), worktrees)
         self.spawn.assert_not_called()
-        result = self.call("submit", {"repo": "demo", "spec": self.spec(), "request_id": "not-consumed"}, origin="mcp")
+        result = self.call("submit", self.legacy_args("not-consumed"), origin="mcp")
         self.assertTrue(result["ok"], result)
+        self.assertEqual(result["data"]["execution"]["execution_policy"], "observer_only")
+        self.assertIsNone(result["data"]["execution"]["execution_deadline"])
+        self.assertNotIn("timeout_seconds", self.store.get_task(result["data"]["task_id"])["spec"]["worker_contract"])
         self.assertEqual(len(self.journal_rows()), 1)
         self.spawn.assert_called_once()
 
     def test_validate_effective_settings_boundaries_optional_reviewer_and_no_effect(self):
-        for seconds in (MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS):
-            for reviewer in (None, {"agent": {"kind": "codex"}, "timeout_seconds": MIN_REVIEWER_TIMEOUT_SECONDS},
-                             {"agent": {"kind": "codex_acpx"}, "timeout_seconds": MAX_REVIEWER_TIMEOUT_SECONDS}):
+        for seconds in (0, 7201, 86400):
+            for reviewer in (None, {"agent": {"kind": "codex"}, "timeout_seconds": 0},
+                             {"agent": {"kind": "codex_acpx"}, "timeout_seconds": 86400}):
                 raw = self.spec()
                 raw["worker_contract"].update(timeout_seconds=seconds, agent={"kind": "pi"}, sandbox="read-only")
                 raw["reviewer"] = reviewer
@@ -133,6 +123,7 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
                 data = result["data"]
                 self.assertEqual((data["worker_kind"], data["sandbox"], data["timeout_seconds"], data["timeout_source"]),
                                  ("pi", "read-only", seconds, "spec"))
+                self.assertIsNone(data["execution_deadline"])
                 if reviewer:
                     self.assertEqual(data["reviewer_timeout_seconds"], reviewer["timeout_seconds"])
                     self.assertEqual(data["reviewer_timeout_source"], "spec")
@@ -196,19 +187,18 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
         self.assertEqual(result["error"]["code"], "UNSUPPORTED_CAPABILITY")
         self.spawn.assert_not_called()
 
-    def test_rest_defaults_and_legacy_completed_replay_collision_reauthorization(self):
+    def test_completed_replay_collision_reauthorization(self):
         args = self.legacy_args("legacy-complete")
         preview = self.call("validate", {k: v for k, v in args.items() if k != "request_id"})
         self.assertTrue(preview["ok"], preview)
-        self.assertEqual((preview["data"]["timeout_seconds"], preview["data"]["timeout_source"]), (600, "default"))
-        self.assertEqual((preview["data"]["reviewer_timeout_seconds"], preview["data"]["reviewer_timeout_source"]), (300, "default"))
+        self.assertIsNone(preview["data"]["timeout_seconds"])
+        self.assertNotIn("reviewer_timeout_seconds", preview["data"])
         first = self.call("submit", args)
         self.assertTrue(first["ok"], first)
         task = self.store.get_task(first["data"]["task_id"])
         rows = self.journal_rows()
         self.service = Service(self.cfg, self.db)
-        with patch("ato.server.service.require_mcp_timeouts", side_effect=AssertionError("Must replay before new policy")), \
-             patch("ato.server.service.normalize_inline_spec", side_effect=AssertionError("Must not resolve HEAD")):
+        with patch("ato.server.service.normalize_inline_spec", side_effect=AssertionError("Must not resolve HEAD")):
             self.assertEqual(self.call("submit", args, origin="mcp"), first)
             changed = deepcopy(args)
             changed["spec"]["worker_contract"]["timeout_seconds"] = 600
@@ -220,8 +210,6 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
         self.assertEqual(Service(cfg, self.db).call(restricted, "submit", args, origin="mcp")["error"]["code"], "NOT_FOUND")
         rebound = replace(self.cfg, repositories={**self.cfg.repositories, "demo": self.cfg.repositories["other"]})
         self.assertEqual(Service(rebound, self.db).call(self.bot, "submit", args, origin="mcp")["error"]["code"], "IDEMPOTENCY_CONFLICT")
-        self.assertEqual(self.call("submit", {**args, "request_id": "brand-new"}, origin="mcp")["error"]["code"],
-                         "MCP_WORKER_TIMEOUT_REQUIRED")
         self.assertEqual(self.journal_rows(), rows)
         self.spawn.assert_called_once()
 
@@ -235,7 +223,7 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
         self.assertNotIn("private upstream secret", json.dumps(first))
         rows = self.journal_rows()
         self.service = Service(self.cfg, self.db)
-        with patch("ato.server.service.require_mcp_timeouts", side_effect=AssertionError("No new validation on unresolved")):
+        with patch("ato.server.service.normalize_inline_spec", side_effect=AssertionError("No new validation on unresolved")):
             self.assertEqual(self.call("submit", args, origin="mcp"), first)
             changed = deepcopy(args)
             changed["spec"]["worker_contract"]["timeout_seconds"] = 600
@@ -260,6 +248,7 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
             resumed = self.call("resume", resume_args, origin="mcp")
             self.assertTrue(resumed["ok"], resumed)
             execution = resumed["data"]["execution"]
+            self.assertIsNone(execution["execution_deadline"])
             self.assertEqual(execution["timeout_seconds"], override if override is not None else 120)
             self.assertEqual(execution["timeout_source"], "resume_override" if override is not None else "spec")
             self.assertEqual(self.store.get_task(task_id)["spec"], frozen)

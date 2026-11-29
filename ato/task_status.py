@@ -151,10 +151,10 @@ def explain(view, *, source, at=None, current_execution=True):
         category = "executable"
     elif code in {"UNSUPPORTED_CAPABILITY", "SANDBOX_UNAVAILABLE"}:
         category = "capability"
+    elif code in OFFLINE_CODES | NODE_OBSERVATION_ERRORS:
+        category = "connectivity"
     elif code == "TIMEOUT" or code.endswith("_TIMEOUT"):
         category = "timeout"
-    elif code in OFFLINE_CODES:
-        category = "connectivity"
     elif code in {"PROCESS_ERROR", "WORKER_FAILED", "LAUNCH_FAILED"}:
         category = "process"
     if category in {"authentication", "executable", "capability"}:

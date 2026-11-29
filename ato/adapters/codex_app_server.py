@@ -66,8 +66,8 @@ def _identifier(value):
 
 
 class Session:
-    def __init__(self, proc, req, deadline):
-        self.proc, self.req, self.deadline = proc, req, deadline
+    def __init__(self, proc, req):
+        self.proc, self.req = proc, req
         self.selector = selectors.DefaultSelector()
         self.lines = BoundedLines(self.receive, MAX_LINE)
         self.seq = 0
@@ -130,6 +130,8 @@ class Session:
             return
         if self.turn is None:
             self.turn = turn_id
+        if self.req.on_activity:
+            self.req.on_activity()
         if method == "turn/completed" and turn.get("status") in {"completed", "failed", "interrupted"}:
             self.terminal = turn
         elif method == "item/completed":
@@ -152,10 +154,14 @@ class Session:
                     self.usage_total = total
                     self.record_usage()
 
-    def pump(self, deadline):
-        if time.monotonic() >= deadline:
-            raise RpcDeadline
-        for key, _ in self.selector.select(min(0.1, max(0, deadline - time.monotonic()))):
+    def pump(self, deadline=None):
+        wait = 0.1
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RpcDeadline
+            wait = min(wait, remaining)
+        for key, _ in self.selector.select(wait):
             try:
                 if key.fileobj is self.proc.stdin:
                     written = os.write(self.proc.stdin.fileno(), self.outgoing[:65536])
@@ -174,11 +180,9 @@ class Session:
         if self.stop_at is None:
             if self.req.stop_check and self.req.stop_check():
                 self.stop_at = time.monotonic()
-            elif time.monotonic() >= self.deadline:
-                self.stop_at = time.monotonic()
         return self.stop_at is not None
 
-    def rpc(self, method, params, deadline, *, stopping=False):
+    def rpc(self, method, params, deadline=None, *, stopping=False):
         if not stopping and self.stop_due():
             raise Halted
         self.seq += 1
@@ -188,6 +192,9 @@ class Session:
             if method == "turn/start":
                 self.submitted = True
             while self.response is None:
+                # A correlated terminal notification can settle a turn whose start reply was delayed.
+                if method == "turn/start" and self.terminal:
+                    return {"turn": {"id": self.turn}}
                 if not stopping and self.stop_due():
                     raise Halted
                 if self.terminal and method == "turn/steer":
@@ -205,7 +212,7 @@ class Session:
             self.waiting, self.response = None, None
 
     def initialize(self):
-        startup = min(self.deadline, time.monotonic() + STARTUP_SECONDS)
+        startup = time.monotonic() + STARTUP_SECONDS
         initialized = self.rpc("initialize", {"clientInfo": {"name": "ato", "version": __version__}}, startup)
         if not all(isinstance(initialized.get(key), str) and initialized[key]
                    for key in ("codexHome", "platformFamily", "platformOs", "userAgent")):
@@ -241,7 +248,7 @@ class Session:
         try:
             reply = self.rpc("turn/start", {"threadId": self.thread, "input": _text(self.req.prompt),
                              "outputSchema": WORKER_RESULT_SCHEMA, "approvalPolicy": "never",
-                             "sandboxPolicy": self.sandbox}, self.deadline)
+                             "sandboxPolicy": self.sandbox})
             turn = reply.get("turn")
             if not isinstance(turn, dict) or not _identifier(turn.get("id")) or self.turn not in (None, turn["id"]):
                 raise Unavailable
@@ -249,14 +256,12 @@ class Session:
             self.event("native_turn_started", {})
             while self.terminal is None and not self.stop_due():
                 # Read available terminal notifications before considering another input.
-                self.pump(self.deadline)
+                self.pump()
                 if self.terminal is None and not self.stop_due() and not self.steering_paused and self.req.live_input:
                     self.steer()
         except Halted:
             if not self.submitted:
                 raise
-        except RpcDeadline:
-            self.stop_due()
         except RpcError as exc:
             if exc.code == -32601 and self.turn is None:
                 self.submitted = False
@@ -279,7 +284,7 @@ class Session:
             result = self.rpc("turn/steer", {"threadId": self.thread, "expectedTurnId": self.turn,
                               "clientUserMessageId": record["input_id"],
                               "input": _text(task_material.prompt_section([record]))},
-                              min(self.deadline, time.monotonic() + 5))
+                              time.monotonic() + 5)
         except RpcError as exc:
             if (exc.code == -32601 or
                     isinstance(exc.data, dict) and "activeTurnNotSteerable" in exc.data):
@@ -340,8 +345,7 @@ class Session:
     def result(self):
         phase = self.terminal["status"]
         if phase == "interrupted" and self.stop_at is not None:
-            stopped = self.req.stop_check and self.req.stop_check()
-            return WorkerResult("blocked", "Codex returned an interrupted turn.", blocker="STOPPED" if stopped else "TIMEOUT",
+            return WorkerResult("blocked", "Codex returned an interrupted turn.", blocker="STOPPED",
                                 metadata={"reported_result": True})
         if phase != "completed":
             failure = self.failure(terminal=True)
@@ -379,7 +383,7 @@ def run_worker(req):
                           "provider_error" if transient else "protocol", "pre_execution", "none", "none", "ato")
         return WorkerResult("failed", "Codex app-server could not be launched.", blocker=failure.code,
                             metadata={"failure": failure})
-    session = Session(child, req, time.monotonic() + req.timeout_seconds)
+    session = Session(child, req)
     try:
         birth = process.identity(child.pid)
         if req.on_child:
