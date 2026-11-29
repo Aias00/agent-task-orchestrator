@@ -18,7 +18,9 @@ from ato.server.config import ServerConfig
 from ato.server import entrypoints
 from ato.cluster import entrypoints as cluster_entrypoints
 from ato.spec import TaskError
+from ato.workflows.engine import Engine
 from server_fixtures import BOT_TOKEN, ServerFixture
+from test_workflows import specification
 
 
 class ProjectionTests(ServerFixture, unittest.TestCase):
@@ -33,16 +35,30 @@ class ProjectionTests(ServerFixture, unittest.TestCase):
                 self.store.update_task(task["id"], status="completed", reason="CHECKS_FAILED" if legacy else None)
                 current = self.store.get_task(task["id"])
                 common = {"task_id": task["id"], "status": "blocked" if legacy else "completed",
-                          "reason": current["reason"], "updated_at": current["updated_at"]}
+                          "reason": current["reason"], "updated_at": current["updated_at"],
+                          "role": "standalone", "backend": "local", "parent_task_id": None, "execution_node_id": None}
                 self.assertEqual(self.local("list", "--repo", str(self.repos["demo"])),
                                  {"tasks": [{**common, "repo": str(self.repos["demo"]),
-                                             **({"legacy_advisory_completion": True} if legacy else {})}]})
-                self.assertEqual(self.call("list")["data"], {"tasks": [{**common, "repo": "demo"}]})
-        # Row projection must remain downstream of workflow ownership filtering.
-        with patch("ato.workflows.store.membership", return_value={"owner": "another-controller"}):
-            self.assertEqual(self.call("list")["data"], {"tasks": []})
-            self.assertEqual(self.call("list", principal=self.human)["data"]["tasks"],
-                             [{**common, "repo": "demo"}])
+                                             **({"legacy_advisory_completion": True} if legacy else {})}],
+                                  "next_cursor": None})
+                self.assertEqual(self.call("list")["data"], {"tasks": [{**common, "repo": "demo"}],
+                                                             "next_cursor": None})
+
+    def test_task_list_applies_parent_ownership_to_materialized_children(self):
+        standalone = self.task()
+        engine = Engine(self.store)
+        repo = self.repos["demo"]
+        parent_id = engine.submit(repo, specification(repo), key="ownership", owner="another-controller")["task_id"]
+        with patch.object(engine.backend, "launch"):
+            child_id = engine.tick(parent_id)["nodes"]["a"]["task_id"]
+        self.assertEqual(self.store.get_task(child_id)["origin_kind"], "child_task")
+        self.assertEqual([row["task_id"] for row in self.call("list")["data"]["tasks"]], [standalone["id"]])
+        self.assertEqual(self.call("list", {"parent_task_id": parent_id})["error"]["code"], "NOT_FOUND")
+        visible = {row["task_id"]: row for row in self.call("list", principal=self.human)["data"]["tasks"]}
+        self.assertEqual(visible[parent_id]["role"], "parent")
+        self.assertEqual({key: visible[child_id][key] for key in
+                          ("role", "backend", "parent_task_id", "execution_node_id")},
+                         {"role": "child", "backend": "local", "parent_task_id": parent_id, "execution_node_id": "local"})
 
     def test_diff_retains_cli_status_and_same_metadata_without_extra_server_fields(self):
         task = self.task()
@@ -70,13 +86,15 @@ class ProjectionTests(ServerFixture, unittest.TestCase):
                     "created_at": row["created_at"]}
         local = self.local("inbox")
         self.assertEqual(local["count"], 3)
+        self.assertIsNone(local["next_cursor"])
         self.assertCountEqual(local["requests"], [expected(q) for q in questions])
         self.assertEqual(self.call("inbox", {"task_id": own["id"]})["data"],
-                         {"requests": [expected(questions[0])], "count": 1})
+                         {"requests": [expected(questions[0])], "count": 1, "next_cursor": None})
         with patch("ato.server.service.inbox_row", side_effect=AssertionError("Unauthorized projection")):
             self.assertEqual(self.call("inbox", {"task_id": denied["id"]})["error"]["code"], "NOT_FOUND")
         self.store.answer_question(questions[0]["id"], "Yes")
-        self.assertEqual(self.call("inbox", {"task_id": own["id"]})["data"], {"requests": [], "count": 0})
+        self.assertEqual(self.call("inbox", {"task_id": own["id"]})["data"],
+                         {"requests": [], "count": 0, "next_cursor": None})
 
     def test_server_config_rejects_bad_boundaries_and_duplicate_tokens(self):
         for change in ({"allowed_hosts": []}, {"allowed_hosts": ["UPPER"]},

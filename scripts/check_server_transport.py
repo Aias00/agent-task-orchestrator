@@ -203,8 +203,8 @@ async def check_stdio(config_file, task_id):
                 async with ClientSession(*streams, read_timeout_seconds=10) as session:
                     assert (await session.initialize()).server_info.name == "ato"
                     names = {tool.name for tool in (await session.list_tools()).tools}
-                    assert names == {"ato_repositories", "ato_list", "ato_status", "ato_diff", "ato_trace", "ato_reviews", "ato_inbox",
-                                     "ato_workflow_list", "ato_workflow_status", "ato_workflow_evidence"}
+                    assert names == {"ato_repositories", "ato_list", "ato_status", "ato_diff", "ato_trace",
+                                     "ato_reviews", "ato_inbox", "ato_evidence"}
                     tool_result(await session.call_tool("ato_repositories", {}))
                     tool_result(await session.call_tool("ato_status", {"task_id": task_id}))
                     tool_result(await session.call_tool("ato_trace", {"task_id": task_id}))

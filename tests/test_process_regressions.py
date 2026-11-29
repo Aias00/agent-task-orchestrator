@@ -248,6 +248,60 @@ executor.execute_run(Store(Path(db)),task_id,run_id,worker_runner=worker,reviewe
         self.assertEqual(store.get_task(task["id"])["reason"], "CLEANUP_BLOCKED")
         self.assertEqual(store.get_run(rid)["child_pid"], 11)
 
+    def test_stop_pid_group_fails_closed_without_process_evidence(self):
+        for disposition, members in (("unknown", {}), ("absent", None), ("live", None)):
+            with (self.subTest(disposition=disposition, members=members),
+                  patch.object(process, "disposition", return_value=disposition),
+                  patch.object(process, "group_members", return_value=members),
+                  patch.object(process.os, "killpg") as signal_group):
+                self.assertFalse(process.stop_pid_group(100, "leader"))
+                signal_group.assert_not_called()
+
+    def test_stop_pid_group_kills_survivors_after_leader_exit(self):
+        for initially_alive in (True, False):
+            alive = initially_alive
+            members = {101: "child"}
+
+            def signal_group(pid, sig):
+                nonlocal alive
+                self.assertEqual(pid, 100)
+                if sig == signal.SIGTERM:
+                    alive = False
+                elif sig == signal.SIGKILL:
+                    members.clear()
+
+            with (self.subTest(initially_alive=initially_alive),
+                  patch.object(process, "disposition", side_effect=lambda *_: "live" if alive else "absent"),
+                  patch.object(process, "group_members", side_effect=lambda _: dict(members)),
+                  patch.object(process.os, "killpg", side_effect=signal_group) as killpg):
+                self.assertTrue(process.stop_pid_group(100, "leader", grace_seconds=0))
+                self.assertEqual([entry.args[1] for entry in killpg.call_args_list], [signal.SIGTERM, signal.SIGKILL])
+
+    def test_mixed_panel_stops_live_executor_after_closed_acpx_member(self):
+        repo = init_repo(self.root / "repo")
+        sp = make_spec(repo, self.root / "spec.json", reviewer={"members": [
+            {"id": "acp", "agent": {"kind": "codex_acpx"}}, {"id": "cli", "agent": {"kind": "codex"}},
+        ]})
+        store = Store()
+        with patch.object(executor, "_spawn_background_run"):
+            task_id = executor.submit(store, repo, sp)["task_id"]
+        task = store.get_task(task_id)
+        run_id = task["active_run_id"]
+        store.mark_run_running(task_id, run_id, 100, "executor")
+        with store.tx() as con:
+            con.execute("""INSERT INTO acpx_reviews(request_id, task_id, run_id, round, bridge_json,
+                           member_id, receipt_json, cleanup, bridge_closed)
+                           VALUES ('finished', ?, ?, 1, '{}', 'acp', '{"delivery":"finished"}', 'verified_gone', 1)""",
+                        (task_id, run_id))
+        with (patch.object(process, "disposition", return_value="live"),
+              patch.object(process, "stop_pid_group", return_value=True) as stop,
+              patch.object(executor, "_stop_acpx_review") as stop_acp):
+            result = executor.request_stop(store, task_id)
+        stop.assert_called_once_with(100, "executor")
+        stop_acp.assert_not_called()
+        self.assertEqual((result["status"], result["reason"]), ("stopped", "STOPPED"))
+        self.assertEqual(store.get_run(run_id)["phase"], "settled")
+
 
 if __name__ == "__main__":
     unittest.main()

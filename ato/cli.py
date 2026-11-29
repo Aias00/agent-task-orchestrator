@@ -197,6 +197,13 @@ def _task_args(args, operation, *, exclude=()):
     return validate_arguments(operation, params)
 
 
+def _standalone_acceptance_note(args):
+    require(not any(hasattr(args, key) for key in ("product_id", "run_id", "generation", "input_sha256")), "USAGE")
+    if getattr(args, "evidence", None):
+        return read_regular_file(args.evidence, code="INVALID_EVIDENCE")[1]
+    return None
+
+
 def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_runner=None):
     if args.operation in {"cluster", "node"}:
         from ato.cluster.entrypoints import run
@@ -204,8 +211,9 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
     if args.operation in {"serve", "mcp"}:
         from ato.server.entrypoints import run
         return run(args)
-    st = store if store is not None else Store()
     op = args.operation
+    timeout = _parse_timeout_seconds(args.timeout_seconds) if op == "resume" and hasattr(args, "timeout_seconds") else None
+    st = store if store is not None else Store()
     sub = getattr(args, "subcommand", None)
     if op == "run" or (op == "project" and sub == "validate"):
         path, content = read_regular_file(args.spec, code="INVALID_SPEC")
@@ -270,6 +278,8 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             require(op != "agent" and operation in supported and not getattr(args, "foreground", False),
                     "TASK_CONTROL_UNSUPPORTED", parent["id"])
             params = vars(args).copy()
+            if op == "resume" and timeout is not None:
+                params["timeout_seconds"] = timeout
             if operation == "accept" and "evidence" in params:
                 try:
                     params["evidence"] = read_regular_file(params["evidence"], code="INVALID_EVIDENCE")[1].decode()
@@ -287,16 +297,33 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         require(st.get_task(args.task_id)["origin_kind"] not in {"workflow", "child_task"}, "LEGACY_TASK_STATE")
 
     if op in {"stop", "resume", "answer", "accept"} and getattr(args, "request_id", None):
-        if op == "resume" and hasattr(args, "timeout_seconds"):
-            _parse_timeout_seconds(args.timeout_seconds)
+        note = None
+
+        def prepare():
+            nonlocal note
+            if op == "resume":
+                executor.validate_resume(st, args.task_id, timeout)
+            elif op == "stop":
+                st.get_task(args.task_id)
+            elif op == "accept":
+                note = _standalone_acceptance_note(args)
+                product.validate_acceptance(st.get_task(args.task_id), note)
+            else:
+                st.validate_answer(args.question_id, args.task_id, args.answer)
 
         def effect():
-            nested = argparse.Namespace(**{k: v for k, v in vars(args).items() if k != "request_id"})
-            return result_envelope(data=dispatch(nested, store=st, worker_runner=worker_runner,
-                                                 reviewer_runner=reviewer_runner))
+            if op == "accept":
+                inbox.record_acceptance(st, args.task_id, note_bytes=note)
+                data = executor.task_status_view(st, args.task_id)
+            else:
+                nested = argparse.Namespace(**{k: v for k, v in vars(args).items() if k != "request_id"})
+                data = dispatch(nested, store=st, worker_runner=worker_runner, reviewer_runner=reviewer_runner)
+            st.append_event(args.task_id, "transport_operation",
+                            {"origin": "cli", "principal": "@local", "operation": op})
+            return result_envelope(data=data)
 
         request = {k: v for k, v in vars(args).items() if k not in {"operation", "request_id"}}
-        return _journal(st).perform("@local", args.request_id, op, request, args.task_id, effect)["data"]
+        return _journal(st).perform("@local", args.request_id, op, request, args.task_id, effect, prepare=prepare)["data"]
 
     if op == "status":
         return {"role": "standalone", "backend": "local", "parent_task_id": None, "execution_node_id": None,
@@ -306,7 +333,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
     if op == "resume":
         return executor.resume(
             st, args.task_id, foreground=getattr(args, "foreground", False),
-            timeout_seconds=_parse_timeout_seconds(args.timeout_seconds) if hasattr(args, "timeout_seconds") else None,
+            timeout_seconds=timeout,
             worker_runner=worker_runner, reviewer_runner=reviewer_runner,
         )
     if op == "inbox":
@@ -331,9 +358,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
     if op == "resolve":
         raise TaskError("TASK_CONTROL_UNSUPPORTED", args.task_id)
     if op == "accept":
-        require(not any(hasattr(args, key) for key in ("product_id", "run_id", "generation", "input_sha256")), "USAGE")
-        note = read_regular_file(args.evidence, code="INVALID_EVIDENCE")[1] if getattr(args, "evidence", None) else None
-        inbox.record_acceptance(st, args.task_id, note_bytes=note)
+        inbox.record_acceptance(st, args.task_id, note_bytes=_standalone_acceptance_note(args))
         return executor.task_status_view(st, args.task_id)
 
     if op == "project":

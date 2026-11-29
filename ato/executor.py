@@ -94,16 +94,33 @@ def _guardrail_diff(task: dict, spec: dict) -> tuple[dict, list]:
 
 
 def _check_product(store: Store, task: dict, spec: dict, run_id: str, diff: dict, *,
-                   attempt: int, stop_check, on_child, **check_options) -> tuple[list[dict], bool, dict]:
+                   attempt: int, stop_check, on_child, **check_options) -> tuple[list[dict], bool, dict, str | None]:
     bound_product = product.product_id(task)
     rows, passed = product.run_checks(task, spec, stop_check=stop_check, on_child=on_child,
                                       initial_product_id=bound_product, **check_options)
     if stop_check():
         raise TaskError("STOPPED", task["id"])
     snapshot_id = product.product_id(task)
+    snapshot_error = None
+    if snapshot_id != bound_product:
+        diff, violations = _guardrail_diff(task, spec)
+        if violations:
+            store.append_event(task["id"], "guardrail_violation", {"attempt": attempt, "violations": violations},
+                               run_id=run_id)
+            snapshot_error = "GUARDRAIL_VIOLATION"
+        else:
+            snapshot_error = "PRODUCT_CHANGED"
+    elif any(row["product_id"] != bound_product for row in rows):
+        snapshot_error = "PRODUCT_CHANGED"
+    passed = passed and snapshot_error is None
     store.save_checks(task["id"], run_id, rows, attempt=attempt, passed=passed, base_commit=task["base_commit"])
-    return rows, passed, product.build_product(task, rows, diff_data=diff if snapshot_id == bound_product else None,
-                                                snapshot_id=snapshot_id)
+    return rows, passed, product.build_product(task, rows, diff_data=diff, snapshot_id=snapshot_id), snapshot_error
+
+
+def _changed_check_next_step(task_id: str, reason: str) -> str:
+    if reason == "GUARDRAIL_VIOLATION":
+        return f"Inspect violations with `ato project diff {task_id} --stat`."
+    return f"Ensure independent checks leave the worktree unchanged, then run `ato project recheck {task_id}`."
 
 
 def _is_run_live(run: dict | None) -> bool:
@@ -356,23 +373,11 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
         }
 
     def settle_blocked(reason, next_step, *, outcome="blocked", worker_timeout=None) -> dict:
-        blocked_stage = stage(state="blocked")
-        notice = _failure_notice(task, run_id, reason)
-        if joint_review.is_panel(active_reviewer):
-            if not store.settle_owned_run(task_id, run_id, reason=reason, product=prod, next_step=next_step,
-                                          stage=blocked_stage, worker_timeout=worker_timeout, notice=notice):
-                store.settle_panel_stop(task_id, run_id, stage(state="stopped"))
-        elif reason == "CHECKS_FAILED" or worker_timeout is not None:
-            if stop_requested() or not store.settle_owned_run(
-                task_id, run_id, reason=reason, product=prod, next_step=next_step,
-                stage=blocked_stage, worker_timeout=worker_timeout, acpx=uses_acpx, notice=notice,
-            ):
-                raise TaskError("STOPPED", task_id)
-        else:
-            store.update_run(run_id, phase="settled", outcome=outcome, error_code=reason, settled_at=time.time())
-            store.update_task(task_id, status="blocked", reason=reason, product=prod,
-                              next_step=next_step, stage=blocked_stage)
-            store.enqueue_notification(**notice)
+        if stop_requested() or not store.settle_owned_run(
+            task_id, run_id, reason=reason, product=prod, next_step=next_step, stage=stage(state="blocked"),
+            worker_timeout=worker_timeout, outcome=outcome, notice=_failure_notice(task, run_id, reason),
+        ):
+            store.settle_panel_stop(task_id, run_id, stage(state="stopped"))
         return store.get_task(task_id)
 
     def reset_progress() -> None:
@@ -489,9 +494,11 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 continue
             phase_passed("guardrail")
 
-            check_rows, checks_passed, prod = _check_product(
+            check_rows, checks_passed, prod, snapshot_error = _check_product(
                 store, task, spec, run_id, diff_data, attempt=turn, stop_check=stop_requested,
                 on_child=on_child, timeout_per_cmd=check_timeout_seconds)
+            if snapshot_error:
+                return settle_blocked(snapshot_error, _changed_check_next_step(task_id, snapshot_error))
             if not checks_passed:
                 verification_failures += 1
                 category = "verification_repair"
@@ -584,28 +591,17 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 raise TaskError("STOPPED", task_id)
             # All checks (and optional review) passed -> settle completed!
             reset_progress()
-            completed_stage = stage(state="completed")
-            if uses_acpx:
-                if not store.complete_acpx_run(task_id, run_id, prod, stage=completed_stage):
-                    raise TaskError("STOPPED", task_id)
-            else:
-                if not store.settle_owned_run(task_id, run_id, reason=None, product=prod, next_step=None,
-                                              stage=completed_stage):
-                    raise TaskError("STOPPED", task_id)
-            store.enqueue_notification(**_terminal_notice(
+            notice = _terminal_notice(
                 task, run_id, kind="completion",
                 body=f"ATO 任务 {task_id} 已完成。请用 ato status {task_id} 查看产物和检查结果。",
-            ))
+            )
+            if not store.settle_owned_run(task_id, run_id, reason=None, product=prod, next_step=None,
+                                          stage=stage(state="completed"), acpx=uses_acpx, notice=notice):
+                raise TaskError("STOPPED", task_id)
             return store.get_task(task_id)
     except TaskError as exc:
         if exc.code == "STOPPED":
-            if joint_review.is_panel(active_reviewer):
-                store.settle_panel_stop(task_id, run_id, stage(state="stopped"))
-                return store.get_task(task_id)
-            if store.get_task(task_id)["active_run_id"] != run_id:
-                return store.get_task(task_id)
-            store.update_run(run_id, phase="settled", outcome="stopped", error_code="STOPPED", settled_at=time.time())
-            store.update_task(task_id, status="stopped", reason="STOPPED", stage=stage(state="stopped"))
+            store.settle_panel_stop(task_id, run_id, stage(state="stopped"))
             return store.get_task(task_id)
         return settle_blocked(exc.code, f"Inspect status and trace for {exc.code}.", outcome="failed")
     except Exception:
@@ -614,12 +610,13 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
 
 def request_stop(store: Store, task_id: str) -> dict:
     task = store.update_task(task_id, stop_requested=True)
-    if task["active_run_id"]:
-        run = store.get_run(task["active_run_id"])
-        acpx = store.acpx_review(task_id, unresolved=True) or store.acpx_review(task_id)
-        # A later worker attempt may have its own child after a review closes.
-        if acpx and acpx["run_id"] == run["id"] and (not acpx["bridge_closed"] or run["child_pid"] is None):
-            return _stop_acpx_review(store, task_id, run, acpx)
+    run_id = task["active_run_id"]
+    if run_id:
+        run = store.get_run(run_id)
+        pending = store.acpx_review(task_id, unresolved=True, run_id=run_id)
+        if pending and (not pending["bridge_closed"] or not _is_run_live(run)):
+            return _stop_acpx_review(store, task_id, run, pending)
+        # An in-process recheck observes the durable STOP and closes its own children.
         if run["kind"] == "recheck" and _is_run_live(run):
             return task_status_view(store, task_id)
 
@@ -647,15 +644,9 @@ def request_stop(store: Store, task_id: str) -> dict:
         if not child_cleaned:
             child_cleaned = stop_recorded(run, "child_")
         if not (executor_cleaned and child_cleaned and latest_child_cleaned):
-            store.update_task(task_id, status="blocked", reason="CLEANUP_BLOCKED")
+            store.settle_requested_stop(task_id, run_id, blocker="CLEANUP_BLOCKED", cleanup_failed=True)
             raise TaskError("CLEANUP_BLOCKED", task_id)
-        if run["phase"] != "settled":
-            store.update_run(run["id"], phase="settled", outcome="stopped", error_code="STOPPED",
-                             settled_at=time.time(), child_pid=None, child_pid_identity=None)
-        else:
-            store.update_run(run["id"], child_pid=None, child_pid_identity=None)
-    if task["status"] != "completed":
-        store.update_task(task_id, status="stopped", reason="STOPPED")
+    store.settle_requested_stop(task_id, run_id, clear_child=True)
     store.append_event(task_id, "stop_requested", {})
     return task_status_view(store, task_id)
 
@@ -677,9 +668,7 @@ def _stop_acpx_review(store: Store, task_id: str, run: dict, row: dict) -> dict:
     return task_status_view(store, task_id)
 
 
-def resume(store: Store, task_id: str, *, foreground: bool = False,
-           worker_runner=None, reviewer_runner=None, timeout_seconds: int | None = None,
-           child_env: dict[str, str] | None = None, on_prepared=None) -> dict:
+def validate_resume(store: Store, task_id: str, timeout_seconds: int | None = None) -> dict:
     if timeout_seconds is not None:
         require(type(timeout_seconds) is int
                 and MIN_WORKER_TIMEOUT_SECONDS <= timeout_seconds <= MAX_WORKER_TIMEOUT_SECONDS,
@@ -692,6 +681,13 @@ def resume(store: Store, task_id: str, *, foreground: bool = False,
     if task["status"] == "waiting_input":
         require(not store.list_questions(task_id, state="open"), "NOT_RESUMABLE", task_id)
     worktree.verify_worktree(task)
+    return task
+
+
+def resume(store: Store, task_id: str, *, foreground: bool = False,
+           worker_runner=None, reviewer_runner=None, timeout_seconds: int | None = None,
+           child_env: dict[str, str] | None = None, on_prepared=None) -> dict:
+    task = validate_resume(store, task_id, timeout_seconds)
     previous_run = next((r for r in reversed(store.list_runs(task_id)) if r["kind"] != "recheck"), None)
     previous_timeout = _run_timeout(task, previous_run)["timeout_seconds"]
     timeout = _run_timeout(task)
@@ -715,33 +711,33 @@ def resume(store: Store, task_id: str, *, foreground: bool = False,
 
 
 def recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_runner=None) -> dict:
-    before = store.get_task(task_id)
-    try:
-        return _recheck(store, task_id, checks_only=checks_only, reviewer_runner=reviewer_runner)
-    except TaskError as exc:
-        task = store.get_task(task_id)
-        if not joint_review.is_panel(task.get("reviewer")) or task["active_run_id"] == before["active_run_id"]:
-            raise
-        run_id = task["active_run_id"]
-        # A late product/cleanup failure must not leave a live-looking recheck.
-        if exc.code == "STOPPED" or not store.settle_owned_run(
-            task_id, run_id, reason=exc.code, product=task["product"],
-            next_step=f"Inspect review evidence and retry recheck only after resolving {exc.code}.",
-        ):
-            store.settle_panel_stop(task_id, run_id)
-        return task_status_view(store, task_id)
-
-
-def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_runner=None) -> dict:
     task = store.get_task(task_id)
     _ensure_idle(store, task)
     worktree.verify_worktree(task)
-    spec = task["spec"]
-    active_rev = task.get("reviewer") or spec.get("reviewer")
-    acpx = joint_review.uses_acpx(active_rev)
     owner = (os.getpid(), process.identity(os.getpid()))
     run = store.create_run(task_id, "recheck", expected_revision=task["revision"], owner=owner)
     run_id = run["id"]
+    try:
+        return _recheck(store, task, run_id, checks_only=checks_only, reviewer_runner=reviewer_runner)
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            reason = "STOPPED"
+        else:
+            reason = exc.code if isinstance(exc, TaskError) else "INTERNAL_ERROR"
+        if reason == "STOPPED" or not store.settle_owned_run(
+            task_id, run_id, reason=reason, product=task["product"],
+            next_step=f"Inspect status and trace for {reason} before retrying recheck.",
+        ):
+            store.settle_panel_stop(task_id, run_id)
+        if not isinstance(exc, TaskError) or (reason != "STOPPED" and not joint_review.is_panel(task.get("reviewer"))):
+            raise
+        return task_status_view(store, task_id)
+
+
+def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False, reviewer_runner=None) -> dict:
+    task_id = task["id"]
+    spec = task["spec"]
+    active_rev = task.get("reviewer") or spec.get("reviewer")
 
     def stop_requested():
         current = store.get_task(task_id)
@@ -751,15 +747,13 @@ def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_
         store.update_run(run_id, child_pid=pid, child_pid_identity=birth)
 
     def stopped():
-        if joint_review.is_panel(active_rev):
-            store.settle_panel_stop(task_id, run_id)
-        else:
-            store.settle_acpx_stop(task_id, run_id, None)
+        store.settle_panel_stop(task_id, run_id)
         return task_status_view(store, task_id)
 
     def finish(reason, next_step, *, expected_revision=None, notice=None):
         return store.settle_owned_run(task_id, run_id, reason=reason, product=prod, next_step=next_step,
-                                      expected_revision=expected_revision, acpx=bool(acpx), notice=notice)
+                                      expected_revision=expected_revision, acpx=reason is None and joint_review.uses_acpx(active_rev),
+                                      notice=notice)
 
     def record_result(reason=None, *, checks_passed=True):
         store.append_event(task_id, "recheck_completed",
@@ -773,13 +767,13 @@ def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_
         if not finish("GUARDRAIL_VIOLATION", f"Inspect violations with `ato project diff {task_id} --stat`."):
             return stopped()
         return task_status_view(store, task_id)
-    try:
-        check_rows, passed, prod = _check_product(
-            store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child)
-    except TaskError as exc:
-        if exc.code != "STOPPED":
-            raise
-        return stopped()
+    check_rows, passed, prod, snapshot_error = _check_product(
+        store, task, spec, run_id, diff_data, attempt=1, stop_check=stop_requested, on_child=on_child)
+    if snapshot_error:
+        if not finish(snapshot_error, _changed_check_next_step(task_id, snapshot_error),
+                      notice=_failure_notice(task, run_id, snapshot_error)):
+            return stopped()
+        return record_result(snapshot_error, checks_passed=False)
     if not passed:
         if not finish("CHECKS_FAILED", _checks_next_step(task_id, check_rows),
                       notice=_failure_notice(task, run_id, "CHECKS_FAILED")):
@@ -788,7 +782,6 @@ def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_
 
     task = store.get_task(task_id)
     active_rev = task.get("reviewer") or spec.get("reviewer")
-    acpx = joint_review.uses_acpx(active_rev)
     reason = None
     review_next_step = f"Run `ato project recheck {task_id}` to review this product."
     if checks_only:
@@ -825,13 +818,8 @@ def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_
             if joint_review.is_panel(active_rev):
                 detail = joint_review.public(detail, task)
             store.append_event(task_id, "review_failed", {"code": rev.code, "detail": detail}, run_id=run_id)
-            if joint_review.is_panel(active_rev):
-                if not store.settle_owned_run(task_id, run_id, reason=rev.code, product=prod, next_step=detail):
-                    return stopped()
-                return task_status_view(store, task_id)
-            # Keep the review error, including ACP delivery/cleanup and the mutation tripwire.
-            store.update_run(run_id, phase="settled", outcome="blocked", error_code=rev.code, settled_at=time.time())
-            store.update_task(task_id, status="blocked", reason=rev.code, product=prod, next_step=detail)
+            if not finish(rev.code, detail):
+                return stopped()
             return task_status_view(store, task_id)
         if not joint_review.is_panel(active_rev):
             store.add_review(task_id, run_id, 1, active_rev["agent"]["kind"], rev.verdict, session_id=rev.session_id,
@@ -842,10 +830,7 @@ def _recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_
             if not finish(reason, rev.verdict["summary"]):
                 return stopped()
             return record_result(reason)
-    if acpx:
-        if not store.complete_acpx_run(task_id, run_id, prod):
-            return stopped()
-    elif not finish(None, None):
+    if not finish(None, None):
         return stopped()
     return record_result()
 

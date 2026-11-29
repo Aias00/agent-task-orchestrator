@@ -302,6 +302,21 @@ def product_id(task: dict) -> str:
     return "product-" + tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task))
 
 
+def validate_acceptance(task: dict, note_bytes: bytes | None) -> None:
+    """Preflight the standalone acceptance receipt before reserving a request key."""
+    from ato.evidence import current_product_id
+
+    saved = task["product"]
+    require(task["status"] == "completed" and saved is not None
+            and not task["legacy_advisory_completion"], "CHECKS_REQUIRED")
+    require(saved["base"] == task["base_commit"] and current_product_id(task) == saved["product_id"],
+            "PRODUCT_CHANGED", task["id"])
+    existing = task["acceptance"]
+    if (note_bytes is not None and existing is not None and existing.get("product_id") == saved["product_id"]
+            and existing.get("base_commit", task["spec"].get("base_ref")) == task["base_commit"]):
+        require(existing.get("attachment_sha256") == sha256_bytes(note_bytes), "DECISION_CONFLICT", task["id"])
+
+
 def build_product(task: dict, checks: list[dict], *, diff_data: dict | None = None,
                   snapshot_id: str | None = None) -> dict:
     checks_sha = sha256_bytes(canonical_json([c["receipt_id"] for c in checks]))

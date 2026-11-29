@@ -308,7 +308,9 @@ class WorkflowTests(WorkflowFixture):
             state = self.engine.tick(identity)
             for name, node in state["nodes"].items():
                 if node["state"] == "launching": self.finish(identity, name)
-        self.assertEqual(self.node(identity, FINAL)["state"], "invalidated")
+        final = self.node(identity, FINAL)
+        self.assertEqual((final["state"], final["error"]), ("blocked", "PRODUCT_CHANGED"))
+        self.assertIsNone(final["artifact"])
         self.assertNotEqual(self.engine.status(identity)["status"], "completed")
 
 

@@ -1,6 +1,8 @@
 """Unit tests for config, spec normalization, SQLite WAL store, and safe process helpers."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import hashlib
 import os
@@ -9,6 +11,7 @@ import subprocess
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -51,6 +54,55 @@ def make_spec(repo: Path, spec_path: Path, **overrides) -> Path:
 
 
 class CoreAndStoreTests(unittest.TestCase):
+    def test_schema_probe_uses_only_readonly_connection_and_rejects_future_version(self):
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ato.db"
+            Store(db)
+            connect = Store._connect
+            calls = []
+
+            def probe(store, *, readonly=False):
+                calls.append(readonly)
+                self.assertTrue(readonly)
+                return connect(store, readonly=readonly)
+
+            with closing(sqlite3.connect(db, isolation_level=None)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                with patch.object(Store, "_connect", probe):
+                    Store(db)
+                writer.execute("ROLLBACK")
+                writer.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+                with patch.object(Store, "_connect", probe), self.assertRaises(TaskError) as caught:
+                    Store(db)
+                self.assertEqual(caught.exception.code, "STATE_CORRUPT")
+                self.assertEqual(writer.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION + 1)
+            self.assertEqual(calls, [True, True])
+
+    def test_admission_retries_after_sqlite_busy_timeout(self):
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ato.db"
+            store = Store(db)
+            connect = store._connect
+            retried = Event()
+            connections = []
+
+            def probe(*, readonly=False):
+                connections.append(readonly)
+                if len(connections) > 1:
+                    retried.set()
+                return connect(readonly=readonly)
+
+            with closing(sqlite3.connect(db, isolation_level=None)) as lock, ThreadPoolExecutor() as pool:
+                lock.execute("BEGIN IMMEDIATE")
+                with patch.object(store, "_connect", probe):
+                    writer = pool.submit(store.record_acpx_receipt, "missing-request", {"delivery": "complete"})
+                    try:
+                        self.assertTrue(retried.wait(4), "Expected another transaction after SQLITE_BUSY")
+                    finally:
+                        lock.execute("ROLLBACK")
+                    writer.result(timeout=5)
+            self.assertEqual(connections, [False, False])
+
     def test_timeout_preview_preserves_canonical_spec_and_hash(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

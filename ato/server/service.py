@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import threading
 
 from ato import executor, inbox, product, joint_review
 from ato.spec import (TaskError, canonical_json, new_id, normalize_inline_spec, normalize_repository,
@@ -109,6 +110,14 @@ class Service:
     def __init__(self, config: ServerConfig, db_file: Path):
         self.config, self.db_file = config, Path(db_file).resolve()
         self.journal = Journal(self.db_file.parent / "transport-requests.db")
+        self._store: Store | None = None
+        self._store_lock = threading.Lock()
+
+    def _task_store(self) -> Store:
+        with self._store_lock:
+            if self._store is None:
+                self._store = Store(self.db_file)
+            return self._store
 
     def _repo(self, principal: Principal, alias: str):
         require(alias in principal.repositories and alias in self.config.repositories, "NOT_FOUND")
@@ -147,7 +156,9 @@ class Service:
             args = validate_arguments(operation, arguments)
             require(OPERATIONS[operation][0] in principal.scopes, "FORBIDDEN")
             require(len(canonical_json(args)) <= self.config.max_body_bytes, "BODY_TOO_LARGE")
-            store = Store(self.db_file)  # Store opens/closes its own connection for every transaction.
+            if operation == "repositories":
+                return result_envelope(data={"repositories": [{"alias": alias} for alias in sorted(principal.repositories)]})
+            store = self._task_store()
             repo = self._repo(principal, args["repo"]) if "repo" in args else None
             if operation in {"validate", "submit"} and is_parent_spec(args["spec"]):
                 if operation == "validate":
@@ -192,12 +203,6 @@ class Service:
             require("child_task_id" not in args, "USAGE")
             task = self._task(store, principal, args["task_id"]) if "task_id" in args else None
             require(operation != "resolve", "TASK_CONTROL_UNSUPPORTED", args.get("task_id"))
-            if operation == "accept":
-                require(not ACCEPTANCE.keys() & args.keys(), "USAGE")
-            if operation == "answer":
-                question = store.get_question(args["question_id"])
-                require(question["task_id"] == task["id"], "NOT_FOUND")
-                require(bool(args["answer"].strip()) and len(args["answer"].encode()) <= 8192, "USAGE")
             if operation not in MUTATIONS:
                 if origin == "mcp" and operation == "validate":
                     require_mcp_timeouts(args["spec"])
@@ -209,6 +214,8 @@ class Service:
                 # A host changing an alias must not reveal a cached result for the old repository.
                 canonical_args["repository_binding"] = {"root": repo.root, "key": repo.key}
             norm = None
+            evidence = args.get("evidence")
+            note = evidence.encode() if evidence is not None else None
 
             def prepare():
                 nonlocal norm
@@ -218,25 +225,32 @@ class Service:
                     if origin == "mcp":
                         require_mcp_timeouts(args["spec"])
                     norm = normalize_inline_spec(repo.root, args["repo"], args["spec"])
+                elif operation == "resume":
+                    executor.validate_resume(store, task_id, args.get("timeout_seconds"))
+                elif operation == "stop":
+                    store.get_task(task_id)
+                elif operation == "accept":
+                    require(not ACCEPTANCE.keys() & args.keys(), "USAGE")
+                    product.validate_acceptance(store.get_task(task_id), note)
+                elif operation == "answer":
+                    store.validate_answer(args["question_id"], task_id, args["answer"])
 
             def effect():
                 if operation == "submit":
                     result = executor.submit_normalized(store, norm, origin=(origin, None), task_id=task_id,
                                                         child_env=self.config.worker_environment())
                 else:
-                    store.append_event(task_id, "transport_operation", {"origin": origin, "principal": principal.name,
-                                                                         "operation": operation})
                     if operation == "resume":
                         result = executor.resume(store, task_id, timeout_seconds=args.get("timeout_seconds"),
                                                  child_env=self.config.worker_environment())
                     elif operation == "stop":
                         result = executor.request_stop(store, task_id)
                     elif operation == "accept":
-                        evidence = args.get("evidence")
-                        result = inbox.record_acceptance(store, task_id,
-                            note_bytes=evidence.encode() if evidence else None)
+                        result = inbox.record_acceptance(store, task_id, note_bytes=note)
                     else:
                         result = inbox.record_answer(store, args["question_id"], args["answer"])
+                    store.append_event(task_id, "transport_operation", {"origin": origin, "principal": principal.name,
+                                                                         "operation": operation})
                 if "repo" in result:
                     result = {**result, "repo": args.get("repo") or self._alias(principal, task)}
                 return result_envelope(data=result)
@@ -251,8 +265,6 @@ class Service:
             return result_envelope(error=TaskError("INTERNAL_ERROR"))
 
     def _read(self, store, principal, operation, args, task, repo):
-        if operation == "repositories":
-            return {"repositories": [{"alias": alias} for alias in sorted(principal.repositories)]}
         if operation == "validate":
             norm = normalize_inline_spec(repo.root, args["repo"], args["spec"])
             preview = norm.preview()
