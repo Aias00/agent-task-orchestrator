@@ -4,9 +4,11 @@ from ato.cluster.store import digest
 from ato.cluster.workflow_backend import ClusterEngine
 from ato.cluster.workflow_spec import freeze
 from ato.cluster.workflow_store import placement
+from ato.projections import inbox_page, task_page
 from ato.spec import TaskError, canonical_json, require
-from ato.workflows.interfaces import (child_view, evidence_operation, manifest_evidence,
-                                      parent_view, submission_receipt, target)
+from ato.workflows.interfaces import (EVIDENCE_READS, child_view, control_arguments,
+                                      has_execution_manifest, inbox_targets, parent_summary, parent_view,
+                                      submission_receipt, target, task_evidence)
 from ato.workflows.spec import FINAL
 
 
@@ -43,13 +45,8 @@ def submit(service, store, principal, operation, args, origin):
 
 
 def read_child(engine, parent, name, operation, args):
-    if operation in {"manifest", "history", "spec"}:
-        return manifest_evidence(engine, parent, name, args)
-    node = parent["state"]["nodes"][name]
-    if not node.get("manifest"):
-        if operation == "inbox":
-            return {"requests": [], "count": 0}
-        raise TaskError("NOT_FOUND", parent["id"])
+    if not has_execution_manifest(parent, name, operation):
+        return {"requests": [], "count": 0}
     return engine.backend.rpc(parent, name, "workflow_evidence", {"operation": operation, "arguments": args}, read=True)
 
 
@@ -82,9 +79,8 @@ def call(service, store, principal, parent, operation, args):
                           "expires_at": parent["lease_until"]},
                 "next_command_cursor": commands[limit - 1]["seq"] if len(commands) > limit else None}
     if operation == "inbox":
-        names = [name] if name is not None else [*parent["spec"]["order"], FINAL]
         requests, unavailable = [], []
-        for child in names:
+        for child in inbox_targets(parent, name):
             try:
                 requests.extend(read_child(engine, parent, child, "inbox", {})["requests"])
             except TaskError as exc:
@@ -92,23 +88,11 @@ def call(service, store, principal, parent, operation, args):
                     raise
                 unavailable.append({"task_id": parent["state"]["nodes"][child]["task_id"],
                                     "execution_node_id": placement(parent, child), "error": exc.code})
-        cursor, limit = args.get("cursor", 0), args.get("limit", 100)
-        return {"task_id": args["task_id"], "requests": requests[cursor:cursor + limit], "count": len(requests),
-                "unavailable": unavailable, "next_cursor": cursor + limit if cursor + limit < len(requests) else None}
-    if operation in {"evidence", "diff", "reviews", "trace"}:
-        if name is None:
-            return parent_view(engine, parent, engine.status(parent["id"]))
-        section, options = evidence_operation(operation, args)
-        return read_child(engine, parent, name, section, options)
-    require(operation in {"stop", "resume", "accept", "resolve", "answer"},
-            "TASK_CONTROL_UNSUPPORTED", parent["id"])
+        return {"task_id": args["task_id"], **inbox_page(requests, args), "unavailable": unavailable}
+    if operation in EVIDENCE_READS:
+        return task_evidence(engine, parent, name, operation, args, read_execution=read_child)
+    command = control_arguments(parent, operation, args, name)
     request = {k: v for k, v in args.items() if k != "request_id"}
-    if operation == "accept":
-        require({"product_id", "run_id", "generation", "input_sha256", "evidence"} <= request.keys(),
-                "USAGE", parent["id"])
-    command = {k: v for k, v in request.items() if k not in {"task_id", "child_task_id"}}
-    if name is not None:
-        command["node_id"] = name
     return store.enqueue(principal.name, operation, args["request_id"], request, parent["id"], command)
 
 
@@ -151,9 +135,7 @@ def list_tasks(service, store, principal, args):
                 if view is None:
                     continue
                 if task_id == identity:
-                    result = {"task_id": task_id, "role": "parent", "backend": "cluster",
-                              "repo": parent["spec"]["repo_alias"], "status": view["status"],
-                              "reason": view["reason"], "updated_at": parent["updated_at"]}
+                    result = parent_summary(parent, view, parent["spec"]["repo_alias"])
                 else:
                     name = next(key for key, child in parent["state"]["nodes"].items()
                                 if child["task_id"] == task_id)
@@ -165,4 +147,4 @@ def list_tasks(service, store, principal, args):
             if len(items) > limit:
                 break
         cursor = batch[-1]["task_id"]
-    return {"tasks": items[:limit], "next_cursor": items[limit - 1]["task_id"] if len(items) > limit else None}
+    return task_page(items, limit)

@@ -294,7 +294,7 @@ class NodeService:
         operation, params = args["operation"], args["arguments"]
         require(isinstance(params, dict) and "task_id" not in params, "USAGE")
         from ato.cluster.service import CLUSTER_OPERATIONS
-        from ato.server.service import validate_arguments
+        from ato.task_arguments import validate_arguments
         require(operation in {"status", "diff", "trace", "reviews", "inbox", "artifact", "artifact_read"}, "USAGE")
         params = validate_arguments(operation, {**params, "task_id": args["task_id"]}, operations=CLUSTER_OPERATIONS)
         with self.authority.tx() as con:

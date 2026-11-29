@@ -8,19 +8,20 @@ import json
 import re
 import sys
 
-from ato import __version__, config, executor, inbox, observer, product, joint_review
+from ato import __version__, config, executor, inbox, joint_review, local_application, observer, product
 from ato.adapters.base import doctor_all
 from ato.spec import (
     DEFAULT_MAX_REVIEW_ROUNDS, EFFORTS, REVIEWER_KINDS, MIN_WORKER_TIMEOUT_SECONDS, MAX_WORKER_TIMEOUT_SECONDS,
     TaskError, normalize_repository, _normalize_reviewer,
     new_id, normalize_spec_document, read_regular_file, require, require_id, result_envelope, strict_json,
 )
-from ato.projections import diff_metadata, task_summary
+from ato.projections import diff_metadata, inbox_page, task_summary
 from ato.store import Store
-from ato.server.idempotency import Journal
-from ato.server.service import validate_arguments
+from ato.request_journal import Journal, request_arguments
+from ato.task_arguments import ACCEPTANCE, KEY, OPERATIONS, validate_arguments
 from ato.task_contract import is_parent_spec
 from ato.workflows import local_tasks
+from ato.workflows.interfaces import EVIDENCE_READS, PARENT_CONTROLS, evidence_operation
 
 
 class _Parser(argparse.ArgumentParser):
@@ -183,11 +184,10 @@ def build_parser() -> _Parser:
 
 
 def _journal(tasks):
-    return Journal(tasks.db_file.parent / "transport-requests.db")
+    return Journal.for_task_db(tasks.db_file)
 
 
 def _task_args(args, operation, *, exclude=()):
-    from ato.server.service import OPERATIONS
     rules = OPERATIONS[operation][1]["properties"]
     params = {key: value for key, value in vars(args).items() if key in rules and key not in exclude}
     for key, value in params.items():
@@ -198,7 +198,7 @@ def _task_args(args, operation, *, exclude=()):
 
 
 def _standalone_acceptance_note(args):
-    require(not any(hasattr(args, key) for key in ("product_id", "run_id", "generation", "input_sha256")), "USAGE")
+    require(not any(hasattr(args, key) for key in ACCEPTANCE), "USAGE")
     if getattr(args, "evidence", None):
         return read_regular_file(args.evidence, code="INVALID_EVIDENCE")[1]
     return None
@@ -229,25 +229,18 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             require(not foreground, "TASK_CONTROL_UNSUPPORTED")
             return local_tasks.submit(st, args.repo, raw, key=key or new_id("request"),
                 owner="@local", spec_directory=path.parent, journal=_journal(st) if key else None)
-        if not key:
-            norm = normalize_spec_document(args.repo, raw, spec_directory=path.parent)
-            return executor.submit_normalized(st, norm, foreground=foreground,
-                worker_runner=worker_runner, reviewer_runner=reviewer_runner)
-        bound = normalize_repository(args.repo)
-        request = {"repo": bound.root, "spec": raw, "spec_directory": str(path.parent),
-                   "repository_binding": {"root": bound.root, "key": bound.key}, "foreground": foreground}
-        task_id, norm = new_id("task"), None
-
-        def prepare():
-            nonlocal norm
-            norm = normalize_spec_document(args.repo, raw, spec_directory=path.parent)
-
-        def effect():
-            data = executor.submit_normalized(st, norm, foreground=foreground, task_id=task_id,
-                worker_runner=worker_runner, reviewer_runner=reviewer_runner)
-            return result_envelope(data=data)
-
-        return _journal(st).perform("@local", key, "submit", request, task_id, effect, prepare=prepare)["data"]
+        request = None
+        if key:
+            bound = normalize_repository(args.repo)
+            arguments = request_arguments(
+                {"repo": bound.root, "spec": raw, "spec_directory": str(path.parent), "foreground": foreground},
+                repository=bound,
+            )
+            request = local_application.LocalRequest(_journal(st), "@local", key, "cli", arguments)
+        return local_application.submit(
+            st, lambda: normalize_spec_document(args.repo, raw, spec_directory=path.parent),
+            request=request, foreground=foreground, worker_runner=worker_runner, reviewer_runner=reviewer_runner,
+        )["data"]
 
     if op == "list":
         repo_key = normalize_repository(args.repo).key if getattr(args, "repo", None) else None
@@ -273,8 +266,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         if parent:
             local_tasks.require_local(parent)
             operation = sub if op == "project" else op
-            supported = {"status", "resume", "stop", "inbox", "answer", "accept", "resolve",
-                         "evidence", "diff", "reviews", "trace"}
+            supported = {"status", "inbox"} | PARENT_CONTROLS | EVIDENCE_READS
             require(op != "agent" and operation in supported and not getattr(args, "foreground", False),
                     "TASK_CONTROL_UNSUPPORTED", parent["id"])
             params = vars(args).copy()
@@ -287,8 +279,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
                     raise TaskError("INVALID_EVIDENCE", parent["id"]) from None
             if op == "answer" and params["task_id"] == parent["id"] and "child_task_id" not in params:
                 params["child_task_id"] = question["task_id"]
-            written = operation in {"stop", "resume", "answer", "accept", "resolve"}
-            if written:
+            if operation in PARENT_CONTROLS:
                 params.setdefault("request_id", new_id("request"))
             parsed = argparse.Namespace(**params)
             return local_tasks.call(engine, parent, operation, _task_args(parsed, operation, exclude={"foreground"}),
@@ -296,46 +287,21 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         require(not hasattr(args, "child_task_id"), "USAGE")
         require(st.get_task(args.task_id)["origin_kind"] not in {"workflow", "child_task"}, "LEGACY_TASK_STATE")
 
-    if op in {"stop", "resume", "answer", "accept"} and getattr(args, "request_id", None):
-        note = None
-
-        def prepare():
-            nonlocal note
-            if op == "resume":
-                executor.validate_resume(st, args.task_id, timeout)
-            elif op == "stop":
-                st.get_task(args.task_id)
-            elif op == "accept":
-                note = _standalone_acceptance_note(args)
-                product.validate_acceptance(st.get_task(args.task_id), note)
-            else:
-                st.validate_answer(args.question_id, args.task_id, args.answer)
-
-        def effect():
-            if op == "accept":
-                inbox.record_acceptance(st, args.task_id, note_bytes=note)
-                data = executor.task_status_view(st, args.task_id)
-            else:
-                nested = argparse.Namespace(**{k: v for k, v in vars(args).items() if k != "request_id"})
-                data = dispatch(nested, store=st, worker_runner=worker_runner, reviewer_runner=reviewer_runner)
-            st.append_event(args.task_id, "transport_operation",
-                            {"origin": "cli", "principal": "@local", "operation": op})
-            return result_envelope(data=data)
-
-        request = {k: v for k, v in vars(args).items() if k not in {"operation", "request_id"}}
-        return _journal(st).perform("@local", args.request_id, op, request, args.task_id, effect, prepare=prepare)["data"]
+    if op in {"stop", "resume", "answer", "accept"}:
+        params = {key: value for key, value in vars(args).items() if key != "operation"}
+        key = params.get("request_id")
+        request = (local_application.LocalRequest(
+            _journal(st), "@local", key, "cli", request_arguments(params),
+        ) if key else None)
+        return local_application.control(
+            st, op, args.task_id, {**params, "timeout_seconds": timeout}, request=request,
+            acceptance_note=lambda: _standalone_acceptance_note(args), status_after_acceptance=True,
+            foreground=getattr(args, "foreground", False), worker_runner=worker_runner, reviewer_runner=reviewer_runner,
+        )["data"]
 
     if op == "status":
         return {"role": "standalone", "backend": "local", "parent_task_id": None, "execution_node_id": None,
                 **executor.task_status_view(st, args.task_id, include_check_history=getattr(args, "check_history", False))}
-    if op == "stop":
-        return executor.request_stop(st, args.task_id)
-    if op == "resume":
-        return executor.resume(
-            st, args.task_id, foreground=getattr(args, "foreground", False),
-            timeout_seconds=timeout,
-            worker_runner=worker_runner, reviewer_runner=reviewer_runner,
-        )
     if op == "inbox":
         st_args = vars(args)
         requests = inbox.list_inbox(st)["requests"]
@@ -349,21 +315,12 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         else:
             require("child_task_id" not in st_args, "USAGE")
             options = _task_args(argparse.Namespace(**{**st_args, "task_id": new_id("task")}), "inbox")
-        cursor, limit = options.get("cursor", 0), options.get("limit", 100)
-        return {"requests": requests[cursor:cursor + limit], "count": len(requests),
-                "next_cursor": cursor + limit if cursor + limit < len(requests) else None}
-    if op == "answer":
-        require(question["task_id"] == args.task_id, "NOT_FOUND")
-        return inbox.record_answer(st, args.question_id, args.answer)
+        return inbox_page(requests, options)
     if op == "resolve":
         raise TaskError("TASK_CONTROL_UNSUPPORTED", args.task_id)
-    if op == "accept":
-        inbox.record_acceptance(st, args.task_id, note_bytes=_standalone_acceptance_note(args))
-        return executor.task_status_view(st, args.task_id)
 
     if op == "project":
         if sub == "evidence":
-            from ato.workflows.interfaces import evidence_operation
             section, options = evidence_operation("evidence", _task_args(args, "evidence"))
             if section in {"manifest", "execution"}:
                 return executor.task_status_view(st, args.task_id, include_check_history=options.get("check_history", False))
@@ -479,7 +436,7 @@ def main(argv: list[str] | None = None, *, store: Store | None = None,
         if hasattr(args, "question_id"):
             require_id(args.question_id, "request")
         if hasattr(args, "request_id") and args.operation != "cluster":
-            require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", args.request_id), "USAGE")
+            require(re.fullmatch(KEY["pattern"], args.request_id), "USAGE")
         data = dispatch(args, store=store, worker_runner=worker_runner, reviewer_runner=reviewer_runner)
         if args.operation in {"serve", "mcp", "node"} or (args.operation == "cluster" and args.subcommand in {"serve", "mcp", "scheduler"}):
             return 0

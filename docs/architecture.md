@@ -1,33 +1,86 @@
 # ATO v2 Architecture
 
-ATO v2 is a single Python package (`ato/`) organized as a strict 4-layer DAG with zero circular imports and zero mandatory third-party dependencies.
+ATO uses the same task IDs and operations for standalone tasks, parents, children,
+and final acceptance. The host CLI and core runtime use the standard library.
+REST, MCP, and the PostgreSQL cluster have optional dependencies.
 
-## Package Layers
+## Task contracts and execution
 
 ```mermaid
 flowchart TD
-    L4["Layer 4: CLI & Daemons\nato/cli.py, ato/observer.py, ato/watchdog.py"]
-    L3["Layer 3: Orchestration\nato/executor.py, ato/reviewer.py, ato/inbox.py"]
-    L2["Layer 2: Domain & Adapters\nato/worktree.py, ato/product.py, ato/process.py\nato/codex_notify.py, ato/adapters/*"]
-    L1["Layer 1: Core & Storage\nato/store.py (SQLite WAL), ato/spec.py, ato/config.py"]
+    CLI["Host CLI"]
+    API["Local REST and MCP"]
+    Cluster["Cluster CLI, REST and MCP"]
+    Arguments["Task contracts and operation arguments"]
+    Local["Local task application"]
+    Parent["Parent task interfaces and DAG engine"]
+    SQLite["Local DAG backend and SQLite"]
+    PG["Cluster DAG backend and PostgreSQL"]
+    Node["Node-local execution and command journal"]
+    Run["Task executor, product checks and review"]
+    Adapters["Provider adapters"]
 
-    L4 --> L3
-    L4 --> L2
-    L3 --> L2
-    L3 --> L1
-    L2 --> L1
+    CLI --> Arguments
+    API --> Arguments
+    Cluster --> Arguments
+    CLI --> Local
+    API --> Local
+    CLI --> Parent
+    API --> Parent
+    Cluster --> Parent
+    Local --> Run
+    Parent --> SQLite
+    Parent --> PG
+    SQLite --> Run
+    PG --> Node
+    Node --> Run
+    Run --> Adapters
 ```
 
-## State Storage
+- Task normalization binds the worker, reviewer, and repository and enforces
+  UTF-8 byte limits and semantic constraints. Discovery schemas count string
+  characters and use the same task limits and defaults. Operation arguments
+  define tool and request shapes and shallow validation. Standalone CLI and REST
+  specs retain default timeouts. New MCP intents and all new parent and child
+  specs require explicit timeouts. [Specification](../ato/spec.py) ·
+  [Discovery](../ato/task_contract.py) · [Arguments](../ato/task_arguments.py)
+- The local task application prepares and applies standalone submit, resume,
+  STOP, answer, and acceptance. The CLI supplies files, foreground options,
+  and optional injected runners. REST and MCP authorize repository aliases,
+  enforce scopes and body size, scrub worker environments, and render public
+  receipts. Both use the same local request journal when a key is present.
+  Scope and binding checks precede receipt replay. The journal checks recorded
+  requests before new-intent preflight, records intent before effects, and
+  keeps uncertain writes unresolved. [Application](../ato/local_application.py) ·
+  [Request journal](../ato/request_journal.py)
+- Parent task interfaces resolve child selectors, prepare control arguments,
+  and project evidence. The DAG engine owns dependency order, frozen placement,
+  capacity, and product authorization. Local controls use the SQLite workflow
+  journal and host locks. Cluster controls enqueue fenced commands in the
+  PostgreSQL authority. Remote reads go to the frozen execution node and may
+  report unavailable evidence or unknown execution. [Interfaces](../ato/workflows/interfaces.py) ·
+  [DAG engine](../ato/workflows/engine.py) · [Parent and child tasks](parent-child-tasks.md)
+- The task executor runs the worker, independent checks, guardrails, review,
+  and settlement for one execution. The final verifier checks and reviews the
+  integrated product directly. Adapters handle each provider's invocation,
+  sandbox, and protocol. The Observer and Watchdog manage notifications and
+  liveness evidence. [Task executor](../ato/executor.py)
 
-All v2 runtime state lives under `$ATO_HOME/v2/` (default `~/.local/share/ato/v2/`):
-- `ato.db` — SQLite WAL database (`tasks`, `runs`, `checks`, `reviews`, `review_groups`, `review_members`, `acpx_reviews`, `questions`, `watchdog_state`, `watchdog_alerts`, `notifications`, `events`)
-- `worktrees/<task_id>/` — isolated Git worktrees on branch `ato/<task_id>`
-- `runtime/<task_id>/<run_id>/` — per-attempt logs, schemas, and sandbox profiles
-- `observer.json` / `observer.lock` — background Observer heartbeat and single-instance lock
-- `settings.json` — notification enablement, muted repositories, and legacy settings
+## State storage
 
-Legacy v1 data under `~/.local/share/ato/unified-v1/` is left untouched.
+The host runtime defaults to `$ATO_HOME/v2/` under `~/.local/share/ato/v2/`.
+
+- `ato.db` stores tasks, runs, checks, review groups and members, ACP receipts,
+  questions, events, notifications, and Watchdog state in SQLite WAL.
+- `ato-workflows.db` and `ato-workflows-locks/` retain local parent and child
+  bindings, graph state, and OS locks. `transport-requests.db` holds local client
+  intents and receipts. The host CLI uses its own actor namespace for keyed writes.
+- PostgreSQL holds cluster task and graph state, request receipts, leases, capacity
+  reservations, and queued controls. Each execution node uses a separate
+  `node-journal.db` for command intent, fencing, local run bindings, and outcomes.
+- `worktrees/` holds isolated Git worktrees. `runtime/` retains per-run logs,
+  schemas, and sandbox profiles. Observer heartbeat and settings use the existing
+  host state files. Legacy v1 state remains under `~/.local/share/ato/unified-v1/`.
 
 ## Safety & Reliability Invariants
 
@@ -48,11 +101,14 @@ arguments, output, and environment contents. The v2 migration adds nullable colu
 index for new receipt rows. Legacy receipts retain unknown attempt identity
 and their original stored evidence.
 
-Review verdicts are bound to a product fingerprint and effective reviewer
-configuration. A checks-only recheck can rely on a matching approval from a
-completed Run. Reviewer mutation checks and ACP ownership, delivery, and
-cleanup fences still gate settlement. Historical advisory completions are
-interpreted at read time and can recover through a new Run.
+Review verdicts are bound to the product fingerprint and effective reviewer
+configuration. Checks-only recheck and the local DAG's product gate use the same
+approval rules for completed runs. A panel approval reconstructs the result from
+all configured member receipts, including response receipts for cross-review.
+Fresh review retains worktree mutation checks, STOP and ACP ownership, delivery
+and cleanup gates. A checks-only recheck uses the task revision at settlement.
+Historical advisory completions are interpreted at read time and can recover
+through a new Run.
 
 Worker timeout streaks are derived from settled Run records with explicit worker
 timeout evidence. The status diagnostic adds no notification stream. The

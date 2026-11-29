@@ -7,6 +7,7 @@ import re
 
 from ato import config
 from ato.adapters.base import (
+    worker_interruption,
     WorkerRequest, WorkerResult, has_secret, redact_secrets, secret_values, validate_worker_result, without_origin,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
@@ -126,8 +127,8 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     # Suppress both streams on leakage, including unusually escaped JSON secrets.
     (req.runtime_dir / "stdout.jsonl").write_bytes(b"[REDACTED]\n" if leaked else safe_stdout)
     (req.runtime_dir / "stderr.log").write_bytes(b"[REDACTED]\n" if leaked else safe_stderr)
-    if code in ("STOPPED", "TIMEOUT"):
-        return WorkerResult(status="blocked", summary=f"Cursor worker {code.lower()}", blocker=code, raw_exit=rc)
+    if interrupted := worker_interruption("Cursor", code, rc):
+        return interrupted
     if leaked:
         return WorkerResult(status="failed", summary="Cursor output contained a secret",
                             blocker="SECRET_IN_WORKER_OUTPUT", raw_exit=rc)

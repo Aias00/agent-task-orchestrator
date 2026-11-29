@@ -13,7 +13,18 @@ from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.store import SQLITE_BUSY_TIMEOUT, _retry
 
 
+def request_arguments(args, *, repository=None):
+    result = {key: value for key, value in args.items() if key != "request_id"}
+    if repository is not None:
+        result["repository_binding"] = {"root": repository.root, "key": repository.key}
+    return result
+
+
 class Journal:
+    @classmethod
+    def for_task_db(cls, path: Path):
+        return cls(path.parent / "transport-requests.db")
+
     def __init__(self, path: Path):
         self.path = path
         config.ensure_private_dir(path.parent)

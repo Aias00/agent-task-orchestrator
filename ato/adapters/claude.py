@@ -7,12 +7,13 @@ import uuid
 
 from ato import config
 from ato.adapters.base import (
+    worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
-    record_review_output, review_environment, has_secret, redact_secrets, safe_review_detail, secret_values,
-    record_worker_output, validate_worker_result, without_origin,
+    record_review_output, review_environment, safe_review_detail, secret_values,
+    record_worker_output, without_origin,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
-from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json, validate_review_verdict
+from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json
 
 
 def _decode_stream(stdout: bytes) -> tuple[dict | None, dict | None]:
@@ -60,23 +61,18 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Claude worker executable could not be launched",
                             blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
-    if code in ("STOPPED", "TIMEOUT"):
-        return WorkerResult(status="blocked", summary=f"claude worker {code.lower()}", blocker=code, raw_exit=rc)
+    if interrupted := worker_interruption("claude", code, rc):
+        return interrupted
     terminal, output = _decode_stream(stdout)
     diag = stderr.lower() + (json.dumps(terminal).lower().encode() if terminal else b"")
     if any(m in diag for m in (b"not logged in", b"no api key", b"authentication required")):
         return WorkerResult(status="blocked", summary="Claude authentication required", blocker="AUTH_BLOCKED", raw_exit=rc)
     if rc != 0 or terminal is None or terminal.get("is_error") or output is None:
-        return WorkerResult(status="failed", summary=f"claude exited {rc}",
-                            blocker=redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:],
-                            raw_exit=rc)
+        return worker_process_failure("claude", rc, stderr)
     try:
-        parsed = validate_worker_result(output)
-        return WorkerResult(
-            status=parsed["status"], summary=parsed["summary"],
-            blocker=parsed["blocker"], next_step=parsed["next_step"],
-            raw_exit=rc, metadata={"session_id": terminal.get("session_id"), "cost_usd": terminal.get("total_cost_usd")},
-        )
+        return checked_worker_result(output, rc, metadata={
+            "session_id": terminal.get("session_id"), "cost_usd": terminal.get("total_cost_usd"),
+        })
     except Exception as exc:
         return WorkerResult(status="failed", summary=f"invalid claude result: {exc}", raw_exit=rc)
 
@@ -123,10 +119,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         return ReviewResult(ok=False, code="INVALID_PROTOCOL", session_id=sid,
                             detail="receipt: expected a JSON result envelope with structured_output as an object.")
     try:
-        verdict = validate_review_verdict(strict_json(json.dumps(output)), assessments_required=req.assessments_required)
-        if has_secret(verdict, secrets):
-            return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
-        return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)
+        return checked_review_result(strict_json(json.dumps(output)), req, sid, secrets)
     except Exception as exc:
         return ReviewResult(ok=False, code="INVALID_PROTOCOL", session_id=sid,
                             detail=safe_review_detail(exc, secrets))

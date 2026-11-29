@@ -309,8 +309,8 @@ def product_id(task: dict) -> str:
     return "product-" + tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task))
 
 
-def validate_acceptance(task: dict, note_bytes: bytes | None) -> None:
-    """Preflight the standalone acceptance receipt before reserving a request key."""
+def validate_acceptance(task: dict, note_bytes: bytes | None) -> tuple[dict | None, str | None]:
+    """Check the product binding and return a matching receipt and attachment digest."""
     from ato.evidence import current_product_id
 
     saved = task["product"]
@@ -318,10 +318,14 @@ def validate_acceptance(task: dict, note_bytes: bytes | None) -> None:
             and not task["legacy_advisory_completion"], "CHECKS_REQUIRED")
     require(saved["base"] == task["base_commit"] and current_product_id(task) == saved["product_id"],
             "PRODUCT_CHANGED", task["id"])
+    attachment_sha = sha256_bytes(note_bytes) if note_bytes is not None else None
     existing = task["acceptance"]
-    if (note_bytes is not None and existing is not None and existing.get("product_id") == saved["product_id"]
+    if (existing is not None and existing.get("product_id") == saved["product_id"]
             and existing.get("base_commit", task["spec"].get("base_ref")) == task["base_commit"]):
-        require(existing.get("attachment_sha256") == sha256_bytes(note_bytes), "DECISION_CONFLICT", task["id"])
+        require(attachment_sha is None or existing.get("attachment_sha256") == attachment_sha,
+                "DECISION_CONFLICT", task["id"])
+        return existing, attachment_sha
+    return None, attachment_sha
 
 
 def build_product(task: dict, checks: list[dict], *, diff_data: dict | None = None,

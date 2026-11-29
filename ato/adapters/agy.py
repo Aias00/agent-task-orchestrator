@@ -7,12 +7,11 @@ import os
 
 from ato import config
 from ato.adapters.base import (
-    MAX_ARG_BYTES, prepare_runtime, ReviewRequest, ReviewResult,
-    record_review_output, review_environment, has_secret, safe_review_detail, secret_values,
+    MAX_ARG_BYTES, checked_review_result, prepare_runtime, ReviewRequest, ReviewResult,
+    record_review_output, review_environment, safe_review_detail, secret_values,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
-from ato.spec import (review_schema, strict_json,
-                      validate_review_response, validate_review_verdict)
+from ato.spec import review_schema, strict_json
 
 
 def run_review(req: ReviewRequest) -> ReviewResult:
@@ -66,11 +65,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         if persistent and req.resume_session_id and sid != req.resume_session_id:
             return ReviewResult(ok=False, code="SESSION_MISMATCH")
         payload = envelope.get("structured_output")
-        validate = validate_review_response if response else validate_review_verdict
-        verdict = validate(payload, assessments_required=req.assessments_required)
-        if has_secret(verdict, secrets):
-            return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
-        return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)
+        return checked_review_result(payload, req, sid, secrets, response=response)
     except Exception as exc:
         return ReviewResult(ok=False, code="INVALID_PROTOCOL", session_id=sid,
                             detail=safe_review_detail(exc, secrets))

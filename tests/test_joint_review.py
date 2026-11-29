@@ -15,6 +15,7 @@ from ato import executor, joint_review, process
 from ato.adapters.base import ReviewResult, WorkerResult
 from ato.spec import TaskError, canonical_json, normalize_spec, sha256_bytes
 from ato.store import Store, _DDL, SCHEMA_VERSION
+from ato.workflows.backend import LocalBackend
 from test_core_and_store import init_repo, make_spec
 from test_execution_and_cli import run_cli
 from test_reviewer_and_inbox import assessments
@@ -370,6 +371,31 @@ class JointExecutionTests(JointFixture):
         executor.recheck(self.store, tid, reviewer_runner=review)
         (Path(self.store.get_task(tid)["worktree_path"]) / "app.py").write_text("changed later")
         self.assertEqual(executor.recheck(self.store, tid, checks_only=True)["reason"], "REVIEW_REQUIRED")
+
+    def test_checks_only_and_parent_product_gate_share_approval_requirements(self):
+        backend = LocalBackend(self.store, None)
+        for cfg in ({"agent": {"kind": "codex"}}, panel()):
+            with self.subTest(panel=joint_review.is_panel(cfg)):
+                view = self.submit(lambda req: result(), cfg)
+                tid = view["task_id"]
+                self.assertEqual(view["status"], "completed", view)
+                checked = executor.recheck(self.store, tid, checks_only=True)
+                self.assertEqual(checked["status"], "completed", checked)
+                task = self.store.get_task(tid)
+                backend.require_pass(task)
+                if joint_review.is_panel(cfg):
+                    group = self.store.review_group(tid)
+                    self.assertNotEqual(group["run_id"], task["active_run_id"])
+                    with self.store.tx(write=True) as con:
+                        con.execute("DELETE FROM review_members WHERE group_id = ? AND position = 0", (group["id"],))
+                else:
+                    receipt = self.store.latest_review(tid)
+                    self.assertNotEqual(receipt["run_id"], task["active_run_id"])
+                    self.store.update_run(receipt["run_id"], outcome="stopped")
+                with self.assertRaises(TaskError) as caught:
+                    backend.require_pass(self.store.get_task(tid))
+                self.assertEqual(caught.exception.code, "CHECKS_REQUIRED")
+                self.assertEqual(executor.recheck(self.store, tid, checks_only=True)["reason"], "REVIEW_REQUIRED")
 
     def test_frozen_design_documents_and_public_redaction(self):
         def review(req):

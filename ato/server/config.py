@@ -10,9 +10,8 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from ato.spec import TaskError, normalize_repository, read_regular_file, require, strict_json
+from ato.spec import ALIAS_RE, TaskError, normalize_repository, read_regular_file, require, strict_json
 
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _TOKEN_ENV = re.compile(r"ATO_SERVER_TOKEN_[A-Z0-9_]+\Z")
 
 
@@ -69,13 +68,13 @@ class ServerConfig:
             repos, principals, hashes, envs = {}, {}, {}, set()
             require(isinstance(raw.get("repositories"), dict) and bool(raw["repositories"]), "INVALID_SERVER_CONFIG")
             for alias, root in raw["repositories"].items():
-                require(_NAME.fullmatch(alias) is not None and isinstance(root, str)
+                require(ALIAS_RE.fullmatch(alias) is not None and isinstance(root, str)
                         and Path(root).is_absolute(), "INVALID_SERVER_CONFIG")
                 repos[alias] = normalize_repository(root)
             require(len({r.root for r in repos.values()}) == len(repos), "INVALID_SERVER_CONFIG")
             require(isinstance(raw.get("principals"), dict) and bool(raw["principals"]), "INVALID_SERVER_CONFIG")
             for name, entry in raw["principals"].items():
-                require(_NAME.fullmatch(name) is not None and isinstance(entry, dict)
+                require(ALIAS_RE.fullmatch(name) is not None and isinstance(entry, dict)
                         and set(entry) == {"token_env", "repositories", "scopes"}, "INVALID_SERVER_CONFIG")
                 env = entry["token_env"]
                 secret = token_secret(env, _TOKEN_ENV)

@@ -7,8 +7,8 @@ from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
-    WorkerRequest, WorkerResult, record_worker_output, redact_secrets, secret_values,
-    validate_worker_result, without_origin,
+    worker_interruption, worker_process_failure, checked_worker_result,
+    WorkerRequest, WorkerResult, record_worker_output, without_origin,
 )
 from ato.adapters.sandbox import SandboxUnavailable, run_sandboxed
 from ato.spec import WORKER_RESULT_SCHEMA
@@ -102,27 +102,14 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         return WorkerResult(status="blocked", summary="Pi worker executable could not be launched",
                             blocker="EXECUTABLE_UNAVAILABLE")
     record_worker_output(req, stdout, stderr)
-    if code in ("STOPPED", "TIMEOUT"):
-        return WorkerResult(status="blocked", summary=f"pi worker {code.lower()}", blocker=code, raw_exit=rc)
+    if interrupted := worker_interruption("pi", code, rc):
+        return interrupted
     if b"no api key found" in stderr.lower():
         return WorkerResult(status="blocked", summary="Pi authentication required", blocker="AUTH_BLOCKED", raw_exit=rc)
     if rc != 0:
-        return WorkerResult(
-            status="failed",
-            summary=f"pi exited {rc}",
-            blocker=redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:],
-            raw_exit=rc,
-        )
+        return worker_process_failure("pi", rc, stderr)
     try:
         raw_val, meta = _decode_pi_cli(stdout)
-        parsed = validate_worker_result(raw_val)
-        return WorkerResult(
-            status=parsed["status"],
-            summary=parsed["summary"],
-            blocker=parsed["blocker"],
-            next_step=parsed["next_step"],
-            raw_exit=rc,
-            metadata=meta,
-        )
+        return checked_worker_result(raw_val, rc, metadata=meta)
     except Exception as exc:
         return WorkerResult(status="failed", summary=f"invalid pi result: {exc}", raw_exit=rc)

@@ -7,13 +7,13 @@ from pathlib import Path
 
 from ato import config
 from ato.adapters.base import (
+    worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
     prepare_runtime, record_worker_output,
     ReviewRequest, ReviewResult, WorkerRequest, WorkerResult,
-    record_review_output, review_environment, has_secret, redact_secrets, run_bounded_subprocess,
-    safe_review_detail, secret_values, validate_worker_result, without_origin,
+    record_review_output, review_environment, run_bounded_subprocess,
+    safe_review_detail, secret_values, without_origin,
 )
-from ato.spec import (WORKER_RESULT_SCHEMA, review_schema, strict_json,
-                      validate_review_response, validate_review_verdict)
+from ato.spec import WORKER_RESULT_SCHEMA, review_schema, strict_json
 
 
 def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
@@ -66,21 +66,15 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
         prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
     )
     record_worker_output(req, stdout, stderr)
-    if code in ("STOPPED", "TIMEOUT"):
-        return WorkerResult(status="blocked", summary=f"codex worker {code.lower()}", blocker=code, raw_exit=rc)
+    if interrupted := worker_interruption("codex", code, rc):
+        return interrupted
     if b"not logged in" in stderr.lower():
         return WorkerResult(status="blocked", summary="Codex authentication required",
                             blocker="AUTH_BLOCKED", next_step="Run codex login and resume.", raw_exit=rc)
     if rc != 0 or not output_path.is_file():
-        return WorkerResult(status="failed", summary=f"codex exited {rc}",
-                            blocker=redact_secrets(stderr.decode("utf-8", "replace"), secret_values())[-500:],
-                            raw_exit=rc)
+        return worker_process_failure("codex", rc, stderr)
     try:
-        parsed = validate_worker_result(strict_json(output_path.read_bytes()))
-        return WorkerResult(
-            status=parsed["status"], summary=parsed["summary"],
-            blocker=parsed["blocker"], next_step=parsed["next_step"], raw_exit=rc,
-        )
+        return checked_worker_result(strict_json(output_path.read_bytes()), rc)
     except Exception as exc:
         return WorkerResult(status="failed", summary=f"invalid worker JSON: {exc}", raw_exit=rc)
 
@@ -128,11 +122,7 @@ def run_review(req: ReviewRequest) -> ReviewResult:
         if resumed and sid != req.resume_session_id:
             return ReviewResult(ok=False, code="SESSION_MISMATCH")
         payload = strict_json(output_path.read_bytes())
-        validate = validate_review_response if response else validate_review_verdict
-        verdict = validate(payload, assessments_required=req.assessments_required)
-        if has_secret(verdict, secrets):
-            return ReviewResult(ok=False, code="SECRET_IN_REVIEW")
-        return ReviewResult(ok=True, code="OK", verdict=verdict, session_id=sid)
+        return checked_review_result(payload, req, sid, secrets, response=response)
     except Exception as exc:
         return ReviewResult(ok=False, code="INVALID_PROTOCOL", session_id=sid,
                             detail=safe_review_detail(exc, secrets))

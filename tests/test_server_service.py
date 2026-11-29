@@ -11,10 +11,10 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from ato import config, product
+from ato import config, executor, product
 from ato.cli import main
 from ato.server.config import ServerConfig
-from ato.server.idempotency import Journal
+from ato.request_journal import Journal
 from ato.server.service import Service
 from ato.spec import TaskError
 from test_execution_and_cli import run_cli
@@ -161,6 +161,57 @@ class ServiceTests(ServerFixture, unittest.TestCase):
             missing, "NOT_FOUND", [lambda: cli("stop", missing), lambda: api("stop", missing)])
         self.assertTrue(api("stop", tid)["ok"])
         self.assertTrue(cli("resume", tid)["ok"])
+
+    def test_shared_stop_keeps_cli_and_api_intents_separate_after_lost_result(self):
+        task = self.task()
+        tid, key = task["id"], "same-key"
+        argv = ["stop", tid, "--request-id", key]
+        args = {"task_id": tid, "request_id": key}
+        original = executor.request_stop
+        intent_states = []
+
+        def stop_with_lost_result(store, task_id):
+            with sqlite3.connect(self.service.journal.path) as con:
+                intent_states.append(dict(con.execute("SELECT principal, state FROM requests")))
+            original(store, task_id)
+            raise OSError("Synthetic response loss after STOP")
+
+        cli_result = run_cli(argv, store=self.store)[1]
+        self.assertTrue(cli_result["ok"], cli_result)
+        with patch("ato.executor.request_stop", side_effect=stop_with_lost_result) as stop:
+            lost = self.call("stop", args)
+            self.assertEqual((lost["error"]["code"], lost["error"]["task_id"]), ("REQUEST_UNRESOLVED", tid))
+            stop.assert_called_once()
+        self.assertEqual(intent_states, [{"@local": "complete", self.bot.name: "unresolved"}])
+        self.assertEqual(sum(event["kind"] == "stop_requested" for event in self.store.list_events(tid)), 2)
+        self.assertTrue(self.store.get_task(tid)["stop_requested"])
+
+        with patch("ato.executor.request_stop", side_effect=AssertionError("Do not replay STOP")) as stop:
+            self.assertEqual(run_cli(argv, store=self.store)[1], cli_result)
+            self.assertEqual(self.call("stop", args, origin="mcp"), lost)
+            self.assertEqual(self.call("stop", {**args, "task_id": self.task()["id"]})["error"]["code"],
+                             "IDEMPOTENCY_CONFLICT")
+            self.assertEqual(self.call("stop", {**args, "task_id": self.task("other")["id"]})["error"]["code"],
+                             "NOT_FOUND")
+            stop.assert_not_called()
+
+    def test_keyless_foreground_submission_injects_runners_without_opening_the_journal(self):
+        raw = {**self.spec(), "repo": str(self.repos["demo"])}
+        spec = self.root / "foreground.json"
+        spec.write_text(json.dumps(raw))
+        worker, reviewer = object(), object()
+        with patch("ato.cli.Journal.for_task_db", side_effect=AssertionError("No CLI request key")) as journal, \
+                patch("ato.executor.execute_run") as execute:
+            code, result = run_cli(["run", "--repo", raw["repo"], "--spec", str(spec), "--foreground"],
+                                   store=self.store, worker_runner=worker, reviewer_runner=reviewer)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["data"]["repo"], raw["repo"])
+        execute.assert_called_once_with(
+            self.store, result["data"]["task_id"], result["data"]["execution"]["run_id"],
+            worker_runner=worker, reviewer_runner=reviewer,
+        )
+        journal.assert_not_called()
+        self.spawn.assert_not_called()
 
     def test_standalone_accept_rejections_leave_key_reusable(self):
         task = self.admitted_task()

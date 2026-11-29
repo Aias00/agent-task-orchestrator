@@ -13,7 +13,7 @@ import unicodedata
 
 from ato import config
 from ato.adapters.base import ReviewResult, has_secret, redact_secrets, secret_values
-from ato.spec import (FINDING_FIELDS, TaskError, canonical_json, require,
+from ato.spec import (FINDING_FIELDS, MAX_PANEL_MEMBERS, MIN_PANEL_MEMBERS, TaskError, canonical_json, require,
                       sha256_bytes, validate_cross_review, validate_review_response, validate_review_verdict)
 from ato.worktree import shared_links_for, tree_fingerprint
 
@@ -34,6 +34,10 @@ def is_panel(cfg) -> bool:
     return isinstance(cfg, dict) and "members" in cfg
 
 
+def effective_reviewer(task, spec):
+    return task.get("reviewer") or spec.get("reviewer")
+
+
 def uses_acpx(cfg) -> bool:
     return bool(cfg and any(m["agent"]["kind"] == "codex_acpx" for m in cfg.get("members", [cfg])))
 
@@ -52,7 +56,8 @@ def effective_member(panel: dict, member: dict) -> dict:
 
 
 def aggregate(members: list[dict], *, unresolved=()) -> dict:
-    require(2 <= len(members) <= 8 and all(m["state"] == "completed" for m in members), "INVALID_EVIDENCE")
+    require(MIN_PANEL_MEMBERS <= len(members) <= MAX_PANEL_MEMBERS
+            and all(m["state"] == "completed" for m in members), "INVALID_EVIDENCE")
     findings, by_key, verdicts = [], {}, []
     checked, risks = [], []
 
@@ -140,7 +145,7 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
     from ato.reviewer import run_review_turn
 
     require(store is not None and product_id is not None, "INVALID_EVIDENCE")
-    panel = task.get("reviewer") or spec["reviewer"]
+    panel = effective_reviewer(task, spec)
     cross_review = panel.get("cross_review", False)
     validate_cross_review(panel)
     config_sha256 = digest(panel)
@@ -256,11 +261,40 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
         return abort(code)
 
 
+def completed_review_run(store, receipt: dict) -> bool:
+    return store.get_run(receipt["run_id"])["outcome"] == "completed"
+
+
 def approved_group(store, task_id: str, product_id: str, cfg: dict) -> bool:
     group = store.review_group(task_id)
     return bool(group and group["product_id"] == product_id and panel_approval_valid(group, cfg)
-                and store.get_run(group["run_id"])["outcome"] == "completed"
+                and completed_review_run(store, group)
                 and (not cfg.get("cross_review") or not store.acpx_review(task_id, unresolved=True)))
+
+
+def single_review_matches(receipt, product_id: str, cfg: dict) -> bool:
+    return bool(receipt and receipt["product_id"] == product_id and receipt["reviewer_sha256"] == digest(cfg))
+
+
+def verdict_blocker(verdict):
+    if verdict == "approve":
+        return None
+    return "REVIEW_CHANGES_REQUESTED" if verdict == "request_changes" else "REVIEW_BLOCKED"
+
+
+def approval_blocker(store, task_id: str, product_id: str, cfg) -> str | None:
+    """Reason a frozen product cannot reuse the latest review receipts."""
+    if not cfg:
+        return None
+    if is_panel(cfg):
+        return None if approved_group(store, task_id, product_id, cfg) else "REVIEW_REQUIRED"
+    receipt = store.latest_review(task_id)
+    if not single_review_matches(receipt, product_id, cfg):
+        return "REVIEW_REQUIRED"
+    reason = verdict_blocker(receipt["verdict"])
+    if reason:
+        return reason
+    return None if completed_review_run(store, receipt) else "REVIEW_REQUIRED"
 
 
 def public(value, task: dict):
@@ -359,7 +393,7 @@ def observed_group(store, group: dict) -> dict:
 
 
 def status(store, task: dict) -> dict:
-    cfg = task.get("reviewer") or task["spec"].get("reviewer")
+    cfg = effective_reviewer(task, task["spec"])
     group = store.review_group(task["id"])
     view = group_summary(group) if group else {"state": "not_started", "complete": False, "verdict": None}
     # An old aggregate remains historical evidence, never approval of a new config.
@@ -376,7 +410,7 @@ def status(store, task: dict) -> dict:
     if group and (not view["config_matches"] or (group["run_id"] != task["active_run_id"] and task["status"] != "completed")):
         view.update(historical_verdict=view["verdict"], verdict=None, complete=False,
                     state="config_changed" if not view["config_matches"] else "not_started_for_run")
-    view["run_completed"] = bool(group and store.get_run(group["run_id"])["outcome"] == "completed")
+    view["run_completed"] = bool(group and completed_review_run(store, group))
     view["approval_usable"] = bool(view["run_completed"] and view["complete"] and view["config_matches"]
                                   and view["verdict"] == "approve" and task["status"] == "completed"
                                   and (task.get("product") or {}).get("product_id") == group["product_id"]

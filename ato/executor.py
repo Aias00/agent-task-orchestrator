@@ -186,8 +186,19 @@ def _repeated_worker_timeout(task_id: str, runs: list[dict]) -> dict | None:
     }
 
 
-def _reviewer_digest(cfg: dict) -> str:
-    return sha256_bytes(canonical_json(cfg))
+def _record_review_result(store, task, cfg, run_id, round_num, product_id, result, *, session_id):
+    task_id = task["id"]
+    if not result.ok or result.verdict is None:
+        detail = safe_review_detail(ValueError(result.detail), secret_values())
+        if joint_review.is_panel(cfg):
+            detail = joint_review.public(detail, task)
+        store.append_event(task_id, "review_failed", {"code": result.code, "detail": detail}, run_id=run_id)
+        return detail
+    if not joint_review.is_panel(cfg):
+        store.add_review(task_id, run_id, round_num, cfg["agent"]["kind"], result.verdict, session_id=session_id,
+                         product_id=product_id, reviewer_sha256=joint_review.digest(cfg))
+    store.append_event(task_id, "review_finished", {"round": round_num, "verdict": result.verdict["verdict"]}, run_id=run_id)
+    return None
 
 
 def submit(store: Store, repo: str | Path, spec_file: str | Path, *,
@@ -305,7 +316,7 @@ def execute_run(store: Store, task_id: str, run_id: str, *,
         old_handler = signal.signal(signal.SIGTERM, handle_term)
     try:
         task = store.get_task(task_id)
-        review = task.get("reviewer") or task["spec"].get("reviewer") or {}
+        review = joint_review.effective_reviewer(task, task["spec"]) or {}
         uses_acpx = joint_review.uses_acpx(review)
         pid = os.getpid()
         if not store.claim_run_execution(task_id, run_id, pid, process.identity(pid), match_owner=uses_acpx or joint_review.is_panel(review)):
@@ -326,7 +337,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
     timeout = _run_timeout(task, run)
     spec = task["spec"]
     contract = spec["worker_contract"]
-    active_reviewer = task.get("reviewer") or spec.get("reviewer")
+    active_reviewer = joint_review.effective_reviewer(task, spec)
     uses_acpx = joint_review.uses_acpx(active_reviewer)
     worker_cfg = contract.get("agent") or {"kind": "codex"}
     worker_kind = worker_cfg["kind"]
@@ -424,7 +435,7 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 raise TaskError("STOPPED", task_id)
             turn += 1
             task = store.get_task(task_id)
-            active_reviewer = task.get("reviewer") or spec.get("reviewer")
+            active_reviewer = joint_review.effective_reviewer(task, spec)
             max_review_rounds = (active_reviewer or {}).get("max_review_rounds", DEFAULT_MAX_REVIEW_ROUNDS)
             store.update_task(task_id, stage=stage())
             rt = config.ensure_private_dir(config.runtime_dir() / task_id / run_id / f"attempt-{turn}")
@@ -522,13 +533,14 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
 
             # Each review uses the effective task override and receives prior blocker findings.
             task = store.get_task(task_id)
-            active_reviewer = task.get("reviewer") or spec.get("reviewer")
+            active_reviewer = joint_review.effective_reviewer(task, spec)
             uses_acpx = joint_review.uses_acpx(active_reviewer)
             if active_reviewer is not None:
                 max_review_rounds = active_reviewer.get("max_review_rounds", DEFAULT_MAX_REVIEW_ROUNDS)
-                if review_kind != ("panel" if joint_review.is_panel(active_reviewer) else active_reviewer["agent"]["kind"]):
+                kind = "panel" if joint_review.is_panel(active_reviewer) else active_reviewer["agent"]["kind"]
+                if review_kind != kind:
                     review_session = None
-                review_kind = ("panel" if joint_review.is_panel(active_reviewer) else active_reviewer["agent"]["kind"])
+                review_kind = kind
                 review_round += 1
                 category = "review_rework"
                 store.update_task(task_id, stage=stage(stage_id="review", step_id="reviewer"))
@@ -539,17 +551,11 @@ def _execute_claimed_run(store: Store, task_id: str, run_id: str, *, stop_reques
                 )
                 if rev.code == "STOPPED" or (not uses_acpx and stop_requested()):
                     raise TaskError("STOPPED", task_id)
-                if not rev.ok or rev.verdict is None:
-                    detail = safe_review_detail(ValueError(rev.detail), secret_values())
-                    if joint_review.is_panel(active_reviewer):
-                        detail = joint_review.public(detail, task)
-                    store.append_event(task_id, "review_failed", {"code": rev.code, "detail": detail}, run_id=run_id)
-                    return settle_blocked(rev.code, detail)
                 review_session = rev.session_id or review_session
-                if not joint_review.is_panel(active_reviewer):
-                    store.add_review(task_id, run_id, review_round, review_kind, rev.verdict, session_id=review_session,
-                                     product_id=prod["product_id"], reviewer_sha256=_reviewer_digest(active_reviewer))
-                store.append_event(task_id, "review_finished", {"round": review_round, "verdict": rev.verdict["verdict"]}, run_id=run_id)
+                detail = _record_review_result(store, task, active_reviewer, run_id, review_round,
+                                               prod["product_id"], rev, session_id=review_session)
+                if detail is not None:
+                    return settle_blocked(rev.code, detail)
                 previous_findings = [f for f in rev.verdict["findings"] if f["severity"] == "blocker"]
                 if rev.verdict["verdict"] == "request_changes":
                     review_rework_rounds += 1
@@ -737,7 +743,7 @@ def recheck(store: Store, task_id: str, *, checks_only: bool = False, reviewer_r
 def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False, reviewer_runner=None) -> dict:
     task_id = task["id"]
     spec = task["spec"]
-    active_rev = task.get("reviewer") or spec.get("reviewer")
+    active_rev = joint_review.effective_reviewer(task, spec)
 
     def stop_requested():
         current = store.get_task(task_id)
@@ -781,22 +787,11 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
         return record_result("CHECKS_FAILED", checks_passed=False)
 
     task = store.get_task(task_id)
-    active_rev = task.get("reviewer") or spec.get("reviewer")
+    active_rev = joint_review.effective_reviewer(task, spec)
     reason = None
     review_next_step = f"Run `ato project recheck {task_id}` to review this product."
     if checks_only:
-        if active_rev:
-            prior = store.latest_review(task_id)
-            if joint_review.is_panel(active_rev):
-                if not joint_review.approved_group(store, task_id, prod["product_id"], active_rev):
-                    reason = "REVIEW_REQUIRED"
-            elif (prior is None or prior["product_id"] != prod["product_id"]
-                    or prior["reviewer_sha256"] != _reviewer_digest(active_rev)):
-                reason = "REVIEW_REQUIRED"
-            elif prior["verdict"] != "approve":
-                reason = "REVIEW_CHANGES_REQUESTED" if prior["verdict"] == "request_changes" else "REVIEW_BLOCKED"
-            elif store.get_run(prior["run_id"])["outcome"] != "completed":
-                reason = "REVIEW_REQUIRED"
+        reason = joint_review.approval_blocker(store, task_id, prod["product_id"], active_rev)
         try:
             if not finish(reason, review_next_step if reason else None, expected_revision=task["revision"]):
                 return stopped()
@@ -813,20 +808,14 @@ def _recheck(store: Store, task: dict, run_id: str, *, checks_only: bool = False
                                        stop_check=stop_requested, on_child=on_child, store=store, product_id=prod["product_id"])
         if rev.code == "STOPPED":
             return stopped()
-        if not rev.ok or rev.verdict is None:
-            detail = safe_review_detail(ValueError(rev.detail), secret_values())
-            if joint_review.is_panel(active_rev):
-                detail = joint_review.public(detail, task)
-            store.append_event(task_id, "review_failed", {"code": rev.code, "detail": detail}, run_id=run_id)
+        detail = _record_review_result(store, task, active_rev, run_id, 1, prod["product_id"],
+                                       rev, session_id=rev.session_id)
+        if detail is not None:
             if not finish(rev.code, detail):
                 return stopped()
             return task_status_view(store, task_id)
-        if not joint_review.is_panel(active_rev):
-            store.add_review(task_id, run_id, 1, active_rev["agent"]["kind"], rev.verdict, session_id=rev.session_id,
-                             product_id=prod["product_id"], reviewer_sha256=_reviewer_digest(active_rev))
-        store.append_event(task_id, "review_finished", {"round": 1, "verdict": rev.verdict["verdict"]}, run_id=run_id)
-        if rev.verdict["verdict"] != "approve":
-            reason = "REVIEW_CHANGES_REQUESTED" if rev.verdict["verdict"] == "request_changes" else "REVIEW_BLOCKED"
+        reason = joint_review.verdict_blocker(rev.verdict["verdict"])
+        if reason:
             if not finish(reason, rev.verdict["summary"]):
                 return stopped()
             return record_result(reason)
@@ -877,7 +866,7 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         check_history = None
         checks = store.latest_checks(task_id)
     rev = store.latest_review(task_id)
-    active_reviewer = task.get("reviewer") or task["spec"].get("reviewer")
+    active_reviewer = joint_review.effective_reviewer(task, task["spec"])
     panel = joint_review.is_panel(active_reviewer)
     snapshot_id = current_product_id(task)
     criteria = criterion_evidence(store, task, product_id=snapshot_id, run_id=active["id"] if active else None)
@@ -970,8 +959,8 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         "review": ({"round": rev["round"], "reviewer_kind": rev["reviewer_kind"], "verdict": rev["verdict"],
                     "summary": rev["detail"]["summary"], "product_id": rev["product_id"], "run_id": rev["run_id"],
                     **joint_review.public(joint_review.assessment_fields(rev["detail"]), task),
-                    "current": bool(snapshot_id and snapshot_id == rev["product_id"] and active_reviewer
-                                    and rev["reviewer_sha256"] == _reviewer_digest(active_reviewer)
+                    "current": bool(snapshot_id and active_reviewer
+                                    and joint_review.single_review_matches(rev, snapshot_id, active_reviewer)
                                     and task["base_commit"] == task["spec"].get("base_ref")
                                     and active and (rev["run_id"] == active["id"]
                                                     or task["status"] == "completed"))} if rev else None),

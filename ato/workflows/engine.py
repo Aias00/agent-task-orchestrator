@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from ato import config, inbox, worktree
-from ato.spec import TaskError, canonical_json, normalize_repository, require, sha256_bytes
+from ato.spec import MAX_CHILD_GENERATION, TaskError, canonical_json, normalize_repository, require, sha256_bytes
 from ato.workflows.backend import LocalBackend
 from ato.workflows import products
 from ato.workflows.spec import FINAL, digest, normalize
@@ -199,7 +199,7 @@ class Engine:
 
     def _reset_subtree(self, workflow, name):
         names = self._descendants(workflow, name)
-        require(all(workflow["state"]["nodes"][child]["generation"] < 16 for child in names), "NOT_RESUMABLE",
+        require(all(workflow["state"]["nodes"][child]["generation"] < MAX_CHILD_GENERATION for child in names), "NOT_RESUMABLE",
                 detail="Task generation limit reached. Submit a new parent task.")
         for child in names:
             node = workflow["state"]["nodes"][child]

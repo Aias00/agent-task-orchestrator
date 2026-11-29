@@ -2,6 +2,7 @@
 from ato import executor, joint_review, product
 from ato.projections import diff_metadata, inbox_row
 from ato.spec import TaskError, require, require_id
+from ato.task_arguments import ACCEPTANCE
 from ato.workflows.spec import FINAL, digest
 
 
@@ -104,6 +105,51 @@ def target(parent, operation, args):
     return select_child(parent, child_id)
 
 
+_CONTROL_FIELDS = {
+    "stop": (),
+    "resume": (),
+    "accept": (*ACCEPTANCE, "evidence"),
+    "resolve": ("commit",),
+    "answer": ("question_id", "answer"),
+}
+PARENT_CONTROLS = frozenset(_CONTROL_FIELDS)
+EVIDENCE_READS = frozenset({"evidence", "diff", "reviews", "trace"})
+
+
+def control_arguments(parent, operation, args, name):
+    require(operation in PARENT_CONTROLS, "TASK_CONTROL_UNSUPPORTED", parent["id"])
+    fields = _CONTROL_FIELDS[operation]
+    require(all(key in args for key in fields), "USAGE", parent["id"])
+    command = {key: args[key] for key in fields}
+    if name is not None:
+        command["node_id"] = name
+    return command
+
+
+def inbox_targets(parent, name):
+    return [name] if name is not None else [*parent["spec"]["order"], FINAL]
+
+
+def parent_summary(parent, view, repo):
+    return {"task_id": parent["id"], "role": "parent", "backend": view["backend"], "repo": repo,
+            "status": view["status"], "reason": view["reason"], "updated_at": parent["updated_at"]}
+
+
+def task_evidence(engine, parent, name, operation, args, *, read_execution):
+    if name is None:
+        return parent_view(engine, parent, engine.status(parent["id"]))
+    section, options = evidence_operation(operation, args)
+    if section in {"manifest", "history", "spec"}:
+        return manifest_evidence(engine, parent, name, options)
+    return read_execution(engine, parent, name, section, options)
+
+
+def has_execution_manifest(parent, name, operation):
+    ready = bool(parent["state"]["nodes"][name].get("manifest"))
+    require(ready or operation == "inbox", "NOT_FOUND", parent["id"])
+    return ready
+
+
 def manifest_evidence(engine, parent, name, args):
     node = parent["state"]["nodes"][name]
     section = args.get("section", "manifest")
@@ -129,10 +175,8 @@ def manifest_evidence(engine, parent, name, args):
 def execution_evidence(engine, parent, name, operation, args):
     node = parent["state"]["nodes"][name]
     task_id = node["task_id"]
-    if not node.get("manifest"):
-        if operation == "inbox":
-            return {"requests": [], "count": 0}
-        raise TaskError("NOT_FOUND", parent["id"])
+    if not has_execution_manifest(parent, name, operation):
+        return {"requests": [], "count": 0}
     if operation in {"inbox", "trace", "reviews"} and node["state"] == "passed" and node.get("artifact"):
         from ato.workflows.backend import LocalBackend
         report = (engine.backend.query(parent, name, verify_product=False)

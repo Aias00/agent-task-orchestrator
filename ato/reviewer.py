@@ -10,7 +10,7 @@ from ato import config, product, review_package
 from ato.adapters.base import (
     MAX_ARG_BYTES, ReviewRequest, ReviewResult, get_reviewer_runner, has_secret, safe_review_detail, secret_values,
 )
-from ato.joint_review import MAX_PROMPT_BYTES, is_panel, public, run_panel
+from ato.joint_review import MAX_PROMPT_BYTES, effective_reviewer, is_panel, public, run_panel
 from ato.spec import (SEVERITIES, CATEGORIES, require, review_schema, sha256_bytes, TaskError,
                       validate_review_response, validate_review_verdict)
 from ato.store import Store
@@ -21,7 +21,7 @@ def build_review_prompt(task: dict, spec: dict, *, round_num: int, previous_find
                         format_feedback: str | None = None, initial_receipts: dict | None = None,
                         cross_review: bool = False, package: dict | None = None) -> str:
     contract = spec["worker_contract"]
-    reviewer = task.get("reviewer") or spec.get("reviewer") or {}
+    reviewer = effective_reviewer(task, spec) or {}
     if package is None:
         package = review_package.collect(task, None, None, product.product_id(task))
     lines = [
@@ -126,7 +126,7 @@ def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
                     cross_review: bool = False, review_phase: str = "initial",
                     initial_receipts: dict | None = None, package: dict | None = None) -> ReviewResult:
     """Execute one read-only review turn and fail closed if the worktree mutates."""
-    reviewer_cfg = task.get("reviewer") or spec.get("reviewer")
+    reviewer_cfg = effective_reviewer(task, spec)
     if not reviewer_cfg:
         return ReviewResult(ok=True, code="NO_REVIEWER", verdict=None)
 

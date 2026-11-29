@@ -9,11 +9,10 @@ from ato.cluster.transport import NodeClient
 from ato import joint_review
 from ato.cluster import workflow_service
 from ato.cluster.workflow_store import PgWorkflowStore
-from ato.server.service import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
-from ato.task_contract import is_parent_spec, submission_schema
+from ato.task_arguments import ACCEPTANCE, OPERATIONS, MCP_OPERATIONS, MUTATIONS, validate_arguments
+from ato.task_contract import ALIAS, integer, is_parent_spec, schema, submission_schema
 from ato.workflows.interfaces import evidence_operation
-from ato.server.spec_schema import ALIAS, integer, schema, require_mcp_timeouts
-from ato.spec import COMMIT_RE, TaskError, canonical_json, require, result_envelope
+from ato.spec import COMMIT_RE, TaskError, canonical_json, require, require_explicit_timeouts, result_envelope
 
 CLUSTER_OPERATIONS = copy.deepcopy(OPERATIONS)
 CLUSTER_MCP_OPERATIONS = copy.deepcopy(MCP_OPERATIONS)
@@ -126,7 +125,7 @@ class ClusterService:
     def _validate(self, args, origin):
         self.store.ready()  # DB unavailable: do not even request new node admission.
         if origin == "mcp":
-            require_mcp_timeouts(args["spec"])
+            require_explicit_timeouts(args["spec"])
         require(isinstance(args["spec"].get("base_ref"), str)
                 and COMMIT_RE.fullmatch(args["spec"]["base_ref"]), "INVALID_SPEC")
         return self.client.call(args["node"], "validate", {"repo": args["repo"], "spec": args["spec"]})
