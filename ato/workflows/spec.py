@@ -29,6 +29,7 @@ def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None,
     require_explicit_timeouts(parent_raw)  # Explicit on *every* transport, including CLI.
     parent = normalize_spec_document(repo, parent_raw, spec_directory=spec_directory or Path(repo))
     contract = parent.document["worker_contract"]
+    require(not contract.get("commit_on_completion"), "HOST_GIT_SCOPE_UNSUPPORTED")
     require(not (contract.get("permissions") or {}).get("writable_roots"), "FORBIDDEN")
     contract["permissions"] = {**(contract.get("permissions") or {}), "writable_roots": []}
     nodes, seen = [], set()
@@ -47,6 +48,7 @@ def normalize(repo, raw: dict, *, alias: str | None = None, spec_directory=None,
         require_explicit_timeouts(child_raw)
         child = normalize_spec_document(repo, child_raw, spec_directory=spec_directory or Path(repo)).document
         cc = child["worker_contract"]
+        require(not cc.get("commit_on_completion"), "HOST_GIT_SCOPE_UNSUPPORTED")
         # Free text cannot be proven to be a subset. In v1 the authorization is inherited verbatim.
         require(cc["authorization"] == contract["authorization"], "FORBIDDEN")
         cp = {**contract["permissions"], **(cc.get("permissions") or {})}

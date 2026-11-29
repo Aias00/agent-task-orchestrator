@@ -5,7 +5,7 @@ from collections import Counter
 import json
 import subprocess
 
-from ato import product
+from ato import host_git, product
 from ato.evidence import criterion_evidence
 from ato.joint_review import public
 from ato.spec import TaskError
@@ -34,6 +34,11 @@ def collect(task: dict, store, run_id: str | None, product_id: str) -> dict:
             "If your tools cannot read the material within these limits, report the gap as missing evidence."
         ),
     }
+    if host_git.enabled(task["spec"]):
+        package["inspect"] += (
+            " The host publishes raw selected bytes, which Git attributes may normalize in a diff. "
+            "Inspect raw file contents against the baseline for the listed changes."
+        )
     for row in package["criterion_evidence"]:
         # The frozen acceptance section carries the descriptions and commands.
         row.pop("description")

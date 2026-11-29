@@ -34,6 +34,14 @@ external writable root, spec/evidence path or shell-dispatch argument is accepte
 A spec can contain executable acceptance checks: control access is trusted code
 execution authority, not a multi-tenant sandbox. Never include credentials in it.
 
+For an authorized standalone task whose deliverable includes a task-branch commit,
+set `spec.worker_contract.commit_on_completion` to `true` on the initial request.
+Use the effective value in validation and the bound `host_finalization` receipt
+in status and trace. The host publishes after worker completion and verification.
+The same option is supported by the bound node for cluster standalone tasks.
+DAG roles use the workflow product protocol. A retry uses the exact historical
+request arguments, including whether the option was present.
+
 New MCP validate/submit calls require `spec.worker_contract.timeout_seconds`
 (integer 5..7200) and, when reviewer is not null, `spec.reviewer.timeout_seconds`
 (integer 5..3600). Omissions, null, booleans, strings and out-of-range values

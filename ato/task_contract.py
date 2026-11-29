@@ -80,6 +80,10 @@ def task_spec_schema(*, mcp: bool):
             "network_access": {"type": "boolean", "description": "Omit to retain the adapter/host policy."},
             "writable_roots": array({"type": "string"}, 0, description="Inline submissions cannot choose writable roots; only an empty list is accepted."),
         })),
+        "commit_on_completion": {
+            "type": "boolean", "default": False,
+            "description": "Standalone only. Authorize the execution host to commit the verified product to the task branch.",
+        },
         "max_attempts": integer(1, MAX_ATTEMPTS, default=DEFAULT_MAX_ATTEMPTS),
         "max_no_progress_rounds": integer(1, MAX_NO_PROGRESS_ROUNDS, default=DEFAULT_MAX_NO_PROGRESS_ROUNDS),
         "timeout_seconds": worker_timeout,
@@ -153,12 +157,16 @@ def submission_schema(*, mcp, cluster=False):
     task = task_spec_schema(mcp=True)
     fields = task["properties"]
     key = text(MAX_ID_LENGTH, pattern="^" + ID_TOKEN.pattern + "$")
+    worker = fields["worker_contract"]
+    workflow_worker = {**worker, "properties": {**worker["properties"],
+        "commit_on_completion": {"type": "boolean", "const": False, "default": False,
+                                 "description": "DAG roles use the workflow product protocol."}}}
     child = schema({"child_key": key, "depends_on": array(key, MAX_CHILDREN, uniqueItems=True),
-                    "worker_contract": fields["worker_contract"], "reviewer": fields["reviewer"]},
+                    "worker_contract": workflow_worker, "reviewer": fields["reviewer"]},
                    PARENT_CHILD_REQUIRED)
     properties = {name: fields[name] for name in
                   ("schema_version", "repo", "base_ref", "worker_contract", "reviewer", "guardrails")}
-    properties["worker_contract"] = {**fields["worker_contract"],
+    properties["worker_contract"] = {**workflow_worker,
         "description": "Parent constraints and final acceptance. This contract launches no generating worker."}
     properties.update(children=array(child, MAX_CHILDREN, 1), max_parallel=integer(1, MAX_PARALLEL_CHILDREN))
     required = list(PARENT_SPEC_REQUIRED)

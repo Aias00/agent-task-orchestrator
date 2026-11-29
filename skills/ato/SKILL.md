@@ -30,9 +30,15 @@ An already dispatched worker executes its task; it must not dispatch nested ATO 
    See [the panel spec example](templates/joint-review-spec.example.json).
    New MCP requests have no implicit execution timeout defaults.
    Optional guardrails are `protected_paths` and `forbid_delete_paths`.
+   When an authorized standalone task must deliver a branch commit, set
+   `worker_contract.commit_on_completion: true`. Ask the worker for worktree
+   files and a truthful `completed` result. The execution host owns Git
+   publication. Omit the option for file-only delivery. Parent, child and final
+   acceptance tasks use the workflow product protocol.
 3. Call `ato_validate({"repo": ALIAS, "spec": SPEC})`. Require `ok:true` and
    `data.valid:true`. The transport preview returns `repo`, `valid`, `spec_sha256`,
-   `base_commit`, `worker_kind`, `sandbox`, `timeout_seconds`, `timeout_source`, and
+   `base_commit`, `worker_kind`, `sandbox`, `commit_on_completion`,
+   `timeout_seconds`, `timeout_source`, and
    `reviewer_timeout_seconds` / `reviewer_timeout_source` for single review, or
    `reviewer.members[].timeout_seconds/timeout_source` for a panel. Inspect
    these effective values before submission; MCP explicit timeouts have source
@@ -123,6 +129,10 @@ Call `ato_resume({"task_id": ID, "request_id": NEW_KEY})`; optional
 frozen spec timeout (including the original default in legacy/local/API specs),
 not a previous run override. Task ID, worktree, spec digest and acceptance stay unchanged.
 Read execution/run_history/trace for the actual new run, not a cached receipt.
+For opted-in tasks, read `host_finalization` in status, product and trace.
+Resume a failed host finalization after resolving its reported error. This run
+reuses the original checks and reviews for the verified product and only retries
+publication. Human acceptance remains a separate operation.
 
 For disconnects, timeouts, protocol errors or missing replies after any write,
 mark outcome unknown. Reconnect/discover and retry only the same operation, same

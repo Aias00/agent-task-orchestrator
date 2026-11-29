@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from ato import config, product, review_package
+from ato import config, host_git, product, review_package
 from ato.adapters.base import (
     MAX_ARG_BYTES, ReviewRequest, ReviewResult, get_reviewer_runner, has_secret, safe_review_detail, secret_values,
 )
@@ -141,7 +141,7 @@ def run_review_turn(task: dict, spec: dict, run_id: str, *, round_num: int = 1,
     wt = Path(task["worktree_path"]).resolve()
     ignored = shared_links_for(task)
     before_fp = tree_fingerprint(wt, ignored=ignored)
-    snapshot_id = "product-" + before_fp
+    snapshot_id = product.product_id(task) if host_git.enabled(spec) else "product-" + before_fp
     if product_id is not None and product_id != snapshot_id:
         return ReviewResult(False, "PRODUCT_CHANGED")
     if package is None:

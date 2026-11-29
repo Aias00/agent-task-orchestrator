@@ -141,7 +141,7 @@ def panel_approval_valid(group: dict, cfg: dict) -> bool:
 
 def run_panel(task, spec, run_id, *, round_num, store, product_id,
               previous_findings=None, stop_check=None, on_child=None, runner_override=None) -> ReviewResult:
-    from ato import review_package
+    from ato import host_git, product, review_package
     from ato.reviewer import run_review_turn
 
     require(store is not None and product_id is not None, "INVALID_EVIDENCE")
@@ -151,7 +151,8 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
     config_sha256 = digest(panel)
     wt, ignored = Path(task["worktree_path"]), shared_links_for(task)
     fingerprint = tree_fingerprint(wt, ignored=ignored)
-    require(product_id == "product-" + fingerprint, "PRODUCT_CHANGED", task["id"])
+    current = product.product_id(task) if host_git.enabled(spec) else "product-" + fingerprint
+    require(product_id == current, "PRODUCT_CHANGED", task["id"])
     package = review_package.collect(task, store, run_id, product_id)
     prior = store.review_group(task["id"])
     if not previous_findings and prior and prior["state"] == "completed" and prior["config_sha256"] == config_sha256:
@@ -163,7 +164,7 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
     members = [effective_member(panel, m) for m in panel["members"]]
     kinds = {m["id"]: m["agent"]["kind"] for m in members}
     group_id = store.begin_review_group(task["id"], run_id, round_num, product_id=product_id,
-                                       product_fingerprint=fingerprint, config_sha256=config_sha256,
+                                       product_fingerprint=current.removeprefix("product-"), config_sha256=config_sha256,
                                        members=members, cross_review=cross_review)
 
     def stopped():
@@ -262,7 +263,15 @@ def run_panel(task, spec, run_id, *, round_num, store, product_id,
 
 
 def completed_review_run(store, receipt: dict) -> bool:
-    return store.get_run(receipt["run_id"])["outcome"] == "completed"
+    from ato import host_git
+
+    run = store.get_run(receipt["run_id"])
+    if run["outcome"] == "completed":
+        return True
+    task = store.get_task(run["task_id"])
+    saved = host_git.receipt(task)
+    return bool(saved and saved["state"] == "completed" and saved["verified_run_id"] == receipt["run_id"]
+                and saved["product_id"] == receipt["product_id"])
 
 
 def approved_group(store, task_id: str, product_id: str, cfg: dict) -> bool:

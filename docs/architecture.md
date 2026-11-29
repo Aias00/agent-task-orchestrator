@@ -64,7 +64,11 @@ flowchart TD
   and settlement for one execution. The final verifier checks and reviews the
   integrated product directly. Adapters handle each provider's invocation,
   sandbox, and protocol. The Observer and Watchdog manage notifications and
-  liveness evidence. [Task executor](../ato/executor.py)
+  liveness evidence. An opted-in standalone task freezes a verified product
+  before publishing a Git commit. Local execution uses the same task/run store
+  as verification. For cluster execution the bound node reconciles publication
+  under the shared task lease. [Task executor](../ato/executor.py) ·
+  [Host Git finalization](host-git-finalization.md)
 
 ## State storage
 
@@ -84,7 +88,10 @@ The host runtime defaults to `$ATO_HOME/v2/` under `~/.local/share/ato/v2/`.
 
 ## Safety & Reliability Invariants
 
-1. **Worktree isolation**: Workers never edit the primary checkout. `cleanup --confirm` commits verified product changes onto `ato/<task_id>` before removing the worktree.
+1. **Worktree isolation**. Workers operate in the isolated checkout. An explicit
+   standalone `commit_on_completion` lets the execution host publish onto
+   `ato/<task_id>` while retaining the worktree. Cleanup retains the verified
+   commit for opted-in tasks and uses the existing retention flow otherwise.
 2. **AGY/CLI default writable sandbox**: Codex workers default to `--sandbox workspace-write -c approval_policy="never"` unless overridden by a verified Codex controller session; read-only reviewers enforce `--sandbox read-only` or the [host outer sandbox](ubuntu.md).
 3. **Mutation tripwire**: `ato/reviewer.py` hashes the full worktree before and after every review turn and fails closed with `MUTATION_VIOLATION` if any file changed.
 4. **PID-reuse-safe termination**: `ato/process.py` records process birth identities and probes child exit without reaping before signaling process groups.

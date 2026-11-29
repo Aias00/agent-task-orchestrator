@@ -6,13 +6,14 @@ uncertain launch is never executed again, including after a node process restart
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 import os
 import platform
 from threading import Lock
 from time import monotonic
 
-from ato import config, executor, inbox, joint_review, product, worktree
+from ato import config, executor, host_git, inbox, joint_review, product, worktree
 from ato.adapters.base import doctor_all
 from ato.cluster import PROTOCOL_VERSION
 from ato.cluster.artifacts import Artifacts
@@ -32,6 +33,7 @@ def capabilities():
             "workers": {k: any(m["available"] for m in v.values()) for k, v in modes["workers"].items()},
             "reviewers": {k: v["read-only"]["available"] for k, v in modes["reviewers"].items()},
             "sandbox_exec": facts["sandbox_available"], "providers_probed": False,
+            "host_git_finalization": True,
             "adapter_modes": modes,
             "cli_available": {"workers": {k: v["available"] for k, v in facts["worker"].items()},
                               "reviewers": {k: v["available"] for k, v in facts["reviewers"].items()}},
@@ -118,6 +120,8 @@ class NodeService:
         repo = self._repo(task["repo"])
         require(local["repo_root"] == repo.root and local["repo_key"] == repo.key
                 and local["spec_sha256"] == task["spec_sha256"] and local["base_commit"] == task["base_commit"], "BINDING_CHANGED")
+        if host_git.enabled(local["spec"]):
+            require(local["origin_kind"] == host_git.CLUSTER_ORIGIN, "BINDING_CHANGED")
         return local
 
     def snapshot(self, task, *, check_history=False):
@@ -133,6 +137,8 @@ class NodeService:
             "blocked": "Read cluster status/check history/reviews/diff; resolve the blocker before requesting cluster resume.",
             "completed": "Read cluster evidence and export the artifact; human acceptance is separate from execution completion.",
         }
+        if result["reason"] == host_git.PENDING:
+            hints["blocked"] = "The execution node will finish the verified Git product under a live scheduler lease."
         return {**result, "task_id": task["task_id"], "repo": task["repo"], "local_task_id": local["id"],
                 "node_next_step": result.get("next_step"),
                 "next_step": hints.get(result["status"], "Poll this cluster task; never use local IDs at a controller entrypoint.")}
@@ -239,7 +245,8 @@ class NodeService:
             _, exists = worktree.git_run(norm.repository.root, "show-ref", "--verify", "--quiet",
                                          "refs/heads/ato/" + local_id, allowed=(0, 1))
             require(exists == 1 and not os.path.lexists(config.worktrees_dir() / local_id), "BINDING_CHANGED")
-            data = executor.submit_normalized(self.local, norm, task_id=local_id, origin=("api", None),
+            data = executor.submit_normalized(self.local, norm, task_id=local_id,
+                        origin=(host_git.CLUSTER_ORIGIN if host_git.enabled(norm.document) else "api", None),
                         child_env=self.config.worker_environment(), on_prepared=prepared,
                         run_kind="resume" if kind == "resume" else "initial",
                         timeout_seconds=payload.get("timeout_seconds") if kind == "resume" else None)
@@ -247,7 +254,7 @@ class NodeService:
         if kind == "resume":
             require(self._local_task(task), "NOT_RESUMABLE")
             data = executor.resume(self.local, local_id, timeout_seconds=payload.get("timeout_seconds"),
-                                   child_env=self.config.worker_environment(), on_prepared=prepared)
+                                   child_env=self.config.worker_environment(), on_prepared=prepared, cluster_host=True)
             return result_envelope(data={"local_task_id": local_id, "run_id": data["execution"]["run_id"]})
         if kind == "stop":
             local = self._local_task(task)
@@ -274,6 +281,10 @@ class NodeService:
                 self._binding(con)
                 task = self.authority.fence(con, args["task_id"], args["owner_id"], args["epoch"], node_id=self.config.node_id)
             self.journal.record_fence(task["task_id"], args["epoch"], task["control_version"])
+            local = self._local_task(task)
+            if (local and local["reason"] == host_git.PENDING and not local["stop_requested"]
+                    and task["desired"] == "run" and task["reserved"]):
+                self._finalize_git(task, local, args)
             snap = self.snapshot(task)
             if self._local_task(task) is None:
                 # The host lock establishes that no launch is in progress for an absent local task.
@@ -287,6 +298,23 @@ class NodeService:
                                                node_id=self.config.node_id)
                 self.authority.observe(con, current, snap)
             return snap
+
+    def _finalize_git(self, task, local, args):
+        @contextmanager
+        def authority():
+            # STOP and lease takeover acquire the same task row lock.
+            with self.authority.tx() as con:
+                self._binding(con)
+
+                def check():
+                    current = self.authority.fence(con, task["task_id"], args["owner_id"], args["epoch"],
+                                                   node_id=self.config.node_id)
+                    require(current["desired"] == "run" and current["reserved"], "STOPPED")
+                    require(current["control_version"] == task["control_version"], "LEASE_LOST")
+                check()
+                yield check
+
+        executor._finalize_host_git(self.local, local, local["active_run_id"], authority=authority)
 
     def evidence(self, args):
         require(set(args) == {"task_id", "operation", "arguments"}, "USAGE")

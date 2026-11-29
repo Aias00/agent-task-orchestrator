@@ -78,6 +78,22 @@ class CrossReviewTests(JointFixture):
         self.assertEqual(output["error"]["code"], "INVALID_SPEC")
         self.assertEqual(self.store.get_task(tid)["reviewer"]["members"][1]["agent"]["kind"], "agy")
 
+    def test_host_git_uses_content_bound_panel_approval_after_publication(self):
+        path = self.specification(cross_panel())
+        raw = json.loads(path.read_text())
+        raw["worker_contract"]["commit_on_completion"] = True
+        path.write_text(json.dumps(raw))
+        view = executor.submit(self.store, self.repo, path, foreground=True,
+                               worker_runner=self.worker, reviewer_runner=approve)
+        self.assertEqual(view["status"], "completed", view)
+        saved = view["host_finalization"]
+        self.assertTrue(view["review_panel"]["approval_usable"])
+        self.assertEqual(view["review_panel"]["product_id"], saved["product_id"])
+        rechecked = executor.recheck(self.store, view["task_id"], checks_only=True)
+        self.assertEqual(rechecked["status"], "completed", rechecked)
+        self.assertEqual(rechecked["host_finalization"], saved)
+        self.assertEqual(len(self.turns), 1)
+
     def test_blind_exchange_durable_progress_and_paged_evidence(self):
         cfg = cross_panel(design_docs=["README.md"])
         cfg["members"][0]["session_mode"] = "resume_if_supported"

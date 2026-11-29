@@ -58,6 +58,10 @@ ERRORS: dict[int, dict[str, str]] = {
         "PRODUCT_CHANGED": "The bound product changed.",
         "GUARDRAIL_VIOLATION": "The product violated a declared specification guardrail.",
         "CHECKS_REQUIRED": "Current independent checks are required.",
+        "HOST_FINALIZATION_PENDING": "The verified product is waiting for host Git finalization.",
+        "HOST_GIT_SCOPE_UNSUPPORTED": "Host Git finalization is available for standalone tasks only.",
+        "HOST_GIT_CONFLICT": "The task ref differs from the frozen base and the verified candidate.",
+        "HOST_GIT_FAILED": "Host Git finalization could not publish the verified product.",
         "LAUNCH_FAILED": "The run failed to start.",
         "CLEANUP_BLOCKED": "Execution cleanup could not be verified.",
         "ACPX_DELIVERY_UNKNOWN": "An ACP review prompt may have been sent. Its outcome is unresolved.",
@@ -465,6 +469,7 @@ class NormalizedSpec:
             "spec_sha256": self.spec_sha256,
             "timeout_seconds": self.document["worker_contract"]["timeout_seconds"],
             "timeout_source": self.timeout_source,
+            "commit_on_completion": self.document["worker_contract"].get("commit_on_completion", False),
         }
         if (self.document.get("reviewer") or {}).get("members"):
             preview["reviewer"] = {**self.document["reviewer"], "execution": "sequential",
@@ -513,11 +518,15 @@ def _normalize_worker_contract(raw: object) -> dict:
     _fields(
         raw,
         WORKER_REQUIRED,
-        ("agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory"),
+        ("agent", "model", "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory",
+         "commit_on_completion"),
         code="INVALID_SPEC",
     )
     assert isinstance(raw, dict)
     contract = {field: _text(raw[field], limit) for field, limit in WORKER_TEXT_LIMITS.items()}
+    if "commit_on_completion" in raw:
+        require(type(raw["commit_on_completion"]) is bool, "INVALID_SPEC")
+        contract["commit_on_completion"] = raw["commit_on_completion"]
     agent = raw.get("agent")
     if agent is not None:
         _fields(agent, ("kind",), ("model",), code="INVALID_SPEC")

@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 
+from ato import host_git
 from ato.adapters.base import run_bounded_subprocess
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.worktree import checkout_env, git_argv, git_run, shared_links_for, tree_fingerprint
@@ -257,7 +258,7 @@ def _collect_diff_data(task: dict, *, include_patch: bool = False, for_review: b
             rows[name] = _diff_row(name, "M" if name in tree else "A", None, None, binary=False)
     files = [rows[name] for name in sorted(rows)]
     rendered = patch[:MAX_PATCH_BYTES].decode("utf-8", "replace").encode("utf-8") if include_patch and patch is not None else b""
-    return {
+    diff = {
         "summary": _summary(base, files),
         "files": files,
         "patch": rendered[:MAX_PATCH_BYTES].decode("utf-8", "ignore") if include_patch else None,
@@ -266,6 +267,24 @@ def _collect_diff_data(task: dict, *, include_patch: bool = False, for_review: b
             "patch_decoding_loss": bytes(patch[:MAX_PATCH_BYTES]) != rendered}
            if gaps is not None else {}),
     }
+
+    if not removed and host_git.enabled(task.get("spec") or {}):
+        _, _, baseline, entries, _ = host_git.snapshot(task)
+        selected = {row["path"]: row["status"] for row in host_git.delta(baseline, entries)}
+        visible = {row["path"]: row["status"] for row in files}
+        if selected != visible:
+            # Git attributes and index flags may hide raw changes. The receipt
+            # reports the selected paths even when Git's patch is incomplete.
+            diff["files"] = [rows[name] if visible.get(name) == status
+                             else _diff_row(name, status, None, None, binary=False)
+                             for name, status in selected.items()]
+            diff["summary"] = _summary(base, diff["files"])
+            if include_patch:
+                diff.update(patch="", patch_truncated=not for_review)
+            if for_review:
+                diff["gaps"] = {name: "inspect_raw_product" for name in selected}
+                diff["collection_gaps"].append("git_diff_differs_from_raw_product")
+    return diff
 
 
 def _collect_diff_rows(task: dict, *, include_patch: bool = False) -> list[dict]:
@@ -289,11 +308,15 @@ def _matching_rules(path: str, rules: dict[str, list[str]]) -> list[str]:
 
 
 def check_guardrails(task: dict, spec: dict, *, diff: dict | None = None) -> list[dict]:
-    rules = spec.get("guardrails")
-    if not rules or not any(rules.values()):
+    if not any((spec.get("guardrails") or {}).values()):
         return []
     rows = (_collect_diff_rows(task) if diff is None or diff.get("summary", {}).get("truncated")
             else diff["files"])
+    return guardrail_violations(spec, rows)
+
+
+def guardrail_violations(spec: dict, rows: list[dict]) -> list[dict]:
+    rules = spec.get("guardrails") or {}
     violations: list[dict] = []
     for row in rows:
         path, change = row["path"], row["status"]
@@ -306,6 +329,8 @@ def check_guardrails(task: dict, spec: dict, *, diff: dict | None = None) -> lis
 
 
 def product_id(task: dict) -> str:
+    if host_git.enabled(task.get("spec") or {}):
+        return host_git.current_id(task)
     return "product-" + tree_fingerprint(task["worktree_path"], ignored=shared_links_for(task))
 
 

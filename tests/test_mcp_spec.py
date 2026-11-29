@@ -32,10 +32,16 @@ class SchemaTests(unittest.TestCase):
             self.assertFalse(worker["additionalProperties"])
             fields = worker["properties"]
             self.assertEqual(set(fields), {"objective", "scope", "authorization", "acceptance", "agent", "model",
-                                           "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory"})
+                                           "sandbox", "permissions", "max_attempts", "max_no_progress_rounds", "timeout_seconds", "memory",
+                                           "commit_on_completion"})
             self.assertEqual(fields["agent"]["properties"]["kind"]["enum"], list(WORKER_KINDS))
             self.assertEqual(fields["sandbox"]["enum"], list(WORKER_SANDBOXES))
             self.assertEqual(fields["sandbox"]["default"], "workspace-write")
+            self.assertIs(fields["commit_on_completion"]["default"], False)
+            self.assertEqual(fields["commit_on_completion"]["type"], "boolean")
+            parent = MCP_OPERATIONS[operation][1]["properties"]["spec"]["oneOf"][1]["properties"]
+            for contract in (parent["worker_contract"], parent["children"]["items"]["properties"]["worker_contract"]):
+                self.assertIs(contract["properties"]["commit_on_completion"]["const"], False)
             self.assertEqual(fields["permissions"]["properties"]["writable_roots"]["maxItems"], 0)
             acceptance = fields["acceptance"]
             self.assertEqual((acceptance["minItems"], acceptance["maxItems"]), (1, 64))

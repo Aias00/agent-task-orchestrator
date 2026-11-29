@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import threading
 
-from ato import config, executor, worktree
+from ato import config, executor, host_git, product, worktree
 from ato.spec import TaskError, canonical_json, read_regular_file, require, sha256_bytes, strict_json
 
 MAX_ARTIFACT = 4 * 1024 * 1024
@@ -39,34 +39,30 @@ class Artifacts:
             snapshot = executor.task_status_view(store, task["id"])
             require(snapshot["execution"]["state"] == "idle" and snapshot["execution"]["verified"], "BUSY")
             root = worktree.verify_worktree(task)
-            before = worktree.tree_fingerprint(root, ignored=worktree.shared_links_for(task))
             env = worktree.checkout_env(root)
-            with tempfile.TemporaryDirectory(prefix="export-", dir=self.directory) as tmp:
-                env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
-                worktree.git_run(root, "read-tree", task["base_commit"], env=env)
-                excluded = [".codex/tasks", *sorted(worktree.shared_links_for(task))]
-                paths = [".", *[":(exclude,literal)" + p for p in excluded]]
-                worktree.git_run(root, "add", "-A", "--", *paths, env=env)
-                target_tree = worktree.git_text(root, "write-tree", env=env)
-                argv = worktree.git_argv(root, "diff", "--cached", "--binary", "--full-index", "--no-ext-diff",
-                                         "--no-textconv", "--no-renames", "--no-color", task["base_commit"], "--", *paths)
-                process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                timer = threading.Timer(30, process.kill)
-                timer.daemon = True
-                timer.start()
-                try:
-                    patch = process.stdout.read(MAX_ARTIFACT + 1)
-                    require(len(patch) <= MAX_ARTIFACT, "ARTIFACT_TOO_LARGE")
-                    require(process.wait(timeout=5) == 0, "BINDING_CHANGED")
-                finally:
-                    timer.cancel()
-                    if process.poll() is None:
-                        process.kill()
-                        process.wait()
-                    process.stdout.close()
-            require(worktree.tree_fingerprint(root, ignored=worktree.shared_links_for(task)) == before, "PRODUCT_CHANGED")
+            excluded = [".codex/tasks", *sorted(worktree.shared_links_for(task))]
+            paths = [".", *[":(exclude,literal)" + p for p in excluded]]
+            flags = ("--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color")
+            if host_git.enabled(task["spec"]):
+                # Diff the exact selected bytes, even with CRLF conversion or an unchanged real index.
+                before = product.product_id(task)
+                target_tree, identity = host_git.artifact_tree(task)
+                require(identity == before, "PRODUCT_CHANGED")
+                patch = self._patch(root, env, *flags, task["base_commit"], target_tree, "--", *paths)
+                require(product.product_id(task) == before, "PRODUCT_CHANGED")
+                product_id = before
+                before = before.removeprefix("product-")
+            else:
+                before = worktree.tree_fingerprint(root, ignored=worktree.shared_links_for(task))
+                with tempfile.TemporaryDirectory(prefix="export-", dir=self.directory) as tmp:
+                    env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
+                    worktree.git_run(root, "read-tree", task["base_commit"], env=env)
+                    worktree.git_run(root, "add", "-A", "--", *paths, env=env)
+                    target_tree = worktree.git_text(root, "write-tree", env=env)
+                    patch = self._patch(root, env, "--cached", *flags, task["base_commit"], "--", *paths)
+                require(worktree.tree_fingerprint(root, ignored=worktree.shared_links_for(task)) == before, "PRODUCT_CHANGED")
+                product_id = "product-" + before
             recorded_product = (task.get("product") or {}).get("product_id")
-            product_id = "product-" + before
             manifest = {"format": "ato-git-patch-v1", "task_id": logical["task_id"], "node_id": logical["node_id"],
                         "repo": logical["repo"], "local_task_id": task["id"], "base_commit": task["base_commit"],
                         "source_commit": worktree.git_text(root, "rev-parse", "HEAD"),
@@ -99,6 +95,25 @@ class Artifacts:
                 os.close(directory_fd)
             return {"artifact_id": artifact_id, "manifest_sha256": artifact_id, "manifest": manifest,
                     "chunk_bytes": CHUNK_BYTES}
+
+    @staticmethod
+    def _patch(root, env, *args):
+        argv = worktree.git_argv(root, "diff", *args)
+        process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        timer = threading.Timer(30, process.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            patch = process.stdout.read(MAX_ARTIFACT + 1)
+            require(len(patch) <= MAX_ARTIFACT, "ARTIFACT_TOO_LARGE")
+            require(process.wait(timeout=5) == 0, "BINDING_CHANGED")
+            return patch
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
 
     def read(self, task_id, artifact_id, offset=0):
         require(isinstance(artifact_id, str) and re.fullmatch(r"[0-9a-f]{64}", artifact_id), "USAGE")

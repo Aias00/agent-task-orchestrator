@@ -128,7 +128,11 @@ class ClusterService:
             require_explicit_timeouts(args["spec"])
         require(isinstance(args["spec"].get("base_ref"), str)
                 and COMMIT_RE.fullmatch(args["spec"]["base_ref"]), "INVALID_SPEC")
-        return self.client.call(args["node"], "validate", {"repo": args["repo"], "spec": args["spec"]})
+        frozen = self.client.call(args["node"], "validate", {"repo": args["repo"], "spec": args["spec"]})
+        if (args["spec"].get("worker_contract") or {}).get("commit_on_completion") is True:
+            require(frozen["document"]["worker_contract"].get("commit_on_completion") is True,
+                    "UNSUPPORTED_CAPABILITY")
+        return frozen
 
     def _summary(self, task):
         return {"task_id": task["task_id"], "cluster_id": self.config.cluster_id, "node_id": task["node_id"],
