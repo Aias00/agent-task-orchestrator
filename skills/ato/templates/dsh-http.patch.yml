@@ -1,0 +1,11 @@
+- insert:
+    - id: mcp-ato
+      name: '@deepseek-ai/dsh-mcp-client'
+      inject: [credentials]
+      config:
+        serverName: ato
+        transport: streamable-http
+        url: https://ato.example.com/mcp
+        expandTemplates: true
+        headers:
+          Authorization: 'Bearer ${credential:ATO_CONTROLLER_TOKEN}'

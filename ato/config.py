@@ -69,6 +69,7 @@ def load_settings() -> dict:
         "notifications_enabled": True,
         "muted_repos": [],
         "codex_queue_bin": None,
+        "dsh_worker": None,
     }
     if not path.is_file():
         return defaults
@@ -89,6 +90,14 @@ def save_settings(values: dict) -> Path:
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
     return path
+
+
+def without_dsh_credentials(env: dict[str, str]) -> dict[str, str]:
+    settings = load_settings().get("dsh_worker")
+    ref = settings.get("api_key_env") if isinstance(settings, dict) else None
+    values = {value for name, value in env.items() if value and (name == ref or name.startswith("ATO_DSH_PROVIDER_"))}
+    return {name: value for name, value in env.items()
+            if name != ref and not name.startswith("ATO_DSH_PROVIDER_") and value not in values}
 
 
 def is_repo_muted(repo_root: str, settings: dict | None = None) -> bool:

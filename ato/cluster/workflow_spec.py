@@ -36,6 +36,16 @@ def local_document(node, alias, raw):
 def worker_capability(spec, facts):
     from ato.cluster.node import require_node_adapter
     contract = spec['worker_contract']
+    if contract['agent']['kind'] == 'dsh':
+        from ato.adapters.dsh import DSH_VERSION, require_worker
+
+        dsh = facts.get('dsh_worker') or {}
+        versions_match = all(dsh.get(key) == DSH_VERSION for key in ('version', 'headless_version', 'base_version'))
+        require(dsh.get('protocol_compatible') is True and versions_match, 'UNSUPPORTED_CAPABILITY',
+                detail='The execution node has no compatible DSH headless protocol.')
+        modes = (facts.get('adapter_modes') or {}).get('workers', {}).get('dsh', {})
+        require_worker(contract, facts={**dsh, 'modes': modes})
+        return
     permissions = contract.get('permissions') or {}
     require_node_adapter(facts, 'workers', contract['agent']['kind'], contract['sandbox'],
                          network=permissions.get('network_access', True))

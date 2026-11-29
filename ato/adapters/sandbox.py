@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 from dataclasses import dataclass
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -28,7 +29,7 @@ HOME_VIEW = ROOT / "home"
 PI_STATE = ROOT / "pi"
 PRIVATE_TMP = Path("/tmp")
 OUTER_ROLES = {
-    "worker": {"claude", "cursor", "pi"},
+    "worker": {"claude", "cursor", "pi", "dsh"},
     "reviewer": {"claude", "agy"},
 }
 MODES = {"worker": ("workspace-write", "read-only"), "reviewer": ("read-only",)}
@@ -41,7 +42,7 @@ import os, sys
 from pathlib import Path
 
 try:
-    label, worktree, runtime, mode, host_network = sys.argv[1:6]
+    label, worktree, runtime, mode, host_network, protect_environment = sys.argv[1:7]
     if Path('/proc/self/attr/apparmor/current').read_text().strip() != label + ' (enforce)':
         raise ValueError('expected an enforcing AppArmor profile ' + label)
     mounts = {row.split()[4]: row.split()[5].split(',')
@@ -51,12 +52,19 @@ try:
         raise ValueError('unexpected sandbox mount permissions')
     if host_network and os.readlink('/proc/self/ns/net') == host_network:
         raise ValueError('network namespace isolation is unavailable')
+    if protect_environment:
+        try:
+            Path('/proc/self/environ').open('rb').close()
+        except PermissionError:
+            pass
+        else:
+            raise ValueError('AppArmor permits reading process environment files')
     old_config = Path('/run/ato/claude-config')
     if old_config.is_file():
         Path('/run/ato/home/.claude.json').write_bytes(old_config.read_bytes())
 except (OSError, ValueError, KeyError) as exc:
     sys.exit('ATO Linux sandbox setup: ' + str(exc))
-os.execv(sys.argv[6], sys.argv[6:])
+os.execv(sys.argv[7], sys.argv[7:])
 """
 
 _PROBE = """
@@ -122,7 +130,8 @@ def _bin_available(path: Path) -> bool:
 
 def _linux_prefix(worktree: Path, runtime: Path, home: Path, mode: str, network: bool,
                   native: tuple[tuple[Path, Path], ...], *, claude_home: bool = False,
-                  git_pointer: Path | None = None, readonly: tuple[tuple[Path, Path], ...] = ()) -> list[str]:
+                  git_pointer: Path | None = None, readonly: tuple[tuple[Path, Path], ...] = (),
+                  protect_environment: bool = False) -> list[str]:
     args = [str(BWRAP), "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-ipc",
             "--die-with-parent", "--cap-drop", "ALL"]
     if not network:
@@ -158,11 +167,11 @@ def _linux_prefix(worktree: Path, runtime: Path, home: Path, mode: str, network:
     args.extend(("--remount-ro", "/run", "--chdir", str(WORKSPACE),
                  "--", str(AA_EXEC), "-p", LINUX_PROFILE, "--", sys.executable, "-I", "-S",
                  "-c", _GATE, LINUX_PROFILE, str(WORKSPACE), str(RUNTIME), mode,
-                 "" if network else os.readlink("/proc/self/ns/net")))
+                 "" if network else os.readlink("/proc/self/ns/net"), "yes" if protect_environment else ""))
     return args
 
 
-def backend_status(mode: str, *, network: bool = True) -> SandboxStatus:
+def backend_status(mode: str, *, network: bool = True, protect_environment: bool = False) -> SandboxStatus:
     """Bounded local proof using only synthetic data and the ATO Python interpreter."""
     if sys.platform == "darwin":
         backend = "seatbelt"
@@ -192,7 +201,8 @@ def backend_status(mode: str, *, network: bool = True) -> SandboxStatus:
                     policy += "(deny network*)\n"
                 prefix = [str(SANDBOX_EXEC), "-p", policy]
             else:
-                prefix = _linux_prefix(worktree, runtime, home, mode, network, ())
+                prefix = _linux_prefix(worktree, runtime, home, mode, network, (),
+                                       protect_environment=protect_environment)
                 worktree, runtime = WORKSPACE, RUNTIME
                 env["HOME"] = str(HOME_VIEW)
             result = subprocess.run(
@@ -219,11 +229,12 @@ def sandbox_status(role: str, kind: str, mode: str, *, network: bool = True,
                    reports: dict | None = None) -> SandboxStatus:
     if mode not in MODES[role] or kind not in OUTER_ROLES[role]:
         return SandboxStatus("none", f"Unsupported outer sandbox for {role} {kind} ({mode}).")
-    key = (mode, network)
+    options = {"protect_environment": True} if kind == "dsh" and sys.platform == "linux" else {}
+    key = (mode, network, bool(options))
     if reports is None:
-        return backend_status(mode, network=network)
+        return backend_status(mode, network=network, **options)
     if key not in reports:
-        reports[key] = backend_status(mode, network=network)
+        reports[key] = backend_status(mode, network=network, **options)
     return reports[key]
 
 
@@ -324,7 +335,8 @@ def _check_writable_sources(roots: tuple[Path, ...]) -> None:
 
 
 def _linux_launch(req: WorkerRequest | ReviewRequest, mode: str, network: bool,
-                  argv: list[str], env: dict[str, str], cleanup: ExitStack) -> tuple[list[str], dict[str, str]]:
+                  argv: list[str], env: dict[str, str], cleanup: ExitStack,
+                  *, dsh_overlay: Path | None = None) -> tuple[list[str], dict[str, str]]:
     worktree, runtime, home = (p.resolve(strict=True) for p in (req.worktree, req.runtime_dir, Path.home()))
     metadata, relative_gitdir = _git_metadata(worktree)
     _check_layout(worktree, runtime, metadata)
@@ -340,6 +352,10 @@ def _linux_launch(req: WorkerRequest | ReviewRequest, mode: str, network: bool,
         native.append((source, target))
     scratch = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="sandbox-data-", dir=runtime)))
     (scratch / "tmp").mkdir()
+    if dsh_overlay is not None:
+        home = scratch / "home"
+        home.mkdir()
+        (scratch / "dsh").mkdir()
     roots = (scratch, *(p for p, _ in native))
     _check_writable_sources((worktree, *roots) if mode == "workspace-write" else roots)
     command = list(argv)
@@ -352,6 +368,9 @@ def _linux_launch(req: WorkerRequest | ReviewRequest, mode: str, network: bool,
         return path
 
     command[0] = str(expose(Path(argv[0])))
+    if dsh_overlay is not None:
+        readonly[dsh_overlay] = ROOT / "dsh-worker.yml"
+        command[argv.index("--patch") + 1] = str(readonly[dsh_overlay])
     asset_flag = {"agy": "--json-schema", "pi": "--extension"}.get(req.kind)
     # Skip AGY's argv prompt so a literal flag in the prompt is just text.
     for index, flag in enumerate(argv[:-1]):
@@ -376,7 +395,7 @@ def _linux_launch(req: WorkerRequest | ReviewRequest, mode: str, network: bool,
                             if not any(parent in readonly for parent in path.parents))
     prefix = _linux_prefix(worktree, scratch, home, mode, network, tuple(native),
                            claude_home=req.kind == "claude", git_pointer=git_pointer,
-                           readonly=readonly_mounts)
+                           readonly=readonly_mounts, protect_environment=dsh_overlay is not None)
 
     def translate(value: str) -> str:
         path = Path(value).absolute()
@@ -396,11 +415,15 @@ def _linux_launch(req: WorkerRequest | ReviewRequest, mode: str, network: bool,
             env[name] = translate(env[name])
     if req.kind == "pi":
         env["PI_CODING_AGENT_DIR"] = str(PI_STATE)
+    if dsh_overlay is not None:
+        env["DSH_HOME"] = str(RUNTIME / "dsh")
+        env["HOME"] = str(RUNTIME / "home")
     return [*prefix, *command], env
 
 
 def run_sandboxed(req: WorkerRequest | ReviewRequest, argv: list[str], env: dict[str, str],
-                  *, prompt: str | None = None) -> tuple[int, bytes, bytes, str]:
+                  *, prompt: str | None = None, stdout_lines=None,
+                  dsh_overlay: Path | None = None) -> tuple[int, bytes, bytes, str]:
     worker = isinstance(req, WorkerRequest)
     role = "worker" if worker else "reviewer"
     mode = req.sandbox if worker else "read-only"
@@ -416,7 +439,8 @@ def run_sandboxed(req: WorkerRequest | ReviewRequest, argv: list[str], env: dict
         try:
             if linux:
                 req.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                argv, env = _linux_launch(req, mode, network, argv, env, cleanup)
+                options = {"dsh_overlay": dsh_overlay} if dsh_overlay is not None else {}
+                argv, env = _linux_launch(req, mode, network, argv, env, cleanup, **options)
             else:
                 worktree, runtime, home = (p.resolve() for p in (req.worktree, req.runtime_dir, Path.home()))
                 metadata, _ = _git_metadata(worktree)
@@ -429,6 +453,27 @@ def run_sandboxed(req: WorkerRequest | ReviewRequest, argv: list[str], env: dict
                 prepare_runtime(req.runtime_dir)
                 profile = req.runtime_dir / ("sandbox.sb" if worker else "review.sb")
                 policy = worker_sandbox_profile(worktree, runtime, mode, writable_native=native)
+                if dsh_overlay is not None:
+                    # The filesystem tool executes in the Node process. Give it the
+                    # same read boundary even on a shared macOS login.
+                    package = Path(argv[1]).resolve().parent
+                    while not (package / "package.json").is_file() and package != package.parent:
+                        package = package.parent
+                    if package == package.parent:
+                        raise SandboxUnavailable("The DSH installation has no package root.")
+                    roots = [worktree, runtime, package]
+                    files = [Path(argv[0]), dsh_overlay]
+                    if env.get("NODE_EXTRA_CA_CERTS"):
+                        files.append(Path(env["NODE_EXTRA_CA_CERTS"]))
+                    filters = [f"(subpath {json.dumps(str(p.resolve()))})" for p in roots]
+                    filters.extend(f"(literal {json.dumps(str(p.resolve()))})" for p in files)
+                    # macOS dyld needs the system shared cache and boot-volume
+                    # metadata before Node starts. Protect user data volumes.
+                    protected_reads = [home, Path("/Users"), Path("/Volumes"), Path("/private/tmp"),
+                                       Path("/private/var/tmp"), Path("/private/var/folders")]
+                    policy += "(deny file-read-data " + " ".join(
+                        f"(subpath {json.dumps(str(p.resolve()))})" for p in protected_reads
+                    ) + ")\n(allow file-read-data " + " ".join(filters) + ")\n"
                 if not network:
                     policy += "(deny network*)\n"
                 profile.write_text(policy, encoding="utf-8")
@@ -442,7 +487,9 @@ def run_sandboxed(req: WorkerRequest | ReviewRequest, argv: list[str], env: dict
         try:
             result = run_bounded_subprocess(argv, cwd=req.worktree, env=env, prompt=prompt,
                                             timeout=req.timeout_seconds, stop_check=req.stop_check,
-                                            on_child=req.on_child, **({"pipe_io": True} if linux else {}))
+                                            on_child=req.on_child, **({"pipe_io": True} if linux else {}),
+                                            **({"stdout_lines": stdout_lines, "stderr_limit": 16384}
+                                               if stdout_lines is not None else {}))
         except OSError as exc:
             if not linux or exc.errno == errno.E2BIG:
                 raise

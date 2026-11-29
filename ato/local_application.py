@@ -34,11 +34,13 @@ def submit(store, normalize, *, request=None, worker_environment=None, present=N
     normalized = None
 
     def prepare():
-        nonlocal normalized
+        nonlocal normalized, execution
         normalized = normalize()
+        execution = _execution_options(execution, worker_environment)
+        executor.require_dsh_worker(normalized.document["worker_contract"], env=execution.get("child_env"))
 
     def effect():
-        data = executor.submit_normalized(store, normalized, **_execution_options(execution, worker_environment))
+        data = executor.submit_normalized(store, normalized, **execution)
         return present(data) if present else data
 
     if request:
@@ -52,9 +54,10 @@ def control(store, operation, task_id, args, *, request=None, acceptance_note=No
     note = None
 
     def prepare():
-        nonlocal note
+        nonlocal note, execution
         if operation == "resume":
-            executor.validate_resume(store, task_id, args.get("timeout_seconds"))
+            execution = _execution_options(execution, worker_environment)
+            executor.validate_resume(store, task_id, args.get("timeout_seconds"), child_env=execution.get("child_env"))
         elif operation == "stop":
             store.get_task(task_id)
         elif operation == "accept":
@@ -67,7 +70,7 @@ def control(store, operation, task_id, args, *, request=None, acceptance_note=No
         if operation == "resume":
             data = executor.resume(
                 store, task_id, timeout_seconds=args.get("timeout_seconds"),
-                **_execution_options(execution, worker_environment),
+                **execution,
             )
         elif operation == "stop":
             data = executor.request_stop(store, task_id)

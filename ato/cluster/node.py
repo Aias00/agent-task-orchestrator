@@ -24,17 +24,20 @@ from ato.spec import (COMMIT_RE, TaskError, canonical_json, normalize_inline_spe
 from ato.store import Store
 
 
-def capabilities():
+def capabilities(*, worker_env=None):
     from ato.cluster.workflow_products import BUNDLE_FORMAT
-    facts = doctor_all(probe_versions=False)
+    facts = doctor_all(probe_dsh_local=True, dsh_env=worker_env)
     modes = {role: {kind: item["modes"] for kind, item in entries.items()}
              for role, entries in (("workers", facts["worker"]), ("reviewers", facts["reviewers"]))}
+    dsh = facts["worker"]["dsh"]
     return {"protocol": PROTOCOL_VERSION, "platform": platform.system().lower(), "machine": platform.machine(),
             "workers": {k: any(m["available"] for m in v.values()) for k, v in modes["workers"].items()},
             "reviewers": {k: v["read-only"]["available"] for k, v in modes["reviewers"].items()},
             "sandbox_exec": facts["sandbox_available"], "providers_probed": False,
             "host_git_finalization": True,
             "adapter_modes": modes,
+            "dsh_worker": {key: dsh[key] for key in ("version", "headless_version", "base_version", "node_version",
+                                                    "protocol_compatible", "default_model", "models")},
             "cli_available": {"workers": {k: v["available"] for k, v in facts["worker"].items()},
                               "reviewers": {k: v["available"] for k, v in facts["reviewers"].items()}},
             "parent_tasks": {"schema_version": 1, "bundle_format": BUNDLE_FORMAT,
@@ -69,7 +72,8 @@ class NodeService:
     def capabilities(self):
         with self._capabilities_lock:
             if self._capabilities is None or monotonic() >= self._capabilities_until:
-                self._capabilities = capabilities()
+                environment = getattr(self.config, "worker_environment", None)
+                self._capabilities = capabilities(worker_env=environment() if environment else None)
                 self._capabilities_until = monotonic() + 45
             return deepcopy(self._capabilities)
 
@@ -102,12 +106,9 @@ class NodeService:
         require(actual == raw["base_ref"], "BASE_COMMIT_UNAVAILABLE")
         norm = normalize_inline_spec(repo.root, alias, raw)
         facts = self.capabilities()
-        worker = norm.document["worker_contract"]
-        require_node_adapter(facts, "workers", worker["agent"]["kind"], worker["sandbox"],
-                             network=(worker.get("permissions") or {}).get("network_access") is not False)
-        review = norm.document.get("reviewer")
-        for member in (review.get("members") or [review]) if review else []:
-            require_node_adapter(facts, "reviewers", member["agent"]["kind"], "read-only")
+        from ato.cluster.workflow_spec import review_capability, worker_capability
+        worker_capability(norm.document, facts)
+        review_capability(norm.document, facts)
         return norm
 
     def _local_task(self, task):

@@ -88,6 +88,17 @@ def digest(document: dict) -> str:
     return sha256_bytes(canonical_json(document))
 
 
+def require_local_dsh_workers(document: dict, *, env=None) -> None:
+    from ato.adapters.dsh import doctor, require_worker
+
+    workers = [node["spec"]["worker_contract"] for node in document["nodes"]]
+    dsh = [contract for contract in workers if contract["agent"]["kind"] == "dsh"]
+    if dsh:
+        facts = doctor(probe=True, env=env, modes=sorted({contract["sandbox"] for contract in dsh}))
+        for contract in dsh:
+            require_worker(contract, facts=facts, env=env)
+
+
 def task_spec(document: dict, base: str) -> NormalizedSpec:
     from ato.spec import Repository
     doc = deepcopy(document)

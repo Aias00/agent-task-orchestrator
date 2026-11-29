@@ -167,7 +167,7 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
         result = self.call("validate", {"repo": "demo", "spec": raw}, origin="mcp")
         self.assertTrue(result["ok"], result)
         self.assertEqual((result["data"]["worker_kind"], result["data"]["sandbox"]), ("codex", "workspace-write"))
-        for kind in WORKER_KINDS:
+        for kind in (kind for kind in WORKER_KINDS if kind != "dsh"):
             raw["worker_contract"].update(
                 agent={"kind": kind, "model": "fixture/model"}, model="fallback-model", sandbox="read-only",
                 permissions={"network_access": False, "writable_roots": []}, max_attempts=2,
@@ -186,6 +186,14 @@ class MCPAdmissionTests(ServerFixture, unittest.TestCase):
             self.assertEqual(result["data"]["reviewer_timeout_source"], "spec")
         self.assertEqual(self.journal_rows(), [])
         self.assertEqual(self.store.list_tasks(), [])
+        self.spawn.assert_not_called()
+
+    def test_dsh_validate_rejects_offline_network_policy(self):
+        raw = self.spec()
+        raw["worker_contract"].update(agent={"kind": "dsh"}, permissions={"network_access": False})
+        result = self.call("validate", {"repo": "demo", "spec": raw}, origin="mcp")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "UNSUPPORTED_CAPABILITY")
         self.spawn.assert_not_called()
 
     def test_rest_defaults_and_legacy_completed_replay_collision_reauthorization(self):

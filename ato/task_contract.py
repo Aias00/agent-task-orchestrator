@@ -73,11 +73,12 @@ def task_spec_schema(*, mcp: bool):
         **{field: text(limit) for field, limit in WORKER_TEXT_LIMITS.items()},
         "acceptance": array(criterion, MAX_CRITERIA, 1, description="Unique criterion IDs; command checks are argv arrays; manual criteria await human acceptance."),
         "agent": {**nullable(schema({"kind": {"type": "string", "enum": list(WORKER_KINDS)},
-                                     "model": MODEL}, ("kind",))), "default": {"kind": DEFAULT_WORKER_KIND}},
+                                     "model": {**MODEL, "description": "DSH uses a model alias registered on the execution node."}},
+                                    ("kind",))), "default": {"kind": DEFAULT_WORKER_KIND}},
         "model": {**MODEL, "description": "Legacy model fallback; agent.model takes precedence."},
         "sandbox": {"type": "string", "enum": list(WORKER_SANDBOXES), "default": DEFAULT_WORKER_SANDBOX},
         "permissions": nullable(schema({
-            "network_access": {"type": "boolean", "description": "Omit to retain the adapter/host policy."},
+            "network_access": {"type": "boolean", "description": "Omit to retain the adapter/host policy. DSH requires remote provider access."},
             "writable_roots": array({"type": "string"}, 0, description="Inline submissions cannot choose writable roots; only an empty list is accepted."),
         })),
         "commit_on_completion": {

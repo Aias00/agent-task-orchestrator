@@ -8,7 +8,7 @@ import re
 import stat
 import subprocess
 
-from ato import host_git
+from ato import config, host_git
 from ato.adapters.base import run_bounded_subprocess
 from ato.spec import TaskError, canonical_json, require, sha256_bytes
 from ato.worktree import checkout_env, git_argv, git_run, shared_links_for, tree_fingerprint
@@ -376,8 +376,10 @@ def run_checks(task: dict, spec: dict, *, timeout_per_cmd: int = 300,
                initial_product_id: str | None = None) -> tuple[list[dict], bool]:
     """Run all frozen host command acceptance checks independently of the worker."""
     wt = Path(task["worktree_path"]).resolve()
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")}
+    env = config.without_dsh_credentials({
+        k: v for k, v in os.environ.items()
+        if k not in ("CODEX_THREAD_ID", "ATO_SUBMISSION_KIND", "ANTIGRAVITY_CONVERSATION_ID", "ATO_ACTOR_FILE")
+    })
     results: list[dict] = []
     all_passed = True
     snapshot = initial_product_id

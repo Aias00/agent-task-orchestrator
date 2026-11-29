@@ -94,6 +94,9 @@ class LocalBackend:
         return created
 
     def submit(self, workflow, name):
+        if name != FINAL:
+            spec = next(n["spec"] for n in workflow["spec"]["nodes"] if n["id"] == name)
+            executor.require_dsh_worker(spec["worker_contract"], env=self.child_env)
         task = self.prepare(workflow, name)
         require(not self.workflows.is_stop_requested(workflow["id"]), "STOPPED")
         if task["active_run_id"] is None:
@@ -223,6 +226,11 @@ class LocalBackend:
     def resume(self, workflow, name):
         node = workflow["state"]["nodes"][name]
         task = self.tasks.get_task(node["task_id"])
+        if name != FINAL:
+            contract = task["spec"]["worker_contract"]
+            if contract.get("agent", {}).get("kind") == "dsh":
+                require(task["reason"] != "CLEANUP_BLOCKED", "CLEANUP_BLOCKED", task["id"])
+            executor.require_dsh_worker(contract, env=self.child_env)
         require(not self.workflows.is_stop_requested(workflow["id"]), "STOPPED")
         # The resume intent records the previous run before creating its replacement.
         if task["active_run_id"] == node["resume_from"]:

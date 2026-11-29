@@ -11,6 +11,10 @@ Controllers use [MCP first](skills/ato/SKILL.md) for discovery, validate/submit,
 list/status/diff/trace/inbox and STOP/resume. HTTP API and CLI remain supported for
 operators and scripts. See the [migration and qualification guide](docs/mcp-controller.md)
 for Codex, Cursor agent, AGY (Antigravity) and Grok Bot setup and limitations.
+The [DeepSeek Harness controller guide](skills/ato/references/dsh-controller.md)
+provides HTTP and stdio profile patches, private request storage and reconnect
+instructions for using DSH to dispatch existing Codex workers. Live qualification
+is pending.
 
 Workers and reviewers run on the execution host. See the platform matrix
 below and the [ACP setup](docs/acpx-reviewer.md) for `codex_acpx`.

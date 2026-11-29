@@ -9,6 +9,9 @@ This skill controls the existing ATO engine. It does not change Worker/Reviewer
 adapters, sandbox defaults, retries, independent host checks or notifications.
 An already dispatched worker executes its task; it must not dispatch nested ATO work.
 
+For a DeepSeek Harness controller, follow the [DSH profile and recovery guide](references/dsh-controller.md).
+Use the discovered `mcp__ato__…` names and retain the private intent store across sessions.
+
 ## Discover and submit
 
 1. Discover the connected ATO MCP server's tools (`tools/list`, including further
@@ -152,7 +155,8 @@ the authorized host reconciliation path described in the reference.
 
 Missing tools can mean missing scope, client filtering, policy or version mismatch.
 Explain the affected operation and needed capability. `read` permits inspection;
-`control` permits validate/submit/stop/resume; `human` permits actual human answers.
+`control` permits validate/submit/stop/resume and integration resolution.
+`human` permits actual human answers and acceptance.
 `AUTH_REQUIRED`, `FORBIDDEN` and client approval denial are authority failures,
 not reasons to bypass controls. Do not upgrade scopes or acquire a human token.
 
@@ -160,11 +164,11 @@ Only when MCP is unavailable AND the existing local CLI is already authorized,
 explain that fallback and use [the CLI mapping](references/controller.md#cli-fallback).
 A disconnected write is ambiguous, not permission to resubmit through CLI. CLI
 has no transport request journal. HTTP API and CLI remain supported for operators
-and scripts. MCP exposes no accept, recheck, cleanup, merge or deploy controls;
-do not use fallback to silently add these actions.
+and scripts. Recheck, cleanup, merge and deploy require their own authorization
+and operator interface.
 
 New `api`/`mcp` tasks have no native conversation binding. MCP polling is not push
-and does not bind or wake Codex, Cursor, AGY or Grok Bot. Do not synthesize session
+and does not bind or wake Codex, Cursor, AGY, Grok Bot or DSH. Do not synthesize session
 IDs, set origin variables to impersonate a client, or replace existing notification
 mechanisms. Existing native-origin tasks retain their provenance when controlled
 through MCP. See [setup and migration](references/setup.md).
