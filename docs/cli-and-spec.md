@@ -100,6 +100,17 @@ Both batch and app-server workers apply this at startup. The list refers to
 server IDs registered in that worker's `$CODEX_HOME/config.toml`. Remove the
 entry to inherit the Codex setting again.
 
+On macOS, set `"codex_worker_local_socket_dirs": []` in the same host settings
+to let workspace-write workers run local socket tests. ATO enables Codex's
+managed network proxy for the worker, permits loopback connections, and gives
+Unix sockets access to the worktree and a short private `TMPDIR`. The worker's
+Go temporary files and build cache also use that directory. Additional
+absolute directories in the list allow binding and connecting to sockets
+throughout those directories. For suites that hard-code macOS `/tmp`, use
+`["/private/tmp"]`. The proxy's domain policy controls external destinations.
+An explicit task `permissions.network_access` takes precedence. Remove the
+setting to restore the default. This uses Codex CLI 0.171.0 proxy configuration.
+
 A standalone spec can authorize a host commit by setting
 `worker_contract.commit_on_completion` to `true`. The default is `false`.
 Validation reports the effective option. For enabled tasks, status and trace

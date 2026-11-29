@@ -8,6 +8,7 @@ import re
 import tomllib
 
 from ato import config
+from ato.adapters.codex_network import worker_network
 from ato.adapters.base import (
     authentication_failure, reviewer_authentication, worker_authentication, worker_interruption, worker_process_failure, checked_worker_result, checked_review_result,
     prepare_runtime, record_worker_output, SpawnTemporarilyUnavailable,
@@ -56,9 +57,9 @@ def worker_overrides(req: WorkerRequest) -> dict:
     return options
 
 
-def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path) -> list[str]:
+def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, output_path: Path, *, network_args=()) -> list[str]:
     """Use the frozen sandbox and inherit only model settings from the origin."""
-    options = ["--sandbox", req.sandbox, *worker_mcp_args()]
+    options = ["--sandbox", req.sandbox, *worker_mcp_args(), *network_args]
     for key, value in worker_overrides(req).items():
         options.extend(["-c", f"{key}={json.dumps(value)}"])
     if req.model:
@@ -66,16 +67,21 @@ def build_worker_argv(executable: str, req: WorkerRequest, schema_path: Path, ou
     return [executable, "exec", *options, "--json", "--output-schema", str(schema_path), "-o", str(output_path), "-"]
 
 
-def _clean_env(runtime: Path) -> dict[str, str]:
+def _clean_env(runtime: Path, tmpdir: Path | None = None) -> dict[str, str]:
     env = without_origin(os.environ)
-    env["TMPDIR"] = str(runtime / "tmp")
+    env["TMPDIR"] = str(tmpdir if tmpdir is not None else runtime / "tmp")
     return env
 
 
 def run_worker(req: WorkerRequest) -> WorkerResult:
-    if req.transport == "app_server":
-        from ato.adapters.codex_app_server import run_worker as run_native
-        return run_native(req)
+    with worker_network(req) as (network_args, tmpdir):
+        if req.transport == "app_server":
+            from ato.adapters.codex_app_server import run_worker as run_native
+            return run_native(req, network_args=network_args, tmpdir=tmpdir)
+        return _run_batch(req, network_args, tmpdir)
+
+
+def _run_batch(req: WorkerRequest, network_args: list[str], tmpdir: Path) -> WorkerResult:
     exe = config.resolve_executable("codex")
     if not exe:
         return WorkerResult(status="blocked", summary="codex CLI is not installed",
@@ -85,10 +91,10 @@ def run_worker(req: WorkerRequest) -> WorkerResult:
     output_path = req.runtime_dir / "worker-result.json"
     schema_path.write_text(json.dumps(WORKER_RESULT_SCHEMA), encoding="utf-8")
 
-    argv = build_worker_argv(exe, req, schema_path, output_path)
+    argv = build_worker_argv(exe, req, schema_path, output_path, network_args=network_args)
     try:
         rc, stdout, stderr, code = run_bounded_subprocess(
-            argv, cwd=req.worktree, env=_clean_env(req.runtime_dir),
+            argv, cwd=req.worktree, env=_clean_env(req.runtime_dir, tmpdir),
             prompt=req.prompt, timeout=req.timeout_seconds, stop_check=req.stop_check, on_child=req.on_child,
             on_activity=req.on_activity,
         )

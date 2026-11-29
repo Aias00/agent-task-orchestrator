@@ -169,7 +169,7 @@ class RuntimeReliabilityTests(unittest.TestCase):
 
     def native(self, mode):
         fixture = Path(__file__).parent / "fixtures" / "codex_native_rpc.py"
-        executable = self.root / new_id("synthetic")
+        executable = self.root / f"codex-{mode}"
         executable.write_text("#!" + sys.executable + "\n" + fixture.read_text())
         executable.chmod(0o700)
         events, children, usage = [], [], []
@@ -178,7 +178,7 @@ class RuntimeReliabilityTests(unittest.TestCase):
         getter = Mock(side_effect=[row, None, None])
         def stopped():
             return mode in {"interrupt", "interrupt_unknown"} and bool(events)
-        req = WorkerRequest(new_id("task"), "codex", self.repo, self.root / new_id("runtime"), "fixture prompt",
+        req = WorkerRequest(new_id("task"), "codex", self.repo, self.root / f"runtime-{mode}", "fixture prompt",
                             permissions={"network_access": False}, timeout_seconds=5, transport="app_server",
                             on_child=lambda pid, birth: children.append((pid, birth)),
                             stop_check=stopped, runtime_event=lambda kind, detail: events.append((kind, detail)),

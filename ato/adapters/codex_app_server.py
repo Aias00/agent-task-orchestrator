@@ -66,8 +66,9 @@ def _identifier(value):
 
 
 class Session:
-    def __init__(self, proc, req):
+    def __init__(self, proc, req, tmpdir=None):
         self.proc, self.req = proc, req
+        self.tmpdir = tmpdir if tmpdir is not None else req.runtime_dir / "tmp"
         self.selector = selectors.DefaultSelector()
         self.lines = BoundedLines(self.receive, MAX_LINE)
         self.seq = 0
@@ -227,7 +228,7 @@ class Session:
         reply = self.rpc("thread/start", options, startup)
         sandbox = reply.get("sandbox")
         sandbox_kind = {"read-only": "readOnly", "workspace-write": "workspaceWrite"}[req.sandbox]
-        allowed_roots = {str(req.worktree), str(req.runtime_dir / "tmp"), *permissions.get("writable_roots", [])}
+        allowed_roots = {str(req.worktree), str(self.tmpdir), *permissions.get("writable_roots", [])}
         if (not isinstance(sandbox, dict) or sandbox.get("type") != sandbox_kind
                 or not isinstance(sandbox.get("writableRoots", []), list)
                 or not all(isinstance(root, str) and root in allowed_roots for root in sandbox.get("writableRoots", []))
@@ -368,14 +369,14 @@ class Session:
                 "codex_app_server", total, event=event, scope="fresh_thread", thread=self.thread))
 
 
-def run_worker(req):
+def run_worker(req, *, network_args=(), tmpdir=None):
     executable = config.resolve_executable("codex")
     if not executable:
         return WorkerResult("blocked", "Codex CLI is unavailable.", blocker="EXECUTABLE_UNAVAILABLE")
     prepare_runtime(req.runtime_dir)
     try:
-        child = subprocess.Popen([executable, "app-server", *worker_mcp_args(), "--listen", "stdio://"], cwd=req.worktree,
-                                 env=_clean_env(req.runtime_dir), stdin=subprocess.PIPE,
+        child = subprocess.Popen([executable, "app-server", *worker_mcp_args(), *network_args, "--listen", "stdio://"], cwd=req.worktree,
+                                 env=_clean_env(req.runtime_dir, tmpdir), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
         transient = exc.errno == errno.EAGAIN
@@ -383,7 +384,7 @@ def run_worker(req):
                           "provider_error" if transient else "protocol", "pre_execution", "none", "none", "ato")
         return WorkerResult("failed", "Codex app-server could not be launched.", blocker=failure.code,
                             metadata={"failure": failure})
-    session = Session(child, req)
+    session = Session(child, req, tmpdir)
     try:
         birth = process.identity(child.pid)
         if req.on_child:

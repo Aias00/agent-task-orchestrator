@@ -6,16 +6,40 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import sys
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 from unittest.mock import patch
 
 from ato import codex_notify
 from ato.adapters import base, codex
 from ato.adapters.base import WorkerRequest
+from ato.adapters.codex_network import worker_network
 
 
 class CodexAndAdaptersTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS worker socket policy")
+    def test_socket_policy_is_scoped_to_an_opted_in_workspace_worker(self):
+        with TemporaryDirectory() as root:
+            p = Path(root).resolve()
+            req = WorkerRequest("task", "codex", p, p, "test")
+            with patch("ato.config.load_settings", return_value={"codex_worker_local_socket_dirs": []}):
+                with worker_network(req) as (argv, tmp):
+                    self.assertTrue(tmp.is_dir())
+                    self.assertLess(len(os.fsencode(tmp / "probe.sock")), 104)
+                    setting = next(arg for arg in argv if arg.startswith("features.network_proxy="))
+                    proxy = tomllib.loads(setting)["features"]["network_proxy"]
+                    self.assertTrue(proxy["enabled"] and proxy["allow_local_binding"])
+                    self.assertFalse(proxy["allow_upstream_proxy"])
+                    self.assertEqual(proxy["unix_sockets"], {str(tmp): "allow", str(p): "allow"})
+                self.assertFalse(tmp.exists())
+                for sandbox, permissions in [("read-only", None), ("workspace-write", {"network_access": False}),
+                                             ("workspace-write", {"network_access": True})]:
+                    req = WorkerRequest("task", "codex", p, p, "test", sandbox=sandbox, permissions=permissions)
+                    with worker_network(req) as policy:
+                        self.assertEqual(policy, ([], p / "tmp"))
+
     def test_p0_3_codex_worker_preserves_workspace_write_and_approval_defaults(self):
         with TemporaryDirectory() as tmp:
             p = Path(tmp).resolve()
