@@ -1,0 +1,395 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+// ExecutionHost is the runtime/application side of the node binding. All
+// effects use the same host task execution and control code as local tasks.
+type ExecutionHost interface {
+	parent.ChildRuntime
+	ValidatePlacement(context.Context, ports.FrozenSpec, bool) error
+	ApplyControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument) (ports.ControlReceipt, error)
+	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID) (*ports.ControlReceipt, error)
+	ReadEvidence(context.Context, ports.TaskBinding, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
+	SyncLive(context.Context, ports.TaskBinding, ports.TaskLease, int64, []ports.InputRecord) error
+	SyncMemberLive(context.Context, ports.ChildExecution) error
+	Finalize(context.Context, ports.TaskRecord, func(context.Context, ports.RunBinding, ports.InputSnapshot, func(context.Context) (ports.GitPublication, error)) (ports.GitPublication, error)) error
+}
+
+type NodeTaskStore interface {
+	ports.TaskRows
+	ports.LocalRunTx
+	ports.TaskMaterialTx
+}
+
+type LocalNodeRuntime struct {
+	Store        NodeTaskStore
+	Git          *gitops.Repository
+	Host         ExecutionHost
+	Launcher     ports.RunLauncher
+	GitAuthority ports.ClusterGitFence
+}
+
+var _ StandaloneRuntime = LocalNodeRuntime{}
+var _ ParentNodeRuntime = LocalNodeRuntime{}
+
+func localBinding(t ports.ClusterTask) ports.TaskBinding {
+	b := t.Task
+	b.ID = t.Placement.LocalTaskID
+	b.LocalTaskID = nil
+	return b
+}
+
+func (r LocalNodeRuntime) localTask(ctx context.Context, t ports.ClusterTask) (ports.TaskRecord, error) {
+	found, err := r.Store.Task(ctx, t.Placement.LocalTaskID)
+	if err != nil {
+		return found, err
+	}
+	if found.Summary.Task.Kind != ports.StandaloneTask ||
+		found.Origin.Kind != "cluster" && found.Origin.Kind != "cluster_host_git" && found.Origin.Kind != "api" ||
+		found.Origin.SessionID != nil || found.Spec.Digest != t.Spec.Digest || found.Spec.Base != t.Spec.Base ||
+		found.Summary.Task.Repository.Root != t.Spec.Repo.Root || found.Summary.Task.Repository.Key != t.Spec.Repo.Key ||
+		found.Worktree == nil || found.Worktree.Path != filepath.Join(r.Git.WorktreesDir, string(t.Placement.LocalTaskID)) {
+		return ports.TaskRecord{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+	}
+	return found, nil
+}
+
+func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.ClusterTask) (ports.StatusView, error) {
+	var out ports.StatusView
+	b := localBinding(t)
+	row, err := r.localTask(ctx, t)
+	idle := false
+	if missing(err) {
+		out.Task = ports.TaskSummary{Task: b, State: "queued"}
+		// A node-local absence is positive only when there is no earlier
+		// authoritative run to account for.
+		idle = t.PublishRun == nil
+		if t.Snapshot != nil {
+			var old struct {
+				Execution struct {
+					Run *ports.RunID `json:"run_id"`
+				} `json:"execution"`
+			}
+			if json.Unmarshal(t.Snapshot.Document, &old) != nil || old.Execution.Run != nil {
+				idle = false
+			}
+		}
+		if t.Desired == "stop" && idle {
+			out.Task.State = "stopped"
+			row.Stop = true
+		}
+	} else if err != nil {
+		return out, err
+	} else {
+		out, idle, err = r.Host.Inspect(ctx, b)
+		if err != nil {
+			return out, err
+		}
+		if out.Task.Task.ID != b.ID {
+			return out, contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
+		}
+	}
+	state := "unknown"
+	var runID *ports.RunID
+	if out.Run != nil {
+		runID = &out.Run.Binding.RunID
+	}
+	if idle {
+		state = "idle"
+	} else if out.Run != nil && out.Run.State == ports.RunRunning &&
+		out.Execution.Current && out.Execution.Activity == ports.ObservationWitnessed {
+		state = "running"
+	}
+	out.Execution.Policy = ports.ObserverOnly
+	out.Execution.Inputs.Covered = rowInput(row)
+	fields := record.Object{}
+	if len(out.Document) > 0 && (json.Unmarshal(out.Document, &fields) != nil || fields == nil) {
+		return out, contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
+	}
+	_ = fields.Set("task_id", t.Task.ID)
+	_ = fields.Set("status", out.Task.State)
+	_ = fields.Set("reason", out.Task.Blocker)
+	_ = fields.Set("input", map[string]any{"covered_revision": out.Execution.Inputs.Covered, "stored_revision": out.Execution.Inputs.Stored})
+	_ = fields.Set("execution", map[string]any{"state": state, "verified": idle || state == "running", "stop_requested": row.Stop, "run_id": runID})
+	_ = fields.Set("execution_policy", ports.ObserverOnly)
+	_ = fields.Set("execution_deadline", nil)
+	out.Document, err = contract.Encode(fields)
+	return out, err
+}
+
+func rowInput(t ports.TaskRecord) *ports.Revision {
+	if t.Product == nil {
+		return nil
+	}
+	return t.Product.InputRevision
+}
+
+func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.ClusterTask, kind ports.RunKind) (ports.RunPreparation, error) {
+	var empty ports.RunPreparation
+	b := localBinding(t)
+	row, err := r.localTask(ctx, t)
+	first := missing(err)
+	if err != nil && !first {
+		return empty, err
+	}
+	if first {
+		if _, err := os.Lstat(filepath.Join(r.Git.WorktreesDir, string(b.ID))); !errors.Is(err, os.ErrNotExist) {
+			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		ref := "refs/heads/ato/" + string(b.ID)
+		if _, err := bundleGitText(ctx, t.Spec.Repo.Root, "show-ref", "--verify", "--quiet", ref); !gitExit(err, 1) {
+			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		wt, err := r.Git.Create(ctx, b, t.Spec)
+		if err != nil {
+			return empty, err
+		}
+		origin := "cluster"
+		if t.Spec.Contract.CommitOnCompletion {
+			origin = "cluster_host_git"
+		}
+		row, err = r.Store.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{
+			Summary: ports.TaskSummary{Task: b}, Spec: t.Spec, Worktree: &wt, Origin: ports.SubmissionOrigin{Kind: origin}}})
+		if err != nil {
+			return empty, err
+		}
+		kind = ports.RunInitial
+	} else if kind == ports.RunInitial {
+		return empty, contract.Error(ports.ErrTaskIDCollision, &t.Task.ID)
+	}
+	id, err := record.ID("run")
+	if err != nil {
+		return empty, err
+	}
+	wt := *row.Worktree
+	wt.Task = b
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
+	prep := ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: row.Revision, Frozen: t.Spec, Worktree: &wt}
+	_, err = r.Store.PrepareRun(ctx, prep)
+	return prep, err
+}
+
+func appliedReceipt(data any) (ports.JSONDocument, error) {
+	doc, err := canonicalStruct(data)
+	if err != nil {
+		return nil, err
+	}
+	return contract.Encode(map[string]any{"schema_version": ports.EnvelopeVersion, "ok": true, "data": doc, "error": nil})
+}
+
+func launchReceipt(t ports.ClusterTask, run ports.RunID) (ports.JSONDocument, error) {
+	return appliedReceipt(map[string]any{"local_task_id": t.Placement.LocalTaskID, "run_id": run})
+}
+
+func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
+	switch c.Kind {
+	case ports.CommandSubmit, ports.CommandResume:
+		kind := ports.RunInitial
+		if c.Kind == ports.CommandResume {
+			kind = ports.RunResume
+		}
+		p, err := r.prepareStandalone(ctx, t, kind)
+		if err != nil {
+			return nil, err
+		}
+		err = before(ctx, p.RunID, func(fenced context.Context) error {
+			launched, err := r.Launcher.Launch(fenced, p)
+			if err != nil {
+				return err
+			}
+			if launched.State != ports.EffectApplied {
+				return contract.Error(ports.ErrExecutionUnknown, &t.Task.ID)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return launchReceipt(t, p.RunID)
+	case ports.CommandStop:
+		status, err := r.InspectStandalone(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = r.localTask(ctx, t); err != nil {
+			if !missing(err) {
+				return nil, err
+			}
+			if status.Task.State != "stopped" {
+				return nil, contract.Error(ports.ErrExecutionUnknown, &t.Task.ID)
+			}
+		} else {
+			var expected *ports.RunID
+			if status.Run != nil {
+				expected = &status.Run.Binding.RunID
+			}
+			if err = r.Host.Stop(ctx, localBinding(t), expected); err != nil {
+				return nil, err
+			}
+		}
+		return appliedReceipt(map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID})
+	case ports.CommandAnswer, ports.CommandRecover, ports.CommandAccept:
+		if _, err := r.localTask(ctx, t); err != nil {
+			return nil, err
+		}
+		out, err := r.Host.ApplyControl(ctx, localBinding(t), c.Kind, c.ID, c.Principal, c.Payload)
+		if err != nil {
+			return nil, err
+		}
+		return controlEnvelope(t, out)
+	default:
+		return failureReceipt(ports.ErrUsage)
+	}
+}
+
+func controlEnvelope(t ports.ClusterTask, c ports.ControlReceipt) (ports.JSONDocument, error) {
+	if c.Task.ID != t.Placement.LocalTaskID && c.Task.ID != t.Task.ID {
+		return nil, contract.Error(ports.ErrInvalidEvidence, &t.Task.ID)
+	}
+	switch c.State {
+	case ports.EffectApplied:
+		return appliedReceipt(c)
+	case ports.EffectRejected, ports.EffectNotIssued:
+		return failureReceipt(ports.ErrDecisionConflict)
+	default:
+		return nil, contract.Error(ports.ErrRequestUnresolved, &t.Task.ID)
+	}
+}
+
+func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.ClusterTask, j ports.JournalEntry) (ports.EffectState, *ports.RunID, ports.JSONDocument, error) {
+	switch j.Command.Kind {
+	case ports.CommandSubmit, ports.CommandResume:
+		view, err := r.InspectStandalone(ctx, t)
+		if err != nil {
+			return ports.EffectUnknown, nil, nil, err
+		}
+		if view.Run == nil || equal(&view.Run.Binding.RunID, j.PreviousRunID) {
+			var state struct {
+				Execution struct {
+					State    string
+					Verified bool
+				}
+			}
+			if j.RunID != nil || json.Unmarshal(view.Document, &state) != nil || state.Execution.State != "idle" || !state.Execution.Verified {
+				return ports.EffectUnknown, nil, nil, nil
+			}
+			data, err := failureReceipt(ports.ErrLaunchFailed)
+			return ports.EffectNotIssued, nil, data, err
+		}
+		id := view.Run.Binding.RunID
+		if j.RunID != nil && *j.RunID != id || view.Run.State == ports.RunLaunching {
+			return ports.EffectUnknown, nil, nil, nil
+		}
+		if view.Run.State != ports.RunSettled && !(view.Execution.Current && view.Execution.Activity == ports.ObservationWitnessed) {
+			return ports.EffectUnknown, nil, nil, nil
+		}
+		data, err := launchReceipt(t, id)
+		return ports.EffectApplied, &id, data, err
+	case ports.CommandStop:
+		row, err := r.localTask(ctx, t)
+		if err != nil && !missing(err) {
+			return ports.EffectUnknown, nil, nil, err
+		}
+		if missing(err) {
+			status, e := r.InspectStandalone(ctx, t)
+			if e != nil || status.Task.State != "stopped" {
+				return ports.EffectUnknown, nil, nil, e
+			}
+		} else if !row.Stop {
+			return ports.EffectUnknown, nil, nil, nil
+		}
+		data, err := appliedReceipt(map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID})
+		return ports.EffectApplied, nil, data, err
+	case ports.CommandAccept, ports.CommandAnswer, ports.CommandRecover:
+		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID)
+		if err != nil || receipt == nil {
+			return ports.EffectUnknown, nil, nil, err
+		}
+		data, err := controlEnvelope(t, *receipt)
+		return receipt.State, nil, data, err
+	default:
+		return ports.EffectUnknown, nil, nil, contract.Error(ports.ErrUsage, &t.Task.ID)
+	}
+}
+
+func (r LocalNodeRuntime) SyncStandalone(ctx context.Context, t ports.ClusterTask, inputs []ports.InputRecord, l ports.TaskLease) error {
+	_, err := r.localTask(ctx, t)
+	if missing(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b := t.Task
+	b.LocalTaskID = &t.Placement.LocalTaskID
+	if err = r.Store.SyncInputs(ctx, ports.RunBinding{Task: b}, inputs); err != nil {
+		return err
+	}
+	if l.Epoch == 0 || t.Spec.Contract.Agent.Transport != ports.WorkerAppServer || !t.Placement.Reserved && t.Desired == "run" {
+		return nil
+	}
+	return r.Host.SyncLive(ctx, b, l, t.Version, inputs)
+}
+
+func (r LocalNodeRuntime) FinalizeStandalone(ctx context.Context, t ports.ClusterTask, l ports.TaskLease) error {
+	row, err := r.localTask(ctx, t)
+	if err != nil {
+		return err
+	}
+	if r.GitAuthority == nil || t.Desired != "run" || !t.Placement.Reserved || row.Stop {
+		return contract.Error(ports.ErrHostFinalizationPending, &t.Task.ID)
+	}
+	return r.Host.Finalize(ctx, row, func(c context.Context, run ports.RunBinding, input ports.InputSnapshot, update func(context.Context) (ports.GitPublication, error)) (ports.GitPublication, error) {
+		if update == nil || run.Task.ID != t.Placement.LocalTaskID || run.RunID == "" || task.CoveredInput(row.Product) != input.Revision {
+			return ports.GitPublication{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		logical := run
+		logical.Task = t.Task
+		logical.Task.LocalTaskID = &t.Placement.LocalTaskID
+		if err := r.GitAuthority.BeginInputPublication(c, l, logical, input); err != nil {
+			return ports.GitPublication{}, err
+		}
+		return r.GitAuthority.WithInputPublication(c, l, logical, update)
+	})
+}
+
+func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.ClusterTask, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	if _, err := r.localTask(ctx, t); err != nil {
+		return ports.NodeEvidence{}, err
+	}
+	local := localBinding(t)
+	q.TaskID = local.ID
+	out, err := r.Host.ReadEvidence(ctx, local, bindEvidence(q))
+	if err != nil {
+		return out, err
+	}
+	if out.Evidence != nil {
+		out.Evidence.Target = t.Task
+	}
+	return out, nil
+}
+
+func (r LocalNodeRuntime) ApplyMemberControl(ctx context.Context, ex ports.ChildExecution, c ports.ParentCommand) (ports.ControlReceipt, error) {
+	return r.Host.ApplyControl(ctx, ex.Child.Task, c.Kind, c.ID, c.Principal, c.Arguments)
+}
+func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.ChildExecution, c ports.ParentCommand) (*ports.ControlReceipt, error) {
+	return r.Host.ReconcileControl(ctx, ex.Child.Task, c.Kind, c.ID)
+}
+func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	q.TaskID = ex.Child.Task.ID
+	return r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
+}
