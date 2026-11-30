@@ -83,9 +83,15 @@ curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/main
 Set `ATO_INSTALL_REF` on the installer process to fetch a specific tag. Use the same tag in the URL to pin the installer script too.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.3.0/install.sh \
-  | ATO_INSTALL_REF=refs/tags/v2.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/Aias00/agent-task-orchestrator/v2.4.0/install.sh \
+  | ATO_INSTALL_REF=refs/tags/v2.4.0 sh
 ```
+
+Existing task databases require an explicit SQLite v5 → v6 notification migration
+for v2.4.0. Drain and stop old writers before switching versions; follow the
+[upgrade and rollback instructions](docs/confirmed-fixes-implementation.md#sqlite-v5-到-v6).
+Behavior tests for this release have not been run; see the
+[release notes](docs/release-v2.4.0.md).
 
 ### Install from a local checkout
 
