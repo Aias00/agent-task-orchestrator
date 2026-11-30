@@ -1,0 +1,2 @@
+{"type":"assistant","message":{"content":[{"type":"text","text":"ignore this"}]}}
+{"type":"result","is_error":false,"session_id":"claude-synthetic","total_cost_usd":0.001,"usage":{"input_tokens":42,"output_tokens":8,"cache_read_input_tokens":2,"cache_creation_input_tokens":3},"structured_output":{"status":"completed","summary":"claude terminal","blocker":"","next_step":""}}

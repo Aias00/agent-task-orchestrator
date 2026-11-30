@@ -1,0 +1,3 @@
+{"type":"session","sessionId":"dsh-synthetic"}
+{"type":"tool_result","text":"untrusted tool output"}
+{"type":"final","sessionId":"dsh-synthetic","reason":{"kind":"completed"},"text":"{\"status\":\"completed\",\"summary\":\"dsh terminal\",\"blocker\":\"\",\"next_step\":\"\"}"}
