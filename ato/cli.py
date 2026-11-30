@@ -10,6 +10,7 @@ import sys
 
 from ato import __version__, config, executor, inbox, joint_review, local_application, observer, product, runtime_control, runtime_usage
 from ato.adapters.base import doctor_all
+from ato.evidence import trace
 from ato.spec import (
     DEFAULT_MAX_REVIEW_ROUNDS, EFFORTS, REVIEWER_KINDS,
     TaskError, legacy_timeout, normalize_repository, _normalize_reviewer,
@@ -155,7 +156,9 @@ def build_parser() -> _Parser:
     diff = cmd(psub, "diff", "Inspect repository changes for a task.", "task_id")
     _opt(diff, "stat", flag=True)
     _opt(diff, "child-task-id")
-    _opt(cmd(psub, "trace", "Read a bounded task event timeline.", "task_id"), "child-task-id")
+    timeline = cmd(psub, "trace", "Read recent task events or page forward by event ID.", "task_id")
+    for option in ("child-task-id", "cursor", "limit"):
+        _opt(timeline, option)
     history = cmd(psub, "reviews", "Read paginated review evidence, including responses and revised_findings for cross-review.", "task_id")
     for name in ("group-id", "member-id", "review-id", "section", "cursor", "limit", "child-task-id"):
         _opt(history, name)
@@ -192,6 +195,8 @@ def build_parser() -> _Parser:
     cmd(ssub, "status", "Read runtime, observer, and notification status.")
     cmd(ssub, "runtime-status", "Read runtime identity and drain inventory.")
     _opt(cmd(ssub, "drain", "Persist drain or reopen new execution admission."), "mode", required=True)
+    migration = cmd(ssub, "notification-schema", "Upgrade or roll back the local notification schema after drain.")
+    _opt(migration, "mode", required=True)
     _opt(cmd(ssub, "notification-policy", "Read notification policy and mute status."), "repo")
     cmd(ssub, "observer-start", "Start the background Observer/Watchdog daemon.")
     cmd(ssub, "observer-stop", "Stop the background Observer/Watchdog daemon.")
@@ -236,8 +241,16 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
         return run(args)
     op = args.operation.replace("-", "_")
     timeout = _parse_timeout_seconds(args.timeout_seconds) if op == "resume" and hasattr(args, "timeout_seconds") else None
-    st = store if store is not None else Store()
     sub = getattr(args, "subcommand", None)
+    if op == "system" and sub == "notification-schema":
+        require(args.mode in {"upgrade", "rollback"}, "USAGE")
+        if args.mode == "upgrade":
+            from ato.store import SCHEMA_VERSION
+            Store(store.db_file if store else None, migrate_notifications=True)
+            return {"schema_version": SCHEMA_VERSION}
+        (store if store is not None else Store()).rollback_notification_schema()
+        return {"schema_version": 5}
+    st = store if store is not None else Store()
     if op == "run" or (op == "project" and sub == "validate"):
         path, content = read_regular_file(args.spec, code="INVALID_SPEC")
         raw = strict_json(content, "INVALID_JSON")
@@ -378,7 +391,7 @@ def dispatch(args, *, store: Store | None = None, worker_runner=None, reviewer_r
             return joint_review.reviews(st, args.task_id, **opts)
         if sub == "trace":
             st.get_task(args.task_id)
-            return {"task_id": args.task_id, "events": st.list_events(args.task_id)}
+            return {"task_id": args.task_id, **trace(st, args.task_id, _task_args(args, "trace"))}
         if sub == "recheck":
             return executor.recheck(
                 st, args.task_id, checks_only=getattr(args, "checks_only", False),

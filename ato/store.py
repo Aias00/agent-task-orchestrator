@@ -13,8 +13,23 @@ import time
 from ato import config, host_git
 from ato.spec import TaskError, canonical_json, new_id, require, require_id, sha256_bytes
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SQLITE_BUSY_TIMEOUT = 0.5
+NOTICE_CLAIM_SECONDS = 60
+_NOTICE_KINDS = {"completion", "failure", "question", "watchdog", "parent_task_completion"}
+_NOTICE_DISPOSITIONS = {"muted", "cancelled", "unsupported"}
+_NOTICE_PUBLIC_ERRORS = {"DELIVERY_UNCONFIRMED", "LEGACY_DELIVERY_UNCONFIRMED",
+                         "TASK_NOT_FOUND", "PARENT_TASK_NOT_COMPLETED", "QUESTION_NOT_OPEN"}
+_NOTICE_PAYLOAD = ("id", "task_id", "kind", "dedupe_key", "target_session", "body")
+_NOTICE_ORIGIN = ("origin_kind", "origin_session_id", "repo_root", "repo_key")
+_NOTICE_QUARANTINE = """delivery_json = json_object('previous_state', state, 'previous_error', error,
+                                                  'previous_updated_at', updated_at),
+                         state = 'unknown', error = 'LEGACY_DELIVERY_UNCONFIRMED', receipt_id = NULL"""
+_NOTICE_LEGACY_INSERT_DDL = f"""CREATE TRIGGER IF NOT EXISTS notifications_legacy_insert
+    AFTER INSERT ON notifications WHEN NEW.delivery_json IS NULL AND NEW.state IN ('pending', 'claimed')
+    BEGIN
+        UPDATE notifications SET {_NOTICE_QUARANTINE} WHERE id = NEW.id;
+    END"""
 
 _REVIEW_RESPONSES_DDL = """
 CREATE TABLE IF NOT EXISTS review_responses (
@@ -269,9 +284,10 @@ def _retry_sqlite(method):
 class Store:
     """Thin ACID SQLite persistence layer for all ATO v2 state."""
 
-    def __init__(self, db_file: Path | None = None):
+    def __init__(self, db_file: Path | None = None, *, migrate_notifications: bool = False):
         self.db_file = Path(db_file) if db_file is not None else config.db_path()
-        self._init_schema()
+        with self._notification_maintenance() if migrate_notifications else nullcontext():
+            self._init_schema(migrate_notifications=migrate_notifications)
 
     def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
         if not readonly:
@@ -283,7 +299,27 @@ class Store:
         con.execute("PRAGMA foreign_keys = ON")
         return con
 
-    def _init_schema(self) -> None:
+    @contextmanager
+    def _notification_maintenance(self):
+        from ato import runtime_control
+
+        path = config.observer_lock_path()
+        config.ensure_private_dir(path.parent)
+        with runtime_control.lock(self, exclusive=True), path.open("a+b") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise TaskError("BUSY", detail="Stop the Observer before changing the notification schema.") from None
+            yield
+
+    @staticmethod
+    def _quarantine_notifications(con, *, legacy_only: bool) -> None:
+        legacy = " AND delivery_json IS NULL" if legacy_only else ""
+        con.execute(f"""UPDATE notifications SET {_NOTICE_QUARANTINE}, updated_at = ?
+                       WHERE state IN ('pending', 'claimed'){legacy}""", (time.time(),))
+
+    def _init_schema(self, *, migrate_notifications: bool = False) -> None:
         def op():
             if self.db_file.exists():
                 with closing(self._connect(readonly=True)) as con:
@@ -291,16 +327,22 @@ class Store:
                 require(version <= SCHEMA_VERSION, "STATE_CORRUPT")
                 if version == SCHEMA_VERSION:
                     return
+                require(version != 5 or migrate_notifications, "LOCAL_SCHEMA_MISMATCH")
 
             with closing(self._connect()) as con:
                 con.execute("PRAGMA journal_mode = WAL")
-                con.execute("PRAGMA synchronous = NORMAL")
+                con.execute("PRAGMA synchronous = FULL" if migrate_notifications else "PRAGMA synchronous = NORMAL")
                 # Serialize schema creation and migration, including the version check.
                 con.execute("BEGIN IMMEDIATE")
                 version = con.execute("PRAGMA user_version").fetchone()[0]
                 require(version <= SCHEMA_VERSION, "STATE_CORRUPT")
                 if version == SCHEMA_VERSION:
                     return
+                require(version != 5 or migrate_notifications, "LOCAL_SCHEMA_MISMATCH")
+                if migrate_notifications and version:
+                    from ato import runtime_control
+                    require(runtime_control.current(con)["draining"], "BUSY",
+                            detail="Drain this task database before changing the notification schema.")
                 for statement in _DDL.split(";"):
                     if statement.strip():
                         con.execute(statement)
@@ -313,11 +355,18 @@ class Store:
                                 ("product_id", "TEXT"), ("base_commit", "TEXT"))),
                     ("reviews", (("product_id", "TEXT"), ("reviewer_sha256", "TEXT"))),
                     ("review_groups", (("cross_review", "INTEGER NOT NULL DEFAULT 0 CHECK(cross_review IN (0, 1))"),)),
+                    ("notifications", (("delivery_json", "TEXT"),)),
                 ):
                     columns = {row["name"] for row in con.execute(f"PRAGMA table_info({table})")}
                     for name, sql_type in additions:
                         if name not in columns:
                             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+                legacy = con.execute("""SELECT 1 FROM notifications WHERE delivery_json IS NULL
+                                     AND state IN ('pending', 'claimed') LIMIT 1""").fetchone()
+                if legacy:
+                    require(migrate_notifications, "LOCAL_SCHEMA_MISMATCH")
+                    self._quarantine_notifications(con, legacy_only=True)
+                con.execute(_NOTICE_LEGACY_INSERT_DDL)
                 con.execute(_REVIEW_RESPONSES_DDL)
                 # Rebuild the old ACP uniqueness constraint atomically. No live DB
                 # is opened by development tooling; this runs on a future Store open.
@@ -341,6 +390,18 @@ class Store:
                     pass
         _retry(op)
 
+    @_retry_sqlite
+    def rollback_notification_schema(self) -> None:
+        from ato import runtime_control
+
+        with self._notification_maintenance(), self.tx(admission=True) as con:
+            require(runtime_control.current(con)["draining"], "BUSY",
+                    detail="Drain this task database before changing the notification schema.")
+            self._quarantine_notifications(con, legacy_only=False)
+            con.execute("DROP TRIGGER notifications_legacy_insert")
+            # v5 ignores this additive column. Retain it to preserve delivery evidence.
+            con.execute("PRAGMA user_version = 5")
+
     @contextmanager
     def tx(self, *, write: bool = True, admission: bool = False):
         with closing(self._connect(readonly=not write)) as con:
@@ -349,6 +410,9 @@ class Store:
             with con:
                 if write:
                     con.execute("BEGIN IMMEDIATE")
+                    # An already-open writer must also respect an explicit rollback.
+                    require(con.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION,
+                            "LOCAL_SCHEMA_MISMATCH")
                 yield con
 
     def create_task(self, *, task_id: str, repo_root: str, repo_key: str, base_commit: str,
@@ -708,7 +772,7 @@ class Store:
                         and candidate["worktree_state"] == "present" and "members" in (candidate["reviewer"] or {})):
                     from ato.product import product_id
                     panel_snapshot = (candidate["revision"], product_id(candidate))
-            with self.tx(admission=host_pending) as con:
+            with self.tx(admission=host_pending or notice is not None) as con:
                 row = con.execute(
                     """SELECT t.*, r.child_pid FROM tasks t JOIN runs r ON r.id = t.active_run_id AND r.task_id = t.id
                        WHERE t.id = ? AND r.id = ? AND r.phase = 'running'
@@ -1401,16 +1465,34 @@ class Store:
         return _retry(op)
 
     def create_question(self, task_id: str, kind: str, question: str, reason: str,
-                        continuation: str | None = None, purpose_ref: str | None = None) -> dict:
+                        continuation: str | None = None, purpose_ref: str | None = None,
+                        *, publish: bool = False) -> dict:
         qid = new_id("request")
         now = time.time()
         def op():
-            with self.tx(write=True) as con:
+            with self.tx(admission=publish) as con:
                 con.execute(
                     """INSERT INTO questions(id, task_id, kind, question, reason, continuation, purpose_ref, state, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)""",
                     (qid, task_id, kind, question, reason, continuation, purpose_ref, now),
                 )
+                if publish:
+                    task = con.execute("SELECT origin_kind, origin_session_id FROM tasks WHERE id = ?",
+                                       (task_id,)).fetchone()
+                    con.execute("""INSERT INTO events(task_id, kind, detail_json, created_at)
+                                   VALUES (?, 'question_opened', ?, ?)""",
+                                (task_id, json.dumps({"request_id": qid, "kind": kind}), now))
+                    con.execute("""UPDATE tasks SET status='waiting_input', reason='NEEDS_INPUT',
+                                   next_step=?, revision=revision+1, updated_at=? WHERE id=?
+                                   AND stop_requested=0 AND status NOT IN ('completed', 'stopped')""",
+                                (f"Answer {qid} via `ato answer {qid} --answer ...`", now, task_id))
+                    if task["origin_kind"] == "codex" and task["origin_session_id"]:
+                        self._insert_notification(
+                            con, dedupe_key=f"question:{qid}", task_id=task_id, kind="question",
+                            target_session=task["origin_session_id"],
+                            body=f"ATO 任务 {task_id} 需要你的确认 ({qid}): {question[:200]}。"
+                                 "请用 ato inbox 查看并用 ato answer 回复。",
+                        )
         _retry(op)
         return self.get_question(qid)
 
@@ -1474,61 +1556,148 @@ class Store:
         now = time.time()
         con.execute(
             """INSERT OR IGNORE INTO notifications
-               (id, dedupe_key, task_id, kind, target_session, body, state, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (id, dedupe_key, task_id, kind, target_session, body, state, created_at, updated_at, delivery_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')""",
             (new_id("notice"), dedupe_key, task_id, kind, target_session, body, initial_state, now, now),
         )
 
     def enqueue_notification(self, *, dedupe_key: str, task_id: str, kind: str,
                              target_session: str | None, body: str, initial_state: str = "pending") -> dict:
         def op():
-            with self.tx(write=True) as con:
+            with self.tx(admission=True) as con:
                 self._insert_notification(con, dedupe_key=dedupe_key, task_id=task_id, kind=kind,
                                           target_session=target_session, body=body, initial_state=initial_state)
                 row = con.execute("SELECT * FROM notifications WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
-                return dict(row)
+                return self._notification_row(row)
         return _retry(op)
+
+    @staticmethod
+    def _notification_row(row):
+        result = dict(row)
+        result.pop("delivery_json")
+        if result["state"] == "claimed":
+            result["receipt_id"] = None
+        return result
+
+    @staticmethod
+    def public_notification_error(error: str | None, state: str) -> str | None:
+        if error is None or error in _NOTICE_PUBLIC_ERRORS:
+            return error
+        return "DELIVERY_UNCONFIRMED" if state == "unknown" else "DELIVERY_FAILED"
 
     def pending_notifications(self) -> list[dict]:
         def op():
             with self.tx(write=False) as con:
                 rows = con.execute(
-                    """SELECT * FROM notifications WHERE state='pending' OR
-                       (state='claimed' AND updated_at < ?) ORDER BY created_at ASC""", (time.time() - 60,)
+                    """SELECT n.* FROM notifications n JOIN tasks t ON t.id=n.task_id
+                       WHERE t.origin_kind <> 'workflow' AND n.delivery_json IS NOT NULL AND
+                       (n.state='pending' OR (n.state='claimed' AND n.updated_at < ?))
+                       ORDER BY n.created_at ASC""", (time.time() - NOTICE_CLAIM_SECONDS,)
                 ).fetchall()
-                return [dict(r) for r in rows]
+                return [self._notification_row(r) for r in rows]
         return _retry(op)
 
+    @staticmethod
+    def _delivery_row(con, notice_id):
+        return con.execute("""SELECT n.*, t.origin_kind, t.origin_session_id, t.repo_root, t.repo_key
+                              FROM notifications n JOIN tasks t ON t.id=n.task_id
+                              WHERE n.id=? AND n.delivery_json IS NOT NULL""", (notice_id,)).fetchone()
+
+    @staticmethod
+    def _delivery_binding(row):
+        return sha256_bytes(canonical_json([row[key] for key in (*_NOTICE_PAYLOAD, *_NOTICE_ORIGIN)]))
+
+    @classmethod
+    def _matching_notification_claim(cls, row, claim, now):
+        return (row is not None and row["state"] == "claimed"
+                and row["updated_at"] >= now - NOTICE_CLAIM_SECONDS
+                and json.loads(row["delivery_json"]) == {"claim": claim, "binding": cls._delivery_binding(row)})
+
     @_retry_sqlite
-    def claim_notification_delivery(self, notice_id: str) -> str | None:
-        # receipt_id holds the lease token only while claimed, before any send.
-        claim = new_id("claim")
+    def claim_notification_delivery(self, notice: dict) -> str | None:
         with self.tx(admission=True) as con:
             now = time.time()
-            cursor = con.execute("""UPDATE notifications SET state='claimed', receipt_id=?, error=NULL, updated_at=?
-                WHERE id=? AND (state='pending' OR (state='claimed' AND updated_at < ?))""",
-                (claim, now, notice_id, now - 60))
-            return claim if cursor.rowcount == 1 else None
+            row = self._delivery_row(con, notice["id"])
+            if row is None or row["origin_kind"] == "workflow" or row["kind"] not in _NOTICE_KINDS:
+                return None
+            if any(row[key] != notice[key] for key in _NOTICE_PAYLOAD):
+                return None
+            if row["state"] != "pending" and not (row["state"] == "claimed"
+                                                 and row["updated_at"] < now - NOTICE_CLAIM_SECONDS):
+                return None
+            claim = new_id("claim")
+            binding = self._delivery_binding(row)
+            con.execute("""UPDATE notifications SET state='claimed', receipt_id=NULL, error=NULL,
+                           updated_at=?, delivery_json=? WHERE id=?""",
+                        (now, json.dumps({"claim": claim, "binding": binding}), row["id"]))
+            return claim
 
     @_retry_sqlite
-    def begin_notification_delivery(self, notice_id: str, claim: str) -> bool:
-        # After this commit a sender might have caused an external effect.
+    def begin_notification_delivery(self, notice_id: str, claim: str, *, parent_target: str | None = None) -> str | None:
+        """Commit the attempt before crossing the external send boundary."""
         with self.tx(admission=True) as con:
-            cursor = con.execute("""UPDATE notifications SET state='unknown', receipt_id=NULL,
-                error='DELIVERY_UNCONFIRMED', updated_at=? WHERE id=? AND state='claimed' AND receipt_id=?""",
-                (time.time(), notice_id, claim))
-            return cursor.rowcount == 1
+            row = self._delivery_row(con, notice_id)
+            now = time.time()
+            if not self._matching_notification_claim(row, claim, now):
+                return None
+            target = row["target_session"]
+            kind = row["kind"]
+            if kind == "parent_task_completion":
+                origin_matches = row["origin_kind"] == "child_task" and parent_target == target
+            else:
+                origin_matches = row["origin_kind"] == "codex" and row["origin_session_id"] == target
+            if not target or not origin_matches or kind not in _NOTICE_KINDS:
+                return None
+            if kind == "question" and not con.execute("""SELECT 1 FROM questions
+                    WHERE id=? AND task_id=? AND state='open'""",
+                    (row["dedupe_key"].removeprefix("question:"), row["task_id"])).fetchone():
+                con.execute("""UPDATE notifications SET state='cancelled', error='QUESTION_NOT_OPEN',
+                               updated_at=?, delivery_json='{}' WHERE id=?""", (now, notice_id))
+                return None
+            attempt = new_id("claim")
+            binding = self._delivery_binding(row)
+            con.execute("""UPDATE notifications SET state='unknown', error='DELIVERY_UNCONFIRMED',
+                           updated_at=?, delivery_json=? WHERE id=?""",
+                        (now, json.dumps({"attempt": attempt, "binding": binding}), notice_id))
+            return attempt
 
-    def update_notification(self, notice_id: str, *, state: str, receipt_id: str | None = None,
-                            error: str | None = None) -> None:
-        now = time.time()
-        def op():
-            with self.tx(write=True) as con:
-                con.execute(
-                    "UPDATE notifications SET state = ?, receipt_id = COALESCE(?, receipt_id), error = ?, updated_at = ? WHERE id = ?",
-                    (state, receipt_id, error, now, notice_id),
-                )
-        _retry(op)
+    @_retry_sqlite
+    def finish_notification_delivery(self, notice: dict, attempt: str, *,
+                                     target_session: str, receipt_id: str | None) -> bool:
+        """Settle a queue witness against the attempt and binding committed by begin."""
+        from ato.codex_notify import queue_message_id
+
+        receipt = queue_message_id(receipt_id)
+        if receipt is None or receipt == queue_message_id(target_session) or notice["target_session"] != target_session:
+            return False
+        with self.tx(admission=True) as con:
+            row = self._delivery_row(con, notice["id"])
+            if row is None or any(row[key] != notice[key] for key in _NOTICE_PAYLOAD):
+                return False
+            if json.loads(row["delivery_json"]) != {"attempt": attempt, "binding": self._delivery_binding(row)}:
+                return False
+            if row["state"] == "sent":
+                return row["receipt_id"] == receipt
+            if row["state"] != "unknown":
+                return False
+            con.execute("""UPDATE notifications SET state='sent', receipt_id=?, error=NULL, updated_at=?
+                           WHERE id=?""", (receipt, time.time(), row["id"]))
+            return True
+
+    @_retry_sqlite
+    def update_notification(self, notice_id: str, *, state: str, claim: str | None = None,
+                            error: str | None = None) -> bool:
+        """Apply a pre-send disposition or release a claim before begin."""
+        require(state in _NOTICE_DISPOSITIONS or (state == "pending" and claim is not None), "USAGE")
+        with self.tx(admission=True) as con:
+            row = self._delivery_row(con, notice_id)
+            now = time.time()
+            if row is None or not (claim is None and row["state"] == "pending"
+                                   or claim is not None and self._matching_notification_claim(row, claim, now)):
+                return False
+            con.execute("""UPDATE notifications SET state=?, error=?, updated_at=?, delivery_json='{}'
+                           WHERE id=?""", (state, error, now, notice_id))
+            return True
 
     def list_notifications(self, task_id: str | None = None) -> list[dict]:
         def op():
@@ -1538,7 +1707,7 @@ class Store:
                                        (task_id,)).fetchall()
                 else:
                     rows = con.execute("SELECT * FROM notifications ORDER BY created_at ASC").fetchall()
-                return [{**dict(r), "receipt_id": None} if r["state"] == "claimed" else dict(r) for r in rows]
+                return [self._notification_row(r) for r in rows]
         return _retry(op)
 
     def notification_counts(self) -> dict[str, int]:
@@ -1559,17 +1728,22 @@ class Store:
                 )
         _retry(op)
 
-    def list_events(self, task_id: str, *, limit: int = 200) -> list[dict]:
+    def list_events(self, task_id: str, *, limit: int = 200, cursor: int | None = None) -> list[dict]:
         def op():
             with self.tx(write=False) as con:
+                lower_bound = "" if cursor is None else " AND id > ?"
+                order = "DESC" if cursor is None else "ASC"
+                params = (task_id, limit) if cursor is None else (task_id, cursor, limit)
                 rows = con.execute(
-                    "SELECT id, run_id, kind, detail_json, created_at FROM events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
-                    (task_id, limit),
+                    "SELECT id, run_id, kind, detail_json, created_at FROM events WHERE task_id = ?"
+                    f"{lower_bound} ORDER BY id {order} LIMIT ?", params,
                 ).fetchall()
+                if cursor is None:
+                    rows.reverse()
                 return [
                     {"id": r["id"], "run_id": r["run_id"], "kind": r["kind"],
                      "detail": json.loads(r["detail_json"]), "created_at": r["created_at"]}
-                    for r in reversed(rows)
+                    for r in rows
                 ]
         return _retry(op)
 
@@ -1578,7 +1752,10 @@ class Store:
             with self.tx(write=False) as con:
                 st = con.execute("SELECT * FROM watchdog_state WHERE task_id = ?", (task_id,)).fetchone()
                 alerts = con.execute(
-                    "SELECT * FROM watchdog_alerts WHERE task_id = ? ORDER BY first_seen ASC", (task_id,)
+                    """SELECT a.*, n.state AS delivery_state, n.error AS delivery_error FROM watchdog_alerts a
+                       LEFT JOIN notifications n ON n.dedupe_key = 'watchdog:' || a.id
+                           AND n.task_id=a.task_id AND n.kind='watchdog'
+                       WHERE a.task_id=? ORDER BY a.first_seen ASC""", (task_id,)
                 ).fetchall()
                 state_dict = None
                 if st is not None:
@@ -1589,6 +1766,11 @@ class Store:
                 alert_list = []
                 for a in alerts:
                     item = dict(a)
+                    delivery_state = item.pop("delivery_state")
+                    delivery_error = item.pop("delivery_error")
+                    if delivery_state is not None:
+                        item["notification_state"] = delivery_state
+                        item["notification_error"] = delivery_error
                     item["evidence"] = json.loads(item.pop("evidence_json"))
                     alert_list.append(item)
                 return state_dict, alert_list

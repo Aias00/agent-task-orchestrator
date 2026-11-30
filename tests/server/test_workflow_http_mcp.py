@@ -7,12 +7,20 @@ import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from ato import executor
+from ato.adapters.base import WorkerResult
 from ato.server.http import create_app
 from ato.server.service import MCP_OPERATIONS
 from ato.spec import new_id, result_envelope
+from ato.workflows import runner
+from ato.workflows.engine import Engine
+from ato.workflows.spec import FINAL
 from server_fixtures import BOT_TOKEN, HUMAN_TOKEN, ServerFixture
 from test_http_mcp import lifespan
 from test_workflows import specification
+
+
+synthetic_execute_run = executor.execute_run
 
 
 class WorkflowTransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
@@ -85,3 +93,42 @@ class WorkflowTransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             json={"task_id": "task-" + "0" * 32}, headers={"Idempotency-Key": "duplicate"})
         self.assertEqual(result.status_code, 400)
         self.driver.assert_not_called()
+
+    async def test_child_and_final_trace_selectors_forward_pagination_through_rest_and_mcp(self):
+        response = await self.client.post("/api/v1/tasks",
+            json={"repo": "demo", "spec": specification("demo")}, headers={"Idempotency-Key": "trace-dag"})
+        self.assertEqual(response.status_code, 202, response.text)
+        receipt = response.json()["data"]
+        parent = receipt["task_id"]
+        engine = Engine(self.store)
+        with patch.object(engine.backend, "launch"), patch.object(executor, "execute_run", new=synthetic_execute_run):
+            for _ in range(15):
+                view = engine.tick(parent)
+                for name, node in view["nodes"].items():
+                    if node["state"] == "launching":
+                        def worker(request, member=name):
+                            (request.worktree / (member + ".txt")).write_text(member)
+                            return WorkerResult("completed", "Trace fixture")
+
+                        runner.run(self.store, parent, name, node["run_id"], worker_runner=worker)
+                if view["status"] == "completed":
+                    break
+        self.assertEqual(view["status"], "completed")
+
+        async with self.sdk() as session:
+            for name in ("a", FINAL):
+                task_id = view["nodes"][name]["task_id"]
+                lower = self.store.list_events(task_id)[-1]["id"]
+                for index in range(3):
+                    self.store.append_event(task_id, "fixture", {"index": index})
+                params = {"cursor": lower, "limit": 1}
+                if name != FINAL:
+                    params["child_task_id"] = task_id
+                response = await self.client.get(f"/api/v1/tasks/{parent}/evidence", params={"section": "trace", **params})
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()["data"]
+                self.assertEqual((data["task_id"], data["child_key"]), (task_id, name))
+                self.assertEqual([event["detail"] for event in data["events"]], [{"index": 0}])
+                self.assertEqual(data["next_cursor"], data["events"][0]["id"])
+                direct = await session.call_tool("ato_trace", {"task_id": task_id, "cursor": lower, "limit": 1})
+                self.assertEqual(direct.structured_content["data"], data)

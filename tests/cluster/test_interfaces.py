@@ -73,6 +73,46 @@ class InterfaceTests(ClusterFixture, unittest.IsolatedAsyncioTestCase):
         self.scheduler.tick()
         self.assertEqual(self.store.get(receipt["task_id"])["status"], "stopped")
 
+    async def test_standalone_trace_parameters_reach_node_through_cluster_cli_rest_and_mcp(self):
+        from test_execution_and_cli import run_cli
+
+        receipt = self.submit()
+        self.scheduler.tick()
+        tid, local_id = receipt["task_id"], receipt["local_task_id"]
+        store = self.nodes["node-a"].local
+        lower = store.list_events(local_id)[-1]["id"]
+        for index in range(207):
+            store.append_event(local_id, "fixture", {"index": index})
+        legacy = self.call("trace", {"task_id": tid})["data"]
+        self.assertEqual(set(legacy), {"task_id", "events"})
+        self.assertEqual(len(legacy["events"]), 200)
+        params = {"cursor": lower, "limit": 2}
+        response = await self.clients[0].get(f"/api/v1/tasks/{tid}/evidence",
+                                             params={**params, "section": "trace"})
+        self.assertEqual(response.status_code, 200, response.text)
+        expected = response.json()
+        events = expected["data"]["events"]
+        self.assertEqual([event["detail"]["index"] for event in events], [0, 1])
+        self.assertEqual(expected["data"]["next_cursor"], events[-1]["id"])
+        self.assertEqual(expected["data"]["task_id"], tid)
+        direct = await self.clients[1].get(f"/api/v1/tasks/{tid}/trace", params=params)
+        self.assertEqual(direct.json(), expected)
+        async with self.sdk() as session:
+            for name, args in (("ato_evidence", {**params, "section": "trace"}), ("ato_trace", params)):
+                result = await session.call_tool(name, {"task_id": tid, **args})
+                self.assertEqual(result.structured_content, expected)
+        for operation, args in (("trace", params), ("evidence", {**params, "section": "trace"})):
+            self.assertEqual(self.transport.call("node-a", "evidence",
+                {"task_id": tid, "operation": operation, "arguments": args}), expected["data"])
+        with patch("ato.cluster.service.NodeClient", return_value=self.transport):
+            flags = ["--config", str(self.config_path), "--task-id", tid, "--cursor", str(lower), "--limit", "2"]
+            for op, section in (("trace", []), ("evidence", ["--section", "trace"])):
+                code, result = run_cli(["cluster", op, *flags, *section], store=None)
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result, expected)
+        denied = self.call("trace", {"task_id": tid, **params}, principal=self.cfg.principals["reader"])
+        self.assertEqual(denied["error"]["code"], "NOT_FOUND")
+
     async def test_retired_cluster_surfaces_and_missing_placement_are_rejected(self):
         response = await self.clients[0].get("/api/v1/openapi.json")
         self.assertEqual(response.status_code, 200, response.text)

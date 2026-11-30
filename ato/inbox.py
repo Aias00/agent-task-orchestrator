@@ -11,23 +11,11 @@ from ato.store import Store
 
 def ask_question(store: Store, task_id: str, *, kind: str, question: str, reason: str,
                  continuation: str | None = None, purpose_ref: str | None = None) -> dict:
-    task = store.get_task(task_id)
+    store.get_task(task_id)
     require(bool(question.strip()) and len(question.encode("utf-8")) <= 8192 and "\x00" not in question, "INVALID_SPEC")
     require(bool(reason.strip()) and len(reason.encode("utf-8")) <= 4096 and "\x00" not in reason, "INVALID_SPEC")
-    row = store.create_question(task_id, kind, question, reason, continuation=continuation, purpose_ref=purpose_ref)
-    store.append_event(task_id, "question_opened", {"request_id": row["id"], "kind": kind})
-    if task["status"] not in ("completed", "stopped"):
-        store.update_task(task_id, status="waiting_input", reason="NEEDS_INPUT",
-                          next_step=f"Answer {row['id']} via `ato answer {row['id']} --answer ...`")
-    if task["origin_kind"] == "codex" and task["origin_session_id"]:
-        store.enqueue_notification(
-            dedupe_key=f"question:{row['id']}",
-            task_id=task_id,
-            kind="question",
-            target_session=task["origin_session_id"],
-            body=f"ATO 任务 {task_id} 需要你的确认 ({row['id']}): {question[:200]}。请用 ato inbox 查看并用 ato answer 回复。",
-        )
-    return row
+    return store.create_question(task_id, kind, question, reason, continuation=continuation,
+                                 purpose_ref=purpose_ref, publish=True)
 
 
 def list_inbox(store: Store) -> dict:

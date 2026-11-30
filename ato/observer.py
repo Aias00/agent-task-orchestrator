@@ -12,101 +12,100 @@ from threading import Event
 import time
 
 from ato import codex_notify, config, process, watchdog
+from ato.spec import TaskError
 from ato.store import Store
 
 
 def dispatch_pending(store: Store, *, sender=None) -> dict[str, int]:
     """Deliver all pending notifications independently (zero FIFO head-of-line blocking)."""
-    settings = config.load_settings()
-    enabled = bool(settings.get("notifications_enabled", True))
-    queue_bin = settings.get("codex_queue_bin")
     send_fn = sender or codex_notify.send_queue_notice
     stats = {"sent": 0, "muted": 0, "unsupported": 0, "failed": 0, "unknown": 0}
 
     for notice in store.pending_notifications():
         nid = notice["id"]
+        claim = store.claim_notification_delivery(notice)
+        if claim is None:
+            continue
         try:
             task = store.get_task(notice["task_id"])
-        except Exception:
-            store.update_notification(nid, state="cancelled", error="TASK_NOT_FOUND")
+        except TaskError:
             continue
 
         if task["origin_kind"] == "workflow":
             continue  # Retired task evidence and delivery receipts are preserved.
-        if not enabled or config.is_repo_muted(task["repo_root"], settings):
-            store.update_notification(nid, state="muted")
-            stats["muted"] += 1
+        settings = config.load_settings()
+        if not settings.get("notifications_enabled", True) or config.is_repo_muted(task["repo_root"], settings):
+            if store.update_notification(nid, state="muted", claim=claim):
+                stats["muted"] += 1
             continue
 
-        target = notice.get("target_session")
+        target = notice["target_session"]
         if notice["kind"] == "parent_task_completion":
-            from ato.workflows.store import membership
-            from ato.workflows.engine import Engine
             try:
-                workflow = membership(store, task["id"])
-                current = (
-                    workflow and not workflow["stop_requested"]
-                    and notice["dedupe_key"] == "task-completed:" + workflow["id"] + ":"
-                        + (workflow["state"].get("product") or {}).get("commit", "")
-                )
-                if current:
-                    status = Engine(store).status(workflow["id"])["status"]
-                    if status == "reconciling":
-                        continue
-                    current = status == "completed"
+                attempt = _begin_parent_notice(store, notice, claim)
             except Exception:
-                continue  # Retry this receipt without delaying unrelated notices.
-            if not current:
-                store.update_notification(nid, state="cancelled", error="PARENT_TASK_NOT_COMPLETED")
+                store.update_notification(nid, state="pending", claim=claim)
                 continue
-        if (task["origin_kind"] != "codex" and notice["kind"] != "parent_task_completion") or not target:
-            store.update_notification(nid, state="unsupported")
-            stats["unsupported"] += 1
+        elif not target or task["origin_kind"] != "codex" or task["origin_session_id"] != target:
+            if store.update_notification(nid, state="unsupported", claim=claim):
+                stats["unsupported"] += 1
             continue
-
-        parent_completion = notice["kind"] == "parent_task_completion"
-        watchdog_notice = notice["kind"] == "watchdog"
-        durable_delivery = parent_completion or watchdog_notice
-        if durable_delivery:
-            claim = store.claim_notification_delivery(nid)
-            if not claim or not store.begin_notification_delivery(nid, claim):
-                continue
-        try:
-            ok, receipt_id, err = send_fn(config.codex_home(), target, notice["body"], queue_bin=queue_bin)
-        except Exception as exc:
-            ok, receipt_id, err = False, None, str(exc)[:240]
-
-        if durable_delivery and not (ok and receipt_id):
-            # A reply without a verifiable receipt cannot resolve an external send.
-            stats["unknown"] += 1
-            if watchdog_notice:
-                _mirror_alert_state(store, task["id"], notice["dedupe_key"].removeprefix("watchdog:"),
-                                    "unknown", "DELIVERY_UNCONFIRMED")
-            continue
-        if ok:
-            store.update_notification(nid, state="sent", receipt_id=receipt_id, error=None)
-            stats["sent"] += 1
-            # Keep watchdog alert notification_state mirrored when applicable.
-            if notice["kind"] == "watchdog" and notice["dedupe_key"].startswith("watchdog:"):
-                _mirror_alert_state(store, task["id"], notice["dedupe_key"].removeprefix("watchdog:"), "sent", None)
         else:
-            store.update_notification(nid, state="failed", error=err or "DELIVERY_FAILED")
-            stats["failed"] += 1
-            if notice["kind"] == "watchdog" and notice["dedupe_key"].startswith("watchdog:"):
-                _mirror_alert_state(store, task["id"], notice["dedupe_key"].removeprefix("watchdog:"), "failed", err)
+            attempt = store.begin_notification_delivery(nid, claim)
+        if attempt is None:
+            continue
+        try:
+            ok, receipt_id, _ = send_fn(config.codex_home(), target, notice["body"],
+                                        queue_bin=settings.get("codex_queue_bin"))
+            if ok and store.finish_notification_delivery(
+                notice, attempt, target_session=target, receipt_id=receipt_id,
+            ):
+                stats["sent"] += 1
+                continue
+        except Exception:
+            pass  # The attempt is already durable. Never replay an ambiguous send.
+        stats["unknown"] += 1
     return stats
 
 
-def _mirror_alert_state(store: Store, task_id: str, alert_id: str, state: str, error: str | None) -> None:
-    wstate, alerts = store.get_watchdog(task_id)
-    if wstate is None:
-        return
-    for a in alerts:
-        if a["id"] == alert_id:
-            a["notification_state"] = state
-            a["notification_error"] = error
-            store.save_watchdog(task_id, wstate, alerts)
-            return
+def _begin_parent_notice(store: Store, notice: dict, claim: str) -> str | None:
+    from ato.workflows.engine import Engine
+    from ato.workflows.spec import FINAL
+    from ato.workflows.store import membership
+
+    def cancel():
+        store.update_notification(notice["id"], state="cancelled", claim=claim, error="PARENT_TASK_NOT_COMPLETED")
+
+    bound = membership(store, notice["task_id"])
+    if not bound or bound["state"].get("cluster_mirror"):
+        cancel()
+        return None
+    engine = Engine(store)
+    identity = bound["id"]
+    with engine.store.lease(identity):
+        workflow = engine.store.get(identity)
+        state = workflow["state"]
+        commit = (state.get("product") or {}).get("commit")
+        origin, target = state["origin"]
+        if (workflow["stop_requested"] or not commit or origin != "codex" or not target
+                or target != notice["target_session"] or state["nodes"][FINAL]["task_id"] != notice["task_id"]
+                or notice["dedupe_key"] != f"task-completed:{identity}:{commit}"):
+            cancel()
+            return None
+        status = engine.status(identity)["status"]
+        if status == "reconciling":
+            store.update_notification(notice["id"], state="pending", claim=claim)
+            return None
+        if status != "completed":
+            cancel()
+            return None
+        # STOP can commit independently of the DAG lease. Serialize this last check
+        # with the local intent commit, and release both fences before launching queue.
+        with engine.store.tx() as con:
+            if engine.store.is_stop_requested(identity, connection=con):
+                cancel()
+                return None
+            return store.begin_notification_delivery(notice["id"], claim, parent_target=target)
 
 
 def _write_state(path: Path, payload: dict) -> None:

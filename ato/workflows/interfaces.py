@@ -1,5 +1,6 @@
 """Task projections and evidence for the internal DAG engine."""
 from ato import runtime_usage, executor, joint_review, product, task_material, task_status
+from ato.evidence import trace
 from ato.projections import diff_metadata, inbox_row
 from ato.spec import EXECUTION_POLICY, NODE_OBSERVATION_ERRORS, TaskError, require, require_id
 from ato.task_arguments import ACCEPTANCE
@@ -226,7 +227,7 @@ def execution_evidence(engine, parent, name, operation, args):
         opts = {k: args[k] for k in ("cursor", "limit", "group_id", "member_id", "review_id", "section") if k in args}
         return {**joint_review.reviews(engine.tasks, task_id, **opts), **ids}
     if operation == "trace":
-        return {**ids, "events": engine.tasks.list_events(task_id)}
+        return {**ids, **trace(engine.tasks, task_id, args)}
     if operation == "inbox":
         rows = engine.tasks.list_questions(task_id, state="open")
         items = [{**inbox_row(row, task_id=task_id), **ids, "run_id": report.get("run_id")}
@@ -249,9 +250,11 @@ def evidence_operation(operation, args):
     selected = args.get("section", "manifest")
     if selected in runtime_usage.SECTIONS:
         return selected, {k: args[k] for k in ("cursor", "limit") if k in args}
+    if selected == "trace":
+        require(set(args) <= {"task_id", "child_task_id", "section", "cursor", "limit"}, "USAGE")
     if selected in {"diff", "reviews", "trace", "execution"}:
         fields = {"diff": {"stat"}, "reviews": {"cursor", "limit", "group_id", "member_id", "review_id"},
-                  "trace": set(), "execution": {"check_history"}}
+                  "trace": {"cursor", "limit"}, "execution": {"check_history"}}
         options = {k: args[k] for k in {"task_id", *fields[selected]} if k in args}
         if selected == "reviews" and "review_section" in args:
             options["section"] = args["review_section"]

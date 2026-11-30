@@ -55,8 +55,8 @@ class WorkflowFixture(unittest.TestCase):
         self.enterContext(patch("ato.executor.get_worker_runner", side_effect=AssertionError("No provider allowed")))
         self.enterContext(patch("ato.reviewer.get_reviewer_runner", side_effect=AssertionError("No provider allowed")))
 
-    def submit(self, raw=None):
-        return self.engine.submit(self.repo, raw or specification(self.repo), key="fixture")["task_id"]
+    def submit(self, raw=None, *, origin=None):
+        return self.engine.submit(self.repo, raw or specification(self.repo), key="fixture", origin=origin)["task_id"]
 
     def node(self, identity, name):
         return self.engine.status(identity)["nodes"][name]
@@ -82,6 +82,32 @@ class WorkflowFixture(unittest.TestCase):
 
 
 class WorkflowTests(WorkflowFixture):
+    def test_local_cli_pages_child_and_final_trace_with_parent_selectors(self):
+        from test_execution_and_cli import run_cli
+
+        identity = self.submit()
+        state = self.drain(identity)
+        for name in ("a", FINAL):
+            with self.subTest(name=name):
+                member = state["nodes"][name]["task_id"]
+                old = self.tasks.list_events(member)[-1]["id"]
+                for index in range(3):
+                    self.tasks.append_event(member, "fixture", {"index": index})
+                expected = self.tasks.list_events(member, cursor=old)
+                addresses = [[member], [identity, "--child-task-id", member]]
+                if name == FINAL:
+                    addresses.append([identity])
+                for address in addresses:
+                    for op, section in (("trace", []), ("evidence", ["--section", "trace"])):
+                        code, result = run_cli(["project", op, *address, *section, "--cursor", str(old),
+                                                "--limit", "2"], store=self.tasks)
+                        self.assertEqual(code, 0, result)
+                        self.assertEqual(result["data"], {"task_id": member, "parent_task_id": identity,
+                            "child_key": name, "events": expected[:2], "next_cursor": expected[1]["id"]})
+                code, legacy = run_cli(["project", "trace", member], store=self.tasks)
+                self.assertEqual(code, 0, legacy)
+                self.assertEqual(set(legacy["data"]), {"task_id", "parent_task_id", "child_key", "events"})
+
     def test_invalid_dag_never_creates_task_or_worktree(self):
         raw = specification(self.repo)
         variants = []
@@ -541,9 +567,11 @@ class WorkflowBoundaryTests(WorkflowFixture):
 
     def test_notification_checks_current_product_before_sending(self):
         from ato import observer
-        identity = self.submit(); state = self.drain(identity)
+        target = "11111111-2222-3333-4444-555555555555"
+        identity = self.submit(origin=("codex", target))
+        state = self.drain(identity)
         notice = next(n for n in self.tasks.list_notifications() if n["kind"] == "parent_task_completion")
-        self.tasks.update_notification(notice["id"], state="pending")
+        self.assertEqual(notice["state"], "pending")
         task = self.tasks.get_task(state["nodes"]["a"]["task_id"])
         (Path(task["worktree_path"]) / "a.txt").write_text("stale")
         with patch("ato.codex_notify.send_queue_notice") as sender:
@@ -557,12 +585,11 @@ class WorkflowBoundaryTests(WorkflowFixture):
     def test_ambiguous_parent_notification_delivery_is_not_retried(self):
         from ato import observer
 
-        identity = self.submit()
+        target = "11111111-2222-3333-4444-555555555555"
+        identity = self.submit(origin=("codex", target))
         self.drain(identity)
         notice = next(n for n in self.tasks.list_notifications() if n["kind"] == "parent_task_completion")
-        with self.tasks.tx() as con:
-            con.execute("UPDATE notifications SET state='pending', target_session=? WHERE id=?",
-                        ("11111111-2222-3333-4444-555555555555", notice["id"]))
+        self.assertEqual((notice["state"], notice["target_session"]), ("pending", target))
         with patch("ato.observer.codex_notify.send_queue_notice", side_effect=SystemExit) as sender:
             with self.assertRaises(SystemExit):
                 observer.dispatch_pending(self.tasks)

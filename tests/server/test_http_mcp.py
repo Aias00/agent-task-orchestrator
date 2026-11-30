@@ -91,6 +91,34 @@ class TransportTests(ServerFixture, unittest.IsolatedAsyncioTestCase):
             result = await session.call_tool("ato_reviews", {"task_id": tid, "limit": 2})
             self.assertFalse(result.is_error)
 
+    async def test_trace_cursor_reaches_store_from_rest_and_mcp(self):
+        tid = self.task()["id"]
+        for index in range(205):
+            self.store.append_event(tid, "fixture", {"index": index})
+        first = await self.client.get(f"/api/v1/tasks/{tid}/evidence",
+                                      params={"section": "trace", "limit": 1})
+        self.assertEqual(first.status_code, 200, first.text)
+        data = first.json()["data"]
+        self.assertEqual(data["events"][0]["detail"], {"index": 0})
+        cursor = data["next_cursor"]
+        args = {"task_id": tid, "cursor": cursor, "limit": 2}
+        direct = await self.client.get(f"/api/v1/tasks/{tid}/trace", params={"cursor": cursor, "limit": 2})
+        self.assertEqual(direct.status_code, 200, direct.text)
+        expected = direct.json()
+        self.assertEqual([e["detail"]["index"] for e in expected["data"]["events"]], [1, 2])
+        bad = await self.client.get(f"/api/v1/tasks/{tid}/trace", params={"cursor": -1})
+        self.assertEqual(bad.status_code, 400)
+        denied = await self.client.get(f"/api/v1/tasks/{tid}/evidence?section=trace&limit=1",
+                                       headers={"Authorization": "Bearer " + READER_TOKEN})
+        self.assertEqual(denied.status_code, 404)
+        async with self.sdk() as session:
+            for operation, params in (("ato_trace", args), ("ato_evidence", {**args, "section": "trace"})):
+                reply = await session.call_tool(operation, params)
+                self.assertEqual(reply.structured_content, expected)
+        async with self.sdk(READER_TOKEN) as session:
+            denied = await session.call_tool("ato_trace", args)
+            self.assertEqual(denied.structured_content["error"]["code"], "NOT_FOUND")
+
     async def test_nested_discovery_and_observer_only_policy_match_http_and_stdio(self):
         before = self.store.list_tasks()
         async with self.sdk() as http, self.stdio_sdk() as stdio:

@@ -104,6 +104,38 @@ class CrossDeviceTests(ClusterFixture, unittest.TestCase):
         self.assertEqual(worktree.git_text(self.repo_a,'rev-parse','HEAD'),self.base)
         self.assertEqual(worktree.git_text(self.repo_b,'rev-parse','HEAD'),self.base)
 
+    def test_trace_pages_use_frozen_child_and_final_node_placement(self):
+        identity = self.submit_workflow()
+        self.drain(identity)
+        parent = self.pg.get(identity)
+        for name in ("a", FINAL):
+            with self.subTest(name=name):
+                task_id = parent["state"]["nodes"][name]["task_id"]
+                site = placement(parent, name)
+                store = self.nodes[site].local
+                lower = store.list_events(task_id)[-1]["id"]
+                for index in range(3):
+                    store.append_event(task_id, "fixture", {"index": index})
+                rows = store.list_events(task_id, cursor=lower)
+                expected = {"task_id": task_id, "parent_task_id": identity, "child_key": name,
+                            "events": rows[:2], "next_cursor": rows[1]["id"]}
+                addresses = [{"task_id": task_id}, {"task_id": identity, "child_task_id": task_id}]
+                if name == FINAL:
+                    addresses.append({"task_id": identity})
+                for address in addresses:
+                    for op, section in (("trace", {}), ("evidence", {"section": "trace"})):
+                        result = self.call(op, {**address, **section, "cursor": lower, "limit": 2}, origin="mcp")
+                        self.assertTrue(result["ok"], result)
+                        self.assertEqual(result["data"], expected)
+                wrong = "node-b" if site == "node-a" else "node-a"
+                with self.assertRaises(TaskError) as denied:
+                    self.transport.call(wrong, "workflow_evidence", {"workflow_id": identity, "name": name,
+                        "payload": {"operation": "trace", "arguments": {"cursor": lower, "limit": 2}}})
+                self.assertEqual(denied.exception.code, "NOT_FOUND")
+                denied = self.call("trace", {"task_id": task_id, "cursor": lower},
+                                   principal=self.cfg.principals["reader"])
+                self.assertEqual(denied["error"]["code"], "NOT_FOUND")
+
     def test_diamond_keeps_common_ancestor_identity_across_clones(self):
         identity=self.submit_workflow(self.workflow_spec(diamond=True))
         state=self.drain(identity)

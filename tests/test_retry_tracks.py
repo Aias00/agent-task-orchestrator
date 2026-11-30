@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -80,7 +81,10 @@ class RetryTracksTests(unittest.TestCase):
         return status
 
     def test_five_progressing_reworks_complete_beyond_worker_attempt_cap(self):
-        self.configure(reviewer={"agent": {"kind": "claude"}})
+        criteria = [{"id": "check-1", "kind": "command", "description": "Passes",
+                     "checks": [[sys.executable, "-c", "pass", " 参数 with spaces "],
+                                [sys.executable, "-c", "pass", "second"]]}]
+        self.configure(contract={"acceptance": criteria}, reviewer={"agent": {"kind": "claude"}})
         rounds = []
 
         def work(req):
@@ -96,6 +100,10 @@ class RetryTracksTests(unittest.TestCase):
             result = self.run_task(work, review)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(len(rounds), 6)
+        self.assertEqual(len(self.prompts), 6)
+        for prompt in self.prompts:
+            self.assertEqual(json.loads(prompt.split("Acceptance criteria:\n", 1)[1].splitlines()[0]), criteria)
+        self.assertTrue(all("ATO handoff" in prompt for prompt in self.prompts[1:]))
         self.assertEqual(self.stages[-1]["review_rework_rounds"], 5)
         self.assertEqual(self.stages[-1]["max_review_rounds"], 10)
         self.assertTrue(all(s["execution_failures"] == 0 for s in self.stages))

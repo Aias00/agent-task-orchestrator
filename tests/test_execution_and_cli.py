@@ -37,6 +37,9 @@ class ExecutionAndCLITests(unittest.TestCase):
                     raw = json.loads(sp.read_text())
                     if spec_timeout is not None:
                         raw["worker_contract"]["timeout_seconds"] = spec_timeout
+                    criteria = raw["worker_contract"]["acceptance"]
+                    criteria[0]["checks"] = [["fixture", " two words ", "世界"], ["fixture", "--order", "β"]]
+                    raw["guardrails"] = {"protected_paths": ["README.md"]}
                     raw["reviewer"] = {"agent": {"kind": "codex"}, "timeout_seconds": 45}
                     sp.write_text(json.dumps(raw))
                     seconds = spec_timeout
@@ -61,6 +64,9 @@ class ExecutionAndCLITests(unittest.TestCase):
                     frozen = store.get_task(tid)
                     self.assertEqual(frozen["spec_timeout_source"], source)
                     self.assertEqual(initial["data"]["spec_sha256"], preview["data"]["spec_sha256"])
+                    changed = {**raw, "worker_contract": {**raw["worker_contract"], "acceptance": [
+                        {**criteria[0], "checks": [["different-on-disk"]]}]}}
+                    sp.write_text(json.dumps(changed))
                     # Keep a prior acceptance receipt through the resumed blocked runs too.
                     acceptance = {"disposition": "not_recorded", "criteria": [{"id": "check-1"}]}
                     store.update_task(tid, acceptance=acceptance)
@@ -81,6 +87,15 @@ class ExecutionAndCLITests(unittest.TestCase):
                                 (0, "resume_override"), (86400, "resume_override")]
                     self.assertEqual({r.timeout_seconds for r in requests}, {None})
                     self.assertEqual({str(r.worktree) for r in requests}, {frozen["worktree_path"]})
+                    for request in requests:
+                        payload = request.prompt.split("Acceptance criteria:\n", 1)[1].splitlines()[0]
+                        self.assertEqual(json.loads(payload), criteria)
+                        self.assertIn("世界", payload)
+                        self.assertIn("The ATO host runs independent acceptance checks.", request.prompt)
+                        self.assertIn("Guardrails (DO NOT violate):", request.prompt)
+                        self.assertIn('"protected_paths": ["README.md"]', request.prompt)
+                    self.assertNotIn("ATO handoff", requests[0].prompt)
+                    self.assertTrue(all("ATO handoff" in request.prompt for request in requests[1:]))
                     for receipt, pair in zip(receipts, expected):
                         self.assertEqual(receipt["execution"]["execution_policy"], "observer_only")
                         self.assertIsNone(receipt["execution"]["execution_deadline"])
