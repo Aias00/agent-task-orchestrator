@@ -1,0 +1,19 @@
+{
+  "baseline": "cafe8d88157d8dd3e7e4bf61fe8b9457270ea0f7",
+  "validation": "not_run",
+  "cases": [
+    {"id": "all-kinds", "fixture": "five authorized execution-host rows", "expect": "shared claim, durable unknown begin, one queue call, receipt finish"},
+    {"id": "restart-claim", "fixture": "exit after claim before begin", "expect": "expired claim recoverable with a new token"},
+    {"id": "restart-unknown", "fixture": "exit after begin, after queue, or after losing finish reply", "expect": "unknown never resent, committed receipts retained"},
+    {"id": "per-row-isolation", "fixture": "first sender timeout followed by a healthy row", "expect": "first unknown, second processed independently"},
+    {"id": "queue-receipt", "fixture": "legal UUID, wrong target, same message and target, duplicate receipt, ACK only, nonzero exit or truncated output", "expect": "only one exact successful receipt can finish"},
+    {"id": "private-routing", "fixture": "target mismatch, malformed target, unverified session, muted repo and disabled policy", "expect": "no send, no target, body or credentials in diagnostics"},
+    {"id": "question-fence", "fixture": "question resolves or STOP arrives after claim", "expect": "storage begin prevents send"},
+    {"id": "parent-fence", "fixture": "epoch, final binding, product commit, origin or STOP changes between witness and begin", "expect": "local storage fence prevents send"},
+    {"id": "mirror", "fixture": "PG projection or node parent mirror sees the same parent result", "expect": "only authoritative local outbox can route a local parent notice"},
+    {"id": "watchdog-repeat", "fixture": "two consecutive unverified samples, scope evidence then timeout, new run and alert recurrence", "expect": "debounce, no resolution from missing diff, preserve old alert IDs and one notice per alert"},
+    {"id": "watchdog-baseline", "fixture": "historical blocked or terminal record, legacy alerts and failure fingerprints", "expect": "baseline only, historical rows retained, same incident does not create another outbox row"},
+    {"id": "lifecycle", "fixture": "two starts, request cancellation, stop during read, restart", "expect": "one lease, owned context, bounded cancellation, durable outbox available to new instance"},
+    {"id": "sampling-advisory", "fixture": "PID reuse, missing activity, stale generation, input ACK and long elapsed time", "expect": "no task state mutation, no worker retry, no inferred coverage or terminal result"}
+  ]
+}

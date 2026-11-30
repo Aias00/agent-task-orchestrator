@@ -1,0 +1,348 @@
+package observer
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+const (
+	session = "11111111-1111-4111-8111-111111111111"
+	message = "22222222-2222-4222-8222-222222222222"
+)
+
+type memoryOutbox struct {
+	ports.Outbox
+	row        ports.Notification
+	chain      []string
+	witness    *ports.ParentNoticeWitness
+	closed     bool
+	finishLost bool
+}
+
+func (m *memoryOutbox) Pending(context.Context) ([]ports.Notification, error) {
+	if m.row.State != ports.NoticePending {
+		return nil, nil
+	}
+	return []ports.Notification{m.row}, nil
+}
+
+func (m *memoryOutbox) Claim(_ context.Context, n ports.Notification) (*ports.NoticeClaim, error) {
+	m.chain = append(m.chain, "claim")
+	if m.row.State != ports.NoticePending || n.ID != m.row.ID {
+		return nil, nil
+	}
+	m.row.State = ports.NoticeClaimed
+	return &ports.NoticeClaim{Notice: m.row, Token: "claim-1", Binding: "binding"}, nil
+}
+
+func (m *memoryOutbox) Begin(_ context.Context, c ports.NoticeClaim, w *ports.ParentNoticeWitness) (*ports.NoticeAttempt, error) {
+	m.chain = append(m.chain, "begin")
+	m.witness = w
+	if m.closed {
+		m.row.State = ports.NoticeCancelled
+		return nil, nil
+	}
+	m.row.State = ports.NoticeUnknown
+	return &ports.NoticeAttempt{Notice: m.row, AttemptID: "attempt-1", Binding: c.Binding}, nil
+}
+
+func (m *memoryOutbox) Finish(_ context.Context, a ports.NoticeAttempt, r ports.QueueReceipt) (bool, error) {
+	m.chain = append(m.chain, "finish")
+	if m.finishLost {
+		return false, errors.New("injected I/O failure")
+	}
+	if m.row.State != ports.NoticeUnknown || !validReceipt(a, &r) {
+		return false, nil
+	}
+	m.row.State = ports.NoticeSent
+	return true, nil
+}
+
+func (m *memoryOutbox) DisposeBeforeSend(_ context.Context, _ ports.NoticeClaim, state ports.NoticeState, _ *ports.ErrorCode) (bool, error) {
+	m.chain = append(m.chain, "dispose")
+	if m.row.State != ports.NoticeClaimed {
+		return false, nil
+	}
+	m.row.State = state
+	return true, nil
+}
+
+type senderFunc func(context.Context, ports.NoticeAttempt) (*ports.QueueReceipt, error)
+
+func (f senderFunc) Send(ctx context.Context, a ports.NoticeAttempt) (*ports.QueueReceipt, error) {
+	return f(ctx, a)
+}
+
+type taskFixture struct {
+	TaskReader
+	row ports.TaskRecord
+}
+
+func (f taskFixture) Task(context.Context, ports.TaskID) (ports.TaskRecord, error) { return f.row, nil }
+
+type parentFixture struct {
+	p ports.ParentSnapshot
+}
+
+func (f parentFixture) ResolveMember(_ context.Context, id ports.TaskID) (*ports.TaskBinding, error) {
+	return &ports.TaskBinding{ID: id, ParentID: &f.p.Task.ID}, nil
+}
+
+func (f parentFixture) Parent(context.Context, ports.TaskID) (ports.ParentSnapshot, error) {
+	return f.p, nil
+}
+
+type watchdogFixture struct {
+	ports.WatchdogTx
+	s ports.WatchdogSample
+	a ports.WatchdogAlert
+}
+
+func (f watchdogFixture) ReadWatchdog(context.Context, ports.TaskID) (*ports.WatchdogSample, []ports.WatchdogAlert, error) {
+	return &f.s, []ports.WatchdogAlert{f.a}, nil
+}
+
+func TestDeliveryGatesAndRestart(t *testing.T) {
+	cases := []struct {
+		name                             string
+		kind                             ports.NoticeKind
+		badTarget, muted, questionClosed bool
+		parentStop, mirror, badProduct   bool
+		ambiguous, finishLost            bool
+		state                            ports.NoticeState
+		chain                            []string
+	}{
+		{name: "completion", kind: ports.NoticeCompletion, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
+		{name: "failure", kind: ports.NoticeFailure, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
+		{name: "question", kind: ports.NoticeQuestion, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
+		{name: "question closed at begin", kind: ports.NoticeQuestion, questionClosed: true, state: ports.NoticeCancelled, chain: []string{"claim", "begin"}},
+		{name: "watchdog", kind: ports.NoticeWatchdog, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
+		{name: "parent current product", kind: ports.NoticeParent, state: ports.NoticeSent, chain: []string{"claim", "begin", "send", "finish"}},
+		{name: "parent STOP", kind: ports.NoticeParent, parentStop: true, state: ports.NoticeCancelled, chain: []string{"claim", "dispose"}},
+		{name: "mirror parent", kind: ports.NoticeParent, mirror: true, state: ports.NoticeCancelled, chain: []string{"claim", "dispose"}},
+		{name: "parent product changed", kind: ports.NoticeParent, badProduct: true, state: ports.NoticeCancelled, chain: []string{"claim", "dispose"}},
+		{name: "wrong valid session", kind: ports.NoticeCompletion, badTarget: true, state: ports.NoticeUnsupported, chain: []string{"claim", "dispose"}},
+		{name: "muted repo", kind: ports.NoticeFailure, muted: true, state: ports.NoticeMuted, chain: []string{"claim", "dispose"}},
+		{name: "receipt for wrong attempt", kind: ports.NoticeCompletion, ambiguous: true, state: ports.NoticeUnknown, chain: []string{"claim", "begin", "send"}},
+		{name: "lost finish", kind: ports.NoticeFailure, finishLost: true, state: ports.NoticeUnknown, chain: []string{"claim", "begin", "send", "finish"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, origin := session, session
+			if tc.badTarget {
+				target = message
+			}
+			n := ports.Notification{ID: "notice", TaskID: "final", Kind: tc.kind, Target: &target,
+				Repository: ports.Repository{Key: "fixture"}, State: ports.NoticePending,
+				Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &origin}}
+			p := ports.ParentSnapshot{Task: ports.TaskBinding{ID: "parent"}, Epoch: 8, Status: "completed", Stop: tc.parentStop,
+				Final:    ports.ChildSnapshot{Task: ports.TaskBinding{ID: n.TaskID}, State: "passed", Artifact: &ports.DependencyProduct{Commit: "commit"}},
+				Document: []byte(`{"backend":"local","origin":["codex","11111111-1111-4111-8111-111111111111"],"product":{"commit":"commit"}}`)}
+			role := LocalAuthority
+			switch n.Kind {
+			case ports.NoticeParent:
+				n.Origin.Kind = "child_task"
+				n.DedupeKey = "task-completed:parent:commit"
+				if tc.badProduct {
+					p.Final.Artifact.Commit = "other"
+				}
+				if tc.mirror {
+					role = NodeAuthority
+				}
+			case ports.NoticeQuestion:
+				n.DedupeKey = "question:request-1"
+			case ports.NoticeWatchdog:
+				n.DedupeKey = "watchdog:alert-1"
+			}
+			box := &memoryOutbox{row: n, closed: tc.questionClosed, finishLost: tc.finishLost}
+			now := time.Now()
+			d := Dependencies{Role: role, Parents: parentFixture{p}, Outbox: box,
+				Rows: taskFixture{row: ports.TaskRecord{Summary: ports.TaskSummary{State: "completed"}}},
+				Watchdog: watchdogFixture{s: ports.WatchdogSample{At: now, Detail: []byte(`{"observer_progress":"fixture"}`)},
+					a: ports.WatchdogAlert{ID: "alert-1", State: "active", LastSeenAt: now}},
+				Policy: func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error) {
+					p := ports.NotificationPolicy{Enabled: true}
+					if tc.muted {
+						p.Muted = []ports.RepoKey{"fixture"}
+					}
+					return p, nil
+				},
+				Sender: senderFunc(func(_ context.Context, a ports.NoticeAttempt) (*ports.QueueReceipt, error) {
+					box.chain = append(box.chain, "send")
+					if box.row.State != ports.NoticeUnknown {
+						t.Fatal("sender ran before durable begin")
+					}
+					r := &ports.QueueReceipt{AttemptID: a.AttemptID, Binding: a.Binding, Target: *a.Notice.Target, MessageID: message}
+					if tc.ambiguous {
+						r.AttemptID = "another-attempt"
+					}
+					return r, nil
+				})}
+			s := Schedule{ReadTimeout: time.Second, SendTimeout: time.Second, Sample: time.Minute}
+			o := &Observer{d: d, s: s, report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)}}
+			o.dispatch(context.Background())
+			restarted := &Observer{d: d, s: s}
+			restarted.dispatch(context.Background())
+			if !slices.Equal(box.chain, tc.chain) || box.row.State != tc.state {
+				t.Fatalf("chain %v, state %s", box.chain, box.row.State)
+			}
+			if tc.kind == ports.NoticeParent && tc.state == ports.NoticeSent &&
+				!reflect.DeepEqual(box.witness, &ports.ParentNoticeWitness{ParentID: "parent", FinalID: "final", Commit: "commit", Target: target, Epoch: 8}) {
+				t.Fatal("missing exact parent witness")
+			}
+		})
+	}
+}
+
+type execFunc func(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error)
+
+func (f execFunc) Run(ctx context.Context, r ports.ExecRequest, h ports.ExecHooks) (ports.ProcessResult, error) {
+	return f(ctx, r, h)
+}
+
+func TestQueueReceipt(t *testing.T) {
+	const line = "Queued message " + message + " for thread " + session
+	for _, tc := range []struct {
+		out string
+		ok  bool
+	}{
+		{line + ".\n", true},
+		{line + "\n" + line, false},
+		{"Queued message " + session + " for thread " + session, false},
+		{"Queued message " + session + " for thread " + message, false},
+		{"acknowledged", false},
+	} {
+		target := session
+		sender, err := NewQueueSender(QueueConfig{Binary: "/fixture/codex", CodexHome: "/fixture/home", Directory: "/fixture",
+			VerifySession: func(_ context.Context, home, id string) (bool, error) {
+				return home == "/fixture/home" && id == session, nil
+			},
+			Exec: execFunc(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+				if !slices.Equal(req.Env, []string{"CODEX_HOME=/fixture/home"}) || req.Argv[3] != session {
+					t.Fatalf("unexpected queue invocation: %v", req.Argv[:4])
+				}
+				zero := 0
+				return ports.ProcessResult{Stdout: []byte(tc.out), ExitCode: &zero}, nil
+			})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := sender.Send(context.Background(), ports.NoticeAttempt{Notice: ports.Notification{Target: &target, State: ports.NoticeUnknown},
+			AttemptID: "attempt-1", Binding: "binding"})
+		if (err == nil && got != nil) != tc.ok {
+			t.Fatalf("receipt acceptance = %t, want %t", err == nil, tc.ok)
+		}
+	}
+}
+
+func TestAlertReductionPreservesHistory(t *testing.T) {
+	run := ports.RunID("run-1")
+	v := ports.WatchdogSample{Task: ports.TaskBinding{ID: "task-fixture"}, Run: &ports.RunBinding{RunID: run},
+		At: time.Unix(100, 0), State: ports.ObservationUnavailable}
+	history := []ports.WatchdogAlert{
+		{ID: "scope", Kind: scopeChanged, State: "active", RunID: &run},
+		{ID: "old", Kind: executionUnverified, State: "resolved", RunID: &run},
+	}
+	first := reduceAlerts(v, sampleDetail{}, history, map[string]bool{unhandledFailure: true}, true)
+	if len(first) != 1 || first[0].Kind != unhandledFailure || first[0].ID == "old" {
+		t.Fatal("failed evidence must leave historical alerts alone")
+	}
+	history = append(history, first...)
+	v.At = v.At.Add(time.Second)
+	second := reduceAlerts(v, sampleDetail{}, history, map[string]bool{unhandledFailure: true}, false)
+	if len(second) != 1 || second[0].ID != first[0].ID || string(second[0].Detail) != string(first[0].Detail) {
+		t.Fatal("repeat must preserve the original alert and baseline disposition")
+	}
+	v.State = ports.ObservationWitnessed
+	third := reduceAlerts(v, sampleDetail{}, history, map[string]bool{}, false)
+	if len(third) != 2 || third[0].ID != "scope" || third[0].State != "resolved" {
+		t.Fatal("complete negative evidence must resolve the scope alert")
+	}
+}
+
+type lockFunc func(context.Context, string, bool) (ports.FileLease, error)
+
+func (f lockFunc) Acquire(ctx context.Context, path string, exclusive bool) (ports.FileLease, error) {
+	return f(ctx, path, exclusive)
+}
+
+type leaseFunc func() error
+
+func (f leaseFunc) Release() error { return f() }
+
+type blockingOutbox struct {
+	ports.Outbox
+	enter chan struct{}
+}
+
+func (b blockingOutbox) Pending(ctx context.Context) ([]ports.Notification, error) {
+	b.enter <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type rowsWithoutTasks struct{ TaskReader }
+
+func (rowsWithoutTasks) Tasks(context.Context, *ports.RepoKey) ([]ports.TaskRecord, error) {
+	return nil, nil
+}
+
+type unusedInspector struct{ ProcessReader }
+type unusedDiff struct{ DiffReader }
+type unusedHistory struct{ HistoryReader }
+
+func TestLifecycleOwnsCancellationAndLease(t *testing.T) {
+	life, cancelLife := context.WithCancel(context.Background())
+	defer cancelLife()
+	enter := make(chan struct{}, 2)
+	acquired := 0
+	released := make(chan struct{}, 2)
+	o, err := New(Dependencies{
+		Role: NodeAuthority, Lifetime: life, LockPath: "/fixture/observer.lock",
+		Process: ports.ProcessIdentity{PID: 11, Birth: "synthetic"},
+		Locks: lockFunc(func(_ context.Context, path string, exclusive bool) (ports.FileLease, error) {
+			if !exclusive || path != "/fixture/observer.lock" {
+				return nil, errors.New("wrong lease binding")
+			}
+			acquired++
+			return leaseFunc(func() error { released <- struct{}{}; return nil }), nil
+		}),
+		Rows: rowsWithoutTasks{}, Outbox: blockingOutbox{enter: enter}, History: unusedHistory{},
+		Watchdog: watchdogFixture{}, Inspect: unusedInspector{}, Diff: unusedDiff{},
+		Activity: func(ports.TaskID, ports.RunID) *time.Time { return nil },
+		Policy: func(context.Context, *ports.RepoKey) (ports.NotificationPolicy, error) {
+			return ports.NotificationPolicy{}, nil
+		},
+	}, Schedule{Poll: time.Hour, Sample: time.Hour, ReadTimeout: time.Hour, SendTimeout: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		v, err := o.StartObserver(ctx)
+		cancel()
+		if err != nil || !v.Current {
+			t.Fatal("observer did not start")
+		}
+		if _, err = o.StartObserver(context.Background()); err != nil || acquired != i {
+			t.Fatal("duplicate start acquired another lease")
+		}
+		select {
+		case <-enter:
+		case <-time.After(time.Second):
+			t.Fatal("request cancellation stopped background polling")
+		}
+		stop, cancel := context.WithTimeout(context.Background(), time.Second)
+		v, err = o.StopObserver(stop)
+		cancel()
+		if err != nil || v.Current || len(released) != i {
+			t.Fatal("observer did not cancel and release before reporting stopped")
+		}
+	}
+}
