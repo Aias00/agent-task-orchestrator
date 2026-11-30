@@ -174,15 +174,15 @@ type CriterionEvidence struct {
 }
 
 type CheckInvocation struct {
-	Argv     []string
-	ExitCode int
-	Passed   bool
+	Argv     []string `json:"argv"`
+	ExitCode int      `json:"returncode"`
+	Passed   bool     `json:"passed"`
 }
 
 type CheckDiagnostic struct {
-	CommandIndex int
-	Code         ErrorCode
-	ExitCode     int
+	CommandIndex int       `json:"command_index"`
+	Code         ErrorCode `json:"code"`
+	ExitCode     int       `json:"returncode"`
 }
 
 type CheckReceipt struct {
@@ -191,8 +191,11 @@ type CheckReceipt struct {
 	State       string
 	Invocations []CheckInvocation
 	Diagnostic  *CheckDiagnostic
-	Excerpt     string
-	Superseded  bool
+	// Preserve legacy diagnostic bytes, including missing fields. Typed
+	// projection must not manufacture successful invocations for old rows.
+	RawDiagnostic JSONDocument
+	Excerpt       string
+	Superseded    bool
 }
 
 type CheckSet struct {
@@ -241,11 +244,21 @@ type ReviewGroup struct {
 	Verdict *ReviewVerdict
 }
 
+// ReviewSettlementWitness is collected by the host, never from reviewer
+// prose. Verify the product and task revision inside the settlement fence.
+type ReviewSettlementWitness struct {
+	Product              Product
+	ExpectedTaskRevision Revision
+}
+
 type GroupFinish struct {
 	Group     ReviewGroup
 	AbortCode *ErrorCode
 	MemberID  *string
 	Result    *ReviewResult
+	// Required for a successful cross-review aggregate; abort remains
+	// possible without a new product witness and grants no approval.
+	Witness *ReviewSettlementWitness
 }
 
 type VerificationTx interface {

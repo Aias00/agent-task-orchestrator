@@ -17,6 +17,10 @@ type TaskRecord struct {
 	Reviewer                 *ReviewerConfig
 	HostGit                  *GitPublication
 	LegacyAdvisoryCompletion bool
+	// Historical provenance only; these fields never impose run deadlines.
+	LegacySpecTimeoutSource  *string
+	LegacyReviewerSources    map[string]string
+	LegacyReviewerSourcesRaw JSONDocument
 }
 
 type TaskRows interface {

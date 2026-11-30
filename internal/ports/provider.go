@@ -244,8 +244,17 @@ type ACPIntent struct {
 	Bridge    JSONDocument
 }
 
+// ACPLaunchWitness is emitted after the native process starts. LaunchID is
+// supplied by acpx, independently of the host-observed PID/birth identity.
+// It must not be inferred from the pre-launch bridge document or synthesized.
+type ACPLaunchWitness struct {
+	LaunchID string
+	Process  ProcessGroup
+}
+
 type ACPDispatch struct {
 	Intent    ACPIntent
+	LaunchID  string
 	Process   ProcessGroup
 	SessionID *string
 	RecordID  string
@@ -261,8 +270,12 @@ type ACPReceipt struct {
 
 type ACPJournal interface {
 	BeginACP(context.Context, ACPIntent) error
-	RecordACPLaunch(context.Context, ACPIntent, ProcessGroup) error
+	RecordACPLaunch(context.Context, ACPIntent, ACPLaunchWitness) error
 	AuthorizeACPDispatch(context.Context, ACPDispatch) error
+	// Commit the launch/dispatch record first; guard the bounded ACK write
+	// against STOP and stale ownership. Ambiguous writes remain unresolved.
+	WithACPAck(context.Context, ACPDispatch, string, func(context.Context) error) error
+	// Records evidence only; never substitutes for the fenced ACK write.
 	RecordACPAck(context.Context, ACPDispatch, string, bool) error
 	RecordACPReceipt(context.Context, ACPReceipt) error
 	RecordACPCleanup(context.Context, RequestID, ProcessDisposition, bool) error

@@ -69,6 +69,20 @@ Wire protocol 1、envelope 1、runtime handover 1、parent 业务格式 1 与各
 
 Python 规则为 sort_keys、紧凑分隔符、ensure_ascii=False、allow_nan=False。数字保留 int 与有限 binary64 float 类别，严格入口按 Python 对象顶层、UTF-8、重复键、16 MiB 和各合同范围拒绝。相同 Unicode 标量序列以 code point 排序，保留字面 U+2028/U+2029、<>&、组合字符与非 BMP。Python stdout JSON 或 Go 默认 encoding/json 不充当 canonical 编码。PG jsonb 已丢的词法或值（如负零）无法从摘要反推；重建结果与原 SHA 不同即保留历史并阻断该写入/重放路径，等待受验证兼容证据或后续版本设计。普通 Python worktree fingerprint 经 fsdecode 后可能对不可编码名字失败，host-git-v1 的路径 hex 支持原始字节。相关路径用合成夹具确认后才决定迁移行为，避免隐式转换后发布其他内容。
 
+## 2026-11-29 主控接口修订 R1
+
+来源：storage 子任务 task-14941d7f7ae755a98d6e0fa9b2f95ec6 的阻塞报告；主控核对 Python acpx bridge、adapter 与 Store 后修订。acpx 已提供原生 launchId，本次遗漏在 Go 端口，未据此修改 acpx。
+
+- ACPJournal.RecordACPLaunch 接收 ACPLaunchWitness（LaunchID、Process）。原生启动标识在 process started 回调到达，不来自预启动 ACPIntent.Bridge。宿主独立核对 PID/birth/group 后持久化；派发、ACK、cleanup 和 receipt 必须与同一启动绑定。
+- ACPDispatch 显式携带 LaunchID，同时保留原 Native 文档；两处标识不一致要拒绝。禁止自造 ID 或将 request ID 当 launch ID。UnsettledACP 要从 launch_json 恢复该字段。
+- ACPJournal 增加已有存储实现的 WithACPAck 围栏入口。RecordACPAck 只记录证据，不能代替持久意图后在 STOP/owner 围栏下的短 ACK 写入。
+- GroupFinish.Witness 携带宿主观测的 Product 与 ExpectedTaskRevision，交叉审阅成功结算在同一事务核验；无见证不得通过，AbortCode 中止路径不因此被阻止。
+- TaskRecord 显式保留 legacy spec timeout 来源和 reviewer 来源（含原 JSON），仅用于历史展示；不恢复运行时限。CheckInvocation/Diagnostic 的历史 wire 键是 returncode，不是 exit_code。RawDiagnostic 保留原始诊断；缺历史调用明细不得伪造成功记录或重算旧 receipt。
+
+存储子任务在自己的目录实现以上接线；runtime/providers/verification 必须使用共享端口而非依赖具体 SQLite 类型。新接口通过 bootstrap 的新 generation 交付，下游用保留的既有产物适配，不直接改冻结任务规范或把旧通过回执改成新通过。
+
+本修订仅经源码审查与格式检查；编译和行为回归待用户通知。
+
 ## 本轮增强和后续范围
 
 - UP-01 的 `Explanation` 汇集任务、执行、依赖、动作及 evidence，CLI/REST/MCP 共用。UI action 是提示，应用控制路径重新授权。保留 progressing 的原语义。
