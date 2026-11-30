@@ -1,0 +1,527 @@
+package parent
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+type ChildStore interface {
+	ports.TaskRows
+	ports.LocalRunTx
+	ports.TaskMaterialTx
+	ports.ProofReader
+	ReplaceChildGeneration(context.Context, ports.TaskRecord, ports.TaskRecord, ports.IntegrationManifest) (ports.TaskRecord, error)
+}
+
+// ChildRuntime uses the runtime's status/STOP and evidence paths. Inspect
+// exposes the original current run and a positive idle witness, including
+// pending dispatch, recovery, and child process state.
+type ChildRuntime interface {
+	Inspect(context.Context, ports.TaskBinding) (ports.StatusView, bool, error)
+	Stop(context.Context, ports.TaskBinding, *ports.RunID) error
+	Evidence(context.Context, ports.TaskBinding, ports.EvidenceRequest) (ports.EvidenceView, error)
+}
+
+type LocalBackend struct {
+	Store    ChildStore
+	Git      *gitops.Repository
+	Launcher ports.RunLauncher
+	Runtime  ChildRuntime
+	// Live synchronizes only the authorized current native run. It records
+	// a grant/offer through the runtime's normal input path.
+	Live func(context.Context, ports.ChildExecution) error
+}
+
+var _ ports.ChildBackend = LocalBackend{}
+
+// SyncChildInputs prepares the generation before syncing the authoritative
+// prefix. Callers serialize this with launch and STOP at the task owner.
+func (b LocalBackend) SyncChildInputs(ctx context.Context, ex ports.ChildExecution) error {
+	if _, err := b.prepare(ctx, ex); err != nil {
+		return err
+	}
+	if err := b.SyncInputs(ctx, ex); err != nil {
+		return err
+	}
+	return b.SyncLive(ctx, ex)
+}
+
+func (b LocalBackend) SyncLive(ctx context.Context, ex ports.ChildExecution) error {
+	if ex.Child.Task.Kind == ports.FinalTask || ex.Child.State != "running" || ex.Child.RunID == nil ||
+		ex.Frozen.Contract.Agent.Transport != ports.WorkerAppServer || len(ex.Inputs) == 0 {
+		return nil
+	}
+	if b.Live == nil {
+		return contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+	}
+	return b.Live(ctx, ex)
+}
+
+func (b LocalBackend) SyncInputs(ctx context.Context, ex ports.ChildExecution) error {
+	p := ports.RunBinding{Task: ex.Child.Task}
+	if ex.Child.RunID != nil {
+		p.RunID = *ex.Child.RunID
+	}
+	return b.Store.SyncInputs(ctx, p, ex.Inputs)
+}
+
+func (b LocalBackend) PrepareChild(ctx context.Context, ex ports.ChildExecution) (ports.IntegrationManifest, error) {
+	_, err := b.prepare(ctx, ex)
+	return ex.Manifest, err
+}
+
+func generationCheckout(ex ports.ChildExecution, generation ports.Generation) ports.TaskID {
+	if generation == 0 {
+		return ex.Child.Task.ID
+	}
+	return record.StableTaskID(ex.Parent, fmt.Sprintf("execution/%s/%d", ex.Child.Task.ChildName, generation))
+}
+
+func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (ports.TaskRecord, error) {
+	ch := ex.Child
+	var empty ports.TaskRecord
+	if ch.Task.ParentID == nil || *ch.Task.ParentID != ex.Parent || ch.Task.Generation == nil || *ch.Task.Generation != ch.Generation ||
+		ex.Frozen.Base == "" || ex.Manifest.Base == "" ||
+		ch.Task.Kind != ports.FinalTask && ex.Frozen.Base != ex.Manifest.Base {
+		return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+	}
+	current, err := b.Store.Task(ctx, ch.Task.ID)
+	absent := isAbsent(err)
+	if err != nil && !absent {
+		return empty, err
+	}
+	checkout := generationCheckout(ex, ch.Generation)
+	if !absent {
+		if current.Origin.Kind != "child_task" || current.Summary.Task.Repository.Key != ex.Frozen.Repo.Key ||
+			current.Summary.Task.Repository.Root != ex.Frozen.Repo.Root || current.Worktree == nil {
+			return empty, contract.Error(ports.ErrTaskIDCollision, &ch.Task.ID)
+		}
+		if filepath.Base(current.Worktree.Path) == string(checkout) {
+			if current.Spec.Digest != ex.Frozen.Digest {
+				return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+			}
+			return current, nil
+		}
+		if ch.Generation == 0 {
+			return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+		}
+	}
+	worktreeTask := ch.Task
+	worktreeTask.Repository = ex.Frozen.Repo
+	// A replacement keeps the public task ID and uses a generation-scoped branch.
+	worktreeTask.LocalTaskID = &checkout
+	wt := ports.Worktree{Task: worktreeTask, Path: filepath.Join(b.Git.WorktreesDir, string(checkout)), Ref: "ato/" + string(checkout), Base: ex.Manifest.Base}
+	if _, err = os.Lstat(wt.Path); os.IsNotExist(err) {
+		checkoutSpec := ex.Frozen
+		checkoutSpec.Base = ex.Manifest.Base
+		wt, err = b.Git.Create(ctx, worktreeTask, checkoutSpec)
+	} else if err == nil {
+		wt, err = b.Git.Verify(ctx, wt)
+	}
+	if err != nil {
+		return empty, err
+	}
+	if wt.Head == nil || *wt.Head != ex.Manifest.Base {
+		return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+	}
+	if tree, err := localGit(ctx, wt.Path, "rev-parse", "--verify", string(*wt.Head)+"^{tree}"); err != nil ||
+		!contract.ValidOID(ports.GitOID(tree)) || ex.Manifest.InputTree != nil && tree != string(*ex.Manifest.InputTree) {
+		return empty, contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
+	}
+	// Final verification runs on the integrated HEAD with the original base
+	// in the durable task and product contracts so guardrails see the sum.
+	wt.Base = ex.Frozen.Base
+	task := ch.Task
+	task.LocalTaskID = nil
+	task.Repository = ex.Frozen.Repo
+	next := ports.TaskRecord{Summary: ports.TaskSummary{Task: task, State: "queued"}, Spec: ex.Frozen,
+		Worktree: &wt, Reviewer: ex.Frozen.Reviewer, Origin: ports.SubmissionOrigin{Kind: "child_task"}}
+	if absent {
+		return b.Store.CreateTask(ctx, ports.TaskCreation{Task: next})
+	}
+	return b.Store.ReplaceChildGeneration(ctx, current, next, ex.Manifest)
+}
+
+func (b LocalBackend) PrepareRun(ctx context.Context, ex ports.ChildExecution, kind ports.RunKind, run ports.RunID) (ports.RunPreparation, error) {
+	t, err := b.prepare(ctx, ex)
+	if err != nil {
+		return ports.RunPreparation{}, err
+	}
+	ch := ex.Child
+	task := ch.Task
+	task.LocalTaskID = nil
+	task.Repository = ex.Frozen.Repo
+	wt := *t.Worktree
+	wt.Task = task
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
+	checkout := generationCheckout(ex, ch.Generation)
+	wt.Task.LocalTaskID = &checkout
+	p := ports.RunPreparation{Task: task, RunID: run, Kind: kind, ExpectedRowRevision: t.Revision, Frozen: ex.Frozen, Worktree: &wt,
+		VerificationOnly: ch.Task.Kind == ports.FinalTask}
+	if kind == ports.RunRecheck {
+		fields := record.Get[record.Object](record.Object{"child": ch.Document}, "child")
+		p.ChecksOnly = record.Get[bool](fields, "checks_only")
+	}
+	_, err = b.Store.PrepareRun(ctx, p)
+	return p, err
+}
+
+func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, kind ports.RunKind) (ports.RunID, error) {
+	id, err := record.ID("run")
+	if err != nil {
+		return "", err
+	}
+	p, err := b.PrepareRun(ctx, ex, kind, ports.RunID(id))
+	if err != nil {
+		return "", err
+	}
+	err = localLaunch(ctx, ex, func(c context.Context) error {
+		launch, err := b.Launcher.Launch(c, p)
+		if err != nil {
+			return err
+		}
+		if launch.State != ports.EffectApplied {
+			return contract.Error(ports.ErrExecutionUnknown, &ex.Child.Task.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return p.RunID, nil
+}
+
+func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
+	t, err := b.Store.Task(ctx, ex.Child.Task.ID)
+	if isAbsent(err) {
+		return childReport("absent", nil, nil, ports.InputProgress{}, true, false, nil)
+	}
+	if err != nil {
+		return ports.ChildReport{}, err
+	}
+	if t.Origin.Kind != "child_task" || t.Worktree == nil || t.Summary.Task.Repository.Key != ex.Frozen.Repo.Key {
+		return ports.ChildReport{}, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	checkout := generationCheckout(ex, ex.Child.Generation)
+	if filepath.Base(t.Worktree.Path) != string(checkout) {
+		if ex.Child.RunID == nil && ex.Child.Generation > 0 {
+			return childReport("absent", nil, nil, ports.InputProgress{}, true, false, nil)
+		}
+		return ports.ChildReport{}, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	if ex.Manifest.Base != "" && t.Spec.Digest != ex.Frozen.Digest {
+		return ports.ChildReport{}, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	status, idle, err := b.Runtime.Inspect(ctx, ex.Child.Task)
+	if err != nil {
+		return ports.ChildReport{}, err
+	}
+	r := status.Run
+	inputs := status.Execution.Inputs
+	if r == nil {
+		if !idle {
+			return childReport("unknown", nil, nil, inputs, false, false, status.Task.Blocker)
+		}
+		return childReport("prepared", nil, nil, inputs, true, false, nil)
+	}
+	// The physical row was verified above against the generation checkout.
+	copy := *r
+	copy.Binding.Task = ex.Child.Task
+	r = &copy
+	if !idle || r.State != ports.RunSettled {
+		state := "unknown"
+		if r.State == ports.RunRunning && status.Execution.Current && status.Execution.Activity == ports.ObservationWitnessed {
+			state = "running"
+		}
+		return childReport(state, r, nil, inputs, false, false, status.Task.Blocker)
+	}
+	if t.Product != nil && t.Product.Run.RunID == r.Binding.RunID && !t.Stop &&
+		(status.Task.State == "completed" || status.Task.State == "awaiting_acceptance" || status.Task.Blocker != nil && *status.Task.Blocker == "MANUAL_REQUIRED") {
+		product := *t.Product
+		product.Run.Task = ex.Child.Task
+		if err = b.requirePass(ctx, ex, t, r, &product); err != nil {
+			reason := code(err)
+			return childReport("blocked", r, nil, inputs, false, false, &reason)
+		}
+		report, err := childReport("verified", r, &product, inputs, false, false, nil)
+		if err != nil {
+			return report, err
+		}
+		if ex.Child.Task.Kind == ports.FinalTask && ex.Manifest.InputTree == nil {
+			tree, err := localGit(ctx, ex.Frozen.Repo.Root, "rev-parse", "--verify", string(ex.Manifest.Base)+"^{tree}")
+			if err != nil || !contract.ValidOID(ports.GitOID(tree)) {
+				return report, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+			}
+			fields := reportFields(report)
+			_ = fields.Set("legacy_input_tree", tree)
+			report.Document, err = contract.Encode(fields)
+			return report, err
+		}
+		return report, nil
+	}
+	var open bool
+	if status.Task.State == "waiting_input" {
+		state := "open"
+		qs, err := b.Store.Questions(ctx, &ex.Child.Task.ID, &state)
+		if err != nil {
+			return ports.ChildReport{}, err
+		}
+		open = len(qs) > 0
+	}
+	state := string(status.Task.State)
+	if state != "waiting_input" && state != "stopped" {
+		state = "blocked"
+	}
+	fields := record.Get[record.Object](record.Object{"child": ex.Child.Document}, "child")
+	prior := record.Get[ports.RunID](fields, "resume_from")
+	notIssued := ex.Control.Owner == "" && prior != "" && prior == r.Binding.RunID
+	return childReport(state, r, nil, inputs, notIssued, open, status.Task.Blocker)
+}
+
+func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product) error {
+	id := ex.Child.Task.ID
+	bad := contract.Error(ports.ErrChecksRequired, &id)
+	if run.FinishedAt == nil || run.Outcome == nil || *run.Outcome != "completed" || run.Stop {
+		return bad
+	}
+	qs, err := b.Store.Questions(ctx, &id, nil)
+	if err != nil {
+		return err
+	}
+	for _, q := range qs {
+		if q.State == "open" {
+			return bad
+		}
+	}
+	wt := childWorktree(ex, t)
+	current, err := b.Git.Snapshot(ctx, wt)
+	if err != nil {
+		return err
+	}
+	if current.ID != p.ID {
+		return contract.Error(ports.ErrProductChanged, &id)
+	}
+	if rules := ex.Frozen.Guardrails; len(rules.ProtectedPaths) > 0 || len(rules.ForbidDeletePaths) > 0 {
+		diff, err := b.Git.FullDiff(ctx, wt)
+		if err != nil {
+			return err
+		}
+		if len(gitops.GuardrailViolations(rules, diff.Files)) > 0 {
+			return contract.Error(ports.ErrGuardrailViolation, &id)
+		}
+	}
+	criteria := map[string]bool{}
+	for _, c := range ex.Frozen.Contract.Acceptance {
+		if c.Kind == ports.CommandCriterion {
+			criteria[c.ID] = true
+		}
+	}
+	checks, err := b.Store.CurrentChecks(ctx, id, &run.Binding.RunID)
+	if err != nil {
+		return err
+	}
+	if len(checks) != len(criteria) {
+		return bad
+	}
+	receipts := make([]string, 0, len(checks))
+	for _, check := range checks {
+		proof := check.Proof
+		bind := proof.Binding
+		if !criteria[check.Criterion] || check.State != "passed" || check.Superseded || proof.Source != ports.ProofHostCheck ||
+			proof.ReceiptID == "" || bind.TaskID != id || !record.Equal(bind.RunID, &run.Binding.RunID) ||
+			bind.ProductID != nil && *bind.ProductID != p.ID || bind.Base != nil && *bind.Base != p.Base ||
+			bind.Generation != nil && *bind.Generation != ex.Child.Generation {
+			return bad
+		}
+		delete(criteria, check.Criterion)
+		receipts = append(receipts, proof.ReceiptID)
+	}
+	digest, err := contract.ProductChecksDigest(receipts)
+	if err != nil || digest != p.ChecksSHA256 && !(len(receipts) == 0 && p.ChecksSHA256 == "") {
+		return bad
+	}
+	if t.Reviewer != nil {
+		group, err := b.Store.ReadReviewGroup(ctx, id, nil)
+		if err != nil {
+			return err
+		}
+		if group == nil || group.Binding.Run.Task.ID != id || group.Binding.Product != p.ID ||
+			group.Binding.ConfigSHA != t.Reviewer.Digest || group.State != "completed" ||
+			group.Verdict == nil || group.Verdict.Verdict != "approve" {
+			return bad
+		}
+		if group.Binding.Run.RunID != run.Binding.RunID {
+			prior, err := b.Store.Run(ctx, group.Binding.Run.RunID)
+			if err != nil {
+				return err
+			}
+			if prior.Binding.Task.ID != id || prior.State != ports.RunSettled || prior.Outcome == nil || *prior.Outcome != "completed" {
+				return bad
+			}
+		}
+	}
+	return nil
+}
+
+func childWorktree(ex ports.ChildExecution, t ports.TaskRecord) ports.Worktree {
+	wt := *t.Worktree
+	wt.Task = ex.Child.Task
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
+	checkout := generationCheckout(ex, ex.Child.Generation)
+	wt.Task.LocalTaskID = &checkout
+	return wt
+}
+
+func childReport(state string, r *ports.RunRecord, p *ports.Product, inputs ports.InputProgress, notIssued, open bool, reason *ports.ErrorCode) (ports.ChildReport, error) {
+	fields := map[string]any{"state": state, "dispatch_not_issued": notIssued, "open_questions": open, "error": reason}
+	if r != nil {
+		fields["run_id"] = r.Binding.RunID
+		if r.State == ports.RunSettled && r.FinishedAt != nil {
+			fields["settled_at"] = float64(r.FinishedAt.UnixNano()) / 1e9
+		}
+	}
+	doc, err := contract.Encode(fields)
+	return ports.ChildReport{State: state, Run: r, Product: p, Inputs: inputs, Document: doc}, err
+}
+
+func (b LocalBackend) StopChild(ctx context.Context, ex ports.ChildExecution) error {
+	t, err := b.Store.Task(ctx, ex.Child.Task.ID)
+	if isAbsent(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if t.Origin.Kind != "child_task" || t.Worktree == nil || t.Summary.Task.Repository.Key != ex.Frozen.Repo.Key {
+		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	expected := ex.Child.RunID
+	gen := ex.Child.Generation
+	if ex.Child.State == "resetting" {
+		fields := record.Get[record.Object](record.Object{"child": ex.Child.Document}, "child")
+		history := record.Get[[]record.Object](fields, "history")
+		if len(history) == 0 || gen == 0 {
+			return contract.Error(ports.ErrStateCorrupt, &ex.Child.Task.ID)
+		}
+		expected = record.Get[*ports.RunID](history[len(history)-1], "run_id")
+		gen--
+	}
+	// A member can be rebuilt more than once without ever materializing every
+	// intermediate generation. Only STOP a row that is actually active.
+	if filepath.Base(t.Worktree.Path) != string(generationCheckout(ex, gen)) {
+		status, idle, err := b.Runtime.Inspect(ctx, ex.Child.Task)
+		if err != nil {
+			return err
+		}
+		if idle && (status.Run == nil || status.Run.State == ports.RunSettled) {
+			return nil
+		}
+		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	if err = b.Runtime.Stop(ctx, ex.Child.Task, expected); err != nil {
+		return err
+	}
+	status, idle, err := b.Runtime.Inspect(ctx, ex.Child.Task)
+	if err != nil {
+		return err
+	}
+	if !idle || (status.Run != nil && status.Run.State != ports.RunSettled) {
+		return contract.Error(ports.ErrCleanupBlocked, &ex.Child.Task.ID)
+	}
+	return nil
+}
+
+func (b LocalBackend) ExportChild(ctx context.Context, ex ports.ChildExecution) (ports.DependencyProduct, error) {
+	var a ports.DependencyProduct
+	r, err := b.QueryChild(ctx, ex)
+	if err != nil {
+		return a, err
+	}
+	if r.State != "verified" || !reportBinds(ex, r) || r.Run.State != ports.RunSettled {
+		return a, contract.Error(ports.ErrProductChanged, &ex.Child.Task.ID)
+	}
+	if err = verifyProduct(ex, r); err != nil {
+		return a, err
+	}
+	t, err := b.Store.Task(ctx, ex.Child.Task.ID)
+	if err != nil {
+		return a, err
+	}
+	wt := childWorktree(ex, t)
+	p, err := b.Git.RetainWorkflowProduct(ctx, wt, *r.Product)
+	if err != nil {
+		return a, err
+	}
+	if p.Commit == nil || p.Tree == nil {
+		return a, contract.Error(ports.ErrInvalidEvidence, &ex.Child.Task.ID)
+	}
+	return ports.DependencyProduct{ChildName: ex.Child.Task.ChildName, TaskID: ex.Child.Task.ID, Generation: ex.Child.Generation, RunID: p.Run.RunID,
+		ProductID: p.ID, Commit: *p.Commit, Tree: *p.Tree}, nil
+}
+
+func (b LocalBackend) SyncChildAcceptance(ctx context.Context, ex ports.ChildExecution, a ports.AcceptanceBinding) error {
+	if ex.Child.Artifact == nil || !accepts(ex.Child, *ex.Child.Artifact, ex.Manifest) || *ex.Child.Approval != a {
+		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	// The DAG's current acceptance receipt remains authoritative. The local task
+	// proof producer reads it through parent membership rather than recording a
+	// second human acceptance.
+	return nil
+}
+
+func (b LocalBackend) ReadChildEvidence(ctx context.Context, ex ports.ChildExecution, r ports.EvidenceRequest) (ports.EvidenceView, error) {
+	return b.Runtime.Evidence(ctx, ex.Child.Task, r)
+}
+
+func isAbsent(err error) bool {
+	return code(err) == ports.ErrNotFound || errors.Is(err, sql.ErrNoRows)
+}
+
+type launchAuthorityKey struct{}
+
+// LocalLaunchAuthority can keep the parent epoch/STOP and member identity
+// locked during the short executor process-start boundary.
+type LocalLaunchAuthority interface {
+	WithLocalLaunchFence(context.Context, ports.ParentFence, func(context.Context) error) error
+}
+
+func withLocalAuthority(ctx context.Context, a ports.ParentAuthority) context.Context {
+	return context.WithValue(ctx, launchAuthorityKey{}, a)
+}
+
+func localLaunch(ctx context.Context, ex ports.ChildExecution, start func(context.Context) error) error {
+	a, ok := ctx.Value(launchAuthorityKey{}).(ports.ParentAuthority)
+	if !ok {
+		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	if fence, ok := a.(LocalLaunchAuthority); ok {
+		return fence.WithLocalLaunchFence(ctx, ex.Control, start)
+	}
+	current, err := a.Parent(ctx, ex.Parent)
+	if err != nil {
+		return err
+	}
+	if current.Stop {
+		return contract.Error(ports.ErrStopped, &current.Task.ID)
+	}
+	fresh, err := Execution(current, ex.Child.Task.ChildName, nil)
+	if err != nil {
+		return err
+	}
+	if fresh.Control.ControlEpoch != ex.Control.ControlEpoch || fresh.Child.Generation != ex.Child.Generation ||
+		!record.Equal(fresh.Child.RunID, ex.Child.RunID) || !record.Equal(fresh.Control.ManifestSHA, ex.Control.ManifestSHA) ||
+		(fresh.Child.State != "launching" && fresh.Child.State != "resuming") {
+		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
+	return start(ctx)
+}
