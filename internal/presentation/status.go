@@ -31,6 +31,9 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 			"attempt": int64(view.Run.Binding.Attempt),
 		}
 	}
+	if view.Run != nil {
+		doc["execution_evidence"] = ExecutionEvidence(view.Run.Binding.RunID, view.Execution.Inputs, view.Execution.Handoff)
+	}
 	if len(view.Checks) > 0 {
 		doc["checks"] = checkSummaries(view.Checks)
 	}
@@ -52,6 +55,12 @@ func (p *Projector) Status(view ports.StatusView) map[string]any {
 	}
 	if view.ParentCommands != nil {
 		doc["parent_commands"] = view.ParentCommands.Items
+	}
+	var watched struct {
+		Watchdog json.RawMessage `json:"watchdog"`
+	}
+	if json.Unmarshal(view.Document, &watched) == nil && len(watched.Watchdog) > 0 {
+		doc["watchdog"] = watched.Watchdog
 	}
 	mergeLegacyDocument(doc, view.Document)
 	return doc
@@ -243,4 +252,28 @@ func itoa64(v int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// ExecutionEvidence is the read-scope projection for a previously authorized
+// task. Raw handoff facts, origin, repository paths and input bodies are private.
+func ExecutionEvidence(run ports.RunID, inputs ports.InputProgress, handoff *ports.Handoff) map[string]any {
+	doc := map[string]any{
+		"run_id": run, "execution_policy": ports.ObserverOnly, "execution_deadline": nil,
+		"inputs": map[string]any{
+			"stored_revision": inputs.Stored, "selected_revision": inputs.Selected,
+			"prepared_revision": inputs.Prepared, "native_ack_revision": inputs.NativeAck,
+			"covered_revision": inputs.Covered, "pending": inputs.Pending,
+		},
+	}
+	if handoff != nil && handoff.Binding.RunID == run {
+		proof := map[string]any{
+			"version": handoff.Version, "status": handoff.Status,
+			"attempt": handoff.Binding.Attempt, "selected_revision": handoff.Inputs.Revision,
+		}
+		if handoff.Dispatch != nil {
+			proof["dispatch_event_id"] = handoff.Dispatch.ID
+		}
+		doc["handoff"] = proof
+	}
+	return doc
 }

@@ -1,28 +1,36 @@
 package host
 
 import (
+	"cmp"
 	"context"
-	"os"
+	"errors"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
 
 // LocalQueries completes TaskQueries for standalone local authority. Parent and
 // cluster projections remain on their respective TaskCommands backends.
 type LocalQueries struct {
 	App     *application.Local
+	Parent  *application.ParentCommands
 	Store   *sqlite.Local
 	Git     *gitops.Repository
 	Repos   map[ports.RepoAlias]ports.Repository
 	Auth    ports.Authorizer
 	Runtime string
+	Layout  Layout
 }
 
 var _ ports.TaskQueries = (*LocalQueries)(nil)
@@ -42,7 +50,9 @@ func (q *LocalQueries) Repositories(ctx context.Context, c ports.Caller) ([]port
 	}
 	out := make([]ports.RepoAlias, 0, len(q.Repos))
 	for alias := range q.Repos {
-		out = append(out, alias)
+		if p, ok := auth.PrincipalFromContext(ctx); c.Origin == ports.OriginCLI || ok && p.Repos[alias] {
+			out = append(out, alias)
+		}
 	}
 	slices.Sort(out)
 	return out, nil
@@ -53,66 +63,187 @@ func (q *LocalQueries) Validate(ctx context.Context, c ports.Caller, src ports.S
 }
 
 func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListRequest) (ports.TaskList, error) {
+	var out ports.TaskList
 	if err := q.authorize(ctx, c, ports.OpList, nil, req.Repo); err != nil {
-		return ports.TaskList{}, err
+		return out, err
 	}
 	var key *ports.RepoKey
 	if req.Repo != nil {
-		repo, ok := q.Repos[*req.Repo]
-		if !ok {
-			return ports.TaskList{}, contract.Error(ports.ErrNotFound, nil)
+		repo := q.Repos[*req.Repo]
+		key = &repo.Key
+	}
+	if req.LocalRepoPath != nil {
+		if c != auth.LocalCaller() || req.Repo != nil {
+			return out, contract.Error(ports.ErrUsage, nil)
+		}
+		repo, err := q.App.ResolveRepository(ctx, *req.LocalRepoPath)
+		if err != nil {
+			return out, err
 		}
 		key = &repo.Key
 	}
-	rows, err := q.Store.Tasks(ctx, key)
-	if err != nil {
-		return ports.TaskList{}, err
+	out.Tasks = []ports.TaskSummary{}
+	appendTask := func(row ports.TaskSummary) error {
+		if key != nil && row.Task.Repository.Key != *key {
+			return nil
+		}
+		id := row.Task.ID
+		err := q.authorize(ctx, c, ports.OpList, &ports.TaskTarget{TaskID: id}, req.Repo)
+		if err != nil {
+			var api *ports.APIError
+			if errors.As(err, &api) && api.Code == ports.ErrNotFound {
+				return nil
+			}
+			return err
+		}
+		if req.Repo != nil {
+			row.Task.Repository.Alias = *req.Repo
+		} else if c == auth.LocalCaller() {
+			row.Task.Repository.Alias = ports.RepoAlias(row.Task.Repository.Root)
+		} else {
+			principal, _ := auth.PrincipalFromContext(ctx)
+			for alias, repo := range q.Repos {
+				if principal.Repos[alias] && repoMatches(repo, row.Task.Repository) {
+					row.Task.Repository.Alias = alias
+					break
+				}
+			}
+		}
+		out.Tasks = append(out.Tasks, row)
+		return nil
+	}
+	if req.ParentTaskID == nil {
+		rows, err := q.Store.Tasks(ctx, key)
+		if err != nil {
+			return out, err
+		}
+		for _, row := range rows {
+			if row.Summary.Task.Kind == ports.StandaloneTask {
+				if err := appendTask(row.Summary); err != nil {
+					return out, err
+				}
+			}
+		}
+	}
+	if q.Parent != nil {
+		parents, ok := q.Parent.Service.Authority.(*sqlite.Parents)
+		if !ok {
+			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
+		}
+		ids := []ports.TaskID{}
+		if req.ParentTaskID != nil {
+			if err := q.authorize(ctx, c, ports.OpList, &ports.TaskTarget{TaskID: *req.ParentTaskID}, req.Repo); err != nil {
+				return out, err
+			}
+			ids = append(ids, *req.ParentTaskID)
+		} else {
+			var err error
+			ids, err = parents.LocalParentIDs(ctx)
+			if err != nil {
+				return out, err
+			}
+		}
+		for _, id := range ids {
+			p, err := parents.Parent(ctx, id)
+			if err != nil {
+				return out, err
+			}
+			if req.ParentTaskID == nil {
+				if err := appendTask(ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}); err != nil {
+					return out, err
+				}
+			}
+			for _, ch := range append(slices.Clone(p.Children), p.Final) {
+				if err := appendTask(ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}); err != nil {
+					return out, err
+				}
+			}
+		}
+	} else if req.ParentTaskID != nil {
+		return out, contract.Error(ports.ErrNotFound, nil)
+	}
+	if req.Cursor == nil && req.Limit == nil {
+		slices.SortFunc(out.Tasks, func(a, b ports.TaskSummary) int {
+			if updated := b.Updated.Compare(a.Updated); updated != 0 {
+				return updated
+			}
+			return cmp.Compare(a.Task.ID, b.Task.ID)
+		})
+		return out, nil
 	}
 	limit := 50
 	if req.Limit != nil {
 		limit = *req.Limit
 	}
-	if limit < 1 || limit > 200 {
-		return ports.TaskList{}, contract.Error(ports.ErrUsage, nil)
+	if limit < 1 || limit > 100 {
+		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	start := 0
+	slices.SortFunc(out.Tasks, func(a, b ports.TaskSummary) int { return cmp.Compare(a.Task.ID, b.Task.ID) })
 	if req.Cursor != nil {
-		for i, row := range rows {
-			if row.Summary.Task.ID == *req.Cursor {
-				start = i + 1
-				break
-			}
+		start, found := slices.BinarySearchFunc(out.Tasks, *req.Cursor, func(row ports.TaskSummary, id ports.TaskID) int {
+			return cmp.Compare(row.Task.ID, id)
+		})
+		if found {
+			start++
 		}
+		out.Tasks = out.Tasks[start:]
 	}
-	end := min(len(rows), start+limit)
-	list := ports.TaskList{Tasks: make([]ports.TaskSummary, 0, end-start)}
-	for _, row := range rows[start:end] {
-		list.Tasks = append(list.Tasks, row.Summary)
+	if len(out.Tasks) > limit {
+		out.Tasks = out.Tasks[:limit]
+		next := out.Tasks[limit-1].Task.ID
+		out.NextCursor, out.HasMore = &next, true
 	}
-	if end < len(rows) {
-		next := rows[end-1].Summary.Task.ID
-		list.NextCursor, list.HasMore = &next, true
-	}
-	return list, nil
+	return out, nil
 }
 
 func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.StatusRequest) (ports.StatusView, error) {
 	if err := q.authorize(ctx, c, ports.OpStatus, &req.Target, nil); err != nil {
 		return ports.StatusView{}, err
 	}
-	row, err := q.Store.Task(ctx, req.Target.TaskID)
+	if q.Parent != nil {
+		scope, err := q.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpStatus, Task: &req.Target})
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if scope.Task != nil && scope.Task.Kind != ports.StandaloneTask {
+			p, ch, err := q.Parent.Service.Target(ctx, c, ports.OpStatus, req.Target, "")
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			if ch == nil {
+				return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p,
+					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
+			}
+			row, active, err := q.Store.WatchdogTarget(ctx, ch.Task.ID)
+			if err != nil {
+				var api *ports.APIError
+				if !errors.As(err, &api) || api.Code != ports.ErrNotFound {
+					return ports.StatusView{}, err
+				}
+				return ports.StatusView{Task: ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}}, nil
+			}
+			view, err := q.status(ctx, req, row, active)
+			view.Task.Task = ch.Task
+			return view, err
+		}
+	}
+	row, active, err := q.Store.WatchdogTarget(ctx, req.Target.TaskID)
 	if err != nil {
 		return ports.StatusView{}, err
 	}
 	if row.Summary.Task.Kind != ports.StandaloneTask {
 		return ports.StatusView{}, contract.Error(ports.ErrParentTaskControl, &req.Target.TaskID)
 	}
+	return q.status(ctx, req, row, active)
+}
+
+func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row ports.TaskRecord, active *ports.RunRecord) (ports.StatusView, error) {
 	view := ports.StatusView{Task: row.Summary}
 	view.Execution.Policy = ports.ObserverOnly
 	view.Execution.Source = "local_task"
 	view.Execution.Current = true
 	view.Execution.Activity = ports.ObservationUnknown
-	run, _ := latestRun(ctx, q.Store, row.Summary.Task.ID)
+	run := active
 	if run != nil {
 		view.Run = run
 		at := runtime.ActivityAt(q.Runtime, row.Summary.Task.ID, run.Binding.RunID)
@@ -122,21 +253,28 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 		} else {
 			view.Execution.Explanation.State = string(run.State)
 		}
-		inputs, handoff, _ := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		inputs, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
 		view.Execution.Inputs = inputs
 		view.Execution.Handoff = handoff
 	} else {
 		view.Execution.Explanation.State = string(row.Summary.State)
 	}
-	if req.CheckHistory {
-		checks, _ := q.Store.CheckHistory(ctx, row.Summary.Task.ID)
-		view.Checks = checks
-		if len(checks) > 0 {
-			view.Criteria = task.CriterionEvidence(nil, task.CriterionFacts{
-				TaskID: row.Summary.Task.ID, ProductID: productID(row), Base: row.Spec.Base, Checks: checks,
-			})
-		}
+	checks, criteria, err := q.Store.VerificationSnapshot(ctx, row.Summary.Task, req.CheckHistory)
+	if err != nil {
+		return ports.StatusView{}, err
 	}
+	view.Checks, view.Criteria = checks, criteria
+	sample, alerts, sampleErr := q.Store.ReadWatchdog(ctx, row.Summary.Task.ID)
+	service, watchErr := q.Layout.ObserverStatus(ctx)
+	observerView := presentation.Watchdog(row, run, sample, alerts, service, time.Now())
+	if sampleErr != nil || watchErr != nil {
+		observerView = map[string]any{"state": "unavailable", "alerts": []any{},
+			"observation": map[string]any{"state": "observer_unavailable", "current": false}}
+	}
+	view.Document, _ = contract.Encode(map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView})
 	facts := task.StatusFacts{Task: view.Task, RunID: runID(view.Run), ReportedState: view.Execution.Explanation.State,
 		HasExecution: view.Run != nil, Current: true, Source: view.Execution.Source, ObservedAt: view.Execution.At, Inputs: view.Execution.Inputs,
 		Criteria: view.Criteria}
@@ -165,24 +303,57 @@ func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.Trac
 	if err := q.authorize(ctx, c, ports.OpTrace, &req.Target, nil); err != nil {
 		return ports.TraceView{}, err
 	}
-	return task.ReadTrace(ctx, q.Store, req.Target.TaskID, req.Cursor, req.Limit)
+	row, run, err := q.Store.WatchdogTarget(ctx, req.Target.TaskID)
+	if err != nil {
+		return ports.TraceView{}, err
+	}
+	return q.trace(ctx, req, row, run)
+}
+
+func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.TraceView, error) {
+	view, err := task.ReadTrace(ctx, q.Store, row.Summary.Task.ID, req.Cursor, req.Limit)
+	if err != nil {
+		return view, err
+	}
+	for i := range view.Events {
+		event := &view.Events[i]
+		switch event.Kind {
+		case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot", "task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered":
+			// These internal records can contain private paths, inputs or
+			// provider metadata. Publish only the event reference in trace.
+			event.Detail = nil
+		}
+	}
+	if run != nil {
+		progress, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
+		if err != nil {
+			return ports.TraceView{}, err
+		}
+		view.RunID = &run.Binding.RunID
+		view.Execution = &ports.ExecutionView{Policy: ports.ObserverOnly, Inputs: progress, Handoff: handoff}
+	}
+	return view, nil
 }
 
 func (q *LocalQueries) Reviews(ctx context.Context, c ports.Caller, req ports.ReviewsRequest) (ports.ReviewPage, error) {
 	if err := q.authorize(ctx, c, ports.OpReviews, &req.Target, nil); err != nil {
 		return ports.ReviewPage{}, err
 	}
-	return ports.ReviewPage{}, contract.Error(ports.ErrUnsupportedCapability, &req.Target.TaskID)
+	return q.Store.ReadReviews(ctx, req.Target.TaskID, req)
 }
 
 func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.EvidenceRequest) (ports.EvidenceView, error) {
 	if err := q.authorize(ctx, c, ports.OpEvidence, &req.Target, nil); err != nil {
 		return ports.EvidenceView{}, err
 	}
-	row, err := q.Store.Task(ctx, req.Target.TaskID)
+	row, run, err := q.Store.WatchdogTarget(ctx, req.Target.TaskID)
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	return q.evidence(ctx, req, row, run)
+}
+
+func (q *LocalQueries) evidence(ctx context.Context, req ports.EvidenceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.EvidenceView, error) {
 	section := ports.EvidenceSpec
 	if req.Section != nil {
 		section = *req.Section
@@ -193,18 +364,29 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		raw, _ := contract.Encode(row.Spec)
 		view.Document = raw
 	case ports.EvidenceExecution:
-		run, err := latestRun(ctx, q.Store, row.Summary.Task.ID)
-		if err != nil || run == nil {
-			return view, err
+		if run == nil {
+			return view, nil
 		}
 		inputs, handoff, err := runtime.ReadExecutionEvidence(ctx, q.Store, q.Store, row, *run)
 		if err != nil {
 			return view, err
 		}
-		view.Document, _ = contract.Encode(map[string]any{"run_id": run.Binding.RunID, "inputs": inputs, "handoff": handoff,
-			"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+		view.Document, _ = contract.Encode(presentation.ExecutionEvidence(run.Binding.RunID, inputs, handoff))
 	default:
-		return view, contract.Error(ports.ErrUsage, &req.Target.TaskID)
+		if section == ports.EvidenceTrace {
+			var cursor *ports.EventID
+			if req.Cursor != nil {
+				id := ports.EventID(*req.Cursor)
+				cursor = &id
+			}
+			trace, err := q.trace(ctx, ports.TraceRequest{Cursor: cursor, Limit: req.Limit}, row, run)
+			if err != nil {
+				return view, err
+			}
+			view.Document, err = contract.Encode(presentation.New().Trace(trace))
+			return view, err
+		}
+		return view, contract.Error(ports.ErrUnsupportedCapability, &row.Summary.Task.ID)
 	}
 	return view, nil
 }
@@ -214,10 +396,22 @@ func (q *LocalQueries) Inbox(ctx context.Context, c ports.Caller, req ports.Inbo
 }
 
 func (q *LocalQueries) InputList(ctx context.Context, c ports.Caller, req ports.InputListRequest) (ports.InputListView, error) {
+	if q.Parent != nil {
+		scope, err := q.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: c, Operation: ports.OpInputList, Task: &req.Target})
+		if err != nil {
+			return ports.InputListView{}, err
+		}
+		if scope.Task != nil && scope.Task.Kind != ports.StandaloneTask {
+			return q.Parent.InputList(ctx, c, req)
+		}
+	}
 	return q.App.InputList(ctx, c, req)
 }
 
 func (q *LocalQueries) Receipts(ctx context.Context, c ports.Caller, req ports.ReceiptsRequest) (ports.ReceiptsView, error) {
+	if q.Parent != nil {
+		return q.Parent.Service.Receipts(ctx, c, req)
+	}
 	return ports.ReceiptsView{}, contract.Error(ports.ErrParentTaskControl, &req.ParentID)
 }
 
@@ -236,11 +430,48 @@ func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports
 	if err := q.authorize(ctx, c, ports.OpRuntimeStatus, nil, nil); err != nil {
 		return ports.RuntimeReport{}, err
 	}
-	report := ports.RuntimeReport{Authority: ports.LocalAuthority, Database: "sqlite", Status: "ready",
-		Schema: ptr(ports.LocalSchemaVersion)}
-	if q.Runtime != "" {
-		if _, err := os.Stat(q.Runtime); err == nil {
-			report.Status = "ready"
+	draining, err := q.Store.IsDraining(ctx)
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	observer, err := q.Layout.ObserverStatus(ctx)
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	report := ports.RuntimeReport{
+		Runtime: ports.RuntimeInstance{Declaration: ports.RuntimeDeclaration{
+			Role: "reporting_code", Version: Version, Schema: ports.LocalSchemaVersion,
+			Handover: ports.RuntimeHandoverVersion, Policy: ports.ObserverOnly,
+		}},
+		Draining: draining, Observer: &observer,
+	}
+	rows, err := q.Store.Tasks(ctx, nil)
+	if err != nil {
+		return ports.RuntimeReport{}, err
+	}
+	for _, row := range rows {
+		id := row.Summary.Task.ID
+		if c.Origin != ports.OriginCLI {
+			principal, ok := auth.PrincipalFromContext(ctx)
+			if !ok || !principal.HasScope(ports.OpRuntimeStatus) || !((LocalTrust{Repos: q.Repos}).visible(row.Summary.Task.Repository, principal)) {
+				continue
+			}
+		}
+		run, owner, err := q.Store.RuntimeRun(ctx, id)
+		if err != nil {
+			return ports.RuntimeReport{}, err
+		}
+		if run == nil {
+			continue
+		}
+		report.ActiveRuns = append(report.ActiveRuns, *run)
+		if owner != nil {
+			obs, err := (platform.Inspector{}).Inspect(ctx, *owner.Process)
+			owner.Current = err == nil && obs.Disposition == ports.ProcessLive && obs.Identity == *owner.Process
+			if owner.Current && owner.Declaration.Version != "" {
+				owner.State = ports.ObservationWitnessed
+			}
+			report.RunOwners = append(report.RunOwners, ports.RuntimeRunOwner{TaskID: id, RunID: run.Binding.RunID, Runtime: *owner})
 		}
 	}
 	return report, nil
@@ -268,11 +499,10 @@ func (q *LocalQueries) ArtifactRead(ctx context.Context, c ports.Caller, req por
 }
 
 func (q *LocalQueries) Health(ctx context.Context, c ports.Caller) (ports.HealthView, error) {
-	r, err := q.RuntimeStatus(ctx, c)
-	if err != nil {
+	if _, err := q.Store.IsDraining(ctx); err != nil {
 		return ports.HealthView{}, err
 	}
-	return ports.HealthView{Authority: r.Authority, Schema: r.Schema, Database: r.Database, Status: r.Status}, nil
+	return ports.HealthView{Authority: ports.LocalAuthority, Schema: ptr(ports.LocalSchemaVersion), Database: "sqlite", Status: "ready"}, nil
 }
 
 func latestRun(ctx context.Context, rows ports.TaskRows, id ports.TaskID) (*ports.RunRecord, error) {
@@ -291,12 +521,40 @@ func runID(r *ports.RunRecord) *ports.RunID {
 	return &id
 }
 
-func productID(row ports.TaskRecord) *ports.ProductID {
-	if row.Product == nil {
-		return nil
-	}
-	id := row.Product.ID
-	return &id
-}
-
 func ptr[T any](v T) *T { return &v }
+
+func (q *LocalQueries) inbox(ctx context.Context, ids []ports.TaskID, page ports.InputPage) (ports.Page[ports.Question], error) {
+	var out ports.Page[ports.Question]
+	open := "open"
+	items := []ports.Question{}
+	for _, id := range ids {
+		rows, err := q.Store.Questions(ctx, &id, &open)
+		if err != nil {
+			return out, err
+		}
+		items = append(items, rows...)
+	}
+	slices.SortFunc(items, func(a, b ports.Question) int {
+		if c := a.OpenedAt.Compare(b.OpenedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.ID), string(b.ID))
+	})
+	cursor, limit := int64(0), 20
+	if page.Cursor != nil {
+		cursor = *page.Cursor
+	}
+	if page.Limit != nil {
+		limit = *page.Limit
+	}
+	if cursor < 0 || limit < 1 || limit > 100 {
+		return out, contract.Error(ports.ErrUsage, nil)
+	}
+	start := min(int64(len(items)), cursor)
+	end := min(int64(len(items)), start+int64(limit))
+	out.Items = items[start:end]
+	if end < int64(len(items)) {
+		out.NextCursor, out.HasMore = &end, true
+	}
+	return out, nil
+}

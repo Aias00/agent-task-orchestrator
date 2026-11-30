@@ -1,0 +1,89 @@
+{
+  "status": "not_run",
+  "environment": "Temporary ATO_HOME and CODEX_HOME, synthetic Git worktrees, local databases, processes and provider receipts.",
+  "cases": [
+    {
+      "id": "R2-01-drift-reverts",
+      "arrange": "Three command criteria return 0. Only the middle criterion sees A → B → A.",
+      "assert": [
+        "All actual command exit codes and receipt hashes survive.",
+        "The middle receipt has a null product_id. Receipts continuously observed on A remain bound to A.",
+        "One transaction writes the rows, PRODUCT_CHANGED and the dispatch resolution. Approval cannot consume the batch."
+      ]
+    },
+    {
+      "id": "R2-02-guardrail-and-idempotence",
+      "arrange": "All commands exit 0. Final diff changes a protected path. Replay the exact CheckSet, then vary only the batch reason, per-receipt product, bound input, receipt hash or run.",
+      "assert": [
+        "The batch records GUARDRAIL_VIOLATION and the receipts still say passed.",
+        "Exact replay leaves a single durable batch. Modified or foreign receipts conflict or fail the binding."
+      ]
+    },
+    {
+      "id": "R2-03-dispatch-composition",
+      "arrange": "Run runtime with verification.Checks injected, then run the same Checks directly as a standalone check producer.",
+      "assert": [
+        "Each route creates and resolves exactly one dispatch. No nested dispatch and no second SaveChecks.",
+        "An injected SQLite write fault returns the actual error with the observed in-memory set and keeps the dispatch unresolved."
+      ]
+    },
+    {
+      "id": "R2-04-known-launch-failure",
+      "arrange": "Fail the private log or executable open after PrepareRun and after committing the launch intent but before any child can start.",
+      "assert": [
+        "Run becomes settled with LAUNCH_FAILED. No PID or claim is synthesized.",
+        "After losing the transport journal receipt, the same key resolves to the same run. An explicit new resume may prepare a new run."
+      ]
+    },
+    {
+      "id": "R2-05-unknown-launch-and-pid-reuse",
+      "arrange": "Interrupt launch after child creation and before registration, then repeat after durable PID/birth registration and before gate release. Inject reuse of the launcher or child PID.",
+      "assert": [
+        "A thrown error or reused PID is insufficient to certify a failed launch.",
+        "The keyed run is recovered by persisted request identity, never launched again. Unknown blocks re-admission.",
+        "With an exact recorded child and a witnessed empty group, explicit recovery can clear the recorded incident. Without identity it stays unresolved."
+      ]
+    },
+    {
+      "id": "R2-06-stop-checks",
+      "arrange": "Record check dispatch and its host child. Persist STOP just before SaveChecks, and leave a live member in a reused PGID. Retry once both the original child and group have exited.",
+      "assert": [
+        "SaveChecks still rejects STOP. The exit path rejects stale owner, foreign dispatch, reused PID with members and unwitnessed exit.",
+        "The matching dispatch can close with STOPPED after exit. It creates no checks_finished success and grants no approval."
+      ]
+    },
+    {
+      "id": "R2-07-stop-review-acp",
+      "arrange": "Stop after original ACP ACK or after loss of the ACK response. Assert verified process exit in both cases.",
+      "assert": [
+        "Reviewer dispatch closes only after the corresponding deferred ACP cleanup and delivery evidence allow it.",
+        "ACK uncertainty or an unclosed bridge retains its existing block and cannot be overridden by a successful STOP of the child group."
+      ]
+    },
+    {
+      "id": "R2-08-published-recheck",
+      "arrange": "Publish once, then recheck the same product in a new run. Repeat with old approval lacking input provenance, changed reviewer config, new input before or during checks, changed ref, failed checks and STOP.",
+      "assert": [
+        "An applicable approval matches product, base, spec, reviewer and frozen input. An unbound historical approve requires fresh review.",
+        "Success changes verification provenance while retaining the original candidate, commit and verified publication run.",
+        "Failure and STOP preserve the original receipt and do not complete the fresh run or update any ref."
+      ]
+    },
+    {
+      "id": "R2-09-cleanup-crash-after-remove",
+      "arrange": "Commit the cleanup witness, remove the checkout, then interrupt before SQLite commits the row. Retry with an intact retained ref, and separately with a changed ref or remaining Git worktree registration.",
+      "assert": [
+        "The retry uses the original witness and settles the row once without rerunning the retention commit.",
+        "A mismatching ref or residual Git registration leaves the operation unresolved. A stale task revision never enters the removal callback."
+      ]
+    },
+    {
+      "id": "R2-10-publication-cas-loss",
+      "arrange": "Commit the candidate, then lose the transaction response after updating the ref. Repeat with the ref left at its original OID and with a conflicting third OID. Race STOP and appended input.",
+      "assert": [
+        "The original candidate survives the database rollback. An observed exact candidate can settle, the expected old OID cannot trigger a second CAS, and an unrelated OID is never overwritten.",
+        "Owner, revision, STOP and input coverage are fenced before the callback. Cluster publication still requires the original lease authority."
+      ]
+    }
+  ]
+}

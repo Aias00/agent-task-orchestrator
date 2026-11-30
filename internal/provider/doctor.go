@@ -216,3 +216,48 @@ func ACPWitness(receipt ports.ACPReceipt, ref ports.EventRef, at time.Time) (por
 	return ports.CapabilityWitness{Declaration: declarations[len(declarations)-1], Binding: b, Node: b.Task.Node,
 		Native: &ports.NativeTurn{ThreadID: session, TurnID: turn}, Ref: ref, State: ports.ObservationWitnessed, At: at}, nil
 }
+
+// ValidatePlacement checks declarations and installed host support without
+// sending a provider request or selecting alternate agents.
+func (a Adapter) ValidatePlacement(ctx context.Context, spec ports.FrozenSpec, verificationOnly bool) error {
+	report, err := a.Diagnose(ctx, ports.DoctorRequest{})
+	if err != nil {
+		return err
+	}
+	check := func(kind ports.ProviderKind, role ports.ProcessRole, protocol string) error {
+		for _, d := range report.Diagnostics {
+			if d.Declaration.Provider != kind || d.Declaration.Role != role || protocol != "" && d.Declaration.Protocol != protocol {
+				continue
+			}
+			if d.Installed != nil && *d.Installed && (d.Available == nil || *d.Available) {
+				return nil
+			}
+		}
+		return contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if !verificationOnly {
+		worker := contract.EffectiveWorker(spec.Contract)
+		protocol := string(worker.Transport)
+		if worker.Kind == ports.ProviderDSH {
+			protocol = "headless_ndjson"
+			cfg, err := a.dshSettings("", "")
+			if err != nil || a.dshCredential(cfg) == "" || cfg.VerifiedModes[spec.Contract.Sandbox.Mode] == "" {
+				return contract.Error(ports.ErrUnsupportedCapability, nil)
+			}
+		}
+		if err := check(worker.Kind, ports.ProcessWorker, protocol); err != nil {
+			return err
+		}
+	}
+	if spec.Reviewer != nil {
+		if len(spec.Reviewer.Members) == 0 {
+			return check(spec.Reviewer.Agent.Kind, ports.ProcessReviewer, "")
+		}
+		for _, member := range spec.Reviewer.Members {
+			if err := check(member.Agent.Kind, ports.ProcessReviewer, ""); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

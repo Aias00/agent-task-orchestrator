@@ -474,3 +474,12 @@ func (s *Local) CommitDrain(ctx context.Context, actor ports.PrincipalID, mode p
 	})
 	return
 }
+
+func (s *Local) IsDraining(ctx context.Context) (draining bool, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var err error
+		draining, err = drainState(ctx, tx)
+		return err
+	})
+	return
+}

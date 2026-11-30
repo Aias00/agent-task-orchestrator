@@ -40,17 +40,28 @@ type RPCResponse struct {
 
 // Handler serves authenticated node protocol v1.
 type Handler struct {
-	Identity Identity
-	Node     ports.NodeRPC
+	Identity      Identity
+	Node          ports.NodeRPC
+	Binding       ports.NodeBinding
+	LookupCommand commandLookup
 }
 
 // ServeHTTP validates wire shape then delegates to NodeRPC.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
+		return
+	}
 	if r.Method != http.MethodPost {
 		write(w, h.reply(envelope.Fail(ports.ErrMethodNotAllowed, "", nil)))
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 8*1024*1024))
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if len(body) > limit {
+		write(w, h.reply(envelope.Fail(ports.ErrBodyTooLarge, "", nil)))
+		return
+	}
 	if err != nil {
 		write(w, h.reply(envelope.Fail(ports.ErrInvalidJSON, "", nil)))
 		return
@@ -60,9 +71,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, h.reply(envelope.FromError(err)))
 		return
 	}
+	if len(parsed) != 5 {
+		write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
+		return
+	}
+	for _, k := range []string{"protocol", "cluster_id", "node_id", "operation", "arguments"} {
+		if parsed[k] == nil {
+			write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
+			return
+		}
+	}
 	req := RPCRequest{}
-	raw, _ := json.Marshal(parsed)
-	if err := json.Unmarshal(raw, &req); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&req); err != nil {
 		write(w, h.reply(envelope.Fail(ports.ErrUsage, "", nil)))
 		return
 	}
@@ -101,9 +123,11 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 		spec, _ := json.Marshal(req.Arguments["spec"])
 		var out ports.NodeValidation
 		out, err = h.Node.Validate(ctx, binding, ports.SpecSource{RepoAlias: ports.RepoAlias(repo), RawSpec: spec})
-		data = out
-	case "apply", "reconcile", "evidence":
-		return h.reply(envelope.Fail(ports.ErrUnsupportedCapability, "Operation pending NodeRPC wiring.", nil))
+		data = map[string]any{"document": out.Spec.Document, "spec_sha256": out.Spec.Digest, "preview": out.Preview}
+	case "apply", "reconcile":
+		data, err = h.legacyApply(ctx, req.Arguments, req.Operation == "apply")
+	case "evidence":
+		data, err = h.legacyEvidence(ctx, req.Arguments)
 	default:
 		return h.reply(envelope.Fail(ports.ErrNotFound, "", nil))
 	}

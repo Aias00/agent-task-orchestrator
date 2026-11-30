@@ -45,6 +45,7 @@ type RPCHandler struct {
 	ControllerToken string
 	AllowedHosts    map[string]bool
 	AllowedOrigins  map[string]bool
+	MaxBodyBytes    int64
 }
 
 func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +89,11 @@ func (h RPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(envelope.Fail(ports.ErrUsage, "", nil))
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRPCBytes))
+	limit := int64(maxRPCBytes)
+	if h.MaxBodyBytes > 0 {
+		limit = min(limit, h.MaxBodyBytes)
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {

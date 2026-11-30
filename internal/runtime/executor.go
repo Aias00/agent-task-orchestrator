@@ -34,6 +34,7 @@ type Executor struct {
 	Workers     map[ports.ProviderKind]ports.WorkerAdapter
 	Reviewers   map[ports.ProviderKind]ports.ReviewAdapter
 	RuntimeRoot string
+	Version     string
 	// StateRoot is the local database directory and owns worktree-locks/.
 	StateRoot string
 	Redact    func(string) string
@@ -125,7 +126,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		}
 	}
 	if p.Kind != ports.RunHostGit {
-		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken})
+		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken, RuntimeVersion: e.Version})
 	}
 	cancel()
 	if err != nil {

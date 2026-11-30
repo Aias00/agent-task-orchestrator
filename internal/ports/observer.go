@@ -91,6 +91,7 @@ type NotificationPolicy struct {
 }
 
 type WatchdogSample struct {
+	Revision   Revision
 	Task       TaskBinding
 	Run        *RunBinding
 	At         time.Time
@@ -103,14 +104,18 @@ type WatchdogSample struct {
 }
 
 type WatchdogAlert struct {
-	ID         string
-	TaskID     TaskID
-	RunID      *RunID
-	Kind       string
-	State      string
-	LastSeenAt time.Time
-	NoticeID   *NoticeID
-	Detail     JSONDocument
+	NotificationState string
+	NotificationError *ErrorCode
+	FirstSeenAt       time.Time
+	ResolvedAt        *time.Time
+	ID                string
+	TaskID            TaskID
+	RunID             *RunID
+	Kind              string
+	State             string
+	LastSeenAt        time.Time
+	NoticeID          *NoticeID
+	Detail            JSONDocument
 }
 
 type WatchdogTx interface {

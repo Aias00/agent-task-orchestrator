@@ -170,6 +170,8 @@ type TraceRequest struct {
 // Nil paging input selects legacy recent-200. The codec emits page metadata
 // only for an explicit cursor or limit. The event ID is scoped to the task.
 type TraceView struct {
+	RunID      *RunID
+	Execution  *ExecutionView
 	Events     []Event
 	Paginated  bool
 	NextCursor *EventID
