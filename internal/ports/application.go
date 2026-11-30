@@ -274,7 +274,17 @@ type StatusView struct {
 	Review          *ReviewReceipt
 	Parent          *ParentSnapshot
 	NodeObservation *NodeObservation
-	Document        JSONDocument // Compatible fields supplied by the projections.
+	Document        JSONDocument            // Compatible fields supplied by the projections.
+	LegacyWorkflow  *WorkflowRunObservation `json:"-"`
+}
+
+type WorkflowRunObservation struct {
+	LaunchPending       bool
+	ExecutorLive        bool
+	ChildCleanupPending bool
+	Owner               *RuntimeInstance
+	Input               map[string]any
+	RuntimeEvidence     JSONDocument
 }
 
 type ExecutionView struct {

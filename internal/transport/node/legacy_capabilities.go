@@ -1,12 +1,25 @@
 package node
 
 import (
+	"context"
 	"runtime"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
-func legacyCapabilities(report ports.DoctorReport, observed *ports.RuntimeInstance) map[string]any {
+func (h *Handler) legacyCapabilities(ctx context.Context, report ports.DoctorReport, observed *ports.RuntimeInstance) (map[string]any, error) {
+	var dsh ports.DSHCapabilityFacts
+	if h.LegacyDSH != nil {
+		var err error
+		dsh, err = h.LegacyDSH(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return legacyCapabilities(report, observed, dsh), nil
+}
+
+func legacyCapabilities(report ports.DoctorReport, observed *ports.RuntimeInstance, dsh ports.DSHCapabilityFacts) map[string]any {
 	workers, reviewers := map[ports.ProviderKind]bool{}, map[ports.ProviderKind]bool{}
 	installedWorkers, installedReviewers := map[ports.ProviderKind]bool{}, map[ports.ProviderKind]bool{}
 	workerModes := map[ports.ProviderKind]map[string]any{}
@@ -53,11 +66,32 @@ func legacyCapabilities(report ports.DoctorReport, observed *ports.RuntimeInstan
 			modes[mode] = map[string]any{"available": d.Available != nil && *d.Available}
 		}
 	}
+	dshModes := map[string]any{}
+	installedWorkers[ports.ProviderDSH] = dsh.Installed
+	workers[ports.ProviderDSH] = false
+	for _, mode := range []ports.SandboxMode{ports.SandboxReadOnly, ports.SandboxWorkspaceWrite} {
+		fact, observed := dsh.Modes[mode]
+		if !observed {
+			fact.Backend = "none"
+			reason := "DSH local capability is unavailable."
+			fact.Reason = &reason
+		}
+		dshModes[string(mode)] = map[string]any{"available": fact.Available, "sandbox_available": fact.SandboxAvailable,
+			"backend": fact.Backend, "reason": fact.Reason,
+			"network_disabled": map[string]any{"available": false, "reason": "DSH requires network access to a remote provider."}}
+		sandbox = sandbox || fact.SandboxAvailable
+		workers[ports.ProviderDSH] = workers[ports.ProviderDSH] || fact.Available
+	}
+	workerModes[ports.ProviderDSH] = dshModes
+	models := dsh.Models
+	if models == nil {
+		models = map[string]ports.DSHModelCapability{}
+	}
 	var owner map[string]any
 	if observed != nil {
 		d := observed.Declaration
 		owner = map[string]any{"execution_policy": d.Policy, "execution_deadline": nil, "role": d.Role, "version": d.Version,
-			"schema_version": d.Schema, "handover_protocol": d.Handover, "capabilities": []string{"drain", "run_reconciliation", "stop_fencing"}}
+			"schema_version": ports.PGSchemaVersion, "handover_protocol": d.Handover, "capabilities": []string{"drain", "run_reconciliation", "stop_fencing"}}
 	}
 	machine := runtime.GOARCH
 	switch machine {
@@ -76,8 +110,9 @@ func legacyCapabilities(report ports.DoctorReport, observed *ports.RuntimeInstan
 		"task_input":    map[string]any{"delivery": "next_run", "live_steer": false, "runtime_acknowledgment": false},
 		"codex_app_server": map[string]any{"declared": true, "installed": installedWorkers[ports.ProviderCodex],
 			"protocol_preflight": "per_execution", "provider_verified": nil},
-		"dsh_worker": map[string]any{"version": nil, "headless_version": nil, "base_version": nil, "node_version": nil,
-			"protocol_compatible": nil, "default_model": nil, "models": []string{}},
+		"dsh_worker": map[string]any{"version": dsh.Version, "headless_version": dsh.HeadlessVersion,
+			"base_version": dsh.BaseVersion, "node_version": dsh.NodeVersion, "protocol_compatible": dsh.ProtocolCompatible,
+			"default_model": dsh.DefaultModel, "models": models},
 		"parent_tasks": map[string]any{"schema_version": 1, "bundle_format": "ato-parent-task-bundle-v1",
 			"max_bundle_bytes": 32 << 20, "chunk_bytes": 192 << 10, "explicit_placement": true, "final_verifier": true},
 	}

@@ -213,15 +213,16 @@ type NodeJournal interface {
 }
 
 type NodeEvidenceRequest struct {
-	TaskID    TaskID
-	Operation Operation
-	Status    *StatusRequest
-	Diff      *DiffRequest
-	Trace     *TraceRequest
-	Reviews   *ReviewsRequest
-	Inbox     *InboxRequest
-	Evidence  *EvidenceRequest
-	Artifact  *ArtifactReadRequest
+	TaskID         TaskID
+	Operation      Operation
+	Status         *StatusRequest
+	Diff           *DiffRequest
+	Trace          *TraceRequest
+	Reviews        *ReviewsRequest
+	Inbox          *InboxRequest
+	Evidence       *EvidenceRequest
+	Artifact       *ArtifactReadRequest
+	LegacyWorkflow bool `json:"-"`
 }
 
 type NodeEvidence struct {

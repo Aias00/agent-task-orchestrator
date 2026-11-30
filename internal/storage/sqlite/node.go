@@ -203,6 +203,16 @@ func (n *Node) LastRun(ctx context.Context, id ports.TaskID) (run *ports.RunID, 
 	return
 }
 
+// UnresolvedMemberReservation checks all retained reservations for the
+// physical member. A different command ID cannot replace an unknown effect.
+func (n *Node) UnresolvedMemberReservation(ctx context.Context, id ports.TaskID) (pending bool, err error) {
+	err = n.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands
+			WHERE task_id=? AND state IN ('reserved','launching'))`, id).Scan(&pending)
+	})
+	return
+}
+
 func (n *Node) ReserveCommand(ctx context.Context, j ports.JournalEntry) (out ports.JournalEntry, err error) {
 	err = n.write(ctx, func(tx *sql.Tx) error {
 		prior, e := localCommand(ctx, tx, j.Fence, j.Command)

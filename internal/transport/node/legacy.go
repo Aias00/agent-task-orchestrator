@@ -377,9 +377,13 @@ func (h *Handler) legacyValidateParent(ctx context.Context, binding ports.NodeBi
 	if out.Definition.Spec.Base != ports.GitOID(base) || out.Runtime.Declaration.Policy != ports.ObserverOnly {
 		return nil, contract.Error(ports.ErrRuntimeHandoverIncompatible, nil)
 	}
+	capabilities, err := h.legacyCapabilities(ctx, out.Capabilities, &out.Runtime)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"document":     out.Definition.Document,
 		"binding":      map[string]any{"root": out.Repository.Root, "key": out.Repository.Key},
-		"capabilities": legacyCapabilities(out.Capabilities, &out.Runtime),
+		"capabilities": capabilities,
 	}, nil
 }

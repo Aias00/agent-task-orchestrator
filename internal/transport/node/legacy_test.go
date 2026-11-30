@@ -3,6 +3,9 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -70,6 +73,13 @@ func (n *legacyDTOFixture) Health(context.Context, ports.NodeBinding) (ports.Nod
 func (n *legacyDTOFixture) Evidence(_ context.Context, _ ports.NodeBinding, req ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	n.req = req
 	switch req.Operation {
+	case ports.OpDiff:
+		patch := []byte("+synthetic\n")
+		if req.Diff.Stat {
+			patch = nil
+		}
+		return ports.NodeEvidence{Diff: &ports.DiffView{Base: "fixture", Patch: patch, Truncated: !req.Diff.Stat,
+			Summary: json.RawMessage(`{"modified_count":1}`)}}, nil
 	case ports.OpInbox:
 		count := int64(1)
 		return ports.NodeEvidence{Inbox: &ports.Page[ports.Question]{InboxTotal: &count, Items: []ports.Question{{TaskID: "physical", ID: "fixture-request"}}}}, nil
@@ -116,6 +126,14 @@ func TestV1CapabilityAndEvidenceDTOsUseFrozenNames(t *testing.T) {
 		inbox["requests"].([]any)[0].(map[string]any)["task_id"] != string(id) || inbox["unavailable"] != nil {
 		t.Fatalf("v1 inbox %+v %+v", inbox, n.req.Inbox)
 	}
+	for _, stat := range []bool{true, false} {
+		diff := ask("diff", map[string]any{"stat": stat})
+		if diff["summary"].(map[string]any)["modified_count"] != float64(1) ||
+			diff["patch_truncated"] != !stat || stat && diff["patch"] != nil || !stat && diff["patch"] != "+synthetic\n" ||
+			diff["branch"] != nil || diff["worktree_state"] != nil {
+			t.Fatalf("v1 standalone diff stat=%v: %+v", stat, diff)
+		}
+	}
 	reviews := ask("reviews", map[string]any{"section": "findings", "group_id": json.Number("1")})
 	if reviews["total"] != float64(55) || reviews["group_id"] != float64(1) || reviews["summary"] != "reviewed" || reviews["session_id"] != nil {
 		t.Fatalf("v1 review page %+v", reviews)
@@ -133,5 +151,55 @@ func TestV1CapabilityAndEvidenceDTOsUseFrozenNames(t *testing.T) {
 		Arguments: map[string]any{"task_id": string(id), "operation": "evidence", "arguments": map[string]any{"section": "execution"}}})
 	if bad.OK || bad.Error == nil || bad.Error.Code != ports.ErrTaskControlUnsupported {
 		t.Fatalf("standalone evidence section %+v", bad)
+	}
+}
+
+func TestV1HealthReportsLocalDSHFactsAndUnavailableModes(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ATO_HOME", root)
+	t.Setenv("CODEX_HOME", root)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "compat", "integration", "node-v1-closure.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frozen map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &frozen); err != nil {
+		t.Fatal(err)
+	}
+	version, node, model, compatible := "0.2.2-rc.2", "24.9.0", "fixture", true
+	reason := "This mode has no host acceptance."
+	for name, facts := range map[string]ports.DSHCapabilityFacts{
+		"dsh_unconfigured": {},
+		"dsh_configured": {Installed: true, Version: &version, HeadlessVersion: &version, BaseVersion: &version,
+			NodeVersion: &node, ProtocolCompatible: &compatible, DefaultModel: &model,
+			Models: map[string]ports.DSHModelCapability{model: {Provider: "deepseek-official", Model: "deepseek-flash"}},
+			Modes: map[ports.SandboxMode]ports.DSHModeCapability{
+				ports.SandboxReadOnly: {Backend: "seatbelt", SandboxAvailable: true, Available: true},
+				ports.SandboxWorkspaceWrite: {Backend: "seatbelt", SandboxAvailable: true, Reason: &reason}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			probes := 0
+			h := Handler{Identity: Identity{ClusterID: "cluster", NodeID: "node"}, Node: &legacyDTOFixture{},
+				LegacyDSH: func(context.Context) (ports.DSHCapabilityFacts, error) { probes++; return facts, nil }}
+			request := RPCRequest{Protocol: 1, ClusterID: "cluster", NodeID: "wrong-node", Operation: "health"}
+			if reply := h.dispatch(t.Context(), request); reply.OK || probes != 0 {
+				t.Fatalf("bad binding reached local diagnostic: %+v", reply)
+			}
+			request.NodeID = "node"
+			reply := h.dispatch(t.Context(), request)
+			var data struct{ Capabilities map[string]any }
+			var expected map[string]any
+			if !reply.OK || json.Unmarshal(reply.Data, &data) != nil || json.Unmarshal(frozen[name], &expected) != nil ||
+				!reflect.DeepEqual(data.Capabilities["dsh_worker"], expected) || probes != 1 || data.Capabilities["providers_probed"] != false {
+				t.Fatalf("false or missing local facts: %+v", reply)
+			}
+			modes := data.Capabilities["adapter_modes"].(map[string]any)["workers"].(map[string]any)["dsh"].(map[string]any)
+			ro := modes["read-only"].(map[string]any)
+			rw := modes["workspace-write"].(map[string]any)
+			if ro["available"] != facts.Installed || rw["available"] != false ||
+				ro["network_disabled"].(map[string]any)["available"] != false {
+				t.Fatalf("incorrect mode witnesses: %+v", modes)
+			}
+		})
 	}
 }

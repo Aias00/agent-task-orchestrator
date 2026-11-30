@@ -48,7 +48,7 @@ func (a Adapter) Diagnose(ctx context.Context, req ports.DoctorRequest) (ports.D
 			if err == nil {
 				exe = cfg.Executable
 				if req.ProbeVersions {
-					fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{})
+					fingerprint, err := a.dshFingerprint(ctx, cfg, ports.WorkerRequest{}, nil)
 					if err == nil {
 						version := dshVersion
 						report.Version = &version

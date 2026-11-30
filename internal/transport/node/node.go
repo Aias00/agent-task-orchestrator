@@ -51,6 +51,7 @@ type Handler struct {
 	LookupCommand   commandLookup
 	LegacyParent    func(context.Context, ports.NodeBinding, ports.TaskID, string, *ports.ParentFence, string, map[string]any) (any, error)
 	ReconcileLegacy func(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error)
+	LegacyDSH       func(context.Context) (ports.DSHCapabilityFacts, error)
 }
 
 // ServeHTTP validates wire shape then delegates to NodeRPC.
@@ -128,7 +129,9 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 		var obs ports.NodeObservation
 		obs, err = h.Node.Health(ctx, binding)
 		if err == nil {
-			data = map[string]any{"ready": obs.Ready, "capabilities": legacyCapabilities(obs.Capabilities, obs.Runtime)}
+			var capabilities map[string]any
+			capabilities, err = h.legacyCapabilities(ctx, obs.Capabilities, obs.Runtime)
+			data = map[string]any{"ready": obs.Ready, "capabilities": capabilities}
 		}
 	case "validate":
 		repo, repoOK := req.Arguments["repo"].(string)

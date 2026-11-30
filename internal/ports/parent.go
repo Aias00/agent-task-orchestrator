@@ -143,12 +143,13 @@ type ParentAuthority interface {
 }
 
 type ChildExecution struct {
-	Parent   TaskID
-	Child    ChildSnapshot
-	Manifest IntegrationManifest
-	Frozen   FrozenSpec
-	Control  ParentFence
-	Inputs   []InputRecord
+	Parent    TaskID
+	Authority *ParentSnapshot
+	Child     ChildSnapshot
+	Manifest  IntegrationManifest
+	Frozen    FrozenSpec
+	Control   ParentFence
+	Inputs    []InputRecord
 }
 
 type ChildReport struct {

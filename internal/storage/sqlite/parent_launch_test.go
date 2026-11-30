@@ -65,7 +65,7 @@ func fixtureParentLaunch(t *testing.T) (*Parents, context.Context, ports.TaskBin
 
 func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {
 	p, ctx, member, f := fixtureParentLaunch(t)
-	start := func(context.Context) error {
+	start := func(context.Context, ports.ParentSnapshot) error {
 		t.Fatal("invalid binding reached spawn")
 		return nil
 	}
@@ -85,7 +85,7 @@ func TestLocalLaunchFenceRejectsStaleBindingAndMirror(t *testing.T) {
 			changed := f
 			tc.edit(&changed)
 			called := false
-			err := p.WithLocalLaunchFence(ctx, changed, member.ID, func(context.Context) error { called = true; return nil })
+			err := p.WithLocalLaunchFence(ctx, changed, member.ID, func(context.Context, ports.ParentSnapshot) error { called = true; return nil })
 			if called || !record.Is(err, tc.code) {
 				t.Fatalf("invalid binding called=%v err=%v", called, err)
 			}
@@ -123,7 +123,7 @@ func TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError(t *testing.T) {
 	launch := make(chan error, 1)
 	lost := errors.New("synthetic lost launch acknowledgement")
 	go func() {
-		launch <- p.WithLocalLaunchFence(launchCtx, f, member.ID, func(context.Context) error {
+		launch <- p.WithLocalLaunchFence(launchCtx, f, member.ID, func(context.Context, ports.ParentSnapshot) error {
 			close(entered)
 			<-release
 			return lost
@@ -156,7 +156,7 @@ func TestLocalLaunchFenceKeepsStopSerializedThroughCallbackError(t *testing.T) {
 	if err = <-stop; err != nil {
 		t.Fatal(err)
 	}
-	if err = p.WithLocalLaunchFence(ctx, f, member.ID, func(context.Context) error {
+	if err = p.WithLocalLaunchFence(ctx, f, member.ID, func(context.Context, ports.ParentSnapshot) error {
 		t.Fatal("STOP won but replay reached spawn")
 		return nil
 	}); !record.Is(err, ports.ErrStopped) {

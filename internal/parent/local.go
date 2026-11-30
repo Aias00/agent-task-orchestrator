@@ -22,7 +22,10 @@ type ChildStore interface {
 	ports.ProofReader
 	CreateChildTask(context.Context, ports.TaskRecord, ports.IntegrationManifest) (ports.TaskRecord, error)
 	VerifyChildManifest(context.Context, ports.TaskRecord, ports.IntegrationManifest) error
+	ChildManifestMissing(context.Context, ports.TaskRecord, ports.IntegrationManifest) (bool, error)
+	PrepareReadmittedChildRun(context.Context, ports.RunPreparation, ports.IntegrationManifest, *ports.RunID) (ports.RunRecord, error)
 	ReplaceChildGeneration(context.Context, ports.TaskRecord, ports.TaskRecord, ports.IntegrationManifest) (ports.TaskRecord, error)
+	StatusReviews(context.Context, ports.TaskRecord, *ports.RunID) (ports.JSONDocument, ports.JSONDocument, error)
 }
 
 // ChildRuntime uses the runtime's status/STOP and evidence paths. Inspect
@@ -121,17 +124,15 @@ func (b LocalBackend) prepare(ctx context.Context, ex ports.ChildExecution) (por
 			if current.Spec.Digest != ex.Frozen.Digest {
 				return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
 			}
-			// An existing checkout is not evidence that admission was recorded.
-			// Historical missing receipts remain unknown; do not synthesize them.
 			current.Summary.Task = ch.Task
 			current.Summary.Task.Repository = ex.Frozen.Repo
-			if err := b.Store.VerifyChildManifest(ctx, current, ex.Manifest); err != nil {
+			if _, err := b.checkExistingAdmission(ctx, ex, current); err != nil {
 				return empty, err
 			}
 			return current, nil
 		}
-		if ch.Generation == 0 {
-			return empty, contract.Error(ports.ErrBindingChanged, &ch.Task.ID)
+		if err := b.checkGenerationReplacement(ctx, ex, current); err != nil {
+			return empty, err
 		}
 	}
 	worktreeTask := ch.Task
@@ -190,7 +191,15 @@ func (b LocalBackend) PrepareRun(ctx context.Context, ex ports.ChildExecution, k
 		fields := record.Get[record.Object](record.Object{"child": ch.Document}, "child")
 		p.ChecksOnly = record.Get[bool](fields, "checks_only")
 	}
-	_, err = b.Store.PrepareRun(ctx, p)
+	missing, err := b.Store.ChildManifestMissing(ctx, t, ex.Manifest)
+	if err != nil {
+		return p, err
+	}
+	if missing {
+		_, err = b.Store.PrepareReadmittedChildRun(ctx, p, ex.Manifest, ch.RunID)
+	} else {
+		_, err = b.Store.PrepareRun(ctx, p)
+	}
 	return p, err
 }
 
@@ -208,11 +217,16 @@ func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, 
 	if err != nil {
 		return "", err
 	}
-	p, err := b.PrepareRun(ctx, ex, kind, ports.RunID(id))
-	if err != nil {
-		return "", err
-	}
-	err = b.LaunchAuthority.WithLocalLaunchFence(ctx, ex.Control, p.Task.ID, func(c context.Context) error {
+	run := ports.RunID(id)
+	err = b.LaunchAuthority.WithLocalLaunchFence(ctx, ex.Control, ex.Child.Task.ID, func(c context.Context, snapshot ports.ParentSnapshot) error {
+		current, err := Execution(snapshot, ex.Child.Task.ChildName, nil)
+		if err != nil {
+			return err
+		}
+		p, err := b.PrepareRun(c, current, kind, run)
+		if err != nil {
+			return err
+		}
 		launch, err := b.Launcher.Launch(c, p)
 		if err != nil {
 			return err
@@ -225,16 +239,44 @@ func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, 
 	if err != nil {
 		return "", err
 	}
-	return p.RunID, nil
+	return run, nil
 }
 
 func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
+	return b.queryChild(ctx, ex, false)
+}
+
+func (b LocalBackend) QueryLegacyChild(ctx context.Context, ex ports.ChildExecution) (ports.ChildReport, error) {
+	return b.queryChild(ctx, ex, true)
+}
+
+func (b LocalBackend) queryChild(ctx context.Context, ex ports.ChildExecution, legacy bool) (ports.ChildReport, error) {
 	t, err := b.Store.Task(ctx, ex.Child.Task.ID)
 	if isAbsent(err) {
 		return childReport("absent", nil, nil, ports.InputProgress{}, true, false, nil)
 	}
 	if err != nil {
 		return ports.ChildReport{}, err
+	}
+	if legacy {
+		if t.Origin.Kind != "child_task" {
+			return ports.ChildReport{}, contract.Error(ports.ErrTaskIDCollision, &ex.Child.Task.ID)
+		}
+		replaced, err := b.legacyQueryBinding(ex, t)
+		if err != nil {
+			return ports.ChildReport{}, err
+		}
+		if replaced {
+			status, idle, err := b.Runtime.Inspect(ctx, ex.Child.Task)
+			if err != nil {
+				return ports.ChildReport{}, err
+			}
+			if !idle || status.Run != nil && status.Run.State != ports.RunSettled {
+				reason := ports.ErrCleanupBlocked
+				return childReport("unknown", nil, nil, ports.InputProgress{}, false, false, &reason)
+			}
+			return childReport("prepared", nil, nil, ports.InputProgress{}, true, false, nil)
+		}
 	}
 	if t.Origin.Kind != "child_task" || t.Worktree == nil || t.Summary.Task.Repository.Key != ex.Frozen.Repo.Key {
 		return ports.ChildReport{}, contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
@@ -272,11 +314,15 @@ func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (
 		}
 		return childReport(state, r, nil, inputs, false, false, status.Task.Blocker)
 	}
-	if t.Product != nil && t.Product.Run.RunID == r.Binding.RunID && !t.Stop &&
-		(status.Task.State == "completed" || status.Task.State == "awaiting_acceptance" || status.Task.Blocker != nil && *status.Task.Blocker == "MANUAL_REQUIRED") {
+	verifiedState := status.Task.State == "completed" || status.Task.State == "awaiting_acceptance" ||
+		status.Task.Blocker != nil && *status.Task.Blocker == "MANUAL_REQUIRED"
+	if legacy {
+		verifiedState = status.Task.State == "completed" && status.Task.Blocker == nil && r.Outcome != nil && *r.Outcome == "completed"
+	}
+	if t.Product != nil && t.Product.Run.RunID == r.Binding.RunID && (!t.Stop || legacy) && verifiedState {
 		product := *t.Product
 		product.Run.Task = ex.Child.Task
-		if err = b.requirePass(ctx, ex, t, r, &product); err != nil {
+		if err = b.requirePass(ctx, ex, t, r, &product, legacy); err != nil {
 			reason := code(err)
 			return childReport("blocked", r, nil, inputs, false, false, &reason)
 		}
@@ -315,10 +361,10 @@ func (b LocalBackend) QueryChild(ctx context.Context, ex ports.ChildExecution) (
 	return childReport(state, r, nil, inputs, notIssued, open, status.Task.Blocker)
 }
 
-func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product) error {
+func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, t ports.TaskRecord, run *ports.RunRecord, p *ports.Product, legacy bool) error {
 	id := ex.Child.Task.ID
 	bad := contract.Error(ports.ErrChecksRequired, &id)
-	if run.FinishedAt == nil || run.Outcome == nil || *run.Outcome != "completed" || run.Stop {
+	if run.FinishedAt == nil || run.Outcome == nil || *run.Outcome != "completed" || run.Stop && !legacy {
 		return bad
 	}
 	qs, err := b.Store.Questions(ctx, &id, nil)
@@ -378,6 +424,17 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 		return bad
 	}
 	if t.Reviewer != nil {
+		if len(t.Reviewer.Members) == 0 {
+			review, _, err := b.Store.StatusReviews(ctx, t, &run.Binding.RunID)
+			if err != nil {
+				return err
+			}
+			fields := record.Get[record.Object](record.Object{"review": review}, "review")
+			if !record.Get[bool](fields, "current") || record.Get[string](fields, "verdict") != "approve" {
+				return bad
+			}
+			return nil
+		}
 		group, err := b.Store.ReadReviewGroup(ctx, id, nil)
 		if err != nil {
 			return err
@@ -388,6 +445,9 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 			return bad
 		}
 		if group.Binding.Run.RunID != run.Binding.RunID {
+			if legacy {
+				return bad
+			}
 			prior, err := b.Store.Run(ctx, group.Binding.Run.RunID)
 			if err != nil {
 				return err
@@ -534,5 +594,5 @@ func isAbsent(err error) bool {
 // Launch prepares the new run before entering and accounts for it separately.
 // The callback must avoid parent storage operations and waiting for child ACK.
 type LocalLaunchAuthority interface {
-	WithLocalLaunchFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
+	WithLocalLaunchFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context, ports.ParentSnapshot) error) error
 }

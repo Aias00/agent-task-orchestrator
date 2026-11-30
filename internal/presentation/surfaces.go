@@ -163,6 +163,12 @@ func LegacyNodeDiff(view ports.DiffView, id ports.TaskID, stat bool) map[string]
 		"patch": patch, "patch_truncated": view.Truncated}
 }
 
+func LegacyWorkflowDiff(view ports.DiffView, id ports.TaskID, stat bool) map[string]any {
+	out := LegacyNodeDiff(view, id, stat)
+	out["branch"], out["worktree_state"] = view.LegacyBranch, view.LegacyWorktreeState
+	return out
+}
+
 // InputList projects material pagination.
 func (p *Projector) InputList(view ports.InputListView) map[string]any {
 	items := make([]map[string]any, 0, len(view.Items))

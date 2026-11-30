@@ -1,0 +1,35 @@
+{
+  "reference": "Python v2.4.0 (7e9e1f8): cluster/node.py::capabilities, workflows/backend.py::LocalBackend.query, workflows/interfaces.py::execution_evidence, product.py::collect_diff",
+  "workflow_query": {
+    "prepared": {"state": "prepared"},
+    "launching": {"state": "launching", "settled_at": null, "owner_execution_policy": null},
+    "vanished": {"state": "unknown", "error": "EXECUTION_UNKNOWN", "runtime": null, "handover": "unknown"},
+    "cleanup": {"state": "unknown", "error": "CLEANUP_BLOCKED"},
+    "input_unknown": {"state": "unknown", "error": "INPUT_DELIVERY_UNKNOWN"},
+    "waiting": {"state": "waiting_input", "error": "INCOMPLETE", "pending": [{"request_id": "request-00000000000000000000000000000022"}]},
+    "stopped": {"state": "stopped", "error": "STOPPED"},
+    "verified": {"state": "verified", "review": {"approval_usable": true}}
+  },
+  "workflow_diff": {
+    "stat": {"branch": "ato/task-00000000000000000000000000000001", "worktree_state": "removed", "patch": null, "patch_truncated": false},
+    "full": {"branch": "ato/task-00000000000000000000000000000001", "worktree_state": "removed", "patch": "+synthetic\n", "patch_truncated": true}
+  },
+  "dsh_unconfigured": {
+    "version": null,
+    "headless_version": null,
+    "base_version": null,
+    "node_version": null,
+    "protocol_compatible": null,
+    "default_model": null,
+    "models": {}
+  },
+  "dsh_configured": {
+    "version": "0.2.2-rc.2",
+    "headless_version": "0.2.2-rc.2",
+    "base_version": "0.2.2-rc.2",
+    "node_version": "24.9.0",
+    "protocol_compatible": true,
+    "default_model": "fixture",
+    "models": {"fixture": {"provider": "deepseek-official", "model": "deepseek-flash"}}
+  }
+}

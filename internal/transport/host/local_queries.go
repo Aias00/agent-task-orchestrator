@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -561,7 +562,17 @@ func (q *LocalQueries) Diff(ctx context.Context, c ports.Caller, req ports.DiffR
 	if row.Worktree == nil {
 		return ports.DiffView{}, contract.Error(ports.ErrNotFound, &binding.ID)
 	}
-	return q.Git.Diff(ctx, *row.Worktree, !req.Stat)
+	return q.readDiff(ctx, binding, row, !req.Stat)
+}
+
+func (q *LocalQueries) readDiff(ctx context.Context, binding ports.TaskBinding, row ports.TaskRecord, patch bool) (ports.DiffView, error) {
+	wt := *row.Worktree
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
+	if binding.ParentID != nil && binding.Generation != nil && *binding.Generation > 0 {
+		id := record.StableTaskID(*binding.ParentID, fmt.Sprintf("execution/%s/%d", binding.ChildName, *binding.Generation))
+		wt.Task.LocalTaskID = &id
+	}
+	return q.Git.Diff(ctx, wt, patch)
 }
 
 func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {

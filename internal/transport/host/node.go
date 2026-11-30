@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/cluster"
@@ -16,6 +17,32 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 )
+
+// LegacyDSHProbe is attached only to the opted-in Node v1 handler.
+func LegacyDSHProbe(layout Layout) func(context.Context) (ports.DSHCapabilityFacts, error) {
+	var mu sync.Mutex
+	var cached ports.DSHCapabilityFacts
+	var validUntil time.Time
+	return func(ctx context.Context) (ports.DSHCapabilityFacts, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return ports.DSHCapabilityFacts{}, err
+		}
+		if time.Now().Before(validUntil) {
+			return cached, nil
+		}
+		cfg, err := readSettings(layout)
+		if err != nil {
+			return ports.DSHCapabilityFacts{}, err
+		}
+		out, err := providerAdapter(layout, cfg).LegacyDSHCapabilities(ctx)
+		if err == nil {
+			cached, validUntil = out, time.Now().Add(45*time.Second)
+		}
+		return out, err
+	}
+}
 
 type NodeConfig struct {
 	ID        ports.NodeID
