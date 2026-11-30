@@ -1,0 +1,168 @@
+package application
+
+import (
+	"context"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+// ParentCommands applies the shared application admission and request rules to
+// the local parent authority. Member effects are always fenced by the engine.
+type ParentCommands struct {
+	*Local
+	Service parent.Service
+	Engine  *parent.Engine
+}
+
+var _ ports.TaskCommands = (*ParentCommands)(nil)
+
+func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequest) (ports.SubmissionReceipt, error) {
+	var empty ports.SubmissionReceipt
+	if req.Foreground {
+		return empty, api(ports.ErrUnsupportedCapability)
+	}
+	repo, err := a.repository(ctx, c, ports.OpSubmit, req.SpecSource)
+	if err != nil {
+		return empty, err
+	}
+	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
+	if err != nil {
+		return empty, err
+	}
+	for _, child := range definition.Children {
+		if err := a.preflight(ctx, child.Spec); err != nil {
+			return empty, err
+		}
+	}
+	intent, err := intentFor(c, ports.OpSubmit, req.Key, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
+	if err != nil {
+		return empty, err
+	}
+	if intent == nil {
+		key, err := contract.NewID("request")
+		if err != nil {
+			return empty, err
+		}
+		requestKey := ports.RequestKey(key)
+		intent, err = intentFor(c, ports.OpSubmit, &requestKey, map[string]any{"repo": repo.Alias, "spec": req.RawSpec}, &repo, nil)
+		if err != nil {
+			return empty, err
+		}
+	}
+	origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
+	if a.Origin != nil {
+		origin, err = a.Origin(ctx, c)
+		if err != nil {
+			return empty, err
+		}
+	}
+	return a.Service.Submit(ctx, ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin})
+}
+
+func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.Operation, req ports.Mutation, ctl parent.Control) (ports.ControlReceipt, error) {
+	p, ch, err := a.Service.Target(ctx, c, op, req.Target, "")
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	ctl.Actor = c.Principal
+	ctl.Fence.ParentID = p.Task.ID
+	ctl.Fence.ControlEpoch = p.Epoch
+	binding := p.Task
+	if ch != nil {
+		binding = ch.Task
+		ctl.Fence.ChildName = ch.Task.ChildName
+	}
+	run := (*ports.RunID)(nil)
+	if ch != nil {
+		run = ch.RunID
+	}
+	intent, err := intentFor(c, op, req.Key, map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}, &binding.Repository, &binding)
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	return perform(ctx, a.Local, intent, nil, func(ctx context.Context) (ports.ControlReceipt, error) {
+		err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl)
+		return receiptFor(binding, run, ports.EffectApplied, nil), err
+	}, nil, decodeControl(binding))
+}
+
+func (a *ParentCommands) Stop(ctx context.Context, c ports.Caller, req ports.Mutation) (ports.ControlReceipt, error) {
+	return a.control(ctx, c, ports.OpStop, req, parent.Control{Kind: ports.CommandStop})
+}
+
+func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
+	if req.Foreground {
+		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume})
+}
+
+func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.AcceptRequest) (ports.ControlReceipt, error) {
+	return a.control(ctx, c, ports.OpAccept, req.Mutation, parent.Control{Kind: ports.CommandAccept, Acceptance: req.Binding, Note: req.Note})
+}
+
+func (a *ParentCommands) Resolve(ctx context.Context, c ports.Caller, req ports.ResolveRequest) (ports.ControlReceipt, error) {
+	return a.control(ctx, c, ports.OpResolve, req.Mutation, parent.Control{Kind: ports.CommandResolve, Resolution: req.Commit})
+}
+
+func (a *ParentCommands) ReceiptAck(ctx context.Context, c ports.Caller, req ports.ReceiptAckRequest) (ports.ConsumerPosition, error) {
+	return a.Service.ReceiptAck(ctx, c, req)
+}
+
+func (a *ParentCommands) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAddRequest) (ports.InputRecord, error) {
+	p, ch, err := a.Service.Target(ctx, c, ports.OpInputAdd, req.Target, "")
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	b := p.Task
+	if ch != nil {
+		b = ch.Task
+	}
+	key := req.Key
+	if key == nil {
+		id, err := contract.NewID("request")
+		if err != nil {
+			return ports.InputRecord{}, err
+		}
+		k := ports.RequestKey(id)
+		key = &k
+	}
+	intent, err := intentFor(c, ports.OpInputAdd, key, map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID,
+		"text": req.Text, "materials": req.Materials, "source_ref": req.SourceRef}, &b.Repository, &b)
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	req.Key = key
+	return a.Service.AddInput(ctx, *intent, req)
+}
+
+func (a *ParentCommands) InputList(ctx context.Context, c ports.Caller, req ports.InputListRequest) (ports.InputListView, error) {
+	p, ch, err := a.Service.Target(ctx, c, ports.OpInputList, req.Target, "")
+	if err != nil {
+		return ports.InputListView{}, err
+	}
+	id := p.Task.ID
+	if ch != nil {
+		id = ch.Task.ID
+	}
+	rows, err := a.Service.Inputs(ctx, c, req)
+	if err != nil {
+		return ports.InputListView{}, err
+	}
+	return task.InputPage(id, rows, req.Page)
+}
+
+func (a *ParentCommands) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRequest) (ports.ControlReceipt, error) {
+	p, ch, err := a.Service.Target(ctx, c, ports.OpRecheck, targetOf(req.TaskID), "")
+	if err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	if (ch != nil && ch.Task.ID == req.TaskID) || !trustedLocal(c) {
+		return ports.ControlReceipt{}, api(ports.ErrForbidden)
+	}
+	err = a.Engine.RecheckFinalLocal(ctx, p.Task.ID, req.ChecksOnly)
+	return receiptFor(p.Task, nil, ports.EffectApplied, nil), err
+}

@@ -3,11 +3,15 @@ package host
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 )
 
-// Layout mirrors v2.4.0 ATO_HOME: tasks.db at the home root and sibling files.
+// Layout uses the v2 state path and recognizes the earlier Go layout when
+// that layout already has an initialized store.
 type Layout struct {
 	Home          string
+	StateRoot     string
 	TasksDB       string
 	RequestsDB    string
 	WorktreesDir  string
@@ -19,22 +23,35 @@ type Layout struct {
 func LayoutFromEnv() Layout {
 	home := os.Getenv("ATO_HOME")
 	if home == "" {
-		home = os.Getenv("HOME")
-		if xdg := os.Getenv("XDG_STATE_HOME"); xdg != "" {
-			home = filepath.Join(xdg, "ato")
-		} else if home != "" {
-			home = filepath.Join(home, ".ato")
+		user, _ := os.UserHomeDir()
+		home = filepath.Join(user, ".local", "share", "ato")
+	}
+	if user, ok := os.UserHomeDir(); ok == nil {
+		if home == "~" {
+			home = user
+		} else if len(home) > 2 && home[:2] == "~/" {
+			home = filepath.Join(user, home[2:])
 		}
 	}
-	home = filepath.Clean(home)
-	tasks := filepath.Join(home, "tasks.db")
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
+	}
+	state := filepath.Join(home, "v2")
+	tasks := filepath.Join(state, "ato.db")
+	if _, err := os.Stat(tasks); os.IsNotExist(err) {
+		legacy := filepath.Join(home, "tasks.db")
+		if _, err := os.Stat(legacy); err == nil {
+			state, tasks = home, legacy
+		}
+	}
 	return Layout{
 		Home:          home,
+		StateRoot:     state,
 		TasksDB:       tasks,
-		RequestsDB:    filepath.Join(home, "transport-requests.db"),
-		WorktreesDir:  filepath.Join(home, "worktrees"),
-		ArtifactsDir:  filepath.Join(home, "artifacts"),
-		RuntimeRoot:   filepath.Join(home, "runtime"),
-		NodeJournalDB: filepath.Join(home, "cluster-node", "node-journal.db"),
+		RequestsDB:    sqlite.RequestPath(tasks),
+		WorktreesDir:  filepath.Join(state, "worktrees"),
+		ArtifactsDir:  filepath.Join(state, "artifacts"),
+		RuntimeRoot:   filepath.Join(state, "runtime"),
+		NodeJournalDB: filepath.Join(state, "cluster-node", "node-journal.db"),
 	}
 }

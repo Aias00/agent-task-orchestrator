@@ -1,0 +1,145 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/verification"
+)
+
+var Version = "2.4.0-go-dev"
+
+type settings struct {
+	Notifications *bool                `json:"notifications_enabled"`
+	MutedRepos    []json.RawMessage    `json:"muted_repos"`
+	QueueBin      string               `json:"codex_queue_bin"`
+	DSH           *provider.DSHConfig  `json:"dsh_worker"`
+	ACPX          *provider.ACPXConfig `json:"codex_acpx"`
+}
+
+func readSettings(layout Layout) (settings, error) {
+	var cfg settings
+	raw, err := os.ReadFile(filepath.Join(layout.StateRoot, "settings.json"))
+	if os.IsNotExist(err) {
+		return cfg, nil
+	}
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
+		return cfg, contract.Error(ports.ErrInvalidServerConfig, nil)
+	}
+	return cfg, nil
+}
+
+func (s settings) muted(root string) bool {
+	target, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		target = filepath.Clean(root)
+	}
+	for _, entry := range s.MutedRepos {
+		var path string
+		if json.Unmarshal(entry, &path) != nil {
+			var obj struct {
+				Repo string `json:"repo"`
+			}
+			if json.Unmarshal(entry, &obj) != nil {
+				continue
+			}
+			path = obj.Repo
+		}
+		if path == "" {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			resolved = filepath.Clean(path)
+		}
+		if resolved == target {
+			return true
+		}
+	}
+	return false
+}
+
+func privateHome(name, fallback string) string {
+	if path := os.Getenv(name); path != "" {
+		return path
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, fallback)
+}
+
+func providerAdapter(layout Layout, cfg settings) provider.Adapter {
+	inspector := platform.Inspector{}
+	exec := platform.Executor{Inspector: inspector}
+	home, _ := os.UserHomeDir()
+	return provider.Adapter{
+		Exec: exec, Inspector: inspector,
+		Sandbox: platform.Sandboxes{
+			Exec: exec, Home: home, ATOState: layout.StateRoot,
+			CodexHome: privateHome("CODEX_HOME", ".codex"),
+			PiState:   privateHome("PI_CODING_AGENT_DIR", ".pi/agent"),
+		},
+		Config: provider.Config{
+			ManagedBin:               filepath.Join(home, ".local/share/ctask-agent-clis/node_modules/.bin"),
+			TransportCredentialNames: credentialNames(),
+			DSH:                      cfg.DSH, ACPX: cfg.ACPX,
+		},
+	}
+}
+
+func credentialNames() []string {
+	return append([]string{"ATO_PG_DSN", "ATO_CONTROLLER_TOKEN", "ATO_NODE_TOKEN"}, strings.Fields(os.Getenv("ATO_TRANSPORT_CREDENTIAL_NAMES"))...)
+}
+
+func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, adapter provider.Adapter) *runtime.Executor {
+	workers := make(map[ports.ProviderKind]ports.WorkerAdapter)
+	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderCursor, ports.ProviderPi, ports.ProviderDSH} {
+		workers[kind] = adapter
+	}
+	reviewers := make(map[ports.ProviderKind]ports.ReviewAdapter)
+	for _, kind := range []ports.ProviderKind{ports.ProviderCodex, ports.ProviderClaude, ports.ProviderAGY, ports.ProviderACPX} {
+		reviewers[kind] = adapter
+	}
+	credentials := adapter.Config.TransportCredentialNames
+	var secrets []string
+	for _, name := range credentials {
+		if value := os.Getenv(name); value != "" {
+			secrets = append(secrets, value)
+		}
+	}
+	return &runtime.Executor{
+		Rows: store, Runs: store, Control: store, Material: store, Live: store, ACP: store,
+		Verify: store, Proof: store, Worktrees: git, Products: git, Publication: store,
+		Inspector: adapter.Inspector, Locks: platform.Locks{}, Codec: contract.Codec{},
+		Checks: verification.Checks{
+			Exec: adapter.Exec, Tx: store, Tasks: store, Products: git, FullDiff: git.FullDiff,
+			TransportCredentialNames: credentials,
+		},
+		Packages: verification.Packages{
+			Git: git, Exec: adapter.Exec, ProtectedValues: secrets,
+			Env:          provider.Environment(os.Environ(), credentials, secrets),
+			PrivatePaths: []string{layout.StateRoot, privateHome("CODEX_HOME", ".codex")},
+		},
+		Workers: workers, Reviewers: reviewers, RuntimeRoot: layout.RuntimeRoot, StateRoot: layout.StateRoot,
+		Redact: func(s string) string { return string(provider.Redact([]byte(s), secrets)) },
+	}
+}
+
+// Doctor reports declarations and local installation diagnostics. Callers
+// choose explicitly whether to request executable version probes.
+func Doctor(ctx context.Context, layout Layout, versions bool) (ports.DoctorReport, error) {
+	cfg, err := readSettings(layout)
+	if err != nil {
+		return ports.DoctorReport{}, err
+	}
+	return providerAdapter(layout, cfg).Diagnose(ctx, ports.DoctorRequest{ProbeVersions: versions})
+}

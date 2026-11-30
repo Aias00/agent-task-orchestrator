@@ -266,6 +266,23 @@ func (s *Local) beginNotice(ctx context.Context, c ports.NoticeClaim, parent *po
 				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='QUESTION_NOT_OPEN',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
 			}
 		}
+		if row.Kind == ports.NoticeWatchdog {
+			var current bool
+			e = tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM watchdog_alerts a JOIN watchdog_state w ON w.task_id=a.task_id
+				JOIN tasks t ON t.id=a.task_id
+				WHERE a.task_id=? AND 'watchdog:'||a.id=? AND a.state='active'
+				AND a.run_id IS w.run_id AND a.run_id IS t.active_run_id
+				AND w.revision=t.revision AND a.last_seen=w.sampled_at AND t.stop_requested=0
+				AND json_valid(w.metrics_json) AND COALESCE(json_extract(w.metrics_json,'$.sample_unavailable'),0)=0)`,
+				row.TaskID, row.DedupeKey).Scan(&current)
+			if e != nil {
+				return e
+			}
+			if !current {
+				return affectedRow(tx, ctx, ports.ErrBusy, `UPDATE notifications SET state='cancelled',error='WATCHDOG_ALERT_STALE',updated_at=?,delivery_json='{}' WHERE id=? AND state='claimed'`, record.Unix(now), row.ID)
+			}
+		}
 		id, e := record.ID("claim")
 		if e != nil {
 			return e

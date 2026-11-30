@@ -285,6 +285,7 @@ type RuntimeReport struct {
 }
 
 type ObserverReport struct {
+	StartedAt *time.Time
 	Process   *ProcessIdentity
 	Heartbeat *time.Time
 	Current   bool

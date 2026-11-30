@@ -32,11 +32,13 @@ func (p Principal) HasScope(op ports.Operation) bool {
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
 type Config struct {
-	AllowedHosts   map[string]bool
-	AllowedOrigins map[string]bool
-	MaxBodyBytes   int64
-	Principals     map[ports.PrincipalID]Principal
-	Repositories   map[ports.RepoAlias]ports.Repository
+	StdioPrincipal  ports.PrincipalID
+	CredentialNames []string
+	AllowedHosts    map[string]bool
+	AllowedOrigins  map[string]bool
+	MaxBodyBytes    int64
+	Principals      map[ports.PrincipalID]Principal
+	Repositories    map[ports.RepoAlias]ports.Repository
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.
@@ -58,7 +60,10 @@ func (c *Config) AuthenticateBearer(header string) (Principal, error) {
 	if !strings.HasPrefix(header, prefix) {
 		return Principal{}, &ports.APIError{Code: ports.ErrAuthRequired, Message: envelope.DefaultMessage(ports.ErrAuthRequired)}
 	}
-	token := strings.TrimSpace(header[len(prefix):])
+	token := header[len(prefix):]
+	if len(token) == 0 || len(token) > 4096 {
+		return Principal{}, &ports.APIError{Code: ports.ErrAuthRequired}
+	}
 	for _, p := range c.Principals {
 		if subtle.ConstantTimeCompare([]byte(token), []byte(p.Token)) == 1 {
 			return p, nil
@@ -89,7 +94,7 @@ func (b *Boundary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			headers[kl] = vals[0]
 		}
 	}
-	host := strings.ToLower(headers["host"])
+	host := strings.ToLower(r.Host)
 	if !b.Config.AllowedHosts[host] {
 		writeEnvelope(w, envelope.Fail(ports.ErrForbidden, "", nil), 0)
 		return

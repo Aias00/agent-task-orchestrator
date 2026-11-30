@@ -86,6 +86,9 @@ func (p *Projector) Trace(view ports.TraceView) map[string]any {
 		}
 	}
 	out := map[string]any{"events": events}
+	if view.RunID != nil && view.Execution != nil {
+		out["execution_evidence"] = ExecutionEvidence(*view.RunID, view.Execution.Inputs, view.Execution.Handoff)
+	}
 	if view.Paginated {
 		out["paginated"] = true
 		if view.NextCursor != nil {

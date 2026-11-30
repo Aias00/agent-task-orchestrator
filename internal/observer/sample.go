@@ -39,27 +39,31 @@ type stageFacts struct {
 }
 
 type sampleDetail struct {
-	Revision     ports.Revision           `json:"observer_revision"`
-	Status       ports.TaskState          `json:"status"`
-	SampleError  bool                     `json:"sample_unavailable,omitempty"`
-	Progress     string                   `json:"observer_progress"`
-	Diff         string                   `json:"diff_signature,omitempty"`
-	Interval     float64                  `json:"interval_seconds"`
-	Availability ports.Observation        `json:"observation_state"`
-	Owner        ports.ProcessDisposition `json:"owner_disposition,omitempty"`
-	Child        ports.ProcessDisposition `json:"child_disposition,omitempty"`
-	Phase        ports.RunState           `json:"phase,omitempty"`
-	Stage        string                   `json:"stage,omitempty"`
-	NativeTurn   string                   `json:"native_turn,omitempty"`
-	Failure      string                   `json:"observer_failure_fingerprint,omitempty"`
-	Execution    string                   `json:"execution,omitempty"`
-	ActiveTime   float64                  `json:"observed_active_seconds"`
-	WaitTime     float64                  `json:"observed_wait_seconds"`
-	RunCount     int                      `json:"run_count"`
-	ResumeCount  int                      `json:"resume_count"`
-	RecheckCount int                      `json:"recheck_count"`
-	Elapsed      *float64                 `json:"kernel_execution_seconds,omitempty"`
-	Unverified   bool                     `json:"execution_unverified,omitempty"`
+	ObserverStarted float64                    `json:"observer_started_at,omitempty"`
+	Bridge          ports.ProcessDisposition   `json:"bridge_disposition,omitempty"`
+	Peers           []ports.ProcessDisposition `json:"peer_dispositions,omitempty"`
+	ExtraAttempts   int                        `json:"extra_step_attempts"`
+	Revision        ports.Revision             `json:"observer_revision"`
+	Status          ports.TaskState            `json:"status"`
+	SampleError     bool                       `json:"sample_unavailable,omitempty"`
+	Progress        string                     `json:"observer_progress"`
+	Diff            string                     `json:"diff_signature,omitempty"`
+	Interval        float64                    `json:"interval_seconds"`
+	Availability    ports.Observation          `json:"observation_state"`
+	Owner           ports.ProcessDisposition   `json:"owner_disposition,omitempty"`
+	Child           ports.ProcessDisposition   `json:"child_disposition,omitempty"`
+	Phase           ports.RunState             `json:"phase,omitempty"`
+	Stage           string                     `json:"stage,omitempty"`
+	NativeTurn      string                     `json:"native_turn,omitempty"`
+	Failure         string                     `json:"observer_failure_fingerprint,omitempty"`
+	Execution       string                     `json:"execution,omitempty"`
+	ActiveTime      float64                    `json:"observed_active_seconds"`
+	WaitTime        float64                    `json:"observed_wait_seconds"`
+	RunCount        int                        `json:"run_count"`
+	ResumeCount     int                        `json:"resume_count"`
+	RecheckCount    int                        `json:"recheck_count"`
+	Elapsed         *float64                   `json:"kernel_execution_seconds,omitempty"`
+	Unverified      bool                       `json:"execution_unverified,omitempty"`
 }
 
 type alertDetail struct {
@@ -97,6 +101,17 @@ func (o *Observer) sample(ctx context.Context, started time.Time) {
 
 func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started time.Time) error {
 	id := row.Summary.Task.ID
+	var active *ports.RunRecord
+	snapshot, atomic := o.d.Rows.(interface {
+		WatchdogTarget(context.Context, ports.TaskID) (ports.TaskRecord, *ports.RunRecord, error)
+	})
+	if atomic {
+		current, run, err := snapshot.WatchdogTarget(ctx, id)
+		if err != nil {
+			return err
+		}
+		row, active = current, run
+	}
 	now := time.Now()
 	prev, history, err := o.d.Watchdog.ReadWatchdog(ctx, id)
 	if err != nil || prev != nil && !prev.At.Before(now) {
@@ -113,8 +128,8 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 	if err != nil {
 		return err
 	}
-	var run *ports.RunRecord
-	if len(runs) > 0 {
+	run := active
+	if !atomic && len(runs) > 0 {
 		run = &runs[0]
 		// A known generation reset leaves history but removes the active pointer.
 		if row.Summary.State == "queued" && run.State == ports.RunSettled {
@@ -126,6 +141,7 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 		o.recordUnavailable(ctx, row, v, prev)
 		return err
 	}
+	detail.ObserverStarted = float64(started.UnixNano()) / 1e9
 	sameRun := prev != nil && sameID(runID(prev.Run), runID(v.Run))
 	fresh := sameRun && !prior.SampleError && !prev.At.IsZero() && now.Sub(prev.At) <= o.freshFor()
 	if detail.Unverified && (!fresh || !prior.Unverified) {
@@ -186,7 +202,7 @@ func (o *Observer) sampleTask(ctx context.Context, row ports.TaskRecord, started
 		if err != nil {
 			return err
 		}
-		if len(latestRuns) == 0 || !sameRunFacts(*run, latestRuns[0]) {
+		if !slices.ContainsFunc(latestRuns, func(r ports.RunRecord) bool { return sameRunFacts(*run, r) }) {
 			return errChanged
 		}
 	}
@@ -224,7 +240,7 @@ func (o *Observer) recordUnavailable(ctx context.Context, row ports.TaskRecord, 
 func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports.RunRecord, now time.Time) (
 	ports.WatchdogSample, sampleDetail, map[string]bool, error,
 ) {
-	v := ports.WatchdogSample{Task: row.Summary.Task, At: now, Interval: o.s.Sample, State: ports.ObservationUnknown}
+	v := ports.WatchdogSample{Revision: row.Revision, Task: row.Summary.Task, At: now, Interval: o.s.Sample, State: ports.ObservationUnknown}
 	d := sampleDetail{Revision: row.Revision, Status: row.Summary.State, Interval: o.s.Sample.Seconds()}
 	findings := make(map[string]bool)
 	var stage stageFacts
@@ -239,6 +255,25 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 			return v, d, nil, errUnavailable
 		}
 		d.Stage, d.Elapsed = stage.ID, stage.Elapsed
+		for _, step := range stage.Steps {
+			d.ExtraAttempts += max(0, step.Attempts-1)
+		}
+		if acp, ok := o.d.Rows.(interface {
+			WatchdogACPProcesses(context.Context, ports.TaskID, ports.RunID) (*ports.ProcessIdentity, []ports.ProcessIdentity, error)
+		}); ok {
+			bridge, peers, err := acp.WatchdogACPProcesses(ctx, row.Summary.Task.ID, run.Binding.RunID)
+			if err != nil {
+				return v, d, nil, err
+			}
+			if w := o.inspect(ctx, bridge); w != nil {
+				d.Bridge = w.Disposition
+			}
+			for _, peer := range peers {
+				if w := o.inspect(ctx, &peer); w != nil {
+					d.Peers = append(d.Peers, w.Disposition)
+				}
+			}
+		}
 		v.Process = o.inspect(ctx, run.Executor)
 		if v.Process != nil {
 			d.Owner = v.Process.Disposition
@@ -299,7 +334,7 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 		d.Execution = "exited"
 	}
 	stage.Elapsed = nil // Duration alone cannot establish progress.
-	d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, d.NativeTurn, activity, v.Product)
+	d.Progress = digest(runID(v.Run), d.Status, code, d.Phase, stage, d.Owner, d.Child, d.Bridge, d.Peers, d.NativeTurn, activity, v.Product)
 	return v, d, findings, nil
 }
 
@@ -412,6 +447,7 @@ func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at tim
 		key := "watchdog:" + a.ID
 		var metadata alertDetail
 		if a.State != "active" || !sameID(a.RunID, run) || !sameSampleTime(a.LastSeenAt, sample.At) || a.NoticeID != nil || keys[key] ||
+			(a.NotificationState != "" && a.NotificationState != "pending") ||
 			json.Unmarshal(a.Detail, &metadata) != nil || metadata.Version != 1 || metadata.Baseline {
 			continue
 		}

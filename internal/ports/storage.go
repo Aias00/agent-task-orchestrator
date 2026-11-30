@@ -52,9 +52,10 @@ type RunProgress struct {
 }
 
 type StopRequest struct {
-	TaskID      TaskID
-	ExpectedRun *RunID
-	Reason      *ErrorCode
+	RequireExpectedRun bool
+	TaskID             TaskID
+	ExpectedRun        *RunID
+	Reason             *ErrorCode
 }
 
 type LocalRunTx interface {
@@ -176,10 +177,11 @@ type RequestJournal interface {
 }
 
 type LiveInputGrant struct {
-	Run     RunBinding
-	Node    *NodeBinding
-	Version *int64
-	Records []InputRecord
+	AuthorityEpoch *Epoch // Verified PG lease/fence epoch, distinct from the host process owner.
+	Run            RunBinding
+	Node           *NodeBinding
+	Version        *int64
+	Records        []InputRecord
 }
 
 type LiveInputTx interface {
