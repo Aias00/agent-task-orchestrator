@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/validate"
@@ -71,5 +72,5 @@ func localSpec(ctx context.Context, opts Options, argv []string, submit bool) in
 		req.Key = &key
 	}
 	result, err := opts.Host.App.Submit(ctx, caller, req)
-	return emitValue(opts, result, err)
+	return emitValue(opts, presentation.Submission(result), err)
 }

@@ -221,7 +221,7 @@ func TestC03TracePagesAndRevocation(t *testing.T) {
 	path := "/api/v1/tasks/" + string(taskOne) + "/trace"
 	legacy := replyFrom(t, h, request(f.ctx, "GET", path, "", ""))
 	requireReply(t, legacy, "")
-	if _, exists := decode[map[string]json.RawMessage](t, legacy.Data)["paginated"]; exists {
+	if _, exists := decode[map[string]json.RawMessage](t, legacy.Data)["next_cursor"]; exists {
 		t.Fatal("legacy trace became paginated")
 	}
 	zero := ports.EventID(0)
@@ -242,27 +242,33 @@ func TestC03TracePagesAndRevocation(t *testing.T) {
 	for page := 0; page < 20; page++ {
 		result := replyFrom(t, h, request(f.ctx, "GET", path+query, "", ""))
 		requireReply(t, result, "")
+		wire := decode[map[string]json.RawMessage](t, result.Data)
+		if wire["next_cursor"] == nil {
+			t.Fatal("paginated trace omitted its cursor")
+		}
 		got := decode[struct {
+			Task   ports.TaskID `json:"task_id"`
 			Events []struct {
-				ID   ports.EventID
-				Task ports.TaskID `json:"task_id"`
+				ID ports.EventID
 			}
-			More   bool           `json:"has_more"`
 			Cursor *ports.EventID `json:"next_cursor"`
 		}](t, result.Data)
+		if got.Task != taskOne || len(got.Events) != min(17, len(expected)-count) {
+			t.Fatalf("invalid task or page size: %+v", got)
+		}
 		for _, e := range got.Events {
-			if count >= len(expected) || e.Task != taskOne || e.ID != expected[count].Ref.ID {
+			if e.ID != expected[count].Ref.ID {
 				t.Fatalf("event %d: %+v", count, e)
 			}
 			count++
 		}
-		if !got.More {
-			if count != len(expected) || got.Cursor != nil {
+		if got.Cursor == nil {
+			if count != len(expected) {
 				t.Fatalf("last page ended at %d of %d, cursor=%v", count, len(expected), got.Cursor)
 			}
 			return
 		}
-		if got.Cursor == nil || count == 0 || *got.Cursor != expected[count-1].Ref.ID {
+		if count == len(expected) || count == 0 || *got.Cursor != expected[count-1].Ref.ID {
 			t.Fatalf("wrong cursor: %+v", got)
 		}
 		query = fmt.Sprintf("?limit=17&cursor=%d", *got.Cursor)

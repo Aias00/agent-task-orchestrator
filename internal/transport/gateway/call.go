@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -127,7 +128,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 				req.Foreground = fg
 			}
 		}
-		return g.Backend.Commands.Submit(ctx, caller, req)
+		receipt, err := g.Backend.Commands.Submit(ctx, caller, req)
+		return presentation.Submission(receipt), err
 	case ports.OpList:
 		if g.Backend.Queries == nil {
 			return nil, missing("TaskQueries")

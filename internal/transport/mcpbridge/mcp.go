@@ -13,7 +13,6 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
-	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/gateway"
 )
 
@@ -55,9 +54,9 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 			InputSchema: &jsonschema.Schema{Type: "object"},
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
-				DestructiveHint: meta.Mutation,
+				DestructiveHint: &meta.Mutation,
 				IdempotentHint:  !meta.Mutation,
-				OpenWorldHint:   meta.Mutation,
+				OpenWorldHint:   &meta.Mutation,
 			},
 		}
 		operation := op

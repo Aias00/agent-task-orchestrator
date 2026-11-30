@@ -279,7 +279,12 @@ func ParentForCreate(codec ports.ContractCodec, a ports.ParentAdmission, id port
 	if e != nil {
 		return Parent{}, e
 	}
-	return DecodeParent(id, a.Request.Caller.Principal, string(d), digest, data, false, 0, Now())
+	p, e := DecodeParent(id, a.Request.Caller.Principal, string(d), digest, data, false, 0, Now())
+	if e != nil {
+		return p, e
+	}
+	e = p.Verify(codec)
+	return p, e
 }
 
 func (p *Parent) Verify(codec ports.ContractCodec) error {

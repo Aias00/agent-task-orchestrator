@@ -146,7 +146,7 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			return nil, usage()
 		}
 	case ports.OpRuntimeDrain:
-		mode, err := requireString(out, "mode")
+		mode, err := requireText(out, "mode")
 		if err != nil {
 			return nil, err
 		}

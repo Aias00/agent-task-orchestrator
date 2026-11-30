@@ -140,12 +140,12 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 			return h.reply(envelope.Fail(ports.ErrUsage, "", nil))
 		}
 		base, _ := raw["base_ref"].(string)
-		if !contract.ValidOID(ports.GitOID(base)) {
-			return h.reply(envelope.Fail(ports.ErrInvalidSpec, "", nil))
-		}
 		spec, _ := json.Marshal(raw)
 		var out ports.NodeValidation
-		out, err = h.Node.Validate(ctx, binding, ports.SpecSource{RepoAlias: ports.RepoAlias(repo), RawSpec: spec})
+		out, err = h.Node.Validate(ctx, binding, ports.SpecSource{RepoAlias: ports.RepoAlias(repo), Node: &binding.Node, RawSpec: spec})
+		if err == nil && !contract.ValidOID(ports.GitOID(base)) {
+			return h.reply(envelope.Fail(ports.ErrInvalidSpec, "", nil))
+		}
 		if err == nil && out.Spec.Base != ports.GitOID(base) {
 			return h.reply(envelope.Fail(ports.ErrBaseCommitUnavailable, "", nil))
 		}
