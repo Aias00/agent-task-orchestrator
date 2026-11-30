@@ -44,6 +44,8 @@ type Config struct {
 	ManagedBin                string
 	TransportCredentialNames  []string
 	TransportCredentialValues []string
+	CodexHome                 string
+	CodexDefaultModel         string
 	CodexDisabledMCP          []string
 	CodexConfiguredMCP        map[string]bool
 	CodexLocalSockets         []string
@@ -136,7 +138,8 @@ func (a Adapter) env(run string) []string {
 	})
 }
 
-func (a Adapter) resolve(kind ports.ProviderKind) string {
+// ResolveExecutable finds a provider CLI using the host override, PATH and managed CLI directory.
+func (a Adapter) ResolveExecutable(kind ports.ProviderKind) string {
 	env := a.environment()
 	name := string(kind)
 	if kind == ports.ProviderCursor {
@@ -347,11 +350,15 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 	if req.Agent.Kind == ports.ProviderDSH {
 		return a.runDSH(ctx, req)
 	}
-	exe := a.resolve(req.Agent.Kind)
+	exe := a.ResolveExecutable(req.Agent.Kind)
 	if exe == "" {
 		return workerFailure(ports.WorkerBlocked, noExecutable, "Worker executable is unavailable.", nil), nil
 	}
 	if req.Agent.Kind == ports.ProviderCodex {
+		// Apply the host default to the launch after checking the frozen selection.
+		if req.Agent.Model == nil && a.Config.CodexDefaultModel != "" {
+			req.Agent.Model = &a.Config.CodexDefaultModel
+		}
 		grant, err := platform.CodexWorkerSockets(req.Worktree, req.RuntimeDir, req.Sandbox, a.Config.CodexLocalSockets)
 		if err != nil {
 			return ports.WorkerResult{}, err

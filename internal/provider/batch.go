@@ -51,10 +51,6 @@ func appendSelection(argv []string, flag string, value *string) []string {
 	return argv
 }
 
-func (a Adapter) codexFlags(grant platform.SocketGrant) []string {
-	return append(platform.CodexMCPArgs(a.Config.CodexDisabledMCP, a.Config.CodexConfiguredMCP), grant.Args...)
-}
-
 func claudeFlags(exe, tools, sid string) []string {
 	return []string{exe, "--safe-mode", "--restricted", "--no-session-persistence", "--disable-slash-commands",
 		"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk",

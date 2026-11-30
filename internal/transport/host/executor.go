@@ -20,12 +20,15 @@ import (
 var Version = "2.4.0-go-dev"
 
 type settings struct {
-	Guest         *platform.GuestSettings `json:"macos_test_guest"`
-	Notifications *bool                   `json:"notifications_enabled"`
-	MutedRepos    []json.RawMessage       `json:"muted_repos"`
-	QueueBin      string                  `json:"codex_queue_bin"`
-	DSH           *provider.DSHConfig     `json:"dsh_worker"`
-	ACPX          *provider.ACPXConfig    `json:"codex_acpx"`
+	Guest             *platform.GuestSettings `json:"macos_test_guest"`
+	Notifications     *bool                   `json:"notifications_enabled"`
+	MutedRepos        []json.RawMessage       `json:"muted_repos"`
+	QueueBin          string                  `json:"codex_queue_bin"`
+	DSH               *provider.DSHConfig     `json:"dsh_worker"`
+	ACPX              *provider.ACPXConfig    `json:"codex_acpx"`
+	CodexDefaultModel json.RawMessage         `json:"codex_worker_default_model"`
+	CodexDisabledMCP  json.RawMessage         `json:"codex_worker_disabled_mcp_servers"`
+	CodexLocalSockets json.RawMessage         `json:"codex_worker_local_socket_dirs"`
 }
 
 func readSettings(layout Layout) (settings, error) {
@@ -78,21 +81,49 @@ func privateHome(name, fallback string) string {
 	return filepath.Join(home, fallback)
 }
 
+func disabledMCPNames(raw json.RawMessage) []string {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var names []string
+	for _, entry := range entries {
+		var name string
+		if json.Unmarshal(entry, &name) == nil && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func providerAdapter(layout Layout, cfg settings) provider.Adapter {
 	inspector := platform.Inspector{}
 	exec := platform.Executor{Inspector: inspector}
 	home, _ := os.UserHomeDir()
+	codexHome := privateHome("CODEX_HOME", ".codex")
+	var model string
+	if json.Unmarshal(cfg.CodexDefaultModel, &model) != nil || !contract.ValidModel(model) {
+		model = ""
+	}
+	var socketDirs []string
+	if json.Unmarshal(cfg.CodexLocalSockets, &socketDirs) != nil {
+		socketDirs = nil
+	}
 	return provider.Adapter{
 		Exec: exec, Inspector: inspector,
 		Sandbox: platform.Sandboxes{
 			Exec: exec, Home: home, ATOState: layout.StateRoot,
-			CodexHome: privateHome("CODEX_HOME", ".codex"),
+			CodexHome: codexHome,
 			PiState:   privateHome("PI_CODING_AGENT_DIR", ".pi/agent"),
 		},
 		Config: provider.Config{
 			ManagedBin:               filepath.Join(home, ".local/share/ctask-agent-clis/node_modules/.bin"),
 			TransportCredentialNames: credentialNames(),
 			DSH:                      cfg.DSH, ACPX: cfg.ACPX,
+			CodexHome:         codexHome,
+			CodexDefaultModel: model,
+			CodexDisabledMCP:  disabledMCPNames(cfg.CodexDisabledMCP),
+			CodexLocalSockets: socketDirs,
 		},
 	}
 }
@@ -132,6 +163,13 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 			PrivatePaths: []string{layout.StateRoot, privateHome("CODEX_HOME", ".codex")},
 		},
 		Workers: workers, Reviewers: reviewers, RuntimeRoot: layout.RuntimeRoot, StateRoot: layout.StateRoot,
+		WorkerOptions: func(ctx context.Context, task ports.TaskRecord, agent ports.AgentSelection) ([]string, error) {
+			if agent.Kind != ports.ProviderCodex || agent.Model != nil || adapter.Config.CodexDefaultModel != "" ||
+				task.Origin.Kind != "codex" || task.Origin.SessionID == nil {
+				return nil, nil
+			}
+			return codexSessionSelection(ctx, adapter.Config.CodexHome, *task.Origin.SessionID), nil
+		},
 		Redact: func(s string) string { return string(provider.Redact([]byte(s), secrets)) },
 	}
 }

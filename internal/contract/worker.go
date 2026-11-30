@@ -35,7 +35,7 @@ func normalizeAgent(value any, reviewer bool) (ports.AgentSelection, object, err
 	doc := object{"kind": kind}
 	if raw["model"] != nil {
 		model, ok := raw["model"].(string)
-		if !ok || len(model) > 256 || !modelRE.MatchString(model) {
+		if !ok || !ValidModel(model) {
 			return out, nil, bad
 		}
 		out.Model, doc["model"] = &model, model
@@ -115,7 +115,7 @@ func normalizeWorker(value any, stored bool) (ports.WorkerContract, object, erro
 	out.Agent, doc["agent"] = selection, agentDoc
 	if raw["model"] != nil {
 		model, ok := raw["model"].(string)
-		if !ok || len(model) > 256 || !modelRE.MatchString(model) {
+		if !ok || !ValidModel(model) {
 			return out, nil, bad
 		}
 		out.LegacyModel, doc["model"] = &model, model

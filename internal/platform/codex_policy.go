@@ -39,7 +39,7 @@ func CodexWorkerSockets(worktree, run string, policy ports.SandboxPolicy, dirs [
 		return grant, nil
 	}
 	for _, dir := range dirs {
-		if !filepath.IsAbs(dir) {
+		if !filepath.IsAbs(dir) || strings.ContainsRune(dir, 0) {
 			return grant, nil
 		}
 	}
