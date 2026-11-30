@@ -173,7 +173,8 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		}
 		if t.Worktree != nil && t.Worktree.Path == next.Worktree.Path && t.Spec.Digest == next.Spec.Digest {
 			out = t.TaskRecord
-			return nil
+			out.Summary.Task = b
+			return s.verifyChildManifest(ctx, tx, next, manifest)
 		}
 		if t.Revision != current.Revision {
 			return record.Error(ports.ErrBusy)
@@ -207,6 +208,9 @@ func (s *Local) ReplaceChildGeneration(ctx context.Context, current ports.TaskRe
 		}
 		if _, e = s.event(ctx, tx, b.ID, nil, "task_generation", map[string]any{"parent_task_id": b.ParentID, "generation": b.Generation,
 			"previous_worktree": previous, "worktree": next.Worktree.Path, "input_digest": manifest.Digest}); e != nil {
+			return e
+		}
+		if e = s.appendChildManifest(ctx, tx, next, manifest); e != nil {
 			return e
 		}
 		saved, e := s.task(ctx, tx, b.ID)
