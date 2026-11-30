@@ -24,6 +24,8 @@ type ExecutionHost interface {
 	ApplyControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument) (ports.ControlReceipt, error)
 	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID) (*ports.ControlReceipt, error)
 	ReadEvidence(context.Context, ports.TaskBinding, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
+	// These write local grants only. Native delivery and its
+	// acknowledgement happen outside the caller's shared authority transaction.
 	SyncLive(context.Context, ports.TaskBinding, ports.TaskLease, int64, []ports.InputRecord) error
 	SyncMemberLive(context.Context, ports.ChildExecution) error
 	Finalize(context.Context, ports.TaskRecord, func(context.Context, ports.RunBinding, ports.InputSnapshot, func(context.Context) (ports.GitPublication, error)) (ports.GitPublication, error)) error
@@ -33,6 +35,7 @@ type NodeTaskStore interface {
 	ports.TaskRows
 	ports.LocalRunTx
 	ports.TaskMaterialTx
+	RevokeLiveInput(context.Context, ports.RunBinding) error
 }
 
 type LocalNodeRuntime struct {
@@ -198,6 +201,9 @@ func launchReceipt(t ports.ClusterTask, run ports.RunID) (ports.JSONDocument, er
 func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTask, c ports.CommandRecord, before func(context.Context, ports.RunID, func(context.Context) error) error) (ports.JSONDocument, error) {
 	switch c.Kind {
 	case ports.CommandSubmit, ports.CommandResume:
+		if before == nil {
+			return nil, contract.Error(ports.ErrUnsupportedCapability, &t.Task.ID)
+		}
 		kind := ports.RunInitial
 		if c.Kind == ports.CommandResume {
 			kind = ports.RunResume
@@ -328,7 +334,7 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 
 func (r LocalNodeRuntime) SyncStandalone(ctx context.Context, t ports.ClusterTask, inputs []ports.InputRecord, l ports.TaskLease) error {
 	_, err := r.localTask(ctx, t)
-	if missing(err) {
+	if missing(err) && l.Epoch != 0 {
 		return nil
 	}
 	if err != nil {
@@ -339,7 +345,21 @@ func (r LocalNodeRuntime) SyncStandalone(ctx context.Context, t ports.ClusterTas
 	if err = r.Store.SyncInputs(ctx, ports.RunBinding{Task: b}, inputs); err != nil {
 		return err
 	}
-	if l.Epoch == 0 || t.Spec.Contract.Agent.Transport != ports.WorkerAppServer || !t.Placement.Reserved && t.Desired == "run" {
+	if l.Epoch == 0 || t.Spec.Contract.Agent.Transport != ports.WorkerAppServer {
+		return nil
+	}
+	if t.Desired == "stop" {
+		status, _, err := r.Host.Inspect(ctx, localBinding(t))
+		if err != nil || status.Run == nil {
+			return err
+		}
+		run := status.Run.Binding
+		if run.Task.ID != t.Placement.LocalTaskID || run.RunID == "" {
+			return contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		return r.Store.RevokeLiveInput(ctx, run)
+	}
+	if t.Desired != "run" || !t.Placement.Reserved {
 		return nil
 	}
 	return r.Host.SyncLive(ctx, b, l, t.Version, inputs)

@@ -13,6 +13,7 @@ import (
 type LocalAuthority interface {
 	ports.ParentAuthority
 	ports.ParentLeaseAuthority
+	LocalLaunchAuthority
 }
 
 type CompletionOutbox interface {
@@ -20,6 +21,7 @@ type CompletionOutbox interface {
 }
 
 func NewLocalEngine(a LocalAuthority, backend LocalBackend, git *gitops.Repository, outbox CompletionOutbox) *Engine {
+	backend.LaunchAuthority = a
 	e := &Engine{Authority: a, LocalLeases: a, Backend: backend, Integration: GitIntegration{Git: git}}
 	if outbox != nil {
 		e.Completion = func(ctx context.Context, p ports.ParentSnapshot) (string, error) {

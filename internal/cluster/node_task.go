@@ -11,11 +11,14 @@ import (
 
 type NodeAuthority interface {
 	ports.ClusterAuthorityTx
+	NodeInputAuthority
 	WithTaskCommandFence(context.Context, ports.LeaseCommand, func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error
 }
 
 // NodeInputAuthority locks the same task row used by append and STOP while
 // exposing the exact authoritative prefix to a local admission or grant.
+// Callbacks perform short host-local effects without calling back into PG or
+// waiting for a provider, RPC, or executor acknowledgement.
 type NodeInputAuthority interface {
 	WithTaskCommandInputs(context.Context, ports.LeaseCommand, func(context.Context, ports.ClusterTask, ports.CommandRecord, []ports.InputRecord) error) error
 	WithStandaloneInputs(context.Context, ports.TaskLease, ports.NodeBinding, func(context.Context, ports.ClusterTask, []ports.InputRecord) error) error
@@ -162,6 +165,9 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 	if request.Node != binding {
 		return command, contract.Error(ports.ErrNodeIdentityMismatch, nil)
 	}
+	if n.Authority == nil {
+		return command, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
+	}
 	lock, err := n.Journal.LockTask(ctx, request.Lease.TaskID)
 	if err != nil {
 		return command, err
@@ -209,9 +215,15 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 		return n.settleRetained(ctx, request.Lease, task, *entry)
 	}
 	beforeLaunch := func(c context.Context, run ports.RunID, issue func(context.Context) error) error {
-		admit := func(fenced context.Context, current ports.ClusterTask, _ ports.CommandRecord, inputs []ports.InputRecord) error {
+		if run == "" || issue == nil || entry.RunID != nil {
+			return contract.Error(ports.ErrRequestUnresolved, &task.Task.ID)
+		}
+		return n.Authority.WithTaskCommandInputs(c, request, func(fenced context.Context, current ports.ClusterTask, cmd ports.CommandRecord, inputs []ports.InputRecord) error {
 			if err := n.checkPlacement(current); err != nil {
 				return err
+			}
+			if current.Placement != task.Placement || current.Spec.Digest != task.Spec.Digest || current.Spec.Base != task.Spec.Base || cmd.Digest != command.Digest {
+				return contract.Error(ports.ErrBindingChanged, &task.Task.ID)
 			}
 			// This is a prefix copy, before there is a native turn to grant.
 			if err := n.Runtime.SyncStandalone(fenced, current, inputs, ports.TaskLease{}); err != nil {
@@ -222,18 +234,6 @@ func (n *Node) Apply(ctx context.Context, binding ports.NodeBinding, request por
 			}
 			entry.RunID = &run
 			return issue(fenced)
-		}
-		if a, ok := n.Authority.(NodeInputAuthority); ok {
-			return a.WithTaskCommandInputs(c, request, admit)
-		}
-		// Current storage can copy a verified snapshot before taking the
-		// command lock. A concurrent append still gates product settlement.
-		inputs, err := n.Authority.ClusterInputs(c, request.Lease.TaskID)
-		if err != nil {
-			return err
-		}
-		return n.Authority.WithTaskCommandFence(c, request, func(held context.Context, current ports.ClusterTask, cmd ports.CommandRecord) error {
-			return admit(held, current, cmd, inputs)
 		})
 	}
 	receipt, err := n.Runtime.ApplyStandalone(ctx, task, command, beforeLaunch)
@@ -300,6 +300,9 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 	var out ports.StatusView
 	if err := n.verifyBinding(binding, false); err != nil {
 		return out, err
+	}
+	if n.Authority == nil {
+		return out, contract.Error(ports.ErrClusterTaskConfigRequired, nil)
 	}
 	lock, err := n.Journal.LockTask(ctx, l.TaskID)
 	if err != nil {
@@ -370,21 +373,17 @@ func (n *Node) Reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 			}
 		}
 	}
-	f := ports.NodeFence{Binding: binding, TaskID: l.TaskID, Epoch: l.Epoch, Version: t.Version}
-	if err = n.Journal.RecordFence(ctx, f); err != nil {
-		return out, err
-	}
-	if a, ok := n.Authority.(NodeInputAuthority); ok {
-		err = a.WithStandaloneInputs(ctx, l, binding, func(f context.Context, current ports.ClusterTask, inputs []ports.InputRecord) error {
-			return n.Runtime.SyncStandalone(f, current, inputs, l)
-		})
-	} else {
-		var materials []ports.InputRecord
-		materials, err = n.Authority.ClusterInputs(ctx, t.Task.ID)
-		if err == nil {
-			err = n.Runtime.SyncStandalone(ctx, t, materials, ports.TaskLease{})
+	err = n.Authority.WithStandaloneInputs(ctx, l, binding, func(c context.Context, current ports.ClusterTask, inputs []ports.InputRecord) error {
+		if err := n.checkPlacement(current); err != nil {
+			return err
 		}
-	}
+		f := ports.NodeFence{Binding: binding, TaskID: l.TaskID, Epoch: l.Epoch, Version: current.Version}
+		if err := n.Journal.RecordFence(c, f); err != nil {
+			return err
+		}
+		t = current
+		return n.Runtime.SyncStandalone(c, current, inputs, l)
+	})
 	if err != nil {
 		return out, err
 	}
