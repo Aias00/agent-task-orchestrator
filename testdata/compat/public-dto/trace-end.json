@@ -1,0 +1,13 @@
+{
+  "task_id": "task-fixture",
+  "events": [
+    {
+      "id": 42,
+      "run_id": null,
+      "kind": "queued",
+      "detail": {"source": "fixture"},
+      "created_at": 100.125
+    }
+  ],
+  "next_cursor": null
+}

@@ -2,6 +2,7 @@ package presentation
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 
@@ -41,7 +42,9 @@ type groupedIncident struct {
 func ParentRuntimeEvidence(task ports.TaskID, members []MemberRuntimeEvidence) map[string]any {
 	keys := []string{"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
 		"native_cost", "estimated_cost"}
-	totals := make(map[string]float64, len(keys))
+	totals := make(map[string]float64, 2)
+	tokens := make(map[string]int64, 4)
+	usd := map[string]bool{"currency": true, "estimated_currency": true}
 	incomplete := make(map[string]bool, len(keys))
 	groups := make(map[string]*groupedIncident)
 	unobserved := []ports.TaskID{}
@@ -56,16 +59,26 @@ func ParentRuntimeEvidence(task ports.TaskID, members []MemberRuntimeEvidence) m
 			} `json:"incidents"`
 			Truncated bool `json:"incidents_truncated"`
 		}
-		if json.Unmarshal(member.Document, &report) != nil || report.Usage == nil {
+		if publicObject(member.Document) == nil || json.Unmarshal(member.Document, &report) != nil {
 			unobserved = append(unobserved, member.Task)
-			report.Usage = nil
-			report.Incidents = nil
+			report.Usage, report.Incidents, report.Truncated = nil, nil, false
 		}
 		if !member.Final {
 			children++
-			for _, key := range keys {
+			for key := range usd {
+				usd[key] = usd[key] && stringValue(report.Usage[key]) == "USD"
+			}
+			for _, key := range keys[:4] {
+				var value *int64
+				if json.Unmarshal(report.Usage[key], &value) == nil && value != nil && *value >= 0 && *value <= math.MaxInt64-tokens[key] {
+					tokens[key] += *value
+				} else {
+					incomplete[key] = true
+				}
+			}
+			for _, key := range keys[4:] {
 				var value *float64
-				if json.Unmarshal(report.Usage[key], &value) == nil && value != nil {
+				if json.Unmarshal(report.Usage[key], &value) == nil && value != nil && *value >= 0 && !math.IsInf(totals[key]+*value, 0) {
 					totals[key] += *value
 				} else {
 					incomplete[key] = true
@@ -93,14 +106,17 @@ func ParentRuntimeEvidence(task ports.TaskID, members []MemberRuntimeEvidence) m
 	for _, key := range keys {
 		usage[key] = nil
 		if children > 0 && !incomplete[key] {
-			usage[key] = totals[key]
+			if token, ok := tokens[key]; ok {
+				usage[key] = token
+			} else {
+				usage[key] = totals[key]
+			}
 		}
 	}
-	if usage["native_cost"] != nil {
-		usage["currency"] = "USD"
-	}
-	if usage["estimated_cost"] != nil {
-		usage["estimated_currency"] = "USD"
+	for key, complete := range usd {
+		if children > 0 && complete {
+			usage[key] = "USD"
+		}
 	}
 	incidents := make([]*groupedIncident, 0, len(groups))
 	for _, group := range groups {

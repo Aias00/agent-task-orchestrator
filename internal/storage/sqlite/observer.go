@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -23,11 +24,15 @@ func (s *Local) ReadWatchdog(ctx context.Context, id ports.TaskID) (sample *port
 		v := ports.WatchdogSample{Task: t.Summary.Task, State: ports.ObservationUnknown}
 		var at, progress *float64
 		var run *ports.RunID
-		var detail *string
+		var detail, status, sampleError, diffError *string
+		var revision *ports.Revision
 		var complete bool
-		e = tx.QueryRowContext(ctx, `SELECT revision,run_id,sampled_at,last_progress_at,metrics_json,evidence_complete FROM watchdog_state WHERE task_id=?`, id).
-			Scan(&v.Revision, &run, &at, &progress, &detail, &complete)
+		e = tx.QueryRowContext(ctx, `SELECT revision,run_id,sampled_at,last_progress_at,metrics_json,evidence_complete,status,sample_error,diff_error FROM watchdog_state WHERE task_id=?`, id).
+			Scan(&revision, &run, &at, &progress, &detail, &complete, &status, &sampleError, &diffError)
 		if e == nil {
+			if revision != nil {
+				v.Revision = *revision
+			}
 			if run != nil {
 				v.Run = &ports.RunBinding{Task: t.Summary.Task, RunID: *run}
 			}
@@ -38,10 +43,35 @@ func (s *Local) ReadWatchdog(ctx context.Context, id ports.TaskID) (sample *port
 				p := record.Time(*progress)
 				v.ActivityAt = &p
 			}
+			fields := map[string]json.RawMessage{}
 			if detail != nil {
-				v.Detail = record.Document(*detail)
+				if err := json.Unmarshal([]byte(*detail), &fields); err != nil {
+					return record.Error(ports.ErrInvalidEvidence)
+				}
 			}
-			if complete {
+			if fields == nil {
+				fields = map[string]json.RawMessage{}
+			}
+			for key, value := range map[string]*string{"status": status, "sample_error": sampleError, "diff_error": diffError} {
+				if value != nil {
+					fields[key], _ = json.Marshal(*value)
+				}
+			}
+			if revision == nil {
+				fields["revision_unavailable"] = json.RawMessage("true")
+			}
+			_ = json.Unmarshal(fields["generation"], &v.Task.Generation)
+			if v.Run != nil {
+				v.Run.Task.Generation = v.Task.Generation
+			}
+			v.Detail, e = json.Marshal(fields)
+			if e != nil {
+				return e
+			}
+			if sampleError != nil {
+				v.State = ports.ObservationUnavailable
+			}
+			if complete && sampleError == nil {
 				v.State = ports.ObservationWitnessed
 			}
 			sample = &v
@@ -62,7 +92,7 @@ func (s *Local) ReadWatchdog(ctx context.Context, id ports.TaskID) (sample *port
 			}
 			a.Detail = record.Document(doc)
 			return a, e
-		}, `SELECT a.id,a.run_id,a.code,a.state,a.evidence_json,a.last_seen,n.id,COALESCE(n.state,a.notification_state),a.first_seen,a.resolved_at,COALESCE(n.error,a.notification_error) FROM watchdog_alerts a
+		}, `SELECT a.id,a.run_id,a.code,a.state,a.evidence_json,a.last_seen,n.id,COALESCE(n.state,a.notification_state),a.first_seen,a.resolved_at,CASE WHEN n.id IS NULL THEN a.notification_error ELSE n.error END FROM watchdog_alerts a
 			LEFT JOIN notifications n ON n.task_id=a.task_id AND n.kind='watchdog' AND n.dedupe_key='watchdog:'||a.id
 			WHERE a.task_id=? ORDER BY a.first_seen,a.id`, id)
 		return e
@@ -86,24 +116,36 @@ func (s *Local) SaveWatchdog(ctx context.Context, v ports.WatchdogSample, alerts
 		if v.Run != nil {
 			run = &v.Run.RunID
 		}
-		if !record.Equal(run, t.active) {
+		generation, e := watchdogGeneration(ctx, tx, t)
+		if e != nil {
+			return e
+		}
+		if !record.Equal(run, t.active) || !record.Equal(generation, v.Task.Generation) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		var at any
 		if v.ActivityAt != nil {
 			at = record.Unix(*v.ActivityAt)
 		}
-		result, e := tx.ExecContext(ctx, `INSERT INTO watchdog_state(task_id,revision,run_id,status,sampled_at,evidence_complete,last_progress_at,metrics_json)
-			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,run_id=excluded.run_id,status=excluded.status,
-			sampled_at=excluded.sampled_at,evidence_complete=excluded.evidence_complete,last_progress_at=excluded.last_progress_at,metrics_json=excluded.metrics_json
+		detail, sampleError, diffError, e := watchdogMetrics(ctx, tx, t, v)
+		if e != nil {
+			return e
+		}
+		result, e := tx.ExecContext(ctx, `INSERT INTO watchdog_state(task_id,revision,run_id,status,sampled_at,evidence_complete,last_progress_at,metrics_json,sample_error,diff_error)
+			VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision,run_id=excluded.run_id,status=excluded.status,
+			sampled_at=excluded.sampled_at,evidence_complete=excluded.evidence_complete,last_progress_at=excluded.last_progress_at,metrics_json=excluded.metrics_json,
+			sample_error=excluded.sample_error,diff_error=excluded.diff_error
 			WHERE watchdog_state.sampled_at IS NULL OR watchdog_state.sampled_at<excluded.sampled_at`,
-			v.Task.ID, t.Revision, run, t.Summary.State, record.Unix(v.At), v.State == ports.ObservationWitnessed, at, record.Value(v.Detail))
+			v.Task.ID, t.Revision, run, t.Summary.State, record.Unix(v.At), v.State == ports.ObservationWitnessed, at, record.Value(detail), sampleError, diffError)
 		if e != nil {
 			return e
 		}
 		n, e := result.RowsAffected()
-		if e != nil || n == 0 {
+		if e != nil {
 			return e
+		}
+		if n == 0 {
+			return record.Error(ports.ErrBindingChanged)
 		}
 		for _, a := range alerts {
 			if a.TaskID != v.Task.ID || a.ID == "" || !json.Valid(a.Detail) {
@@ -125,6 +167,90 @@ func (s *Local) SaveWatchdog(ctx context.Context, v ports.WatchdogSample, alerts
 	})
 }
 
+// The task creation timestamp lives in SQLite and is independent of observer
+// startup. A terminal task needs a witnessed settlement to freeze its wall time.
+func watchdogMetrics(ctx context.Context, tx *sql.Tx, t taskRow, v ports.WatchdogSample) (ports.JSONDocument, *string, *string, error) {
+	if len(v.Detail) == 0 {
+		return nil, nil, nil, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(v.Detail, &fields); err != nil {
+		return nil, nil, nil, record.Error(ports.ErrInvalidEvidence)
+	}
+	var prior *float64
+	if field, ok := fields["prior_sampled_at"]; ok {
+		if json.Unmarshal(field, &prior) != nil || prior == nil || *prior < 0 {
+			return nil, nil, nil, record.Error(ports.ErrInvalidEvidence)
+		}
+		var stored *float64
+		err := tx.QueryRowContext(ctx, `SELECT sampled_at FROM watchdog_state WHERE task_id=?`, v.Task.ID).Scan(&stored)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, nil, err
+		}
+		if stored == nil && *prior != 0 || stored != nil && (*prior == 0 || math.Abs(*stored-*prior) >= 0.000001) {
+			return nil, nil, nil, record.Error(ports.ErrBindingChanged)
+		}
+	}
+	var d struct {
+		Progress  string
+		Failed    bool
+		DiffError *string
+	}
+	_ = json.Unmarshal(fields["observer_progress"], &d.Progress)
+	_ = json.Unmarshal(fields["sample_unavailable"], &d.Failed)
+	_ = json.Unmarshal(fields["diff_error"], &d.DiffError)
+	if d.Failed {
+		code := "SAMPLE_UNAVAILABLE"
+		return v.Detail, &code, d.DiffError, nil
+	}
+	if d.Progress == "" {
+		return v.Detail, nil, d.DiffError, nil
+	}
+	var created float64
+	var settled *float64
+	err := tx.QueryRowContext(ctx, `SELECT created_at,
+		(SELECT settled_at FROM runs WHERE task_id=tasks.id ORDER BY rowid DESC LIMIT 1)
+		FROM tasks WHERE id=?`, v.Task.ID).Scan(&created, &settled)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	end := record.Unix(v.At)
+	fields["wall_seconds"] = json.RawMessage("null")
+	if t.Summary.State == "completed" || t.Summary.State == "stopped" {
+		if settled == nil {
+			end = 0
+		} else {
+			end = *settled
+		}
+	}
+	if created > 0 && end >= created && end <= record.Unix(v.At) {
+		fields["wall_seconds"], err = json.Marshal(end - created)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	raw, err := json.Marshal(fields)
+	return raw, nil, d.DiffError, err
+}
+
+// A local admitted child has a generation tied to its current spec and worktree.
+// Cluster placement and node generation are resolved by their own authority.
+func watchdogGeneration(ctx context.Context, tx *sql.Tx, t taskRow) (*ports.Generation, error) {
+	if t.Origin.Kind != "child_task" || t.Worktree == nil {
+		return nil, nil
+	}
+	var generation *ports.Generation
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.generation') FROM events
+		WHERE task_id=? AND kind='dependency_manifest' AND json_extract(detail_json,'$.version')=1
+		AND json_extract(detail_json,'$.producer')='parent_admission'
+		AND json_extract(detail_json,'$.spec_sha256')=? AND json_extract(detail_json,'$.worktree')=?
+		ORDER BY id DESC LIMIT 1`, t.Summary.Task.ID, t.Spec.Digest, t.Worktree.Path).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return generation, err
+}
+
 // WatchdogTarget reads the task revision and active run from one snapshot.
 func (s *Local) WatchdogTarget(ctx context.Context, id ports.TaskID) (row ports.TaskRecord, active *ports.RunRecord, err error) {
 	err = s.read(ctx, func(tx *sql.Tx) error {
@@ -132,6 +258,11 @@ func (s *Local) WatchdogTarget(ctx context.Context, id ports.TaskID) (row ports.
 		if err != nil {
 			return err
 		}
+		generation, err := watchdogGeneration(ctx, tx, t)
+		if err != nil {
+			return err
+		}
+		t.Summary.Task.Generation = generation
 		row = t.TaskRecord
 		if t.active != nil {
 			run, err := s.run(ctx, tx, t, *t.active)
