@@ -108,7 +108,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		}
 		repo := ports.RepoAlias(args["repo"].(string))
 		spec, _ := json.Marshal(args["spec"])
-		return g.Backend.Queries.Validate(ctx, caller, ports.SpecSource{RepoAlias: repo, RawSpec: spec})
+		receipt, err := g.Backend.Queries.Validate(ctx, caller, sourceFromArgs(repo, spec, args))
+		return receipt.Preview, err
 	case ports.OpSubmit:
 		if g.Backend.Commands == nil {
 			return nil, missing("TaskCommands")
@@ -116,7 +117,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		repo := ports.RepoAlias(args["repo"].(string))
 		spec, _ := json.Marshal(args["spec"])
 		key := ports.RequestKey(args["request_id"].(string))
-		req := ports.SubmitRequest{SpecSource: ports.SpecSource{RepoAlias: repo, RawSpec: spec}, Key: &key}
+		req := ports.SubmitRequest{SpecSource: sourceFromArgs(repo, spec, args), Key: &key}
 		if caller.Origin == ports.OriginCLI {
 			if fg, ok := args["foreground"].(bool); ok {
 				req.Foreground = fg
@@ -196,6 +197,7 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.Backend.Queries.ArtifactRead(ctx, caller, ports.ArtifactReadRequest{
 			TaskID:     ports.TaskID(args["task_id"].(string)),
 			ArtifactID: ports.SHA256(aid),
+			Offset:     offsetFromArgs(args),
 		})
 	case ports.OpStop:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
@@ -249,7 +251,12 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		})
 	case ports.OpAccept:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
-			return c.Accept(ctx, caller, ports.AcceptRequest{Mutation: mutationFromArgs(args)})
+			req := ports.AcceptRequest{Mutation: mutationFromArgs(args)}
+			if product, ok := args["product_id"].(string); ok {
+				req.Binding = &ports.AcceptanceBinding{ProductID: ports.ProductID(product), RunID: ports.RunID(args["run_id"].(string)),
+					Generation: ports.Generation(args["generation"].(int64)), InputSHA256: ports.SHA256(args["input_sha256"].(string))}
+			}
+			return c.Accept(ctx, caller, req)
 		})
 	case ports.OpResolve:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
@@ -472,4 +479,18 @@ func (g *Gateway) queryInbox(ctx context.Context, caller ports.Caller, args map[
 		return nil, err
 	}
 	return g.presentInbox(page), nil
+}
+
+func offsetFromArgs(args map[string]any) int64 {
+	offset, _ := args["offset"].(int64)
+	return offset
+}
+
+func sourceFromArgs(repo ports.RepoAlias, raw ports.JSONDocument, args map[string]any) ports.SpecSource {
+	source := ports.SpecSource{RepoAlias: repo, RawSpec: raw}
+	if node, ok := args["node"].(string); ok {
+		id := ports.NodeID(node)
+		source.Node = &id
+	}
+	return source
 }

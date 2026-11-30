@@ -171,3 +171,33 @@ func (r *Requests) FinishRequest(ctx context.Context, i ports.RequestIntent, res
 	}
 	return
 }
+
+// CompletedNodeControl observes the original host receipt without reopening a
+// command. The command ID comes from the node journal's fenced reconciliation.
+func (r *Requests) CompletedNodeControl(ctx context.Context, op ports.Operation, id ports.CommandID, task ports.TaskID) (doc ports.JSONDocument, err error) {
+	err = r.read(ctx, func(tx *sql.Tx) error {
+		var operation ports.Operation
+		var taskID *ports.TaskID
+		var state string
+		var raw *string
+		err := tx.QueryRowContext(ctx, `SELECT operation,task_id,state,result_json FROM requests WHERE principal='@node-control' AND key_hash=?`, record.Digest([]byte(id))).Scan(&operation, &taskID, &state, &raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if operation != op || taskID == nil || *taskID != task {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		if state == "unresolved" {
+			return nil
+		}
+		if state != "complete" || raw == nil {
+			return record.Error(ports.ErrStateCorrupt)
+		}
+		doc = record.Document(*raw)
+		return nil
+	})
+	return
+}

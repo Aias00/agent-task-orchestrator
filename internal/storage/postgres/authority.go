@@ -256,7 +256,7 @@ func capacity(ctx context.Context, tx pgx.Tx, node ports.NodeID) (out capacityRo
 	if len(out.capabilities) != 0 && json.Unmarshal(out.capabilities, &doc) != nil {
 		return out, record.Error(ports.ErrStateCorrupt)
 	}
-	if doc.Protocol != 0 && doc.Protocol != nodeProtocol {
+	if doc.Protocol != nodeProtocol {
 		return out, record.Error(ports.ErrUnsupportedVersion)
 	}
 	if doc.Ready != nil && !*doc.Ready {

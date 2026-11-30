@@ -3,27 +3,43 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/cli"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 )
 
-func main() {
+func main() { os.Exit(run()) }
+
+func run() int {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	if code, handled := cli.RunStandalone(ctx, cli.Options{}, os.Args[1:]); handled {
+		return code
+	}
 	services, err := host.Bootstrap(ctx)
 	if err != nil {
-		os.Exit(1)
+		result := envelope.FromError(err)
+		var out io.Writer = os.Stdout
+		if isMCP(os.Args[1:]) || len(os.Args) > 1 && os.Args[1] == runtime.ExecutorArgument {
+			out = os.Stderr
+		}
+		_ = json.NewEncoder(out).Encode(result)
+		return envelope.ExitCode(result.Error.Code)
 	}
+	defer services.Close()
 	if handled, err := host.ServeInternalExecutor(ctx, os.Args[1:], services); handled {
 		if err != nil {
-			os.Exit(1)
+			return envelope.ExitCode(envelope.FromError(err).Error.Code)
 		}
-		os.Exit(0)
+		return 0
 	}
 
 	opts := cli.Options{
@@ -31,7 +47,7 @@ func main() {
 		Host:    services,
 		MCPMode: isMCP(os.Args[1:]),
 	}
-	os.Exit(cli.Run(ctx, opts, os.Args[1:]))
+	return cli.Run(ctx, opts, os.Args[1:])
 }
 
 func isMCP(argv []string) bool {

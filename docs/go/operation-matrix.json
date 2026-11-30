@@ -22,9 +22,13 @@
       "permission": "maintain; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "runtime identity, drain, pending runs/commands"
+      "binding": "runtime identity, drain, pending runs/commands",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "runtime_drain",
@@ -46,9 +50,14 @@
       "permission": "maintain; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "admission flag and request receipt"
+      "binding": "admission flag and request receipt",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "repositories",
@@ -69,9 +78,13 @@
       "permission": "read; configured principal",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "principal repo aliases or per-node grants"
+      "binding": "principal repo aliases or per-node grants",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "validate",
@@ -93,9 +106,13 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "standalone, parent freeze preview; cluster fixed commit"
+      "binding": "standalone, parent freeze preview; cluster fixed commit",
+      "go_source": [
+        "internal/application/admission.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "submit",
@@ -117,9 +134,13 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "standalone/parent placement, request intent, independent dispatch"
+      "binding": "standalone/parent placement, request intent, independent dispatch",
+      "go_source": [
+        "internal/application/admission.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "list",
@@ -141,9 +162,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "authorized standalone/parent/child inventory"
+      "binding": "authorized standalone/parent/child inventory",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "status",
@@ -165,9 +190,14 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "parent or child/final and optional check history; cluster command page"
+      "binding": "parent or child/final and optional check history; cluster command page",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ],
+      "remaining": "Typed node evidence is run-bound. Historical status fields and work-change compatibility still need a parity pass."
     },
     {
       "operation": "diff",
@@ -189,9 +219,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "standalone or selected/default final; bounded and redacted"
+      "binding": "standalone or selected/default final; bounded and redacted",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "reviews",
@@ -213,9 +247,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "legacy/panel/cross-review evidence, per-section paging"
+      "binding": "legacy/panel/cross-review evidence, per-section paging",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "trace",
@@ -237,9 +275,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "latest 200 by default or task-scoped ID lower bound and next_cursor"
+      "binding": "latest 200 by default or task-scoped ID lower bound and next_cursor",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "stop",
@@ -261,9 +303,14 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "standalone STOP or parent propagation; no child STOP"
+      "binding": "standalone STOP or parent propagation; no child STOP",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "recover",
@@ -285,9 +332,14 @@
       "permission": "human; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "operator reconciles bound unknown; no resume"
+      "binding": "operator reconciles bound unknown; no resume",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "resume",
@@ -309,9 +361,14 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "standalone, parent or child; host ref retry only when pending"
+      "binding": "standalone, parent or child; host ref retry only when pending",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "input_add",
@@ -333,9 +390,14 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "append and request dedupe under authority; optional separate live delivery"
+      "binding": "append and request dedupe under authority; optional separate live delivery",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "input_list",
@@ -357,9 +419,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "ordered per-task input revision offset"
+      "binding": "ordered per-task input revision offset",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "receipts",
@@ -381,9 +447,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "parent-only consumer cursor; pull"
+      "binding": "parent-only consumer cursor; pull",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "receipt_ack",
@@ -405,9 +475,14 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "parent-owned cursor per principal and consumer"
+      "binding": "parent-owned cursor per principal and consumer",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "inbox",
@@ -429,9 +504,13 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "task-scoped remote, trusted CLI global or scoped"
+      "binding": "task-scoped remote, trusted CLI global or scoped",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "answer",
@@ -453,9 +532,14 @@
       "permission": "human; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "open/current question; parent requires child/final owner"
+      "binding": "open/current question; parent requires child/final owner",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "accept",
@@ -477,9 +561,14 @@
       "permission": "human; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "standalone or bound child/final human acceptance, with separate check/review gates"
+      "binding": "standalone or bound child/final human acceptance, with separate check/review gates",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "resolve",
@@ -501,9 +590,14 @@
       "permission": "control; configured principal; local CLI uses trusted OS operator",
       "effect": "mutation",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "child/final conflict only, authorized exact commit"
+      "binding": "child/final conflict only, authorized exact commit",
+      "go_source": [
+        "internal/application/control.go",
+        "internal/application/parent.go",
+        "internal/cluster/service.go"
+      ]
     },
     {
       "operation": "evidence",
@@ -525,9 +619,14 @@
       "permission": "read; configured principal; local CLI uses trusted OS operator",
       "effect": "read",
       "authority": "local, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "manifest/history/spec/execution/diff/reviews/trace/runtime/usage/incidents"
+      "binding": "manifest/history/spec/execution/diff/reviews/trace/runtime/usage/incidents",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ],
+      "remaining": "Task sections and parent runtime aggregation have Go paths. Cross-surface legacy DTO parity remains incomplete."
     },
     {
       "operation": "nodes",
@@ -548,9 +647,13 @@
       "permission": "read; configured principal",
       "effect": "read",
       "authority": "cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "cluster grants, own heartbeat/capacity/adapter witness"
+      "binding": "cluster grants, own heartbeat/capacity/adapter witness",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "artifact",
@@ -571,9 +674,13 @@
       "permission": "read; configured principal",
       "effect": "read_with_local_export",
       "authority": "cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "idle cluster standalone export; materializes cache under read scope"
+      "binding": "idle cluster standalone export; materializes cache under read scope",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "artifact_read",
@@ -594,9 +701,13 @@
       "permission": "read; configured principal",
       "effect": "read",
       "authority": "cluster",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "task-bound digest, offset, patch and chunk integrity"
+      "binding": "task-bound digest, offset, patch and chunk integrity",
+      "go_source": [
+        "internal/transport/host/local_queries.go",
+        "internal/cluster/queries.go"
+      ]
     },
     {
       "operation": "cli.serve",
@@ -612,8 +723,12 @@
       "permission": "trusted local OS operator",
       "effect": "run listener",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/listen.go",
+        "internal/transport/http/router.go"
+      ]
     },
     {
       "operation": "cli.mcp",
@@ -629,8 +744,11 @@
       "permission": "trusted local OS operator",
       "effect": "run stdio, explicit configured principal",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
     },
     {
       "operation": "cli.cluster.serve",
@@ -646,8 +764,12 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "run listener with PG readiness; optional TLS or UDS",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
     },
     {
       "operation": "cli.cluster.mcp",
@@ -663,8 +785,12 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "run stdio, configured principal and PG readiness",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
     },
     {
       "operation": "cli.cluster.init",
@@ -680,8 +806,12 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "explicit schema/bootstrap",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
     },
     {
       "operation": "cli.cluster.migrate",
@@ -697,8 +827,13 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "explicit confirmed PG migration",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "partial",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ],
+      "remaining": "Explicit forward PG migration. PG downgrade path is absent."
     },
     {
       "operation": "cli.cluster.configure",
@@ -714,8 +849,12 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "confirmed policy CAS",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
     },
     {
       "operation": "cli.cluster.scheduler",
@@ -731,8 +870,12 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "lease owner loop",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/cluster.go",
+        "internal/transport/cli/cluster_config.go"
+      ]
     },
     {
       "operation": "cli.node.serve",
@@ -748,8 +891,13 @@
       "permission": "explicit operator configuration and relevant authority",
       "effect": "exclusive dedicated node and heartbeat",
       "authority": "cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "partial",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/node.go",
+        "internal/transport/host/node.go"
+      ],
+      "remaining": "Typed v2 and optional v1 standalone routes. Full v1 workflow compatibility is absent."
     },
     {
       "operation": "cli.guest-test",
@@ -765,8 +913,11 @@
       "permission": "trusted local OS operator",
       "effect": "authorized VM/SSH invocation",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/system.go"
+      ]
     },
     {
       "operation": "cli.project.recheck",
@@ -782,8 +933,13 @@
       "permission": "trusted local OS operator",
       "effect": "standalone frozen checks and optional reviewer; checks-only explicit",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
     },
     {
       "operation": "cli.project.cleanup",
@@ -799,8 +955,13 @@
       "permission": "trusted local OS operator",
       "effect": "confirmed idle verified cleanup including original Git effects",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
     },
     {
       "operation": "cli.agent.doctor",
@@ -816,8 +977,12 @@
       "permission": "trusted local OS operator",
       "effect": "diag; explicit version/probe and explicit live DSH provider probe",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/executor.go",
+        "internal/provider/doctor.go"
+      ]
     },
     {
       "operation": "cli.agent.binding",
@@ -833,8 +998,13 @@
       "permission": "trusted local OS operator",
       "effect": "read effective origin/worker/reviewer",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
     },
     {
       "operation": "cli.agent.reviewer",
@@ -850,8 +1020,13 @@
       "permission": "trusted local OS operator",
       "effect": "trusted local CAS, existing panel member only",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
     },
     {
       "operation": "cli.agent.ask",
@@ -867,8 +1042,13 @@
       "permission": "trusted local OS operator",
       "effect": "durable open question, event and notification",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/local_control.go",
+        "internal/application/control.go",
+        "internal/application/cleanup.go"
+      ]
     },
     {
       "operation": "cli.system.status",
@@ -884,8 +1064,11 @@
       "permission": "trusted local OS operator",
       "effect": "read Observer/runtime/outbox summary",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/system.go"
+      ]
     },
     {
       "operation": "cli.system.notification-policy",
@@ -901,8 +1084,12 @@
       "permission": "trusted local OS operator",
       "effect": "read enabled/mute rule",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/observer.go",
+        "internal/transport/cli/cli.go"
+      ]
     },
     {
       "operation": "cli.system.notification-schema",
@@ -918,8 +1105,12 @@
       "permission": "trusted local OS operator",
       "effect": "explicit upgrade/rollback with drain",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/maintenance.go",
+        "internal/storage/sqlite/schema.go"
+      ]
     },
     {
       "operation": "cli.system.observer-start",
@@ -935,8 +1126,12 @@
       "permission": "trusted local OS operator",
       "effect": "launch Observer if unavailable",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/observer.go",
+        "internal/transport/cli/cli.go"
+      ]
     },
     {
       "operation": "cli.system.observer-stop",
@@ -952,8 +1147,12 @@
       "permission": "trusted local OS operator",
       "effect": "identity-safe Observer stop",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/host/observer.go",
+        "internal/transport/cli/cli.go"
+      ]
     },
     {
       "operation": "cli.--version",
@@ -969,8 +1168,12 @@
       "permission": "trusted local OS operator",
       "effect": "report binary version",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "cmd/ato/main.go",
+        "internal/transport/cli/cli.go"
+      ]
     },
     {
       "operation": "cli.--help",
@@ -986,8 +1189,12 @@
       "permission": "trusted local OS operator",
       "effect": "root and per-command help",
       "authority": "local",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "cmd/ato/main.go",
+        "internal/transport/cli/cli.go"
+      ]
     },
     {
       "operation": "health",
@@ -1002,8 +1209,12 @@
       "permission": "authenticated principal; local liveness or cluster DB/schema/policy readiness",
       "effect": "discovery or dispatch",
       "authority": "local, cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/listen.go",
+        "internal/transport/http/router.go"
+      ]
     },
     {
       "operation": "openapi",
@@ -1018,8 +1229,12 @@
       "permission": "authenticated principal; role-filtered operation catalogue",
       "effect": "discovery or dispatch",
       "authority": "local, cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/cli/listen.go",
+        "internal/transport/http/router.go"
+      ]
     },
     {
       "operation": "mcp.http",
@@ -1034,8 +1249,11 @@
       "permission": "Bearer + Host/Origin; stateless JSON with per-principal server",
       "effect": "discovery or dispatch",
       "authority": "local, cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
     },
     {
       "operation": "mcp.initialize",
@@ -1050,8 +1268,11 @@
       "permission": "authenticated transport principal; SDK negotiation",
       "effect": "discovery or dispatch",
       "authority": "local, cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
     },
     {
       "operation": "mcp.tools_list",
@@ -1066,8 +1287,11 @@
       "permission": "authenticated principal; discovery filtered by scope",
       "effect": "discovery or dispatch",
       "authority": "local, cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
     },
     {
       "operation": "mcp.tools_call",
@@ -1082,8 +1306,11 @@
       "permission": "current operation, repo/task/placement policy on every call",
       "effect": "discovery or dispatch",
       "authority": "local, cluster",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/transport/mcpbridge/mcp.go"
+      ]
     },
     {
       "operation": "node.health",
@@ -1101,9 +1328,16 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "read active pinned instance, schema, heartbeat and capabilities"
+      "binding": "read active pinned instance, schema, heartbeat and capabilities",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and v1 adapter present. Mixed Python/Go authority and legacy DTO parity remain incomplete."
     },
     {
       "operation": "node.validate",
@@ -1121,9 +1355,16 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "read pinned repository; freeze without launch"
+      "binding": "read pinned repository; freeze without launch",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and v1 adapter present. Mixed Python/Go authority and legacy DTO parity remain incomplete."
     },
     {
       "operation": "node.apply",
@@ -1141,9 +1382,16 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "task epoch/owner, PG command digest/version, actor grant and journal before effect"
+      "binding": "task epoch/owner, PG command digest/version, actor grant and journal before effect",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and v1 adapter present. Mixed Python/Go authority and legacy DTO parity remain incomplete."
     },
     {
       "operation": "node.reconcile",
@@ -1161,9 +1409,16 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced observation, input grant/revoke and pending CAS; no blind replay"
+      "binding": "fenced observation, input grant/revoke and pending CAS; no blind replay",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and v1 adapter present. Mixed Python/Go authority and legacy DTO parity remain incomplete."
     },
     {
       "operation": "node.evidence",
@@ -1181,9 +1436,16 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "pinned placement; protected read and bounded artifact export"
+      "binding": "pinned placement; protected read and bounded artifact export",
+      "go_source": [
+        "internal/cluster/node_task.go",
+        "internal/cluster/rpc.go",
+        "internal/transport/node/node.go",
+        "internal/transport/node/legacy.go"
+      ],
+      "remaining": "Typed v2 and v1 adapter present. Mixed Python/Go authority and legacy DTO parity remain incomplete."
     },
     {
       "operation": "node.workflow_validate",
@@ -1201,9 +1463,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "freeze repo under node binding without launch"
+      "binding": "freeze repo under node binding without launch",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_query",
@@ -1221,9 +1488,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "frozen member placement; report absent before manifest"
+      "binding": "frozen member placement; report absent before manifest",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_evidence",
@@ -1241,9 +1513,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "frozen member placement and evidence role"
+      "binding": "frozen member placement and evidence role",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_submit",
@@ -1261,9 +1538,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "owner/fence/epoch, slot, manifest/dependencies, current capability"
+      "binding": "owner/fence/epoch, slot, manifest/dependencies, current capability",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_resume",
@@ -1281,9 +1563,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "owner/fence/epoch, slot, generation and exact manifest"
+      "binding": "owner/fence/epoch, slot, generation and exact manifest",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_stop",
@@ -1301,9 +1588,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced parent propagation and local STOP"
+      "binding": "fenced parent propagation and local STOP",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_sync_input",
@@ -1321,9 +1613,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced current run/generation and authoritative prefix"
+      "binding": "fenced current run/generation and authoritative prefix",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_answer",
@@ -1341,9 +1638,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced PG executing command, human grant and current question"
+      "binding": "fenced PG executing command, human grant and current question",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_recover",
@@ -1361,9 +1663,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced PG executing command and human reconciliation binding"
+      "binding": "fenced PG executing command and human reconciliation binding",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_integrate",
@@ -1381,9 +1688,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced integration placement, slot, exact authorized bundles"
+      "binding": "fenced integration placement, slot, exact authorized bundles",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_resolve",
@@ -1401,9 +1713,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced PG controller command and exact conflict binding"
+      "binding": "fenced PG controller command and exact conflict binding",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_artifact",
@@ -1421,9 +1738,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fenced verified product and current input coverage"
+      "binding": "fenced verified product and current input coverage",
+      "go_source": [
+        "internal/cluster/node_parent.go",
+        "internal/cluster/rpc.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_bundle_read",
@@ -1441,9 +1763,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "frozen source site and authorized exact bundle"
+      "binding": "frozen source site and authorized exact bundle",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_bundle_receive",
@@ -1461,9 +1788,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fence, destination slot, ordered bounded chunks and digest"
+      "binding": "fence, destination slot, ordered bounded chunks and digest",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_bundle_publish",
@@ -1481,9 +1813,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "fenced observation/effect",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "fence, destination slot and full object/ref witness"
+      "binding": "fence, destination slot and full object/ref witness",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "node.workflow_bundle_status",
@@ -1501,9 +1838,14 @@
       "permission": "node Bearer + Host/Origin, wire/cluster/node, PG pinned mapping",
       "effect": "read",
       "authority": "node, cluster",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "frozen destination/source and exact bundle"
+      "binding": "frozen destination/source and exact bundle",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go"
+      ],
+      "remaining": "Typed v2 implementation. The optional v1 route does not translate Python workflow payloads."
     },
     {
       "operation": "request.lookup_begin_finish",
@@ -1518,9 +1860,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "local request namespace, intent, response-loss replay"
+      "binding": "local request namespace, intent, response-loss replay",
+      "go_source": [
+        "internal/storage/sqlite/request.go",
+        "internal/application/journal.go"
+      ]
     },
     {
       "operation": "runtime.prepare_claim",
@@ -1535,9 +1881,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "task revision, run STOP and PID/birth ownership"
+      "binding": "task revision, run STOP and PID/birth ownership",
+      "go_source": [
+        "internal/storage/sqlite/runs.go",
+        "internal/runtime/launch.go",
+        "internal/transport/host/executor.go"
+      ]
     },
     {
       "operation": "runtime.launch",
@@ -1552,9 +1903,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "persist first; reconcile PID writeback crash window"
+      "binding": "persist first; reconcile PID writeback crash window",
+      "go_source": [
+        "internal/storage/sqlite/runs.go",
+        "internal/runtime/launch.go",
+        "internal/transport/host/executor.go"
+      ]
     },
     {
       "operation": "runtime.run",
@@ -1569,9 +1925,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "independent executor context; owned phases"
+      "binding": "independent executor context; owned phases",
+      "go_source": [
+        "internal/runtime/executor.go",
+        "internal/runtime/worker.go"
+      ]
     },
     {
       "operation": "runtime.dispatch",
@@ -1586,9 +1946,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "worker open/resolved; original attempt and no blind replay"
+      "binding": "worker open/resolved; original attempt and no blind replay",
+      "go_source": [
+        "internal/runtime/executor.go",
+        "internal/runtime/worker.go"
+      ]
     },
     {
       "operation": "runtime.input_freeze_offer",
@@ -1603,9 +1967,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "revision zero, complete prefix, no fake ACK"
+      "binding": "revision zero, complete prefix, no fake ACK",
+      "go_source": [
+        "internal/runtime/material.go",
+        "internal/runtime/evidence.go",
+        "internal/runtime/dependency.go"
+      ]
     },
     {
       "operation": "runtime.live_grant",
@@ -1620,9 +1989,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "run, task, authority, revoke and pending input"
+      "binding": "run, task, authority, revoke and pending input",
+      "go_source": [
+        "internal/runtime/native.go",
+        "internal/provider/live_input.go",
+        "internal/transport/host/runtime_host.go"
+      ]
     },
     {
       "operation": "runtime.live_deliver",
@@ -1637,9 +2011,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "thread/turn, revision, once per durable intent"
+      "binding": "thread/turn, revision, once per durable intent",
+      "go_source": [
+        "internal/runtime/native.go",
+        "internal/provider/live_input.go",
+        "internal/transport/host/runtime_host.go"
+      ]
     },
     {
       "operation": "runtime.handoff",
@@ -1654,9 +2033,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "initial not applicable; prior run/attempt references"
+      "binding": "initial not applicable; prior run/attempt references",
+      "go_source": [
+        "internal/runtime/material.go",
+        "internal/runtime/evidence.go",
+        "internal/runtime/dependency.go"
+      ]
     },
     {
       "operation": "runtime.usage",
@@ -1671,9 +2055,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "bounded typed usage with safe source and scope"
+      "binding": "bounded typed usage with safe source and scope",
+      "go_source": [
+        "internal/storage/sqlite/live.go",
+        "internal/storage/sqlite/runtime_evidence.go"
+      ]
     },
     {
       "operation": "runtime.stop_settle",
@@ -1688,9 +2076,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "STOP and cleanup proof distinct"
+      "binding": "STOP and cleanup proof distinct",
+      "go_source": [
+        "internal/runtime/stop.go",
+        "internal/storage/sqlite/control.go"
+      ]
     },
     {
       "operation": "runtime.settle",
@@ -1705,9 +2097,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "run/product/current input/STOP and outbox"
+      "binding": "run/product/current input/STOP and outbox",
+      "go_source": [
+        "internal/storage/sqlite/runs.go",
+        "internal/runtime/launch.go",
+        "internal/transport/host/executor.go"
+      ]
     },
     {
       "operation": "verification.checks",
@@ -1722,9 +2119,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "frozen argv, independent host and product checks"
+      "binding": "frozen argv, independent host and product checks",
+      "go_source": [
+        "internal/verification/checks.go",
+        "internal/runtime/checks.go"
+      ]
     },
     {
       "operation": "verification.review",
@@ -1739,9 +2140,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "frozen reviewer with tripwire, run/product/config"
+      "binding": "frozen reviewer with tripwire, run/product/config",
+      "go_source": [
+        "internal/runtime/review.go",
+        "internal/verification/reviews.go",
+        "internal/storage/sqlite/check_sources.go"
+      ]
     },
     {
       "operation": "verification.panel",
@@ -1756,9 +2162,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "member ownership and initial/response receipts"
+      "binding": "member ownership and initial/response receipts",
+      "go_source": [
+        "internal/runtime/review.go",
+        "internal/verification/reviews.go",
+        "internal/storage/sqlite/check_sources.go"
+      ]
     },
     {
       "operation": "verification.acp",
@@ -1773,9 +2184,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "durable launch/dispatch/ACK/receipt/cleanup"
+      "binding": "durable launch/dispatch/ACK/receipt/cleanup",
+      "go_source": [
+        "internal/provider/acpx.go",
+        "internal/runtime/review.go"
+      ]
     },
     {
       "operation": "verification.applicability",
@@ -1790,9 +2205,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "read",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "UP-07A read-only explanation"
+      "binding": "UP-07A read-only explanation",
+      "go_source": [
+        "internal/verification/checks.go",
+        "internal/runtime/checks.go"
+      ]
     },
     {
       "operation": "verification.approval",
@@ -1807,9 +2226,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "current review configuration, run and product"
+      "binding": "current review configuration, run and product",
+      "go_source": [
+        "internal/runtime/review.go",
+        "internal/verification/reviews.go",
+        "internal/storage/sqlite/check_sources.go"
+      ]
     },
     {
       "operation": "git.worktree",
@@ -1824,9 +2248,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "isolated branch, base and safe cleanup"
+      "binding": "isolated branch, base and safe cleanup",
+      "go_source": [
+        "internal/gitops/worktree.go",
+        "internal/gitops/product.go",
+        "internal/gitops/publication.go"
+      ]
     },
     {
       "operation": "git.product",
@@ -1841,9 +2270,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "snapshot modes, Gitlinks, symlink bytes and raw names"
+      "binding": "snapshot modes, Gitlinks, symlink bytes and raw names",
+      "go_source": [
+        "internal/gitops/worktree.go",
+        "internal/gitops/product.go",
+        "internal/gitops/publication.go"
+      ]
     },
     {
       "operation": "git.publish",
@@ -1858,9 +2292,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "durable candidate and ref CAS under authority"
+      "binding": "durable candidate and ref CAS under authority",
+      "go_source": [
+        "internal/gitops/worktree.go",
+        "internal/gitops/product.go",
+        "internal/gitops/publication.go"
+      ]
     },
     {
       "operation": "platform.process",
@@ -1875,9 +2314,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "PID/birth with group witness and unknown on loss"
+      "binding": "PID/birth with group witness and unknown on loss",
+      "go_source": [
+        "internal/platform/process.go",
+        "internal/platform/process_linux.go",
+        "internal/platform/process_darwin.go"
+      ]
     },
     {
       "operation": "platform.sandbox",
@@ -1892,9 +2336,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "role/mode/network/mounts and native runner"
+      "binding": "role/mode/network/mounts and native runner",
+      "go_source": [
+        "internal/platform/sandbox.go",
+        "internal/platform/sandbox_bwrap.go"
+      ]
     },
     {
       "operation": "parent.advance",
@@ -1909,9 +2357,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "single owner/DAG, generation, dependency freshness"
+      "binding": "single owner/DAG, generation, dependency freshness",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
     },
     {
       "operation": "parent.launch",
@@ -1926,9 +2379,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "immutable identities and independently owned child/final runs"
+      "binding": "immutable identities and independently owned child/final runs",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
     },
     {
       "operation": "parent.integrate",
@@ -1943,9 +2401,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "manifest, ordered dependency products and final"
+      "binding": "manifest, ordered dependency products and final",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
     },
     {
       "operation": "parent.receipt_capture",
@@ -1960,9 +2423,14 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "append receipt inside DAG save"
+      "binding": "append receipt inside DAG save",
+      "go_source": [
+        "internal/parent/engine.go",
+        "internal/parent/local.go",
+        "internal/storage/sqlite/child_manifest.go"
+      ]
     },
     {
       "operation": "cluster.admit",
@@ -1977,9 +2445,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "request and enqueue, capacity and desired state"
+      "binding": "request and enqueue, capacity and desired state",
+      "go_source": [
+        "internal/storage/postgres/authority.go",
+        "internal/cluster/scheduler.go"
+      ]
     },
     {
       "operation": "cluster.lease",
@@ -1994,9 +2466,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "DB time, task owner/epoch; no capacity release on timeout"
+      "binding": "DB time, task owner/epoch; no capacity release on timeout",
+      "go_source": [
+        "internal/storage/postgres/authority.go",
+        "internal/cluster/scheduler.go"
+      ]
     },
     {
       "operation": "cluster.parent_slot",
@@ -2011,9 +2487,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "node capacity, per-parent generation/placement; preserve unknown"
+      "binding": "node capacity, per-parent generation/placement; preserve unknown",
+      "go_source": [
+        "internal/storage/postgres/parent.go",
+        "internal/cluster/parent_scheduler.go"
+      ]
     },
     {
       "operation": "cluster.node_journal",
@@ -2028,9 +2508,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "node instance, task lock, stable command intent/receipt"
+      "binding": "node instance, task lock, stable command intent/receipt",
+      "go_source": [
+        "internal/storage/sqlite/node.go",
+        "internal/cluster/node_task.go"
+      ]
     },
     {
       "operation": "cluster.publication",
@@ -2045,9 +2529,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "PG input publication reservation and current lease/ref"
+      "binding": "PG input publication reservation and current lease/ref",
+      "go_source": [
+        "internal/storage/postgres/control.go",
+        "internal/cluster/local_runtime.go"
+      ]
     },
     {
       "operation": "cluster.heartbeat",
@@ -2062,9 +2550,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "pinned node instance, separate declaration/diagnostics/witness"
+      "binding": "pinned node instance, separate declaration/diagnostics/witness",
+      "go_source": [
+        "internal/storage/postgres/heartbeat.go",
+        "internal/cluster/wiring.go"
+      ]
     },
     {
       "operation": "cluster.bundle",
@@ -2079,9 +2571,13 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "cluster, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "bound export/cache/chunk/publish; verify object ownership"
+      "binding": "bound export/cache/chunk/publish; verify object ownership",
+      "go_source": [
+        "internal/cluster/node_bundle.go",
+        "internal/cluster/bundle_git.go"
+      ]
     },
     {
       "operation": "observer.watchdog",
@@ -2096,9 +2592,15 @@
       "permission": "runtime role and current scoped authority",
       "effect": "internal transition or bounded observation",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "partial",
       "validation": "not_run",
-      "binding": "sample/reduce only; quit never STOPs executor"
+      "binding": "sample/reduce only; quit never STOPs executor",
+      "go_source": [
+        "internal/observer/sample.go",
+        "internal/storage/sqlite/observer.go",
+        "internal/presentation/watchdog.go"
+      ],
+      "remaining": "Sampling, CAS and delivery gate wired. Full legacy public metrics compatibility is incomplete."
     },
     {
       "operation": "outbox.completion",
@@ -2117,8 +2619,12 @@
       "permission": "local Observer owner, claim/attempt and target/origin binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
       "authority": "local, node",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
     },
     {
       "operation": "outbox.failure",
@@ -2137,8 +2643,12 @@
       "permission": "local Observer owner, claim/attempt and target/origin binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
       "authority": "local, node",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
     },
     {
       "operation": "outbox.question",
@@ -2157,8 +2667,12 @@
       "permission": "local Observer owner, claim/attempt and target/origin binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
       "authority": "local, node",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
     },
     {
       "operation": "outbox.watchdog",
@@ -2177,8 +2691,12 @@
       "permission": "local Observer owner, claim/attempt and target/origin binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
       "authority": "local, node",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
     },
     {
       "operation": "outbox.parent_task_completion",
@@ -2197,8 +2715,12 @@
       "permission": "local Observer owner, claim/attempt and target/origin binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
       "authority": "local, node",
-      "implementation": "planned",
-      "validation": "not_run"
+      "implementation": "implemented",
+      "validation": "not_run",
+      "go_source": [
+        "internal/storage/sqlite/outbox.go",
+        "internal/observer/delivery.go"
+      ]
     },
     {
       "operation": "worker.codex.batch",
@@ -2214,9 +2736,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "isolated exec JSONL + result file; next run material"
+      "binding": "isolated exec JSONL + result file; next run material",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "worker.codex.app_server",
@@ -2232,9 +2758,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "stdio initialize/thread/turn, opt-in steer, interrupt, account/auth and usage"
+      "binding": "stdio initialize/thread/turn, opt-in steer, interrupt, account/auth and usage",
+      "go_source": [
+        "internal/provider/appserver.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "worker.claude",
@@ -2250,9 +2780,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "stream-json structured output, no live ATO steer"
+      "binding": "stream-json structured output, no live ATO steer",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "worker.cursor",
@@ -2268,9 +2802,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "stream-json, terminal/result validation and permission flags"
+      "binding": "stream-json, terminal/result validation and permission flags",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "worker.pi",
@@ -2286,9 +2824,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "JSON print stream with mandatory path guard"
+      "binding": "JSON print stream with mandatory path guard",
+      "go_source": [
+        "internal/provider/batch.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "worker.dsh",
@@ -2304,9 +2846,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "configured isolated launcher and provider; remote-only, no extra roots"
+      "binding": "configured isolated launcher and provider; remote-only, no extra roots",
+      "go_source": [
+        "internal/provider/dsh.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "reviewer.codex",
@@ -2322,9 +2868,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "read-only structured verdict and explicitly allowed session reuse"
+      "binding": "read-only structured verdict and explicitly allowed session reuse",
+      "go_source": [
+        "internal/provider/reviewer.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "reviewer.claude",
@@ -2340,9 +2890,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "read-only structured verdict and explicit session resume"
+      "binding": "read-only structured verdict and explicit session resume",
+      "go_source": [
+        "internal/provider/reviewer.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "reviewer.agy",
@@ -2358,9 +2912,13 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "read-only review, isolated AGY home and Codex child permissions"
+      "binding": "read-only review, isolated AGY home and Codex child permissions",
+      "go_source": [
+        "internal/provider/reviewer.go",
+        "internal/provider/provider.go"
+      ]
     },
     {
       "operation": "reviewer.codex_acpx",
@@ -2376,9 +2934,17 @@
       "permission": "frozen role/provider and host preflight/sandbox",
       "effect": "bounded streams, owned process",
       "authority": "local, node",
-      "implementation": "planned",
+      "implementation": "implemented",
       "validation": "not_run",
-      "binding": "bridge durable owner/dispatch/cleanup and review receipts"
+      "binding": "bridge durable owner/dispatch/cleanup and review receipts",
+      "go_source": [
+        "internal/provider/acpx.go",
+        "internal/runtime/review.go"
+      ]
     }
-  ]
+  ],
+  "implementation_status_meaning": {
+    "implemented": "Production Go source path located. This status records static wiring only.",
+    "partial": "A production path exists with the stated implementation or compatibility gap."
+  }
 }

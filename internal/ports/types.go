@@ -323,9 +323,17 @@ type InputPage struct {
 }
 
 type Page[T any] struct {
-	Items      []T
-	NextCursor *int64
-	HasMore    bool
+	Items       []T
+	NextCursor  *int64
+	HasMore     bool
+	InboxTask   *TaskID            `json:",omitempty"`
+	Unavailable []InboxUnavailable `json:",omitempty"`
+}
+
+type InboxUnavailable struct {
+	Task TaskID    `json:"task_id"`
+	Node NodeID    `json:"execution_node_id"`
+	Code ErrorCode `json:"error"`
 }
 
 type EventRef struct {

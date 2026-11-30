@@ -15,7 +15,41 @@ func publicationCandidate(run ports.RunBinding, wt ports.Worktree, saved ports.G
 	return c
 }
 
+type nodePublicationFence func(context.Context, ports.RunBinding, ports.InputSnapshot, func(context.Context) (ports.GitPublication, error)) (ports.GitPublication, error)
+
+// FinalizeNode runs the shared sealed-product path under the node's PG fence.
+func (e *Executor) FinalizeNode(ctx context.Context, t ports.TaskRecord, node ports.NodeBinding, fence nodePublicationFence) error {
+	if t.Origin.Kind != "cluster_host_git" || t.Worktree == nil || t.HostGit == nil || t.Product == nil || node.Instance == "" || fence == nil {
+		return invalid(ports.ErrHostFinalizationPending)
+	}
+	path, err := WorktreeLockPath(e.StateRoot, t.Summary.Task.ID)
+	if err != nil {
+		return err
+	}
+	lease, err := e.Locks.Acquire(ctx, path, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	run, err := e.Rows.Run(ctx, t.HostGit.Candidate.Run.RunID)
+	if err != nil {
+		return err
+	}
+	if run.Binding.Task.ID != t.Summary.Task.ID || run.State != ports.RunSettled || run.Child != nil {
+		return invalid(ports.ErrBindingChanged)
+	}
+	run.Binding.Task.Node = &node
+	wt := Worktree(*t.Worktree)
+	wt.Task = run.Binding.Task
+	r := execution{engine: e, task: t, binding: run.Binding, wt: wt}
+	return r.publishFenced(ctx, fence)
+}
+
 func (r *execution) publish(ctx context.Context) error {
+	return r.publishFenced(ctx, nil)
+}
+
+func (r *execution) publishFenced(ctx context.Context, fence nodePublicationFence) error {
 	tx, ok := r.engine.Publication.(ports.LocalPublicationTx)
 	if !ok {
 		return invalid(ports.ErrUnsupportedCapability)
@@ -62,7 +96,7 @@ func (r *execution) publish(ctx context.Context) error {
 	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: revision, ExpectedInputs: snap,
 		Stage:  []byte(`{"stage_id":"host_finalization","steps":[]}`),
 		Notify: terminalNotice(t, r.binding.RunID, ports.NoticeCompletion, "")}
-	_, err = tx.PublishAndFinish(call, c, outcome, func(ctx context.Context) (ports.GitPublication, error) {
+	effect := func(ctx context.Context) (ports.GitPublication, error) {
 		var pub ports.GitPublication
 		var err error
 		if open.State == ports.EffectPrepared {
@@ -80,6 +114,14 @@ func (r *execution) publish(ctx context.Context) error {
 			err = invalid(ports.ErrRequestUnresolved)
 		}
 		return pub, err
-	})
+	}
+	settle := func(ctx context.Context) (ports.GitPublication, error) {
+		return tx.PublishAndFinish(ctx, c, outcome, effect)
+	}
+	if fence != nil {
+		_, err = fence(call, r.binding, snap, settle)
+	} else {
+		_, err = settle(call)
+	}
 	return err
 }

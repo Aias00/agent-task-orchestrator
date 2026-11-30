@@ -1,10 +1,12 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
@@ -23,8 +25,8 @@ func (s *Local) ReadWatchdog(ctx context.Context, id ports.TaskID) (sample *port
 		var run *ports.RunID
 		var detail *string
 		var complete bool
-		e = tx.QueryRowContext(ctx, `SELECT run_id,sampled_at,last_progress_at,metrics_json,evidence_complete FROM watchdog_state WHERE task_id=?`, id).
-			Scan(&run, &at, &progress, &detail, &complete)
+		e = tx.QueryRowContext(ctx, `SELECT revision,run_id,sampled_at,last_progress_at,metrics_json,evidence_complete FROM watchdog_state WHERE task_id=?`, id).
+			Scan(&v.Revision, &run, &at, &progress, &detail, &complete)
 		if e == nil {
 			if run != nil {
 				v.Run = &ports.RunBinding{Task: t.Summary.Task, RunID: *run}
@@ -48,13 +50,19 @@ func (s *Local) ReadWatchdog(ctx context.Context, id ports.TaskID) (sample *port
 		}
 		alerts, e = readRows(ctx, tx, func(row scanner) (ports.WatchdogAlert, error) {
 			a := ports.WatchdogAlert{TaskID: id}
-			var at float64
+			var at, first float64
+			var resolved *float64
 			var doc string
-			e := row.Scan(&a.ID, &a.RunID, &a.Kind, &a.State, &doc, &at, &a.NoticeID)
+			e := row.Scan(&a.ID, &a.RunID, &a.Kind, &a.State, &doc, &at, &a.NoticeID, &a.NotificationState, &first, &resolved, &a.NotificationError)
 			a.LastSeenAt = record.Time(at)
+			a.FirstSeenAt = record.Time(first)
+			if resolved != nil {
+				v := record.Time(*resolved)
+				a.ResolvedAt = &v
+			}
 			a.Detail = record.Document(doc)
 			return a, e
-		}, `SELECT a.id,a.run_id,a.code,a.state,a.evidence_json,a.last_seen,n.id FROM watchdog_alerts a
+		}, `SELECT a.id,a.run_id,a.code,a.state,a.evidence_json,a.last_seen,n.id,COALESCE(n.state,a.notification_state),a.first_seen,a.resolved_at,COALESCE(n.error,a.notification_error) FROM watchdog_alerts a
 			LEFT JOIN notifications n ON n.task_id=a.task_id AND n.kind='watchdog' AND n.dedupe_key='watchdog:'||a.id
 			WHERE a.task_id=? ORDER BY a.first_seen,a.id`, id)
 		return e
@@ -71,7 +79,7 @@ func (s *Local) SaveWatchdog(ctx context.Context, v ports.WatchdogSample, alerts
 		if e != nil {
 			return e
 		}
-		if !taskBindingMatches(t.Summary.Task, v.Task) {
+		if t.Revision != v.Revision || !taskBindingMatches(t.Summary.Task, v.Task) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		var run *ports.RunID
@@ -115,4 +123,54 @@ func (s *Local) SaveWatchdog(ctx context.Context, v ports.WatchdogSample, alerts
 		}
 		return nil
 	})
+}
+
+// WatchdogTarget reads the task revision and active run from one snapshot.
+func (s *Local) WatchdogTarget(ctx context.Context, id ports.TaskID) (row ports.TaskRecord, active *ports.RunRecord, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		row = t.TaskRecord
+		if t.active != nil {
+			run, err := s.run(ctx, tx, t, *t.active)
+			if err != nil {
+				return err
+			}
+			active = &run
+		}
+		return nil
+	})
+	return
+}
+
+// WatchdogACPProcesses exposes only the active ACP bridge and peer identities.
+func (s *Local) WatchdogACPProcesses(ctx context.Context, task ports.TaskID, run ports.RunID) (bridge *ports.ProcessIdentity, peers []ports.ProcessIdentity, err error) {
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		var raw string
+		e := tx.QueryRowContext(ctx, `SELECT launch_json FROM acpx_reviews WHERE task_id=? AND run_id=? AND bridge_closed=0 AND launch_json IS NOT NULL ORDER BY rowid DESC LIMIT 1`, task, run).Scan(&raw)
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		launch, e := record.Decode[acpLaunch](raw)
+		if e != nil {
+			return e
+		}
+		if launch.PID < 1 || launch.PGID != launch.PID || launch.Birth == "" {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		bridge = &ports.ProcessIdentity{PID: launch.PID, Birth: launch.Birth}
+		for pid, birth := range launch.Witnesses {
+			if pid > 0 && pid != launch.PID && birth != "" {
+				peers = append(peers, ports.ProcessIdentity{PID: pid, Birth: birth})
+			}
+		}
+		slices.SortFunc(peers, func(a, b ports.ProcessIdentity) int { return cmp.Compare(a.PID, b.PID) })
+		return nil
+	})
+	return
 }

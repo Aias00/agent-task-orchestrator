@@ -9,6 +9,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
@@ -119,21 +120,25 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		out.Execution.At = t.ObservedAt
 		out.Execution.Source = "cluster_snapshot"
 		out.Document = publicDocument(out.Document)
-		snapshot := record.Get[record.Object](record.Get[record.Object](record.Object{"task": out.Document}, "task"), "execution")
+		document := record.Get[record.Object](record.Object{"task": out.Document}, "task")
+		snapshot := record.Get[record.Object](document, "execution")
 		run := record.Get[*ports.RunID](snapshot, "run_id")
 		out.Criteria = unavailableCriteria(t.Spec, "source_unavailable")
-		if run != nil || q.CheckHistory {
-			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
+		if t.Placement.Node.Instance != "" && (run != nil || q.CheckHistory) {
+			backend := RemoteBackend{Timeout: s.RPCTimeout}
+			call, cancel, callErr := backend.callContext(ctx, ports.ChildExecution{})
+			if callErr != nil {
+				return out, nil
+			}
+			request := bindEvidence(ports.NodeEvidenceRequest{TaskID: b.ID, Operation: ports.OpStatus, Status: &q})
+			r, err := s.NodesRPC.Evidence(call, t.Placement.Node, request)
+			cancel()
 			if err == nil && r.Status != nil && r.Status.Task.Task.ID == t.Placement.LocalTaskID {
 				if q.CheckHistory {
 					out.Checks = r.Status.Checks
 				}
-				if run != nil && r.Status.Run != nil && r.Status.Run.Binding.RunID == *run &&
-					r.Status.Run.Binding.Task.ID == t.Placement.LocalTaskID {
-					out.Checks, out.Review = r.Status.Checks, r.Status.Review
-					if len(r.Status.Criteria) > 0 {
-						out.Criteria = r.Status.Criteria
-					}
+				if run != nil {
+					mergeNodeStatus(&out, r.Status, t.Placement.LocalTaskID, *run, nil)
 				}
 			}
 		}
@@ -145,18 +150,19 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		if d, err := definition(*p, ch.Task.ChildName); err == nil {
 			out.Criteria = unavailableCriteria(d.Spec, "source_unavailable")
 		}
+		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
 		if ch.RunID != nil {
-			r, err := s.read(ctx, c, q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpStatus, Status: &q})
-			if err == nil && r.Status != nil && r.Status.Run != nil && r.Status.Task.Task.ID == ch.Task.ID &&
-				r.Status.Run.Binding.RunID == *ch.RunID && r.Status.Run.Binding.Task.ID == ch.Task.ID {
-				out.Checks, out.Review = r.Status.Checks, r.Status.Review
-				if len(r.Status.Criteria) > 0 {
-					out.Criteria = r.Status.Criteria
+			ex, err := parent.Execution(*p, ch.Task.ChildName, nil)
+			if err == nil {
+				backend := RemoteBackend{Authority: s.Authority, Inventory: s.Authority, Nodes: s.NodesRPC, Timeout: s.RPCTimeout}
+				request := bindEvidence(ports.NodeEvidenceRequest{TaskID: ch.Task.ID, Operation: ports.OpStatus, Status: &q})
+				r, err := backend.Evidence(ctx, ex, request)
+				if err == nil {
+					mergeNodeStatus(&out, r.Status, ch.Task.ID, *ch.RunID, &ch.Generation)
 				}
 			}
 		}
 		parent.ApplyAcceptanceEvidence(*p, *ch, out.Criteria)
-		out.Execution.Explanation = explainMember(*p, *ch, out.Task)
 		return out, nil
 	}
 	out.Task = parentSummary(*p)
@@ -177,6 +183,47 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
 		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
 	return out, err
+}
+
+// The caller binds the RPC to the frozen node instance. PG owns task status
+// and the expected run; the node contributes only matched read evidence.
+func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run ports.RunID, generation *ports.Generation) {
+	if observed == nil || observed.Run == nil || observed.Task.Task.ID != local {
+		return
+	}
+	binding := observed.Run.Binding
+	if binding.RunID != run || binding.Task.ID != local ||
+		!record.Equal(binding.Task.Generation, generation) ||
+		!record.Equal(observed.Task.Task.Generation, generation) {
+		return
+	}
+	out.Run = &ports.RunRecord{
+		Binding: ports.RunBinding{Task: out.Task.Task, RunID: run, Attempt: binding.Attempt},
+		State:   observed.Run.State, Stop: observed.Run.Stop,
+	}
+	out.Execution.Source = "node_read"
+	out.Execution.At = observed.Execution.At
+	inputs := observed.Execution.Inputs
+	if out.Execution.Inputs.Stored > inputs.Stored {
+		inputs.Stored = out.Execution.Inputs.Stored
+		inputs.Pending = inputs.Covered == nil || *inputs.Covered < inputs.Stored
+	}
+	out.Execution.Inputs = inputs
+	if proof := observed.Execution.Handoff; proof != nil &&
+		proof.Binding.RunID == run && proof.Binding.Task.ID == local &&
+		proof.Binding.Attempt == binding.Attempt && record.Equal(proof.Binding.Task.Generation, generation) {
+		out.Execution.Handoff = &ports.Handoff{
+			Version: proof.Version, Status: proof.Status, Binding: out.Run.Binding,
+			Inputs: ports.InputSnapshot{Revision: proof.Inputs.Revision},
+		}
+		if proof.Dispatch != nil && proof.Dispatch.TaskID == local && record.Equal(proof.Dispatch.RunID, &run) {
+			out.Execution.Handoff.Dispatch = &ports.EventRef{ID: proof.Dispatch.ID}
+		}
+	}
+	out.Checks, out.Review = observed.Checks, observed.Review
+	if len(observed.Criteria) > 0 {
+		out.Criteria = observed.Criteria
+	}
 }
 
 func explainMember(p ports.ParentSnapshot, ch ports.ChildSnapshot, summary ports.TaskSummary) ports.Explanation {
@@ -439,6 +486,8 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		case "", "manifest":
 			doc := publicDocument(p.Definition.Document)
 			return ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceManifest, Document: doc}, nil
+		case "usage", "incidents":
+			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &p.Task.ID)
 		default:
 			return s.aggregateEvidence(ctx, c, *p, q, section)
 		}
@@ -457,6 +506,27 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 
 func (s Service) aggregateEvidence(ctx context.Context, c ports.Caller, p ports.ParentSnapshot, q ports.EvidenceRequest, section string) (ports.EvidenceView, error) {
 	out := ports.EvidenceView{Target: publicTask(p.Task), Section: ports.EvidenceSection(section)}
+	if out.Section == ports.EvidenceRuntime {
+		var members []presentation.MemberRuntimeEvidence
+		for _, child := range append(slices.Clone(p.Children), p.Final) {
+			member := presentation.MemberRuntimeEvidence{Task: child.Task.ID, Final: child.Task.Kind == ports.FinalTask}
+			if child.RunID != nil {
+				target := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &child.Task.ID}
+				req := ports.EvidenceRequest{Target: target, Section: &out.Section}
+				data, err := s.read(ctx, c, target, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &req})
+				if err != nil && !mayBeUnknown(err) && !missing(err) {
+					return out, err
+				}
+				if err == nil && data.Evidence != nil && data.Evidence.Target.ID == child.Task.ID && data.Evidence.Section == out.Section {
+					member.Document = publicDocument(data.Evidence.Document)
+				}
+			}
+			members = append(members, member)
+		}
+		var err error
+		out.Document, err = contract.Encode(presentation.ParentRuntimeEvidence(p.Task.ID, members))
+		return out, err
+	}
 	var rows []map[string]any
 	for _, ch := range append(slices.Clone(p.Children), p.Final) {
 		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &ch.Task.ID}
@@ -484,7 +554,7 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if err != nil {
 		return out, err
 	}
-	if p == nil || ch != nil {
+	if p == nil {
 		data, err := s.read(ctx, c, *q.Target, "", ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &q})
 		if err != nil {
 			return out, err
@@ -493,6 +563,11 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 			return out, contract.Error(ports.ErrNodeProtocolError, nil)
 		}
 		return *data.Inbox, nil
+	}
+	out.InboxTask = &q.Target.TaskID
+	members := append(slices.Clone(p.Children), p.Final)
+	if ch != nil {
+		members = []ports.ChildSnapshot{*ch}
 	}
 	var rows []ports.Question
 	var limit int = 20
@@ -506,21 +581,31 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 	if limit < 1 || limit > 100 || cursor < 0 {
 		return out, contract.Error(ports.ErrUsage, nil)
 	}
-	for _, member := range append(slices.Clone(p.Children), p.Final) {
+	for _, member := range members {
 		if member.RunID == nil {
 			continue
 		}
 		t := ports.TaskTarget{TaskID: p.Task.ID, ChildTaskID: &member.Task.ID}
 		r := ports.InboxRequest{Target: &t}
+		var memberRows []ports.Question
 		for {
 			data, err := s.read(ctx, c, t, "", ports.NodeEvidenceRequest{Operation: ports.OpInbox, Inbox: &r})
 			if err != nil {
-				return out, err
+				code := errorCode(err)
+				switch code {
+				case ports.ErrNodeUnavailable, ports.ErrNodeTimeout, ports.ErrNodeProtocolError, ports.ErrNodeIdentityMismatch, ports.ErrNodeAuthRequired, ports.ErrUnsupportedVersion:
+					node, _ := site(*p, member.Task.ChildName, false)
+					out.Unavailable = append(out.Unavailable, ports.InboxUnavailable{Task: member.Task.ID, Node: node, Code: code})
+					memberRows = nil
+				default:
+					return out, err
+				}
+				break
 			}
 			if data.Inbox == nil {
 				return out, contract.Error(ports.ErrNodeProtocolError, nil)
 			}
-			rows = append(rows, data.Inbox.Items...)
+			memberRows = append(memberRows, data.Inbox.Items...)
 			if !data.Inbox.HasMore {
 				break
 			}
@@ -530,6 +615,7 @@ func (s Service) Inbox(ctx context.Context, c ports.Caller, q ports.InboxRequest
 			}
 			r.Page.Cursor = next
 		}
+		rows = append(rows, memberRows...)
 	}
 	slices.SortFunc(rows, func(a, b ports.Question) int {
 		if n := b.OpenedAt.Compare(a.OpenedAt); n != 0 {

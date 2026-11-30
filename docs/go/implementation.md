@@ -1,0 +1,28 @@
+# Go 集成实现状态
+
+源码对照为 ATO v2.4.0 的 `7e9e1f8`，计划基线为 `d7b71a2`。集成工作树以 generation 2 的 `e35a5bf` 为基线，继续保留 d60f5ef 对应的 WIP 与后续源码修改。
+
+| 路径 | 本轮接线 |
+| --- | --- |
+| 本机 | `cmd/ato` 先分流独立维护和版本入口。普通任务通过 `host.Bootstrap` 装配 SQLite task/request、独立执行器、Git、provider、父引擎与共享 gateway。CLI、HTTP、MCP 复用 catalog 和 presentation。 |
+| 父/子/final | `application.ParentCommands`、`parent.LocalBackend` 和 SQLite 接通父控制与运行。新任务和代次替换在同一任务事务中保存完整 manifest。同代复用要求已有匹配见证。final 检查使用原冻结 base。 |
+| 集群 | CLI 控制器装配 PostgreSQL、typed RPC、standalone scheduler 和 parent scheduler。节点 bootstrap 接通 PG fencing、SQLite journal 与本机 executor。路由 v2 显式核对节点实例。节点 grant 只同步授权前缀，原生调用由当前 executor 执行。旧 v1 兼容入口有剩余项。 |
+| Evidence | 本机 status、trace 与 execution evidence 读取当前 run 的材料与 handoff。集群 Status 用 PG 快照确认 run，通过有实例绑定的 node RPC 读取证据，父成员还核对代次。只投影允许公开的 handoff 字段，保留已知的较新父输入 revision。历史事件继续保留。本地和集群父 runtime 汇总按成员聚合，缺失的 child 样本保留未知。 |
+| Observer | 按角色装配跨进程 `observer.json` 和 PID/birth 核验、原子任务/run/revision 读取、Watchdog 写入 CAS、投递 Begin 当前告警扫描、历史通知状态与 ACP 身份读取。通知目标检查连接本机 Codex thread 索引和 rollout header。 |
+| 迁移与发行 | `system initialize/migrate/rollback`、`system drain-legacy`、`system notification-schema` 与集群 init/migrate 源码。独立 `ato-go` 二进制继续使用自己的绝对路径启动子角色。发行脚本从固定 Git 树取源码，以 `host.Version` 注入版本，随包包含 Linux AppArmor assets。 |
+
+[操作矩阵](operation-matrix.json) 对原有 125 行逐行登记 Go 源文件、静态实现状态和 `not_run`。适用的审查决定和未完范围见 [集成报告](reports/integration.md)。[场景索引](../../testdata/compat/integration/scenarios.json) 把 C01–C18 映射到实际 Go 测试函数，并列出每项仍缺的端到端覆盖。测试、编译、构建、发行及行为验收均未执行。
+
+UP-01、UP-03、UP-07A、UP-08A 的 Go 路径分别在 presentation/task、runtime/storage、verification/check sources、cluster/capabilities。UP-02 的基本分页及 UP-04 的入口防线沿原合同迁入，完整兼容需要范围内的静态补齐与未来行为验证。UP-07A 只展示适用性和证据来源，独立宿主检查继续执行。
+
+## 后续升级
+
+| 包 | 后续接口、依赖和验收 |
+| --- | --- |
+| UP-01 / UP-02 | 复杂筛选和订阅以仓储分页、scope 与 cursor 稳定性为前提，验证跨授权历史翻页及订阅关闭。 |
+| UP-03 / UP-04 | 压缩 handoff 和扩大传输接入前，先验证冻结合同与输入证据不丢失，证明旧客户端降级语义与故障隔离。 |
+| UP-05 / UP-06 | 更强上下文抽取和原生续办需要权限及来源证明，验证超限、错绑定和已知/未知分界。 |
+| UP-07B | 检查证据复用需要闭合输入、产品与策略证明，验证输入变化必定触发独立检查。 |
+| UP-08B / UP-09 | 新远控和跨任务待办依赖明示的写授权和聚合读权限，验证重放、撤销及跨任务隔离。 |
+| UP-10 / UP-11 / UP-12 | 外部知识、资源、触发器各自保留所有权，后续需先定义权限、终止与重复触发语义，再做隔离验收。 |
+| OGO-01–07 | 结构化阻塞、修复子任务、图版本和失效、复用与可见性、精细依赖并发、在线改并发、受控图修订。见 [固定后续清单](orchestration-repair-backlog.md)。 |

@@ -19,7 +19,7 @@ func TestNodeCapabilityProtocolMatrix(t *testing.T) {
 		diag  int
 	}{
 		{"historical protocol 1", `{"protocol":1,"workers":{"codex":true},"codex_app_server":{"declared":true,"installed":true,"provider_verified":null}}`, 1, true, false, ports.ErrUnsupportedVersion, 1},
-		{"initial Go writer", `{}`, 1, true, true, "", 0},
+		{"missing protocol advertisement", `{}`, 1, true, false, ports.ErrUnsupportedVersion, 0},
 		{"current Go writer", `{"protocol":2,"ato_runtime_ready":true}`, 1, true, true, "", 0},
 		{"future protocol", `{"protocol":3,"ato_capability_witness_v1":{"Witnesses":"future"}}`, 1, true, false, ports.ErrUnsupportedVersion, 0},
 		{"unknown capacity", `{"protocol":2,"ato_runtime_ready":true}`, 0, true, false, ports.ErrNodeUnavailable, 0},

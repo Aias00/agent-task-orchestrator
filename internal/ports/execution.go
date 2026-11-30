@@ -274,10 +274,17 @@ type RuntimeInstance struct {
 	State       Observation
 }
 
+type RuntimeRunOwner struct {
+	TaskID  TaskID          `json:"task_id"`
+	RunID   RunID           `json:"run_id"`
+	Runtime RuntimeInstance `json:"runtime"`
+}
+
 type RuntimeReport struct {
 	Runtime         RuntimeInstance
 	Draining        bool
 	ActiveRuns      []RunRecord
+	RunOwners       []RuntimeRunOwner `json:"run_owners,omitempty"`
 	Unresolved      []Incident
 	PendingCommands []CommandRecord
 	Observer        *ObserverReport
@@ -285,6 +292,7 @@ type RuntimeReport struct {
 }
 
 type ObserverReport struct {
+	StartedAt *time.Time
 	Process   *ProcessIdentity
 	Heartbeat *time.Time
 	Current   bool

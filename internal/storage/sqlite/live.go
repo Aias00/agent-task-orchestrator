@@ -55,7 +55,7 @@ func (s *Local) GrantLiveInput(ctx context.Context, g ports.LiveInputGrant) erro
 		if e != nil {
 			return e
 		}
-		if len(g.Records) > len(rows) || ports.Revision(len(g.Records)) <= snapshot.Revision {
+		if len(g.Records) > len(rows) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		for j, in := range g.Records {
@@ -63,13 +63,22 @@ func (s *Local) GrantLiveInput(ctx context.Context, g ports.LiveInputGrant) erro
 				return record.Error(ports.ErrBindingChanged)
 			}
 		}
+		if ports.Revision(len(g.Records)) <= snapshot.Revision {
+			return nil
+		}
 		var epoch ports.Epoch
 		authority := map[string]any{"epoch": epoch, "revision": len(g.Records), "expires_at": record.Now() + 10}
 		if g.Node != nil {
-			if g.Run.OwnerEpoch == nil || g.Version == nil || g.Node.Instance == "" {
+			grantEpoch := g.AuthorityEpoch
+			if grantEpoch == nil {
+				grantEpoch = g.Run.OwnerEpoch
+			}
+			if grantEpoch == nil || *grantEpoch < 1 || g.Version == nil || *g.Version < 1 || g.Node.Instance == "" ||
+				g.Run.Task.Node == nil || *g.Run.Task.Node != *g.Node || r.Binding.Owner == "" || g.Run.Owner != r.Binding.Owner {
 				return record.Error(ports.ErrInvalidEvidence)
 			}
-			authority["epoch"], authority["version"], authority["node_id"], authority["instance_id"] = *g.Run.OwnerEpoch, *g.Version, g.Node.Node, g.Node.Instance
+			authority["epoch"], authority["version"], authority["node_id"], authority["instance_id"] = *grantEpoch, *g.Version, g.Node.Node, g.Node.Instance
+			authority["host_owner"] = r.Binding.Owner
 		}
 		doc, e := record.JSON(authority)
 		if e != nil {

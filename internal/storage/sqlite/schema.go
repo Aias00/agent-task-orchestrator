@@ -173,3 +173,28 @@ func drainState(ctx context.Context, tx *sql.Tx) (bool, error) {
 	err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT draining FROM runtime_maintenance WHERE id=1),0)").Scan(&draining)
 	return draining, err
 }
+
+// DrainLegacyLocal records admission drain in an existing schema-5 database.
+// The operator must stop legacy writers that do not honor runtime_maintenance.
+func DrainLegacyLocal(ctx context.Context, path string, actor ports.PrincipalID) error {
+	if actor == "" {
+		return record.Error(ports.ErrUsage)
+	}
+	maintenance, err := lock(ctx, path+".maintenance.lock", true, false)
+	if err != nil {
+		return err
+	}
+	defer maintenance.Release()
+	return initialize(ctx, path, false, func(tx *sql.Tx, v int) error {
+		if v != 5 {
+			return record.Error(ports.ErrLocalSchemaMismatch)
+		}
+		if _, err := tx.ExecContext(ctx, maintenanceDDL); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO runtime_maintenance(id,draining,changed_at,actor) VALUES(1,1,?,?)
+			ON CONFLICT(id) DO UPDATE SET draining=1,changed_at=excluded.changed_at,actor=excluded.actor
+			WHERE runtime_maintenance.draining=0`, record.Now(), actor)
+		return err
+	})
+}

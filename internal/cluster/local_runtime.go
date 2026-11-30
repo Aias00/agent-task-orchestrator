@@ -430,8 +430,26 @@ func (r LocalNodeRuntime) ReconcileMemberControl(ctx context.Context, ex ports.C
 func (r LocalNodeRuntime) ReadMemberEvidence(ctx context.Context, ex ports.ChildExecution, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
 	q.TaskID = ex.Child.Task.ID
 	out, err := r.Host.ReadEvidence(ctx, ex.Child.Task, bindEvidence(q))
-	if err == nil && q.Status != nil {
-		err = r.verification(ctx, ex.Child.Task, out.Status, q.Status.CheckHistory)
+	if err != nil || q.Status == nil || out.Status == nil {
+		return out, err
 	}
-	return out, err
+	if err = r.verification(ctx, ex.Child.Task, out.Status, q.Status.CheckHistory); err != nil {
+		return out, err
+	}
+	status := out.Status
+	if status.Run == nil || ex.Child.RunID == nil || status.Run.Binding.RunID != *ex.Child.RunID ||
+		status.Run.Binding.Task.ID != ex.Child.Task.ID {
+		return out, nil
+	}
+	// The local run ledger carries the task ID. Its generation comes from the
+	// exact PG run binding checked by the node before this read.
+	run := *status.Run
+	run.Binding.Task = ex.Child.Task
+	status.Run = &run
+	if proof := status.Execution.Handoff; proof != nil && proof.Binding.RunID == run.Binding.RunID && proof.Binding.Task.ID == run.Binding.Task.ID {
+		bound := *proof
+		bound.Binding.Task = ex.Child.Task
+		status.Execution.Handoff = &bound
+	}
+	return out, nil
 }

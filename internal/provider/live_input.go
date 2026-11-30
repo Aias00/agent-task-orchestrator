@@ -98,10 +98,19 @@ func (n NativeDelivery) grant(ctx context.Context, run ports.RunBinding) (object
 	if epoch == nil || field[float64](grant, "expires_at") <= float64(now.Unix())+float64(now.Nanosecond())/1e9 {
 		return nil, prior, nil
 	}
-	if run.Task.Node != nil && (run.OwnerEpoch == nil || *epoch != *run.OwnerEpoch ||
-		field[ports.NodeID](grant, "node_id") != run.Task.Node.Node ||
-		field[ports.InstanceID](grant, "instance_id") != run.Task.Node.Instance) {
-		return nil, prior, nil
+	if run.Task.Node != nil {
+		if *epoch < 1 || field[ports.NodeID](grant, "node_id") != run.Task.Node.Node ||
+			field[ports.InstanceID](grant, "instance_id") != run.Task.Node.Instance {
+			return nil, prior, nil
+		}
+		owner := field[ports.OwnerID](grant, "host_owner")
+		if owner != "" {
+			if owner != run.Owner || field[int64](grant, "version") < 1 {
+				return nil, prior, nil
+			}
+		} else if run.OwnerEpoch == nil || *epoch != *run.OwnerEpoch {
+			return nil, prior, nil
+		}
 	}
 	return grant, prior, nil
 }

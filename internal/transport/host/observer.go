@@ -1,0 +1,262 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/observer"
+	"github.com/Aias00/agent-task-orchestrator/internal/platform"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+)
+
+const observerPoll = 2 * time.Second
+
+type observerState struct {
+	StartedAt float64                     `json:"started_at"`
+	State     string                      `json:"state"`
+	Database  string                      `json:"database"`
+	PID       int                         `json:"pid"`
+	Birth     string                      `json:"pid_identity"`
+	Heartbeat float64                     `json:"heartbeat"`
+	Counts    map[ports.NoticeState]int64 `json:"notification_counts,omitempty"`
+}
+
+func (l Layout) observerPath() string {
+	return filepath.Join(l.StateRoot, "observer.json")
+}
+
+func (l Layout) ObserverStatus(ctx context.Context) (ports.ObserverReport, error) {
+	var report ports.ObserverReport
+	raw, err := os.ReadFile(l.observerPath())
+	if os.IsNotExist(err) {
+		return report, nil
+	}
+	if err != nil {
+		return report, err
+	}
+	var state observerState
+	if json.Unmarshal(raw, &state) != nil || state.Database != l.TasksDB || state.PID <= 1 || state.Birth == "" || state.Heartbeat <= 0 {
+		return report, nil
+	}
+	process := ports.ProcessIdentity{PID: state.PID, Birth: state.Birth}
+	obs, err := (platform.Inspector{}).Inspect(ctx, process)
+	if err != nil || obs.Disposition != ports.ProcessLive || obs.Identity != process {
+		return report, err
+	}
+	beat := time.Unix(0, int64(state.Heartbeat*1e9))
+	age := time.Since(beat)
+	var started *time.Time
+	if state.StartedAt > 0 {
+		t := time.Unix(0, int64(state.StartedAt*1e9))
+		started = &t
+	}
+	return ports.ObserverReport{StartedAt: started, Process: &process, Heartbeat: &beat, Current: age >= 0 && age <= 15*time.Second, Counts: state.Counts}, nil
+}
+
+func publishObserver(l Layout, r ports.ObserverReport) error {
+	if r.Process == nil || r.Heartbeat == nil || r.StartedAt == nil {
+		return contract.Error(ports.ErrInvalidEvidence, nil)
+	}
+	f, err := os.CreateTemp(l.StateRoot, "observer-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	state := observerState{StartedAt: float64(r.StartedAt.UnixNano()) / 1e9, State: "watching", Database: l.TasksDB, PID: r.Process.PID, Birth: r.Process.Birth, Heartbeat: float64(r.Heartbeat.UnixNano()) / 1e9, Counts: r.Counts}
+	err = json.NewEncoder(f).Encode(state)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), l.observerPath())
+}
+
+func (l Layout) StartObserver(ctx context.Context) (ports.ObserverReport, error) {
+	current, err := l.ObserverStatus(ctx)
+	if err != nil || current.Process != nil {
+		return current, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return current, err
+	}
+	cmd := exec.Command(exe, "system", "observer-serve")
+	cmd.Env = observerEnvironment()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err = cmd.Start(); err != nil {
+		return current, err
+	}
+	terminated := make(chan error, 1)
+	go func() { terminated <- cmd.Wait() }()
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-wait.Done():
+			return current, wait.Err()
+		case err := <-terminated:
+			report, readErr := l.ObserverStatus(ctx)
+			if readErr == nil && report.Current {
+				return report, nil
+			}
+			return report, fmt.Errorf("observer exited before publishing readiness: %v", err)
+		case <-tick.C:
+			report, err := l.ObserverStatus(wait)
+			if err == nil && report.Current {
+				return report, nil
+			}
+		}
+	}
+}
+
+func (l Layout) StopObserver(ctx context.Context) (ports.ObserverReport, error) {
+	report, err := l.ObserverStatus(ctx)
+	if err != nil || report.Process == nil {
+		return report, err
+	}
+	inspector := platform.Inspector{}
+	group := ports.ProcessGroup{Leader: *report.Process, PGID: report.Process.PID}
+	disposition, err := inspector.StopOwnedGroup(ctx, group, 3*time.Second)
+	if err != nil {
+		return report, err
+	}
+	switch disposition {
+	case ports.ProcessAbsent, ports.ProcessExited, ports.ProcessOther:
+		return l.ObserverStatus(ctx)
+	default:
+		return report, contract.Error(ports.ErrCleanupBlocked, nil)
+	}
+}
+
+func (s *Services) ServeObserver(ctx context.Context) error {
+	if s.Local == nil {
+		return contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	layout := s.Layout
+	var parents observer.ParentReader
+	role := observer.NodeAuthority
+	if !s.App.NodeStore {
+		opened, err := sqlite.OpenParents(ctx, layout.TasksDB, contract.Codec{}, true)
+		if err != nil {
+			return err
+		}
+		defer opened.Close()
+		parents, role = opened, observer.LocalAuthority
+	}
+	inspector := platform.Inspector{}
+	process, err := inspector.Identify(ctx, os.Getpid())
+	if err != nil {
+		return err
+	}
+	cfg, err := readSettings(layout)
+	if err != nil {
+		return err
+	}
+	var sender ports.NoticeSender
+	if cfg.QueueBin != "" {
+		binary, err := exec.LookPath(cfg.QueueBin)
+		if err != nil {
+			return err
+		}
+		binary, err = filepath.Abs(binary)
+		if err != nil {
+			return err
+		}
+		env := []string{}
+		for _, key := range []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"} {
+			if value, ok := os.LookupEnv(key); ok {
+				env = append(env, key+"="+value)
+			}
+		}
+		sender, err = observer.NewQueueSender(observer.QueueConfig{
+			Exec: platform.Executor{Inspector: inspector}, Binary: binary, Directory: layout.StateRoot,
+			CodexHome: privateHome("CODEX_HOME", ".codex"), Environment: env, VerifySession: verifyCodexSession,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	// Keep the external launch/stop boundary serialized through the state
+	// publication, including removal before another Observer can publish.
+	publication, err := (platform.Locks{}).Acquire(ctx, filepath.Join(layout.StateRoot, "observer-publish.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer publication.Release()
+	o, err := observer.New(observer.Dependencies{
+		Role: role, Lifetime: ctx, Locks: platform.Locks{},
+		LockPath: filepath.Join(layout.StateRoot, "observer.lock"), Process: process, Rows: s.Local,
+		Parents: parents, Outbox: s.Local, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
+		Activity: func(task ports.TaskID, run ports.RunID) *time.Time {
+			return runtime.ActivityAt(layout.RuntimeRoot, task, run)
+		},
+		Policy: func(ctx context.Context, key *ports.RepoKey) (ports.NotificationPolicy, error) {
+			cfg, err := readSettings(layout)
+			policy := ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications}
+			if key != nil && len(cfg.MutedRepos) > 0 {
+				rows, readErr := s.Local.Tasks(ctx, key)
+				if readErr != nil {
+					return policy, readErr
+				}
+				for _, row := range rows {
+					if cfg.muted(row.Summary.Task.Repository.Root) {
+						policy.Muted = append(policy.Muted, *key)
+						break
+					}
+				}
+			}
+			return policy, err
+		}, Sender: sender,
+	}, observer.Schedule{Poll: observerPoll, Sample: time.Minute, ReadTimeout: 2 * time.Minute, SendTimeout: 25 * time.Second})
+	if err != nil {
+		return err
+	}
+	if _, err := o.StartObserver(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = o.StopObserver(stop)
+		_ = os.Remove(layout.observerPath())
+	}()
+	tick := time.NewTicker(observerPoll)
+	defer tick.Stop()
+	for {
+		if err := publishObserver(layout, o.Status()); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+
+func observerEnvironment() []string {
+	env := []string{}
+	for _, key := range []string{"HOME", "ATO_HOME", "CODEX_HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"} {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}

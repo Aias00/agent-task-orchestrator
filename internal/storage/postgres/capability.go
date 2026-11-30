@@ -39,7 +39,7 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 	if d.At != nil && d.Protocol != 1 {
 		o.ObservedAt = d.At
 	}
-	if (d.Protocol == nodeProtocol || d.Protocol == 0) && len(d.Report) != 0 {
+	if d.Protocol == nodeProtocol && len(d.Report) != 0 {
 		var report ports.DoctorReport
 		// A field from another capability version cannot vouch for this wire.
 		if json.Unmarshal(d.Report, &report) == nil {
@@ -79,7 +79,7 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 			Declaration: ports.RuntimeDeclaration{Role: r.Role, Version: r.Version, Schema: r.Schema, Handover: r.Handover, Policy: r.Policy}}
 	}
 	switch {
-	case d.Protocol != 0 && d.Protocol != nodeProtocol:
+	case d.Protocol != nodeProtocol:
 		reason := ports.ErrUnsupportedVersion
 		o.Error = &reason
 	case o.Capacity <= 0:
@@ -99,9 +99,7 @@ func applyNodeCapabilities(o *ports.NodeObservation, raw json.RawMessage) error 
 var legacyProviders = []ports.ProviderKind{ports.ProviderACPX, ports.ProviderAGY, ports.ProviderClaude,
 	ports.ProviderCodex, ports.ProviderCursor, ports.ProviderDSH, ports.ProviderPi}
 
-// CheckNodeProtocol detects a positively identified incompatible peer before
-// the controller issues a typed effect. Missing markers remain compatible
-// with the initial Go protocol-2 writer and are checked by its RPC endpoint.
+// CheckNodeProtocol requires an explicit typed-protocol advertisement before dispatch.
 func (s *Store) CheckNodeProtocol(ctx context.Context, b ports.NodeBinding) error {
 	return s.tx(ctx, true, true, func(tx pgx.Tx) error {
 		var instance *ports.InstanceID
@@ -119,7 +117,7 @@ func (s *Store) CheckNodeProtocol(ctx context.Context, b ports.NodeBinding) erro
 		if len(raw) > 0 && json.Unmarshal(raw, &d) != nil {
 			return record.Error(ports.ErrStateCorrupt)
 		}
-		if d.Protocol != 0 && d.Protocol != nodeProtocol {
+		if d.Protocol != nodeProtocol {
 			return record.Error(ports.ErrUnsupportedVersion)
 		}
 		return nil

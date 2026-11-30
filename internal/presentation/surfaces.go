@@ -48,6 +48,14 @@ func (p *Projector) InboxPage(page ports.Page[ports.Question]) map[string]any {
 	if page.NextCursor != nil {
 		out["next_cursor"] = *page.NextCursor
 	}
+	if page.InboxTask != nil {
+		out["task_id"] = *page.InboxTask
+		unavailable := page.Unavailable
+		if unavailable == nil {
+			unavailable = []ports.InboxUnavailable{}
+		}
+		out["unavailable"] = unavailable
+	}
 	return out
 }
 
@@ -86,6 +94,9 @@ func (p *Projector) Trace(view ports.TraceView) map[string]any {
 		}
 	}
 	out := map[string]any{"events": events}
+	if view.RunID != nil && view.Execution != nil {
+		out["execution_evidence"] = ExecutionEvidence(*view.RunID, view.Execution.Inputs, view.Execution.Handoff)
+	}
 	if view.Paginated {
 		out["paginated"] = true
 		if view.NextCursor != nil {
