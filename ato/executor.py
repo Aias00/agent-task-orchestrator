@@ -46,6 +46,14 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
     if contract.get("acceptance"):
         acc_lines = [f"- [{c['id']}] ({c['kind']}): {c['description']}" for c in contract["acceptance"]]
         lines.append("Acceptance criteria:\n" + "\n".join(acc_lines))
+    if (contract.get("sandbox", "workspace-write") == "workspace-write"
+            and contract.get("permissions", {}).get("network_access") is not False
+            and config.load_settings().get("macos_test_guest")):
+        lines.append(
+            "For macOS kernel tests within your task's authorization, run `ato guest-test -- COMMAND [ARG ...]` "
+            "from the worktree root. The configured VM receives the current source and runs the command there. "
+            "The SSH connection uses your existing sandbox permissions."
+        )
     if spec.get("guardrails"):
         lines.append("Guardrails (DO NOT violate): " + json.dumps(spec["guardrails"]))
     if answers:

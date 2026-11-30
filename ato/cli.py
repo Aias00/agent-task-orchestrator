@@ -113,6 +113,11 @@ def build_parser() -> _Parser:
     _opt(run, "foreground", flag=True)
     _opt(run, "request-id")
 
+    guest_test = daily.add_parser("guest-test", usage="ato guest-test -- COMMAND [ARG ...]",
+                                  help="Run a command in the configured macOS test VM.",
+                                  description="Run from a Git worktree root and stream output from the macOS test VM.")
+    guest_test.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND [ARG ...]")
+
     listing = cmd(daily, "list", "List standalone, parent and child tasks.")
     for option in ("repo", "parent-task-id", "cursor", "limit"):
         _opt(listing, option)
@@ -471,6 +476,9 @@ def main(argv: list[str] | None = None, *, store: Store | None = None,
     mcp_command = bool(command_args) and (command_args[0] == "mcp" or command_args[:2] == ["cluster", "mcp"])
     try:
         args = build_parser().parse_args(argv)
+        if args.operation == "guest-test":
+            from ato import guest_test
+            return guest_test.cli(args.command)
         if hasattr(args, "task_id"):
             require_id(args.task_id, "task")
         if hasattr(args, "question_id"):
