@@ -2,6 +2,7 @@ package integrationtests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -105,6 +106,57 @@ func TestC07StopPreservesUnprovenCleanup(t *testing.T) {
 	requireCode(t, f.store.SettleStop(f.ctx, ports.StopRequest{TaskID: taskOne, ExpectedRun: &wrong}, ports.ProcessExited), ports.ErrBindingChanged)
 	err = f.store.SaveProgress(f.ctx, ports.RunProgress{Run: b, Event: &ports.Event{Kind: "late", Detail: json.RawMessage(`{}`)}})
 	requireCode(t, err, ports.ErrStopped)
+}
+
+func TestLocalControlsUseActiveRunWithHistoricalRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		active ports.RunID
+	}{
+		{name: "active run", active: runOne},
+		{name: "cleared active run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocal(t)
+			f.seed(t, taskOne, tc.active, f.repo)
+			db, err := sql.Open("sqlite", f.path)
+			must(t, err)
+			defer db.Close()
+			_, err = db.ExecContext(f.ctx, `WITH RECURSIVE history(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM history WHERE i<513)
+				INSERT INTO runs(id,task_id,kind,phase,created_at,settled_at)
+				SELECT printf('run-%032x',i),?,'resume','settled',i,i FROM history`, taskOne)
+			must(t, err)
+			_, err = db.ExecContext(f.ctx, `INSERT INTO events(task_id,run_id,kind,detail_json,created_at)
+				VALUES(?,?,'run_prepared','[]',1)`, taskOne, runTwo)
+			must(t, err)
+			// A history read encounters malformed preparation evidence. Neither
+			// control operation needs to load evidence for any historical run.
+			_, err = f.store.Runs(f.ctx, taskOne)
+			requireCode(t, err, ports.ErrStateCorrupt)
+			var want *ports.RunID
+			if tc.active != "" {
+				want = &tc.active
+			}
+			caller := ports.Caller{Authority: ports.LocalAuthority, Origin: ports.OriginCLI, Principal: "@local"}
+			q, err := f.app.Ask(f.ctx, caller, ports.AskRequest{TaskID: taskOne, Kind: "fixture", Question: "Proceed?"})
+			must(t, err)
+			if !reflect.DeepEqual(q.RunID, want) {
+				t.Fatalf("question run = %v, want %v", q.RunID, want)
+			}
+			r, err := f.app.Stop(f.ctx, caller, ports.Mutation{Target: ports.TaskTarget{TaskID: taskOne}})
+			must(t, err)
+			row, err := f.store.Task(f.ctx, taskOne)
+			must(t, err)
+			if !reflect.DeepEqual(r.RunID, want) || r.State != ports.EffectApplied || !row.Stop || row.Summary.State != "stopped" {
+				t.Fatalf("STOP receipt = %+v, task = %+v", r, row.Summary)
+			}
+			old, err := f.store.Run(f.ctx, "run-00000000000000000000000000000003")
+			must(t, err)
+			if old.State != ports.RunSettled || old.Reason != nil || f.process.groupCalls != 0 {
+				t.Fatalf("STOP changed historical run or signaled a process: %+v, groups = %d", old, f.process.groupCalls)
+			}
+		})
+	}
 }
 
 func TestC08NativeAckDoesNotCoverInput(t *testing.T) {

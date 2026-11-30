@@ -193,14 +193,6 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 
 func targetOf(id ports.TaskID) ports.TaskTarget { return ports.TaskTarget{TaskID: id} }
 
-func latestRun(ctx context.Context, rows ports.TaskRows, id ports.TaskID) (*ports.RunRecord, error) {
-	runs, err := rows.Runs(ctx, id)
-	if err != nil || len(runs) == 0 {
-		return nil, err
-	}
-	return &runs[0], nil
-}
-
 func receiptFor(t ports.TaskBinding, run *ports.RunID, state ports.EffectState, detail ports.JSONDocument) ports.ControlReceipt {
 	return ports.ControlReceipt{Task: t, RunID: run, State: state, Detail: detail}
 }
