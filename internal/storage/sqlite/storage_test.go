@@ -1,0 +1,333 @@
+package sqlite
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
+)
+
+type fixtureCodec struct{ ports.ContractCodec }
+
+func (fixtureCodec) CanonicalJSON(doc ports.JSONDocument) ([]byte, error) {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(doc))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	b, err := record.JSON(value)
+	return []byte(b), err
+}
+
+const fixtureTask = ports.TaskID("task-00000000000000000000000000000001")
+const fixtureSession = "12345678-1234-4234-9234-123456789abc"
+
+func fixtureLocal(t *testing.T) (*Local, context.Context, ports.TaskRecord) {
+	t.Helper()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "ato.db")
+	if err := InitializeLocal(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenLocal(ctx, path, fixtureCodec{}, "fixture", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	session := fixtureSession
+	b := ports.TaskBinding{ID: fixtureTask, Kind: ports.StandaloneTask, Repository: ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}}
+	task, err := s.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: b},
+		Spec:   ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "fixture-spec"},
+		Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &session}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, ctx, task
+}
+
+func TestQuestionAndOutboxRollbackOnInsertFault(t *testing.T) {
+	s, ctx, task := fixtureLocal(t)
+	if err := s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TRIGGER fail_fixture_notice BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT, 'fixture fault'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := ports.RequestID("request-00000000000000000000000000000001")
+	if _, err := s.OpenQuestion(ctx, ports.Question{ID: id, TaskID: fixtureTask, Kind: "question", Text: "Approve synthetic input?", Reason: "fixture"}, nil); err == nil {
+		t.Fatal("injected outbox failure committed")
+	}
+	if _, err := s.Question(ctx, id); !record.Is(err, ports.ErrNotFound) {
+		t.Fatalf("question leaked: %v", err)
+	}
+	if rows, err := s.Events(ctx, fixtureTask, nil, 20); err != nil || len(rows) != 0 {
+		t.Fatalf("events leaked: %v %v", rows, err)
+	}
+	if current, err := s.Task(ctx, fixtureTask); err != nil || current.Revision != task.Revision {
+		t.Fatalf("task update leaked: %v %v", current.Revision, err)
+	}
+}
+
+func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
+	s, ctx, _ := fixtureLocal(t)
+	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog} {
+		t.Run(string(kind), func(t *testing.T) {
+			session := fixtureSession
+			if kind == ports.NoticeQuestion {
+				if _, err := s.OpenQuestion(ctx, ports.Question{TaskID: fixtureTask, Kind: "q", Text: "fixture", Reason: "fixture"}, nil); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := s.Enqueue(ctx, ports.Notification{DedupeKey: string(kind), TaskID: fixtureTask, Kind: kind, Target: &session, Body: "fixture"}); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := s.Pending(ctx)
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("pending: %v %v", pending, err)
+			}
+			claim, err := s.Claim(ctx, pending[0])
+			if err != nil || claim == nil {
+				t.Fatalf("claim: %v %v", claim, err)
+			}
+			if dupe, e := s.Claim(ctx, pending[0]); dupe != nil || e != nil {
+				t.Fatalf("duplicate claim: %v %v", dupe, e)
+			}
+			attempt, err := s.Begin(ctx, *claim, nil)
+			if err != nil || attempt == nil {
+				t.Fatalf("begin: %v %v", attempt, err)
+			}
+			reopened, err := OpenLocal(ctx, s.path, fixtureCodec{}, "fixture", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if pending, err = reopened.Pending(ctx); err != nil || len(pending) != 0 {
+				t.Fatalf("unknown became pending: %v %v", pending, err)
+			}
+			r := ports.QueueReceipt{AttemptID: "wrong", Binding: attempt.Binding, Target: fixtureSession, MessageID: "12345678-1234-4234-9234-123456789abd"}
+			if valid, e := reopened.Finish(ctx, *attempt, r); valid || e != nil {
+				t.Fatalf("wrong attempt: %v %v", valid, e)
+			}
+			r.AttemptID = attempt.AttemptID
+			for range 2 {
+				if valid, e := reopened.Finish(ctx, *attempt, r); !valid || e != nil {
+					t.Fatalf("valid replay: %v %v", valid, e)
+				}
+			}
+			r.MessageID = "12345678-1234-4234-9234-123456789abe"
+			if valid, e := reopened.Finish(ctx, *attempt, r); valid || e != nil {
+				t.Fatalf("receipt overwritten: %v %v", valid, e)
+			}
+		})
+	}
+}
+
+func TestSchemaRollbackFencesOpenWriterAndQuarantines(t *testing.T) {
+	s, ctx, _ := fixtureLocal(t)
+	if _, e := s.CommitDrain(ctx, "fixture", ports.Drain); e != nil {
+		t.Fatal(e)
+	}
+	session := fixtureSession
+	n := ports.Notification{DedupeKey: "legacy", TaskID: fixtureTask, Kind: ports.NoticeWatchdog, Target: &session, Body: "fixture"}
+	if e := s.Enqueue(ctx, n); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.NotificationSchema(ctx, ports.NotificationRollback); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Enqueue(ctx, n); !record.Is(e, ports.ErrLocalSchemaMismatch) {
+		t.Fatalf("open writer bypassed rollback: %v", e)
+	}
+	if _, e := OpenLocal(ctx, s.path, fixtureCodec{}, "fixture", false); !record.Is(e, ports.ErrLocalSchemaMismatch) {
+		t.Fatalf("open migrated file: %v", e)
+	}
+	if _, e := MigrateLocal(ctx, s.path, ports.NotificationUpgrade); e != nil {
+		t.Fatal(e)
+	}
+	if p, e := s.Pending(ctx); e != nil || len(p) != 0 {
+		t.Fatalf("quarantined delivery pending: %v %v", p, e)
+	}
+	var data string
+	e := s.read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT delivery_json FROM notifications WHERE dedupe_key='legacy'").Scan(&data)
+	})
+	if e != nil || !bytes.Contains([]byte(data), []byte(`"previous_state":"pending"`)) {
+		t.Fatalf("quarantine evidence lost: %s %v", data, e)
+	}
+}
+
+func TestRequestJournalLossAndReplay(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "transport-requests.db")
+	if e := InitializeRequests(ctx, path); e != nil {
+		t.Fatal(e)
+	}
+	r, e := OpenRequests(ctx, path, fixtureCodec{}, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	i := ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: "submit", Key: "fixture-key", Digest: "frozen-digest"}
+	if row, created, e := r.BeginRequest(ctx, i); e != nil || !created || row.State != ports.EffectUnknown {
+		t.Fatalf("reserve: %v %v %v", row, created, e)
+	}
+	if e = r.Close(); e != nil {
+		t.Fatal(e)
+	}
+	r, e = OpenRequests(ctx, path, fixtureCodec{}, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	if row, created, e := r.BeginRequest(ctx, i); e != nil || created || row.State != ports.EffectUnknown {
+		t.Fatalf("replay acquired lease: %v %v %v", row, created, e)
+	}
+	doc := json.RawMessage(`{"ok":true,"integer":12345678901234567890}`)
+	if row, e := r.FinishRequest(ctx, i, doc); e != nil || string(row.Result) != `{"integer":12345678901234567890,"ok":true}` {
+		t.Fatalf("finish: %v %v", row, e)
+	}
+	if _, e := r.FinishRequest(ctx, i, json.RawMessage(`{"ok":false}`)); !record.Is(e, ports.ErrRequestConflict) {
+		t.Fatalf("overwrite: %v", e)
+	}
+	i.Digest = "different"
+	if _, _, e := r.BeginRequest(ctx, i); !record.Is(e, ports.ErrRequestConflict) {
+		t.Fatalf("alien digest: %v", e)
+	}
+}
+
+func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "node-journal.db")
+	if e := InitializeNode(ctx, path); e != nil {
+		t.Fatal(e)
+	}
+	n, e := OpenNode(ctx, path, fixtureCodec{}, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := n.BindNode(ctx, "fixture-cluster", "fixture-node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	f := ports.NodeFence{Binding: b, TaskID: fixtureTask, Epoch: 1, Version: 1}
+	command := ports.CommandRecord{ID: "fixture-command", TaskID: fixtureTask, Version: 1, Digest: "a", Kind: ports.CommandSubmit}
+	j := ports.JournalEntry{Command: command, Fence: f, LocalTaskID: fixtureTask}
+	if _, e = n.ReserveCommand(ctx, j); e != nil {
+		t.Fatal(e)
+	}
+	run := ports.RunID("run-fixture")
+	if e = n.RecordPrepared(ctx, j, run); e != nil {
+		t.Fatal(e)
+	}
+	if e = n.Close(); e != nil {
+		t.Fatal(e)
+	}
+	n, e = OpenNode(ctx, path, fixtureCodec{}, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer n.Close()
+	prior, e := n.ReadCommand(ctx, f, command)
+	if e != nil || prior == nil || prior.State != ports.EffectUnknown || prior.RunID == nil || *prior.RunID != run {
+		t.Fatalf("lost run binding: %v %v", prior, e)
+	}
+	if _, e = n.ReserveCommand(ctx, j); !record.Is(e, ports.ErrRequestUnresolved) {
+		t.Fatalf("re-reserve: %v", e)
+	}
+	f.Epoch++
+	if e = n.RecordFence(ctx, f); e != nil {
+		t.Fatal(e)
+	}
+	if e = n.RecordPrepared(ctx, j, run); !record.Is(e, ports.ErrLeaseLost) {
+		t.Fatalf("stale writer: %v", e)
+	}
+}
+
+func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {
+	s, ctx, _ := fixtureLocal(t)
+	if e := InitializeParents(ctx, s.path); e != nil {
+		t.Fatal(e)
+	}
+	parents, e := OpenParents(ctx, s.path, fixtureCodec{}, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer parents.Close()
+	session := fixtureSession
+	spec := json.RawMessage(`{"base_commit":"fixture-base","max_parallel":1,"order":["child"],"parent":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}},"nodes":[{"id":"child","depends_on":[],"spec":{"base_ref":"fixture-base","worker_contract":{"acceptance":[]}}}]}`)
+	p, e := parents.CreateParent(ctx, ports.ParentAdmission{
+		Definition: ports.ParentDefinition{Document: spec},
+		Request:    ports.RequestIntent{Caller: ports.Caller{Principal: "fixture"}, Operation: "submit", Key: "parent", Digest: "digest"},
+		Origin:     ports.SubmissionOrigin{Kind: "codex", SessionID: &session},
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	stage, e := record.Decode[record.Object](string(p.Document))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = stage.Set("status", "completed"); e != nil {
+		t.Fatal(e)
+	}
+	if e = stage.Set("product", map[string]string{"commit": "fixture-commit"}); e != nil {
+		t.Fatal(e)
+	}
+	nodes := record.Get[map[string]record.Object](stage, "nodes")
+	finalNode := nodes[record.Final]
+	if e = finalNode.Set("state", "passed"); e != nil {
+		t.Fatal(e)
+	}
+	if e = finalNode.Set("artifact", map[string]any{"commit": "fixture-commit", "task_id": p.Final.Task.ID}); e != nil {
+		t.Fatal(e)
+	}
+	if e = stage.Set("nodes", nodes); e != nil {
+		t.Fatal(e)
+	}
+	doc, e := record.JSON(stage)
+	if e != nil {
+		t.Fatal(e)
+	}
+	after := p
+	after.Document = record.Document(doc)
+	if e = parents.SaveTransition(ctx, ports.ParentTransition{Before: p, After: after}); e != nil {
+		t.Fatal(e)
+	}
+	final := p.Final.Task.ID
+	binding := ports.TaskBinding{ID: final, Kind: ports.FinalTask, Repository: ports.Repository{Root: "/fixture/repo", Key: "/fixture/repo/.git"}}
+	if _, e = s.CreateTask(ctx, ports.TaskCreation{Task: ports.TaskRecord{Summary: ports.TaskSummary{Task: binding},
+		Spec:   ports.FrozenSpec{Document: json.RawMessage(`{"worker_contract":{"acceptance":[]}}`), Base: "fixture-base", Digest: "final-digest"},
+		Origin: ports.SubmissionOrigin{Kind: "child_task"}}}); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.write(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, "UPDATE tasks SET status='completed' WHERE id=?", final)
+		return e
+	}); e != nil {
+		t.Fatal(e)
+	}
+	n := ports.Notification{ID: "fixture-parent-notice", TaskID: final, Kind: ports.NoticeParent, DedupeKey: "task-completed:" + string(p.Task.ID) + ":fixture-commit",
+		Target: &session, Body: "fixture final"}
+	if e = s.Enqueue(ctx, n); e != nil {
+		t.Fatal(e)
+	}
+	claim, e := s.Claim(ctx, n)
+	if e != nil || claim == nil {
+		t.Fatalf("claim: %v %v", claim, e)
+	}
+	bad := ports.ParentNoticeWitness{ParentID: p.Task.ID, FinalID: final, Commit: "wrong", Target: session, Epoch: p.Epoch}
+	if intent, e := s.Begin(ctx, *claim, &bad); intent != nil || !record.Is(e, ports.ErrBindingChanged) {
+		t.Fatalf("wrong product crossed fence: %v %v", intent, e)
+	}
+	bad.Commit = "fixture-commit"
+	if intent, e := s.Begin(ctx, *claim, &bad); intent == nil || e != nil {
+		t.Fatalf("current product missed: %v %v", intent, e)
+	}
+	if pending, e := s.Pending(ctx); len(pending) != 0 || e != nil {
+		t.Fatalf("parent begin is not durable: %v %v", pending, e)
+	}
+}
