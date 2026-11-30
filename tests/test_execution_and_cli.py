@@ -397,11 +397,16 @@ class ExecutionAndCLITests(unittest.TestCase):
                     tid = submitted["data"]["task_id"]
                     try:
                         deadline = time.monotonic() + 10
-                        while not (ready.exists() and ready.stat().st_size) and time.monotonic() < deadline:
+                        run_id = submitted["data"]["execution"]["run_id"]
+                        while time.monotonic() < deadline:
+                            if ready.exists() and ready.stat().st_size:
+                                pid = int(ready.read_text())
+                                run = store.get_run(run_id)
+                                if run["child_pid"] == pid:
+                                    break
                             time.sleep(.05)
-                        pid = int(ready.read_text())
-                        run = store.get_run(submitted["data"]["execution"]["run_id"])
-                        self.assertEqual(run["child_pid"], pid)
+                        else:
+                            self.fail("worker PID was not registered before the deadline")
                         code, ask = run_cli(["agent", "ask", tid, "--kind", "clarification",
                                              "--question", "Confirm?", "--reason", "test"], store=store)
                         self.assertEqual(code, 0)

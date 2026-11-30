@@ -811,8 +811,8 @@ def request_stop(store: Store, task_id: str) -> dict:
 
         child_cleaned = stop_recorded(run, "child_")
         executor_cleaned = True
-        if run["phase"] != "settled":
-            executor_cleaned = stop_recorded(run, "")
+        if observed["phase"] != "settled":
+            executor_cleaned = stop_recorded(observed, "")
         # A child may have spawned between the first read and executor shutdown.
         latest = store.get_run(run["id"])
         latest_child_cleaned = stop_recorded(latest, "child_")

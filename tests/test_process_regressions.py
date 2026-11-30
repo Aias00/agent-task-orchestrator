@@ -233,6 +233,27 @@ executor.execute_run(Store(Path(db)),task_id,run_id,worker_runner=worker,reviewe
         self.assertIsNotNone(view["recovery"])
         self.assertTrue(all(not self.live(pid) for pid in pids))
 
+    def test_stop_preserves_recheck_owner_after_cooperative_settlement(self):
+        repo = init_repo(self.root / "repo")
+        spec = make_spec(repo, self.root / "spec.json")
+        store = Store()
+        with patch.object(executor, "_spawn_background_run"):
+            task_id = executor.submit(store, repo, spec)["task_id"]
+        task = store.get_task(task_id)
+        store.update_run(task["active_run_id"], phase="settled")
+        run = store.create_run(task_id, "recheck", expected_revision=task["revision"], owner=(100, "owner"))
+        store.update_run(run["id"], child_pid=101, child_pid_identity="check")
+
+        def finish_check(_delay):
+            store.settle_requested_stop(task_id, run["id"], clear_child=True)
+
+        with (patch.object(process, "disposition", return_value="live"),
+              patch.object(executor.time, "sleep", side_effect=finish_check),
+              patch.object(process, "stop_pid_group", return_value=True) as stop_group):
+            result = executor.request_stop(store, task_id)
+        self.assertEqual(result["status"], "stopped")
+        self.assertNotIn((100, "owner"), [call.args for call in stop_group.call_args_list])
+
     def test_stop_rechecks_late_child_and_fails_closed(self):
         repo = init_repo(self.root / "repo")
         sp = make_spec(repo, self.root / "spec.json")
