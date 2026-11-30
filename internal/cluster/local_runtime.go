@@ -24,6 +24,7 @@ type ExecutionHost interface {
 	ApplyControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID, ports.PrincipalID, ports.JSONDocument) (ports.ControlReceipt, error)
 	ReconcileControl(context.Context, ports.TaskBinding, ports.CommandKind, ports.CommandID) (*ports.ControlReceipt, error)
 	ReadEvidence(context.Context, ports.TaskBinding, ports.NodeEvidenceRequest) (ports.NodeEvidence, error)
+	ExportNodeArtifact(context.Context, ports.TaskBinding, ports.TaskID) (ports.ArtifactManifest, error)
 	// These write local grants only. Native delivery and its
 	// acknowledgement happen outside the caller's shared authority transaction.
 	SyncLive(context.Context, ports.TaskBinding, ports.TaskLease, int64, []ports.InputRecord) error
@@ -54,11 +55,13 @@ func (r LocalNodeRuntime) verification(ctx context.Context, target ports.TaskBin
 }
 
 type LocalNodeRuntime struct {
-	Store        NodeTaskStore
-	Git          *gitops.Repository
-	Host         ExecutionHost
-	Launcher     ports.RunLauncher
-	GitAuthority ports.ClusterGitFence
+	Store              NodeTaskStore
+	Journal            ports.NodeJournal
+	LegacyArtifactsDir string
+	Git                *gitops.Repository
+	Host               ExecutionHost
+	Launcher           ports.RunLauncher
+	GitAuthority       ports.ClusterGitFence
 }
 
 var _ StandaloneRuntime = LocalNodeRuntime{}
@@ -93,7 +96,7 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 	row, err := r.localTask(ctx, t)
 	idle := false
 	if missing(err) {
-		out.Task = ports.TaskSummary{Task: b, State: "queued"}
+		out.Task = ports.TaskSummary{Task: b, State: "reconciling"}
 		// A node-local absence is positive only when there is no earlier
 		// authoritative run to account for.
 		runID = t.PublishRun
@@ -112,6 +115,19 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 					runID = old.Execution.Run
 				}
 			}
+		}
+		if runID == nil && r.Journal != nil {
+			runID, err = r.Journal.LastRun(ctx, t.Task.ID)
+			if err != nil {
+				return out, err
+			}
+			idle = idle && runID == nil
+		}
+		if idle {
+			out.Task.State = "queued"
+		} else {
+			code := ports.ErrBindingChanged
+			out.Task.Blocker = &code
 		}
 		if t.Desired == "stop" && idle {
 			out.Task.State = "stopped"
@@ -138,6 +154,7 @@ func (r LocalNodeRuntime) InspectStandalone(ctx context.Context, t ports.Cluster
 		out.Execution.Current && out.Execution.Activity == ports.ObservationWitnessed {
 		state = "running"
 	}
+	out.Task.Task.Repository.Alias = t.Placement.Repo
 	out.Execution.Policy = ports.ObserverOnly
 	out.Execution.Inputs.Covered = rowInput(row)
 	fields := record.Object{}
@@ -171,6 +188,13 @@ func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.Cluster
 		return empty, err
 	}
 	if first {
+		view, err := r.InspectStandalone(ctx, t)
+		if err != nil {
+			return empty, err
+		}
+		if view.Task.State != "queued" {
+			return empty, contract.Error(ports.ErrExecutionUnknown, &t.Task.ID)
+		}
 		if _, err := os.Lstat(filepath.Join(r.Git.WorktreesDir, string(b.ID))); !errors.Is(err, os.ErrNotExist) {
 			return empty, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
 		}
@@ -305,17 +329,9 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 			return ports.EffectUnknown, nil, nil, err
 		}
 		if view.Run == nil || equal(&view.Run.Binding.RunID, j.PreviousRunID) {
-			var state struct {
-				Execution struct {
-					State    string
-					Verified bool
-				}
-			}
-			if j.RunID != nil || json.Unmarshal(view.Document, &state) != nil || state.Execution.State != "idle" || !state.Execution.Verified {
-				return ports.EffectUnknown, nil, nil, nil
-			}
-			data, err := failureReceipt(ports.ErrLaunchFailed)
-			return ports.EffectNotIssued, nil, data, err
+			// A retained reservation may precede task/run or Git ledger
+			// writes. Only a fresh missing command row proves no dispatch.
+			return ports.EffectUnknown, nil, nil, nil
 		}
 		id := view.Run.Binding.RunID
 		if j.RunID != nil && *j.RunID != id || view.Run.State == ports.RunLaunching {
@@ -324,7 +340,7 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		if view.Run.State != ports.RunSettled && !(view.Execution.Current && view.Execution.Activity == ports.ObservationWitnessed) {
 			return ports.EffectUnknown, nil, nil, nil
 		}
-		data, err := launchReceipt(t, id)
+		data, err := appliedReceipt(map[string]any{"local_task_id": t.Placement.LocalTaskID, "run_id": id, "reconciled": true})
 		return ports.EffectApplied, &id, data, err
 	case ports.CommandStop:
 		row, err := r.localTask(ctx, t)
@@ -342,7 +358,16 @@ func (r LocalNodeRuntime) ReconcileStandalone(ctx context.Context, t ports.Clust
 		data, err := appliedReceipt(map[string]any{"stop_acknowledged": true, "local_task_id": t.Placement.LocalTaskID})
 		return ports.EffectApplied, nil, data, err
 	case ports.CommandAccept, ports.CommandAnswer, ports.CommandRecover:
-		receipt, err := r.Host.ReconcileControl(ctx, localBinding(t), j.Command.Kind, j.Command.ID)
+		b := localBinding(t)
+		receipt, err := r.Host.ReconcileControl(ctx, b, j.Command.Kind, j.Command.ID)
+		if err == nil && receipt == nil {
+			if historical, ok := r.Host.(interface {
+				ReconcileLegacyControl(context.Context, ports.TaskBinding, ports.JournalEntry) (*ports.ControlReceipt, error)
+			}); ok {
+				j.LocalTaskID = t.Placement.LocalTaskID
+				receipt, err = historical.ReconcileLegacyControl(ctx, b, j)
+			}
+		}
 		if err != nil || receipt == nil {
 			return ports.EffectUnknown, nil, nil, err
 		}
@@ -409,6 +434,33 @@ func (r LocalNodeRuntime) FinalizeStandalone(ctx context.Context, t ports.Cluste
 }
 
 func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.ClusterTask, q ports.NodeEvidenceRequest) (ports.NodeEvidence, error) {
+	if q.Operation == ports.OpArtifactRead {
+		if q.Artifact == nil || q.Artifact.TaskID != t.Task.ID {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		chunk, err := r.Git.ReadArtifact(ctx, *q.Artifact)
+		if missing(err) && r.LegacyArtifactsDir != "" {
+			history := *r.Git
+			history.ArtifactsDir = r.LegacyArtifactsDir
+			chunk, err = history.ReadArtifact(ctx, *q.Artifact)
+		}
+		if err != nil {
+			return ports.NodeEvidence{}, err
+		}
+		var manifest struct {
+			Node ports.NodeID    `json:"node_id"`
+			Repo ports.RepoAlias `json:"repo"`
+			Task ports.TaskID    `json:"local_task_id"`
+			Spec ports.SHA256    `json:"spec_sha256"`
+		}
+		if json.Unmarshal(chunk.Manifest.Document, &manifest) != nil || manifest.Node != t.Placement.Node.Node ||
+			manifest.Repo != t.Placement.Repo || manifest.Task != t.Placement.LocalTaskID || manifest.Spec != t.Spec.Digest ||
+			chunk.Manifest.Base != t.Spec.Base {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &t.Task.ID)
+		}
+		return ports.NodeEvidence{Chunk: &chunk}, nil
+	}
+
 	if _, err := r.localTask(ctx, t); err != nil {
 		if q.Status != nil && missing(err) {
 			view, err := r.InspectStandalone(ctx, t)
@@ -420,6 +472,10 @@ func (r LocalNodeRuntime) EvidenceStandalone(ctx context.Context, t ports.Cluste
 		return ports.NodeEvidence{}, err
 	}
 	local := localBinding(t)
+	if q.Operation == ports.OpArtifact {
+		manifest, err := r.Host.ExportNodeArtifact(ctx, local, t.Task.ID)
+		return ports.NodeEvidence{Artifact: &manifest}, err
+	}
 	q.TaskID = local.ID
 	out, err := r.Host.ReadEvidence(ctx, local, bindEvidence(q))
 	if err != nil {

@@ -136,6 +136,9 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 	if *legacy {
 		b := s.Node.Binding
 		v1 := &nodev1.Handler{Identity: nodev1.Identity{ClusterID: b.Cluster, NodeID: b.Node}, Node: s.Node, Binding: b, LookupCommand: cfg.Authority.BoundNodeCommand,
+			VerifyBinding: func(ctx context.Context, binding ports.NodeBinding) error {
+				return cfg.Authority.VerifyLegacyNodeBinding(ctx, binding, cfg.Boundary.Repositories, cfg.Capacity)
+			},
 			ReconcileLegacy: s.Node.ReconcileLegacy, LegacyParent: s.Node.LegacyParent, MaxBodyBytes: cfg.Boundary.MaxBodyBytes}
 		mux.Handle("/node/v1/rpc", &auth.Boundary{Config: cfg.Boundary, Handler: v1})
 	}

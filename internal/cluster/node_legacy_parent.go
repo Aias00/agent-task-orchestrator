@@ -8,6 +8,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
 
@@ -210,6 +211,15 @@ func (n *Node) LegacyParent(ctx context.Context, b ports.NodeBinding, id ports.T
 		return nil, contract.Error(ports.ErrStaleRequest, &id)
 	}
 	out := record.Get[record.Object](record.Object{"report": report.Document}, "report")
+	if report.Run == nil && (member.RunID != nil || member.State == "launching" || member.State == "resuming") {
+		retained, err := n.Journal.LastRun(ctx, member.Task.ID)
+		if err != nil {
+			return nil, err
+		}
+		if retained != nil || member.RunID != nil {
+			return map[string]any{"state": "unknown", "error": ports.ErrExecutionUnknown}, nil
+		}
+	}
 	if report.Run != nil {
 		run := report.Run
 		if report.State == "unknown" && run.Reason == nil {
@@ -223,6 +233,47 @@ func (n *Node) LegacyParent(ctx context.Context, b ports.NodeBinding, id ports.T
 		}
 		_ = out.Set("execution_policy", ports.ObserverOnly)
 		_ = out.Set("execution_deadline", nil)
+		_ = out.Set("observed_at", record.Now())
+		if n.Parent.Runtime != nil && record.Equal(member.RunID, &run.Binding.RunID) {
+			status := ports.StatusRequest{Target: ports.TaskTarget{TaskID: member.Task.ID}, IncludeRecovery: true}
+			view, readErr := n.Parent.Runtime.ReadMemberEvidence(ctx, ex, ports.NodeEvidenceRequest{TaskID: member.Task.ID, Operation: ports.OpStatus, Status: &status})
+			if readErr != nil {
+				return nil, readErr
+			}
+			if view.Status == nil || view.Status.Run == nil || view.Status.Run.Binding.RunID != run.Binding.RunID ||
+				view.Status.Task.Task.ID != member.Task.ID || !record.Equal(view.Status.Run.Binding.Task.Generation, &member.Generation) {
+				return nil, contract.Error(ports.ErrBindingChanged, &id)
+			}
+			projected := presentation.New().Status(*view.Status)
+			_ = out.Set("task_status", projected["status"])
+			for _, key := range []string{"input", "runtime_evidence", "watchdog", "stage", "reviewer_configured", "authentication_evidence", "criterion_evidence", "review"} {
+				if value, ok := projected[key]; ok {
+					_ = out.Set(key, value)
+				}
+			}
+			if execution, ok := projected["execution"].(map[string]any); ok {
+				_ = out.Set("elapsed_seconds", execution["elapsed_seconds"])
+			}
+			if report.State == "waiting_input" || report.State == "stopped" {
+				var pending []struct {
+					ID ports.RequestID `json:"request_id"`
+				}
+				bits, _ := json.Marshal(projected["pending"])
+				if json.Unmarshal(bits, &pending) == nil && pending != nil {
+					_ = out.Set("pending", pending)
+				}
+			}
+			if raw := out["input"]; len(raw) != 0 {
+				fields := record.Get[record.Object](out, "input")
+				selected := record.Get[record.Object](fields, "snapshot")
+				if report.Inputs.Covered == nil {
+					_ = out.Set("input_revision", record.Get[*ports.Revision](selected, "revision"))
+				}
+				if report.Product == nil {
+					_ = out.Set("input_material_sha256", record.Get[*ports.SHA256](selected, "sha256"))
+				}
+			}
+		}
 	}
 	if report.Product != nil {
 		_ = out.Set("product_id", report.Product.ID)

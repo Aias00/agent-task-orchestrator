@@ -141,6 +141,13 @@ func (n *Node) withChild(ctx context.Context, f ports.ParentFence, integration, 
 		if err != nil {
 			return err
 		}
+		if journal, ok := n.Journal.(interface {
+			CheckParentJournalFence(context.Context, ports.TaskID, ports.ParentFence) error
+		}); ok {
+			if err := journal.CheckParentJournalFence(c, ex.Child.Task.ID, f); err != nil {
+				return err
+			}
+		}
 		if mirror {
 			if err = n.Parent.Mirror.SaveClusterMirror(c, p, n.Binding, ex.Frozen.Repo, p.Definition.Digest); err != nil {
 				return err

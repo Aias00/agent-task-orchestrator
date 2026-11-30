@@ -3,6 +3,7 @@ package presentation
 import (
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
@@ -146,6 +147,22 @@ func (p *Projector) Diff(view ports.DiffView, taskID ports.TaskID) map[string]an
 	return out
 }
 
+// LegacyNodeDiff projects the frozen node v1 field names. Summary is
+// computed at the Git adapter before the files array is clipped.
+func LegacyNodeDiff(view ports.DiffView, id ports.TaskID, stat bool) map[string]any {
+	files := make([]map[string]any, 0, len(view.Files))
+	for _, f := range view.Files {
+		files = append(files, map[string]any{"path": f.Path, "status": f.Status, "lines_added": f.Added,
+			"lines_deleted": f.Deleted, "binary": f.Binary, "is_test": gitops.IsTestPath(f.Path)})
+	}
+	var patch any
+	if !stat {
+		patch = string(view.Patch)
+	}
+	return map[string]any{"task_id": id, "base": view.Base, "summary": view.Summary, "files": files,
+		"patch": patch, "patch_truncated": view.Truncated}
+}
+
 // InputList projects material pagination.
 func (p *Projector) InputList(view ports.InputListView) map[string]any {
 	items := make([]map[string]any, 0, len(view.Items))
@@ -186,6 +203,27 @@ func (p *Projector) Reviews(page ports.ReviewPage) map[string]any {
 		"next_cursor": page.NextCursor,
 		"has_more":    page.HasMore,
 	}
+}
+
+func LegacyNodeReviews(page ports.ReviewPage, req ports.ReviewsRequest, id ports.TaskID) map[string]any {
+	items := page.Items
+	if items == nil {
+		items = []ports.JSONDocument{}
+	}
+	doc := map[string]any{"task_id": id, "section": page.Section, "items": items, "total": page.Total, "next_cursor": page.NextCursor}
+	switch {
+	case page.Section == ports.ReviewLegacy || req.ReviewID != nil:
+		doc["review_id"] = req.ReviewID
+	case req.GroupID != nil:
+		doc["group_id"], doc["member_id"] = req.GroupID, req.MemberID
+	}
+	meta := publicObject(page.Metadata)
+	for _, key := range []string{"run_id", "product_id", "verdict", "summary", "assessments"} {
+		if raw, ok := meta[key]; ok {
+			doc[key] = raw
+		}
+	}
+	return doc
 }
 
 // Evidence projects the authorized section using the historical top-level keys.

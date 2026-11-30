@@ -6,7 +6,7 @@
 | --- | --- |
 | C01–C04 | 合成 Git 探针与历史 golden 接入 SQLite、合同回放及 REST 验证。CLI、REST 和 v1 Node 核对任务、仓库及节点选择。跨任务穿插写入 205 个事件，校验 trace 和历史父成员翻页及撤权。REST 在提交或追加输入已落盘后丢弃响应，断言原 run、原 revision 与异内容冲突。 |
 | C05–C08 | Launcher 在 spawn 前失败，恢复分别观察未知 launch 和已申领 owner。HTTP 提交被取消及 Observer 停止后，原 run 仍可查询。STOP 遇到进程检查权限错误时保留阻塞，拒绝异 run 的清理确认与迟到 progress。原生输入核对错 turn、错 epoch、丢失及重复 ACK，检查 ACK 后覆盖仍未产生。 |
-| C09–C11 | 五类通知分别注入 claim、begin、send 响应和 finish 故障，并保留成功对照。使用真实 SQLite outbox 与合成队列协议输出，重开数据库核对 unknown 不入待发列表。人机问答验证事务回滚与 answer 先于 begin，父完成通知验证 STOP 后拒绝旧见证。通过 CLI 验证 schema 5 写入、drain、升级、降级和迟到 writer，核对 sent、unknown 与隔离的 pending。 |
+| C09–C11 | 五类通知分别注入 claim、begin、send 响应和 finish 故障，并保留成功对照。使用真实 SQLite outbox 与合成队列协议输出，重开数据库核对 unknown 不入待发列表。人机问答验证事务回滚与 answer 先于 begin，父完成通知验证 STOP 后拒绝旧见证。新增无 run 父异常的本机/PG 持久意图、重复 claim、换代、撤权和合法回执正反控。通过 CLI 验证 schema 5 写入、drain、升级、降级和迟到 writer，核对 sent、unknown 与隔离的 pending。 |
 | C12–C14 | 独立 host check 使用冻结 argv，产物漂移后保留命令结果并取消产物绑定，STOP 拒绝迟到检查。隔离 Git 检查 binary、symlink、Gitlink、模式、CAS 和 ref 对账。父 scheduler 在集成节点断开时保留容量，final 继续等待，STOP 围住旧控制 epoch 和旧 checkpoint。重建保留成员 ID 与上一代 run，拒绝旧 generation 控制。REST 校验真实父成员选择及越界选择。 |
 | C15–C18 | 两个 scheduler 使用真实 RPC client 和进程内传输，模拟竞争 lease 与丢失响应。可选 socket-only PostgreSQL 用例使用真实 authority 检查未知命令占用容量。REST/MCP 检查 Host、Origin、Bearer 和 principal 绑定，typed Node 检查角色凭据、协议及实例。Provider 使用脚本化 exec 检查 MCP 排除、显式网络禁用、凭据别名和 EAGAIN。CLI 检查 version 路径、初始化部分提交重试及报告版本和历史 run owner 的区分。 |
 

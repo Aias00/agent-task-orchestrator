@@ -47,6 +47,7 @@ type Handler struct {
 	MaxBodyBytes    int64
 	Node            ports.NodeRPC
 	Binding         ports.NodeBinding
+	VerifyBinding   func(context.Context, ports.NodeBinding) error
 	LookupCommand   commandLookup
 	LegacyParent    func(context.Context, ports.NodeBinding, ports.TaskID, string, *ports.ParentFence, string, map[string]any) (any, error)
 	ReconcileLegacy func(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error)
@@ -111,6 +112,11 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 	if h.Node == nil {
 		return h.reply(envelope.Fail(ports.ErrInternal, "NodeRPC is not wired.", nil))
 	}
+	if h.VerifyBinding != nil {
+		if err := h.VerifyBinding(ctx, h.Binding); err != nil {
+			return h.reply(envelope.FromError(err))
+		}
+	}
 	binding := ports.NodeBinding{Cluster: req.ClusterID, Node: req.NodeID}
 	var data any
 	var err error
@@ -122,7 +128,7 @@ func (h *Handler) dispatch(ctx context.Context, req RPCRequest) RPCResponse {
 		var obs ports.NodeObservation
 		obs, err = h.Node.Health(ctx, binding)
 		if err == nil {
-			data = map[string]any{"ready": obs.Ready, "capabilities": obs.Capabilities}
+			data = map[string]any{"ready": obs.Ready, "capabilities": legacyCapabilities(obs.Capabilities, obs.Runtime)}
 		}
 	case "validate":
 		repo, repoOK := req.Arguments["repo"].(string)

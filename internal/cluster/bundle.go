@@ -143,8 +143,9 @@ func parseBundle(m ports.BundleManifest) (bundleWire, error) {
 }
 
 type Bundles struct {
-	Directory string
-	Locks     ports.HostLocks
+	Directory       string
+	LegacyDirectory string
+	Locks           ports.HostLocks
 }
 
 var _ ports.BundleStorage = Bundles{}
@@ -169,6 +170,40 @@ func (s Bundles) lock(ctx context.Context, id ports.SHA256) (ports.FileLease, er
 
 func (s Bundles) path(id ports.SHA256, suffix string) string {
 	return filepath.Join(s.Directory, string(id)+suffix)
+}
+
+// storedBundle reuses the historical archive when it already owns the
+// requested identity. Newly introduced identities stay in the Go archive.
+func (s Bundles) storedBundle(id ports.SHA256) (Bundles, string, error) {
+	if !contract.ValidSHA(id) || s.LegacyDirectory == "" {
+		return s, ".incoming", nil
+	}
+	find := func(dir string, suffixes ...string) (bool, error) {
+		found := false
+		for _, suffix := range suffixes {
+			path := filepath.Join(dir, string(id)+suffix)
+			info, err := os.Lstat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			if !info.Mode().IsRegular() {
+				return false, invalidBundle()
+			}
+			found = true
+		}
+		return found, nil
+	}
+	if modern, err := find(s.Directory, ".json", ".bundle", ".published.json", ".incoming"); modern || err != nil {
+		return s, ".incoming", err
+	}
+	if historical, err := find(s.LegacyDirectory, ".json", ".bundle", ".published.json", ".partial"); historical || err != nil {
+		s.Directory = s.LegacyDirectory
+		return s, ".partial", err
+	}
+	return s, ".incoming", nil
 }
 
 func (s Bundles) ExportBundle(ctx context.Context, repo ports.Repository, m ports.BundleManifest) (ports.BundleManifest, error) {
@@ -256,6 +291,11 @@ func (s Bundles) ReadBundle(ctx context.Context, m ports.BundleManifest, offset 
 	if _, err := parseBundle(m); err != nil || offset < 0 || offset > m.Bytes {
 		return out, invalidBundle()
 	}
+	stored, _, err := s.storedBundle(m.ID)
+	if err != nil {
+		return out, err
+	}
+	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -300,6 +340,11 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 		end == m.Bytes && ch.NextOffset != nil {
 		return out, invalidBundle()
 	}
+	stored, incoming, err := s.storedBundle(m.ID)
+	if err != nil {
+		return out, err
+	}
+	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -308,7 +353,7 @@ func (s Bundles) ReceiveBundle(ctx context.Context, m ports.BundleManifest, ch p
 	if known, err := s.publishedMarker(m); err != nil || known {
 		return ports.BundleStatus{Published: known}, err
 	}
-	f, err := os.OpenFile(s.path(m.ID, ".incoming"), os.O_RDWR|os.O_CREATE, 0600)
+	f, err := os.OpenFile(s.path(m.ID, incoming), os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {
 		return out, err
 	}
@@ -353,9 +398,15 @@ func (s Bundles) publishedMarker(m ports.BundleManifest) (bool, error) {
 
 func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports.BundleManifest, source bool) (ports.BundleStatus, error) {
 	var out ports.BundleStatus
-	if _, err := parseBundle(m); err != nil {
+	w, err := parseBundle(m)
+	if err != nil {
 		return out, err
 	}
+	stored, incoming, err := s.storedBundle(m.ID)
+	if err != nil {
+		return out, err
+	}
+	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -375,6 +426,12 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 		if err != nil || int64(len(data)) != m.Bytes || contract.SHA256(data) != m.Digest {
 			return out, invalidBundle()
 		}
+		if err = verifyRepository(ctx, repo); err != nil {
+			return out, err
+		}
+		if err = checkBundleRef(ctx, repo, m, w.Ref); err != nil {
+			return out, err
+		}
 		return ports.BundleStatus{Published: true}, nil
 	}
 	published, err := s.publishedMarker(m)
@@ -386,14 +443,13 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 			return out, err
 		}
 		ref := "refs/ato/workflow-imports/" + string(m.ID)
-		tip, err := bundleGitText(ctx, repo.Root, "show-ref", "--verify", "--hash", ref)
-		if err != nil || tip != string(m.Commit) {
-			return out, invalidBundle()
+		if err := checkBundleRef(ctx, repo, m, ref); err != nil {
+			return out, err
 		}
 		return ports.BundleStatus{Published: true}, nil
 	}
 	var offset int64
-	info, err := os.Lstat(s.path(m.ID, ".incoming"))
+	info, err := os.Lstat(s.path(m.ID, incoming))
 	if err == nil {
 		if !info.Mode().IsRegular() || info.Size() > m.Bytes {
 			return out, invalidBundle()
@@ -406,12 +462,29 @@ func (s Bundles) CheckBundle(ctx context.Context, repo ports.Repository, m ports
 	return out, nil
 }
 
+func checkBundleRef(ctx context.Context, repo ports.Repository, m ports.BundleManifest, ref string) error {
+	tip, err := bundleGitText(ctx, repo.Root, "show-ref", "--verify", "--hash", ref)
+	if err != nil || tip != string(m.Commit) {
+		return invalidBundle()
+	}
+	tree, err := bundleGitText(ctx, repo.Root, "rev-parse", "--verify", ref+"^{tree}")
+	if err != nil || tree != string(m.Tree) {
+		return invalidBundle()
+	}
+	return nil
+}
+
 func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m ports.BundleManifest) (ports.BundleStatus, error) {
 	var out ports.BundleStatus
 	w, err := parseBundle(m)
 	if err != nil {
 		return out, err
 	}
+	stored, incoming, err := s.storedBundle(m.ID)
+	if err != nil {
+		return out, err
+	}
+	s = stored
 	l, err := s.lock(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -431,7 +504,7 @@ func (s Bundles) PublishBundle(ctx context.Context, repo ports.Repository, m por
 		}
 		return ports.BundleStatus{Published: true}, nil
 	}
-	path := s.path(m.ID, ".incoming")
+	path := s.path(m.ID, incoming)
 	f, err := os.Open(path)
 	if err != nil {
 		return out, err

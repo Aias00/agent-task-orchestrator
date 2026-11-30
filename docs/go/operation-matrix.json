@@ -196,9 +196,12 @@
       "go_source": [
         "internal/transport/host/local_queries.go",
         "internal/cluster/queries.go",
-        "internal/presentation/status.go"
+        "internal/presentation/status.go",
+        "internal/storage/sqlite/status_history.go",
+        "internal/presentation/status_history.go",
+        "internal/storage/record/parent_notification.go"
       ],
-      "remaining": "Run-bound authentication witnesses, public ACP reviewer receipts, review/delivery summaries and recovery-scope gating are wired. Some legacy run history and uncertainty fields remain incomplete. Remote member reads do not form a simultaneous cross-node snapshot."
+      "remaining": "Historical run ledger, timeout provenance, selected input digest, redacted dispatch/native uncertainty and parent exception delivery are wired. Independent node observations have no simultaneous snapshot guarantee. Historical and multi-node behavior is unexecuted."
     },
     {
       "operation": "diff",
@@ -883,8 +886,11 @@
       "validation": "not_run",
       "go_source": [
         "internal/transport/cli/cluster.go",
-        "internal/transport/cli/cluster_config.go"
-      ]
+        "internal/transport/cli/cluster_config.go",
+        "internal/transport/host/observer.go",
+        "internal/storage/postgres/parent_outbox.go"
+      ],
+      "binding": "Per-task lease, frozen graph placement and reservation. Optional controller-owned parent exception Observer via --parent-notifications."
     },
     {
       "operation": "cli.node.serve",
@@ -1179,7 +1185,8 @@
       "validation": "not_run",
       "go_source": [
         "internal/transport/host/observer.go",
-        "internal/transport/cli/cli.go"
+        "internal/transport/cli/cli.go",
+        "internal/storage/sqlite/parent_outbox.go"
       ]
     },
     {
@@ -1384,9 +1391,11 @@
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
         "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/transport/node/legacy.go",
+        "internal/transport/node/legacy_capabilities.go",
+        "internal/storage/postgres/legacy_node.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "v1 capability and runtime DTO projected after PG pin/token validation; unmapped DSH probe facts remain unavailable."
     },
     {
       "operation": "node.validate",
@@ -1413,7 +1422,7 @@
         "internal/transport/node/node.go",
         "internal/transport/node/legacy.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Frozen worker/reviewer timeout preview and v1 placement format are wired. Python controller differential pending."
     },
     {
       "operation": "node.apply",
@@ -1438,9 +1447,12 @@
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
         "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/transport/node/legacy.go",
+        "internal/storage/sqlite/node.go",
+        "internal/storage/sqlite/node_legacy_control.go",
+        "internal/cluster/local_runtime.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Recorded v1 envelopes are reused. Matching old answer, acceptance or recovery ledger evidence can settle a retained intent. Missing launch or human-effect evidence stays unresolved."
     },
     {
       "operation": "node.reconcile",
@@ -1465,9 +1477,12 @@
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
         "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/transport/node/legacy.go",
+        "internal/storage/sqlite/node.go",
+        "internal/storage/sqlite/node_legacy_control.go",
+        "internal/cluster/local_runtime.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "Historical journal run survives absent local ledger; old ambiguous reservations remain fenced and never issue a fresh launch. Controller settlement and mixed host restart unexecuted."
     },
     {
       "operation": "node.evidence",
@@ -1492,9 +1507,13 @@
         "internal/cluster/node_task.go",
         "internal/cluster/rpc.go",
         "internal/transport/node/node.go",
-        "internal/transport/node/legacy.go"
+        "internal/transport/node/legacy.go",
+        "internal/cluster/local_runtime.go",
+        "internal/transport/host/runtime_host.go",
+        "internal/storage/sqlite/review_pages.go",
+        "internal/presentation/surfaces.go"
       ],
-      "remaining": "Typed v2 and opt-in v1 standalone adapter present. Complete legacy DTO parity and cross-runtime node-journal handover remain unverified."
+      "remaining": "v1 inbox, trace, runtime evidence and logical/physical artifact manifest/chunk wiring present. The frozen diff summary and legacy line/test fields are wired. Review totals and selected receipt metadata are read under the same transaction. Auxiliary diff diagnostics still differ."
     },
     {
       "operation": "node.workflow_validate",
@@ -1550,7 +1569,7 @@
         "internal/storage/postgres/legacy_node.go",
         "internal/cluster/node_legacy_parent.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "v1 workflow query observes the matching member generation/run and projects safe runtime, review and input evidence. Supplemental runtime owner/elapsed fields still need full parity."
     },
     {
       "operation": "node.workflow_evidence",
@@ -1606,7 +1625,7 @@
         "internal/storage/postgres/legacy_node.go",
         "internal/cluster/node_legacy_parent.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Explicit v1 adapter preserves manifest/placement gating. Historical Python rows with insufficient Go admission proof cannot be silently re-launched."
     },
     {
       "operation": "node.workflow_resume",
@@ -1634,7 +1653,7 @@
         "internal/storage/postgres/legacy_node.go",
         "internal/cluster/node_legacy_parent.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Explicit v1 adapter preserves manifest/placement gating. Historical Python rows without dependency_manifest cannot enter Go re-admission."
     },
     {
       "operation": "node.workflow_stop",
@@ -1856,9 +1875,10 @@
         "internal/cluster/bundle_git.go",
         "internal/transport/node/node.go",
         "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/node_legacy_bundle.go",
+        "internal/cluster/bundle.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Authenticated v1 workflow routes locate retained Python archive identity and partial progress. Manifest, digest and pinned Git ref remain required. Historical archive handover is unexecuted."
     },
     {
       "operation": "node.workflow_bundle_receive",
@@ -1884,9 +1904,10 @@
         "internal/cluster/bundle_git.go",
         "internal/transport/node/node.go",
         "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/node_legacy_bundle.go",
+        "internal/cluster/bundle.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Authenticated v1 workflow routes locate retained Python archive identity and partial progress. Manifest, digest and pinned Git ref remain required. Historical archive handover is unexecuted."
     },
     {
       "operation": "node.workflow_bundle_publish",
@@ -1912,9 +1933,10 @@
         "internal/cluster/bundle_git.go",
         "internal/transport/node/node.go",
         "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/node_legacy_bundle.go",
+        "internal/cluster/bundle.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Authenticated v1 workflow routes locate retained Python archive identity and partial progress. Manifest, digest and pinned Git ref remain required. Historical archive handover is unexecuted."
     },
     {
       "operation": "node.workflow_bundle_status",
@@ -1940,9 +1962,10 @@
         "internal/cluster/bundle_git.go",
         "internal/transport/node/node.go",
         "internal/storage/postgres/legacy_node.go",
-        "internal/cluster/node_legacy_bundle.go"
+        "internal/cluster/node_legacy_bundle.go",
+        "internal/cluster/bundle.go"
       ],
-      "remaining": "v1 wire adapter and typed v2 paths are wired. Python-to-Go mixed operation and legacy data handover are unexecuted. Go controller requires v2."
+      "remaining": "Authenticated v1 workflow routes locate retained Python archive identity and partial progress. Manifest, digest and pinned Git ref remain required. Historical archive handover is unexecuted."
     },
     {
       "operation": "request.lookup_begin_finish",
@@ -2607,10 +2630,12 @@
       "authority": "cluster, node",
       "implementation": "implemented",
       "validation": "not_run",
-      "binding": "node instance, task lock, stable command intent/receipt",
+      "binding": "Existing v1 instance, read-only v1 or Go receipt/reservation recognition, task flock, previous/current run and monotonic authority fence.",
       "go_source": [
         "internal/storage/sqlite/node.go",
-        "internal/cluster/node_task.go"
+        "internal/cluster/node_task.go",
+        "internal/cluster/local_runtime.go",
+        "internal/cluster/node_parent.go"
       ]
     },
     {
@@ -2809,17 +2834,20 @@
       ],
       "go_target": "internal/ports.Outbox",
       "owner": "observer",
-      "permission": "local Observer owner, claim/attempt and target/origin binding",
+      "permission": "Local Observer or designated cluster controller; parent owner, immutable origin, generation, control epoch, current grants and receipt binding",
       "effect": "durable begin then one queue send; legal receipt CAS or unknown",
-      "authority": "local, node",
+      "authority": "local parent and task ledgers, PostgreSQL parent authority",
       "implementation": "implemented",
       "validation": "not_run",
       "go_source": [
         "internal/storage/sqlite/outbox.go",
         "internal/observer/delivery.go",
-        "internal/storage/sqlite/parent_notice.go"
+        "internal/storage/sqlite/parent_notice.go",
+        "internal/storage/record/parent_notification.go",
+        "internal/storage/sqlite/parent_outbox.go",
+        "internal/storage/postgres/parent_outbox.go"
       ],
-      "remaining": "Materialized local member exceptions use verified parent origin and send-time generation/run/revision gates. Before a local run exists, no exception notice or child delivery record is created. Inspect the owning parent status and inbox."
+      "remaining": "The parent checkpoint commits a runless exception intent and Observer drains it separately from the execution-host ledger. Valid queue receipt settles the exact attempt. Unknown attempts are retained. Authority, restart and queue behavior unexecuted."
     },
     {
       "operation": "worker.codex.batch",

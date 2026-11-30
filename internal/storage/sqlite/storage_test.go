@@ -222,7 +222,7 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	if _, e = n.ReserveCommand(ctx, j); e != nil {
 		t.Fatal(e)
 	}
-	run := ports.RunID("run-fixture")
+	run := ports.RunID("run-123456789012345678901234567890ab")
 	if e = n.RecordPrepared(ctx, j, run); e != nil {
 		t.Fatal(e)
 	}

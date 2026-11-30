@@ -6,21 +6,21 @@
 
 | 范围 | 入口及证据 |
 | --- | --- |
-| M1 本机与公开入口 | `cmd/ato → host.Bootstrap → gateway` 装配 SQLite task/request、独立 executor、CLI/REST/MCP、provider、宿主检查、审阅、Git 和人工处理。补齐本机无 task ID 的 inbox、当前 run 的历史认证见证和公开 ACP 审阅收据。 |
+| M1 本机与公开入口 | `cmd/ato → host.Bootstrap → gateway` 装配 SQLite task/request、独立 executor、CLI/REST/MCP、provider、宿主检查、审阅、Git 和人工处理。补齐本机无 task ID 的 inbox、当前 run 的历史认证见证和公开 ACP 审阅收据，以及带输入快照、旧 timeout 来源和未决执行围栏的 run 历史。 |
 | M1 父、子和 final | `ParentCommands → parent.Engine → LocalBackend` 使用冻结 placement、统一成员端口、manifest 准入和独立宿主检查。保留 generation、输入 revision、STOP、历史回执、Git CAS。 |
-| M1 集群与兼容节点 | 控制器、PG 权威、scheduler、typed v2 RPC、节点 SQLite journal 和本机 executor 已装配。Go 节点 opt-in v1 挂载 Python standalone 和 workflow 路由。Go controller 只派发至显式 v2 节点。 |
+| M1 集群与兼容节点 | 控制器、PG 权威、scheduler、typed v2 RPC、节点 SQLite journal 和本机 executor 已装配。Go 节点 opt-in v1 挂载 Python standalone 和 workflow 路由。Go controller 只派发至显式 v2 节点。v1 在 PG 验证当前实例、仓库与 token。原 v1 journal 的记录、此前 run 及保留回执参与接管，运行主机缺本机行时仍保留可证的历史 run；保留的未知 reservation 只可凭对应的 run 或已落盘的人类回执结算。 |
 | M1 Observer 与恢复 | 原子 Observer 状态发布，PID/birth、Watchdog 采样和写入 CAS、授权目标队列路由、历史告警状态以及持久 unknown。相同投递 ID 的未知效果需要对账。 |
 | R1/R2/R3 | ACP 从原生 launch 读取 ID，持久记录后用围栏发 ACK。审阅检查宿主 Product 和 revision。历史 returncode 与 RawDiagnostic 在 proof 读写路径保留。检查派发和父启动分别绑定冻结证据、owner/epoch 与 placement。固定 [R2](reports/interface-r2.md)、[R3](reports/interface-r3.md) 和 [R2 夹具](../../testdata/compat/interface-r2/cases.json) 已纳入。 |
 | UP-01 | `task/rules.go` 和 `presentation/progress.go` 统一解释原因、动作、依赖及见证。 |
 | UP-02 | task-scoped trace 基本分页、授权选择器与公开游标已迁入。 |
 | UP-03 | 输入在 SQLite/PG 持久化，运行材料、完整 argv、revision、handoff 和只读执行证据相连。节点执行证据复核 checkpoint 代次和 run。 |
-| UP-04 | completion、failure、question、watchdog、parent completion 走持久 intent、Begin gate 和合法回执 CAS。现有本机 run 的父成员异常另有经父 origin 验证的路由。 |
+| UP-04 | completion、failure、question、watchdog、parent completion 走持久 intent、Begin gate 和合法回执 CAS。有本机 run 的父异常保留既有围栏。无 run 异常由本机或 PG 父权威在同一 checkpoint 事务中记录，Observer 独立消费，按父任务 ID、成员、代次和控制 epoch 绑定。集群 queue 从指定 controller 启用，状态可从父 status 查看。 |
 | UP-07A | 展示宿主检查与人工验收的证据来源及适用性。宿主仍执行原冻结检查。 |
 | UP-08A | 区分节点能力声明、诊断和绑定的运行见证。 |
 
 ## 待补源码与待行为验证
 
-- **源码缺口。** 父任务在本机 run 产生前发生阻塞时，现有 outbox 无父权威的持久发送路由。操作员可在所属权威查看父 status 和 inbox，详见 [操作说明](operator/README.md)。公开 status 的部分旧 run 历史及执行不确定性字段仍未投影，旧节点存量 journal 接管和若干 v1 DTO 仍缺完整兼容证据。完整 M1 因此不能按已等价结项。
+- **源码缺口。** v1 独立 Node journal 与合法回执可接管。历史 workflow 子任务缺 Go `dependency_manifest` 时，仍无法安全进入需要该证明的重新准入。Go 运行路径会按已存在的 bundle ID 选择旧 Python archive，并复核原内容和 ref。v1 diff 已复用 Git 全量 summary 与历史字段名，review 由原账本返回页前总数及选定收据元数据。附属 diff 诊断、部分 workflow query 和 DSH capability 细项仍有差异。完整 M1 因此保持阻塞。
 - **明确拒绝。** 集群 Recheck、Cleanup、Ask、SetReviewer 是本机维护命令的 authority 边界。集群方法、CLI 网关和 REST/MCP 入口各自的拒绝语义见 [操作矩阵](operation-matrix.json)。
 - **行为验收。** 125 条矩阵记录全部 `not_run`。待授权后按 [C01–C18 场景索引](../../testdata/compat/integration/scenarios.json) 在隔离数据上验证历史合同、授权、输入、恢复、投递、检查、审阅、Git、父子代次、混部 RPC、真实进程与沙箱。已导入的用例和索引仍列有端到端覆盖缺口。
 - **发行和主机切换。** G5 需验证版本注入、schema 5 drain、多库升级、旧 owner 退场、PG schema 5 同版回退预检及唯一 Observer。PG 5→1–4 无逆迁移契约。[发行与回退](operator/go-release.md)

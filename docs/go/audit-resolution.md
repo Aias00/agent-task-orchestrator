@@ -5,17 +5,17 @@
 | 发现 | 处置与证据 | 剩余项 |
 | --- | --- | --- |
 | AUD-B1 | 保持 125 条 [操作矩阵](operation-matrix.json) 的 `validation: not_run`。C01–C18 见场景索引。 | 编译、验证和切换仍是后续门槛。 |
-| AUD-B2 | `sqlite/parent_notice.go` 仅为当前有本机 run 的成员创建异常通知。`notifications.task_id` 引用任务 ledger，Observer 采样从本机任务行出发。无 run 的父阻塞保留在父 checkpoint。已把拒绝范围和父 status/inbox 操作路径写入矩阵及 [操作说明](operator/README.md)。 | 缺父权威级别的持久发送账本和处理器。禁止制造子 run/回执。当前没有这类异常的自动投递。 |
+| AUD-B2 | 本机与 PG 的 `SaveTransition → saveParent → CaptureParentNotifications` 在父检查点事务内保留无 run 异常的 intent。Observer 委托 `record.ParentOutbox` 发送，Begin 检查 origin、owner、成员、generation、control epoch、STOP 和 PG 当前 grant，先持久化 unknown，再以相同绑定结算回执。既有本机有 run 路由复用同一事件去重判断。父 status 投影 `parent_exception_delivery`。 | 本机进程及集群指定 controller 的队列、重启、STOP 竞争和撤权用例全未执行。缺可信 Codex origin 的任务只能查看父 status/inbox。 |
 | AUD-B3 | 与 `ato/cli.py::dispatch` 和 `ato/cluster/service.py::CLUSTER_OPERATIONS` 对照，四个维护命令是本机 CLI 入口。矩阵四行新增 cluster 的 `rejected`、typed `TASK_CONTROL_UNSUPPORTED`、网关 `NOT_FOUND` 及无 REST/MCP 入口。`cli/local_control.go` 连接受信本机命令。 | 本机和集群入口差分待执行。 |
 | AUD-B4 | `packaging/go/release.sh` 的 `-X` 参数与 `go.mod` 模块路径及 `host.Version` 一致。维护 [发行说明](operator/go-release.md) 对照 Go 源码版本、schema 5 drain、多库顺序和唯一 Observer owner 切换。 | G5 发布、迁移和回滚演练未执行。 |
-| AUD-M1 | `postgres.CheckNodeProtocol` 严格要求协议 2，调度器在发出 typed 命令前检查节点，v1 由 Go 节点的显式开关挂载。操作文档写明仅有心跳不足。 | Python controller → Go 节点、Go → Go 的差分及 Go → Python 拒绝用例未运行。 |
+| AUD-M1 | typed v2 要求 `CheckNodeProtocol` 明确声明。v1 仍显式挂载，并在 `VerifyLegacyNodeBinding` 核对 PostgreSQL 当前 token 与节点 pin。Node Journal v1 原 DDL 直接读取，`BindNode` 保留 instance。 | Python controller → Go node、Go → Go、Go → Python 拒绝以及双代 drain 后接管待行为差分。 |
 | AUD-M2 | `cluster/queries.go` 在已授权 PG checkpoint 上选择成员，`mergeNodeStatus` 限制读到的证据必须匹配 run 和代次。各节点读取分别发生。 | 没有跨节点同一时刻的快照承诺。需用迟到响应、节点替换及成员变更用例验证保守呈现。 |
 | AUD-M3 | 输入树的 `sqlite/runtime_evidence.go::usageSummary` 已用 SQLite 整数 SUM 与 `sql.NullInt64`。closure 进一步修正 `sqlite/live.go::usageRegresses` 的 token 累计回退比较。 | 回归用例覆盖 2⁵³ 与 2⁵³+1。当前计数契约为 int64，溢出及损坏记录需要后续差分。 |
 | AUD-M4 | 输入树已有 `host/observer.go` 原子发布和 PID/birth 读取、`sqlite.ReadWatchdog` 的历史 notification_state、`WatchdogACPProcesses` 绑定的 ACP 进程身份以及 `outbox.Begin` 前的告警 gate。`WatchdogTarget`、`SaveWatchdog` 核对 task/run/revision/代次与采样前驱。 | 历史写入、长间隔和重启待验证。公开任务 status 的 ACP 审阅收据是另一条投影，closure 通过 `ACPReviewStatus` 接通，测试未运行。 |
 | AUD-M5 | [发行说明](operator/go-release.md) 明确 PG 5→1–4 预检拒绝。同 schema 5 的预检同时拒绝有父任务历史或未结算工作的库。 | G5 同版回退预检及旧 writer 接管未运行。 |
-| AUD-M6 | 刷新 [场景报告](reports/scenario-remainder.md)。`transport/node/node.go` 已挂载 `workflow_query`，集成用例使用实际 v1 envelope 加正负控，PG 权威为独立组件用例。 | 生命周期、真实控制器与 v1 journal 接管场景仍待验证。 |
+| AUD-M6 | 刷新场景报告。新增 v1 health、inbox、artifact wrapper/chunk 及不支持 section 的信封用例。独立 SQLite 夹具按 Python v1 DDL 和原状态写入保留 receipts、reservation、previous_run_id、fence。 | 真实旧 controller 互通、历史 workflow 启动证明见交付限制。旧 bundle archive 和 artifact cache 已接入实际 Node 路径，保留内容与绑定检查。 |
 | AUD-M7 | `observer/sample.go::coversFailure` 保留可路由失败去重。不可路由的通知不会挡住 Watchdog。 | `TestFailureNoticeCoverage` 和 C09–C11 待执行。 |
-| AUD-M8 | 保留原 12 条 partial 及原因。明确区分已接线与实际缺口。closure 接通当前 run 的历史认证 witness 到 status 和解释，更新 status、evidence、Watchdog 矩阵证据。 | 旧 status 的部分 run 历史和不确定性字段、旧 Node DTO/journal 兼容仍有缺口。 |
+| AUD-M8 | 公共读取从 `sqlite.StatusHistory` 取旧 run 的时间、timeout 来源、worker_timed_out 和输入 snapshot，从 `ExecutionUncertainty` 取最新 dispatch/native fence。跨集群只在绑定 run 上合流，presentation 重投影旧 PG snapshot。Node v1 补 health/validate、control receipt、status、inbox、artifact DTO 及原 journal 读取。 | operation-matrix 保留 partial 的原因。旧 Node capability 细项、部分 v1 workflow 历史重启路径及 v1 附属 diff 诊断及部分 workflow 字段仍有源码差异。多节点读仍为独立观察。 |
 | AUD-M9 | 已按 worker 交接只使用固定仓库材料。UP-10 继续由外部知识系统拥有。 | 新知识候选接口在后置包。 |
 | AUD-m1 | 已补源码默认版本、发行注入以及并行的 Python owner 语义。 | 各目标产物 `version` 及 owner 版本对照未执行。 |
 | AUD-m2 | Darwin 无 cgo 时只能得到保守的未知进程状态。包装脚本为目标 Darwin 路径明确需要原生 Apple Silicon 和 cgo。 | 实机 PID/birth、进程组与沙箱测试未运行。 |
@@ -36,7 +36,7 @@
 | PRE-001、002 | `Status → memberObservation → mergeNodeStatus` 接通 node status 和 PG checkpoint，对绑定正确的执行证据合流，待差分。 |
 | PRE-003 | 矩阵列出静态状态、authority 边界和未运行状态。 |
 | PRE-004、015 | `cmd/ato` 先处理独立维护，通用入口走 `host.Bootstrap` 和实际 gateway。 |
-| PRE-005、013 | 见 AUD-M1。旧 journal 接管仍待验收。 |
+| PRE-005、013 | 见 AUD-M1。旧 v1 journal 直接以只读事务识别，在节点 task flock 内接管回执或保持 unknown。仍待混部行为验收。 |
 | PRE-006 | 见 AUD-B3。 |
 | PRE-007 | 见 AUD-B2、AUD-M7。 |
 | PRE-008 | 本机 status 和 execution evidence 调用 `runtime.ReadExecutionEvidence`。 |

@@ -145,20 +145,23 @@ func (n *Node) legacyMemberEvidence(ctx context.Context, ex ports.ChildExecution
 		if err := json.Unmarshal(wire, &result); err != nil {
 			return nil, err
 		}
+		var history []json.RawMessage
+		if json.Unmarshal(result["run_history"], &history) == nil && len(history) > 20 {
+			result["run_history"], err = contract.Encode(history[len(history)-20:])
+			if err != nil {
+				return nil, err
+			}
+		}
 		if recovery := boundNodeRecovery(evidence.Status, id, run, evidence.Status.Run.Binding.Task.Generation); recovery != nil {
 			result["recovery"], err = contract.Encode(recovery)
 		}
 		return result, err
 	case evidence.Diff != nil:
-		doc := projector.Diff(*evidence.Diff, id)
-		if !req.Diff.Stat {
-			doc["patch"] = string(evidence.Diff.Patch)
-		}
-		return withIdentity(doc)
+		return withIdentity(presentation.LegacyNodeDiff(*evidence.Diff, id, req.Diff.Stat))
 	case evidence.Trace != nil:
 		return withIdentity(projector.TraceForTask(*evidence.Trace, id))
-	case evidence.Reviews != nil:
-		return withIdentity(projector.Reviews(*evidence.Reviews))
+	case evidence.Reviews != nil && req.Reviews != nil:
+		return withIdentity(presentation.LegacyNodeReviews(*evidence.Reviews, *req.Reviews, id))
 	case evidence.Evidence != nil:
 		return withIdentity(projector.Evidence(*evidence.Evidence))
 	default:

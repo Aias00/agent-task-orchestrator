@@ -11,7 +11,9 @@ import (
 )
 
 func jsonPage(out *ports.ReviewPage, docs []json.RawMessage, cursor int64, limit int) {
-	start := min(cursor, int64(len(docs)))
+	total := int64(len(docs))
+	out.Total = &total
+	start := min(cursor, total)
 	end := min(start+int64(limit), int64(len(docs)))
 	out.Items = docs[start:end]
 	if end < int64(len(docs)) {
@@ -136,7 +138,9 @@ func legacyReviewPage(ctx context.Context, tx *sql.Tx, id ports.TaskID, r ports.
 	}
 	if r.ReviewID != nil {
 		var d string
-		if e := tx.QueryRowContext(ctx, `SELECT verdict_json FROM reviews WHERE task_id=? AND id=? AND reviewer_kind<>'panel'`, id, r.ReviewID).Scan(&d); e != nil {
+		var run ports.RunID
+		var product *ports.ProductID
+		if e := tx.QueryRowContext(ctx, `SELECT verdict_json,run_id,product_id FROM reviews WHERE task_id=? AND id=? AND reviewer_kind<>'panel'`, id, r.ReviewID).Scan(&d, &run, &product); e != nil {
 			return e
 		}
 		items, e := verdictItems(&d, string(out.Section))
@@ -144,8 +148,20 @@ func legacyReviewPage(ctx context.Context, tx *sql.Tx, id ports.TaskID, r ports.
 			return e
 		}
 		jsonPage(out, items, cursor, limit)
-		return nil
+		fields := record.Get[record.Object](record.Object{"verdict": record.Document(d)}, "verdict")
+		meta := map[string]any{"run_id": run, "product_id": product}
+		if raw, ok := fields["assessments"]; ok {
+			meta["assessments"] = raw
+		}
+		raw, e := record.JSON(meta)
+		out.Metadata = record.Document(raw)
+		return e
 	}
+	var total int64
+	if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM reviews WHERE task_id=? AND reviewer_kind<>'panel'`, id).Scan(&total); e != nil {
+		return e
+	}
+	out.Total = &total
 	type item struct {
 		id  int64
 		doc json.RawMessage
@@ -206,6 +222,11 @@ func (s *Local) ReadReviews(ctx context.Context, id ports.TaskID, r ports.Review
 			if out.Section != ports.ReviewGroups || r.MemberID != nil {
 				return record.Error(ports.ErrUsage)
 			}
+			var total int64
+			if e := tx.QueryRowContext(ctx, `SELECT count(*) FROM review_groups WHERE task_id=?`, id).Scan(&total); e != nil {
+				return e
+			}
+			out.Total = &total
 			ids, e := readRows(ctx, tx, func(row scanner) (i int64, e error) { e = row.Scan(&i); return },
 				"SELECT id FROM review_groups WHERE task_id=? AND id>? ORDER BY id LIMIT ?", id, cursor, limit+1)
 			if e != nil {
@@ -315,6 +336,21 @@ func (s *Local) ReadReviews(ctx context.Context, id ports.TaskID, r ports.Review
 			if e != nil {
 				return e
 			}
+			fields, e := record.Decode[record.Object](*verdict)
+			if e != nil {
+				return e
+			}
+			meta := record.Object{}
+			for _, key := range []string{"verdict", "summary", "assessments"} {
+				if raw, ok := fields[key]; ok {
+					meta[key] = raw
+				}
+			}
+			raw, e := record.JSON(meta)
+			if e != nil {
+				return e
+			}
+			out.Metadata = record.Document(raw)
 		}
 		jsonPage(&out, items, cursor, limit)
 		return nil

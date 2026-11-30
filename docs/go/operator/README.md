@@ -31,7 +31,7 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 | --- | --- | --- |
 | `waiting_human` / inbox | `ato answer`, `ato accept` | Human scope; does not auto-resume without explicit follow-up. |
 | `unknown` execution | `ato recover --recovery-token … --evidence-sha256 …` | Records reconciliation; does **not** re-dispatch or change IDs. |
-| Parent blocked before a local run exists | Inspect `ato status <parent-id>` and `ato inbox --task-id <parent-id>` on the owning authority. For a cluster parent, use the corresponding `ato cluster status` and `ato cluster inbox` with the controller config. | The parent checkpoint carries the blocker. The child notification ledger has no row to route without a local run, so the operator must poll the parent. Keep any existing unknown effects tied to their original ID. |
+| Parent blocked before a local run exists | Inspect `ato status <parent-id>` and `ato inbox --task-id <parent-id>` on the owning authority. For a cluster parent, use the corresponding `ato cluster status` and `ato cluster inbox` with the controller config. | The owning parent stores the exception delivery intent with its checkpoint and exposes its state in `parent_exception_delivery`. A verified Codex submission origin can receive it through the local Observer or the designated cluster controller. Keep unknown attempts tied to their original ID. |
 | Dependency wait | Inspect `progress.blocked_by` | UP-01 explanation only; does not bypass DAG. |
 | STOP | `ato stop <task-id>` | Durable request; observer_only shutdown has no hard wall-clock. |
 
@@ -43,3 +43,11 @@ ato mcp --stdio --config ./server.json
 ```
 
 Each principal in the config receives a fixed MCP identity; sessions cannot swap principals mid-stream.
+
+For cluster parents, enable the queue on the designated controller with
+`ato cluster scheduler --config <file> --parent-notifications`. That host
+uses its own `codex_queue_bin`, notification settings and Codex session index.
+The authority admits one controller Observer for the database and retains
+pending intents across exit. Eligibility uses the recorded Codex origin,
+current parent owner and grants, control epoch, generation and STOP state.
+An ambiguous handoff stays `unknown` and remains visible in the parent status.

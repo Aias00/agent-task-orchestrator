@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"testing"
@@ -196,5 +197,41 @@ func TestStandaloneStopRevokesCurrentLocalInputGrant(t *testing.T) {
 	r := LocalNodeRuntime{Store: store, Host: stoppedInputHost{run: run}, Git: &gitops.Repository{WorktreesDir: home}}
 	if err := r.SyncStandalone(t.Context(), task, nil, ports.TaskLease{Epoch: 1}); err != nil || !store.copied || store.revoked.RunID != run.RunID || store.revoked.Task.ID != local {
 		t.Fatalf("STOP sync returned %v, copied=%v, revoked=%+v", err, store.copied, store.revoked)
+	}
+}
+
+type absentHistoryStore struct{ NodeTaskStore }
+
+func (absentHistoryStore) Task(context.Context, ports.TaskID) (ports.TaskRecord, error) {
+	return ports.TaskRecord{}, contract.Error(ports.ErrNotFound, nil)
+}
+
+type retainedRunJournal struct {
+	ports.NodeJournal
+	run *ports.RunID
+}
+
+func (j retainedRunJournal) LastRun(context.Context, ports.TaskID) (*ports.RunID, error) {
+	return j.run, nil
+}
+
+func TestHistoricalNodeRunPreventsMissingLocalLedgerFromProvingIdle(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ATO_HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	task := ports.TaskID("task-00000000000000000000000000000001")
+	local := ports.TaskID("task-00000000000000000000000000000002")
+	run := ports.RunID("run-00000000000000000000000000000003")
+	tgt := ports.ClusterTask{Task: ports.TaskBinding{ID: task}, Placement: ports.Placement{LocalTaskID: local}, Desired: "stop"}
+	r := LocalNodeRuntime{Store: absentHistoryStore{}, Journal: retainedRunJournal{run: &run}}
+	view, err := r.InspectStandalone(t.Context(), tgt)
+	if err != nil || view.Task.State != "reconciling" || !bytes.Contains(view.Document, []byte(run)) ||
+		!bytes.Contains(view.Document, []byte(`"state":"unknown"`)) {
+		t.Fatalf("retained run %+v %s %v", view, view.Document, err)
+	}
+	r.Journal = retainedRunJournal{}
+	view, err = r.InspectStandalone(t.Context(), tgt)
+	if err != nil || view.Task.State != "stopped" || !bytes.Contains(view.Document, []byte(`"state":"idle"`)) {
+		t.Fatalf("proved absence %+v %s %v", view, view.Document, err)
 	}
 }

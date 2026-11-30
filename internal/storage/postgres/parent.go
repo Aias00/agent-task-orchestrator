@@ -395,7 +395,8 @@ func (s *Store) saveParent(ctx context.Context, tx pgx.Tx, p clusterParent) erro
 	if e := p.Capture(s.Codec); e != nil {
 		return e
 	}
-	doc, e := record.JSON(p.State)
+	p.CaptureParentNotifications(time.Now().UTC())
+	doc, e := p.EncodeState()
 	if e != nil {
 		return e
 	}
@@ -445,6 +446,7 @@ func (s *Store) SaveTransition(ctx context.Context, m ports.ParentTransition) er
 		if e = s.saveParentSlots(ctx, tx, p, state); e != nil {
 			return e
 		}
+		state.Notifications = p.Notifications
 		p.Parent = state
 		if e = s.saveParent(ctx, tx, p); e != nil {
 			return e

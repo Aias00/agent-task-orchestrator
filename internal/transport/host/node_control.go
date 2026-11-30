@@ -105,6 +105,14 @@ func (h *RuntimeHost) ReconcileControl(ctx context.Context, b ports.TaskBinding,
 	return &result, err
 }
 
+func (h *RuntimeHost) ReconcileLegacyControl(ctx context.Context, b ports.TaskBinding, j ports.JournalEntry) (*ports.ControlReceipt, error) {
+	if h.Node == nil || b.Node == nil || *h.Node != *b.Node || j.Fence.Binding != *h.Node ||
+		j.Command.TaskID != j.Fence.TaskID || b.ID != j.LocalTaskID || nodeControlOperation(j.Command.Kind) == "" {
+		return nil, contract.Error(ports.ErrBindingChanged, &b.ID)
+	}
+	return h.Queries.Store.LegacyNodeControlReceipt(ctx, b, j)
+}
+
 func (h *RuntimeHost) applyNodeEffect(ctx context.Context, b ports.TaskBinding, row ports.TaskRecord, op ports.Operation, actor ports.PrincipalID, raw ports.JSONDocument) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
 	if row.Stop && op != ports.OpRecover && !(op == ports.OpAnswer && b.ParentID != nil) {

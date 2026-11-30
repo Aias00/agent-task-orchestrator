@@ -210,6 +210,8 @@ type ReviewPage struct {
 	Items      []JSONDocument // Section-specific groups/findings/response DTOs from verification.
 	NextCursor *int64
 	HasMore    bool
+	Total      *int64       `json:"-"` // Task-scoped total for the selected historical section.
+	Metadata   JSONDocument `json:"-"` // Legacy receipt fields from the same read transaction.
 }
 
 type EvidenceSection string

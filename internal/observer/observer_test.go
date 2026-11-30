@@ -346,3 +346,34 @@ func TestLifecycleOwnsCancellationAndLease(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorityParentNoticeRoutesWithoutMemberAndUnknownIsNeverRetried(t *testing.T) {
+	ctx := t.Context()
+	target := session
+	box := &memoryOutbox{row: ports.Notification{ID: "notice-1", TaskID: "parent", Kind: ports.NoticeParentBlocked,
+		Target: &target, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &target}, State: ports.NoticePending}}
+	sends := 0
+	o := &Observer{d: Dependencies{ParentOutbox: box,
+		ParentPolicy: func(context.Context, ports.Repository) (ports.NotificationPolicy, error) {
+			return ports.NotificationPolicy{Enabled: true}, nil
+		},
+		Sender: senderFunc(func(_ context.Context, a ports.NoticeAttempt) (*ports.QueueReceipt, error) {
+			sends++
+			if a.Notice.TaskID != "parent" || a.Notice.State != ports.NoticeUnknown {
+				t.Fatalf("attempt %+v", a)
+			}
+			return nil, errors.New("lost reply")
+		})}, s: Schedule{ReadTimeout: time.Second, SendTimeout: time.Second},
+		report: ports.ObserverReport{Counts: map[ports.NoticeState]int64{}}}
+	o.dispatchOutbox(ctx, box, true)
+	o.dispatchOutbox(ctx, box, true)
+	if sends != 1 || box.row.State != ports.NoticeUnknown || !slices.Equal(box.chain, []string{"claim", "begin"}) {
+		t.Fatalf("parent dispatch sends=%d state=%s calls=%v", sends, box.row.State, box.chain)
+	}
+	box.row.State = ports.NoticePending
+	box.row.Origin.Kind = "child_task"
+	o.dispatchOutbox(ctx, box, true)
+	if sends != 1 || box.row.State != ports.NoticeUnsupported {
+		t.Fatalf("unbound origin sends=%d state=%s", sends, box.row.State)
+	}
+}

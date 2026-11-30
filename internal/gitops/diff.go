@@ -475,7 +475,7 @@ func diffSummary(base ports.GitOID, rows []ports.DiffFile) (ports.JSONDocument, 
 				deleted += *row.Deleted
 			}
 			names = append(names, row.Path)
-			if isTestPath(row.Path) {
+			if IsTestPath(row.Path) {
 				tests = append(tests, row.Path)
 			}
 		}
@@ -489,7 +489,7 @@ func diffSummary(base ports.GitOID, rows []ports.DiffFile) (ports.JSONDocument, 
 	return json.Marshal(view)
 }
 
-func isTestPath(name string) bool {
+func IsTestPath(name string) bool {
 	parts := strings.Split(name, "/")
 	for _, part := range parts[:len(parts)-1] {
 		switch part {

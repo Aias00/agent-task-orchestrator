@@ -4,13 +4,33 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 func (o *Observer) dispatch(ctx context.Context) {
+	o.dispatchOutbox(ctx, o.d.Outbox, false)
+	if o.d.ParentOutbox != nil {
+		o.dispatchOutbox(ctx, o.d.ParentOutbox, true)
+	}
+}
+
+// RunParentOutbox runs the authority-side Observer delivery loop on a controller.
+func RunParentOutbox(ctx context.Context, outbox ports.Outbox, sender ports.NoticeSender,
+	policy func(context.Context, ports.Repository) (ports.NotificationPolicy, error), fault func(ports.ErrorCode),
+) {
+	o := &Observer{
+		d:      Dependencies{ParentOutbox: outbox, ParentPolicy: policy, Sender: sender, Fault: fault},
+		s:      Schedule{Poll: 2 * time.Second, ReadTimeout: 30 * time.Second, SendTimeout: 25 * time.Second},
+		report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)},
+	}
+	periodic(ctx, o.s.Poll, func(ctx context.Context) { o.dispatchOutbox(ctx, outbox, true) })
+}
+
+func (o *Observer) dispatchOutbox(ctx context.Context, box ports.Outbox, parentAuthority bool) {
 	read, cancel := context.WithTimeout(ctx, o.s.ReadTimeout)
-	rows, err := o.d.Outbox.Pending(read)
+	rows, err := box.Pending(read)
 	cancel()
 	if err != nil {
 		o.fault(ctx, "OUTBOX_READ_FAILED")
@@ -23,34 +43,39 @@ func (o *Observer) dispatch(ctx context.Context) {
 		if n.State != ports.NoticePending && n.State != ports.NoticeClaimed {
 			continue
 		}
-		if o.deliver(ctx, n) != nil {
+		if o.deliverFrom(ctx, box, n, parentAuthority) != nil {
 			o.fault(ctx, "OUTBOX_DELIVERY_UNCONFIRMED")
 		}
 	}
 }
 
-func (o *Observer) deliver(ctx context.Context, n ports.Notification) error {
+func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.Notification, parentAuthority bool) error {
 	read, cancel := context.WithTimeout(ctx, o.s.ReadTimeout)
 	defer cancel()
-	c, err := o.d.Outbox.Claim(read, n)
+	c, err := box.Claim(read, n)
 	if err != nil || c == nil {
 		return err
 	}
 	n = c.Notice
-	p, err := o.NotificationPolicy(read, &n.Repository.Key)
+	var p ports.NotificationPolicy
+	if parentAuthority {
+		p, err = o.d.ParentPolicy(read, n.Repository)
+	} else {
+		p, err = o.NotificationPolicy(read, &n.Repository.Key)
+	}
 	if err != nil {
-		return o.release(read, *c, err)
+		return o.release(read, box, *c, err)
 	}
 	for _, key := range p.Muted {
 		if key == n.Repository.Key {
-			return o.dispose(read, *c, ports.NoticeMuted, "REPOSITORY_MUTED")
+			return o.dispose(read, box, *c, ports.NoticeMuted, "REPOSITORY_MUTED")
 		}
 	}
 	if !p.Enabled {
-		return o.dispose(read, *c, ports.NoticeMuted, "NOTIFICATIONS_DISABLED")
+		return o.dispose(read, box, *c, ports.NoticeMuted, "NOTIFICATIONS_DISABLED")
 	}
 	if n.Target == nil || !uuid.MatchString(*n.Target) {
-		return o.dispose(read, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
+		return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 	}
 
 	var witness *ports.ParentNoticeWitness
@@ -59,50 +84,54 @@ func (o *Observer) deliver(ctx context.Context, n ports.Notification) error {
 		var deferNotice bool
 		witness, deferNotice, err = o.parentWitness(read, n)
 		if err != nil || deferNotice {
-			return o.release(read, *c, err)
+			return o.release(read, box, *c, err)
 		}
 		if witness == nil {
-			return o.dispose(read, *c, ports.NoticeCancelled, "PARENT_TASK_NOT_COMPLETED")
+			return o.dispose(read, box, *c, ports.NoticeCancelled, "PARENT_TASK_NOT_COMPLETED")
 		}
 	case ports.NoticeParentBlocked, ports.NoticeParentInput:
-		if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" {
-			return o.dispose(read, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
+		if parentAuthority {
+			if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
+				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
+			}
+		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" {
+			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.
 	case ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog:
 		if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
-			return o.dispose(read, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
+			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		if n.Kind == ports.NoticeQuestion && (!strings.HasPrefix(n.DedupeKey, "question:") || n.DedupeKey == "question:") {
-			return o.dispose(read, *c, ports.NoticeCancelled, "QUESTION_NOT_OPEN")
+			return o.dispose(read, box, *c, ports.NoticeCancelled, "QUESTION_NOT_OPEN")
 		}
 	default:
-		return o.dispose(read, *c, ports.NoticeUnsupported, "UNSUPPORTED_NOTICE_KIND")
+		return o.dispose(read, box, *c, ports.NoticeUnsupported, "UNSUPPORTED_NOTICE_KIND")
 	}
 	if o.d.Sender == nil || p.Sender.Available != nil && !*p.Sender.Available {
-		return o.release(read, *c, nil)
+		return o.release(read, box, *c, nil)
 	}
 	if verifier, ok := o.d.Sender.(interface {
 		VerifyTarget(context.Context, string) (bool, error)
 	}); ok {
 		valid, err := verifier.VerifyTarget(read, *n.Target)
 		if err != nil {
-			return o.release(read, *c, err)
+			return o.release(read, box, *c, err)
 		}
 		if !valid {
-			return o.dispose(read, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
+			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 	}
 	if n.Kind == ports.NoticeWatchdog {
 		state, err := o.watchdogNoticeState(read, n)
 		if err != nil || state == ports.NoticePending {
-			return o.release(read, *c, err)
+			return o.release(read, box, *c, err)
 		}
 		if state == ports.NoticeCancelled {
-			return o.dispose(read, *c, state, "WATCHDOG_ALERT_INACTIVE")
+			return o.dispose(read, box, *c, state, "WATCHDOG_ALERT_INACTIVE")
 		}
 	}
-	a, err := o.d.Outbox.Begin(read, *c, witness)
+	a, err := box.Begin(read, *c, witness)
 	if err != nil || a == nil {
 		return err
 	}
@@ -116,7 +145,7 @@ func (o *Observer) deliver(ctx context.Context, n ports.Notification) error {
 		return errUnavailable
 	}
 	finish, stop := context.WithTimeout(context.WithoutCancel(ctx), o.s.ReadTimeout)
-	ok, err := o.d.Outbox.Finish(finish, *a, *receipt)
+	ok, err := box.Finish(finish, *a, *receipt)
 	stop()
 	if err != nil || !ok {
 		o.count(ports.NoticeUnknown)
@@ -126,16 +155,16 @@ func (o *Observer) deliver(ctx context.Context, n ports.Notification) error {
 	return nil
 }
 
-func (o *Observer) release(ctx context.Context, c ports.NoticeClaim, cause error) error {
-	_, err := o.d.Outbox.DisposeBeforeSend(ctx, c, ports.NoticePending, nil)
+func (o *Observer) release(ctx context.Context, box ports.Outbox, c ports.NoticeClaim, cause error) error {
+	_, err := box.DisposeBeforeSend(ctx, c, ports.NoticePending, nil)
 	if err != nil || cause != nil {
 		return errUnavailable
 	}
 	return nil
 }
 
-func (o *Observer) dispose(ctx context.Context, c ports.NoticeClaim, state ports.NoticeState, code ports.ErrorCode) error {
-	ok, err := o.d.Outbox.DisposeBeforeSend(ctx, c, state, &code)
+func (o *Observer) dispose(ctx context.Context, box ports.Outbox, c ports.NoticeClaim, state ports.NoticeState, code ports.ErrorCode) error {
+	ok, err := box.DisposeBeforeSend(ctx, c, state, &code)
 	if ok && err == nil {
 		o.count(state)
 	}

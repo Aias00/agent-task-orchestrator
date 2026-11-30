@@ -89,7 +89,7 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 		Rows: store, Runs: store, Control: store, Material: store, Journal: journal,
 		Authorization: auth, Codec: codec, Worktrees: git, Products: git, Launcher: NewLauncher(store, layout, exe),
 		Stopper: NewStopper(store, layout), Locks: platform.Locks{}, StateRoot: layout.StateRoot,
-		ResolveRepository: codec.ResolveRepository, NodeStore: nodeJournalExists(layout.NodeJournalDB),
+		ResolveRepository: codec.ResolveRepository, Origin: SubmissionOrigin, NodeStore: nodeJournalExists(layout.NodeJournalDB),
 	}
 	queries := &LocalQueries{App: app, Store: store, Git: git, Repos: repos, Auth: auth, Runtime: layout.RuntimeRoot, Layout: layout}
 	runtimeHost := &RuntimeHost{App: app, Queries: queries}

@@ -82,7 +82,8 @@ func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source p
 	if err != nil {
 		return out, err
 	}
-	p, err := n.Codec.NormalizeTask(ctx, ports.SpecNormalization{Source: source, Repository: repo})
+	request := ports.SpecNormalization{Source: source, Repository: repo}
+	p, err := n.Codec.NormalizeTask(ctx, request)
 	if err != nil {
 		return out, err
 	}
@@ -92,7 +93,7 @@ func (n *Node) Validate(ctx context.Context, binding ports.NodeBinding, source p
 		}
 	}
 	out.Spec = p
-	out.Preview, err = contract.Encode(map[string]any{"base_commit": p.Base, "spec_sha256": p.Digest, "execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	out.Preview, err = contract.ValidationPreview(p, request)
 	return out, err
 }
 
@@ -408,6 +409,25 @@ func (n *Node) reconcile(ctx context.Context, binding ports.NodeBinding, l ports
 		out, err = n.Runtime.InspectStandalone(ctx, t)
 	}
 	if err == nil && settle {
+		// The v1 controller expects reconciliation to settle a proved
+		// pre-dispatch absence as blocked. Unknown and stopped stay fenced.
+		if out.Task.State == "queued" && out.Run == nil {
+			fields, err := record.Decode[record.Object](string(out.Document))
+			if err != nil {
+				return out, err
+			}
+			execution := record.Get[record.Object](fields, "execution")
+			if record.Get[string](execution, "state") == "idle" && record.Get[bool](execution, "verified") {
+				out.Task.State = "blocked"
+				if err := fields.Set("status", out.Task.State); err != nil {
+					return out, err
+				}
+				out.Document, err = contract.Encode(fields)
+				if err != nil {
+					return out, err
+				}
+			}
+		}
 		err = n.Authority.SettleCommand(ctx, ports.ClusterSettlement{Lease: l, Snapshot: &out})
 	}
 	return out, err

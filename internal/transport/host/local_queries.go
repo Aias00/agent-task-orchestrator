@@ -223,8 +223,21 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 					return ports.StatusView{}, err
 				}
 				p.Task.Repository = q.publicRepository(ctx, c, p.Task.Repository)
-				return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p,
-					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}}, nil
+				view := ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p,
+					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}}
+				if history, ok := q.Parent.Service.Authority.(record.ParentNoticeHistory); ok {
+					notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
+					if err != nil {
+						return ports.StatusView{}, err
+					}
+					if len(notices) != 0 {
+						view.Document, err = contract.Encode(map[string]any{"parent_exception_delivery": notices})
+						if err != nil {
+							return ports.StatusView{}, err
+						}
+					}
+				}
+				return view, nil
 			}
 			row, active, err := q.Store.WatchdogTarget(ctx, ch.Task.ID)
 			if err != nil {
@@ -320,7 +333,8 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 				}
 				obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Executor)
 				if ledger != nil && ledger.Binding.RunID == run.Binding.RunID && owner != nil &&
-					owner.Process != nil && *owner.Process == *run.Executor && owner.Declaration.Policy == ports.ObserverOnly &&
+					owner.Process != nil && *owner.Process == *run.Executor && owner.Declaration.Policy == ports.ObserverOnly && owner.Declaration.Handover == ports.RuntimeHandoverVersion &&
+					owner.Declaration.Schema == ports.LocalSchemaVersion &&
 					inspectErr == nil && obs.Identity == *run.Executor && obs.Disposition == ports.ProcessLive {
 					view.Execution.Activity = ports.ObservationWitnessed
 					view.Execution.Explanation.State = "active"
@@ -342,6 +356,26 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 		}
 	} else {
 		view.Execution.Explanation.State = string(row.Summary.State)
+	}
+	uncertainty, err := q.Store.ExecutionUncertainty(ctx, row.Summary.Task.ID, runID(run))
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if run == nil || run.State == ports.RunSettled {
+		view.Execution.Explanation.State = "idle"
+		uncertainChild := false
+		if run != nil && run.Child != nil {
+			obs, inspectErr := (platform.Inspector{}).Inspect(ctx, *run.Child)
+			uncertainChild = inspectErr != nil || obs.Disposition != ports.ProcessAbsent && obs.Disposition != ports.ProcessOther
+		}
+		if uncertainty != nil || uncertainChild {
+			view.Execution.Explanation.State = "unknown"
+		}
+	} else if view.Execution.Activity != ports.ObservationWitnessed {
+		view.Execution.Explanation.State = "unknown"
+	}
+	if view.Execution.Explanation.State != "unknown" {
+		uncertainty = nil
 	}
 	checks, criteria, err := q.Store.VerificationSnapshot(ctx, row.Summary.Task, req.CheckHistory)
 	if err != nil {
@@ -444,20 +478,13 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if len(panel) != 0 {
 		document["review_panel"] = panel
 	}
-	runs, err := q.Store.Runs(ctx, id)
+	history, repeated, err := q.Store.StatusHistory(ctx, row)
 	if err != nil {
 		return ports.StatusView{}, err
 	}
-	history := make([]map[string]any, 0, len(runs))
-	for _, entry := range runs {
-		item := map[string]any{"run_id": entry.Binding.RunID, "kind": entry.Kind, "phase": entry.State,
-			"outcome": entry.Outcome, "error_code": entry.Reason, "settled_at": nil}
-		if entry.FinishedAt != nil {
-			item["settled_at"] = record.Unix(*entry.FinishedAt)
-		}
-		history = append(history, item)
-	}
 	document["run_history"] = history
+	document["repeated_worker_timeout"] = repeated
+	document["execution_uncertainty"] = uncertainty
 	document["spec_sha256"] = row.Spec.Digest
 	document["reviewer_configured"] = row.Reviewer != nil
 	document["commit_on_completion"] = row.Spec.Contract.CommitOnCompletion

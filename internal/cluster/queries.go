@@ -177,10 +177,20 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 		runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, child))
 	}
 	runtimeMembers = append(runtimeMembers, s.memberRuntime(ctx, *p, p.Final))
-	out.Document, err = contract.Encode(map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
+	fields := map[string]any{"task_id": p.Task.ID, "status": p.Status, "reason": out.Task.Blocker, "role": "parent", "backend": "cluster",
 		"control_epoch": p.Epoch, "stop_requested": p.Stop, "children": statuses, "final_acceptance": memberDocument(*p, p.Final),
 		"runtime_evidence": presentation.ParentRuntimeEvidence(p.Task.ID, runtimeMembers),
-		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+		"execution_policy": ports.ObserverOnly, "execution_deadline": nil}
+	if history, ok := s.Authority.(record.ParentNoticeHistory); ok {
+		notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
+		if err != nil {
+			return out, err
+		}
+		if len(notices) != 0 {
+			fields["parent_exception_delivery"] = notices
+		}
+	}
+	out.Document, err = contract.Encode(fields)
 	return out, err
 }
 
@@ -246,14 +256,16 @@ func mergeNodeStatus(out, observed *ports.StatusView, local ports.TaskID, run po
 		}
 	}
 	observedDocument := record.Get[record.Object](record.Object{"status": observed.Document}, "status")
-	if raw := observedDocument["runtime_evidence"]; len(raw) != 0 {
-		fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
-		if fields == nil {
-			fields = make(record.Object)
-		}
-		fields["runtime_evidence"] = publicDocument(raw)
-		out.Document, _ = contract.Encode(fields)
+	fields := record.Get[record.Object](record.Object{"status": out.Document}, "status")
+	if fields == nil {
+		fields = make(record.Object)
 	}
+	for _, key := range []string{"runtime_evidence", "run_history", "execution_uncertainty", "repeated_worker_timeout"} {
+		if raw := observedDocument[key]; len(raw) != 0 {
+			fields[key] = publicDocument(raw)
+		}
+	}
+	out.Document, _ = contract.Encode(fields)
 	out.Checks, out.Review = observed.Checks, observed.Review
 	if len(observed.Criteria) > 0 {
 		out.Criteria = observed.Criteria
