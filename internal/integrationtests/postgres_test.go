@@ -80,8 +80,11 @@ func TestC15PostgresCapacityAfterSchedulerDisconnect(t *testing.T) {
 	node := ports.NodeBinding{Cluster: "fixture", Node: "edge", Instance: "fixture-node"}
 	repo := ports.Repository{Alias: "demo", Root: os.Getenv("ATO_HOME") + "/repo", Key: ports.RepoKey(os.Getenv("ATO_HOME") + "/repo/.git")}
 	token := contract.SHA256([]byte("node-token"))
-	nodes := map[ports.NodeID]postgres.NodeConfig{node.Node: {Capacity: 1, Repositories: []ports.RepoAlias{repo.Alias}, TokenSHA: token}}
-	policy, err := contract.Encode(map[string]any{"nodes": nodes})
+	config := postgres.NodeConfig{Capacity: 1, Repositories: []ports.RepoAlias{repo.Alias}, TokenSHA: token}
+	nodes := map[ports.NodeID]postgres.NodeConfig{node.Node: config}
+	policy, err := contract.Encode(map[string]any{"nodes": map[ports.NodeID]any{node.Node: map[string]any{
+		"url": "https://fixture.invalid", "capacity": config.Capacity, "repositories": config.Repositories, "token_sha256": config.TokenSHA,
+	}}})
 	must(t, err)
 	s := &postgres.Store{Pool: pool, Cluster: node.Cluster, Policy: policy, PolicySHA: contract.SHA256(policy), Nodes: nodes, Codec: codec}
 	_, err = s.Initialize(ctx)
