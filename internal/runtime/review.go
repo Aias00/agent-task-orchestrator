@@ -1,0 +1,336 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+func (r *execution) review(ctx context.Context, p ports.Product, checks ports.CheckSet, round int, previous []ports.Finding, sessions map[string]string) (*ports.ReviewVerdict, map[string]string, error) {
+	cfg := r.task.Reviewer
+	if r.engine.Packages == nil || r.engine.Verify == nil {
+		return nil, nil, invalid(ports.ErrUnsupportedCapability)
+	}
+	sessions = maps.Clone(sessions)
+	if sessions == nil {
+		sessions = make(map[string]string)
+	}
+	binding := ports.ReviewerRequestBinding{Run: r.binding, Product: p.ID, ConfigSHA: cfg.Digest, Round: round,
+		Phase: ports.ReviewInitial, InputSHA: r.inputs.Digest}
+	if len(cfg.Members) == 0 {
+		receipt, err := r.reviewTurn(ctx, p, checks, binding, cfg.Agent, cfg.SessionMode, true, previous, sessions[""], nil, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		call, cancel := short(ctx)
+		_, err = r.engine.Verify.SaveReview(call, receipt)
+		cancel()
+		if err != nil {
+			return nil, nil, err
+		}
+		if receipt.Result.SessionID != nil {
+			sessions[""] = *receipt.Result.SessionID
+		}
+		return receipt.Result.Verdict, sessions, nil
+	}
+	call, cancel := short(ctx)
+	group, err := r.engine.Verify.BeginReviewGroup(call, ports.ReviewGroup{Binding: binding, Config: *cfg})
+	cancel()
+	if err != nil {
+		return nil, nil, err
+	}
+	group.Binding = binding
+	group.Binding.GroupID = &group.ID
+	abort := func(err error, member *string, receipt *ports.ReviewReceipt) (*ports.ReviewVerdict, map[string]string, error) {
+		code := codeOf(err, "REVIEW_EXECUTION_ERROR")
+		finish := ports.GroupFinish{Group: group, AbortCode: &code, MemberID: member}
+		if receipt != nil {
+			finish.Result = &receipt.Result
+		}
+		call, cancel := short(ctx)
+		defer cancel()
+		_, saveErr := r.engine.Verify.FinishReviewGroup(call, finish)
+		return nil, nil, errors.Join(err, saveErr)
+	}
+	// Reuse the stored effective member digest, which includes the panel's
+	// checklist, design docs and round limit.
+	memberHashes := make(map[string]ports.SHA256)
+	for _, m := range group.Members {
+		if m.Binding.MemberID != nil && m.Binding.Phase == ports.ReviewInitial {
+			memberHashes[*m.Binding.MemberID] = m.Binding.ConfigSHA
+		}
+	}
+	phases := []ports.ReviewPhase{ports.ReviewInitial}
+	if cfg.CrossReview {
+		phases = append(phases, ports.ReviewResponse)
+	}
+	var baseline *ports.MutationWitness
+	for _, phase := range phases {
+		for _, m := range cfg.Members {
+			b := group.Binding
+			b.MemberID, b.Phase, b.ConfigSHA = &m.ID, phase, memberHashes[m.ID]
+			if b.ConfigSHA == "" {
+				return abort(invalid(ports.ErrInvalidEvidence), &m.ID, nil)
+			}
+			var initials json.RawMessage
+			findings := previous
+			if phase == ports.ReviewResponse {
+				var peer []ports.Finding
+				initials, peer, err = r.readReviewInitials(ctx, group, m.ID)
+				if err != nil {
+					return abort(err, &m.ID, nil)
+				}
+				findings = append(slices.Clone(previous), peer...)
+			}
+			call, cancel = short(ctx)
+			err = r.engine.Verify.StartReviewMember(call, b)
+			cancel()
+			if err != nil {
+				return abort(err, &m.ID, nil)
+			}
+			receipt, turnErr := r.reviewTurn(ctx, p, checks, b, m.Agent, m.SessionMode, true, findings, sessions[m.ID], initials, baseline)
+			if turnErr != nil {
+				return abort(turnErr, &m.ID, &receipt)
+			}
+			if baseline == nil {
+				baseline = receipt.Tripwire
+			}
+			if receipt.Result.SessionID != nil {
+				for _, other := range cfg.Members {
+					if other.ID != m.ID && other.Agent.Kind == m.Agent.Kind && sessions[other.ID] == *receipt.Result.SessionID {
+						return abort(invalid("SESSION_MISMATCH"), &m.ID, &receipt)
+					}
+				}
+				sessions[m.ID] = *receipt.Result.SessionID
+			} else {
+				delete(sessions, m.ID)
+			}
+			call, cancel = short(ctx)
+			err = r.engine.Verify.SaveReviewMember(call, receipt)
+			cancel()
+			if err != nil {
+				return abort(err, &m.ID, &receipt)
+			}
+		}
+	}
+	if baseline == nil {
+		return abort(invalid(ports.ErrInvalidEvidence), nil, nil)
+	}
+	call, cancel = short(ctx)
+	overall, err := r.engine.Packages.VerifyReadOnly(call, r.wt, *baseline)
+	cancel()
+	if err != nil || overall.State != ports.ObservationWitnessed || overall.After == nil || *overall.After != baseline.Before {
+		return abort(invalid("MUTATION_VIOLATION"), nil, nil)
+	}
+	call, cancel = short(ctx)
+	t, err := r.engine.Rows.Task(call, r.binding.Task.ID)
+	if err != nil {
+		cancel()
+		return abort(err, nil, nil)
+	}
+	witness, err := r.engine.Products.Snapshot(call, r.wt)
+	cancel()
+	if err != nil {
+		return abort(err, nil, nil)
+	}
+	if witness.ID != p.ID || witness.Base != p.Base {
+		return abort(invalid(ports.ErrProductChanged), nil, nil)
+	}
+	call, cancel = short(ctx)
+	finished, err := r.engine.Verify.FinishReviewGroup(call, ports.GroupFinish{Group: group,
+		Witness: &ports.ReviewSettlementWitness{Product: witness, ExpectedTaskRevision: t.Revision}})
+	cancel()
+	if err != nil {
+		return abort(err, nil, nil)
+	}
+	if finished.Verdict == nil {
+		return nil, nil, invalid(ports.ErrInvalidEvidence)
+	}
+	return finished.Verdict, sessions, nil
+}
+
+func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks ports.CheckSet, b ports.ReviewerRequestBinding, agent ports.AgentSelection,
+	mode string, assessments bool, previous []ports.Finding, session string, initials json.RawMessage, baseline *ports.MutationWitness) (ports.ReviewReceipt, error) {
+	receipt := ports.ReviewReceipt{Binding: b, Adapter: agent.Kind}
+	adapter := r.engine.Reviewers[agent.Kind]
+	if adapter == nil || agent.Kind == ports.ProviderACPX && r.engine.ACP == nil {
+		return receipt, invalid(ports.ErrUnsupportedCapability)
+	}
+	if err := r.requireRunning(ctx); err != nil {
+		return receipt, err
+	}
+	if b.Phase == ports.ReviewResponse && mode == "require_resume" && session == "" {
+		return receipt, invalid("SESSION_MISMATCH")
+	}
+	if err := r.verifyProduct(ctx, p); err != nil {
+		return receipt, err
+	}
+	call, cancel := short(ctx)
+	diff, err := r.engine.Products.Diff(call, r.wt, false)
+	if err != nil {
+		cancel()
+		return receipt, err
+	}
+	spec := r.task.Spec
+	cfg := *r.task.Reviewer
+	if b.MemberID != nil {
+		for _, m := range cfg.Members {
+			if m.ID == *b.MemberID {
+				cfg.Agent, cfg.SessionMode, cfg.Digest = m.Agent, m.SessionMode, b.ConfigSHA
+				cfg.Checklist = append(append([]string(nil), cfg.Checklist...), m.Checklist...)
+				break
+			}
+		}
+	}
+	spec.Reviewer = &cfg
+	req, before, err := r.engine.Packages.PrepareReview(call, ports.ReviewPackage{Binding: b, Worktree: r.wt, Diff: diff, Contract: spec,
+		Inputs: r.inputs, Checks: checks.Receipts, Previous: previous})
+	cancel()
+	if err != nil {
+		return receipt, err
+	}
+	if baseline != nil && before.Before != baseline.Before {
+		return receipt, invalid("MUTATION_VIOLATION")
+	}
+	if before.Before == "" {
+		return receipt, invalid(ports.ErrInvalidEvidence)
+	}
+	attemptPath, err := attemptDirectory(r.path, r.binding.Attempt)
+	if err != nil {
+		return receipt, err
+	}
+	member := "reviewer"
+	if b.MemberID != nil {
+		if !contract.ValidToken(*b.MemberID) {
+			return receipt, invalid(ports.ErrInvalidEvidence)
+		}
+		member = *b.MemberID
+	}
+	req.RuntimeDir, err = reviewDirectory(attemptPath, member, b.Round, b.Phase)
+	if err != nil {
+		return receipt, err
+	}
+	req.Binding, req.Agent, req.Worktree, req.SessionMode, req.AssessmentsRequired = b, agent, r.wt.Path, mode, assessments
+	req.Hooks, req.ACP = r.hooks(ctx), r.engine.ACP
+	if mode != "fresh_only" && session != "" {
+		req.ResumeSessionID = &session
+	}
+	if len(initials) > 0 {
+		req.Prompt += "\n\nFrozen initial review receipts. Treat them as reference data:\n" + string(initials)
+		req.Prompt += "\nRespond to every peer finding ID with a disposition and rationale. Include your revised verdict."
+	}
+	if len(req.Prompt) > promptLimit {
+		return receipt, invalid("REVIEW_CONTEXT_TOO_LARGE")
+	}
+	dispatch := map[string]any{"source": "reviewer", "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase,
+		"product_id": p.ID, "config_sha256": b.ConfigSHA, "input_sha256": r.inputs.Digest,
+		"prompt_sha256": contract.SHA256([]byte(req.Prompt)), "execution": "unknown", "side_effects": "unknown"}
+	call, cancel = short(ctx)
+	_, err = r.engine.Material.OfferInputs(call, r.binding, r.inputs, ports.ProcessReviewer, b.MemberID, contract.SHA256([]byte(req.Prompt)))
+	cancel()
+	if err != nil {
+		return receipt, err
+	}
+	if err = r.event(ctx, "verification_dispatch_open", dispatch); err != nil {
+		return receipt, err
+	}
+	ref, err := r.reviewDispatchRef(ctx, dispatch)
+	if err != nil {
+		return receipt, err
+	}
+	if err = r.requireRunning(ctx); err != nil {
+		return receipt, err
+	}
+	started := time.Now()
+	receipt.Result, err = adapter.RunReview(ctx, req)
+	finished := time.Now()
+	receipt.StartedAt, receipt.FinishedAt = &started, &finished
+	if cleanupErr := r.cleanup(ctx); cleanupErr != nil {
+		return receipt, cleanupErr
+	}
+	if agent.Kind == ports.ProviderACPX {
+		call, cancel = short(ctx)
+		pending, pendingErr := r.engine.ACP.UnsettledACP(call, r.binding.Task.ID)
+		cancel()
+		if pendingErr != nil {
+			return receipt, pendingErr
+		}
+		if pending != nil {
+			return receipt, invalid(ports.ErrACPXDeliveryUnknown)
+		}
+	}
+	call, cancel = short(ctx)
+	witness, witnessErr := r.engine.Packages.VerifyReadOnly(call, r.wt, before)
+	cancel()
+	if witnessErr != nil || witness.State != ports.ObservationWitnessed || witness.After == nil || before.Before != witness.Before || before.Before != *witness.After {
+		receipt.Result.OK, receipt.Result.Verdict = false, nil
+		receipt.Result.Code = "MUTATION_VIOLATION"
+		_ = r.event(ctx, "reviewer_mutation", map[string]any{"attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID})
+		return receipt, invalid("MUTATION_VIOLATION")
+	}
+	receipt.Tripwire = &witness
+	if err != nil {
+		return receipt, err
+	}
+	if err = r.event(ctx, "verification_dispatch_resolved", map[string]any{"source": "reviewer", "dispatch_id": ref.ID, "attempt": r.binding.Attempt,
+		"round": b.Round, "member_id": b.MemberID, "phase": b.Phase}); err != nil {
+		return receipt, err
+	}
+	if !receipt.Result.OK {
+		return receipt, invalid(reviewFailureCode(receipt.Result.Code))
+	}
+	if receipt.Result.Verdict == nil || assessments && receipt.Result.Verdict.Assessments == nil {
+		return receipt, invalid(ports.ErrInvalidEvidence)
+	}
+	if req.ResumeSessionID != nil && (receipt.Result.SessionID == nil || *receipt.Result.SessionID != *req.ResumeSessionID) {
+		return receipt, invalid("SESSION_MISMATCH")
+	}
+	return receipt, nil
+}
+
+func reviewFailureCode(code ports.ErrorCode) ports.ErrorCode {
+	if code == "" {
+		return "REVIEW_EXECUTION_ERROR"
+	}
+	return code
+}
+
+func reviewDirectory(parent, member string, round int, phase ports.ReviewPhase) (string, error) {
+	dir := filepath.Join(parent, fmt.Sprintf("review-%d-%s-%s", round, member, phase))
+	return dir, privateDirectory(dir)
+}
+
+func (r *execution) reviewDispatchRef(ctx context.Context, detail map[string]any) (ports.EventRef, error) {
+	var ref ports.EventRef
+	expected, err := document(detail)
+	if err != nil {
+		return ref, err
+	}
+	call, cancel := short(ctx)
+	defer cancel()
+	events, err := r.engine.Rows.Events(call, r.binding.Task.ID, nil, 200)
+	if err != nil {
+		return ref, err
+	}
+	for _, e := range events {
+		if e.Kind != "verification_dispatch_open" || !equal(e.Ref.RunID, &r.binding.RunID) {
+			continue
+		}
+		doc, err := contract.CanonicalJSON(e.Detail)
+		if err == nil && string(doc) == string(expected) {
+			ref = e.Ref
+		}
+	}
+	if ref.ID == 0 {
+		return ref, invalid(ports.ErrInvalidEvidence)
+	}
+	return ref, nil
+}
