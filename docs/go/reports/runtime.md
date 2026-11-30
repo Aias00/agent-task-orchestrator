@@ -1,5 +1,11 @@
 # 本地运行与应用交付
 
+## 当前结论（R2）
+
+R2 共享接口及调用已在关联修复产物中接好。启动失败/未知与 request→run、STOP 退出核销、已发布产品复验、cleanup 和本地发布均有共享事务实现。行为验收状态为 `not_run`，入口装配及宿主验收由原任务后续阶段接续。导入路径见 [R2 修复报告](interface-r2.md)。
+
+## R1 历史
+
 源码对照为 Python v2.4.0 / `7e9e1f8`，本工作树读取 ATO 已集成的 R1 接口和前置代码 `b533cc1`。交付限定在 `internal/application/`、`internal/runtime/`、`testdata/compat/runtime/` 和本报告。用例均未运行。编译、构建、行为脚本、真实 provider、真实 ATO 库及服务均未执行。
 
 ## 源码和根因
@@ -35,4 +41,4 @@
 
 `testdata/compat/runtime/cases.json` 提供 15 个合成场景，包括 launch 窗口、请求退出、历史时限、冻结 argv、活动及重试、unknown、PID 复用、问答、输入 race、native ACK、人工验收、R1 cross reviewer/ACP、Git CAS 和缺失共享转换。行为门槛待用户授权，并只在临时 `ATO_HOME` / `CODEX_HOME` 和合成仓库执行。当前工作树的交付供 ATO 检查文件范围和静态差异。
 
-本子任务状态为 **blocked**。存在实际实现与未运行用例，尚不能满足完整纵向链的源码完成标准。主控需要保留交付并让共享接口 owner 处理上述原子边界，随后集成入口以及 providers、projection 和 Observer。
+R1 保全时的子任务状态为 **blocked**。存在实际实现与未运行用例，尚不能满足完整纵向链的源码完成标准。主控需要保留交付并让共享接口 owner 处理上述原子边界，随后集成入口以及 providers、projection 和 Observer。

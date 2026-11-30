@@ -13,6 +13,7 @@ import (
 
 var _ ports.GitFinalizationTx = (*Local)(nil)
 var _ ports.GitPublicationFence = (*Local)(nil)
+var _ ports.LocalPublicationTx = (*Local)(nil)
 
 type hostReceipt struct {
 	State     string           `json:"state"`
@@ -177,8 +178,14 @@ func (s *Local) publicationRun(ctx context.Context, tx *sql.Tx, b ports.RunBindi
 	if r.Child != nil || r.State != ports.RunSettled || r.Reason == nil || *r.Reason != ports.ErrHostFinalizationPending {
 		return t, r, h, record.Error(ports.ErrInvalidEvidence)
 	}
-	if t.Origin.Kind != "cluster_host_git" && (r.Executor == nil || r.Executor.PID != os.Getpid() || b.Owner == "" || b.Owner != r.Binding.Owner) {
-		return t, r, h, record.Error(ports.ErrBindingChanged)
+	if t.Origin.Kind != "cluster_host_git" {
+		if r.Executor == nil || r.Executor.PID != os.Getpid() || b.Owner == "" || b.Owner != r.Binding.Owner || s.inspector == nil {
+			return t, r, h, record.Error(ports.ErrBindingChanged)
+		}
+		current, err := s.inspector.Identify(ctx, os.Getpid())
+		if err != nil || current != *r.Executor {
+			return t, r, h, record.Error(ports.ErrBindingChanged)
+		}
 	}
 	h, e = receiptFromProduct(t.Product)
 	if e == nil && h.Expected == "" && h.Commit != "" {
@@ -305,7 +312,7 @@ func (s *Local) FinishPublication(ctx context.Context, p ports.GitPublication, o
 // PublishAndFinish holds the local writer across the short ref compare-and-swap
 // and settlement. Only a previously committed candidate may cross this fence.
 func (s *Local) PublishAndFinish(ctx context.Context, c ports.GitCandidate, o ports.RunOutcome, update func(context.Context) (ports.GitPublication, error)) (out ports.GitPublication, err error) {
-	if update == nil || c.Run.RunID != o.Run.RunID || c.Run.Task.ID != o.Run.Task.ID {
+	if update == nil || !samePublicationRun(c.Run, o.Run) {
 		return out, record.Error(ports.ErrBindingChanged)
 	}
 	err = s.write(ctx, func(tx *sql.Tx) error {
@@ -323,8 +330,8 @@ func (s *Local) PublishAndFinish(ctx context.Context, c ports.GitCandidate, o po
 		if e != nil {
 			return e
 		}
-		if out.Candidate.Run.Task.ID != c.Run.Task.ID || out.Candidate.Run.RunID != c.Run.RunID ||
-			out.Candidate.Commit != c.Commit || out.Candidate.Expected != c.Expected || out.Candidate.Tree != c.Tree || out.Candidate.Ref != c.Ref {
+		if !samePublicationRun(out.Candidate.Run, c.Run) || out.Candidate.Product.ID != c.Product.ID ||
+			out.Candidate.Product.Base != c.Product.Base || out.Candidate.Commit != c.Commit || out.Candidate.Expected != c.Expected || out.Candidate.Tree != c.Tree || out.Candidate.Ref != c.Ref {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		return s.finishPublication(ctx, tx, out, o)
@@ -333,6 +340,12 @@ func (s *Local) PublishAndFinish(ctx context.Context, c ports.GitCandidate, o po
 		return ports.GitPublication{}, err
 	}
 	return
+}
+
+func samePublicationRun(a, b ports.RunBinding) bool {
+	return a.Task.ID == b.Task.ID && a.RunID == b.RunID && a.Owner == b.Owner &&
+		record.Equal(a.OwnerEpoch, b.OwnerEpoch) && a.Task.Repository.Key == b.Task.Repository.Key &&
+		record.Equal(a.Task.Node, b.Task.Node) && record.Equal(a.Task.ControlEpoch, b.Task.ControlEpoch)
 }
 
 func (s *Local) finishPublication(ctx context.Context, tx *sql.Tx, p ports.GitPublication, o ports.RunOutcome) error {

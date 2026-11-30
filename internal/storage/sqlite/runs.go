@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -139,6 +140,16 @@ func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode
 	if pending {
 		return ports.ErrCleanupBlocked, nil
 	}
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e JOIN tasks t ON t.id=e.task_id AND t.active_run_id=e.run_id
+		WHERE t.id=? AND e.kind='run_launch_reserved' AND NOT EXISTS (SELECT 1 FROM events f
+		WHERE f.task_id=e.task_id AND f.run_id=e.run_id AND f.id>e.id AND (f.kind IN ('runtime_run_owner','run_launch_reconciled')
+			OR f.kind='run_launch_settled' AND json_extract(f.detail_json,'$.State')='not_issued')))`, id).Scan(&pending)
+	if err != nil {
+		return "", err
+	}
+	if pending {
+		return ports.ErrExecutionUnknown, nil
+	}
 	pending, err = dispatchPending(ctx, tx, id)
 	if err != nil {
 		return "", err
@@ -154,6 +165,21 @@ func blockers(ctx context.Context, tx *sql.Tx, id ports.TaskID) (ports.ErrorCode
 }
 
 func (s *Local) idle(ctx context.Context, tx *sql.Tx, t taskRow) error {
+	return s.idleWithRemoval(ctx, tx, t, false)
+}
+
+func (s *Local) idleWithRemoval(ctx context.Context, tx *sql.Tx, t taskRow, removal bool) error {
+	if !removal {
+		var pending bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events e WHERE e.task_id=? AND e.kind='worktree_removal_intent'
+			AND NOT EXISTS (SELECT 1 FROM events f WHERE f.task_id=e.task_id AND f.kind='worktree_removed' AND f.id>e.id))`, t.Summary.Task.ID).Scan(&pending)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return record.Error(ports.ErrCleanupBlocked)
+		}
+	}
 	if t.active != nil {
 		r, err := s.run(ctx, tx, t, *t.active)
 		if err != nil {
@@ -200,15 +226,46 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	if !taskBindingMatches(t.Summary.Task, p.Task) || (p.Frozen.Digest != "" && t.Spec.Digest != p.Frozen.Digest) {
 		return out, record.Error(ports.ErrBindingChanged)
 	}
+	request, err := requestBinding(p.Task.ID, p.Request)
+	if err != nil {
+		return out, err
+	}
+	if request != nil {
+		if (p.Kind == ports.RunInitial) != (request.Operation == ports.OpSubmit) {
+			return out, record.Error(ports.ErrBindingChanged)
+		}
+		old, e := preparedRequest(ctx, tx, p.Task.ID, request)
+		if e == nil {
+			if old != p.RunID {
+				return out, record.Error(ports.ErrRequestConflict)
+			}
+			existing, err := s.run(ctx, tx, t, old)
+			if err == nil && (existing.Kind != p.Kind || existing.Preparation != nil &&
+				(existing.Preparation.ChecksOnly != p.ChecksOnly || existing.Preparation.VerificationOnly != p.VerificationOnly)) {
+				err = record.Error(ports.ErrRequestConflict)
+			}
+			return existing, err
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return out, e
+		}
+	}
 	if t.active != nil && *t.active == p.RunID {
 		existing, e := s.run(ctx, tx, t, p.RunID)
 		if e != nil {
 			return out, e
 		}
-		if existing.Kind != p.Kind {
+		if existing.Kind != p.Kind || request != nil {
 			return out, record.Error(ports.ErrRequestConflict)
 		}
 		return existing, nil
+	}
+	bindRequest := func() error {
+		if request == nil {
+			return nil
+		}
+		_, e := s.event(ctx, tx, p.Task.ID, &p.RunID, "run_request_prepared", request)
+		return e
 	}
 	if t.Revision != p.ExpectedRowRevision {
 		return out, record.Error(ports.ErrBusy)
@@ -225,11 +282,12 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunResume:
-		if !t.present || (t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input") {
+		if !t.present || t.HostGit != nil && t.HostGit.State == ports.EffectApplied ||
+			(t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input") {
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunRecheck:
-		if !t.present {
+		if !t.present || hostGitEnabled(t.Spec.Document) && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
 			return out, record.Error(ports.ErrNotResumable)
 		}
 	case ports.RunHostGit:
@@ -267,6 +325,9 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 		if _, e = s.event(ctx, tx, p.Task.ID, &p.RunID, "host_git_finalization", h); e != nil {
 			return out, e
 		}
+		if e = bindRequest(); e != nil {
+			return out, e
+		}
 		t.active, t.Stop = &p.RunID, false
 		return s.run(ctx, tx, t, p.RunID)
 	default:
@@ -279,6 +340,12 @@ func (s *Local) prepareRun(ctx context.Context, tx *sql.Tx, p ports.RunPreparati
 	}
 	if err = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET active_run_id=?,stop_requested=0,status='queued',reason=NULL,
 		revision=revision+1,updated_at=? WHERE id=? AND revision=?`, p.RunID, now, p.Task.ID, t.Revision); err != nil {
+		return out, err
+	}
+	if _, err = s.event(ctx, tx, p.Task.ID, &p.RunID, "run_prepared", ports.RunPreparationMode{ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly}); err != nil {
+		return out, err
+	}
+	if err = bindRequest(); err != nil {
 		return out, err
 	}
 	t.active = &p.RunID
@@ -301,6 +368,10 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 		r, e := s.run(ctx, tx, t, c.RunID)
 		if e != nil {
 			return e
+		}
+		if r.Launch != nil && (r.Launch.Intent.Token != c.LaunchToken || r.Launch.Receipt.State != "" ||
+			(claim && r.State != ports.RunRunning)) || r.Launch == nil && c.LaunchToken != "" {
+			return record.Error(ports.ErrBindingChanged)
 		}
 		if r.State == ports.RunRunning && (r.Executor == nil || *r.Executor != c.Identity) {
 			return record.Error(ports.ErrBindingChanged)
@@ -390,6 +461,9 @@ func (s *Local) RecordChild(ctx context.Context, b ports.RunBinding, identity *p
 		}
 		if identity != nil && r.Child != nil && *identity != *r.Child {
 			return record.Error(ports.ErrBusy)
+		}
+		if e = s.verificationChild(ctx, tx, r, identity); e != nil {
+			return e
 		}
 		return affectedRow(tx, ctx, ports.ErrBindingChanged, "UPDATE runs SET child_pid=?,child_pid_identity=? WHERE id=? AND phase='running'", pid, birth, b.RunID)
 	})
@@ -550,6 +624,15 @@ func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process p
 		}
 		now := record.Now()
 		if clean && t.active != nil {
+			r, e := s.run(ctx, tx, t, *t.active)
+			if e != nil {
+				return e
+			}
+			if r.Executor == nil && (r.State == ports.RunLaunching && r.Preparation == nil ||
+				r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State != ports.EffectNotIssued) {
+				return affectedRow(tx, ctx, ports.ErrBusy, "UPDATE tasks SET status='blocked',reason=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?",
+					ports.ErrExecutionUnknown, now, req.TaskID, t.Revision)
+			}
 			if _, e = tx.ExecContext(ctx, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=?,child_pid=NULL,child_pid_identity=NULL
 				WHERE id=? AND phase<>'settled'`, state, code, now, t.active); e != nil {
 				return e
@@ -560,7 +643,7 @@ func (s *Local) SettleStop(ctx context.Context, req ports.StopRequest, process p
 	})
 }
 
-func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (ports.RunRecord, error) {
+func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, recheck func(context.Context) error) (ports.RunRecord, error) {
 	t, r, e := s.owned(ctx, tx, o.Run, false)
 	if e != nil {
 		return r, e
@@ -575,10 +658,10 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (
 		return r, record.Error(ports.ErrInvalidEvidence)
 	}
 	if o.State == "completed" {
-		if o.Product == nil || hostGitEnabled(t.Spec.Document) {
+		if o.Product == nil || (recheck == nil && (hostGitEnabled(t.Spec.Document) || r.Kind == ports.RunRecheck && r.Preparation != nil)) {
 			return r, record.Error(ports.ErrInvalidEvidence)
 		}
-		if e = s.requireCompletionChecks(ctx, tx, t, o.Run, o.Product); e != nil {
+		if e = s.requireCompletionChecks(ctx, tx, t, o.Run, o.Product, r.Preparation != nil); e != nil {
 			return r, e
 		}
 		if block, e := blockers(ctx, tx, o.Run.Task.ID); e != nil {
@@ -586,7 +669,7 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (
 		} else if block != "" {
 			return r, record.Error(block)
 		}
-		if t.Reviewer != nil && len(t.Reviewer.Members) == 0 {
+		if recheck == nil && t.Reviewer != nil && len(t.Reviewer.Members) == 0 {
 			var approved bool
 			if e = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT run_id=? AND product_id=? AND reviewer_sha256=? AND verdict='approve'
 				FROM reviews WHERE task_id=? ORDER BY id DESC LIMIT 1),0)`, o.Run.RunID, o.Product.ID, t.Reviewer.Digest, o.Run.Task.ID).Scan(&approved); e != nil {
@@ -596,7 +679,7 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (
 				return r, record.Error(ports.ErrInvalidEvidence)
 			}
 		}
-		if t.Reviewer != nil && len(t.Reviewer.Members) > 0 {
+		if recheck == nil && t.Reviewer != nil && len(t.Reviewer.Members) > 0 {
 			if e = s.requirePanelApproval(ctx, tx, t, o.Product, o.Run.RunID, false); e != nil {
 				return r, e
 			}
@@ -620,6 +703,9 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (
 			}
 		}
 		if ports.Revision(len(rows)) > covered {
+			if recheck != nil {
+				return r, record.Error(ports.ErrInputPending)
+			}
 			reason := ports.ErrInputPending
 			o.State, o.Reason, o.Notify = "blocked", &reason, nil
 			o.Stage = record.Document(`{"stage_id":"input_pending","steps":[]}`)
@@ -628,8 +714,20 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (
 			}
 		}
 	}
+	if recheck != nil {
+		if e = s.recheckEvidence(ctx, tx, t, r, &o); e != nil {
+			return r, e
+		}
+		if e = recheck(ctx); e != nil {
+			return r, e
+		}
+	} else if r.Kind == ports.RunRecheck && t.HostGit != nil && t.HostGit.State == ports.EffectApplied {
+		// Failure cannot replace the previously published product or receipt.
+		o.Product = t.Product
+	}
 	if o.Reason != nil && *o.Reason == ports.ErrHostFinalizationPending {
-		if o.State != "blocked" || o.Product == nil || o.Notify != nil {
+		if o.State != "blocked" || o.Product == nil || o.Notify != nil || r.Kind == ports.RunRecheck ||
+			t.HostGit != nil && t.HostGit.State == ports.EffectApplied {
 			return r, record.Error(ports.ErrInvalidEvidence)
 		}
 		cfg, e := s.publicationEvidence(ctx, tx, t, *o.Product, o.Run.RunID)
@@ -704,7 +802,7 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome) (
 }
 
 func (s *Local) SettleRun(ctx context.Context, o ports.RunOutcome) (out ports.RunRecord, err error) {
-	err = s.write(ctx, func(tx *sql.Tx) error { out, err = s.settleRun(ctx, tx, o); return err })
+	err = s.write(ctx, func(tx *sql.Tx) error { out, err = s.settleRun(ctx, tx, o, nil); return err })
 	if err != nil {
 		return ports.RunRecord{}, err
 	}

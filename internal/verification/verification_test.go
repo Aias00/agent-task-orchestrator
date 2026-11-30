@@ -132,8 +132,9 @@ func TestCheckProductDriftCannotCreateApproval(t *testing.T) {
 	set, err := checks.RunChecks(context.Background(), ports.CheckRequest{Binding: run, Worktree: work, Criteria: criteria,
 		Snapshot: &product, Inputs: ports.InputSnapshot{Digest: contract.SHA256([]byte("[]"))}})
 	var api *ports.APIError
-	if !errors.As(err, &api) || api.Code != ports.ErrProductChanged || set.Passed || len(tx.saved) != 0 ||
-		len(set.Receipts) != 1 || set.Receipts[0].Proof.Binding.ProductID != nil {
+	if !errors.As(err, &api) || api.Code != ports.ErrProductChanged || set.Passed || len(tx.saved) != 1 || set.Failure == nil || *set.Failure != ports.ErrProductChanged ||
+		len(set.Receipts) != 1 || set.Receipts[0].State != "passed" || set.Receipts[0].Proof.Binding.ProductID != nil ||
+		tx.saved[0].Receipts[0].Proof.ReceiptID != set.Receipts[0].Proof.ReceiptID {
 		t.Fatalf("product drift was lost: %+v, %v", set, err)
 	}
 }

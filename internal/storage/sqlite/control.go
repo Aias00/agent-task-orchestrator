@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -13,6 +14,7 @@ import (
 )
 
 var _ ports.LocalControlTx = (*Local)(nil)
+var _ ports.WorktreeRemovalTx = (*Local)(nil)
 var _ ports.LocalMaintenance = (*Local)(nil)
 
 const questionFields = `id,task_id,kind,question,reason,continuation,purpose_ref,answer,state,created_at,answered_at`
@@ -285,42 +287,126 @@ func (s *Local) RecordRemoval(ctx context.Context, expected ports.TaskRecord, he
 	return s.recordRemoval(ctx, expected, head)
 }
 
-// RemoveAndRecord keeps this worktree's owner lock across filesystem cleanup
-// and the row CAS. A stopped task may have no retained commit.
-func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, remove func(context.Context) (ports.GitOID, error)) error {
-	if remove == nil {
+type removalRecord struct {
+	Revision ports.Revision        `json:"revision"`
+	Path     string                `json:"path"`
+	Ref      string                `json:"ref"`
+	Base     ports.GitOID          `json:"base_commit"`
+	Product  *ports.ProductID      `json:"product_id"`
+	Witness  *ports.RemovalWitness `json:"witness"`
+}
+
+func (s *Local) RemoveAndRecord(ctx context.Context, expected ports.TaskRecord, effect ports.WorktreeRemoval) error {
+	if effect.Validate == nil || effect.Retain == nil || effect.Remove == nil {
 		return record.Error(ports.ErrUsage)
 	}
-	l, e := s.worktreeLock(ctx, expected.Summary.Task.ID)
-	if e != nil {
-		return e
+	id := expected.Summary.Task.ID
+	lease, err := s.worktreeLock(ctx, id)
+	if err != nil {
+		return err
 	}
-	defer l.Release()
-	if e = s.read(ctx, func(tx *sql.Tx) error {
-		t, e := s.task(ctx, tx, expected.Summary.Task.ID)
-		if e != nil {
-			return e
+	defer lease.Release()
+	var intent removalRecord
+	var removed bool
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
 		}
-		return s.removable(ctx, tx, t, expected)
-	}); e != nil {
-		return e
+		if !taskBindingMatches(t.Summary.Task, expected.Summary.Task) {
+			return record.Error(ports.ErrBindingChanged)
+		}
+		removed = t.removed
+		if removed {
+			return nil
+		}
+		if err = s.removable(ctx, tx, t, expected); err != nil {
+			return err
+		}
+		intent = removalRecord{Revision: t.Revision, Path: t.Worktree.Path, Ref: t.Worktree.Ref, Base: t.Worktree.Base}
+		if t.Product != nil {
+			intent.Product = &t.Product.ID
+		}
+		var raw string
+		err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND kind IN ('worktree_removal_intent','worktree_removal_prepared')
+			ORDER BY id DESC LIMIT 1`, id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			if err = effect.Validate(ctx, *t.Worktree); err != nil {
+				return err
+			}
+			_, err = s.event(ctx, tx, id, t.active, "worktree_removal_intent", intent)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		saved, err := record.Decode[removalRecord](raw)
+		if err != nil {
+			return err
+		}
+		witness := saved.Witness
+		saved.Witness = nil
+		if !reflect.DeepEqual(saved, intent) {
+			return record.Error(ports.ErrRequestUnresolved)
+		}
+		intent.Witness = witness
+		return nil
+	})
+	if err != nil || removed {
+		return err
 	}
-	head, e := remove(ctx)
-	if e != nil {
-		return e
+	if intent.Witness == nil {
+		err = s.write(ctx, func(tx *sql.Tx) error {
+			t, err := s.task(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if err = s.removable(ctx, tx, t, expected); err != nil {
+				return err
+			}
+			witness, err := effect.Retain(ctx, *t.Worktree)
+			if err != nil {
+				return err
+			}
+			if witness.Head == nil || *witness.Head == "" ||
+				(t.Summary.State == "completed" && (witness.Tree == nil || *witness.Tree == "")) {
+				return record.Error(ports.ErrInvalidEvidence)
+			}
+			intent.Witness = &witness
+			_, err = s.event(ctx, tx, id, t.active, "worktree_removal_prepared", intent)
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
-	return s.recordRemoval(ctx, expected, head)
+	return s.write(ctx, func(tx *sql.Tx) error {
+		t, err := s.task(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err = s.removable(ctx, tx, t, expected); err != nil {
+			return err
+		}
+		if intent.Witness.Head == nil || *intent.Witness.Head == "" {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
+		if err = effect.Remove(ctx, *t.Worktree, *intent.Witness); err != nil {
+			return err
+		}
+		return s.finishRemoval(ctx, tx, t, *intent.Witness.Head)
+	})
 }
 
 func (s *Local) removable(ctx context.Context, tx *sql.Tx, t taskRow, expected ports.TaskRecord) error {
 	if !taskBindingMatches(t.Summary.Task, expected.Summary.Task) || t.Revision != expected.Revision {
 		return record.Error(ports.ErrBindingChanged)
 	}
-	if t.LegacyAdvisoryCompletion || (t.Summary.State != "completed" && t.Summary.State != "stopped") ||
+	if !t.present || t.LegacyAdvisoryCompletion || (t.Summary.State != "completed" && t.Summary.State != "stopped") ||
 		(t.HostGit != nil && t.HostGit.State != ports.EffectApplied) {
 		return record.Error(ports.ErrCleanupBlocked)
 	}
-	return s.idle(ctx, tx, t)
+	return s.idleWithRemoval(ctx, tx, t, true)
 }
 
 func (s *Local) recordRemoval(ctx context.Context, expected ports.TaskRecord, head ports.GitOID) error {
@@ -333,29 +419,38 @@ func (s *Local) recordRemoval(ctx context.Context, expected ports.TaskRecord, he
 		if e = s.removable(ctx, tx, t, expected); e != nil {
 			return e
 		}
-		var product any
-		if t.Product != nil {
-			doc, e := record.Decode[record.Object](string(t.Product.Document))
-			if e != nil {
-				return e
-			}
-			if t.Summary.State == "completed" && head != "" {
-				if e = doc.Set("retained_commit", head); e != nil {
-					return e
-				}
-			}
-			product, e = record.JSON(doc)
-			if e != nil {
-				return e
-			}
-		}
-		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET worktree_state='removed',stage_json=NULL,product_json=?,revision=revision+1,
-			updated_at=? WHERE id=? AND revision=? AND worktree_state='present'`, product, record.Now(), id, t.Revision); e != nil {
+		if e = s.idle(ctx, tx, t); e != nil {
 			return e
 		}
-		_, e = s.event(ctx, tx, id, t.active, "worktree_removed", map[string]any{"head": head})
-		return e
+		return s.finishRemoval(ctx, tx, t, head)
 	})
+}
+
+func (s *Local) finishRemoval(ctx context.Context, tx *sql.Tx, t taskRow, head ports.GitOID) error {
+	id := t.Summary.Task.ID
+	var e error
+	var product any
+	if t.Product != nil {
+		doc, e := record.Decode[record.Object](string(t.Product.Document))
+		if e != nil {
+			return e
+		}
+		if t.Summary.State == "completed" && head != "" {
+			if e = doc.Set("retained_commit", head); e != nil {
+				return e
+			}
+		}
+		product, e = record.JSON(doc)
+		if e != nil {
+			return e
+		}
+	}
+	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET worktree_state='removed',stage_json=NULL,product_json=?,revision=revision+1,
+		updated_at=? WHERE id=? AND revision=? AND worktree_state='present'`, product, record.Now(), id, t.Revision); e != nil {
+		return e
+	}
+	_, e = s.event(ctx, tx, id, t.active, "worktree_removed", map[string]any{"head": head})
+	return e
 }
 
 func (s *Local) CommitDrain(ctx context.Context, actor ports.PrincipalID, mode ports.DrainMode) (out ports.RuntimeReport, err error) {

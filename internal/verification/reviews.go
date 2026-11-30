@@ -63,7 +63,7 @@ func (v Reviews) RunReview(ctx context.Context, req ReviewRun) (ports.ReviewResu
 	}
 	wt := req.Package.Worktree
 	if record.Worktree == nil || record.Worktree.Task.ID != wt.Task.ID || record.Worktree.Base != wt.Base ||
-		record.Worktree.Path != wt.Path || record.Worktree.Ref != wt.Ref || wt.Task.ID != b.Run.Task.ID ||
+		record.Worktree.Path != wt.Path || strings.TrimPrefix(record.Worktree.Ref, "refs/heads/") != strings.TrimPrefix(wt.Ref, "refs/heads/") || wt.Task.ID != b.Run.Task.ID ||
 		record.Spec.Digest != req.Package.Contract.Digest || cfg.Digest != b.ConfigSHA || !contract.ValidSHA(cfg.Digest) ||
 		req.Package.Inputs.Digest != b.InputSHA || !contract.ValidSHA(b.InputSHA) ||
 		b.Round < 1 || b.Round > cfg.MaxRounds || b.Run.Attempt < 1 || b.GroupID != nil || b.MemberID != nil ||
@@ -86,6 +86,7 @@ func (v Reviews) RunReview(ctx context.Context, req ReviewRun) (ports.ReviewResu
 	req.Package.Contract = record.Spec
 	req.Package.Contract.Reviewer = cfg
 	req.Package.Worktree = *record.Worktree
+	req.Package.Worktree.Ref = strings.TrimPrefix(req.Package.Worktree.Ref, "refs/heads/")
 	req.Package.Binding.Phase = ports.ReviewInitial
 	if len(cfg.Members) > 0 {
 		return v.panel(ctx, req, *cfg)

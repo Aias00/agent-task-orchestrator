@@ -199,10 +199,12 @@ type CheckReceipt struct {
 }
 
 type CheckSet struct {
+	Run            RunBinding
 	Binding        ProofBinding
 	Dispatch       *EventRef
 	Receipts       []CheckReceipt
 	Passed         bool
+	Failure        *ErrorCode // Batch failure independent of individual command results.
 	ExpectedInputs InputSnapshot
 }
 
@@ -213,6 +215,7 @@ type CheckRequest struct {
 	Snapshot *ProductID
 	Inputs   InputSnapshot
 	Hooks    ExecHooks
+	Dispatch *EventRef // The caller owns persistence when it opened the dispatch.
 }
 
 type HostChecks interface {
@@ -269,6 +272,25 @@ type VerificationTx interface {
 	StartReviewMember(context.Context, ReviewerRequestBinding) error
 	SaveReviewMember(context.Context, ReviewReceipt) error
 	FinishReviewGroup(context.Context, GroupFinish) (ReviewGroup, error)
+}
+
+// VerificationExitTx closes an interrupted dispatch without granting approval.
+// The store verifies process exit against the original dispatch and owner.
+type VerificationExitTx interface {
+	PendingVerification(context.Context, RunBinding) (*EventRef, Attempt, error)
+	SettleVerificationExit(context.Context, VerificationExit) error
+}
+
+type VerificationExit struct {
+	Run      RunBinding
+	Dispatch EventRef
+	Executor ProcessIdentity
+	Reason   ErrorCode
+	Unissued bool // Current owner observed that the adapter was never invoked.
+}
+
+type VerificationRecheckTx interface {
+	SettleRecheck(context.Context, RunOutcome, func(context.Context) error) (RunRecord, error)
 }
 
 type ProofReader interface {
@@ -350,4 +372,8 @@ type Products interface {
 	PrepareCommit(context.Context, Worktree, GitCandidate) (GitCandidate, error)
 	PublishRefCAS(context.Context, GitCandidate) (GitPublication, error)
 	ReconcileRef(context.Context, GitCandidate) (GitPublication, error)
+}
+
+type FullProductDiff interface {
+	FullDiff(context.Context, Worktree) (DiffView, error)
 }

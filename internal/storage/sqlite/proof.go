@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -21,7 +23,8 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 		if e != nil {
 			return e
 		}
-		if r.Binding.Attempt < 1 || t.Worktree == nil || t.Worktree.Path != r.Worktree.Path || t.Worktree.Base != r.Worktree.Base {
+		if r.Binding.Attempt < 1 || r.Snapshot == nil || !contract.ValidProduct(*r.Snapshot) || t.Worktree == nil || t.Worktree.Path != r.Worktree.Path || t.Worktree.Base != r.Worktree.Base ||
+			r.Worktree.Task.ID != r.Binding.Task.ID || branchName(t.Worktree.Ref) != branchName(r.Worktree.Ref) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		pending, e := dispatchPending(ctx, tx, r.Binding.Task.ID)
@@ -39,11 +42,13 @@ func (s *Local) OpenCheckDispatch(ctx context.Context, r ports.CheckRequest) (ou
 		if e != nil {
 			return e
 		}
-		if snap.Digest != r.Inputs.Digest || snap.Revision != r.Inputs.Revision {
+		if snap.Digest != r.Inputs.Digest || snap.Revision != r.Inputs.Revision ||
+			(r.Inputs.Ref != nil && !sameCheckEvent(r.Inputs.Ref, snap.Ref)) {
 			return record.Error(ports.ErrBindingChanged)
 		}
 		out, e = s.event(ctx, tx, r.Binding.Task.ID, &r.Binding.RunID, "verification_dispatch_open", map[string]any{
-			"source": "checks", "attempt": r.Binding.Attempt, "product_id": r.Snapshot, "base_commit": t.Spec.Base, "input_sha256": snap.Digest})
+			"source": "checks", "attempt": r.Binding.Attempt, "product_id": r.Snapshot, "base_commit": t.Spec.Base, "input_sha256": snap.Digest, "input_revision": snap.Revision,
+			"owner": r.Binding.Owner, "owner_epoch": r.Binding.OwnerEpoch, "input_snapshot": r.Inputs.Ref})
 		return e
 	})
 	return
@@ -140,83 +145,167 @@ func checkDiagnostic(r ports.CheckReceipt) (string, error) {
 	return record.JSON(d)
 }
 
-func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
+type checkDispatch struct {
+	Source   string           `json:"source"`
+	Attempt  ports.Attempt    `json:"attempt"`
+	Product  *ports.ProductID `json:"product_id"`
+	Base     ports.GitOID     `json:"base_commit"`
+	Input    ports.SHA256     `json:"input_sha256"`
+	Revision *ports.Revision  `json:"input_revision"`
+	Owner    ports.OwnerID    `json:"owner"`
+	Epoch    *ports.Epoch     `json:"owner_epoch"`
+	Snapshot *ports.EventRef  `json:"input_snapshot"`
+}
+
+func sameCheckEvent(a, b *ports.EventRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ID == b.ID && a.SourceInstance == b.SourceInstance &&
+		a.TaskID == b.TaskID && record.Equal(a.RunID, b.RunID)
+}
+
+func matchesCheckInput(input *ports.InputSnapshot, expected ports.InputSnapshot) bool {
+	return input != nil && input.Revision == expected.Revision && input.Digest == expected.Digest &&
+		sameCheckEvent(input.Ref, expected.Ref)
+}
+
+func (s *Local) validateCheckReceipts(t taskRow, set ports.CheckSet) ([]string, error) {
 	b := set.Binding
-	if set.Dispatch == nil || b.RunID == nil || b.Attempt == nil || *b.Attempt < 1 || b.Base == nil {
+	expected := make([]ports.Criterion, 0)
+	for _, c := range t.Spec.Contract.Acceptance {
+		if c.Kind == ports.CommandCriterion {
+			expected = append(expected, c)
+		}
+	}
+	if len(expected) != len(set.Receipts) {
+		return nil, record.Error(ports.ErrInvalidEvidence)
+	}
+	failed := []string{}
+	for i, c := range set.Receipts {
+		p := c.Proof.Binding
+		if c.Proof.Source != ports.ProofHostCheck || c.Proof.Instance != s.instance || c.Proof.Event == nil ||
+			c.Proof.Event.ID != set.Dispatch.ID || c.Proof.Event.SourceInstance != s.instance ||
+			c.Proof.Event.TaskID != b.TaskID || !record.Equal(c.Proof.Event.RunID, b.RunID) ||
+			p.TaskID != b.TaskID || !record.Equal(p.RunID, b.RunID) || !record.Equal(p.Attempt, b.Attempt) ||
+			!record.Equal(p.Base, b.Base) || !record.Equal(p.Generation, b.Generation) || !matchesCheckInput(p.Input, set.ExpectedInputs) ||
+			(p.ProductID == nil && set.Failure == nil) || (p.ProductID != nil && !record.Equal(p.ProductID, b.ProductID)) {
+			return nil, record.Error(ports.ErrBindingChanged)
+		}
+		criterion := expected[i]
+		if c.Criterion != criterion.ID || len(c.Invocations) == 0 || len(c.Invocations) > len(criterion.Checks) {
+			return nil, record.Error(ports.ErrInvalidEvidence)
+		}
+		for j, invocation := range c.Invocations {
+			if !slices.Equal(invocation.Argv, criterion.Checks[j]) || invocation.Passed && invocation.ExitCode != 0 ||
+				!invocation.Passed && j != len(c.Invocations)-1 {
+				return nil, record.Error(ports.ErrInvalidEvidence)
+			}
+		}
+		last := c.Invocations[len(c.Invocations)-1]
+		if last.Passed {
+			if c.State != "passed" || len(c.Invocations) != len(criterion.Checks) || c.Diagnostic != nil {
+				return nil, record.Error(ports.ErrInvalidEvidence)
+			}
+		} else {
+			if c.State != "failed" || c.Diagnostic == nil || c.Diagnostic.Code == "" ||
+				c.Diagnostic.CommandIndex != len(c.Invocations) || c.Diagnostic.ExitCode != last.ExitCode {
+				return nil, record.Error(ports.ErrInvalidEvidence)
+			}
+			failed = append(failed, c.Criterion)
+		}
+		digest, err := contract.CheckReceiptDigest(b.TaskID, c.Criterion, c.State, c.Invocations)
+		if err != nil || string(digest) != c.Proof.ReceiptID {
+			return nil, record.Error(ports.ErrInvalidEvidence)
+		}
+	}
+	sort.Strings(failed)
+	if set.Passed != (len(failed) == 0 && set.Failure == nil) {
+		return nil, record.Error(ports.ErrInvalidEvidence)
+	}
+	return failed, nil
+}
+
+func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
+	b, run := set.Binding, set.Run
+	if set.Dispatch == nil || set.Dispatch.SourceInstance != s.instance || b.RunID == nil || b.Attempt == nil ||
+		*b.Attempt < 1 || b.Base == nil || b.ProductID == nil || !matchesCheckInput(b.Input, set.ExpectedInputs) {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
+	if set.Failure != nil && *set.Failure != ports.ErrProductChanged && *set.Failure != ports.ErrGuardrailViolation {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	if run.Task.ID != b.TaskID || run.RunID != *b.RunID || run.Attempt != *b.Attempt ||
+		!record.Equal(run.Task.Generation, b.Generation) || set.Dispatch.TaskID != b.TaskID || !record.Equal(set.Dispatch.RunID, b.RunID) {
+		return record.Error(ports.ErrBindingChanged)
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		t, e := s.task(ctx, tx, b.TaskID)
+		t, _, e := s.owned(ctx, tx, run, false)
 		if e != nil {
 			return e
 		}
-		r, e := s.run(ctx, tx, t, *b.RunID)
+		var raw string
+		if e = tx.QueryRowContext(ctx, `SELECT detail_json FROM events
+			WHERE id=? AND task_id=? AND run_id=? AND kind='verification_dispatch_open'`,
+			set.Dispatch.ID, b.TaskID, b.RunID).Scan(&raw); e != nil {
+			return e
+		}
+		d, e := record.Decode[checkDispatch](raw)
 		if e != nil {
 			return e
 		}
-		if _, _, e = s.owned(ctx, tx, r.Binding, false); e != nil {
-			return e
-		}
-		if t.Spec.Base != *b.Base || set.Dispatch.TaskID != b.TaskID || !record.Equal(set.Dispatch.RunID, b.RunID) {
+		if d.Source != "checks" || d.Attempt != *b.Attempt || !record.Equal(d.Product, b.ProductID) ||
+			t.Spec.Base != *b.Base || d.Base != *b.Base || d.Input != set.ExpectedInputs.Digest ||
+			d.Revision == nil || *d.Revision != set.ExpectedInputs.Revision || d.Owner != run.Owner || !record.Equal(d.Epoch, run.OwnerEpoch) ||
+			!sameCheckEvent(set.ExpectedInputs.Ref, d.Snapshot) {
 			return record.Error(ports.ErrBindingChanged)
 		}
-		var attempt ports.Attempt
-		var product *ports.ProductID
-		var base ports.GitOID
-		var input ports.SHA256
-		if e = tx.QueryRowContext(ctx, `SELECT json_extract(detail_json,'$.attempt'),json_extract(detail_json,'$.product_id'),
-			json_extract(detail_json,'$.base_commit'),json_extract(detail_json,'$.input_sha256') FROM events
-			WHERE id=? AND task_id=? AND run_id=? AND kind='verification_dispatch_open'`, set.Dispatch.ID, b.TaskID, b.RunID).
-			Scan(&attempt, &product, &base, &input); e != nil {
-			return e
-		}
-		if attempt != *b.Attempt || !record.Equal(product, b.ProductID) || base != *b.Base || input != set.ExpectedInputs.Digest {
-			return record.Error(ports.ErrBindingChanged)
-		}
-		var last ports.EventID
-		if e = tx.QueryRowContext(ctx, `SELECT id FROM events WHERE task_id=? AND run_id=? AND kind IN ('verification_dispatch_open','verification_dispatch_resolved') ORDER BY id DESC LIMIT 1`,
-			b.TaskID, b.RunID).Scan(&last); e != nil {
+		failed, e := s.validateCheckReceipts(t, set)
+		if e != nil {
 			return e
 		}
 		existing, e := s.checkRows(ctx, tx, "SELECT "+checkFields+",0 FROM checks c WHERE c.task_id=? AND c.run_id=? AND c.attempt=? ORDER BY c.id", b.TaskID, b.RunID, b.Attempt)
 		if e != nil {
 			return e
 		}
-		failed := []string{}
-		seen := map[string]bool{}
-		for _, c := range set.Receipts {
-			if c.Criterion == "" || seen[c.Criterion] || c.Proof.ReceiptID == "" || (c.State != "passed" && c.State != "failed") {
-				return record.Error(ports.ErrInvalidEvidence)
-			}
-			seen[c.Criterion] = true
-			if c.State != "passed" {
-				failed = append(failed, c.Criterion)
-			}
+		var saved struct {
+			Passed  *bool            `json:"passed"`
+			Failure *ports.ErrorCode `json:"failure"`
 		}
-		sort.Strings(failed)
-		if set.Passed != (len(failed) == 0) {
-			return record.Error(ports.ErrInvalidEvidence)
-		}
-		if last != set.Dispatch.ID {
-			var finished bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE id=? AND kind='verification_dispatch_resolved'
-				AND json_extract(detail_json,'$.dispatch_id')=?)`, last, set.Dispatch.ID).Scan(&finished); e != nil {
-				return e
-			}
-			if !finished || len(existing) != len(set.Receipts) {
+		e = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='verification_dispatch_resolved'
+			AND json_extract(detail_json,'$.dispatch_id')=? ORDER BY id DESC LIMIT 1`, b.TaskID, b.RunID, set.Dispatch.ID).Scan(&raw)
+		if e == nil {
+			if json.Unmarshal([]byte(raw), &saved) != nil || saved.Passed == nil || *saved.Passed != set.Passed ||
+				!record.Equal(saved.Failure, set.Failure) || len(existing) != len(set.Receipts) {
 				return record.Error(ports.ErrRequestConflict)
 			}
 			for i, r := range existing {
-				query, _ := checkDiagnostic(set.Receipts[i])
-				prior, _ := checkDiagnostic(r)
-				if r.Criterion != set.Receipts[i].Criterion || r.State != set.Receipts[i].State || r.Proof.ReceiptID != set.Receipts[i].Proof.ReceiptID ||
-					r.Excerpt != set.Receipts[i].Excerpt || query != prior || !record.Equal(r.Proof.Binding.ProductID, b.ProductID) || !record.Equal(r.Proof.Binding.Base, b.Base) {
+				row := set.Receipts[i]
+				query, err := checkDiagnostic(row)
+				if err != nil {
+					return err
+				}
+				prior, err := checkDiagnostic(r)
+				if err != nil {
+					return err
+				}
+				if r.Criterion != row.Criterion || r.State != row.State || r.Proof.ReceiptID != row.Proof.ReceiptID ||
+					r.Excerpt != row.Excerpt || query != prior || !record.Equal(r.Proof.Binding.ProductID, row.Proof.Binding.ProductID) ||
+					!record.Equal(r.Proof.Binding.Base, row.Proof.Binding.Base) {
 					return record.Error(ports.ErrRequestConflict)
 				}
 			}
 			return nil
 		}
-		if len(existing) > 0 {
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		var last ports.EventID
+		if e = tx.QueryRowContext(ctx, `SELECT id FROM events WHERE task_id=? AND run_id=? AND kind IN ('verification_dispatch_open','verification_dispatch_resolved') ORDER BY id DESC LIMIT 1`,
+			b.TaskID, b.RunID).Scan(&last); e != nil {
+			return e
+		}
+		if last != set.Dispatch.ID || len(existing) > 0 {
 			return record.Error(ports.ErrRequestConflict)
 		}
 		for _, c := range set.Receipts {
@@ -225,14 +314,15 @@ func (s *Local) SaveChecks(ctx context.Context, set ports.CheckSet) error {
 				return e
 			}
 			if _, e = tx.ExecContext(ctx, `INSERT INTO checks(task_id,run_id,criterion_id,state,receipt_id,output_excerpt,attempt,diagnostic_json,product_id,base_commit,created_at)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.TaskID, b.RunID, c.Criterion, c.State, c.Proof.ReceiptID, c.Excerpt, b.Attempt, diag, b.ProductID, b.Base, record.Now()); e != nil {
+				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, b.TaskID, b.RunID, c.Criterion, c.State, c.Proof.ReceiptID, c.Excerpt, b.Attempt, diag, c.Proof.Binding.ProductID, b.Base, record.Now()); e != nil {
 				return e
 			}
 		}
-		if _, e = s.event(ctx, tx, b.TaskID, b.RunID, "checks_finished", map[string]any{"attempt": b.Attempt, "passed": set.Passed, "failed_criteria": failed}); e != nil {
+		if _, e = s.event(ctx, tx, b.TaskID, b.RunID, "checks_finished", map[string]any{"attempt": b.Attempt, "passed": set.Passed, "failed_criteria": failed,
+			"failure": set.Failure, "dispatch_id": set.Dispatch.ID, "product_id": b.ProductID, "input_sha256": d.Input, "input_revision": d.Revision}); e != nil {
 			return e
 		}
-		_, e = s.event(ctx, tx, b.TaskID, b.RunID, "verification_dispatch_resolved", map[string]any{"source": "checks", "dispatch_id": set.Dispatch.ID})
+		_, e = s.event(ctx, tx, b.TaskID, b.RunID, "verification_dispatch_resolved", map[string]any{"source": "checks", "dispatch_id": set.Dispatch.ID, "passed": set.Passed, "failure": set.Failure})
 		return e
 	})
 }
@@ -321,6 +411,24 @@ func (s *Local) SaveReview(ctx context.Context, r ports.ReviewReceipt) (out port
 			VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id`, b.Run.Task.ID, b.Run.RunID, b.Round, r.Adapter, r.Result.Verdict.Verdict, doc, b.Product, b.ConfigSHA, r.Result.SessionID, record.Now()).Scan(&id)
 		if e != nil {
 			return e
+		}
+		if b.InputSHA != "" {
+			rows, e := inputs(ctx, tx, b.Run.Task.ID)
+			if e != nil {
+				return e
+			}
+			snapshot, e := s.snapshot(ctx, tx, b.Run, rows, false)
+			if e != nil {
+				return e
+			}
+			if snapshot.Digest != b.InputSHA || r.Adapter != t.Reviewer.Agent.Kind {
+				return record.Error(ports.ErrBindingChanged)
+			}
+			facts := approvalApplicability{ReviewID: id, Product: b.Product, Base: t.Spec.Base, Config: b.ConfigSHA, Spec: t.Spec.Digest,
+				Input: snapshotDocument{Revision: snapshot.Revision, Digest: snapshot.Digest}}
+			if _, e = s.event(ctx, tx, b.Run.Task.ID, &b.Run.RunID, "single_review_applicability", facts); e != nil {
+				return e
+			}
 		}
 		out = ports.ProofRef{Source: ports.ProofReviewer, Instance: s.instance, RowID: &id, Binding: ports.ProofBinding{TaskID: b.Run.Task.ID, RunID: &b.Run.RunID, ProductID: &b.Product, ConfigSHA: &b.ConfigSHA}}
 		return nil
@@ -634,14 +742,14 @@ func (s *Local) FinishReviewGroup(ctx context.Context, f ports.GroupFinish) (out
 
 // requireCompletionChecks proves the independently executed command
 // criteria from the last attempt of this run.
-func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskRow, b ports.RunBinding, p *ports.Product) error {
+func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskRow, b ports.RunBinding, p *ports.Product, bound bool) error {
 	command := map[string]bool{}
 	for _, c := range t.Spec.Contract.Acceptance {
 		if c.Kind == ports.CommandCriterion {
 			command[c.ID] = true
 		}
 	}
-	if len(command) == 0 {
+	if len(command) == 0 && !bound {
 		return nil
 	}
 	var passed bool
@@ -664,13 +772,22 @@ func (s *Local) requireCompletionChecks(ctx context.Context, tx *sql.Tx, t taskR
 	if len(checks) != len(command) {
 		return record.Error(ports.ErrChecksRequired)
 	}
+	ids := make([]string, 0, len(checks))
 	for _, c := range checks {
 		proof := c.Proof.Binding
 		if !command[c.Criterion] || c.State != "passed" || c.Proof.ReceiptID == "" ||
-			(proof.ProductID != nil && *proof.ProductID != p.ID) || (proof.Base != nil && *proof.Base != t.Spec.Base) {
+			(proof.ProductID != nil && *proof.ProductID != p.ID) || (proof.Base != nil && *proof.Base != t.Spec.Base) ||
+			(bound && (proof.ProductID == nil || proof.Base == nil)) {
 			return record.Error(ports.ErrChecksRequired)
 		}
 		delete(command, c.Criterion)
+		ids = append(ids, c.Proof.ReceiptID)
+	}
+	if bound {
+		digest, err := contract.ProductChecksDigest(ids)
+		if err != nil || digest != p.ChecksSHA256 {
+			return record.Error(ports.ErrInvalidEvidence)
+		}
 	}
 	return nil
 }

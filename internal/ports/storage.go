@@ -39,9 +39,10 @@ type TaskCreation struct {
 }
 
 type RunClaim struct {
-	TaskID   TaskID
-	RunID    RunID
-	Identity ProcessIdentity
+	TaskID      TaskID
+	RunID       RunID
+	Identity    ProcessIdentity
+	LaunchToken SHA256
 }
 
 type RunProgress struct {
@@ -80,6 +81,27 @@ type LocalControlTx interface {
 	CommitDrain(context.Context, PrincipalID, DrainMode) (RuntimeReport, error)
 }
 
+// WorktreeRemovalTx commits the retained product witness before removal.
+// Both callbacks run under the same worktree lease and may not reacquire it.
+type WorktreeRemovalTx interface {
+	RemoveAndRecord(context.Context, TaskRecord, WorktreeRemoval) error
+}
+
+type RemovalWitness struct {
+	Head *GitOID
+	Tree *GitOID
+}
+
+type WorktreeRemoval struct {
+	Validate func(context.Context, Worktree) error
+	Retain   func(context.Context, Worktree) (RemovalWitness, error)
+	Remove   func(context.Context, Worktree, RemovalWitness) error
+}
+
+type ProductRetention interface {
+	RetainProduct(context.Context, Worktree, ProductID, bool) (Product, error)
+}
+
 type TaskMaterialTx interface {
 	AppendInput(context.Context, TaskBinding, PrincipalID, Origin, InputAddRequest) (InputRecord, error)
 	StoredInputs(context.Context, TaskID) ([]InputRecord, error)
@@ -98,6 +120,21 @@ type GitFinalizationTx interface {
 // once. The intent is committed before entry and reconciled after loss.
 type GitPublicationFence interface {
 	WithPublicationFence(context.Context, GitCandidate, InputSnapshot, func(context.Context) (GitPublication, error)) (GitPublication, error)
+}
+
+// LocalPublicationTx combines the short local effect and database settlement.
+// The precommitted candidate remains the reconciliation anchor on commit loss.
+type LocalPublicationTx interface {
+	PublishAndFinish(context.Context, GitCandidate, RunOutcome, func(context.Context) (GitPublication, error)) (GitPublication, error)
+}
+
+type RunRequestLookup interface {
+	PreparedRequestRun(context.Context, TaskBinding, RequestIntent) (RunRecord, error)
+}
+
+type RunLaunchTx interface {
+	ReserveRunLaunch(context.Context, LaunchIntent) error
+	SettleRunLaunch(context.Context, LaunchSettlement) (LaunchReceipt, error)
 }
 
 type NotificationSchemaMode string

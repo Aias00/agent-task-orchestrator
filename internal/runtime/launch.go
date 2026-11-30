@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,6 +27,7 @@ type launchOptions struct {
 	Task             ports.TaskID `json:"task_id"`
 	Run              ports.RunID  `json:"run_id"`
 	Spec             ports.SHA256 `json:"spec_sha256"`
+	Token            ports.SHA256 `json:"launch_intent,omitempty"`
 	ChecksOnly       bool         `json:"checks_only"`
 	VerificationOnly bool         `json:"verification_only"`
 }
@@ -96,21 +98,10 @@ func openPrivateLog(path string) (*os.File, error) {
 func (l *Launcher) Launch(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 	ctx, cancel := short(context.WithoutCancel(ctx))
 	defer cancel()
-	path, err := runDirectory(l.RuntimeRoot, p.Task.ID, p.RunID)
-	if err != nil {
-		return launchFailure(ports.EffectNotIssued, err)
+	tx, ok := l.Runs.(ports.RunLaunchTx)
+	if !ok || l.Inspector == nil || l.Locks == nil {
+		return launchFailure(ports.EffectUnknown, invalid(ports.ErrUnsupportedCapability))
 	}
-	if l.Environment == nil || !filepath.IsAbs(l.Executable) {
-		return launchFailure(ports.EffectNotIssued, invalid(ports.ErrUnsupportedCapability))
-	}
-	if err = privateDirectory(path); err != nil {
-		return launchFailure(ports.EffectNotIssued, err)
-	}
-	lease, err := l.Locks.Acquire(ctx, filepath.Join(path, "launch.lock"), true)
-	if err != nil {
-		return launchFailure(ports.EffectUnknown, err)
-	}
-	defer lease.Release()
 	r, err := l.Rows.Run(ctx, p.RunID)
 	if err != nil {
 		return launchFailure(ports.EffectUnknown, err)
@@ -118,24 +109,72 @@ func (l *Launcher) Launch(ctx context.Context, p ports.RunPreparation) (ports.La
 	if r.Binding.Task.ID != p.Task.ID {
 		return launchFailure(ports.EffectUnknown, invalid(ports.ErrBindingChanged))
 	}
-	if r.State != ports.RunLaunching || r.Stop || r.Executor != nil {
-		return l.ReconcileLaunch(ctx, p)
+	if r.State != ports.RunLaunching || r.Stop || r.Executor != nil || r.Launch != nil {
+		return l.observeLaunch(ctx, p, r)
 	}
-	// Keep an immutable launch reservation for this run. If the host dies
-	// between spawning and recording its identity, only reconciliation is
-	// permitted. A fresh run comes from an explicit control operation.
-	if err = reserveLaunch(path, p); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return l.ReconcileLaunch(ctx, p)
-		}
+	// R1 reservations did not record a database intent. Observe only.
+	if r.Preparation == nil {
+		return launchFailure(ports.EffectUnknown, nil)
+	}
+	launcher, err := l.Inspector.Identify(ctx, os.Getpid())
+	if err != nil {
 		return launchFailure(ports.EffectUnknown, err)
+	}
+	var nonce [32]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		return launchFailure(ports.EffectUnknown, err)
+	}
+	p.LaunchToken = contract.SHA256(nonce[:])
+	intent := ports.LaunchIntent{Run: r.Binding, Spec: p.Frozen.Digest, Token: p.LaunchToken, Launcher: launcher, Request: p.Request}
+	if err = tx.ReserveRunLaunch(ctx, intent); err != nil {
+		return launchFailure(ports.EffectUnknown, err)
+	}
+	receipt, err := l.launchReserved(ctx, p)
+	if receipt.State == ports.EffectApplied {
+		return receipt, nil
+	}
+	settle, cancelSettle := short(context.WithoutCancel(ctx))
+	defer cancelSettle()
+	saved, settleErr := tx.SettleRunLaunch(settle, ports.LaunchSettlement{Intent: intent, State: receipt.State, Process: receipt.Process})
+	if settleErr != nil {
+		observed, readErr := l.Rows.Run(settle, p.RunID)
+		if readErr == nil && observed.Launch != nil && observed.Launch.Claimed {
+			return l.observeLaunch(settle, p, observed)
+		}
+		return launchFailure(ports.EffectUnknown, errors.Join(err, settleErr))
+	}
+	return saved, err
+}
+
+func (l *Launcher) launchReserved(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
+	path, err := runDirectory(l.RuntimeRoot, p.Task.ID, p.RunID)
+	if err != nil {
+		return launchFailure(ports.EffectNotIssued, err)
+	}
+	if err = privateDirectory(path); err != nil {
+		return launchFailure(ports.EffectNotIssued, err)
+	}
+	lease, err := l.Locks.Acquire(ctx, filepath.Join(path, "launch.lock"), true)
+	if err != nil {
+		return launchFailure(ports.EffectNotIssued, err)
+	}
+	defer lease.Release()
+	if l.Environment == nil || !filepath.IsAbs(l.Executable) {
+		return launchFailure(ports.EffectNotIssued, invalid(ports.ErrUnsupportedCapability))
+	}
+	if err = reserveLaunch(path, p); err != nil {
+		state := ports.EffectNotIssued
+		if errors.Is(err, os.ErrExist) {
+			state = ports.EffectUnknown
+		}
+		return launchFailure(state, err)
 	}
 	return l.spawn(ctx, p, path)
 }
 
 func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path string) (ports.LaunchReceipt, error) {
 	payload, err := json.Marshal(launchOptions{
-		Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest, ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly,
+		Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest, Token: p.LaunchToken, ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly,
 	})
 	if err != nil {
 		return launchFailure(ports.EffectNotIssued, err)
@@ -178,21 +217,21 @@ func (l *Launcher) spawn(ctx context.Context, p ports.RunPreparation, path strin
 	if err != nil {
 		return launchFailure(ports.EffectUnknown, err)
 	}
-	if err = l.Runs.MarkRunStarted(ctx, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity}); err != nil {
-		return launchFailure(ports.EffectUnknown, err)
+	if err = l.Runs.MarkRunStarted(ctx, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken}); err != nil {
+		return unknownProcess(identity, err)
 	}
 	// EOF without the complete object cannot release the child. No execution
 	// starts before MarkRunStarted commits the host-observed PID and birth.
 	end, _ := ctx.Deadline()
 	if err = write.SetWriteDeadline(end); err != nil {
-		return launchFailure(ports.EffectUnknown, err)
+		return unknownProcess(identity, err)
 	}
 	n, err := write.Write(payload)
 	if err != nil || n != len(payload) {
-		return launchFailure(ports.EffectUnknown, errors.Join(err, io.ErrShortWrite))
+		return unknownProcess(identity, errors.Join(err, io.ErrShortWrite))
 	}
 	if err = write.Close(); err != nil {
-		return launchFailure(ports.EffectUnknown, err)
+		return unknownProcess(identity, err)
 	}
 	return ports.LaunchReceipt{State: ports.EffectApplied, Process: &identity}, nil
 }
@@ -205,6 +244,12 @@ func launchFailure(state ports.EffectState, err error) (ports.LaunchReceipt, err
 	return ports.LaunchReceipt{State: state, Reason: &code}, err
 }
 
+func unknownProcess(identity ports.ProcessIdentity, err error) (ports.LaunchReceipt, error) {
+	receipt, err := launchFailure(ports.EffectUnknown, err)
+	receipt.Process = &identity
+	return receipt, err
+}
+
 func (l *Launcher) ReconcileLaunch(ctx context.Context, p ports.RunPreparation) (ports.LaunchReceipt, error) {
 	ctx, cancel := short(ctx)
 	defer cancel()
@@ -212,24 +257,40 @@ func (l *Launcher) ReconcileLaunch(ctx context.Context, p ports.RunPreparation) 
 	if err != nil {
 		return launchFailure(ports.EffectUnknown, err)
 	}
-	if r.Binding.Task.ID != p.Task.ID {
+	return l.observeLaunch(ctx, p, r)
+}
+
+func (l *Launcher) observeLaunch(ctx context.Context, p ports.RunPreparation, r ports.RunRecord) (ports.LaunchReceipt, error) {
+	if r.Binding.Task.ID != p.Task.ID || r.Kind != p.Kind {
 		return launchFailure(ports.EffectUnknown, invalid(ports.ErrBindingChanged))
 	}
-	if r.State == ports.RunSettled && r.Executor != nil {
-		return ports.LaunchReceipt{State: ports.EffectApplied, Process: r.Executor, Reason: r.Reason}, nil
-	}
-	if r.Stop && r.Executor == nil {
-		code := ports.ErrStopped
-		return ports.LaunchReceipt{State: ports.EffectRejected, Reason: &code}, nil
-	}
-	if r.Executor != nil {
-		observation, err := l.Inspector.Inspect(ctx, *r.Executor)
-		if err != nil {
-			return launchFailure(ports.EffectUnknown, err)
+	if r.Launch != nil {
+		if r.Launch.Receipt.State != "" {
+			return r.Launch.Receipt, nil
 		}
-		if observation.Disposition == ports.ProcessLive {
-			// Registration precedes the release of the launch gate. Either the
-			// child owns the run now or its outcome is still outstanding.
+		if r.Launch.Claimed {
+			return ports.LaunchReceipt{State: ports.EffectApplied, Process: r.Executor, Reason: r.Reason}, nil
+		}
+		if tx, ok := l.Runs.(ports.RunLaunchTx); ok && l.Inspector != nil {
+			gone := func(id ports.ProcessIdentity) bool {
+				observation, err := l.Inspector.Inspect(ctx, id)
+				return err == nil && observation.Identity == id && cleaned(observation.Disposition)
+			}
+			if gone(r.Launch.Intent.Launcher) || r.Executor != nil && gone(*r.Executor) {
+				return tx.SettleRunLaunch(ctx, ports.LaunchSettlement{Intent: r.Launch.Intent, State: ports.EffectUnknown, Process: r.Executor})
+			}
+		}
+	}
+	if r.Kind == ports.RunHostGit {
+		state := ports.EffectUnknown
+		if r.Outcome != nil && *r.Outcome == "completed" {
+			state = ports.EffectApplied
+		}
+		return ports.LaunchReceipt{State: state, Process: r.Executor, Reason: r.Reason}, nil
+	}
+	if r.Executor != nil && l.Inspector != nil {
+		observation, err := l.Inspector.Inspect(ctx, *r.Executor)
+		if err == nil && observation.Disposition == ports.ProcessLive {
 			return ports.LaunchReceipt{State: ports.EffectPrepared, Process: r.Executor}, nil
 		}
 	}
@@ -276,18 +337,20 @@ func ServeExecutor(ctx context.Context, argv []string, rows ports.TaskRows, exec
 	if err != nil {
 		return true, err
 	}
-	if task.Spec.Digest != opt.Spec || run.Binding.Task.ID != opt.Task || run.State != ports.RunRunning ||
+	if (run.Preparation != nil && (run.Preparation.ChecksOnly != opt.ChecksOnly || run.Preparation.VerificationOnly != opt.VerificationOnly)) ||
+		task.Spec.Digest != opt.Spec || run.Binding.Task.ID != opt.Task || run.State != ports.RunRunning ||
+		(run.Launch != nil && (run.Launch.Intent.Token != opt.Token || run.Launch.Receipt.State != "")) ||
 		run.Executor == nil || run.Executor.PID != os.Getpid() || run.Stop {
 		return true, invalid(ports.ErrBindingChanged)
 	}
 	return true, executor.Execute(ctx, ports.RunPreparation{
 		Task: task.Summary.Task, RunID: opt.Run, Kind: run.Kind, Frozen: task.Spec, Worktree: task.Worktree,
-		ChecksOnly: opt.ChecksOnly, VerificationOnly: opt.VerificationOnly,
+		ChecksOnly: opt.ChecksOnly, VerificationOnly: opt.VerificationOnly, LaunchToken: opt.Token,
 	})
 }
 
 func reserveLaunch(path string, p ports.RunPreparation) error {
-	payload, err := json.Marshal(launchOptions{Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest,
+	payload, err := json.Marshal(launchOptions{Task: p.Task.ID, Run: p.RunID, Spec: p.Frozen.Digest, Token: p.LaunchToken,
 		ChecksOnly: p.ChecksOnly, VerificationOnly: p.VerificationOnly})
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
@@ -21,6 +22,7 @@ type taskRow struct {
 	active  *ports.RunID
 	stage   *string
 	present bool
+	removed bool
 }
 
 func (s *Local) scanTask(row scanner) (taskRow, error) {
@@ -61,6 +63,7 @@ func (s *Local) scanTask(row scanner) (taskRow, error) {
 	t.Summary.Updated = record.Time(updated)
 	t.LegacyAdvisoryCompletion = t.Summary.State == "completed" && t.Summary.Blocker != nil && *t.Summary.Blocker == "CHECKS_FAILED"
 	t.present = worktreeState == "present" && path != nil
+	t.removed = worktreeState == "removed"
 	if path != nil {
 		t.Worktree = &ports.Worktree{Task: t.Summary.Task, Path: *path, Ref: "refs/heads/" + branchName(branch), Base: t.Spec.Base}
 	}
@@ -179,7 +182,7 @@ func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
 			run.Child.Birth = *childBirth
 		}
 	}
-	if run.State != ports.RunLaunching {
+	if run.State != ports.RunLaunching && run.Executor != nil {
 		at := record.Time(started)
 		run.StartedAt = &at
 	}
@@ -194,7 +197,30 @@ func scanRun(row scanner, t taskRow) (ports.RunRecord, error) {
 }
 
 func (s *Local) run(ctx context.Context, tx *sql.Tx, t taskRow, id ports.RunID) (ports.RunRecord, error) {
-	return scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs WHERE id=? AND task_id=?", id, t.Summary.Task.ID), t)
+	r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs WHERE id=? AND task_id=?", id, t.Summary.Task.ID), t)
+	if err != nil {
+		return r, err
+	}
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT detail_json FROM events WHERE task_id=? AND run_id=? AND kind='run_prepared' ORDER BY id DESC LIMIT 1`,
+		t.Summary.Task.ID, id).Scan(&raw)
+	if err == nil {
+		mode, e := record.Decode[ports.RunPreparationMode](raw)
+		if e != nil {
+			return r, e
+		}
+		r.Preparation = &mode
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return r, err
+	}
+	intent, receipt, claimed, err := readLaunch(ctx, tx, r)
+	if intent != nil {
+		b := r.Binding
+		b.Owner, b.OwnerEpoch = intent.Owner, intent.Epoch
+		r.Launch = &ports.LaunchObservation{Intent: ports.LaunchIntent{Run: b, Spec: intent.Spec, Token: intent.Token, Launcher: intent.Launcher},
+			Receipt: receipt, Claimed: claimed}
+	}
+	return r, err
 }
 
 func (s *Local) Run(ctx context.Context, id ports.RunID) (out ports.RunRecord, err error) {

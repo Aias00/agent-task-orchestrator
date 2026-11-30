@@ -44,22 +44,24 @@ type Executor struct {
 var _ ports.RunExecutor = (*Executor)(nil)
 
 type execution struct {
-	engine       *Executor
-	prep         ports.RunPreparation
-	task         ports.TaskRecord
-	binding      ports.RunBinding
-	wt           ports.Worktree
-	inputs       ports.InputSnapshot
-	agent        ports.AgentSelection
-	path         string
-	started      time.Time
-	product      *ports.Product
-	stage        string
-	group        *ports.ProcessGroup
-	children     sync.Mutex
-	launched     bool
-	activity     sync.Mutex
-	lastActivity time.Time
+	engine               *Executor
+	prep                 ports.RunPreparation
+	task                 ports.TaskRecord
+	binding              ports.RunBinding
+	wt                   ports.Worktree
+	inputs               ports.InputSnapshot
+	agent                ports.AgentSelection
+	path                 string
+	started              time.Time
+	product              *ports.Product
+	stage                string
+	group                *ports.ProcessGroup
+	children             sync.Mutex
+	launched             bool
+	activity             sync.Mutex
+	lastActivity         time.Time
+	verificationDispatch *ports.EventRef
+	verificationUnissued bool
 }
 
 func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
@@ -105,8 +107,12 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		cancel()
 		return invalid(ports.ErrBindingChanged)
 	}
+	if record.Preparation != nil && (record.Preparation.ChecksOnly != p.ChecksOnly || record.Preparation.VerificationOnly != p.VerificationOnly) {
+		cancel()
+		return invalid(ports.ErrBindingChanged)
+	}
 	if p.Kind != ports.RunHostGit {
-		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity})
+		record, err = e.Runs.ClaimRun(call, ports.RunClaim{TaskID: p.Task.ID, RunID: p.RunID, Identity: identity, LaunchToken: p.LaunchToken})
 	}
 	cancel()
 	if err != nil {
@@ -218,6 +224,7 @@ func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 				return err
 			}
 			r.group, r.launched = &g, true
+			r.verificationUnissued = false
 			return nil
 		}},
 		Event: func(ctx context.Context, e ports.ProviderEvent) error {
@@ -287,6 +294,18 @@ func (r *execution) finishStop(ctx context.Context) error {
 	}
 	call, cancel := short(context.WithoutCancel(ctx))
 	defer cancel()
+	if disposition == ports.ProcessExited && r.verificationDispatch != nil {
+		run, err := r.engine.Rows.Run(call, r.binding.RunID)
+		exit, ok := r.engine.Verify.(ports.VerificationExitTx)
+		if err == nil && ok && run.Executor != nil {
+			err = exit.SettleVerificationExit(call, ports.VerificationExit{Run: r.binding, Dispatch: *r.verificationDispatch,
+				Executor: *run.Executor, Reason: ports.ErrStopped, Unissued: r.verificationUnissued})
+		}
+		// The ordinary STOP settlement preserves any unresolved dispatch as a blocker.
+		if err != nil && call.Err() != nil {
+			return err
+		}
+	}
 	return r.engine.Runs.SettleStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID}, disposition)
 }
 
@@ -316,8 +335,21 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	if next != "" {
 		guidance = &next
 	}
-	_, err = r.engine.Runs.SettleRun(call, ports.RunOutcome{Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
-		State: state, Reason: reason, NextStep: guidance, Stage: doc, Product: r.product, Notify: notice, Incident: r.incident(reason)})
+	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
+		State: state, Reason: reason, NextStep: guidance, Stage: doc, Product: r.product, Notify: notice, Incident: r.incident(reason)}
+	if r.prep.Kind == ports.RunRecheck && state == "completed" {
+		tx, ok := r.engine.Runs.(ports.VerificationRecheckTx)
+		if !ok || outcome.Product == nil {
+			return invalid(ports.ErrUnsupportedCapability)
+		}
+		product := *outcome.Product
+		outcome.Product = &product
+		_, err = tx.SettleRecheck(call, outcome, func(ctx context.Context) error {
+			return r.observeRecheck(ctx, product)
+		})
+		return err
+	}
+	_, err = r.engine.Runs.SettleRun(call, outcome)
 	return err
 }
 
@@ -479,7 +511,7 @@ func (r *execution) drive(ctx context.Context) error {
 		if err = r.checkRecheckCoverage(ctx, p); err != nil {
 			return err
 		}
-		if r.task.Spec.Contract.CommitOnCompletion {
+		if r.prep.Kind != ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {
 			reason := ports.ErrHostFinalizationPending
 			r.stage = "host_finalization"
 			if err = r.settle(ctx, "blocked", &reason, "Resume to reconcile host Git finalization.", nil); err != nil {

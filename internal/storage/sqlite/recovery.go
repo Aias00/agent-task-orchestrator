@@ -40,6 +40,18 @@ func (s *Local) recoverable(ctx context.Context, tx *sql.Tx, task ports.TaskID, 
 	if !pending {
 		event = nil
 	}
+	if event == nil {
+		e = tx.QueryRowContext(ctx, `SELECT reserved.id FROM events reserved JOIN runs r ON r.id=reserved.run_id AND r.task_id=reserved.task_id
+			WHERE reserved.task_id=? AND reserved.run_id=? AND reserved.kind='run_launch_reserved' AND r.phase='settled'
+			AND NOT EXISTS (SELECT 1 FROM events f WHERE f.task_id=reserved.task_id AND f.run_id=reserved.run_id AND f.id>reserved.id
+			AND (f.kind IN ('runtime_run_owner','run_launch_reconciled') OR f.kind='run_launch_settled' AND json_extract(f.detail_json,'$.State')='not_issued'))
+			ORDER BY reserved.id DESC LIMIT 1`, task, run).Scan(&event)
+		if e == nil {
+			kind = "run_launch_reserved"
+		} else if !errors.Is(e, sql.ErrNoRows) {
+			return nil, "", nil, e
+		}
+	}
 	offers, e = s.pendingLive(ctx, tx, task)
 	if e != nil {
 		return nil, "", nil, e
@@ -154,10 +166,21 @@ func (s *Local) RecordRecovery(ctx context.Context, r ports.RecoveryResolution) 
 		if view == nil || view.Token != r.Token {
 			return record.Error(ports.ErrStaleRequest)
 		}
+		if kind == "run_launch_reserved" && view.Event != nil {
+			if stored.Executor == nil {
+				return record.Error(ports.ErrExecutionUnknown)
+			}
+			if e = witnessedExit(ctx, s.inspector, *stored.Executor, stored.Executor.PID); e != nil {
+				return e
+			}
+		}
 		if view.Event != nil {
 			event := "worker_dispatch_resolved"
-			if kind == "verification_dispatch_open" {
+			switch kind {
+			case "verification_dispatch_open":
 				event = "verification_dispatch_resolved"
+			case "run_launch_reserved":
+				event = "run_launch_reconciled"
 			}
 			if _, e = s.event(ctx, tx, r.Run.Task.ID, &r.Run.RunID, event, map[string]any{"reconciled_event_id": view.Event}); e != nil {
 				return e

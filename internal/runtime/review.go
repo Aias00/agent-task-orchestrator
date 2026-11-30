@@ -232,6 +232,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	}
 	dispatch := map[string]any{"source": "reviewer", "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase,
 		"product_id": p.ID, "config_sha256": b.ConfigSHA, "input_sha256": r.inputs.Digest,
+		"owner": r.binding.Owner, "owner_epoch": r.binding.OwnerEpoch,
 		"prompt_sha256": contract.SHA256([]byte(req.Prompt)), "execution": "unknown", "side_effects": "unknown"}
 	call, cancel = short(ctx)
 	_, err = r.engine.Material.OfferInputs(call, r.binding, r.inputs, ports.ProcessReviewer, b.MemberID, contract.SHA256([]byte(req.Prompt)))
@@ -246,10 +247,12 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	if err != nil {
 		return receipt, err
 	}
+	r.verificationDispatch, r.verificationUnissued = &ref, true
 	if err = r.requireRunning(ctx); err != nil {
 		return receipt, err
 	}
 	started := time.Now()
+	r.verificationUnissued = false
 	receipt.Result, err = adapter.RunReview(ctx, req)
 	finished := time.Now()
 	receipt.StartedAt, receipt.FinishedAt = &started, &finished
@@ -284,6 +287,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		"round": b.Round, "member_id": b.MemberID, "phase": b.Phase}); err != nil {
 		return receipt, err
 	}
+	r.verificationDispatch = nil
 	if !receipt.Result.OK {
 		return receipt, invalid(reviewFailureCode(receipt.Result.Code))
 	}

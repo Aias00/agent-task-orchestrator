@@ -214,6 +214,29 @@ func (a *Local) launch(ctx context.Context, p ports.RunPreparation) ports.Launch
 	return l
 }
 
+func (a *Local) preparedRequest(ctx context.Context, b ports.TaskBinding, old ports.RequestRecord) (ports.RunRecord, error) {
+	lookup, ok := a.Runs.(ports.RunRequestLookup)
+	if !ok {
+		return ports.RunRecord{}, api(ports.ErrRequestUnresolved)
+	}
+	return lookup.PreparedRequestRun(ctx, b, old.Intent)
+}
+
+func (a *Local) reconcileLaunch(ctx context.Context, run ports.RunRecord) (ports.LaunchReceipt, error) {
+	l, err := a.Launcher.ReconcileLaunch(ctx, ports.RunPreparation{Task: run.Binding.Task, RunID: run.Binding.RunID, Kind: run.Kind})
+	if err != nil || l.State != ports.EffectApplied && l.State != ports.EffectNotIssued && l.State != ports.EffectRejected {
+		return l, api(ports.ErrRequestUnresolved)
+	}
+	return l, nil
+}
+
+func launchJournalError(i *ports.RequestIntent, l ports.LaunchReceipt) error {
+	if i != nil && (l.State == ports.EffectUnknown || l.State == ports.EffectPrepared) {
+		return api(ports.ErrRequestUnresolved)
+	}
+	return nil
+}
+
 func launchDetail(l ports.LaunchReceipt) ports.JSONDocument {
 	state := "pending"
 	if l.State == ports.EffectApplied {

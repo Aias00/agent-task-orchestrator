@@ -449,7 +449,7 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {
 	call, cancel := rpc(ctx)
 	defer cancel()
-	_, other, err := a.selectTask(call, c, ports.OpCleanup, targetOf(req.TaskID))
+	t, other, err := a.selectTask(call, c, ports.OpCleanup, targetOf(req.TaskID))
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
@@ -459,9 +459,14 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !req.Confirm {
 		return ports.ControlReceipt{}, api(ports.ErrUsage)
 	}
-	// The R1 shared control port cannot hold the worktree fence across
-	// removal and the row CAS. Fail before touching the checkout.
-	return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	tx, ok := a.Control.(ports.WorktreeRemovalTx)
+	if !ok || a.Worktrees == nil || a.Products == nil {
+		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
+	if err = tx.RemoveAndRecord(call, t, a.cleanupEffect(t)); err != nil {
+		return ports.ControlReceipt{}, err
+	}
+	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, nil), nil
 }
 
 func (a *Local) Resolve(ctx context.Context, c ports.Caller, req ports.ResolveRequest) (ports.ControlReceipt, error) {

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
@@ -29,9 +30,8 @@ type Checks struct {
 
 var _ ports.HostChecks = Checks{}
 
-func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.CheckSet, error) {
-	var out ports.CheckSet
-	if c.Exec == nil || c.Tasks == nil || c.Products == nil || c.Tx == nil {
+func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (out ports.CheckSet, err error) {
+	if c.Exec == nil || c.Tasks == nil || c.Products == nil || req.Dispatch == nil && c.Tx == nil {
 		return out, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	b := req.Binding
@@ -45,26 +45,58 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.Ch
 	}
 	if row.Worktree == nil || row.Worktree.Task.ID != req.Worktree.Task.ID || req.Worktree.Task.ID != id ||
 		row.Worktree.Base != req.Worktree.Base || row.Worktree.Path != req.Worktree.Path ||
-		row.Worktree.Ref != req.Worktree.Ref || b.Attempt < 1 ||
+		strings.TrimPrefix(row.Worktree.Ref, "refs/heads/") != strings.TrimPrefix(req.Worktree.Ref, "refs/heads/") || b.Attempt < 1 ||
 		!reflect.DeepEqual(row.Spec.Contract.Acceptance, req.Criteria) ||
 		!contract.ValidSHA(req.Inputs.Digest) || req.Snapshot == nil || !contract.ValidProduct(*req.Snapshot) {
 		return out, contract.Error(ports.ErrBindingChanged, &id)
 	}
 	wt := *row.Worktree
+	wt.Ref = strings.TrimPrefix(wt.Ref, "refs/heads/")
 	product, err := c.Products.Snapshot(ctx, wt)
 	if err != nil {
 		return out, err
 	}
-	if product.ID != *req.Snapshot || product.Base != wt.Base {
-		return out, contract.Error(ports.ErrProductChanged, &id)
+	dispatch := req.Dispatch
+	if dispatch == nil {
+		if product.ID != *req.Snapshot || product.Base != wt.Base {
+			return out, contract.Error(ports.ErrProductChanged, &id)
+		}
+		ref, err := c.Tx.OpenCheckDispatch(ctx, req)
+		if err != nil {
+			return out, err
+		}
+		dispatch = &ref
 	}
-	dispatch, err := c.Tx.OpenCheckDispatch(ctx, req)
-	if err != nil {
-		return out, err
+	if stopTx, ok := c.Tx.(ports.VerificationExitTx); ok && req.Dispatch == nil && req.Hooks.Started != nil {
+		started := false
+		start := req.Hooks.Started
+		req.Hooks.Started = func(g ports.ProcessGroup) error {
+			if err := start(g); err != nil {
+				return err
+			}
+			started = true
+			return nil
+		}
+		defer func() {
+			var stopped *ports.APIError
+			if !errors.As(err, &stopped) || stopped.Code != ports.ErrStopped {
+				return
+			}
+			call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			r, readErr := c.Tasks.Run(call, b.RunID)
+			if readErr == nil && r.Executor != nil {
+				readErr = stopTx.SettleVerificationExit(call, ports.VerificationExit{Run: b, Dispatch: *dispatch,
+					Executor: *r.Executor, Reason: ports.ErrStopped, Unissued: !started})
+			}
+			if readErr != nil {
+				err = errors.Join(err, readErr)
+			}
+		}()
 	}
 	binding := ports.ProofBinding{TaskID: id, RunID: &b.RunID, Attempt: &b.Attempt, ProductID: req.Snapshot,
 		Base: &wt.Base, Input: &req.Inputs, Generation: b.Task.Generation}
-	out = ports.CheckSet{Binding: binding, Dispatch: &dispatch, Passed: true, ExpectedInputs: req.Inputs, Receipts: []ports.CheckReceipt{}}
+	out = ports.CheckSet{Run: b, Binding: binding, Dispatch: dispatch, Passed: true, ExpectedInputs: req.Inputs, Receipts: []ports.CheckReceipt{}}
 	env := c.Env
 	if env == nil {
 		env = os.Environ()
@@ -78,15 +110,17 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.Ch
 	}
 	secrets := provider.Secrets(env, explicit)
 	env = provider.Environment(env, c.TransportCredentialNames, c.TransportCredentialValues)
-	changed := false
+	changed := product.ID != *req.Snapshot || product.Base != wt.Base
 	for _, criterion := range row.Spec.Contract.Acceptance {
 		if criterion.Kind != ports.CommandCriterion {
 			continue
 		}
 		receipt := ports.CheckReceipt{Criterion: criterion.ID, State: "passed", Invocations: []ports.CheckInvocation{},
-			Proof: ports.ProofRef{Source: ports.ProofHostCheck, Instance: dispatch.SourceInstance, Event: &dispatch, Binding: binding}}
+			Proof: ports.ProofRef{Source: ports.ProofHostCheck, Instance: dispatch.SourceInstance, Event: dispatch, Binding: binding}}
 		excerpts := []string{}
-		criterionSnapshot := product.ID
+		if product.ID != *req.Snapshot || product.Base != wt.Base {
+			receipt.Proof.Binding.ProductID = nil
+		}
 		for _, args := range criterion.Checks {
 			if err := checkStop(ctx, id, req.Hooks); err != nil {
 				return out, err
@@ -101,7 +135,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.Ch
 			if result.Code == ports.ErrStopped || errors.As(err, &api) && api.Code == ports.ErrStopped {
 				return out, contract.Error(ports.ErrStopped, &id)
 			}
-			if errors.Is(err, platform.ErrProcessUnknown) || result.Cleanup == ports.ProcessUnknown && result.ExitCode != nil ||
+			if errors.Is(err, platform.ErrProcessUnknown) || result.Cleanup == ports.ProcessUnknown ||
 				err == nil && result.Cleanup != ports.ProcessExited && result.Cleanup != ports.ProcessAbsent {
 				return out, contract.Error(ports.ErrCleanupBlocked, &id)
 			}
@@ -110,7 +144,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.Ch
 				exit = *result.ExitCode
 			}
 			combined := append(slices.Clone(result.Stdout), result.Stderr...)
-			if err != nil || code == "" || code == platform.OK && exit != 0 {
+			if code == "" || code == platform.OK && exit != 0 {
 				code = platform.ProcessError
 				if len(combined) == 0 && err != nil {
 					combined = []byte("[check invocation failed]")
@@ -123,7 +157,7 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.Ch
 			if err != nil {
 				return out, err
 			}
-			if product.ID != criterionSnapshot || product.Base != wt.Base {
+			if product.ID != *req.Snapshot || product.Base != wt.Base {
 				receipt.Proof.Binding.ProductID = nil
 				changed = true
 			}
@@ -151,20 +185,30 @@ func (c Checks) RunChecks(ctx context.Context, req ports.CheckRequest) (ports.Ch
 	}
 	if changed || product.ID != *req.Snapshot || product.Base != wt.Base {
 		out.Passed = false
-		// The set-level snapshot currently drives persistence. Writing these
-		// invocation receipts through it would misattribute a changed product.
-		if product.ID != *req.Snapshot && c.FullDiff != nil {
-			diff, err := c.FullDiff(ctx, wt)
-			if err != nil {
-				return out, err
-			}
-			if len(task.GuardrailViolations(row.Spec.Guardrails, diff.Files)) > 0 {
-				return out, contract.Error(ports.ErrGuardrailViolation, &id)
+		code := ports.ErrProductChanged
+		fullDiff := c.FullDiff
+		if fullDiff == nil {
+			if full, ok := c.Products.(ports.FullProductDiff); ok {
+				fullDiff = full.FullDiff
 			}
 		}
-		return out, contract.Error(ports.ErrProductChanged, &id)
+		if fullDiff != nil {
+			diff, err := fullDiff(ctx, wt)
+			if err == nil && len(task.GuardrailViolations(row.Spec.Guardrails, diff.Files)) > 0 {
+				code = ports.ErrGuardrailViolation
+			}
+		}
+		out.Failure = &code
 	}
-	return out, c.Tx.SaveChecks(ctx, out)
+	if req.Dispatch == nil {
+		if err := c.Tx.SaveChecks(ctx, out); err != nil {
+			return out, err
+		}
+		if out.Failure != nil {
+			return out, contract.Error(*out.Failure, &id)
+		}
+	}
+	return out, nil
 }
 
 func checkStop(ctx context.Context, task ports.TaskID, hooks ports.ExecHooks) error {

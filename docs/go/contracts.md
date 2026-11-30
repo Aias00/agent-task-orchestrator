@@ -83,6 +83,14 @@ Python 规则为 sort_keys、紧凑分隔符、ensure_ascii=False、allow_nan=Fa
 
 本修订仅经源码审查与格式检查；编译和行为回归待用户通知。
 
+## 2026-11-29 共享事务修订 R2
+
+- `CheckSet.Binding.ProductID` 锚定 dispatch 的初始产品。单条 `CheckReceipt.Proof.Binding.ProductID` 可以为空，真实退出码、状态及原 receipt hash 继续留存。批次失败原因与逐条适用性在同一事务核验并持久化。由调用方传入已有 dispatch 时，`HostChecks` 只收集证据，由该调用方结算。
+- `RunRequestLookup` 使用任务库中的请求准备证据对账。 `RunLaunchTx` 在外部效果前记录真实 launcher、token、run/owner/epoch 和请求绑定。已证实未启动、已认领、结果未知的持久事实各自保留。跨库按原意图对账。
+- `VerificationExitTx` 仅核销原 owner 和 dispatch 上可确认退出或未发出的检查/审阅。成功证明和普通进度仍使用原 STOP 门槛。ACP unknown 继续由 ACP journal 保持。 `VerificationRecheckTx` 只接受新验证的原产品和适用审批，保留原 Git 收据。
+- `WorktreeRemovalTx` 在同一工作树 lease 内提交删除见证、执行删除及 revision CAS，按原见证处理丢结算。 `LocalPublicationTx` 将预先提交候选后的短 ref CAS 与本地结算纳入同一 writer 围栏。观察到旧 OID 的已提交候选保留待对账状态。节点仍走原 lease 权威。
+- 历史兼容、源码导入和 `not_run` 场景见 [R2 修复报告](reports/interface-r2.md)。
+
 ## 本轮增强和后续范围
 
 - UP-01 的 `Explanation` 汇集任务、执行、依赖、动作及 evidence，CLI/REST/MCP 共用。UI action 是提示，应用控制路径重新授权。保留 progressing 的原语义。

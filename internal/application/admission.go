@@ -86,22 +86,15 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		if err != nil {
 			return out, err
 		}
-		rs, err := a.Rows.Runs(ctx, id)
+		run, err := a.preparedRequest(ctx, b, old)
+		if err != nil || run.Kind != ports.RunInitial {
+			return out, api(ports.ErrRequestUnresolved)
+		}
+		l, err := a.reconcileLaunch(ctx, run)
 		if err != nil {
 			return out, err
 		}
-		for _, r := range rs {
-			if r.Kind != ports.RunInitial {
-				continue
-			}
-			p := ports.RunPreparation{Task: b, RunID: r.Binding.RunID, Kind: r.Kind}
-			l, err := a.Launcher.ReconcileLaunch(ctx, p)
-			if err != nil || l.State != ports.EffectApplied && l.State != ports.EffectPrepared {
-				return out, api(ports.ErrRequestUnresolved)
-			}
-			return ports.SubmissionReceipt{Task: b, RunID: &p.RunID, Detail: launchDetail(l)}, nil
-		}
-		return out, api(ports.ErrRequestUnresolved)
+		return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b, RunID: &run.Binding.RunID, Detail: launchDetail(l)})
 	}
 	preflight := func(ctx context.Context) error {
 		norm := ports.SpecNormalization{Source: req.SpecSource, Repository: repo}
@@ -151,7 +144,8 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 			return out, err
 		}
 		l := a.launch(ctx, prep)
-		return ports.SubmissionReceipt{Task: prep.Task, RunID: &prep.RunID, Detail: launchDetail(l)}, nil
+		out := ports.SubmissionReceipt{Task: prep.Task, RunID: &prep.RunID, Detail: launchDetail(l)}
+		return out, launchJournalError(intent, l)
 	}
 	out, err = perform(call, a, intent, preflight, effect, reconcile, decode)
 	cancel()
@@ -292,12 +286,24 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 			if err != nil {
 				state = ports.EffectUnknown
 			}
-			return receiptFor(prep.Task, &prep.RunID, state, launchDetail(ports.LaunchReceipt{State: state})), nil
+			l := ports.LaunchReceipt{State: state}
+			return receiptFor(prep.Task, &prep.RunID, state, launchDetail(l)), launchJournalError(intent, l)
 		}
 		l := a.launch(ctx, prep)
-		return receiptFor(prep.Task, &prep.RunID, l.State, launchDetail(l)), nil
+		return receiptFor(prep.Task, &prep.RunID, l.State, launchDetail(l)), launchJournalError(intent, l)
 	}
-	out, err = perform(call, a, intent, preflight, effect, nil, decodeControl(t.Summary.Task))
+	reconcile := func(ctx context.Context, old ports.RequestRecord) (ports.ControlReceipt, error) {
+		run, err := a.preparedRequest(ctx, t.Summary.Task, old)
+		if err != nil {
+			return out, err
+		}
+		l, err := a.reconcileLaunch(ctx, run)
+		if err != nil {
+			return out, err
+		}
+		return retain(ctx, a, old.Intent, receiptFor(t.Summary.Task, &run.Binding.RunID, l.State, launchDetail(l)))
+	}
+	out, err = perform(call, a, intent, preflight, effect, reconcile, decodeControl(t.Summary.Task))
 	cancel()
 	if err == nil && req.Foreground && out.RunID != nil && canWait(out.Detail) {
 		out.Detail, err = a.await(ctx, *out.RunID)
@@ -316,16 +322,11 @@ func (a *Local) Recheck(ctx context.Context, c ports.Caller, req ports.RecheckRe
 	if other != nil {
 		return other.Recheck(ctx, c, req)
 	}
-	if t.Spec.Contract.CommitOnCompletion {
-		// Recheck of an already published product needs the shared storage
-		// transition that preserves its verified publication.
-		return out, api(ports.ErrUnsupportedCapability)
+	if t.Spec.Contract.CommitOnCompletion && (t.HostGit == nil || t.HostGit.State != ports.EffectApplied) {
+		return out, api(ports.ErrNotResumable)
 	}
 	if t.Worktree == nil {
 		return out, api(ports.ErrNotResumable)
-	}
-	if req.ChecksOnly && t.Summary.State == "completed" && t.Reviewer != nil && len(t.Reviewer.Members) == 0 {
-		return out, api(ports.ErrUnsupportedCapability)
 	}
 	wt, err := a.Worktrees.Verify(call, atoruntime.Worktree(*t.Worktree))
 	if err != nil {

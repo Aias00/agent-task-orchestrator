@@ -92,7 +92,24 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 			return receipt, err
 		}
 	}
-	if r.State != ports.RunSettled {
+	if tx, ok := s.Runs.(ports.RunLaunchTx); ok && r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State == "" {
+		launcher := r.Launch.Intent.Launcher
+		observation, err := s.Inspector.Inspect(settle, launcher)
+		if err == nil && observation.Identity == launcher && cleaned(observation.Disposition) {
+			if _, err = tx.SettleRunLaunch(settle, ports.LaunchSettlement{Intent: r.Launch.Intent, State: ports.EffectUnknown, Process: r.Executor}); err == nil {
+				r, err = s.Rows.Run(settle, id)
+				if err != nil {
+					return receipt, err
+				}
+			}
+		}
+	}
+	if r.Executor == nil && (r.State == ports.RunLaunching && r.Preparation == nil ||
+		r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State != ports.EffectNotIssued) {
+		receipt.State = ports.EffectUnknown
+		return receipt, s.Runs.SettleStop(settle, req, ports.ProcessUnknown)
+	}
+	if r.State != ports.RunSettled || r.Launch != nil && !r.Launch.Claimed && r.Launch.Receipt.State == ports.EffectUnknown && r.Executor != nil {
 		// Check the recorded child while the executor can still help reap it,
 		// then reconcile the latest child after shutting down the executor.
 		_ = stopIdentity(settle, s.Inspector, r.Child)
@@ -113,6 +130,19 @@ func (s Stopper) Stop(ctx context.Context, req ports.StopRequest) (ports.Control
 	if err != nil {
 		receipt.State = ports.EffectUnknown
 		return receipt, s.Runs.SettleStop(settle, req, ports.ProcessUnknown)
+	}
+	if exit, ok := s.Runs.(ports.VerificationExitTx); ok && r.Executor != nil {
+		ref, attempt, err := exit.PendingVerification(settle, r.Binding)
+		if err != nil {
+			return receipt, err
+		}
+		if ref != nil {
+			b := r.Binding
+			b.Attempt = attempt
+			if err = exit.SettleVerificationExit(settle, ports.VerificationExit{Run: b, Dispatch: *ref, Executor: *r.Executor, Reason: ports.ErrStopped}); err != nil {
+				receipt.State = ports.EffectUnknown
+			}
+		}
 	}
 	if s.Live != nil && task.Spec.Contract.Agent.Transport == ports.WorkerAppServer {
 		if err = s.Live.RevokeLiveInput(settle, r.Binding); err != nil {

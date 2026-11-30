@@ -27,6 +27,8 @@ type RunRecord struct {
 	Stop                 bool
 	Stage                JSONDocument
 	LegacyTimeoutSeconds *int64
+	Launch               *LaunchObservation  // Optional detail from the owning run ledger.
+	Preparation          *RunPreparationMode // Absent on runs without a recorded preparation mode.
 }
 
 type DispatchIntent struct {
@@ -52,6 +54,34 @@ type RunPreparation struct {
 	ChecksOnly          bool
 	VerificationOnly    bool // Final runs skip worker dispatch.
 	Request             *RequestIntent
+	LaunchToken         SHA256
+}
+
+// LaunchIntent identifies the single permitted spawn of a prepared run.
+// Token references the private launch reservation. Launcher is host-observed.
+type LaunchIntent struct {
+	Run      RunBinding
+	Spec     SHA256
+	Token    SHA256
+	Launcher ProcessIdentity
+	Request  *RequestIntent
+}
+
+type LaunchSettlement struct {
+	Intent  LaunchIntent
+	State   EffectState
+	Process *ProcessIdentity
+}
+
+type LaunchObservation struct {
+	Intent  LaunchIntent
+	Receipt LaunchReceipt
+	Claimed bool
+}
+
+type RunPreparationMode struct {
+	ChecksOnly       bool `json:"checks_only"`
+	VerificationOnly bool `json:"verification_only"`
 }
 
 const (
