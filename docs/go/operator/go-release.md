@@ -6,7 +6,7 @@
 
 按 [发行与安装](../../../packaging/go/README.md) 提供的可信清单 SHA256 和不可覆盖的版本目录安装。下文的 `$GO_ATO` 是该版本的绝对可执行路径，`$PY_ATO` 是原 owner 的绝对 CLI 路径。保留原二进制、服务配置和实际使用的状态路径。先在独立绝对路径的 `ATO_HOME` 与 `CODEX_HOME` 使用 Go，确认这些环境变量与服务管理器传入的值一致，再评估现有部署。
 
-基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
+基线 `version`（等价 `--version`）在打开库之前输出 `ato <version>`。源码默认值是 `2.4.0-go-dev`，正式包装脚本通过 `-X` 为 `internal/transport/host.Version` 注入该 Go 产物的版本。Python `2.4.0` 同时保留自己的版本和运行 owner。此交付只复核了符号与脚本路径。普通入口包括 `list`、`status` 和 `system runtime-status`，当前共用正常 Bootstrap 并打开读写 Store。需要无写入观察时，使用离线一致性快照或经核验的只读工具。单独的 `agent doctor` 支持 `--probe-versions`，执行探测须纳入该窗口授权。
 
 ## 维护入口与数据门槛
 
@@ -38,7 +38,7 @@
 | --- | --- |
 | Go → Go | `/node/v2/rpc`，需要显式 v2、当前节点实例及冻结 placement。 |
 | Python → Go | 显式 `node serve --node-v1` 装配 v1 standalone 与父任务 `workflow_*` 路由。PG 上要求原 owner、有效 lease 或经核实的只读目标、冻结 placement 与当前节点绑定。混部差分和旧节点 journal 接管仍待验证。 |
-| Go → Python | typed 派发要求 v2，Python v1 节点拒绝参与。 |
+| Go → Python | typed 派发要求节点上报 `protocol=2` 且实例与冻结 placement 一致。仅上报心跳或缺协议标记的 Python v1 节点不能接受 Go controller 的派发。 |
 
 同一活跃 PG authority 由一种 controller 实现调度。跨语言切换留在停写及清空活跃 run 后的维护窗口。
 

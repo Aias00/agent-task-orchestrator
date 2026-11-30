@@ -358,3 +358,30 @@ func TestLegacyCheckDiagnosticPreservesMissingNullAndReceipt(t *testing.T) {
 		t.Fatalf("new invocation wire: %s %v", doc, e)
 	}
 }
+
+func TestACPReviewStatusUsesDurablePublicFields(t *testing.T) {
+	s, ctx, d, _ := fixtureACP(t)
+	run := d.Intent.Binding.Run.RunID
+	status, err := s.ACPReviewStatus(ctx, fixtureTask, &run)
+	if err != nil || status["delivery"] != "pending" || status["dispatch_recorded"] != false {
+		t.Fatalf("live public status: %v %v", status, err)
+	}
+	if err = s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE acpx_reviews SET dispatch_json='{}',receipt_json=?,bridge_closed=1,cleanup='verified_gone'
+			WHERE request_id=?`,
+			`{"delivery":"finished","transport":"response","cancel_acknowledged":true,"session_id":"private"}`,
+			d.Intent.RequestID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.ACPReviewStatus(ctx, fixtureTask, nil)
+	if err != nil || status["delivery"] != "finished" || status["transport"] != "response" ||
+		status["execution_cleanup_verified"] != true || status["session_id"] != nil || status["launch_id"] != nil {
+		t.Fatalf("historical public status: %v %v", status, err)
+	}
+	ack, _ := status["cancel_acknowledged"].(*bool)
+	if ack == nil || !*ack {
+		t.Fatalf("cancel acknowledgement = %v", status["cancel_acknowledged"])
+	}
+}

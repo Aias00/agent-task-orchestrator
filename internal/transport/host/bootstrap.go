@@ -106,6 +106,9 @@ func Bootstrap(ctx context.Context) (*Services, error) {
 				return nil, errors.Join(err, services.Close())
 			}
 			services.Parents = parents
+			app.GlobalInboxQuestions = func(ctx context.Context) ([]ports.Question, error) {
+				return store.GlobalInboxQuestions(ctx, parents)
+			}
 			trust := LocalTrust{Rows: store, Repos: repos, Parents: parents}
 			app.Authorization, queries.Auth, auth = trust, trust, trust
 			services.ParentEngine = parent.NewLocalEngine(parents, parent.LocalBackend{Store: store, Git: git, Launcher: app.Launcher, Runtime: runtimeHost, Live: runtimeHost.SyncMemberLive}, git, store)

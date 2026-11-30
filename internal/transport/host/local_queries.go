@@ -357,6 +357,27 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	id := row.Summary.Task.ID
 	document := map[string]any{"legacy_advisory_completion": row.LegacyAdvisoryCompletion, "watchdog": observerView}
+	var liveReviewRun *ports.RunID
+	if view.Execution.Activity == ports.ObservationWitnessed {
+		liveReviewRun = runID(run)
+	}
+	acp, err := q.Store.ACPReviewStatus(ctx, id, liveReviewRun)
+	if err != nil {
+		return ports.StatusView{}, err
+	}
+	if acp != nil {
+		document["acpx_reviewer"] = acp
+	}
+	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "AUTH_BLOCKED" {
+		evidence, err := q.Store.AuthenticationEvidence(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if evidence != nil {
+			document["authentication_evidence"] = evidence
+			document["authentication_witness"] = evidence["witness"]
+		}
+	}
 	open := "open"
 	questions, err := q.Store.Questions(ctx, &id, &open)
 	if err != nil {

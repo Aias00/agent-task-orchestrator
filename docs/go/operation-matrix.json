@@ -198,7 +198,7 @@
         "internal/cluster/queries.go",
         "internal/presentation/status.go"
       ],
-      "remaining": "Run-bound observations, review and delivery summaries, worktree state and parent aggregation are wired. Some historical recovery/authentication and review detail projections remain partial."
+      "remaining": "Run-bound authentication witnesses, public ACP reviewer receipts, review/delivery summaries and recovery-scope gating are wired. Some legacy run history and uncertainty fields remain incomplete. Remote member reads do not form a simultaneous cross-node snapshot."
     },
     {
       "operation": "diff",
@@ -508,11 +508,15 @@
       "authority": "local, cluster",
       "implementation": "implemented",
       "validation": "not_run",
-      "binding": "task-scoped remote, trusted CLI global or scoped",
+      "binding": "Default 100. Approved task/member on network requests. Trusted local CLI can omit task ID. Open local questions exclude mirrored and legacy workflow members before counting and paging.",
       "go_source": [
         "internal/transport/host/local_queries.go",
         "internal/cluster/queries.go",
-        "internal/presentation/surfaces.go"
+        "internal/presentation/surfaces.go",
+        "internal/transport/gateway/call.go",
+        "internal/transport/validate/validate.go",
+        "internal/application/reads.go",
+        "internal/storage/sqlite/control.go"
       ]
     },
     {
@@ -630,7 +634,7 @@
         "internal/cluster/queries.go",
         "internal/presentation/member_evidence.go"
       ],
-      "remaining": "Runtime aggregation and member manifest/spec public envelopes share one typed parent checkpoint. Historical patch, review and runtime edge cases are unexecuted."
+      "remaining": "Member execution evidence must match the already-authorized parent checkpoint run and generation. Historical patch, review and runtime projections still require parity checks."
     },
     {
       "operation": "nodes",
@@ -943,8 +947,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.project.cleanup",
@@ -965,8 +979,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.agent.doctor",
@@ -1030,8 +1054,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.agent.ask",
@@ -1052,8 +1086,18 @@
       "go_source": [
         "internal/transport/cli/local_control.go",
         "internal/application/control.go",
-        "internal/application/cleanup.go"
-      ]
+        "internal/application/cleanup.go",
+        "internal/cluster/service.go"
+      ],
+      "authority_outcomes": {
+        "local": "implemented",
+        "cluster": {
+          "implementation": "rejected",
+          "typed_error": "TASK_CONTROL_UNSUPPORTED",
+          "gateway_error": "NOT_FOUND",
+          "rest_mcp": "not_exposed"
+        }
+      }
     },
     {
       "operation": "cli.system.status",
@@ -2653,7 +2697,7 @@
         "internal/storage/sqlite/observer.go",
         "internal/presentation/watchdog.go"
       ],
-      "remaining": "Legacy metrics are read with explicit unknowns. Real interval, restart and historical writer parity are unexecuted."
+      "remaining": "Atomic target snapshot, revision/run/generation write CAS, predecessor-sample CAS, active-alert Begin gate, legacy notification state and ACP process identities are wired. Interval, restart and historical writer parity are unexecuted."
     },
     {
       "operation": "outbox.completion",
@@ -2775,7 +2819,7 @@
         "internal/observer/delivery.go",
         "internal/storage/sqlite/parent_notice.go"
       ],
-      "remaining": "Local materialized child blocks, questions and current manual acceptance use verified parent origin and send-time generation/run/revision gates. Parent-only blocks without a materialized run have no child-ledger delivery record."
+      "remaining": "Materialized local member exceptions use verified parent origin and send-time generation/run/revision gates. Before a local run exists, no exception notice or child delivery record is created. Inspect the owning parent status and inbox."
     },
     {
       "operation": "worker.codex.batch",
@@ -3000,6 +3044,7 @@
   ],
   "implementation_status_meaning": {
     "implemented": "Production Go source path located. This status records static wiring only.",
-    "partial": "A production path exists with the stated implementation or compatibility gap."
+    "partial": "A production path exists with the stated implementation or compatibility gap.",
+    "rejected": "An authority-specific effect is explicitly unsupported. See authority_outcomes for the exposed rejection."
   }
 }

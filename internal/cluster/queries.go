@@ -575,12 +575,31 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}
-	data, err := s.read(ctx, c, q.Target, section, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	data, err := s.readBound(ctx, b, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if section == string(ports.EvidenceExecution) && ch != nil {
+		if data.Evidence.Section != ports.EvidenceExecution {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		var observed *ports.RunID
+		if raw := strings.TrimSpace(string(data.Evidence.Document)); raw != "" && raw != "null" {
+			fields, err := record.Decode[record.Object](raw)
+			if err != nil {
+				return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+			observed = record.Get[*ports.RunID](fields, "run_id")
+			if observed == nil {
+				return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+			}
+		}
+		if !record.Equal(ch.RunID, observed) || !record.Equal(data.Evidence.Target.Generation, ch.Task.Generation) {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
 	}
 	data.Evidence.Target = publicTask(data.Evidence.Target)
 	data.Evidence.Document = publicDocument(data.Evidence.Document)

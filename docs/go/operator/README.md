@@ -17,15 +17,13 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 
 ## Cluster controller
 
-1. Requires PostgreSQL authority (`ATO_PG_DSN`) and frozen grants; not fully wired in this delivery without integration helpers.
-2. `ato cluster serve --config <file>` reuses the REST stack with cluster principals (`authority: cluster` in config).
-3. List/status against cluster tasks use `cluster.Service` after integration supplies `NewController` and scheduler drivers.
+1. Configure the cluster ID, PostgreSQL DSN environment alias, principals, grants and nodes in the controller config. `ato cluster serve --config <file>` mounts the cluster gateway. `ato cluster scheduler --config <file>` drives the configured standalone and parent authorities.
+2. Cluster Recheck, Cleanup, Ask, and SetReviewer are rejected. The typed command interface returns `TASK_CONTROL_UNSUPPORTED`. The cluster CLI has no dispatch for these operations and returns `NOT_FOUND` if a valid call reaches the gateway. REST and MCP expose no routes or tools for them. Use the local commands for tasks under local authority. A node replica must stay under its controller authority.
+3. Before a protocol transition, see the [release and rollback guide](go-release.md).
 
 ## Execution node
 
-1. Go nodes speak **`POST /node/v2/rpc`** (typed fences, instance id). Python **`/node/v1/rpc`** is not wire-compatible.
-2. `ato node serve --controller-token <bearer>` mounts the v2 handler when `cluster.BindNode` succeeded.
-3. Until bundle storage, PG mirror, and parent node authorities are composed, node serve returns `CLUSTER_TASK_CONFIG_REQUIRED`.
+`ato node serve --config <file>` mounts typed `POST /node/v2/rpc`. The file names the node, cluster, PostgreSQL DSN and controller token environment aliases, capacity, and repository grants. Go controller scheduling requires an explicit v2 heartbeat for the pinned node instance. `--node-v1` adds the Python v1 routes on a Go node for an existing Python controller. Mixed-version behavior remains unverified.
 
 ## Human, recover, and unknown
 
@@ -33,6 +31,7 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 | --- | --- | --- |
 | `waiting_human` / inbox | `ato answer`, `ato accept` | Human scope; does not auto-resume without explicit follow-up. |
 | `unknown` execution | `ato recover --recovery-token … --evidence-sha256 …` | Records reconciliation; does **not** re-dispatch or change IDs. |
+| Parent blocked before a local run exists | Inspect `ato status <parent-id>` and `ato inbox --task-id <parent-id>` on the owning authority. For a cluster parent, use the corresponding `ato cluster status` and `ato cluster inbox` with the controller config. | The parent checkpoint carries the blocker. The child notification ledger has no row to route without a local run, so the operator must poll the parent. Keep any existing unknown effects tied to their original ID. |
 | Dependency wait | Inspect `progress.blocked_by` | UP-01 explanation only; does not bypass DAG. |
 | STOP | `ato stop <task-id>` | Durable request; observer_only shutdown has no hard wall-clock. |
 

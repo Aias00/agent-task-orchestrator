@@ -20,8 +20,8 @@
 
 ## 主集成接线
 
-- v1 standalone 使用真实 Python v1 envelope 形状，已有节点 validate 正向和仓库、节点负向断言。主集成补齐后，将 `node-v1-workflow-query.json` 交给 opt-in `/node/v1/rpc`，以 Python `workflow_query` 形状断言 `workflow_id` 与 `name` 只解析到冻结成员，校验返回 run 及错误码，增加错成员、错节点负控。当前 `internal/transport/node.(*Handler).dispatch` 缺少 `workflow_query` 分支。夹具字段来自 Python 节点业务入口。[Python workflow 节点实现](../../../ato/cluster/workflow_node.py)
-- v1 workflow 效果用例须由主集成接通 `workflow_submit`、`workflow_resume` 的旧 `owner_id`、`fence`、`control_epoch` 与 PG 节点权威。接通后在原 v1 handler 前注入响应丢失，断言同一命令只保留一份 launch journal，旧 fence 不能获取第二次执行。当前 typed v2 调度断言已独立覆盖未知命令只对账。Python→Go 及 Go→Python 的 workflow 混部组合仍待验证。
+- v1 standalone 使用 Python v1 envelope 形状。集成用例覆盖节点 validate 正向及仓库、节点负向断言。现有 opt-in `/node/v1/rpc` 挂载 `workflow_query`。`cluster_test.go` 使用 `node-v1-workflow-query.json` 核对 adapter 传递冻结成员选择、返回 run、拒绝错成员和错节点。该路由用例注入查询函数。另有 `postgres/authority_test.go` 核对真实 PG 成员规则的用例。两者均未运行。[Python workflow 节点实现](../../../ato/cluster/workflow_node.py)
+- `workflow_submit` 和 `workflow_resume` 已经把旧 `owner_id`、`fence` 和 `control_epoch` 接到 PG 节点权威和 Node journal。`node_legacy_parent_test.go` 登记了丢失 fence 后重放保留 run 的组件用例。跨语言真实控制器响应丢失、存量节点 journal 接管和 Go controller 对 v1 节点的拒绝仍待差分及故障验证。
 - 完整 panel 与跨代重建、实际 worker settle 和 publication 崩溃矩阵的现有组件覆盖保留在索引中。新增用例分别验证真实 SQLite 的检查与控制围栏、父 checkpoint 以及本地 Git ref；相关端到端边界逐项见索引。
 
 本轮仅交付源码、静态夹具和覆盖登记。没有运行、编译测试，未构建、安装或部署，也未执行任何实际 provider、发行脚本或数据库操作。静态检查无法确认运行结果。

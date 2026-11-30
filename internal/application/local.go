@@ -43,6 +43,8 @@ type Local struct {
 	// NodeStore is selected by the host composition root. Local API calls
 	// cannot treat a node mirror as an independent standalone authority.
 	NodeStore bool
+	// GlobalInboxQuestions applies parent authority visibility before pagination.
+	GlobalInboxQuestions func(context.Context) ([]ports.Question, error)
 	// RejectMaterial checks configured secrets in text, references and source provenance.
 	RejectMaterial func([]byte) bool
 }

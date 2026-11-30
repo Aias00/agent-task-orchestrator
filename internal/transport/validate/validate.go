@@ -120,6 +120,15 @@ func rejectNonFinite(v any) error {
 
 // Arguments validates and normalizes arguments for an operation.
 func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) {
+	return arguments(op, args, false)
+}
+
+// LocalCLIArguments also accepts the trusted local CLI's unscoped inbox.
+func LocalCLIArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
+	return arguments(op, args, true)
+}
+
+func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[string]any, error) {
 	if _, ok := catalog.LocalOperations[op]; !ok {
 		return nil, &ports.APIError{Code: ports.ErrNotFound, Message: "The requested record is unavailable."}
 	}
@@ -177,10 +186,18 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 		optionalTask(out, "child_task_id")
 		optionalBool(out, "check_history")
 	case ports.OpDiff, ports.OpTrace, ports.OpReviews, ports.OpInbox, ports.OpEvidence:
-		if _, err := requireTask(out, "task_id"); err != nil {
-			return nil, err
+		_, hasTask := out["task_id"]
+		_, hasChild := out["child_task_id"]
+		if !localCLI || op != ports.OpInbox || hasTask || hasChild {
+			if _, err := requireTask(out, "task_id"); err != nil {
+				return nil, err
+			}
 		}
-		optionalTask(out, "child_task_id")
+		if hasChild {
+			if _, err := requireTask(out, "child_task_id"); err != nil {
+				return nil, err
+			}
+		}
 		if op == ports.OpDiff {
 			optionalBool(out, "stat")
 		}
@@ -196,8 +213,13 @@ func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) 
 			optionalIntRange(out, "limit", 1, 20)
 		}
 		if op == ports.OpInbox {
-			optionalIntRange(out, "cursor", 0, math.MaxInt64)
-			optionalIntRange(out, "limit", 1, 100)
+			for key, bounds := range map[string][2]int64{"cursor": {0, math.MaxInt64}, "limit": {1, 100}} {
+				if _, exists := out[key]; exists {
+					if _, err := requireIntRange(out, key, bounds[0], bounds[1]); err != nil {
+						return nil, err
+					}
+				}
+			}
 		}
 	case ports.OpStop, ports.OpResume:
 		if _, err := requireTask(out, "task_id"); err != nil {
