@@ -144,6 +144,45 @@
       ]
     },
     {
+      "id": "handoff-history-page-and-exact-binding",
+      "given": "Use a resume then a same-run rework. Place more than 200 unrelated usage events between handoff creation and reference lookup, include legacy host handoff with the same event name, and preserve evidence from another run.",
+      "when": "Inspect the worker dispatch, then change its handoff reference, attempt, revision or digest independently.",
+      "expect": [
+        "Resume uses a fresh snapshot. Rework uses that run's same frozen snapshot and points to the preceding attempt of the same run.",
+        "The typed handoff reference survives pagination. History from an unrelated run is not substituted for worker failure evidence. A historical host handoff does not become worker handoff.",
+        "A mismatched reference, attempt or snapshot cannot project an attached dispatch."
+      ]
+    },
+    {
+      "id": "required-and-optional-context-budget",
+      "given": "Use ordered checks with an empty argv element, paired path/commit reference, controller-attested source and a prior answer. Prepare one oversized required block and a second scenario with only oversized optional rework feedback.",
+      "when": "Attempt worker dispatch for each scenario.",
+      "expect": [
+        "Required overflow retains a worker_context_rejected event and existing frozen evidence. No worker intent or invocation occurs.",
+        "Optional feedback can be omitted with a reason and digest. The host argv, input reference pairing, source witness and required handoff remain complete.",
+        "Quoted answers, input and prior feedback carry no new check or tool authorization."
+      ]
+    },
+    {
+      "id": "owner-loss-between-dispatch-and-adapter",
+      "given": "Open a worker dispatch, then replace its owner witness before the pre-adapter check. Separately persist STOP with the original owner intact at the same boundary.",
+      "when": "Allow the original executor to continue and then observe the original run.",
+      "expect": [
+        "The stale executor invokes no adapter and does not write a STOP settlement on behalf of the current owner. Fenced write failures preserve the original unknown intent.",
+        "The original owner with a durable STOP can record a not-issued resolution before settling STOP."
+      ]
+    },
+    {
+      "id": "native-steer-wire-contract-and-restart",
+      "given": "Provide a valid active app-server run and a post-freeze record. Use a fake provider transport and restart the executor after durable offer, once before wire write and once after success but before durable ACK.",
+      "when": "Pass the offer through the existing adapter pre-send validation and attempt another offer after restart.",
+      "expect": [
+        "Offer digest matches the rendered steer text. BeginDelivery returns prepared and a durable nonzero reference before one wire write.",
+        "Restart retains the original unresolved offer and blocks another send. The operator resolves the original effect and explicit resume can freeze the newly stored prefix.",
+        "With verified ACK, the native progress advances independently. Product coverage remains bound to the verified worker prefix."
+      ]
+    },
+    {
       "id": "manual-acceptance-product-binding",
       "given": "Keep a completed checked product with a pending manual criterion. Separately use changed files, a legacy advisory completion and a stopped task.",
       "when": "Submit the same human acceptance twice, then try a different evidence attachment and a stale product.",

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,6 +149,13 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		return nil
 	}
 	if record, readErr := x.recordState(ctx); readErr == nil {
+		if !sameLedgerOwner(x.binding, record.Binding) {
+			// Reap this process's children, but leave durable settlement to the current owner.
+			if cleanupErr := x.cleanup(ctx); cleanupErr != nil {
+				return invalid(ports.ErrCleanupBlocked)
+			}
+			return invalid(ports.ErrBindingChanged)
+		}
 		if record.Stop {
 			return x.finishStop(ctx)
 		}
@@ -171,7 +179,10 @@ func (r *execution) stop(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return record.Stop || record.State != ports.RunRunning || record.Binding.Owner != r.binding.Owner, nil
+	if record.State != ports.RunRunning || !sameLedgerOwner(r.binding, record.Binding) {
+		return false, invalid(ports.ErrBindingChanged)
+	}
+	return record.Stop, nil
 }
 
 func (r *execution) requireRunning(ctx context.Context) error {
@@ -235,6 +246,23 @@ func (r *execution) hooks(ctx context.Context) ports.ProviderHooks {
 			switch e.Kind {
 			case "native_input_offered", "native_input_ack", "native_input_rejected":
 				return invalid(ports.ErrUnsupportedCapability)
+			case "native_turn_started", "native_turn_terminal":
+				if e.Native == nil || e.Native.ThreadID == "" || e.Native.TurnID == "" {
+					return invalid(ports.ErrInvalidEvidence)
+				}
+				var detail struct {
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal(e.Detail, &detail); err != nil {
+					return invalid(ports.ErrInvalidEvidence)
+				}
+				digest, err := contract.Digest([]string{e.Native.ThreadID, e.Native.TurnID})
+				if err != nil {
+					return err
+				}
+				r.touch()
+				return r.event(ctx, e.Kind, map[string]any{"attempt": r.binding.Attempt, "status": detail.Status,
+					"native_binding_sha256": digest})
 			default:
 				r.touch()
 				return nil
@@ -398,7 +426,7 @@ func (r *execution) drive(ctx context.Context) error {
 		signature = current
 		return maxNoProgress > 0 && streak >= maxNoProgress
 	}
-	verificationOnly := r.prep.VerificationOnly || r.prep.Kind == ports.RunRecheck
+	verificationOnly := r.verificationOnly()
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
 		if err = r.requireRunning(ctx); err != nil {
@@ -508,7 +536,7 @@ func (r *execution) drive(ctx context.Context) error {
 		if err = r.verifyProduct(ctx, p); err != nil {
 			return err
 		}
-		if err = r.checkRecheckCoverage(ctx, p); err != nil {
+		if err = r.requireVerificationCoverage(ctx, p); err != nil {
 			return err
 		}
 		if r.prep.Kind != ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {

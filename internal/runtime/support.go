@@ -53,10 +53,15 @@ func wait(ctx context.Context, delay time.Duration) error {
 }
 
 func sameRun(a, b ports.RunBinding) bool {
+	return a.Attempt == b.Attempt && sameLedgerOwner(a, b) && equal(a.OwnerEpoch, b.OwnerEpoch) &&
+		equal(a.Task.Generation, b.Task.Generation) && equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && equal(a.Task.Node, b.Task.Node)
+}
+
+// The local ledger identifies the executor by its recorded process birth.
+// Node and DAG authority metadata can be supplied separately by preparation.
+func sameLedgerOwner(a, b ports.RunBinding) bool {
 	return a.Task.ID == b.Task.ID && a.Task.Repository.Key == b.Task.Repository.Key &&
-		a.RunID == b.RunID && a.Attempt == b.Attempt && a.Owner != "" && a.Owner == b.Owner &&
-		equal(a.OwnerEpoch, b.OwnerEpoch) && equal(a.Task.Generation, b.Task.Generation) &&
-		equal(a.Task.ControlEpoch, b.Task.ControlEpoch) && equal(a.Task.Node, b.Task.Node)
+		a.RunID == b.RunID && a.Owner != "" && a.Owner == b.Owner
 }
 
 func equal[T comparable](a, b *T) bool {
@@ -80,7 +85,10 @@ func terminalNotice(t ports.TaskRecord, run ports.RunID, kind ports.NoticeKind, 
 }
 
 func readEvents(ctx context.Context, rows ports.TaskRows, task ports.TaskID, visit func(ports.Event)) error {
-	var cursor ports.EventID
+	return readEventsAfter(ctx, rows, task, 0, visit)
+}
+
+func readEventsAfter(ctx context.Context, rows ports.TaskRows, task ports.TaskID, cursor ports.EventID, visit func(ports.Event)) error {
 	for {
 		call, cancel := short(ctx)
 		page, err := rows.Events(call, task, &cursor, 200)
@@ -89,7 +97,7 @@ func readEvents(ctx context.Context, rows ports.TaskRows, task ports.TaskID, vis
 			return err
 		}
 		for _, event := range page {
-			if event.Ref.ID <= cursor {
+			if event.Ref.ID <= cursor || event.Ref.TaskID != task {
 				return invalid(ports.ErrStateCorrupt)
 			}
 			cursor = event.Ref.ID
