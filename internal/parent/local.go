@@ -37,6 +37,9 @@ type LocalBackend struct {
 	Git      *gitops.Repository
 	Launcher ports.RunLauncher
 	Runtime  ChildRuntime
+	// LaunchAuthority is supplied by NewLocalEngine for local parents. A
+	// cluster node starts the prepared run through its PostgreSQL fence.
+	LaunchAuthority LocalLaunchAuthority
 	// Live synchronizes only the authorized current native run. It records
 	// a grant/offer through the runtime's normal input path.
 	Live func(context.Context, ports.ChildExecution) error
@@ -177,6 +180,15 @@ func (b LocalBackend) PrepareRun(ctx context.Context, ex ports.ChildExecution, k
 }
 
 func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, kind ports.RunKind) (ports.RunID, error) {
+	if b.LaunchAuthority == nil || b.Launcher == nil {
+		return "", contract.Error(ports.ErrUnsupportedCapability, &ex.Child.Task.ID)
+	}
+	if ex.Control.Owner != "" || ex.Control.Fence != 0 || ex.Child.Task.Node != nil || ex.Control.ParentID != ex.Parent ||
+		ex.Control.ChildName != ex.Child.Task.ChildName || ex.Control.Generation != ex.Child.Generation ||
+		!record.Equal(ex.Control.RunID, ex.Child.RunID) || ex.Control.ManifestSHA == nil || *ex.Control.ManifestSHA != ex.Manifest.Digest ||
+		(ex.Child.State != "launching" && ex.Child.State != "resuming") {
+		return "", contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+	}
 	id, err := record.ID("run")
 	if err != nil {
 		return "", err
@@ -185,7 +197,7 @@ func (b LocalBackend) LaunchChild(ctx context.Context, ex ports.ChildExecution, 
 	if err != nil {
 		return "", err
 	}
-	err = localLaunch(ctx, ex, func(c context.Context) error {
+	err = b.LaunchAuthority.WithLocalLaunchFence(ctx, ex.Control, p.Task.ID, func(c context.Context) error {
 		launch, err := b.Launcher.Launch(c, p)
 		if err != nil {
 			return err
@@ -428,6 +440,21 @@ func (b LocalBackend) StopChild(ctx context.Context, ex ports.ChildExecution) er
 		}
 		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
 	}
+	// STOP can follow a resumed spawn before the parent committed the new
+	// run ID. Resolve the active generation under the caller's parent/host
+	// task lock and pass the observed run to the runtime's STOP compare-and-set.
+	if expected != nil && (ex.Child.State == "resuming" || ex.Child.State == "unknown" || ex.Child.State == "launching") {
+		report, err := b.QueryChild(ctx, ex)
+		if err != nil {
+			return err
+		}
+		if report.Run != nil {
+			if !reportBinds(ex, report) {
+				return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
+			}
+			expected = &report.Run.Binding.RunID
+		}
+	}
 	if err = b.Runtime.Stop(ctx, ex.Child.Task, expected); err != nil {
 		return err
 	}
@@ -487,41 +514,10 @@ func isAbsent(err error) bool {
 	return code(err) == ports.ErrNotFound || errors.Is(err, sql.ErrNoRows)
 }
 
-type launchAuthorityKey struct{}
-
-// LocalLaunchAuthority can keep the parent epoch/STOP and member identity
-// locked during the short executor process-start boundary.
+// LocalLaunchAuthority holds the local parent's write boundary across the
+// short start callback. RunID in the fence binds the checkpoint's prior run.
+// Launch prepares the new run before entering and accounts for it separately.
+// The callback must avoid parent storage operations and waiting for child ACK.
 type LocalLaunchAuthority interface {
-	WithLocalLaunchFence(context.Context, ports.ParentFence, func(context.Context) error) error
-}
-
-func withLocalAuthority(ctx context.Context, a ports.ParentAuthority) context.Context {
-	return context.WithValue(ctx, launchAuthorityKey{}, a)
-}
-
-func localLaunch(ctx context.Context, ex ports.ChildExecution, start func(context.Context) error) error {
-	a, ok := ctx.Value(launchAuthorityKey{}).(ports.ParentAuthority)
-	if !ok {
-		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
-	}
-	if fence, ok := a.(LocalLaunchAuthority); ok {
-		return fence.WithLocalLaunchFence(ctx, ex.Control, start)
-	}
-	current, err := a.Parent(ctx, ex.Parent)
-	if err != nil {
-		return err
-	}
-	if current.Stop {
-		return contract.Error(ports.ErrStopped, &current.Task.ID)
-	}
-	fresh, err := Execution(current, ex.Child.Task.ChildName, nil)
-	if err != nil {
-		return err
-	}
-	if fresh.Control.ControlEpoch != ex.Control.ControlEpoch || fresh.Child.Generation != ex.Child.Generation ||
-		!record.Equal(fresh.Child.RunID, ex.Child.RunID) || !record.Equal(fresh.Control.ManifestSHA, ex.Control.ManifestSHA) ||
-		(fresh.Child.State != "launching" && fresh.Child.State != "resuming") {
-		return contract.Error(ports.ErrBindingChanged, &ex.Child.Task.ID)
-	}
-	return start(ctx)
+	WithLocalLaunchFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
 }

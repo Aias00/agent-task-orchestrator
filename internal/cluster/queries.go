@@ -559,14 +559,18 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 	match := func(t ports.TaskSummary, n *ports.NodeID) bool {
 		return (q.Cursor == nil || t.Task.ID > *q.Cursor) && (q.Repo == nil || t.Task.Repository.Alias == *q.Repo) && (q.Node == nil || n != nil && *n == *q.Node)
 	}
-	appendMembers := func(p ports.ParentSnapshot) {
+	appendMembers := func(p ports.ParentSnapshot) error {
 		for _, ch := range append(slices.Clone(p.Children), p.Final) {
 			row := childSummary(ch, p)
-			node, _ := site(p, ch.Task.ChildName, false)
+			node, err := site(p, ch.Task.ChildName, false)
+			if err != nil {
+				return err
+			}
 			if match(row, &node) {
 				rows = append(rows, row)
 			}
 		}
+		return nil
 	}
 	if q.ParentTaskID != nil {
 		target := ports.TaskTarget{TaskID: *q.ParentTaskID}
@@ -577,7 +581,9 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 		if p == nil || ch != nil {
 			return out, contract.Error(ports.ErrNotFound, nil)
 		}
-		appendMembers(*p)
+		if err := appendMembers(*p); err != nil {
+			return out, err
+		}
 	} else {
 		if s.Index == nil {
 			return out, contract.Error(ports.ErrUnsupportedCapability, nil)
@@ -590,7 +596,12 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 				return out, err
 			}
 			for _, t := range tasks {
-				target := ports.TaskTarget{TaskID: t.Task.ID}
+				id := t.Task.ID
+				if cursor != nil && id <= *cursor {
+					return out, contract.Error(ports.ErrStateCorrupt, nil)
+				}
+				cursor = &id
+				target := ports.TaskTarget{TaskID: id}
 				_, err = s.authorize(ctx, c, ports.OpList, &target, nil, nil)
 				if err != nil {
 					if missing(err) {
@@ -609,11 +620,6 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 			if len(tasks) < step {
 				break
 			}
-			end := tasks[len(tasks)-1].Task.ID
-			if cursor != nil && end <= *cursor {
-				return out, contract.Error(ports.ErrStateCorrupt, nil)
-			}
-			cursor = &end
 		}
 		// Member IDs are hashes of parent ID and child name. They can sort
 		// before their owning parent, so apply the public cursor after expansion.
@@ -624,6 +630,10 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 				return out, err
 			}
 			for _, id := range ids {
+				if cursor != nil && id <= *cursor {
+					return out, contract.Error(ports.ErrStateCorrupt, nil)
+				}
+				cursor = &id
 				target := ports.TaskTarget{TaskID: id}
 				_, err = s.authorize(ctx, c, ports.OpList, &target, nil, nil)
 				if err != nil {
@@ -639,19 +649,21 @@ func (s Service) List(ctx context.Context, c ports.Caller, q ports.ListRequest) 
 				if row := parentSummary(p); match(row, p.Definition.FinalExecution) {
 					rows = append(rows, row)
 				}
-				appendMembers(p)
+				if err := appendMembers(p); err != nil {
+					return out, err
+				}
 			}
 			if len(ids) < step {
 				break
 			}
-			end := ids[len(ids)-1]
-			if cursor != nil && end <= *cursor {
-				return out, contract.Error(ports.ErrStateCorrupt, nil)
-			}
-			cursor = &end
 		}
 	}
 	slices.SortFunc(rows, func(a, b ports.TaskSummary) int { return strings.Compare(string(a.Task.ID), string(b.Task.ID)) })
+	for i := 1; i < len(rows); i++ {
+		if rows[i-1].Task.ID == rows[i].Task.ID {
+			return out, contract.Error(ports.ErrTaskIDCollision, &rows[i].Task.ID)
+		}
+	}
 	out.HasMore = len(rows) > limit
 	out.Tasks = rows[:min(len(rows), limit)]
 	if out.HasMore {

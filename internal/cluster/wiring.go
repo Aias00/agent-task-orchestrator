@@ -11,11 +11,14 @@ import (
 )
 
 type NodeDependencies struct {
-	Authority    NodeAuthority
-	Parents      ParentNodeAuthority
-	Mirror       ParentMirror
-	Journal      ports.NodeJournal
-	Tasks        parent.ChildStore
+	Authority NodeAuthority
+	Parents   ParentNodeAuthority
+	Mirror    ParentMirror
+	Journal   ports.NodeJournal
+	Tasks     interface {
+		parent.ChildStore
+		NodeTaskStore
+	}
 	Launcher     ports.RunLauncher
 	Host         ExecutionHost
 	Git          *gitops.Repository
@@ -51,7 +54,7 @@ func BindNode(ctx context.Context, cluster ports.ClusterID, id ports.NodeID, d N
 
 func NewController(a ServiceAuthority, parents ParentSchedulerAuthority, index ParentIndex, nodes ports.NodeRPC,
 	grants map[ports.PrincipalID]PrincipalGrant, owner ports.OwnerID, lease, timeout time.Duration) (Service, Scheduler, error) {
-	if a == nil || parents == nil || nodes == nil || owner == "" || timeout <= 0 || lease <= timeout {
+	if a == nil || parents == nil || index == nil || nodes == nil || owner == "" || timeout <= 0 || lease <= timeout {
 		return Service{}, Scheduler{}, contract.Error(ports.ErrUsage, nil)
 	}
 	service := Service{Authority: a, Auth: Grants{Authority: a, Principals: grants}, NodesRPC: nodes, RPCTimeout: timeout, Index: index}

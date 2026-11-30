@@ -34,6 +34,21 @@
       "expect": ["The source prefix is structurally verified", "Latest uncovered input prevents settlement", "The PG seal cannot witness a different run and prefix", "The original ref is never overwritten without its CAS expectation"]
     },
     {
+      "id": "R3-local-parent-start-order",
+      "schedule": ["Write the parent launch checkpoint and prepare the member run", "Commit parent STOP before fence entry, then repeat with startup entering first through a separate SQLite connection", "Repeat for resume with a lost spawn result and old run still in the parent checkpoint", "Retry with stale epoch, wrong member, changed generation, wrong prior run, changed manifest and a cluster mirror"],
+      "expect": ["STOP-first never calls spawn", "Start-first holds the parent writer until spawn returns, including cancellation", "STOP finds the original newly prepared run and uses exact-run CAS", "Unknown launch remains bound to the current generation and occupies a slot", "The same attempt reconciles without a second spawn"]
+    },
+    {
+      "id": "R3-command-input-transaction",
+      "schedule": ["Append the first input before fenced launch", "Compete for the task lock with an append and STOP during a synthetic spawn", "Try old owner epoch, control version and node instance", "Corrupt a storage revision or payload digest", "Lose the launch reply after recording the original run"],
+      "expect": ["Only the authoritative prefix observed under the task lock reaches the callback", "Append and STOP wait for callback release", "Following STOP cannot issue a new grant and reconciliation revokes the old local grant", "Unknown capacity and original run survive retry"]
+    },
+    {
+      "id": "R3-history-keyset-grants",
+      "schedule": ["List an empty index, then add completed, stopped and blocked parents", "Page across more than 100 parent IDs with child IDs on either side of the public cursor", "Repeat as owner, other actor, human with full grants, and human missing a frozen site grant"],
+      "expect": ["Standalone, parent, child and final IDs are strictly ordered without omissions or duplicates", "HasMore counts only authorized matches", "Repo and node filters use the applicable placement and never bypass all-site parent authorization"]
+    },
+    {
       "id": "A18-receipts-generation",
       "schedule": ["Read and ACK generation 1 by two consumers", "Invalidate and rebuild the upstream child", "Deliver generation 1 ACK and artifact after generation 2 admission"],
       "expect": ["Cursors are cumulative and scoped to actor plus consumer", "Old receipts remain readable with current_generation false", "Late evidence cannot release generation 2 capacity or its dependency gate"]

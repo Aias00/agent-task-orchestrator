@@ -23,6 +23,9 @@ type Engine struct {
 }
 
 func (e *Engine) TickLocal(ctx context.Context, id ports.TaskID) error {
+	if e.Authority == nil || e.LocalLeases == nil {
+		return contract.Error(ports.ErrUnsupportedCapability, &id)
+	}
 	l, err := e.LocalLeases.AcquireParentLease(ctx, id, false)
 	if err != nil {
 		return err
@@ -472,9 +475,6 @@ func (e *Engine) dispatch(ctx context.Context, c *checkpoint, name string, verif
 	ex, err = c.execution(name)
 	if err != nil {
 		return err
-	}
-	if c.lease == nil {
-		ctx = withLocalAuthority(ctx, e.Authority)
 	}
 	run, err := e.Backend.LaunchChild(ctx, ex, kind)
 	if err != nil || run == "" {
