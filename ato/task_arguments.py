@@ -13,6 +13,8 @@ KEY = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"}
 CURSOR = {"type": "string", "pattern": TASK["pattern"], "maxLength": 37}
 CHILD = {"child_task_id": TASK}
 RANGE = {"cursor": integer(0, 2**63 - 1), "limit": integer(1, 100)}
+TRACE_PAGE_LIMIT = 20
+TRACE_PAGE = {"cursor": integer(0, 2**63 - 1), "limit": integer(1, TRACE_PAGE_LIMIT)}
 ACCEPTANCE = {"product_id": text(72, pattern="^product-[0-9a-f]{64}$"),
               "run_id": text(36, pattern="^run-[0-9a-f]{32}$"), "generation": integer(0, MAX_CHILD_GENERATION),
               "input_sha256": text(64, pattern="^[0-9a-f]{64}$")}
@@ -37,7 +39,8 @@ OPERATIONS = {
                                 "section": {"type": "string", "enum": list(REVIEW_SECTIONS)},
                                 "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20)}, ("task_id",)),
                 "Read paginated review history. Cross-review groups support responses and per-member revised_findings, revised_checked_items and revised_residual_risks."),
-    "trace": ("read", schema({"task_id": TASK, **CHILD}, ("task_id",)), "Read the bounded task event timeline, including host Git finalization receipts when enabled."),
+    "trace": ("read", schema({"task_id": TASK, **CHILD, **TRACE_PAGE}, ("task_id",)),
+              "Read recent task events or page forward by task event ID with cursor and limit."),
     "stop": ("control", schema({"task_id": TASK, "request_id": KEY}, ("task_id", "request_id")), "Request durable STOP."),
     "recover": ("human", schema({"task_id": TASK, **CHILD, "request_id": KEY,
         "run_id": {"type": "string", "pattern": "^run-[0-9a-f]{32}$"}, "recovery_token": text(64, pattern="^[0-9a-f]{64}$"),
@@ -76,7 +79,7 @@ OPERATIONS = {
         "section": {"type": "string", "enum": ["manifest", "history", "spec", "execution", "diff", "reviews", "trace", "runtime", "usage", "incidents"]},
         "review_section": {"type": "string", "enum": list(REVIEW_SECTIONS)},
         "stat": {"type": "boolean"}, "check_history": {"type": "boolean"},
-        "cursor": integer(0, 2**63 - 1), "limit": integer(1, 20),
+        **TRACE_PAGE,
         "group_id": integer(1, 2**63 - 1), "review_id": integer(1, 2**63 - 1),
         "member_id": text(MAX_ID_LENGTH, pattern=MEMBER_PATTERN)}, ("task_id",)),
         "Read task evidence. Select a child by task ID or use the parent for final acceptance evidence."),

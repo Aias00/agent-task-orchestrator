@@ -5,6 +5,7 @@ from pathlib import Path
 import threading
 
 from ato import executor, product, joint_review, local_application, runtime_control, runtime_usage
+from ato.evidence import trace
 from ato.spec import (TaskError, canonical_json, normalize_inline_spec, normalize_repository,
                       require, require_id, result_envelope)
 from ato.projections import diff_metadata, inbox_row, task_summary
@@ -191,7 +192,7 @@ class Service:
         if operation == "reviews":
             return joint_review.reviews(store, task_id, **{k: v for k, v in args.items() if k != "task_id"})
         if operation == "trace":
-            return {"task_id": task_id, "events": store.list_events(task_id)}
+            return {"task_id": task_id, **trace(store, task_id, args)}
         if operation == "inbox":
             rows = store.list_questions(task_id, state="open")
             cursor, limit = args.get("cursor", 0), args.get("limit", 100)

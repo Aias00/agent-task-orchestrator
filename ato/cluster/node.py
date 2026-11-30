@@ -20,6 +20,7 @@ from ato.cluster import PROTOCOL_VERSION, SCHEMA_VERSION
 from ato.cluster.artifacts import Artifacts
 from ato.cluster.journal import NodeJournal
 from ato.cluster.store import ClusterStore, digest, packed
+from ato.evidence import trace
 from ato.spec import (COMMIT_RE, EXECUTION_POLICY, TaskError, canonical_json, legacy_frozen_input,
                       normalize_inline_spec, normalize_repository,
                       require, require_id, result_envelope)
@@ -411,6 +412,7 @@ class NodeService:
         require(isinstance(params, dict) and "task_id" not in params, "USAGE")
         from ato.cluster.service import CLUSTER_OPERATIONS
         from ato.task_arguments import validate_arguments
+        from ato.workflows.interfaces import evidence_operation
         require(operation in {"status", "diff", "trace", "reviews", "inbox", "artifact", "artifact_read", "evidence"}, "USAGE")
         params = validate_arguments(operation, {**params, "task_id": args["task_id"]}, operations=CLUSTER_OPERATIONS)
         with self.authority.tx() as con:
@@ -426,16 +428,18 @@ class NodeService:
             require(local, "NOT_FOUND")
             local_id = local["id"]
             if operation == "evidence":
-                require(params.get("section") in runtime_usage.SECTIONS, "TASK_CONTROL_UNSUPPORTED")
-                evidence = runtime_usage.read(self.local, local_id, params["section"], params)
-                return {"task_id": task["task_id"], **runtime_usage.rebind(evidence, task["task_id"])}
+                operation, params = evidence_operation(operation, params)
+                if operation in runtime_usage.SECTIONS:
+                    evidence = runtime_usage.read(self.local, local_id, operation, params)
+                    return {"task_id": task["task_id"], **runtime_usage.rebind(evidence, task["task_id"])}
+                require(operation == "trace", "TASK_CONTROL_UNSUPPORTED")
             if operation == "artifact":
                 return self.artifacts.export(self.local, local, task)
             if operation == "diff":
                 return {"task_id": task["task_id"], "base": task["base_commit"],
                         **product.collect_diff(local, include_patch=not params.get("stat", False))}
             if operation == "trace":
-                return {"task_id": task["task_id"], "events": self.local.list_events(local_id)}
+                return {"task_id": task["task_id"], **trace(self.local, local_id, params)}
             if operation == "reviews":
                 return {**joint_review.reviews(self.local, local_id, **{k: v for k, v in params.items() if k != "task_id"}),
                         "task_id": task["task_id"]}

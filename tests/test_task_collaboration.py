@@ -226,19 +226,20 @@ class ExecutionMaterialTests(WorkflowFixture):
         from ato.spec import normalize_spec
 
         spec = make_spec(self.repo, self.root / "notice.json")
-        with patch("ato.executor._spawn_background_run"):
-            task = executor.submit_normalized(self.tasks, normalize_spec(self.repo, spec), origin=("cli", None))
+        target = "11111111-2222-3333-4444-555555555555"
+        with patch("ato.executor._spawn_background_run"), patch("ato.codex_notify.session_path"):
+            task = executor.submit_normalized(self.tasks, normalize_spec(self.repo, spec), origin=("codex", target))
         row = self.tasks.enqueue_notification(dedupe_key="synthetic", task_id=task["task_id"],
-            kind="parent_task_completion", target_session=None, body="Synthetic")
-        claim = self.tasks.claim_notification_delivery(row["id"])
+            kind="completion", target_session=target, body="Synthetic")
+        claim = self.tasks.claim_notification_delivery(row)
         self.assertEqual(self.tasks.list_notifications()[0]["state"], "claimed")
         with self.tasks.tx() as con:
             con.execute("UPDATE notifications SET updated_at=0 WHERE id=?", (row["id"],))
-        new_claim = self.tasks.claim_notification_delivery(row["id"])
+        new_claim = self.tasks.claim_notification_delivery(row)
         self.assertFalse(self.tasks.begin_notification_delivery(row["id"], claim))
         self.assertTrue(self.tasks.begin_notification_delivery(row["id"], new_claim))
         self.assertEqual(self.tasks.list_notifications()[0]["state"], "unknown")
-        self.assertIsNone(self.tasks.claim_notification_delivery(row["id"]))
+        self.assertIsNone(self.tasks.claim_notification_delivery(row))
 
 
 class StatusEvidenceTests(WorkflowFixture):

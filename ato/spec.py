@@ -40,6 +40,7 @@ ERRORS: dict[int, dict[str, str]] = {
         "TASK_CONTROL_UNSUPPORTED": "The parent task's frozen contract does not support this operation.",
         "CLUSTER_TASK_CONFIG_REQUIRED": "Use the configured cluster task entrypoint for this task.",
         "CLUSTER_SCHEMA_MISMATCH": "Initialize or migrate the cluster schema explicitly with the matching release.",
+        "LOCAL_SCHEMA_MISMATCH": "Upgrade the local notification schema explicitly with the matching release.",
         "CLUSTER_UNAVAILABLE": "Shared authority is unavailable; new dispatch is closed.",
         "LEASE_LOST": "The task lease or fencing epoch is no longer valid.",
         "NODE_UNAVAILABLE": "The configured execution node is unavailable; execution may continue.",

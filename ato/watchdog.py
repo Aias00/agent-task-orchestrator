@@ -75,7 +75,9 @@ def public_status(store: Store, task_id: str, *, now: float | None = None) -> di
                 "last_seen": a["last_seen"],
                 "resolved_at": a["resolved_at"],
                 "evidence": deepcopy(a["evidence"]),
-                "notification": {"state": a["notification_state"], "error": a["notification_error"]},
+                "notification": {"state": a["notification_state"],
+                                 "error": Store.public_notification_error(a["notification_error"],
+                                                                          a["notification_state"])},
             }
             for a in alerts
         ]
@@ -380,11 +382,16 @@ def sync_alert_notifications(store: Store, task_id: str) -> None:
         and not state.get("sample_error")
     )
     changed = False
-    failure_keys = {n["dedupe_key"] for n in store.list_notifications(task_id) if n["kind"] == "failure"}
+    notices = store.list_notifications(task_id)
+    failure_keys = {n["dedupe_key"] for n in notices if n["kind"] == "failure"}
+    watchdog_keys = {n["dedupe_key"] for n in notices if n["kind"] == "watchdog"}
     failure = runtime_failure.latest_failure(store, task_id, run_id=state.get("run_id")) if failure_keys else None
     if failure and f"failure:{task_id}:{failure.get('fingerprint')}" in failure_keys:
         failure_keys.add(f"failure:{task_id}:{failure['run_id']}")
     for alert in alerts:
+        key = f"watchdog:{alert['id']}"
+        if key in watchdog_keys:
+            continue  # Existing delivery is projected from the outbox.
         if alert["notification_state"] in ("baseline_only", "sent", "unknown", "cancelled", "unsupported", "muted"):
             continue
         if alert["state"] != "active":
@@ -410,18 +417,14 @@ def sync_alert_notifications(store: Store, task_id: str) -> None:
             alert["notification_state"] = "unavailable"
             changed = True
             continue
-        notice = store.enqueue_notification(
-            dedupe_key=f"watchdog:{alert['id']}",
+        store.enqueue_notification(
+            dedupe_key=key,
             task_id=task_id,
             kind="watchdog",
             target_session=task["origin_session_id"],
             body=f"ATO 任务 {task_id} 监控提示 {alert['code']}。请用 ato status {task_id} 核对证据与最新状态。",
             initial_state="pending",
         )
-        if alert["notification_state"] != notice["state"]:
-            alert["notification_state"] = notice["state"]
-            alert["notification_error"] = notice["error"]
-            changed = True
     if changed:
         store.save_watchdog(task_id, state, alerts)
 

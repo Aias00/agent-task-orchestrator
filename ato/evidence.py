@@ -4,7 +4,20 @@ from __future__ import annotations
 import subprocess
 
 from ato import product, worktree
-from ato.spec import TaskError
+from ato.spec import TaskError, require
+from ato.task_arguments import TRACE_PAGE_LIMIT
+
+
+def trace(store, task_id: str, args: dict) -> dict:
+    """Read events for a task whose storage binding the caller already authorized."""
+    if "cursor" not in args and "limit" not in args:
+        return {"events": store.list_events(task_id)}
+    cursor = args.get("cursor", 0)
+    limit = args.get("limit", TRACE_PAGE_LIMIT)
+    require(type(cursor) is int and 0 <= cursor <= 2**63 - 1, "USAGE")
+    require(type(limit) is int and 1 <= limit <= TRACE_PAGE_LIMIT, "USAGE")
+    rows = store.list_events(task_id, cursor=cursor, limit=limit + 1)
+    return {"events": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 
 
 def current_product_id(task: dict) -> str | None:

@@ -3,6 +3,7 @@ from contextlib import ExitStack
 
 from ato import config, joint_review, runtime_control, runtime_recovery
 from ato.adapters.base import has_secret, secret_values
+from ato.codex_notify import queue_message_id
 from ato.projections import inbox_page, task_page
 from ato.request_journal import Journal, request_arguments
 from ato.spec import EXECUTION_POLICY, TaskError, normalize_repository, require, result_envelope
@@ -161,8 +162,14 @@ def call(engine, parent, operation, args, *, actor, alias=None, journal=None, or
             notices = engine.tasks.list_notifications(view["nodes"][FINAL]["task_id"])
             for notice in notices:
                 if notice["id"] == parent["state"]["notification"]:
-                    result["completion_notification"] = {key: notice[key] for key in
-                        ("id", "state", "receipt_id", "error", "updated_at")}
+                    receipt = queue_message_id(notice["receipt_id"])
+                    if receipt == queue_message_id(notice["target_session"]):
+                        receipt = None
+                    result["completion_notification"] = {
+                        **{key: notice[key] for key in ("id", "state", "updated_at")},
+                        "receipt_id": receipt,
+                        "error": engine.tasks.public_notification_error(notice["error"], notice["state"]),
+                    }
                     break
     elif operation == "inbox":
         requests = [request for name in inbox_targets(parent, selected)

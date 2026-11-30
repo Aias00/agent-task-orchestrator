@@ -25,6 +25,15 @@ def normalize_thread_id(value: str) -> str:
     return str(uuid.UUID(value))
 
 
+_QUEUE_UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+
+
+def queue_message_id(value: str | None) -> str | None:
+    if isinstance(value, str) and re.fullmatch(_QUEUE_UUID, value):
+        return str(uuid.UUID(value))
+    return None
+
+
 def session_path(codex_home: str | Path, thread_id: str) -> str:
     """Verify thread_id in local Codex read-only sqlite index and rollout header."""
     tid = normalize_thread_id(thread_id)
@@ -87,16 +96,15 @@ def send_queue_notice(codex_home: str | Path, thread_id: str, message: str, *,
         [binary, "queue", "--thread", tid, "--message", message],
         env=env, cwd=cwd, capture_output=True, text=True, timeout=25,
     )
-    receipts = re.findall(r"Queued message ([0-9a-f-]+) for thread ([0-9a-f-]+)(?=[.\s]|$)", proc.stdout)
+    receipts = [line.strip() for line in proc.stdout.splitlines() if "Queued message" in line]
     if proc.returncode == 0 and len(receipts) == 1:
-        msg_id, target = receipts[0]
-        try:
-            if normalize_thread_id(msg_id) == msg_id and normalize_thread_id(target) == tid:
-                return True, msg_id, ""
-        except ValueError:
-            pass
+        receipt = re.fullmatch(rf"Queued message ({_QUEUE_UUID}) for thread ({_QUEUE_UUID})\.?", receipts[0])
+        if receipt and normalize_thread_id(receipt[2]) == tid:
+            message_id = queue_message_id(receipt[1])
+            if message_id is not None and message_id != tid:
+                return True, message_id, ""
     if proc.returncode == 0:
-        return True, None, ""
+        return False, None, "DELIVERY_UNCONFIRMED"
     detail = (proc.stderr or proc.stdout).strip()[:240] or f"exit {proc.returncode}"
     return False, None, detail
 

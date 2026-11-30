@@ -22,6 +22,54 @@ from server_fixtures import BOT_TOKEN, ServerFixture
 
 
 class ServiceTests(ServerFixture, unittest.TestCase):
+    def test_trace_keyset_paging_is_task_scoped_and_keeps_legacy_shape(self):
+        visible, hidden = self.task(), self.task("other")
+        task_id = visible["id"]
+        for index in range(224):
+            self.store.append_event(task_id, "fixture", {"index": index})
+            self.store.append_event(hidden["id"], "private", {"index": index})
+        args = {"task_id": task_id}
+        recent = self.call("trace", args)["data"]
+        self.assertEqual(set(recent), {"task_id", "events"})
+        self.assertEqual([e["detail"]["index"] for e in recent["events"]], list(range(24, 224)))
+        self.assertEqual(self.call("evidence", {**args, "section": "trace"})["data"], recent)
+        code, output = run_cli(["project", "trace", task_id], store=self.store)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output["data"], recent)
+        seen, cursor = [], 0
+        for _ in range(12):
+            page_args = {**args, "cursor": cursor, "limit": 20}
+            page = self.call("evidence", {**page_args, "section": "trace"})["data"]
+            self.assertEqual(page, self.call("trace", page_args)["data"])
+            events = page["events"]
+            self.assertTrue(all(e["id"] > cursor and e["kind"] == "fixture" for e in events))
+            seen.extend(events)
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+            self.assertEqual(cursor, events[-1]["id"])
+        self.assertIsNone(cursor)
+        self.assertEqual([e["detail"]["index"] for e in seen], list(range(224)))
+        self.assertEqual([e["id"] for e in seen], sorted({e["id"] for e in seen}))
+        self.assertEqual(self.call("trace", {**args, "cursor": seen[-21]["id"]})["data"],
+                         {"task_id": task_id, "events": seen[-20:], "next_cursor": None})
+        self.assertEqual(self.call("trace", {**args, "cursor": 2**63 - 1})["data"],
+                         {"task_id": task_id, "events": [], "next_cursor": None})
+        for suffix, operation in (([], "trace"), (["--section", "trace"], "evidence")):
+            code, output = run_cli(["project", operation, task_id, *suffix, "--limit", "1"], store=self.store)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(output["data"], {"task_id": task_id, "events": seen[:1], "next_cursor": seen[0]["id"]})
+        for invalid in ({"cursor": -1}, {"cursor": 2**63}, {"cursor": True}, {"cursor": "1"},
+                        {"limit": 0}, {"limit": 21}, {"limit": 1.5}, {"review_id": 1}):
+            self.assertEqual(self.call("evidence", {**args, "section": "trace", **invalid})["error"]["code"], "USAGE")
+        code, output = run_cli(["project", "trace", task_id, "--cursor", "-1"], store=self.store)
+        self.assertEqual(output["error"]["code"], "USAGE")
+        self.assertNotEqual(code, 0)
+        with patch.object(self.store.__class__, "list_events", side_effect=AssertionError("Unauthorized trace read")) as read:
+            denied = self.call("evidence", {"task_id": hidden["id"], "section": "trace", "cursor": 0, "limit": 1})
+        read.assert_not_called()
+        self.assertEqual(denied["error"]["code"], "NOT_FOUND")
+
     def test_authentication_and_configuration_fail_closed(self):
         for credential in (None, "", "Basic xxx", "Bearer wrong"):
             with self.assertRaises(TaskError) as ctx:

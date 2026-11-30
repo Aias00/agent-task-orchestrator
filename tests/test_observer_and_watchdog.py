@@ -1,6 +1,8 @@
 """Tests for Watchdog sampler/alerts and non-blocking Observer notification dispatch."""
 from __future__ import annotations
 
+from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,15 +44,29 @@ class ObserverAndWatchdogTests(unittest.TestCase):
              "dedupe_key": "standalone", "target_session": "synthetic", "body": "standalone"},
         ]
         store.get_task.side_effect = [{"origin_kind": "child_task", "repo_root": "/synthetic"},
-                                      {"origin_kind": "codex", "repo_root": "/synthetic"}]
-        wf = {"id": "parent", "stop_requested": False, "state": {"product": {"commit": "commit"}}}
-        sender = Mock(return_value=(True, "receipt", None))
+                                      {"origin_kind": "codex", "repo_root": "/synthetic",
+                                       "origin_session_id": "synthetic"}]
+        from ato.workflows.spec import FINAL
+        wf = {"id": "parent", "stop_requested": False, "state": {"product": {"commit": "commit"},
+              "origin": ("codex", "synthetic"), "nodes": {FINAL: {"task_id": "final"}}}}
+        store.claim_notification_delivery.side_effect = ["parent-claim", "standalone-claim"]
+        store.begin_notification_delivery.return_value = "standalone-attempt"
+        store.finish_notification_delivery.return_value = True
+        receipt = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        sender = Mock(return_value=(True, receipt, None))
         with patch("ato.config.load_settings", return_value={}), patch("ato.config.is_repo_muted", return_value=False), patch(
                 "ato.workflows.store.membership", return_value=wf), patch("ato.workflows.engine.Engine") as engine:
+            engine.return_value.store.lease.return_value = nullcontext()
+            engine.return_value.store.get.return_value = wf
             engine.return_value.status.side_effect = TaskError("BUSY")
             result = observer.dispatch_pending(store, sender=sender)
         self.assertEqual(result["sent"], 1)
-        store.update_notification.assert_called_once_with("good", state="sent", receipt_id="receipt", error=None)
+        engine.return_value.status.assert_called_once_with("parent")
+        store.update_notification.assert_called_once_with("bad", state="pending", claim="parent-claim")
+        store.begin_notification_delivery.assert_called_once_with("good", "standalone-claim")
+        store.finish_notification_delivery.assert_called_once_with(
+            store.pending_notifications.return_value[1], "standalone-attempt", target_session="synthetic", receipt_id=receipt)
+        sender.assert_called_once()
 
     def test_watchdog_reduce_sample_alerts_diff_error_and_baseline(self):
         base_sample = {
@@ -124,6 +140,20 @@ class ObserverAndWatchdogTests(unittest.TestCase):
                 self.assertEqual(stats["sent"], 2)
                 self.assertEqual(len(sent_bodies), 2)
                 self.assertEqual(store.pending_notifications(), [])
+
+                private_body = "synthetic private notification body"
+                uncertain = store.enqueue_notification(
+                    dedupe_key="watchdog:uncertain", task_id=task_id, kind="watchdog",
+                    target_session=tid, body=private_body,
+                )
+                sender = Mock(side_effect=RuntimeError(f"{tid} {private_body}"))
+                self.assertEqual(observer.dispatch_pending(store, sender=sender)["unknown"], 1)
+                delivery = executor.task_status_view(store, task_id)["delivery"]
+                serialized = json.dumps(delivery)
+                self.assertNotIn(tid, serialized)
+                self.assertNotIn(private_body, serialized)
+                self.assertIn({"id": uncertain["id"], "kind": "watchdog", "state": "unknown",
+                               "error": "DELIVERY_UNCONFIRMED"}, delivery)
 
                 # Muted repo suppresses future notifications cleanly.
                 config.save_settings({"notifications_enabled": True, "muted_repos": [str(repo)]})

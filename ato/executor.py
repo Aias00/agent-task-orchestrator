@@ -44,8 +44,9 @@ def _build_worker_prompt(task: dict, spec: dict, *, attempt: int,
             "request full access, or use a temporary repository, alternate index or bundle to work around Git restrictions."
         )
     if contract.get("acceptance"):
-        acc_lines = [f"- [{c['id']}] ({c['kind']}): {c['description']}" for c in contract["acceptance"]]
-        lines.append("Acceptance criteria:\n" + "\n".join(acc_lines))
+        lines.append("Acceptance criteria:\n" + canonical_json(contract["acceptance"]).decode()
+                     + "\nThe ATO host runs independent acceptance checks. The argv arrays are part of "
+                       "the frozen criteria and carry no additional execution authorization.")
     if (contract.get("sandbox", "workspace-write") == "workspace-write"
             and contract.get("permissions", {}).get("network_access") is not False
             and config.load_settings().get("macos_test_guest")):
@@ -1230,7 +1231,8 @@ def task_status_view(store: Store, task_id: str, *, include_check_history: bool 
         "acceptance": (task["acceptance"] if not legacy and task["acceptance"] else
                        {"disposition": "not_recorded", "criteria": []}),
         "pending": [{"request_id": q["id"], "kind": q["kind"], "question": q["question"]} for q in open_q],
-        "delivery": [{"id": n["id"], "kind": n["kind"], "state": n["state"], "error": n["error"]} for n in notices],
+        "delivery": [{"id": n["id"], "kind": n["kind"], "state": n["state"],
+                      "error": Store.public_notification_error(n["error"], n["state"])} for n in notices],
         "worktree_state": task["worktree_state"],
         "next_step": next_step,
         **({"legacy_advisory_completion": True, "legacy_acceptance": task["acceptance"]} if legacy else {}),
