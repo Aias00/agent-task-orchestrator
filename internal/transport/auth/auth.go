@@ -14,11 +14,12 @@ import (
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
-	Name      ports.PrincipalID
-	Token     string
-	Scopes    map[ports.Scope]bool
-	Repos     map[ports.RepoAlias]bool
-	Authority ports.Authority
+	Name          ports.PrincipalID
+	Token         string
+	Scopes        map[ports.Scope]bool
+	Repos         map[ports.RepoAlias]bool
+	WorktreeRepos map[ports.RepoAlias]bool
+	Authority     ports.Authority
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.

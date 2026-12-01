@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 )
@@ -145,6 +146,11 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		if len(out) != 0 {
 			return nil, usage()
 		}
+	case ports.OpWorktreeFacts:
+		repo, err := requireText(out, "repo")
+		if err != nil || len(out) != 1 || !contract.ValidAlias(repo) {
+			return nil, usage()
+		}
 	case ports.OpRuntimeDrain:
 		mode, err := requireText(out, "mode")
 		if err != nil {
@@ -190,6 +196,11 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 		optionalTask(out, "child_task_id")
 		optionalBool(out, "check_history")
+		if _, ok := out["result_key"]; ok {
+			if _, err := requireKey(out, "result_key"); err != nil {
+				return nil, err
+			}
+		}
 	case ports.OpDiff, ports.OpTrace, ports.OpReviews, ports.OpInbox, ports.OpEvidence:
 		_, hasTask := out["task_id"]
 		_, hasChild := out["child_task_id"]

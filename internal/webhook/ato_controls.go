@@ -13,10 +13,14 @@ import (
 )
 
 type taskStatus struct {
-	TaskID    string          `json:"task_id"`
-	Repo      string          `json:"repo"`
-	State     string          `json:"status"`
-	Reason    ports.ErrorCode `json:"reason"`
+	TaskID  string          `json:"task_id"`
+	Repo    string          `json:"repo"`
+	State   string          `json:"status"`
+	Reason  ports.ErrorCode `json:"reason"`
+	Summary string          `json:"final_summary"`
+	Checks  []struct {
+		State string `json:"state"`
+	} `json:"checks"`
 	Execution struct {
 		StopRequested bool `json:"stop_requested"`
 	} `json:"execution"`
@@ -38,8 +42,19 @@ func (t taskStatus) acceptsInput() bool {
 }
 
 func (s submitter) taskStatus(ctx context.Context, id, repo string) (taskStatus, bool) {
+	return s.taskStatusWithResult(ctx, id, repo, "")
+}
+
+func (s submitter) taskStatusWithResult(ctx context.Context, id, repo, key string) (taskStatus, bool) {
 	var t taskStatus
-	res, ok := s.taskRequest(ctx, http.MethodGet, id, "", "", nil, 512<<10)
+	var query string
+	if key != "" {
+		if !contract.ValidFeishuResultKey(key) {
+			return taskStatus{}, false
+		}
+		query = "?result_key=" + key
+	}
+	res, ok := s.taskRequest(ctx, http.MethodGet, id, query, "", nil, 512<<10)
 	if !ok || !res.OK || !decodeObject(res.Data, &t) || t.TaskID != id || t.Repo != repo {
 		return taskStatus{}, false
 	}

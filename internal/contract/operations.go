@@ -104,6 +104,7 @@ func operationTable() []operation {
 		op(ports.OpRuntimeDrain, maintain, true, "Persist a runtime admission drain or reopen admission.",
 			object{"mode": choice("drain", "open"), "request_id": keyRule}, "mode", "request_id"),
 		op(ports.OpRepositories, read, false, "List repository aliases available to this principal.", nil),
+		op(ports.OpWorktreeFacts, read, false, "Read narrowly granted live Git worktree facts for one repository.", object{"repo": aliasRule}, "repo"),
 		op(ports.OpValidate, control, false, "Validate an inline spec naming an allowed repository alias.",
 			object{"repo": stringRule(1, 8192, ""), "spec": object{"type": "object"}}, "repo", "spec"),
 		op(ports.OpSubmit, control, true, "Submit asynchronously. Poll status for task and evidence.",
@@ -111,7 +112,7 @@ func operationTable() []operation {
 		op(ports.OpList, read, false, "List authorized standalone tasks, parents and children.",
 			object{"repo": stringRule(1, 8192, ""), "parent_task_id": taskIDRule, "cursor": taskIDRule, "limit": page["limit"]}),
 		op(ports.OpStatus, read, false, "Read task execution, checks, reviewer, STOP and Git finalization facts.",
-			combine(child, object{"check_history": booleanRule}), "task_id"),
+			combine(child, object{"check_history": booleanRule, "result_key": keyRule}), "task_id"),
 		op(ports.OpDiff, read, false, "Read bounded task changes.", combine(child, object{"stat": booleanRule}), "task_id"),
 		op(ports.OpReviews, read, false, "Read paginated review history and cross-review responses.",
 			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
@@ -187,6 +188,9 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 	entries := operationSet(cluster)
 	out := make([]OperationDescription, 0, len(entries))
 	for _, entry := range entries {
+		if mcp && entry.op == ports.OpWorktreeFacts {
+			continue
+		}
 		props := operationProperties(entry, cluster)
 		var variants []object
 		if entry.op == ports.OpValidate || entry.op == ports.OpSubmit {
@@ -202,6 +206,9 @@ func Operations(cluster, mcp bool) ([]OperationDescription, error) {
 			if mcp {
 				props["repo"] = aliasRule
 			}
+		}
+		if mcp && entry.op == ports.OpStatus {
+			delete(props, "result_key")
 		}
 		shape := schema(props, entry.required...)
 		if variants != nil {

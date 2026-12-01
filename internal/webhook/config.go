@@ -37,6 +37,7 @@ type config struct {
 	Routes        map[string]routeConfig        `json:"routes,omitempty"`
 	ProjectGroups map[string]projectGroupConfig `json:"project_groups,omitempty"`
 	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
+	Conversation  *chatConfig                   `json:"conversation,omitempty"`
 }
 
 type feishuConfig struct {
@@ -67,6 +68,8 @@ type settings struct {
 	directRoutes map[string]route
 	groups       map[string]projectGroup
 	openGroup    projectGroup
+	chat         *chatSettings
+	chatSecrets  []string
 }
 
 type route struct {
@@ -178,8 +181,17 @@ func compileSettings(cfg config) (settings, error) {
 	adapter.openChats = cfg.Feishu.AllowUnlistedGroupChats
 	adapter.acceptGroupText = cfg.Feishu.AcceptGroupText
 	adapter.openPrivate = open != nil
+	chat, err := compileChat(cfg.Conversation, appSecret)
+	if err != nil {
+		return settings{}, err
+	}
+	var chatSecrets []string
+	if chat != nil {
+		chatSecrets = []string{token, key, verify, appSecret, chat.token}
+	}
 	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
-		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups, openGroup: open}, nil
+		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups, openGroup: open,
+		chat: chat, chatSecrets: chatSecrets}, nil
 }
 
 // routeFor applies the same current grants at admission and when handling a

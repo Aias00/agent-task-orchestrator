@@ -44,7 +44,11 @@ func (w *conversationWorker) stepReply(ctx context.Context) (bool, error) {
 	if err != nil || r.key == "" {
 		return false, err
 	}
-	if !w.cfg.allows(r.message, r.repo) {
+	allowed := w.cfg.allows(r.message, r.repo)
+	if r.chatScope != "" {
+		allowed = w.cfg.chatScope(r.message) == r.chatScope && (r.repo == "" || allowed)
+	}
+	if !allowed {
 		return true, w.store.finishReply(ctx, r, pending, "skipped", "")
 	}
 	if err := w.store.reserveReply(ctx, r); err != nil {

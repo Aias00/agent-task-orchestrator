@@ -36,7 +36,10 @@ func Serve(ctx context.Context, configPath string) error {
 	submitter := newSubmitter(cfg.endpoint, cfg.token)
 	defer submitter.client.CloseIdleConnections()
 	w := worker{db, func(ctx context.Context, j job) outcome {
-		if j.message.direct && !cfg.allows(j.message, j.repo) {
+		if j.natural && (cfg.chatScope(j.message) != j.chatScope || !cfg.allows(j.message, j.repo)) {
+			return outcome{state: rejected, code: "route_changed"}
+		}
+		if (j.message.direct || j.chatScope != "") && !cfg.allows(j.message, j.repo) {
 			return outcome{state: rejected, code: "route_changed"}
 		}
 		return submitter.submit(ctx, j)
@@ -52,6 +55,14 @@ func Serve(ctx context.Context, configPath string) error {
 	defer cancel()
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- w.run(run, messaging) }()
+	var chatDone chan error
+	if cfg.chat != nil {
+		model := newChatModel(cfg.chat)
+		defer model.client.CloseIdleConnections()
+		chat := chatWorker{store: db, cfg: cfg, ato: submitter, decide: model.decide, inspect: submitter.worktreeFacts, now: time.Now}
+		chatDone = make(chan error, 1)
+		go func() { chatDone <- chat.run(run) }()
+	}
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- srv.Serve(listener) }()
 
@@ -63,6 +74,11 @@ func Serve(ctx context.Context, configPath string) error {
 		workerStopped = true
 		if err != nil {
 			runErr = errors.New("webhook worker could not access durable state")
+		}
+	case err := <-chatDone:
+		chatDone = nil
+		if err != nil {
+			runErr = errors.New("webhook conversation worker could not access durable state")
 		}
 	case err := <-httpDone:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -78,6 +94,11 @@ func Serve(ctx context.Context, configPath string) error {
 	if !workerStopped {
 		if err := <-workerDone; err != nil && runErr == nil {
 			runErr = errors.New("webhook worker could not access durable state")
+		}
+	}
+	if chatDone != nil {
+		if err := <-chatDone; err != nil && runErr == nil {
+			runErr = errors.New("webhook conversation worker could not access durable state")
 		}
 	}
 	return runErr

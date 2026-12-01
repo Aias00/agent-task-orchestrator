@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -64,7 +65,11 @@ func (s submitter) request(ctx context.Context, method, suffix, key string, body
 }
 
 func (s submitter) submit(ctx context.Context, j job) outcome {
-	req, err := s.request(ctx, http.MethodPost, "", j.key, j.request)
+	key := j.key
+	if j.chatScope != "" {
+		key = chatResultKey(key)
+	}
+	req, err := s.request(ctx, http.MethodPost, "", key, j.request)
 	if err != nil {
 		return outcome{state: rejected, code: "invalid_destination"}
 	}
@@ -81,6 +86,10 @@ func (s submitter) submit(ctx context.Context, j job) outcome {
 		return retryOutcome("unreadable_receipt", "")
 	}
 	return receipt(resp.StatusCode, raw)
+}
+
+func chatResultKey(key string) string {
+	return contract.FeishuResultKeyPrefix + strings.TrimPrefix(key, webhookKeyPrefix)
 }
 
 func receipt(status int, raw []byte) outcome {

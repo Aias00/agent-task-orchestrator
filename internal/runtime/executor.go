@@ -57,6 +57,7 @@ type execution struct {
 	path                 string
 	started              time.Time
 	product              *ports.Product
+	finalSummary         string
 	stage                string
 	group                *ports.ProcessGroup
 	children             sync.Mutex
@@ -380,6 +381,9 @@ func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *p
 	}
 	outcome := ports.RunOutcome{Run: r.binding, ExpectedRevision: t.Revision, ExpectedInputs: r.inputs,
 		State: state, Reason: reason, NextStep: guidance, Stage: doc, Product: r.product, Notify: notice, Incident: r.incident(reason)}
+	if state == "completed" || (reason != nil && *reason == ports.ErrHostFinalizationPending) {
+		outcome.FinalSummary = r.finalSummary
+	}
 	if r.prep.Kind == ports.RunRecheck && state == "completed" {
 		tx, ok := r.engine.Runs.(ports.VerificationRecheckTx)
 		if !ok || outcome.Product == nil {
@@ -462,6 +466,7 @@ func (r *execution) drive(ctx context.Context) error {
 			return err
 		}
 		if !verificationOnly {
+			r.finalSummary = ""
 			if err = r.progress(ctx, "implement"); err != nil {
 				return err
 			}
@@ -497,6 +502,9 @@ func (r *execution) drive(ctx context.Context) error {
 				continue
 			case ports.WorkerCompleted:
 				failedExec = 0
+				if w.Reported && r.task.Origin.Kind == contract.FeishuTaskOrigin {
+					r.finalSummary = strings.TrimSpace(r.text(w.Summary, 4096))
+				}
 			default:
 				return invalid(ports.ErrExecutionUnknown)
 			}
