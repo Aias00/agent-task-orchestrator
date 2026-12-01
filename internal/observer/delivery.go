@@ -89,12 +89,12 @@ func (o *Observer) deliverFrom(ctx context.Context, box ports.Outbox, n ports.No
 		if witness == nil {
 			return o.dispose(read, box, *c, ports.NoticeCancelled, "PARENT_TASK_NOT_COMPLETED")
 		}
-	case ports.NoticeParentBlocked, ports.NoticeParentInput:
+	case ports.NoticeParentBlocked, ports.NoticeParentInput, ports.NoticeParentUnknown:
 		if parentAuthority {
 			if n.Origin.Kind != "codex" || n.Origin.SessionID == nil || *n.Origin.SessionID != *n.Target {
 				return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 			}
-		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" {
+		} else if o.d.Role != LocalAuthority || n.Origin.Kind != "child_task" || n.Kind == ports.NoticeParentUnknown {
 			return o.dispose(read, box, *c, ports.NoticeUnsupported, "INVALID_NOTICE_TARGET")
 		}
 		// The Store rechecks membership, origin and current exception inside Begin.

@@ -97,6 +97,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
+	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
@@ -113,12 +114,9 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return 0
 	case "scheduler":
 		if *parentNotices {
-			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
+			run := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
 			})
-			if err != nil {
-				return emit(opts, envelope.FromError(err))
-			}
 			release, err := cfg.Store.AcquireParentObserver(ctx)
 			if err != nil {
 				return emit(opts, envelope.FromError(err))

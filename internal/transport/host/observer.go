@@ -166,10 +166,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sender, err := queueSender(layout)
-	if err != nil {
-		return err
-	}
+	sender := codexNoticeSender{layout: layout}
 	// Keep the external launch/stop boundary serialized through the state
 	// publication, including removal before another Observer can publish.
 	publication, err := (platform.Locks{}).Acquire(ctx, filepath.Join(layout.StateRoot, "observer-publish.lock"), true)
@@ -180,7 +177,7 @@ func (s *Services) ServeObserver(ctx context.Context) error {
 	o, err := observer.New(observer.Dependencies{
 		Role: role, Lifetime: ctx, Locks: platform.Locks{},
 		LockPath: filepath.Join(layout.StateRoot, "observer.lock"), Process: process, Rows: s.Local,
-		Parents: parents, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.parentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
+		Parents: parents, Outbox: s.Local, ParentOutbox: parentOutbox, ParentPolicy: layout.ParentNotificationPolicy, History: s.Local, Watchdog: s.Local, Inspect: inspector, Diff: s.Queries.Git,
 		Activity: func(task ports.TaskID, run ports.RunID) *time.Time {
 			return runtime.ActivityAt(layout.RuntimeRoot, task, run)
 		},
@@ -239,7 +236,27 @@ func observerEnvironment() []string {
 	return env
 }
 
-func queueSender(layout Layout) (ports.NoticeSender, error) {
+// Resolve the Codex queue at the delivery boundary so an outage before Begin
+// can recover without restarting the Observer or blocking parent scheduling.
+type codexNoticeSender struct{ layout Layout }
+
+func (s codexNoticeSender) VerifyTarget(ctx context.Context, target string) (bool, error) {
+	queue, err := queueSender(s.layout)
+	if err != nil || queue == nil {
+		return false, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	return queue.VerifyTarget(ctx, target)
+}
+
+func (s codexNoticeSender) Send(ctx context.Context, attempt ports.NoticeAttempt) (*ports.QueueReceipt, error) {
+	queue, err := queueSender(s.layout)
+	if err != nil || queue == nil {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	return queue.Send(ctx, attempt)
+}
+
+func queueSender(layout Layout) (*observer.QueueSender, error) {
 	cfg, err := readSettings(layout)
 	if err != nil {
 		return nil, err
@@ -274,7 +291,7 @@ func queueBinary(configured string) (string, error) {
 	return (provider.Adapter{}).ResolveExecutable(ports.ProviderCodex), nil
 }
 
-func (l Layout) parentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {
+func (l Layout) ParentNotificationPolicy(_ context.Context, repo ports.Repository) (ports.NotificationPolicy, error) {
 	cfg, err := readSettings(l)
 	policy := ports.NotificationPolicy{Enabled: cfg.Notifications == nil || *cfg.Notifications}
 	if cfg.muted(repo.Root) {
@@ -285,15 +302,8 @@ func (l Layout) parentNotificationPolicy(_ context.Context, repo ports.Repositor
 
 // ClusterParentObserver attaches delivery to the designated controller host.
 // The authority commits and fences attempts even if the controller exits.
-func (l Layout) ClusterParentObserver(store record.ParentNoticeStore, fault func(ports.ErrorCode)) (func(context.Context), error) {
-	sender, err := queueSender(l)
-	if err != nil {
-		return nil, err
-	}
-	if sender == nil {
-		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
-	}
+func (l Layout) ClusterParentObserver(store record.ParentNoticeStore, fault func(ports.ErrorCode)) func(context.Context) {
 	return func(ctx context.Context) {
-		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, sender, l.parentNotificationPolicy, fault)
-	}, nil
+		observer.RunParentOutbox(ctx, record.ParentOutbox{Store: store}, codexNoticeSender{layout: l}, l.ParentNotificationPolicy, fault)
+	}
 }

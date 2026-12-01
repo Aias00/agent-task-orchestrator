@@ -34,7 +34,8 @@ func (a LocalTrust) Authorize(ctx context.Context, r ports.AuthorityRequest) (po
 	}
 	remote := c.Origin != ports.OriginCLI
 	p, ok := auth.PrincipalFromContext(ctx)
-	if remote && (!ok || p.Name != c.Principal || p.Authority != c.Authority || !p.HasScope(r.Operation)) {
+	if remote && (!ok || p.Name != c.Principal || p.Authority != c.Authority || !p.HasScope(r.Operation) ||
+		auth.NetworkCaller(p, c.Origin, c.Authority).DSHSession != c.DSHSession) {
 		return out, contract.Error(ports.ErrForbidden, nil)
 	}
 	out.Principal, out.Scope = c.Principal, meta.Scope

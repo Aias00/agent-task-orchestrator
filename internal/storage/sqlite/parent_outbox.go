@@ -62,3 +62,17 @@ func (s *Parents) ParentNoticeHistory(ctx context.Context, id ports.TaskID) (row
 	})
 	return
 }
+
+func (s *Parents) ReadParentNoticeInbox(ctx context.Context, id ports.TaskID, c ports.Caller) (rows []ports.ParentExceptionNotice, err error) {
+	if c.Authority != ports.LocalAuthority || c.Origin != ports.OriginMCP || !c.DSHSession.Valid() {
+		return nil, nil
+	}
+	err = s.read(ctx, func(tx *sql.Tx) error {
+		p, err := s.parent(ctx, tx, id)
+		if err == nil && !p.Mirror && p.Backend == "local" {
+			rows = p.ReadNoticeInbox(c)
+		}
+		return err
+	})
+	return
+}

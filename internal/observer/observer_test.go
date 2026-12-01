@@ -377,3 +377,58 @@ func TestAuthorityParentNoticeRoutesWithoutMemberAndUnknownIsNeverRetried(t *tes
 		t.Fatalf("unbound origin sends=%d state=%s", sends, box.row.State)
 	}
 }
+
+func TestAuthorityCodexQueueRecoversFromPreflightOutage(t *testing.T) {
+	ctx := t.Context()
+	target := session
+	box := &memoryOutbox{row: ports.Notification{ID: "notice-queue", TaskID: "parent", Kind: ports.NoticeParentUnknown,
+		Target: &target, Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &target}, State: ports.NoticePending}}
+	ready, reachable, sends := false, true, 0
+	queue, err := NewQueueSender(QueueConfig{Binary: "/fixture/codex", CodexHome: "/fixture/codex-home", Directory: "/fixture",
+		VerifySession: func(_ context.Context, home, id string) (bool, error) {
+			if home != "/fixture/codex-home" || id != target {
+				t.Fatalf("verification addressed a different session: %s %s", home, id)
+			}
+			if !ready {
+				return false, errors.New("synthetic index outage")
+			}
+			return reachable, nil
+		}, Exec: execFunc(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+			sends++
+			if box.row.State != ports.NoticeUnknown || !slices.Equal(req.Argv[1:4], []string{"queue", "--thread", target}) {
+				t.Fatalf("unexpected handoff: %v, state %s", req.Argv, box.row.State)
+			}
+			zero := 0
+			return ports.ProcessResult{ExitCode: &zero, Stdout: []byte("Queued message " + message + " for thread " + session)}, nil
+		})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Dependencies{ParentOutbox: box, Sender: queue,
+		ParentPolicy: func(context.Context, ports.Repository) (ports.NotificationPolicy, error) {
+			return ports.NotificationPolicy{Enabled: true}, nil
+		}}
+	s := Schedule{ReadTimeout: time.Second, SendTimeout: time.Second}
+	o := &Observer{d: d, s: s, report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)}}
+	o.dispatchOutbox(ctx, box, true)
+	if box.row.State != ports.NoticePending || !slices.Equal(box.chain, []string{"claim", "dispose"}) || sends != 0 {
+		t.Fatalf("index outage made an attempt: %s %v %d", box.row.State, box.chain, sends)
+	}
+	ready = true
+	o = &Observer{d: d, s: s, report: ports.ObserverReport{Counts: make(map[ports.NoticeState]int64)}}
+	o.dispatchOutbox(ctx, box, true)
+	o.dispatchOutbox(ctx, box, true)
+	if box.row.State != ports.NoticeSent || sends != 1 {
+		t.Fatalf("recovered queue state=%s sends=%d", box.row.State, sends)
+	}
+	box.row.State, reachable = ports.NoticePending, false
+	o.dispatchOutbox(ctx, box, true)
+	if box.row.State != ports.NoticeUnsupported || sends != 1 {
+		t.Fatalf("unroutable target state=%s sends=%d", box.row.State, sends)
+	}
+	box.row.State, box.row.Origin.Kind, reachable = ports.NoticePending, "dsh", true
+	o.dispatchOutbox(ctx, box, true)
+	if box.row.State != ports.NoticeUnsupported || sends != 1 {
+		t.Fatalf("DSH origin reached the Codex route: state=%s sends=%d", box.row.State, sends)
+	}
+}

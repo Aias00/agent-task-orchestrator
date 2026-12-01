@@ -12,6 +12,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/application"
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/gitops"
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
@@ -226,6 +227,10 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				p.Task.Repository = q.publicRepository(ctx, c, p.Task.Repository)
 				view := ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p,
 					Execution: ports.ExecutionView{Policy: ports.ObserverOnly, Source: "local_parent"}}
+				view.ParentExceptionInbox, err = parent.ReadExceptionInbox(ctx, q.Parent.Service.Authority, c, p.Task.ID, q.Layout.ParentNotificationPolicy)
+				if err != nil {
+					return ports.StatusView{}, err
+				}
 				if history, ok := q.Parent.Service.Authority.(record.ParentNoticeHistory); ok {
 					notices, err := history.ParentNoticeHistory(ctx, p.Task.ID)
 					if err != nil {

@@ -65,12 +65,9 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	if err != nil {
 		return empty, err
 	}
-	origin := ports.SubmissionOrigin{Kind: string(c.Origin)}
-	if a.Origin != nil {
-		origin, err = a.Origin(ctx, c)
-		if err != nil {
-			return empty, err
-		}
+	origin, err := parent.SubmissionOrigin(ctx, c, a.Origin)
+	if err != nil {
+		return empty, err
 	}
 	return a.Service.Submit(ctx, ports.ParentAdmission{Definition: definition, Request: *intent, Origin: origin})
 }

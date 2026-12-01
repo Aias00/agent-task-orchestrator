@@ -18,9 +18,21 @@ type configFile struct {
 }
 
 type configPrincipal struct {
-	TokenEnv     string   `json:"token_env"`
-	Scopes       []string `json:"scopes"`
-	Repositories []string `json:"repositories"`
+	TokenEnv     string             `json:"token_env"`
+	Scopes       []string           `json:"scopes"`
+	Repositories []string           `json:"repositories"`
+	DSHSession   ports.DSHSessionID `json:"dsh_session_id"`
+}
+
+func registerDSHSession(p *auth.Principal, id ports.DSHSessionID, seen map[ports.DSHSessionID]bool) bool {
+	if id == "" {
+		return true
+	}
+	if !id.Valid() || seen[id] || !p.Scopes[ports.ScopeRead] || !p.Scopes[ports.ScopeControl] {
+		return false
+	}
+	seen[id], p.DSHSession = true, id
+	return true
 }
 
 func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
@@ -51,6 +63,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 		cfg.Repositories[repo.Alias] = repo
 	}
 	tokens := map[string]bool{}
+	dshSessions := map[ports.DSHSessionID]bool{}
 	for name, entry := range file.Principals {
 		token := configuredSecret(entry.TokenEnv, serverSecretName)
 		if !contract.ValidAlias(name) || token == "" || tokens[token] || len(entry.Scopes) == 0 || len(entry.Repositories) == 0 {
@@ -68,7 +81,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 				return auth.Config{}, bad
 			}
 		}
-		if p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] {
+		if p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] || !registerDSHSession(&p, entry.DSHSession, dshSessions) {
 			return auth.Config{}, bad
 		}
 		for _, name := range entry.Repositories {

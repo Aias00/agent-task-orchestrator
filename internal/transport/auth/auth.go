@@ -14,11 +14,12 @@ import (
 
 // Principal carries configured credentials and grants for one actor.
 type Principal struct {
-	Name      ports.PrincipalID
-	Token     string
-	Scopes    map[ports.Scope]bool
-	Repos     map[ports.RepoAlias]bool
-	Authority ports.Authority
+	Name       ports.PrincipalID
+	Token      string
+	Scopes     map[ports.Scope]bool
+	Repos      map[ports.RepoAlias]bool
+	Authority  ports.Authority
+	DSHSession ports.DSHSessionID
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.
@@ -48,7 +49,11 @@ func LocalCaller() ports.Caller {
 
 // NetworkCaller builds a caller from an authenticated principal and origin.
 func NetworkCaller(p Principal, origin ports.Origin, authority ports.Authority) ports.Caller {
-	return ports.Caller{Principal: p.Name, Origin: origin, Authority: authority}
+	c := ports.Caller{Principal: p.Name, Origin: origin, Authority: authority}
+	if origin == ports.OriginMCP && p.DSHSession.Valid() && p.Scopes[ports.ScopeRead] && p.Scopes[ports.ScopeControl] {
+		c.DSHSession = p.DSHSession
+	}
+	return c
 }
 
 // AuthenticateBearer resolves a principal from an Authorization header value.
