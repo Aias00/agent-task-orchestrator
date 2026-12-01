@@ -91,6 +91,9 @@ class MaterialServiceTests(ServerFixture, unittest.TestCase):
                          "STALE_REQUEST")
         self.assertTrue(self.call("receipt_ack", {**ack, "request_id": "ack-valid"})["ok"])
         self.assertFalse(self.call("receipts", args)["data"]["receipts"])
+        self.assertEqual(self.call("receipts", args)["data"]["acknowledged_cursor"], event["cursor"])
+        alternate = {**ack, "request_id": "ack-valid", "consumer": "another"}
+        self.assertEqual(self.call("receipt_ack", alternate)["error"]["code"], "IDEMPOTENCY_CONFLICT")
         self.assertEqual(self.call("receipts", {**args, "consumer": "another"})["data"]["receipts"][0]["delivery"],
                          "pending")
         self.assertEqual(store.get(parent_id)["state"]["nodes"]["a"]["state"], "blocked")
