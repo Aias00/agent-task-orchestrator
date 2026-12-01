@@ -41,13 +41,13 @@ func configureAdmission(t *testing.T, f *localFixture) (contract.Codec, ports.JS
 	must(t, os.MkdirAll(string(f.repo.Key), 0700))
 	base := "0000000000000000000000000000000000000001"
 	codec := contract.Codec{ATOHome: os.Getenv("ATO_HOME"), Exec: fixtureExec(func(_ context.Context, r ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-		if r.Directory != f.repo.Root || r.Role != ports.ProcessProbe {
+		if r.Directory != "/" || !slices.Contains(r.Argv, "--git-dir="+filepath.Join(f.repo.Root, ".git")) || r.Role != ports.ProcessProbe {
 			t.Fatalf("unexpected Git probe: %+v", r)
 		}
 		var out string
 		switch {
-		case slices.Contains(r.Argv, "--show-toplevel"):
-			out = f.repo.Root + "\n" + string(f.repo.Key) + "\n"
+		case slices.Contains(r.Argv, "--is-bare-repository"):
+			out = "false\n" + string(f.repo.Key) + "\n"
 		case slices.Contains(r.Argv, "worktree"):
 			out = "worktree " + f.repo.Root + "\x00\x00"
 		case slices.Contains(r.Argv, base+"^{commit}"):
