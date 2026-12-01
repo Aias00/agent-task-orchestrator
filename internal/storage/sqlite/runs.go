@@ -578,8 +578,9 @@ func (s *Local) ResolveDispatch(ctx context.Context, i ports.DispatchIntent, sta
 			return record.Error(ports.ErrBindingChanged)
 		}
 		b, e := record.Decode[struct {
-			Attempt ports.Attempt `json:"attempt"`
-			Prompt  ports.SHA256  `json:"prompt_sha256"`
+			Attempt  ports.Attempt  `json:"attempt"`
+			Prompt   ports.SHA256   `json:"prompt_sha256"`
+			Revision ports.Revision `json:"revision"`
 		}](detail)
 		if e != nil {
 			return e
@@ -591,6 +592,12 @@ func (s *Local) ResolveDispatch(ctx context.Context, i ports.DispatchIntent, sta
 			return nil
 		}
 		_, e = s.event(ctx, tx, i.Run.Task.ID, &i.Run.RunID, "worker_dispatch_resolved", map[string]any{"dispatch_id": i.Ref.ID, "state": state, "reason": reason})
+		if e != nil || state != ports.EffectApplied || b.Revision <= 0 {
+			return e
+		}
+		_, e = s.event(ctx, tx, i.Run.Task.ID, &i.Run.RunID, "worker_input_provided", map[string]any{
+			"version": 1, "revision": b.Revision, "attempt": b.Attempt, "generation": i.Run.Task.Generation, "dispatch_id": i.Ref.ID,
+		})
 		return e
 	})
 }
@@ -681,6 +688,7 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if o.Product != nil && (!json.Valid(o.Product.Document) || (o.Product.Run.RunID != "" && o.Product.Run.RunID != o.Run.RunID) || o.Product.Base != t.Spec.Base) {
 		return r, record.Error(ports.ErrInvalidEvidence)
 	}
+	verifiedCoverage := o.State == "completed"
 	if o.State == "completed" {
 		if o.Product == nil || (recheck == nil && (hostGitEnabled(t.Spec.Document) || r.Kind == ports.RunRecheck && r.Preparation != nil)) {
 			return r, record.Error(ports.ErrInvalidEvidence)
@@ -804,8 +812,18 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=? WHERE id=? AND phase='running'`, o.State, o.Reason, now, o.Run.RunID); e != nil {
 		return r, e
 	}
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "run_settled", map[string]any{"outcome": o.State}); e != nil {
 		return r, e
+=======
+	if p := o.Product; verifiedCoverage && p != nil && p.Run.RunID == o.Run.RunID &&
+		p.InputRevision != nil && *p.InputRevision > 0 {
+		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "task_input_covered", map[string]any{
+			"version": 1, "revision": *p.InputRevision, "product_id": p.ID, "generation": o.Run.Task.Generation,
+		}); e != nil {
+			return r, e
+		}
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 	if o.Incident != nil {
 		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "runtime_incident", o.Incident); e != nil {

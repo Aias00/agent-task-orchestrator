@@ -19,6 +19,7 @@ type configFile struct {
 
 type configPrincipal struct {
 	TokenEnv     string   `json:"token_env"`
+	Personal     bool     `json:"personal,omitempty"`
 	Scopes       []string `json:"scopes"`
 	Repositories []string `json:"repositories"`
 }
@@ -57,7 +58,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 			return auth.Config{}, bad
 		}
 		tokens[token] = true
-		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Authority: ports.LocalAuthority,
+		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Personal: entry.Personal, Authority: ports.LocalAuthority,
 			Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
 		for _, name := range entry.Scopes {
 			scope := ports.Scope(name)
@@ -68,7 +69,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 				return auth.Config{}, bad
 			}
 		}
-		if p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] {
+		if p.Personal && !p.Scopes[ports.ScopeRead] || !p.Personal && p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] {
 			return auth.Config{}, bad
 		}
 		for _, name := range entry.Repositories {

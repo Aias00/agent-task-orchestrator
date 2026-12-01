@@ -41,6 +41,7 @@ type admission struct {
 
 const webhookKeyPrefix = "webhook-v1:"
 
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 func (m message) key() (string, error) {
 	identity, err := contract.Digest([]string{"ato-webhook-v1", m.provider, m.tenant, m.app, m.id})
 	return webhookKeyPrefix + string(identity), err
@@ -52,6 +53,19 @@ func (r route) freeze(m message) (admission, error) {
 		return admission{}, err
 	}
 	a := admission{key: key, message: m, repo: r.repo}
+=======
+func (r route) freeze(m message) (admission, error) {
+	key := []string{"ato-webhook-v1", m.provider, m.tenant, m.app, m.id}
+	if m.provider == "telegram" {
+		// Telegram message IDs are only unique within a chat.
+		key = append(key, m.chat)
+	}
+	identity, err := contract.InboundKey(webhookKeyPrefix, key...)
+	if err != nil {
+		return admission{}, err
+	}
+	a := admission{key: string(identity), message: m, repo: r.repo}
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	if m.kind != "" {
 		fingerprint, err := contract.Digest([]any{m.chat, m.sender, m.kind, m.parent, m.root, m.target, m.material, m.direct})
 		a.fingerprint, a.request = string(fingerprint), []byte(m.material)
@@ -77,28 +91,53 @@ func (r route) freeze(m message) (admission, error) {
 	if err != nil {
 		return admission{}, err
 	}
-	body, err := contract.Encode(map[string]any{"repo": r.repo, "spec": spec})
+	request := map[string]any{"repo": r.repo, "spec": spec}
+	if r.node != "" {
+		request["node"] = r.node
+	}
+	body, err := contract.Encode(request)
 	a.fingerprint, a.request = string(fingerprint), body
 	return a, err
 }
 
 type ingress struct {
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	adapters  map[string]adapter
 	cfg       settings
 	store     *store
 	slots     chan struct{}
 	messaging bool
+=======
+	adapters map[string]adapter
+	cfg      settings
+	store    *store
+	slots    chan struct{}
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }
 
 func newIngress(db *store, cfg settings) *ingress {
 	cfg.feishu.groupUsers = cfg.groups
 	cfg.feishu.messaging = cfg.feishuSecret != ""
+	adapters := map[string]adapter{}
+	if cfg.feishu.app != "" {
+		adapters[feishuPath] = cfg.feishu
+	}
+	if cfg.telegram != nil {
+		adapters[telegramPath] = cfg.telegram.telegramAdapter
+	}
 	return &ingress{
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 		adapters:  map[string]adapter{feishuPath: cfg.feishu},
 		cfg:       cfg,
 		store:     db,
 		slots:     make(chan struct{}, 32),
 		messaging: cfg.feishu.messaging,
+=======
+		adapters: adapters,
+		cfg:      cfg,
+		store:    db,
+		slots:    make(chan struct{}, 32),
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 }
 
@@ -147,6 +186,7 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m := event.message; m != nil {
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 		var err error
 		if group := h.cfg.groupFor(*m); group != nil {
 			err = h.store.admitGroup(ctx, *m, group, time.Now())
@@ -156,6 +196,15 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			job.notify = h.messaging && m.kind == ""
 			if err == nil {
 				err = h.store.admit(ctx, job, time.Now())
+=======
+		route, ok := h.cfg.messageRoute(*m)
+		if ok && route.senders[m.sender] {
+			job, err := route.freeze(*m)
+			job.notify = (m.provider == "telegram" || h.cfg.feishu.messaging) && m.kind == ""
+			if err != nil || h.store.admit(ctx, job, time.Now()) != nil {
+				http.Error(w, "admission unavailable", http.StatusServiceUnavailable)
+				return
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 			}
 		}
 		if err != nil {

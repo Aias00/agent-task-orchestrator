@@ -185,3 +185,21 @@ func TestCanonicalProductJSONPreservesPythonCharacters(t *testing.T) {
 		t.Fatalf("canonical %q want %q, error %v", raw, want, err)
 	}
 }
+
+func TestIssueWorkbenchGitAttachmentReadsFrozenCommit(t *testing.T) {
+	t.Setenv("ATO_HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	_, _, spec := syntheticRepository(t, false)
+	if err := os.WriteFile(filepath.Join(spec.Repo.Root, "hello.txt"), []byte("private checkout modification"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ref := ports.GitAttachment{Repository: spec.Repo.Alias, Commit: spec.Base, Path: "hello.txt"}
+	got, err := ReadGitAttachment(t.Context(), spec.Repo, ref)
+	if err != nil || got != "base\n" {
+		t.Fatalf("commit attachment = %q, %v", got, err)
+	}
+	ref.Path = "../hello.txt"
+	if _, err := ReadGitAttachment(t.Context(), spec.Repo, ref); err == nil {
+		t.Fatal("accepted a path outside the commit")
+	}
+}

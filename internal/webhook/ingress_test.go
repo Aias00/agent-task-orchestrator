@@ -27,7 +27,7 @@ const fixtureBearer = "local-webhook-fixture-token"
 
 func fixtureRoute(t *testing.T, spec string) route {
 	t.Helper()
-	r, err := compileRoute(routeConfig{[]string{"ou_sender"}, "demo", json.RawMessage(spec)})
+	r, err := compileRoute(routeConfig{SenderOpenIDs: []string{"ou_sender"}, Repo: "demo", Spec: json.RawMessage(spec)})
 	if err != nil {
 		t.Fatal(err)
 	}

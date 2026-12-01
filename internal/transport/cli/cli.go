@@ -51,6 +51,8 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return runServe(ctx, opts, argv[1:])
 	case "mcp":
 		return runMCP(ctx, opts, argv[1:])
+	case "automation":
+		return runAutomation(ctx, opts, argv[1:])
 	case "cluster":
 		return runCluster(ctx, opts, argv[1:])
 	case "node":
@@ -59,7 +61,7 @@ func Run(ctx context.Context, opts Options, argv []string) int {
 		return traceFlags(ctx, opts, argv[1:])
 	case "run":
 		return localSpec(ctx, opts, argv[1:], true)
-	case "list", "status", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
+	case "list", "status", "task-surface", "stop", "resume", "inbox", "answer", "accept", "resolve", "recover", "input-add", "input-list", "receipts", "receipt-ack":
 		return runTaskCommand(ctx, opts, argv)
 	case "project":
 		return runProject(ctx, opts, argv[1:])
@@ -91,7 +93,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var text, consumer, receipt, parentID string
 	var timeout int64
 	var generation int64
-	var foreground, checkHistory bool
+	var foreground, checkHistory, details bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -121,6 +123,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.Int64Var(&generation, "generation", -1, "")
 	fs.BoolVar(&foreground, "foreground", false, "")
 	fs.BoolVar(&checkHistory, "check-history", false, "")
+	fs.BoolVar(&details, "details", false, "show questions and input receipts")
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
 	} else {
@@ -176,6 +179,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if listCursor != "" {
 		args["cursor"] = listCursor
 	}
+	if details {
+		args["details"] = true
+	}
 	if checkHistory {
 		args["check_history"] = true
 	}
@@ -208,7 +214,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 
 func mapCommand(name string) ports.Operation {
 	switch name {
-	case "input-add", "input-list", "receipt-ack":
+	case "input-add", "input-list", "receipt-ack", "task-surface":
 		return ports.Operation(strings.ReplaceAll(name, "-", "_"))
 	case "run":
 		return ports.OpSubmit
@@ -240,6 +246,14 @@ func runProject(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	switch argv[0] {
+	case "migrate":
+		return migrateWorkbench(ctx, opts, argv[1:])
+	case "call":
+		return callWorkbench(ctx, opts, argv[1:])
+	case "resources":
+		return runProjectResources(ctx, opts, argv[1:])
+	case "collaborate":
+		return runCollaboration(ctx, opts, auth.LocalCaller(), argv[1:])
 	case "validate":
 		return localSpec(ctx, opts, argv[1:], false)
 	case "recheck", "cleanup":
@@ -367,11 +381,12 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var host, port, uds, configPath string
+	var host, port, uds, configPath, automationPath string
 	fs.StringVar(&host, "host", "127.0.0.1", "")
 	fs.StringVar(&port, "port", "8787", "")
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
+	fs.StringVar(&automationPath, "automation-config", "", "")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
@@ -382,22 +397,35 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	_, err = wireLocalAutomation(ctx, opts, automationPath, cfg)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	if opts.Gateway.Backend.Automation {
+		defer automationWorker(ctx, opts, opts.Gateway)()
+	}
+	if err := openProjectResourceListener(ctx, opts); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
 	svc := &http.Service{
 		Config:  cfg,
 		Gateway: opts.Gateway,
-		Ops:     catalog.LocalOperations,
+		Ops:     catalog.Operations(opts.Gateway.Backend.Automation),
 		MCPPath: "/mcp",
 	}
 	handler := svc.NewHandler()
+	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
+	defer stopProjects()
 	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
 }
 
 func runMCP(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var configPath string
+	var configPath, automationPath string
 	var stdio bool
 	fs.StringVar(&configPath, "config", "", "")
+	fs.StringVar(&automationPath, "automation-config", "", "")
 	fs.BoolVar(&stdio, "stdio", false, "")
 	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -412,10 +440,18 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
+	_, err = wireLocalAutomation(ctx, opts, automationPath, cfg)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	if opts.Gateway.Backend.Automation {
+		defer automationWorker(ctx, opts, opts.Gateway)()
+	}
 	principal, ok := cfg.Principals[cfg.StdioPrincipal]
 	if !ok {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
+	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)()
 	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
@@ -440,5 +476,9 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|trace|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+=======
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|task-surface|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|automation|guest-test> [options]")
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }

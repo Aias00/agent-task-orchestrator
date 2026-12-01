@@ -29,9 +29,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action := argv[0]
+	if action == "collaborate" {
+		return runClusterCollaboration(ctx, opts, argv[1:])
+	}
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
+	automationPath := fs.String("automation-config", "", "")
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -41,6 +45,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	parentNotices := fs.Bool("parent-notifications", false, "deliver parent exceptions from this controller host")
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
+	jsonArgs := fs.String("args", "{}", "collaboration arguments as JSON or @file")
 	expected := fs.String("expected-policy-sha256", "", "")
 	var full, internal bool
 	var ingressID, source string
@@ -51,7 +56,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.StringVar(&source, "source", "", "")
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
-	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
+	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -59,11 +64,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	args := map[string]any{}
 	for _, name := range []string{"repo", "spec", "node", "task_id", "child_task_id", "parent_task_id", "cursor", "limit",
 		"request_id", "run_id", "recovery_token", "evidence_sha256", "question_id", "answer", "consumer", "receipt_id", "mode", "text",
-		"product_id", "generation", "input_sha256", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
+		"product_id", "generation", "input_sha256", "evidence", "commit", "group_id", "review_id", "member_id", "section", "review_section", "artifact_id", "offset"} {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
-	for _, name := range []string{"check_history", "stat"} {
+	for _, name := range []string{"check_history", "stat", "details"} {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
@@ -77,6 +82,19 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer cfg.Store.Pool.Close()
+	if action == "project-migrate" {
+		if !*confirm {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		if err := cfg.Store.MigrateProjects(ctx); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		repo, err := cfg.Store.OpenProjects(ctx, false)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		return emitValue(opts, map[string]int{"schema_version": ports.ProjectSchemaVersion}, host.EnrollProjects(ctx, repo, cfg.Auth))
+	}
 	switch action {
 	case "init":
 		report, err := cfg.Store.Initialize(ctx)
@@ -103,25 +121,49 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	service.ProtectedValues = cfg.Secrets
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Ingress = cfg.Store
+=======
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
+		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
+	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	gw.Backend.Projects = projects
+	if *automationPath != "" && (action == "serve" || action == "mcp") {
+		automation, err := loadAutomation(*automationPath)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if _, err := automation.wire(gw, cfg.Auth); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer automationWorker(ctx, opts, gw)()
+	}
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.LocalOperations, MCPPath: "/mcp"}).NewHandler()
+		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.Operations(gw.Backend.Automation), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
+		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
 	case "scheduler":
+		stopProjects := startProjectDispatch(ctx, opts, projects)
+		defer stopProjects()
 		if *parentNotices {
 			run, err := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
@@ -154,6 +196,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	if principal.Name == "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 	}
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
 	ctx = auth.WithPrincipal(ctx, principal)
 	if action == "trace" && (full || ingressID != "" || source != "" || internal || args["run_id"] != nil) {
@@ -184,6 +227,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
 		return emit(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res))
+=======
+	if _, enabled := catalog.WorkbenchFields[op]; enabled {
+		args, err = workbenchJSON(*jsonArgs)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 	if path, ok := args["spec"].(string); ok {
 		info, err := os.Stat(path)

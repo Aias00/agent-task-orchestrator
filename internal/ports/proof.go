@@ -62,6 +62,15 @@ type InputSnapshot struct {
 	Ref      *EventRef
 }
 
+// InputCoverage is the retained product's coverage, bound to its producing run.
+type InputCoverage struct {
+	Product    ProductID   `json:"product_id"`
+	Run        RunID       `json:"run_id"`
+	Generation *Generation `json:"generation"`
+	Revision   Revision    `json:"revision"`
+	At         *time.Time  `json:"recorded_at"`
+}
+
 type InputProgress struct {
 	Stored    Revision
 	Selected  *Revision

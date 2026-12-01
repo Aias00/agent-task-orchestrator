@@ -301,14 +301,23 @@ type job struct {
 	state     string
 	attempts  int
 	ambiguous bool
+	source    message
+	repo      string
 }
 
 func (s *store) due(ctx context.Context, now time.Time) (job, error) {
 	var j job
 	err := s.db.QueryRowContext(ctx, `
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 SELECT key,request,state,attempts,ambiguous,provider,tenant,app,chat_id,sender_id,direct,repo FROM jobs
 WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
 ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous, &j.message.provider, &j.message.tenant, &j.message.app, &j.message.chat, &j.message.sender, &j.message.direct, &j.repo)
+=======
+SELECT key,request,state,attempts,ambiguous,provider,tenant,app,message_id,chat_id,sender_id,repo FROM jobs
+WHERE kind='' AND state IN ('pending','retry','in_flight') AND (state='in_flight' OR next_at<=?)
+ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&j.key, &j.request, &j.state, &j.attempts, &j.ambiguous,
+		&j.source.provider, &j.source.tenant, &j.source.app, &j.source.id, &j.source.chat, &j.source.sender, &j.repo)
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	if errors.Is(err, sql.ErrNoRows) {
 		return job{}, nil
 	}

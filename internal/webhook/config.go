@@ -29,6 +29,7 @@ const (
 )
 
 type config struct {
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	Listen        string                        `json:"listen"`
 	StateDir      string                        `json:"state_dir"`
 	ATOURL        string                        `json:"ato_url"`
@@ -37,6 +38,16 @@ type config struct {
 	Routes        map[string]routeConfig        `json:"routes,omitempty"`
 	ProjectGroups map[string]projectGroupConfig `json:"project_groups,omitempty"`
 	DirectRoutes  []routeConfig                 `json:"direct_routes,omitempty"`
+=======
+	Listen      string                 `json:"listen"`
+	StateDir    string                 `json:"state_dir"`
+	ATOURL      string                 `json:"ato_url"`
+	TaskWebURL  string                 `json:"task_web_url,omitempty"`
+	ATOTokenEnv string                 `json:"ato_token_env"`
+	Feishu      feishuConfig           `json:"feishu"`
+	Routes      map[string]routeConfig `json:"routes"`
+	Telegram    *telegramConfig        `json:"telegram,omitempty"`
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }
 
 type feishuConfig struct {
@@ -52,7 +63,9 @@ type feishuConfig struct {
 
 type routeConfig struct {
 	SenderOpenIDs []string        `json:"sender_open_ids"`
+	TaskIDs       []string        `json:"task_ids,omitempty"`
 	Repo          string          `json:"repo"`
+	Node          string          `json:"node,omitempty"`
 	Spec          json.RawMessage `json:"spec"`
 }
 
@@ -60,18 +73,25 @@ type settings struct {
 	listen       string
 	stateDir     string
 	endpoint     string
+	taskWebURL   string
 	token        string
 	feishu       feishuAdapter
 	feishuSecret string
 	routes       map[string]route
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	directRoutes map[string]route
 	groups       map[string]projectGroup
 	openGroup    projectGroup
+=======
+	telegram     *telegramSettings
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }
 
 type route struct {
 	senders   map[string]bool
+	taskIDs   map[string]bool
 	repo      string
+	node      string
 	spec      map[string]json.RawMessage
 	worker    map[string]json.RawMessage
 	objective string
@@ -114,13 +134,37 @@ func compileSettings(cfg config) (settings, error) {
 	if err != nil {
 		return settings{}, err
 	}
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	if (cfg.Feishu.TenantKey != "" && !contract.ValidToken(cfg.Feishu.TenantKey)) || !feishuID(cfg.Feishu.AppID, "cli_") ||
 		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
 		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
+=======
+	var webOrigin string
+	if cfg.TaskWebURL != "" {
+		web, err := atoEndpoint(cfg.TaskWebURL)
+		if err != nil {
+			return settings{}, errors.New("task_web_url must be an HTTPS origin or a loopback HTTP origin")
+		}
+		webOrigin = strings.TrimSuffix(web, submitPath)
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 	token, err := secret(cfg.ATOTokenEnv, "ato_token_env")
 	if err != nil || strings.ContainsAny(token, " \t") {
 		return settings{}, errors.New("ato_token_env must name a bearer credential without whitespace")
+	}
+	out := settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token, taskWebURL: webOrigin}
+	if cfg.Telegram != nil {
+		out.telegram, err = compileTelegram(*cfg.Telegram)
+		if err != nil {
+			return settings{}, err
+		}
+	}
+	if cfg.Feishu == (feishuConfig{}) && len(cfg.Routes) == 0 && out.telegram != nil {
+		return out, nil
+	}
+	if !contract.ValidToken(cfg.Feishu.TenantKey) || !feishuID(cfg.Feishu.AppID, "cli_") ||
+		!feishuID(cfg.Feishu.BotOpenID, "ou_") {
+		return settings{}, errors.New("invalid Feishu tenant_key, app_id or bot_open_id")
 	}
 	key, err := secret(cfg.Feishu.EncryptKeyEnv, "encrypt_key_env")
 	if err != nil {
@@ -151,6 +195,7 @@ func compileSettings(cfg config) (settings, error) {
 		}
 		routes[chat] = r
 	}
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	directRoutes := make(map[string]route)
 	for i, item := range cfg.DirectRoutes {
 		r, err := compileRoute(item)
@@ -196,18 +241,44 @@ func (cfg settings) routeFor(m message) (route, bool) {
 		return r, ok
 	}
 	return route{}, false
+=======
+	out.feishu = newFeishu(cfg.Feishu.TenantKey, cfg.Feishu.AppID, cfg.Feishu.BotOpenID, key, verify)
+	out.feishuSecret, out.routes = appSecret, routes
+	return out, nil
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }
 
 func (cfg settings) allows(m message, repo string) bool {
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	if g := cfg.groupFor(m); g != nil {
 		_, allowed := g[repo]
 		return repo == "" || allowed
 	}
 	r, ok := cfg.routeFor(m)
 	return ok && r.repo == repo
+=======
+	r, ok := cfg.messageRoute(m)
+	return ok && r.repo == repo && r.senders[m.sender]
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 }
 
+func (cfg settings) messageRoute(m message) (route, bool) {
+	switch {
+	case m.provider == "feishu" && m.app == cfg.feishu.app && m.tenant == cfg.feishu.tenant:
+		r, ok := cfg.routes[m.chat]
+		return r, ok
+	case m.provider == "telegram" && cfg.telegram != nil && m.app == cfg.telegram.bot && m.tenant == "":
+		r, ok := cfg.telegram.routes[m.chat]
+		return r, ok
+	default:
+		return route{}, false
+	}
+}
+
+func feishuSender(id string) bool { return feishuID(id, "ou_") }
+
 func compileRoute(cfg routeConfig) (route, error) {
+<<<<<<< 2e2f96535e8e5ff64d89cb67b45626a3fa203cab
 	return compileTaskRoute(cfg, false)
 }
 
@@ -215,14 +286,35 @@ func compileTaskRoute(cfg routeConfig, anySender bool) (route, error) {
 	var r route
 	if !contract.ValidAlias(cfg.Repo) || (!anySender && len(cfg.SenderOpenIDs) == 0) || len(cfg.SenderOpenIDs) > 128 {
 		return r, errors.New("invalid repo alias or sender list size")
+=======
+	return compileChannelRoute(cfg, feishuSender)
+}
+
+func compileChannelRoute(cfg routeConfig, validSender func(string) bool) (route, error) {
+	var r route
+	if !contract.ValidAlias(cfg.Repo) || cfg.Node != "" && !contract.ValidAlias(cfg.Node) ||
+		len(cfg.SenderOpenIDs) == 0 || len(cfg.SenderOpenIDs) > 128 {
+		return r, errors.New("invalid repo alias, node alias or sender list size")
+>>>>>>> 0363ceb489871a48bc2d8baad69310e283350553
 	}
 	r.repo = cfg.Repo
+	r.node = cfg.Node
 	r.senders = make(map[string]bool, len(cfg.SenderOpenIDs))
 	for _, id := range cfg.SenderOpenIDs {
-		if !feishuID(id, "ou_") || r.senders[id] {
-			return route{}, errors.New("invalid or duplicate sender open ID")
+		if !validSender(id) || r.senders[id] {
+			return route{}, errors.New("invalid or duplicate sender ID")
 		}
 		r.senders[id] = true
+	}
+	if len(cfg.TaskIDs) > 128 {
+		return route{}, errors.New("too many existing task IDs")
+	}
+	r.taskIDs = make(map[string]bool, len(cfg.TaskIDs))
+	for _, id := range cfg.TaskIDs {
+		if !contract.ValidID(id, "task") || r.taskIDs[id] {
+			return route{}, errors.New("invalid or duplicate task ID")
+		}
+		r.taskIDs[id] = true
 	}
 	if len(cfg.Spec) > maxSpecBytes || json.Unmarshal(cfg.Spec, &r.spec) != nil {
 		return route{}, errors.New("invalid or oversized spec")
