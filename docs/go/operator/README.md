@@ -18,7 +18,7 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 ## Cluster controller
 
 1. Configure the cluster ID, PostgreSQL DSN environment alias, principals, grants and nodes in the controller config. `ato cluster serve --config <file>` mounts the cluster gateway. `ato cluster scheduler --config <file>` drives the configured standalone and parent authorities.
-2. Cluster Recheck, Cleanup, Ask, and SetReviewer are rejected. The typed command interface returns `TASK_CONTROL_UNSUPPORTED`. The cluster CLI has no dispatch for these operations and returns `NOT_FOUND` if a valid call reaches the gateway. REST and MCP expose no routes or tools for them. Use the local commands for tasks under local authority. A node replica must stay under its controller authority.
+2. Submit Recheck, Cleanup, Ask, and SetReviewer through the controller for cluster tasks. The controller checks the caller's grant and queues the command for the pinned node. [Cluster maintenance](../delivery.md#集群维护入口)
 3. Before a protocol transition, see the [release and rollback guide](go-release.md).
 
 ## Execution node
@@ -34,6 +34,8 @@ This tree wires CLI, REST, MCP, and execution-node HTTP to the same `gateway.Gat
 | Parent exception | Inspect `ato status <parent-id>` and `ato inbox --task-id <parent-id>` on the owning authority. For a cluster parent, use the corresponding `ato cluster status` and `ato cluster inbox` with the controller config. | `parent_exception_delivery` reports the authority's Codex queue history. A DSH submission with a registered MCP principal can read its own `parent_exception_inbox` from the same parent status. |
 | Dependency wait | Inspect `progress.blocked_by` | UP-01 explanation only; does not bypass DAG. |
 | STOP | `ato stop <task-id>` | Durable request; observer_only shutdown has no hard wall-clock. |
+
+Start with `ato inbox --aggregate` locally or `ato cluster inbox --aggregate --config FILE` on the controller. Copy the occurrence ID into the authorized answer or acceptance, read back the decision receipt, then refresh the list. Use the run ID to open a versioned trace and follow its environment reference. [Action items](../action-items.md) · [Decision receipts](../decision-receipts.md) · [Run timeline](../run-timeline.md) · [Run environment](../run-environment.md)
 
 ## MCP example (stdio)
 

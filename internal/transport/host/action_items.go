@@ -127,7 +127,7 @@ func (q *LocalQueries) ActionItems(ctx context.Context, c ports.Caller, req port
 				if fact, found := members[ch.Task.ID]; found && repoMatches(fact.Task.Repository, ch.Task.Repository) &&
 					record.Equal(fact.RunID, ch.RunID) && ch.RunID != nil {
 					if !p.Stop && ch.State != "stopped" && ch.State != "invalidated" && ch.State != "invalidating" {
-						obs.Questions = fact.Questions
+						obs.Questions, obs.QuestionOccurrences = fact.Questions, fact.QuestionOccurrences
 					}
 					obs.RecoveryEvent = fact.RecoveryEvent
 					unknown = unknown || fact.Unknown

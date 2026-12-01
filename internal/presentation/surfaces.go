@@ -95,6 +95,9 @@ func (p *Projector) Trace(view ports.TraceView) map[string]any {
 
 // TraceForTask also binds empty pages to the authorized public task ID.
 func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[string]any {
+	if view.Timeline != nil {
+		return timelineFields(*view.Timeline)
+	}
 	events := make([]map[string]any, 0, len(view.Events))
 	for _, e := range view.Events {
 		events = append(events, map[string]any{
@@ -248,6 +251,12 @@ func (p *Projector) Evidence(view ports.EvidenceView) map[string]any {
 	out := map[string]any{"task_id": view.Target.ID}
 	if view.Target.ParentID != nil {
 		out["parent_task_id"], out["child_key"] = *view.Target.ParentID, view.Target.ChildName
+	}
+	if view.Section == ports.EvidenceTrace && view.Timeline != nil {
+		for key, value := range timelineFields(*view.Timeline) {
+			out[key] = value
+		}
+		return out
 	}
 	var keys []string
 	switch view.Section {

@@ -2,6 +2,13 @@ package contract
 
 import "github.com/Aias00/agent-task-orchestrator/internal/ports"
 
+func DeclaredRunEnvironment(contract ports.WorkerContract) ports.RunEnvironmentPolicy {
+	worker := EffectiveWorker(contract)
+	policy := contract.Sandbox
+	return ports.RunEnvironmentPolicy{Agent: worker.Kind, Transport: worker.Transport, Sandbox: policy.Mode,
+		NetworkAccess: policy.NetworkAccess, WritableRoots: len(policy.WritableRoots)}
+}
+
 // RunEnvironmentScope binds an observation without exposing the placement or
 // borrowing the current generation of a different run.
 func RunEnvironmentScope(task ports.TaskBinding, run ports.RunID) ports.SHA256 {

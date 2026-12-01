@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -404,8 +405,9 @@ func (s *Local) transitionRun(ctx context.Context, c ports.RunClaim, claim bool)
 				return e
 			}
 			if c.EnvironmentScope != "" {
+				declared := contract.DeclaredRunEnvironment(t.Spec.Contract)
 				if _, e = s.event(ctx, tx, c.TaskID, &c.RunID, ports.RunEnvironmentSamplingEvent,
-					ports.RunProcessEvent{Version: 1, Scope: c.EnvironmentScope}); e != nil {
+					ports.RunProcessEvent{Version: 1, Scope: c.EnvironmentScope, Declared: &declared}); e != nil {
 					return e
 				}
 			}

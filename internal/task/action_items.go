@@ -66,6 +66,12 @@ func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports
 		if contract.ValidID(string(id), "request") {
 			item := base
 			item.Type, item.ID = ports.ActionQuestion, string(id)
+			if o, ok := obs.QuestionOccurrences[id]; ok {
+				item.Occurrence = actionOccurrence(&o, item, ports.CommandAnswer)
+				if item.Occurrence == nil {
+					continue
+				}
+			}
 			rows = append(rows, item)
 		}
 	}
@@ -75,6 +81,7 @@ func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports
 		if obs.InputSHA != nil && contract.ValidSHA(*obs.InputSHA) {
 			item.InputSHA = obs.InputSHA
 		}
+		item.Occurrence = actionOccurrence(obs.Acceptance, item, ports.CommandAccept)
 		rows = append(rows, item)
 	}
 	if unknown {
@@ -95,6 +102,42 @@ func AppendActionItems(rows []ports.ActionItem, base ports.ActionItem, obs ports
 	return rows
 }
 
+// The observation comes from the mutation authority. Keep its opaque ID
+// when translating from the authority's local task ID to the public task ID.
+func PublicActionOccurrence(o *ports.DecisionOccurrence, local, public ports.TaskID) *ports.DecisionOccurrence {
+	if o == nil || o.TaskID != local || o.Version != 1 || BindDecision(*o).ID != o.ID {
+		return nil
+	}
+	copy := *o
+	copy.TaskID = public
+	return &copy
+}
+
+func ObserveActionQuestion(obs *ports.ActionObservation, id ports.RequestID, occurrence *ports.DecisionOccurrence, local, public ports.TaskID) {
+	if !contract.ValidID(string(id), "request") {
+		return
+	}
+	obs.Questions = append(obs.Questions, id)
+	if o := PublicActionOccurrence(occurrence, local, public); o != nil {
+		if obs.QuestionOccurrences == nil {
+			obs.QuestionOccurrences = make(map[ports.RequestID]ports.DecisionOccurrence)
+		}
+		obs.QuestionOccurrences[id] = *o
+	}
+}
+
+func actionOccurrence(o *ports.DecisionOccurrence, item ports.ActionItem, kind ports.CommandKind) *ports.DecisionOccurrence {
+	if o == nil || o.Version != 1 || !ValidOccurrence(o.ID) || o.Kind != kind || o.TaskID != item.TaskID ||
+		!record.Equal(o.RunID, item.RunID) || !record.Equal(o.Generation, item.Generation) {
+		return nil
+	}
+	if kind == ports.CommandAnswer && string(o.QuestionID) != item.ID ||
+		kind == ports.CommandAccept && (string(o.ProductID) != item.ID || item.InputSHA != nil && *item.InputSHA != o.InputSHA256) {
+		return nil
+	}
+	return o
+}
+
 // ParentActionObservation trusts only references for the current run and
 // generation. A manual approval always follows the DAG's exact artifact pin.
 func ParentActionObservation(ch ports.ChildSnapshot) ports.ActionObservation {
@@ -103,10 +146,12 @@ func ParentActionObservation(ch ports.ChildSnapshot) ports.ActionObservation {
 		o = ports.ActionObservation{RunID: ch.RunID}
 	}
 	o.ProductID, o.InputSHA = "", nil
+	o.Acceptance = nil
 	a := ch.Artifact
 	if ParentAwaitingAcceptance(ch) && a != nil && ch.Manifest != nil &&
 		a.TaskID == ch.Task.ID && a.Generation == ch.Generation && ch.RunID != nil && a.RunID == *ch.RunID {
 		o.ProductID, o.InputSHA = a.ProductID, &ch.Manifest.Digest
+		o.Acceptance = PendingMemberDecision(false, ch)
 	}
 	switch ch.State {
 	case "waiting_input", "unknown", "running", "blocked":

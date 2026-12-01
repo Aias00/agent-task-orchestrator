@@ -51,15 +51,11 @@ type environmentEvidence struct {
 	workerForStart map[ports.EventID]int
 	current        ports.EventID
 	fingerprint    ports.SHA256
+	policyObserved bool
 }
 
 func newEnvironment(task ports.TaskRecord, run ports.RunRecord) *environmentEvidence {
-	worker := contract.EffectiveWorker(task.Spec.Contract)
-	policy := task.Spec.Contract.Sandbox
-	declared := ports.RunEnvironmentPolicy{
-		Agent: worker.Kind, Transport: worker.Transport, Sandbox: policy.Mode,
-		NetworkAccess: policy.NetworkAccess, WritableRoots: len(policy.WritableRoots),
-	}
+	declared := contract.DeclaredRunEnvironment(task.Spec.Contract)
 	sha := contract.RunEnvironmentPolicySHA(declared)
 	return &environmentEvidence{
 		view: ports.RunEnvironment{
@@ -70,6 +66,24 @@ func newEnvironment(task ports.TaskRecord, run ports.RunRecord) *environmentEvid
 		},
 		groups: map[ports.EventID]int{}, workerForStart: map[ports.EventID]int{},
 	}
+}
+
+// ReadRunEnvironment projects just the requested run's ledger. A historical
+// run needs its own policy declaration because the task spec can change.
+func ReadRunEnvironment(ctx context.Context, rows ports.TaskRows, task ports.TaskRecord, run ports.RunRecord, historical bool) (*ports.RunEnvironment, error) {
+	evidence := newEnvironment(task, run)
+	err := readEvents(ctx, rows, task.Summary.Task.ID, func(event ports.Event) {
+		if event.Ref.RunID != nil && *event.Ref.RunID == run.Binding.RunID {
+			evidence.observe(event)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if historical && !evidence.policyObserved {
+		return nil, contract.Error(ports.ErrNotFound, nil)
+	}
+	return evidence.finish(run), nil
 }
 
 func (r *environmentEvidence) observe(event ports.Event) {
@@ -85,6 +99,11 @@ func (r *environmentEvidence) observe(event ports.Event) {
 	view := &r.view.Evidence
 	switch event.Kind {
 	case ports.RunEnvironmentSamplingEvent:
+		if detail.Declared != nil {
+			view.Declared = *detail.Declared
+			view.PolicySHA256 = contract.RunEnvironmentPolicySHA(view.Declared)
+			r.policyObserved = true
+		}
 		if view.SamplingStatus == "unavailable" {
 			view.SamplingStatus = "not_sampled"
 		}

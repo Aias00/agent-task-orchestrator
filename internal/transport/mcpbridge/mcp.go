@@ -63,6 +63,10 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 			tool.InputSchema = actionItemsSchema(principal.Authority)
 		}
 		operation := op
+		if operation == ports.OpTrace || operation == ports.OpEvidence {
+			addEvidenceTool(srv, tool, gw, principal, operation)
+			continue
+		}
 		mcpsdk.AddTool(srv, tool, func(ctx context.Context, req *mcpsdk.CallToolRequest, args map[string]any) (*mcpsdk.CallToolResult, map[string]any, error) {
 			ctx = auth.WithPrincipal(ctx, principal)
 			caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)

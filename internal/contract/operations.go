@@ -96,6 +96,8 @@ func operationTable() []operation {
 	mut := combine(child, object{"request_id": keyRule})
 	page := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, 100)}
 	tracePage := object{"cursor": intRule(0, math.MaxInt64), "limit": intRule(1, TracePageLimit)}
+	timeline := object{"trace_version": intRule(1, 1), "run_id": runIDRule,
+		"event_id": intRule(1, math.MaxInt64), "page_cursor": stringRule(1, ports.TimelineCursorMax, ""), "source_instance": shaRule}
 	reviewIDs := object{"group_id": intRule(1, math.MaxInt64), "review_id": intRule(1, math.MaxInt64), "member_id": memberRule}
 	material := combine(schema(object{"path": boundedRule(512), "commit": commitRule}), object{"minProperties": 1})
 	read, control, human, maintain := ports.ScopeRead, ports.ScopeControl, ports.ScopeHuman, ports.ScopeMaintain
@@ -116,7 +118,7 @@ func operationTable() []operation {
 		op(ports.OpReviews, read, false, "Read paginated review history and cross-review responses.",
 			combine(child, tracePage, reviewIDs, object{"section": choice(reviewSections...)}), "task_id"),
 		op(ports.OpTrace, read, false, "Read recent task events or page forward by task event ID.",
-			combine(child, tracePage), "task_id"),
+			combine(child, tracePage, timeline), "task_id"),
 		op(ports.OpStop, control, true, "Request durable STOP.", combine(task, object{"request_id": keyRule}), "task_id", "request_id"),
 		op(ports.OpRecover, human, true, "Record a human reconciliation of unknown execution or input delivery.",
 			combine(mut, object{"run_id": runIDRule, "recovery_token": shaRule, "evidence_sha256": shaRule}),
@@ -148,7 +150,7 @@ func operationTable() []operation {
 		op(ports.OpResolve, control, true, "Record the exact resolved integration commit.",
 			combine(mut, object{"commit": commitRule}), "task_id", "request_id", "commit"),
 		op(ports.OpEvidence, read, false, "Read authorized task evidence.",
-			combine(child, tracePage, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
+			combine(child, tracePage, timeline, reviewIDs, object{"section": choice("manifest", "history", "spec", "execution", "diff",
 				"reviews", "trace", "runtime", "usage", "incidents", "verification_plan", "dependency_preview"),
 				"review_section": choice(reviewSections...), "stat": booleanRule, "check_history": booleanRule}), "task_id"),
 	}

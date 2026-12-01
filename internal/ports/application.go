@@ -176,6 +176,8 @@ type TraceRequest struct {
 	Target TaskTarget
 	Cursor *EventID
 	Limit  *int
+
+	Timeline *TimelineQuery `json:",omitempty"`
 }
 
 // Nil paging input selects legacy recent-200. The codec emits page metadata
@@ -188,6 +190,8 @@ type TraceView struct {
 	Paginated  bool
 	NextCursor *EventID
 	HasMore    bool
+
+	Timeline *TimelinePage `json:",omitempty"`
 }
 
 type ReviewsRequest struct {
@@ -249,6 +253,10 @@ type EvidenceRequest struct {
 	ReviewID      *int64
 	MemberID      *string
 	ReviewSection *ReviewSection
+
+	Timeline *TimelineQuery `json:",omitempty"`
+	// RunEnvironment selects execution environment evidence for an exact run.
+	RunEnvironment *RunEnvironmentSelector `json:",omitempty"`
 }
 
 type EvidenceView struct {
@@ -256,6 +264,7 @@ type EvidenceView struct {
 	Section     EvidenceSection
 	Document    JSONDocument    // The existing per-section shape plus additive fields.
 	Environment *RunEnvironment `json:",omitempty"`
+	Timeline    *TimelinePage   `json:",omitempty"`
 }
 
 type InboxRequest struct {

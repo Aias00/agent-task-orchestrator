@@ -490,9 +490,24 @@ func (s Service) readBound(ctx context.Context, b ports.TaskBinding, p *ports.Pa
 		return ports.NodeEvidence{}, err
 	}
 	defer cancel()
+	timeline := r.TimelineOptions() != nil
+	if timeline || r.Evidence != nil && r.Evidence.RunEnvironment != nil {
+		if row.Task.Repository != b.Repository || b.Node != nil && row.Placement.Node != *b.Node {
+			return ports.NodeEvidence{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		if timeline && row.Placement.Node.Instance == "" {
+			target := row.Task
+			target.Node = &row.Placement.Node
+			r.TimelineTask = &target
+			return unobservedTimeline(r)
+		}
+	}
 	data, err := s.NodesRPC.Evidence(call, row.Placement.Node, r)
+	if offlineTimeline(err, r) {
+		return timelineUnavailable(ctx, s.Authority.NodeInventory, b, row.Placement.Node, r), nil
+	}
 	if err == nil {
-		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, snapshotRunID(row))
+		filterRunEnvironment(&data, row.Placement.Node, row.Placement.LocalTaskID, nil, environmentRun(r, snapshotRunID(row)))
 	}
 	return data, err
 }
@@ -553,12 +568,22 @@ func (s Service) Trace(ctx context.Context, c ports.Caller, q ports.TraceRequest
 	if err != nil {
 		return ports.TraceView{}, err
 	}
-	data, err := s.readBound(ctx, binding, parent, child, ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q})
+	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpTrace, Trace: &q}
+	if q.Timeline != nil {
+		nodeReq.TimelinePrincipal = c.Principal
+	}
+	data, err := s.readBound(ctx, binding, parent, child, nodeReq)
 	if err != nil {
 		return ports.TraceView{}, err
 	}
 	if data.Trace == nil {
 		return ports.TraceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Timeline != nil {
+		if err := verifyRunTimeline(data.Trace.Timeline, binding); err != nil {
+			return ports.TraceView{}, err
+		}
+		return *data.Trace, nil
 	}
 	data.Trace.TaskID = binding.ID
 	for i := range data.Trace.Events {
@@ -589,7 +614,13 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
+	if q.Timeline != nil && section != string(ports.EvidenceTrace) {
+		return ports.EvidenceView{}, contract.Error(ports.ErrUsage, nil)
+	}
 	if p != nil && ch == nil {
+		if q.RunEnvironment != nil {
+			return ports.EvidenceView{}, contract.Error(ports.ErrParentTaskControl, &b.ID)
+		}
 		switch section {
 		case "", "manifest":
 			doc, err := contract.Encode(presentation.New().ParentSnapshot(p))
@@ -607,12 +638,35 @@ func (s Service) Evidence(ctx context.Context, c ports.Caller, q ports.EvidenceR
 		view.Document = publicDocument(view.Document)
 		return view, err
 	}
-	data, err := s.readBound(ctx, b, p, ch, ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q})
+	nodeReq := ports.NodeEvidenceRequest{Operation: ports.OpEvidence, Evidence: &q}
+	if q.Timeline != nil {
+		nodeReq.TimelinePrincipal = c.Principal
+	}
+	data, err := s.readBound(ctx, b, p, ch, nodeReq)
 	if err != nil {
 		return ports.EvidenceView{}, err
 	}
 	if data.Evidence == nil || data.Evidence.Target.ID != b.ID {
 		return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+	}
+	if q.Timeline != nil {
+		if data.Evidence.Section != ports.EvidenceTrace {
+			return ports.EvidenceView{}, contract.Error(ports.ErrNodeProtocolError, nil)
+		}
+		if err := verifyRunTimeline(data.Evidence.Timeline, b); err != nil {
+			return ports.EvidenceView{}, err
+		}
+		data.Evidence.Target = publicTask(b)
+		return *data.Evidence, nil
+	}
+	if q.RunEnvironment != nil {
+		if data.Evidence.Section != ports.EvidenceExecution || data.Evidence.Environment == nil ||
+			data.Evidence.Environment.Evidence.RunID != q.RunEnvironment.RunID {
+			return ports.EvidenceView{}, contract.Error(ports.ErrBindingChanged, &b.ID)
+		}
+		data.Evidence.Target = publicTask(b)
+		data.Evidence.Document, _ = contract.Encode(map[string]any{"run_id": q.RunEnvironment.RunID})
+		return *data.Evidence, nil
 	}
 	if section == string(ports.EvidenceExecution) && ch != nil {
 		if data.Evidence.Section != ports.EvidenceExecution {

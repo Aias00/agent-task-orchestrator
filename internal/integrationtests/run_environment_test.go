@@ -556,11 +556,28 @@ func checkClusterEnvironment(t *testing.T, f *localFixture, p ports.RunPreparati
 		return nil
 	}
 	proof := read(true)
+	trace, err := service.Trace(f.ctx, caller, ports.TraceRequest{Target: target, Timeline: &ports.TimelineQuery{RunID: &p.RunID}})
+	must(t, err)
+	if trace.Timeline == nil || trace.Timeline.Environment == nil || trace.Timeline.Environment.TaskID != taskTwo {
+		t.Fatalf("cluster trace lost its public run environment reference: %+v", trace)
+	}
+	ref := trace.Timeline.Environment
+	exact := ports.EvidenceRequest{Target: target, Section: &ref.Section, RunEnvironment: &ports.RunEnvironmentSelector{
+		RunID: ref.RunID, SourceInstance: &ref.SourceInstance,
+	}}
 	auth.row.Snapshot = snapshot(runTwo)
 	read(false)
+	evidence, err := service.Evidence(f.ctx, caller, exact)
+	must(t, err)
+	if evidence.Environment == nil || evidence.Target.ID != taskTwo ||
+		jsonText(t, evidence.Environment.Evidence) != jsonText(t, *proof) {
+		t.Fatalf("linked environment lost its run when the checkpoint advanced: %+v", evidence)
+	}
 	auth.row.Snapshot = snapshot(runOne)
 	remote.foreign = &ports.NodeBinding{Cluster: node.Cluster, Node: node.Node, Instance: "other-incarnation"}
 	read(false)
+	_, err = service.Evidence(f.ctx, caller, exact)
+	requireCode(t, err, ports.ErrBindingChanged)
 	remote.foreign = nil
 	read(true)
 	return *proof

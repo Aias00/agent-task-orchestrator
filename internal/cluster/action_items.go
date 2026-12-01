@@ -144,7 +144,8 @@ type standaloneActionCheckpoint struct {
 		RunID *ports.RunID `json:"run_id"`
 	} `json:"execution"`
 	Pending []struct {
-		ID ports.RequestID `json:"request_id"`
+		ID         ports.RequestID           `json:"request_id"`
+		Occurrence *ports.DecisionOccurrence `json:"occurrence"`
 	} `json:"pending"`
 	Product struct {
 		ID        ports.ProductID `json:"product_id"`
@@ -160,8 +161,9 @@ type standaloneActionCheckpoint struct {
 		Product     ports.ProductID   `json:"product_id"`
 		Run         ports.RunID       `json:"run_id"`
 	} `json:"acceptance"`
-	LegacyAdvisory bool                    `json:"legacy_advisory_completion"`
-	ActionDetails  standaloneActionDetails `json:"action_item_details"`
+	LegacyAdvisory       bool                      `json:"legacy_advisory_completion"`
+	ActionDetails        standaloneActionDetails   `json:"action_item_details"`
+	AcceptanceOccurrence *ports.DecisionOccurrence `json:"acceptance_occurrence"`
 }
 
 type standaloneActionDetails struct {
@@ -194,9 +196,9 @@ func (s Service) standaloneActionItems(ctx context.Context, view *actionItemView
 	if obs.RecoveryEvent == nil && row.Snapshot != nil {
 		obs.RecoveryEvent = task.ActionRecoveryEvent(row.Snapshot.Document, obs.RunID)
 	}
-	if cp.Status != "completed" {
+	if row.Desired != "stop" && cp.Status != "completed" {
 		for _, q := range cp.Pending {
-			obs.Questions = append(obs.Questions, q.ID)
+			task.ObserveActionQuestion(&obs, q.ID, q.Occurrence, row.Placement.LocalTaskID, row.Task.ID)
 		}
 	}
 	manual := row.Desired != "stop" && cp.manualPending(row.Spec)
@@ -208,6 +210,7 @@ func (s Service) standaloneActionItems(ctx context.Context, view *actionItemView
 		if obs.InputSHA == nil {
 			obs.InputSHA = cp.Product.TaskInput.SHA
 		}
+		obs.Acceptance = task.PublicActionOccurrence(cp.AcceptanceOccurrence, row.Placement.LocalTaskID, row.Task.ID)
 	}
 	unknown := task.UnknownActionState(cp.Status, cp.Reason) || cp.Execution.State == "unknown" ||
 		row.Status == "dispatch_unknown" || task.UnknownActionState(string(row.Status), row.Fault)

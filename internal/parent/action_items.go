@@ -2,6 +2,7 @@ package parent
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -14,16 +15,15 @@ import (
 func withActionItems(report ports.ChildReport, status ports.StatusView) (ports.ChildReport, error) {
 	var fields struct {
 		Pending []struct {
-			ID ports.RequestID `json:"request_id"`
+			ID         ports.RequestID           `json:"request_id"`
+			Occurrence *ports.DecisionOccurrence `json:"occurrence"`
 		} `json:"pending"`
 	}
 	_ = json.Unmarshal(status.Document, &fields)
 	run := report.Run.Binding
 	o := ports.ActionObservation{RunID: &run.RunID, Generation: run.Task.Generation}
 	for _, q := range fields.Pending {
-		if contract.ValidID(string(q.ID), "request") {
-			o.Questions = append(o.Questions, q.ID)
-		}
+		task.ObserveActionQuestion(&o, q.ID, q.Occurrence, run.Task.ID, run.Task.ID)
 	}
 	if report.State == "unknown" || task.UnknownActionState(string(status.Task.State), status.Task.Blocker) {
 		o.RecoveryEvent = task.ActionRecoveryEvent(status.Document, o.RunID)
@@ -52,7 +52,8 @@ func saveActionObservation(n record.Object, ch ports.ChildSnapshot, r ports.Chil
 	// Refresh a continuing observation without writing on every scheduler tick.
 	if prior.ObservedAt != nil && now.Sub(*prior.ObservedAt) < task.ActionObservationTTL/3 &&
 		record.Equal(prior.RunID, o.RunID) && record.Equal(prior.Generation, o.Generation) &&
-		record.Equal(prior.RecoveryEvent, o.RecoveryEvent) && slices.Equal(prior.Questions, o.Questions) {
+		record.Equal(prior.RecoveryEvent, o.RecoveryEvent) && slices.Equal(prior.Questions, o.Questions) &&
+		maps.EqualFunc(prior.QuestionOccurrences, o.QuestionOccurrences, func(a, b ports.DecisionOccurrence) bool { return a.ID == b.ID }) {
 		return
 	}
 	o.ObservedAt = &now

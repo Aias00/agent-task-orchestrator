@@ -215,8 +215,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			optionalBool(out, "stat")
 		}
 		if op == ports.OpTrace || op == ports.OpEvidence {
-			optionalIntRange(out, "cursor", 0, math.MaxInt64)
-			optionalIntRange(out, "limit", 1, 20)
+			if err := normalizeTimeline(op, out); err != nil {
+				return nil, err
+			}
 		}
 		if op == ports.OpReviews {
 			optionalIntRange(out, "group_id", 1, math.MaxInt64)
@@ -458,6 +459,9 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 	}
 	if field == "occurrence_id" {
 		return op == ports.OpAnswer || op == ports.OpAccept
+	}
+	if field == "trace_version" || field == "page_cursor" || field == "event_id" || field == "source_instance" {
+		return op == ports.OpTrace || op == ports.OpEvidence
 	}
 	// Allow path parameters and operation fields only.
 	common := map[string]bool{

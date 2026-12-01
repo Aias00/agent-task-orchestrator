@@ -207,7 +207,7 @@ func (h *Handler) legacyEvidence(ctx context.Context, args map[string]any) (any,
 	case ports.OpDiff:
 		req.Diff = &ports.DiffRequest{Target: target, Stat: stat}
 	case ports.OpTrace:
-		r := ports.TraceRequest{Target: target, Limit: page.Limit}
+		r := ports.TraceRequest{Target: target, Limit: page.Limit, Timeline: validate.TimelineQuery(normalized)}
 		if page.Cursor != nil {
 			c := ports.EventID(*page.Cursor)
 			r.Cursor = &c
@@ -241,7 +241,7 @@ func (h *Handler) legacyEvidence(ctx context.Context, args map[string]any) (any,
 		switch ports.EvidenceSection(section) {
 		case ports.EvidenceTrace:
 			req.Operation = ports.OpTrace
-			req.Trace = &ports.TraceRequest{Target: target, Limit: page.Limit}
+			req.Trace = &ports.TraceRequest{Target: target, Limit: page.Limit, Timeline: validate.TimelineQuery(normalized)}
 			if page.Cursor != nil {
 				cursor := ports.EventID(*page.Cursor)
 				req.Trace.Cursor = &cursor
@@ -261,9 +261,15 @@ func (h *Handler) legacyEvidence(ctx context.Context, args map[string]any) (any,
 	default:
 		return nil, contract.Error(ports.ErrUsage, nil)
 	}
+	if req.TimelineOptions() != nil {
+		req.TimelinePrincipal = ports.NodeControllerPrincipal
+	}
 	out, err := h.Node.Evidence(ctx, h.Binding, req)
 	if err != nil {
 		return nil, err
+	}
+	if req.TimelineOptions() != nil && (out.Trace == nil || out.Trace.Timeline == nil) {
+		return nil, contract.Error(ports.ErrUnsupportedCapability, nil)
 	}
 	p := presentation.New()
 	switch {

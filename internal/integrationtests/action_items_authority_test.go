@@ -86,7 +86,7 @@ func newActionItemsAuthority(t *testing.T, usePG bool, id ports.ClusterID, addre
 		parent: func(east, west ports.Repository, question, stale string) ports.ParentSnapshot {
 			p, err := store.CreateParent(ctx, actionParentAdmission(t, east, west))
 			must(t, err)
-			lease, err := store.ClaimParent(ctx, "fixture-controller", &p.Task.ID, time.Minute)
+			lease, err := store.ClaimParent(ctx, "fixture-controller", nil, time.Minute)
 			must(t, err)
 			if lease == nil {
 				t.Fatal("fixture parent lease unavailable")

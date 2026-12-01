@@ -358,6 +358,13 @@ func runTaskStyle(ctx context.Context, opts Options, op ports.Operation, argv []
 		fs.Int64("cursor", 0, "")
 		fs.Int64("limit", 0, "")
 	}
+	if op == ports.OpTrace || op == ports.OpEvidence {
+		fs.Int64("trace-version", 0, "")
+		fs.Int64("event-id", 0, "")
+		fs.String("run-id", "", "")
+		fs.String("page-cursor", "", "")
+		fs.String("source-instance", "", "")
+	}
 	if op == ports.OpReviews || op == ports.OpEvidence {
 		fs.Int64("group-id", 0, "")
 		fs.Int64("review-id", 0, "")
@@ -457,5 +464,6 @@ func emit(opts Options, res envelope.Result) int {
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|stop|resume|recover|inbox|answer|accept|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Usage: ato <run|list|status|stop|resume|recover|inbox|answer|accept|decision-receipt|resolve|input-add|input-list|receipts|receipt-ack|project|agent|system|serve|mcp|cluster|node|guest-test> [options]")
+	_, _ = fmt.Fprintln(w, "Read cross-task action items with ato inbox --aggregate or ato cluster inbox --aggregate --config FILE.")
 }

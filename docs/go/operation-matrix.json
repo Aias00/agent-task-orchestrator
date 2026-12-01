@@ -387,7 +387,8 @@
           "go:./internal/integrationtests#TestOperationMatrixPublic/status": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC02TransportTaskBinding": "Go REST and local CLI reject unrelated task/child selection.",
           "go:./internal/storage/sqlite#TestHistoricalStatusFieldsAndDispatchRedaction": "Go historical rows retain run fields and redact dispatch details.",
-          "python_pg:test_cross_device_workflow.CrossDeviceTests.test_mixed_listing_and_node_evidence_use_the_shared_task_ids": "Python mixed inventory and evidence use shared IDs."
+          "python_pg:test_cross_device_workflow.CrossDeviceTests.test_mixed_listing_and_node_evidence_use_the_shared_task_ids": "Python mixed inventory and evidence use shared IDs.",
+          "go:./internal/integrationtests#TestRunEnvironment": "Check current run sampling, launch/worker witness, process groups, STOP and cleanup evidence."
         },
         "pending": "Compare live cluster snapshots, command paging and selected historical checks through public authority.",
         "tested_baseline": "c3bdc04",
@@ -566,7 +567,9 @@
           "go:./internal/integrationtests#TestOperationMatrixPublic/trace": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC03TracePagesAndRevocation": "Go REST and evidence page task events with grant and cursor checks.",
           "python:test_server_service.ServiceTests.test_trace_keyset_paging_is_task_scoped_and_keeps_legacy_shape": "Python CLI and service page scoped events with the legacy default shape.",
-          "python_pg:test_interfaces.InterfaceTests.test_standalone_trace_parameters_reach_node_through_cluster_cli_rest_and_mcp": "Python forwards cursor, limit and task ownership to execution node."
+          "python_pg:test_interfaces.InterfaceTests.test_standalone_trace_parameters_reach_node_through_cluster_cli_rest_and_mcp": "Python forwards cursor, limit and task ownership to execution node.",
+          "go:./internal/integrationtests#TestRunTimeline": "Check fixed watermarks, exact event references, scope changes, source replacement and reconnection.",
+          "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Continue a run from the same source after a partition and follow the linked run environment."
         },
         "pending": "Run the Go controller/node public path with a stale selector and bounded cursor over temporary PG.",
         "tested_baseline": "c3bdc04",
@@ -1063,6 +1066,64 @@
       ]
     },
     {
+      "operation": "action_items",
+      "surface": {
+        "local_cli": "ato inbox --aggregate",
+        "cluster_cli": "ato cluster inbox --aggregate",
+        "rest": "GET /api/v1/action-items",
+        "mcp": "ato_action_items"
+      },
+      "source": [
+        "docs/reference-upgrade-plan.md::UP-09"
+      ],
+      "go_target": "internal/ports.ActionItemsReader.ActionItems",
+      "owner": "presentation",
+      "permission": "read and current repository/node grants",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "binding": "task, run, generation, decision occurrence and source",
+      "validation": {
+        "status": "partial",
+        "command": [
+          "python3.12",
+          "scripts/run_operation_matrix.py",
+          "--only",
+          "action_items",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestActionItems": "Verify local CLI/REST/MCP, per-source gaps, authorized pagination and a simulated partition.",
+          "go_pg:./internal/integrationtests#TestPostgresActionItems": "Read real PG authority checkpoints and test the cluster CLI.",
+          "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": "Match the pending occurrence to its decision and refresh after the authoritative answer.",
+          "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Retain the last observed occurrence and reconciliation during a partition."
+        },
+        "pending": "Independent host PG and real cross-device validation.",
+        "tested_baseline": "d10a2c2 + cross-agent integration",
+        "results": {
+          "go:./internal/integrationtests#TestActionItems": {
+            "status": "pass"
+          },
+          "go_pg:./internal/integrationtests#TestPostgresActionItems": {
+            "status": "blocked",
+            "reason": "Pass --postgres-bin to authorize the disposable socket-only PostgreSQL fixture"
+          },
+          "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": {
+            "status": "pass"
+          },
+          "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": {
+            "status": "blocked",
+            "reason": "Pass --postgres-bin to authorize the disposable socket-only PostgreSQL fixture"
+          }
+        }
+      },
+      "go_source": [
+        "internal/cluster/action_items.go",
+        "internal/transport/host/action_items.go"
+      ]
+    },
+    {
       "operation": "answer",
       "surface": {
         "cluster_cli": "ato cluster answer",
@@ -1097,7 +1158,8 @@
           "go:./internal/integrationtests#TestOperationMatrixPublic/answer": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/integrationtests#TestC10QuestionRollbackAndAnswerBeforeBegin": "Go answer suppresses a claimed question notice and prevents send.",
           "python:test_server_service.ServiceTests.test_human_answer_is_explicit_and_never_resumes_or_accepts": "Python answer is durable without implicit actions.",
-          "python_pg:test_evidence.EvidenceTests.test_human_answer_survives_receipt_loss_and_controller_cannot_answer": "Python cluster rejects controller authority and reconciles lost human answer."
+          "python_pg:test_evidence.EvidenceTests.test_human_answer_survives_receipt_loss_and_controller_cannot_answer": "Python cluster rejects controller authority and reconciles lost human answer.",
+          "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": "Submit a Codex answer bound to a pending occurrence, then read its receipt in DSH and refresh pending items."
         },
         "pending": "Verify positive Go public human answer against an exact child question with controller response loss and no resume.",
         "tested_baseline": "c3bdc04",
@@ -1158,7 +1220,9 @@
         "cases": {
           "go:./internal/integrationtests#TestOperationMatrixPublic/accept": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "python:test_server_service.ServiceTests.test_standalone_accept_rejections_leave_key_reusable": "Python rejects invalid acceptance without consuming a request key.",
-          "python_pg:test_cross_device_workflow.CrossDeviceTests.test_public_human_acceptance_rejects_wrong_run_then_completes": "Python cluster checks exact run and human authority."
+          "python_pg:test_cross_device_workflow.CrossDeviceTests.test_public_human_acceptance_rejects_wrong_run_then_completes": "Python cluster checks exact run and human authority.",
+          "go:./internal/integrationtests#TestDecisionReceipt/local_product": "Use the current product occurrence and confirm the item leaves pending results after DSH acceptance.",
+          "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Reject an earlier member generation after the current occurrence changes."
         },
         "pending": "Add synthetic Go REST acceptance through frozen run/product and check/review receipts. compare exact identity and durable approval.",
         "tested_baseline": "c3bdc04",
@@ -1180,6 +1244,64 @@
         "internal/application/control.go",
         "internal/application/parent.go",
         "internal/cluster/service.go"
+      ]
+    },
+    {
+      "operation": "decision_receipt",
+      "surface": {
+        "local_cli": "ato decision-receipt",
+        "cluster_cli": "ato cluster decision-receipt",
+        "rest": "GET /api/v1/tasks/{task_id}/decisions/{occurrence_id}",
+        "mcp": "ato_decision_receipt"
+      },
+      "source": [
+        "docs/reference-upgrade-plan.md::UP-05"
+      ],
+      "go_target": "internal/ports.TaskQueries.DecisionReceipt",
+      "owner": "runtime",
+      "permission": "human and current repository/node grants",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "binding": "original actor and authority; task, occurrence, run, product and generation",
+      "validation": {
+        "status": "partial",
+        "command": [
+          "python3.12",
+          "scripts/run_operation_matrix.py",
+          "--only",
+          "decision_receipt",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
+        ],
+        "cases": {
+          "go:./internal/integrationtests#TestDecisionReceipt/local_question_and_dsh_pull": "Read the first recorded answer from a second agent and verify authorization and replay.",
+          "go:./internal/integrationtests#TestDecisionReceipt/local_product": "Check bound product acceptance and exact replay.",
+          "go_pg:./internal/integrationtests#TestDecisionReceipt/cluster_node_and_pg": "Read a committed decision via the node and retained controller command after a lost reply.",
+          "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": "Distinguish a partitioned unanswered occurrence from a recorded decision across reconnect."
+        },
+        "pending": "Independent host PG and real Codex/DSH session validation.",
+        "tested_baseline": "d10a2c2 + cross-agent integration",
+        "results": {
+          "go:./internal/integrationtests#TestDecisionReceipt/local_question_and_dsh_pull": {
+            "status": "pass"
+          },
+          "go:./internal/integrationtests#TestDecisionReceipt/local_product": {
+            "status": "pass"
+          },
+          "go_pg:./internal/integrationtests#TestDecisionReceipt/cluster_node_and_pg": {
+            "status": "blocked",
+            "reason": "Pass --postgres-bin to authorize the disposable socket-only PostgreSQL fixture"
+          },
+          "go_pg:./internal/integrationtests#TestReferenceCrossAgent/two_nodes_partition_and_human_decision": {
+            "status": "blocked",
+            "reason": "Pass --postgres-bin to authorize the disposable socket-only PostgreSQL fixture"
+          }
+        }
+      },
+      "go_source": [
+        "internal/transport/host/decision.go",
+        "internal/cluster/decision.go"
       ]
     },
     {
@@ -1274,7 +1396,9 @@
         "cases": {
           "go:./internal/integrationtests#TestOperationMatrixPublic/evidence": "Python service and Go REST agree on valid-input scope denial. Compare authorized missing-task or ungranted-alias HTTP 404 and public error code.",
           "go:./internal/presentation#TestMemberEvidenceKeepsPublicBindingAndOmitsBundleInternals": "Go evidence preserves public binding and hides internal bundle material.",
-          "python_pg:test_interfaces.InterfaceTests.test_parent_rest_submit_mcp_replay_and_status_evidence_are_connected": "Python public parent evidence agrees with current placement."
+          "python_pg:test_interfaces.InterfaceTests.test_parent_rest_submit_mcp_replay_and_status_evidence_are_connected": "Python public parent evidence agrees with current placement.",
+          "go:./internal/integrationtests#TestRunEnvironment": "Check status and execution evidence agree for the same run and omit mismatched node evidence.",
+          "go:./internal/integrationtests#TestReferenceCrossAgent/local_readback_and_retained_run": "Follow an environment reference in MCP and CLI, keep the same evidence after a new active run, and reject a changed source."
         },
         "pending": "Compare Go current cluster execution/status, usage and member evidence pages on temporary PG after changing scope.",
         "tested_baseline": "c3bdc04",
@@ -1972,19 +2096,19 @@
           "python3.12",
           "scripts/run_operation_matrix.py",
           "--only",
-          "cli.project.recheck"
+          "cli.project.recheck",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/recheck": "Go cluster CLI rejects the command, typed Go service returns TASK_CONTROL_UNSUPPORTED and Python cluster facade returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/recheck": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
           "go:./internal/integrationtests#TestC12HostChecksRecordExecutionWithoutApprovingDrift": "Go records host receipts and cannot approve drift.",
-          "python:test_verification_settlement.VerificationSettlementTests.test_run_and_recheck_keep_guardrails_checks_receipts_product_order": "Python maintains guardrail/check/product ordering."
+          "python:test_verification_settlement.VerificationSettlementTests.test_run_and_recheck_keep_guardrails_checks_receipts_product_order": "Python maintains guardrail/check/product ordering.",
+          "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node."
         },
         "pending": "Assert Go public CLI recheck and --checks-only with persisted fresh check and review decisions.",
         "tested_baseline": "c3bdc04",
         "results": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/recheck": {
-            "status": "pass"
-          },
           "go:./internal/integrationtests#TestC12HostChecksRecordExecutionWithoutApprovingDrift": {
             "status": "pass"
           },
@@ -2002,10 +2126,8 @@
       "authority_outcomes": {
         "local": "implemented",
         "cluster": {
-          "implementation": "rejected",
-          "typed_error": "TASK_CONTROL_UNSUPPORTED",
-          "gateway_error": "NOT_FOUND",
-          "rest_mcp": "not_exposed"
+          "implementation": "implemented",
+          "rest_mcp": "exposed"
         }
       }
     },
@@ -2030,19 +2152,19 @@
           "python3.12",
           "scripts/run_operation_matrix.py",
           "--only",
-          "cli.project.cleanup"
+          "cli.project.cleanup",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/cleanup": "Go cluster CLI rejects the command, typed Go service returns TASK_CONTROL_UNSUPPORTED and Python cluster facade returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/cleanup": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
           "go:./internal/storage/sqlite#TestR2CleanupReplaysPreparedWitnessAfterRemovedCheckout": "Go finds the durable witness and refuses unsafe reuse after checkout removal.",
-          "python:test_execution_and_cli.ExecutionAndCLITests.test_full_cli_lifecycle_validate_run_diff_recheck_accept_cleanup": "Python CLI lifecycle removes the isolated worktree."
+          "python:test_execution_and_cli.ExecutionAndCLITests.test_full_cli_lifecycle_validate_run_diff_recheck_accept_cleanup": "Python CLI lifecycle removes the isolated worktree.",
+          "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node."
         },
         "pending": "Verify positive Go public CLI cleanup on a real isolated Git checkout, retained branch/products and repeat after response loss.",
         "tested_baseline": "c3bdc04",
         "results": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/cleanup": {
-            "status": "pass"
-          },
           "go:./internal/storage/sqlite#TestR2CleanupReplaysPreparedWitnessAfterRemovedCheckout": {
             "status": "pass"
           },
@@ -2060,10 +2182,8 @@
       "authority_outcomes": {
         "local": "implemented",
         "cluster": {
-          "implementation": "rejected",
-          "typed_error": "TASK_CONTROL_UNSUPPORTED",
-          "gateway_error": "NOT_FOUND",
-          "rest_mcp": "not_exposed"
+          "implementation": "implemented",
+          "rest_mcp": "exposed"
         }
       }
     },
@@ -2175,18 +2295,18 @@
           "python3.12",
           "scripts/run_operation_matrix.py",
           "--only",
-          "cli.agent.reviewer"
+          "cli.agent.reviewer",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/set_reviewer": "Go cluster CLI rejects the command, typed Go service returns TASK_CONTROL_UNSUPPORTED and Python cluster facade returns NOT_FOUND.",
-          "python:test_joint_review.JointExecutionTests.test_revision_fences_edit_and_revalidates_full_member_configuration": "Python checks the review revision and whole member configuration."
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/set_reviewer": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
+          "python:test_joint_review.JointExecutionTests.test_revision_fences_edit_and_revalidates_full_member_configuration": "Python checks the review revision and whole member configuration.",
+          "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node."
         },
         "pending": "Exercise Go trusted CLI against current reviewer/member digest and reopen it with the same frozen policy.",
         "tested_baseline": "c3bdc04",
         "results": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/set_reviewer": {
-            "status": "pass"
-          },
           "python:test_joint_review.JointExecutionTests.test_revision_fences_edit_and_revalidates_full_member_configuration": {
             "status": "pass"
           }
@@ -2201,10 +2321,8 @@
       "authority_outcomes": {
         "local": "implemented",
         "cluster": {
-          "implementation": "rejected",
-          "typed_error": "TASK_CONTROL_UNSUPPORTED",
-          "gateway_error": "NOT_FOUND",
-          "rest_mcp": "not_exposed"
+          "implementation": "implemented",
+          "rest_mcp": "exposed"
         }
       }
     },
@@ -2229,20 +2347,20 @@
           "python3.12",
           "scripts/run_operation_matrix.py",
           "--only",
-          "cli.agent.ask"
+          "cli.agent.ask",
+          "--postgres-bin",
+          "<fixed PostgreSQL bin directory>"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/ask": "Go cluster CLI rejects the command, typed Go service returns TASK_CONTROL_UNSUPPORTED and Python cluster facade returns NOT_FOUND.",
+          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/ask": "Go exposes authenticated cluster REST/MCP; CLI requires a config and typed calls require write scope. The Python reference returns NOT_FOUND.",
           "go:./internal/integrationtests#TestC10QuestionRollbackAndAnswerBeforeBegin": "Go question and notification roll back together, a prior answer wins.",
           "python:test_execution_and_cli.ExecutionAndCLITests.test_system_commands_agent_commands_and_background_run_stop": "Python agent CLI creates an explicit open question.",
-          "go:./internal/integrationtests#TestOperationMatrixLocalCLI/ask": "Go public CLI rejects empty questions and persists the exact open question and outbox entry across reopening."
+          "go:./internal/integrationtests#TestOperationMatrixLocalCLI/ask": "Go public CLI rejects empty questions and persists the exact open question and outbox entry across reopening.",
+          "go_pg:./internal/integrationtests#TestPGClusterMaintenancePublicEntrypoints": "Check authorized cluster maintenance through the public controller and its bound node."
         },
         "pending": "Compare optional continuation/purpose data and stale active-run refusals.",
         "tested_baseline": "c3bdc04",
         "results": {
-          "go:./internal/integrationtests#TestOperationMatrixClusterAuthority/ask": {
-            "status": "pass"
-          },
           "go:./internal/integrationtests#TestC10QuestionRollbackAndAnswerBeforeBegin": {
             "status": "pass"
           },
@@ -2263,10 +2381,8 @@
       "authority_outcomes": {
         "local": "implemented",
         "cluster": {
-          "implementation": "rejected",
-          "typed_error": "TASK_CONTROL_UNSUPPORTED",
-          "gateway_error": "NOT_FOUND",
-          "rest_mcp": "not_exposed"
+          "implementation": "implemented",
+          "rest_mcp": "exposed"
         }
       }
     },
