@@ -16,6 +16,61 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
+func TestSocketGrantCloseRemovesReadOnlyModuleCache(t *testing.T) {
+	root := t.TempDir()
+	private := filepath.Join(root, "worker")
+	module := filepath.Join(private, "go-mod", "example@v1")
+	if err := os.MkdirAll(module, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "external")
+	if err := os.WriteFile(outside, []byte("keep"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(module, "module.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(module, "external-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(module, 0555); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := SocketGrant{TempDir: private, privateDir: dir}
+	if err := grant.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(private); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private directory still present: %v", err)
+	}
+	info, err := os.Stat(outside)
+	if err != nil || info.Mode().Perm() != 0400 {
+		t.Fatalf("external file changed: %v, %v", info, err)
+	}
+}
+
+func TestSocketGrantKeepsDirectoryForUnsettledProcess(t *testing.T) {
+	path := t.TempDir()
+	dir, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := SocketGrant{TempDir: path, privateDir: dir}
+	if err := grant.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("unsettled process lost its directory: %v", err)
+	}
+	if _, err := dir.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("directory handle was not released: %v", err)
+	}
+}
+
 func tempRoot(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())

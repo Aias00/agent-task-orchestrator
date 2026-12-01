@@ -170,6 +170,42 @@ example = '''
 	return home
 }
 
+func TestCodexCompletionSurvivesTempCleanupFailure(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("private socket grants are macOS-specific")
+	}
+	req := workerRequest(t, ports.ProviderCodex, ports.WorkerBatch)
+	a := Adapter{Config: Config{Executables: map[ports.ProviderKind]string{ports.ProviderCodex: fixtureExecutable(t)}, CodexLocalSockets: []string{}}}
+	var tmp string
+	a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+		tmp = envValue(cmd.Env, "TMPDIR")
+		if !strings.HasPrefix(filepath.Base(tmp), "ato-w-") {
+			t.Fatalf("expected private worker directory, got %q", tmp)
+		}
+		if err := os.Rename(tmp, tmp+".original"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(tmp + ".original") })
+		if err := os.Mkdir(tmp, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(tmp) })
+		if err := os.WriteFile(cmd.Argv[slices.Index(cmd.Argv, "-o")+1], []byte(completed), 0600); err != nil {
+			t.Fatal(err)
+		}
+		exit := 0
+		return ports.ProcessResult{ExitCode: &exit, Code: "OK", Cleanup: ports.ProcessExited}, nil
+	}}
+	result, err := a.RunWorker(t.Context(), req)
+	if err != nil || !result.Reported || result.Status != ports.WorkerCompleted || result.TempCleanupFailure == nil ||
+		result.TempCleanupFailure.Directory != filepath.Base(tmp) || result.TempCleanupFailure.Reason != "worker temporary directory identity changed" {
+		t.Fatalf("cleanup altered worker outcome: %+v, %v", result, err)
+	}
+	if _, err := os.Stat(tmp); err != nil {
+		t.Fatalf("replacement directory was removed: %v", err)
+	}
+}
+
 func TestCodexBatchUsesFrozenRoleAndFlags(t *testing.T) {
 	req := workerRequest(t, ports.ProviderCodex, ports.WorkerBatch)
 	req.ControllerArgs = []string{"-c", `model="synthetic-selected"`, "-c", `approval_policy="always"`, "-c", `mcp_servers.fake.enabled=true`}

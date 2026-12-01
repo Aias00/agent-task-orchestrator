@@ -184,6 +184,9 @@ func (r *execution) worker(ctx context.Context, feedback string) (ports.WorkerRe
 	}
 	receipt := map[string]any{"attempt": r.binding.Attempt, "status": result.Status, "dispatch_id": intent.Ref.ID,
 		"reported": result.Reported, "failure_code": result.FailureCode, "exit_code": result.ExitCode}
+	if cleanup := result.TempCleanupFailure; cleanup != nil {
+		receipt["temp_cleanup"] = map[string]string{"state": "failed", "directory": cleanup.Directory, "reason": cleanup.Reason}
+	}
 	if result.Native != nil && result.Native.ThreadID != "" && result.Native.TurnID != "" {
 		digest, err := contract.Digest([]string{result.Native.ThreadID, result.Native.TurnID})
 		if err != nil {

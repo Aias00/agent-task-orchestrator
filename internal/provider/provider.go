@@ -363,18 +363,22 @@ func (a Adapter) RunWorker(ctx context.Context, req ports.WorkerRequest) (ports.
 		if err != nil {
 			return ports.WorkerResult{}, err
 		}
+		run := a.runBatch
 		if req.Agent.Transport == ports.WorkerAppServer {
-			result, err := a.runAppServer(ctx, req, exe, grant)
-			if result.FailureCode != nil && *result.FailureCode == ports.ErrCleanupBlocked {
-				return result, err
+			run = a.runAppServer
+		}
+		result, runErr := run(ctx, req, exe, grant)
+		removeTemp := result.FailureCode == nil || *result.FailureCode != ports.ErrCleanupBlocked
+		if cleanupErr := grant.Close(removeTemp); cleanupErr != nil {
+			var pathErr *os.PathError
+			if errors.As(cleanupErr, &pathErr) {
+				cleanupErr = pathErr.Err
 			}
-			return result, errors.Join(err, grant.Close())
+			result.TempCleanupFailure = &ports.TempCleanupFailure{
+				Directory: filepath.Base(grant.TempDir), Reason: cleanupErr.Error(),
+			}
 		}
-		result, err := a.runBatch(ctx, req, exe, grant)
-		if result.FailureCode != nil && *result.FailureCode == ports.ErrCleanupBlocked {
-			return result, err
-		}
-		return result, errors.Join(err, grant.Close())
+		return result, runErr
 	}
 	return a.runBatch(ctx, req, exe, platform.SocketGrant{})
 }

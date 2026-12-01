@@ -46,16 +46,23 @@ const (
 )
 
 type WorkerResult struct {
-	Status      WorkerStatus
-	Summary     string
-	Blocker     string
-	NextStep    string
-	ExitCode    *int
-	Reported    bool
-	FailureCode *ErrorCode
-	AuthWitness *string
-	Native      *NativeTurn
-	Metadata    JSONDocument
+	Status             WorkerStatus
+	Summary            string
+	Blocker            string
+	NextStep           string
+	ExitCode           *int
+	Reported           bool
+	FailureCode        *ErrorCode
+	AuthWitness        *string
+	Native             *NativeTurn
+	Metadata           JSONDocument
+	TempCleanupFailure *TempCleanupFailure
+}
+
+// Only host-generated identifiers and path-free errors enter the public trace.
+type TempCleanupFailure struct {
+	Directory string
+	Reason    string
 }
 
 type WorkerAdapter interface {
