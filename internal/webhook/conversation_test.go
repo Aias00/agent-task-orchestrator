@@ -355,7 +355,7 @@ func TestPrivateProjectChoiceKeepsOriginalRequest(t *testing.T) {
 	cfg := conversationSettings(t)
 	first := fixtureRoute(t, fixtureSpec)
 	secondSpec := strings.ReplaceAll(fixtureSpec, `"demo"`, `"other"`)
-	second, err := compileRoute(routeConfig{[]string{"ou_sender"}, "other", json.RawMessage(secondSpec)})
+	second, err := compileRoute(routeConfig{SenderOpenIDs: []string{"ou_sender"}, Repo: "other", Spec: json.RawMessage(secondSpec)})
 	if err != nil {
 		t.Fatal(err)
 	}

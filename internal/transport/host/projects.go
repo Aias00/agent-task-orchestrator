@@ -1,0 +1,153 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/application"
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
+)
+
+func LocalProjectControl() string {
+	if id := os.Getenv("ATO_PROJECT_CONTROL_ID"); id != "" {
+		return id
+	}
+	return "local"
+}
+
+func (s *Services) openProjects(ctx context.Context) error {
+	if s.App.NodeStore || s.ProjectStore != nil {
+		return nil
+	}
+	if _, err := os.Stat(sqlite.ProjectPath(s.Layout.TasksDB)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	err := s.OpenProjects(ctx, LocalProjectControl(), auth.Config{})
+	if err != nil {
+		var e *ports.APIError
+		// Task-only readers can operate while the collaboration schema awaits upgrade.
+		if errors.As(err, &e) && (e.Code == ports.ErrUnsupportedVersion || e.Code == ports.ErrBindingChanged) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// OpenProjects binds collaboration to one control ledger for the lifetime of Services.
+func (s *Services) OpenProjects(ctx context.Context, control string, cfg auth.Config) error {
+	if s.App.NodeStore {
+		return contract.Error(ports.ErrUnsupportedCapability, nil)
+	}
+	if s.ProjectStore != nil {
+		if s.ProjectStore.Control().ID != control {
+			return contract.Error(ports.ErrBindingChanged, nil)
+		}
+	} else {
+		store, err := sqlite.OpenProjects(ctx, s.Layout.TasksDB, control, false)
+		if err != nil {
+			return err
+		}
+		s.ProjectStore = store
+	}
+	s.configureProjects(cfg)
+	return nil
+}
+
+func ReloadProjectCaller(cfg auth.Config) func(context.Context, ports.Caller) (context.Context, error) {
+	return func(ctx context.Context, c ports.Caller) (context.Context, error) {
+		if c == auth.LocalCaller() {
+			return ctx, nil
+		}
+		if len(cfg.Principals) == 0 {
+			return nil, contract.Error(ports.ErrRequestUnresolved, nil)
+		}
+		p, ok := cfg.Principals[c.Principal]
+		if !ok || c.Authority != p.Authority || !p.HasScope(ports.OpSubmit) {
+			return nil, contract.Error(ports.ErrForbidden, nil)
+		}
+		return auth.WithPrincipal(ctx, p), nil
+	}
+}
+
+func (s *Services) configureProjects(cfg auth.Config) {
+	if s.ProjectStore == nil {
+		return
+	}
+	native := application.NativeProjectTasks{Authorizer: s.App.Authorization, Backend: s.App, Reload: ReloadProjectCaller(cfg), Queries: s.Queries, Commands: s.App}
+	tasks := application.NativeTeamTasks{NativeProjectTasks: native, Queries: s.Queries}
+	if s.ParentEngine != nil {
+		tasks.Parents, tasks.Repair = s.Parents, s.ParentEngine.GraphRepairLocal
+	}
+	a := s.Gateway.Backend.Projects
+	if a == nil {
+		a = &application.Projects{Repository: s.ProjectStore}
+		s.Gateway.Backend.Projects = a
+	}
+	a.Tasks, a.TeamTasks, a.TeamAuthorization = native, tasks, s.App.Authorization
+	a.ResolveAttachment = s.resolveGitAttachment
+	if s.Gateway.Backend.Resources != nil {
+		a.ResourceAuth = s.App.Authorization
+	}
+	a.TeamNodes = func(ctx context.Context, c ports.Caller) ([]ports.NodeObservation, error) {
+		report, err := Doctor(ctx, s.Layout, false)
+		if err != nil {
+			return nil, err
+		}
+		repoNames := make([]ports.RepoAlias, 0, len(s.Queries.Repos))
+		for alias := range s.Queries.Repos {
+			repoNames = append(repoNames, alias)
+		}
+		return []ports.NodeObservation{{Ready: true, Current: true, Repositories: repoNames, Capabilities: report}}, nil
+	}
+}
+
+func DispatchProjectBatch(ctx context.Context, a *application.Projects, report func(error)) {
+	if a == nil {
+		return
+	}
+	ready, err := a.ReadyProjectDispatches(ctx, 16)
+	if err != nil {
+		if ctx.Err() == nil {
+			report(err)
+		}
+		return
+	}
+	for _, id := range ready {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := a.DispatchProjectIntent(ctx, id); err != nil && ctx.Err() == nil {
+			var e *ports.APIError
+			if !errors.As(err, &e) || e.Code != ports.ErrBusy {
+				report(err)
+			}
+		}
+	}
+}
+
+// RunProjectDispatch works alongside the native scheduler, which is still
+// responsible for all task placement, process execution and product admission.
+func RunProjectDispatch(ctx context.Context, a *application.Projects, report func(error)) {
+	if a == nil {
+		return
+	}
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		DispatchProjectBatch(ctx, a, report)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

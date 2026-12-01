@@ -179,7 +179,7 @@ func rowInput(t ports.TaskRecord) *ports.Revision {
 	return t.Product.InputRevision
 }
 
-func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.ClusterTask, kind ports.RunKind) (ports.RunPreparation, error) {
+func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.ClusterTask, kind ports.RunKind, automatic bool) (ports.RunPreparation, error) {
 	var empty ports.RunPreparation
 	b := localBinding(t)
 	row, err := r.localTask(ctx, t)
@@ -219,6 +219,29 @@ func (r LocalNodeRuntime) prepareStandalone(ctx context.Context, t ports.Cluster
 	} else if kind == ports.RunInitial {
 		return empty, contract.Error(ports.ErrTaskIDCollision, &t.Task.ID)
 	}
+	if automatic {
+		if row.Stop {
+			return empty, contract.Error(ports.ErrStopped, &t.Task.ID)
+		}
+		if first || row.Summary.State != "blocked" {
+			return empty, contract.Error(ports.ErrNotResumable, &t.Task.ID)
+		}
+		view, err := r.InspectStandalone(ctx, t)
+		if err != nil {
+			return empty, err
+		}
+		if !view.Execution.Current || view.Execution.Explanation.State != "idle" {
+			return empty, contract.Error(ports.ErrExecutionUnknown, &t.Task.ID)
+		}
+		open := "open"
+		questions, err := r.Store.Questions(ctx, &b.ID, &open)
+		if err != nil {
+			return empty, err
+		}
+		if len(questions) != 0 {
+			return empty, contract.Error(ports.ErrNotResumable, &t.Task.ID)
+		}
+	}
 	id, err := record.ID("run")
 	if err != nil {
 		return empty, err
@@ -254,7 +277,13 @@ func (r LocalNodeRuntime) ApplyStandalone(ctx context.Context, t ports.ClusterTa
 		if c.Kind == ports.CommandResume {
 			kind = ports.RunResume
 		}
-		p, err := r.prepareStandalone(ctx, t, kind)
+		var opts struct {
+			Automatic bool `json:"automatic"`
+		}
+		if c.Kind == ports.CommandResume && len(c.Payload) > 0 && json.Unmarshal(c.Payload, &opts) != nil {
+			return nil, contract.Error(ports.ErrInvalidJSON, &t.Task.ID)
+		}
+		p, err := r.prepareStandalone(ctx, t, kind, opts.Automatic)
 		if err != nil {
 			return nil, err
 		}

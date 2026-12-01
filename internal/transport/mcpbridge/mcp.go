@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -38,8 +39,12 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config) http.Handler {
 
 // RunStdio serves MCP over stdio for one configured principal.
 func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal) error {
-	server := newServerForTransport(gw, principal, ingress.MCPStdio)
+	server := newServer(gw, principal)
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
+}
+
+func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
+	return newServerForTransport(gw, principal, ingress.MCPStdio)
 }
 
 func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string) *mcpsdk.Server {
@@ -50,18 +55,24 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	})
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
 	denied := make(map[string]ports.Operation)
-	for op, meta := range catalog.LocalOperations {
-		if meta.MCPTool == "" {
+	for op, meta := range catalog.Operations(gw.Backend.Automation) {
+		_, workbench := catalog.WorkbenchFields[op]
+		if meta.MCPTool == "" || (workbench || catalog.Collaboration(op)) && gw.Backend.Projects == nil {
 			continue
 		}
 		if !principal.HasScope(op) {
 			denied[meta.MCPTool] = op
 			continue
 		}
+		schema := operationSchema(op)
+		input, err := schema.Resolve(nil)
+		if err != nil {
+			panic(err)
+		}
 		tool := &mcpsdk.Tool{
 			Name:        meta.MCPTool,
 			Description: meta.Description,
-			InputSchema: &jsonschema.Schema{Type: "object"},
+			InputSchema: schema,
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
 				DestructiveHint: &meta.Mutation,
@@ -73,15 +84,18 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			ctx = auth.WithPrincipal(ingress.WithTransport(ctx, transport), principal)
 			args := map[string]any{}
+			var err error
 			if len(req.Params.Arguments) != 0 {
-				var err error
 				args, err = validate.StrictObject(req.Params.Arguments)
-				if err != nil {
-					call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)
-					return toolResult(ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.FromError(err))), nil
-				}
 			}
-			return toolResult(gw.Call(ctx, caller, operation, args)), nil
+			if err == nil && input.Validate(args) != nil {
+				err = &ports.APIError{Code: ports.ErrUsage}
+			}
+			if err == nil {
+				return toolResult(gw.Call(ctx, caller, operation, args)), nil
+			}
+			call, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, transport, operation)
+			return toolResult(ingress.Finish(call, gw.Backend.Ingress, attempt, envelope.FromError(err))), nil
 		})
 	}
 	srv.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
@@ -109,16 +123,38 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 	return srv
 }
 
+func operationSchema(op ports.Operation) *jsonschema.Schema {
+	schema := &jsonschema.Schema{Type: "object"}
+	fields, ok := catalog.WorkbenchFields[op]
+	if !ok {
+		return schema
+	}
+	schema.Properties = map[string]*jsonschema.Schema{}
+	for _, field := range strings.Fields(fields) {
+		kind := "string"
+		switch field {
+		case "items", "mentions", "attachments", "repositories", "selected", "agents":
+			kind = "array"
+		case "active", "primary", "share", "dispatch", "include_snoozed":
+			kind = "boolean"
+		case "revision", "expected_revision", "limit":
+			kind = "integer"
+		case "arguments", "patch", "draft", "template", "view", "spec":
+			kind = "object"
+		}
+		schema.Properties[field] = &jsonschema.Schema{Type: kind}
+	}
+	return schema
+}
+
 func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
 	raw, _ := json.Marshal(res)
 	out := &mcpsdk.CallToolResult{
 		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
 		IsError: !res.OK,
 	}
-	if res.OK {
-		var structured map[string]any
-		_ = json.Unmarshal(raw, &structured)
-		out.StructuredContent = structured
-	}
+	var structured map[string]any
+	_ = json.Unmarshal(raw, &structured)
+	out.StructuredContent = structured
 	return out
 }
