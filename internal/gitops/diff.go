@@ -349,7 +349,7 @@ func directDiff(ctx context.Context, root string, env []string, fd int, name str
 		return nil, nil, "", false, nil
 	}
 	if len(file.data) > diffDirectLimit {
-		return makeRow("file_exceeds_collection_limit", bytes.ContainsRune(file.data, 0), true)
+		return makeRow("file_exceeds_collection_limit", bytes.ContainsRune(file.data, 0), !review)
 	}
 	var before []byte
 	beforeLabel := "/dev/null"
@@ -358,7 +358,7 @@ func directDiff(ctx context.Context, root string, env []string, fd int, name str
 	} else if old.oid != "" {
 		data, _, err := gitLimit(ctx, root, env, nil, diffDirectLimit+1, "cat-file", "blob", old.oid)
 		if len(data) > diffDirectLimit {
-			return makeRow("file_exceeds_collection_limit", bytes.ContainsRune(file.data, 0), true)
+			return makeRow("file_exceeds_collection_limit", bytes.ContainsRune(file.data, 0), !review)
 		}
 		if err != nil {
 			return nil, nil, "", false, err

@@ -67,7 +67,7 @@ func Watchdog(row ports.TaskRecord, run *ports.RunRecord, sample *ports.Watchdog
 		state = "unavailable"
 	} else if !matches {
 		state = "awaiting_sample"
-	} else if watchdogTerminal(row.Summary.State) && watchdogTerminal(ports.TaskState(status)) && !active && sampleError == nil {
+	} else if watchdogTerminal(row.Summary.State) && ports.TaskState(status) == row.Summary.State && !active && sampleError == nil {
 		state = "settled"
 	} else if age < 0 || age > math.Max(180, 3*interval) || sampleError != nil {
 		state = "stale"

@@ -1,0 +1,159 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"golang.org/x/text/cases"
+)
+
+type retryStage struct {
+	Category             string  `json:"category"`
+	MaxAttempts          int     `json:"max_attempts"`
+	ExecutionFailures    int     `json:"execution_failures"`
+	MaxExecutionFailures int     `json:"max_execution_failures"`
+	VerificationFailures int     `json:"verification_failures"`
+	ReviewReworks        int     `json:"review_rework_rounds"`
+	MaxReviewRounds      int     `json:"max_review_rounds"`
+	Streak               int     `json:"no_progress_streak"`
+	MaxNoProgress        int     `json:"max_no_progress"`
+	Progress             bool    `json:"progress_made"`
+	RepeatedKind         *string `json:"repeated_kind"`
+	RepeatedItems        any     `json:"repeated_items"`
+}
+
+type retryTrack struct {
+	retryStage
+	signature string
+	phase     string
+	blockers  map[reviewBlocker]bool
+}
+
+type reviewBlocker struct {
+	file, category, title string
+}
+
+type repeatedBlocker struct {
+	File  string `json:"file"`
+	Title string `json:"title"`
+}
+
+func (s *retryTrack) progress() {
+	s.phase, s.signature = "", ""
+	s.Streak, s.Progress, s.RepeatedKind, s.RepeatedItems = 0, true, nil, []any{}
+}
+
+func (s *retryTrack) passed(phase string) {
+	if s.phase == phase {
+		s.progress()
+	}
+}
+
+func (s *retryTrack) failure(phase, signature string, items any) {
+	if signature == "" || phase != s.phase || signature != s.signature {
+		s.progress()
+		s.phase, s.signature = phase, signature
+		return
+	}
+	s.repeat(phase, items)
+}
+
+func (s *retryTrack) repeat(phase string, items any) {
+	s.Streak++
+	s.Progress, s.RepeatedKind, s.RepeatedItems = false, &phase, items
+}
+
+func (s *retryTrack) reviewFailure(findings []ports.Finding) {
+	current := make(map[reviewBlocker]bool)
+	fold := cases.Fold()
+	for _, f := range findings {
+		if f.Severity == "blocker" {
+			key := reviewBlocker{f.File, f.Category, strings.Join(strings.Fields(fold.String(f.Title)), " ")}
+			current[key] = true
+		}
+	}
+	var remaining []reviewBlocker
+	for key := range s.blockers {
+		if current[key] {
+			remaining = append(remaining, key)
+		}
+	}
+	if len(remaining) == 0 || len(remaining) != len(s.blockers) {
+		s.progress()
+	} else {
+		slices.SortFunc(remaining, func(a, b reviewBlocker) int {
+			if a.file != b.file {
+				return strings.Compare(a.file, b.file)
+			}
+			if a.category != b.category {
+				return strings.Compare(a.category, b.category)
+			}
+			return strings.Compare(a.title, b.title)
+		})
+		items := make([]repeatedBlocker, 0, len(remaining))
+		for _, key := range remaining {
+			items = append(items, repeatedBlocker{File: key.file, Title: key.title})
+		}
+		s.repeat("review_blocker", items)
+	}
+	// Newly reported blockers do not hide a persistent issue. Once one is
+	// resolved, the remaining set becomes the baseline for the next round.
+	s.blockers = current
+	s.phase, s.signature = "review_blocker", ""
+}
+
+func (r *execution) repeatedPause(ctx context.Context, feedback *string) (bool, error) {
+	m := &r.retry
+	if m.Streak == 0 || m.RepeatedKind == nil {
+		return false, nil
+	}
+	items, err := document(m.RepeatedItems)
+	if err != nil {
+		return true, err
+	}
+	warning := fmt.Sprintf("Repeated issue (%s, no-progress streak %d/%d): %s. Resolve these issues with a substantive change before retrying.",
+		*m.RepeatedKind, m.Streak, m.MaxNoProgress, items)
+	*feedback += "\nWARNING: " + warning
+	if m.MaxNoProgress <= 0 || m.Streak < m.MaxNoProgress {
+		return false, nil
+	}
+	m.Category = "repeated_no_progress"
+	if err = r.event(ctx, "repeated_no_progress", map[string]any{"kind": *m.RepeatedKind, "streak": m.Streak, "items": m.RepeatedItems}); err != nil {
+		return true, err
+	}
+	return true, r.block(ctx, "REPEATED_NO_PROGRESS", bounded(warning, 4000))
+}
+
+func (r *execution) stageDocument(state string) (ports.JSONDocument, error) {
+	stage := r.retry.retryStage
+	if stage.Category == "" {
+		stage.Category = r.stage
+	}
+	step := "worker"
+	switch r.stage {
+	case "verify":
+		step = "checks"
+	case "review":
+		step = "reviewer"
+	case "host_finalization":
+		step = "git_commit"
+	}
+	return document(struct {
+		retryStage
+		Stage     string           `json:"stage_id"`
+		Turn      ports.Attempt    `json:"turn"`
+		Attempts  ports.Attempt    `json:"attempts"`
+		State     string           `json:"state"`
+		Steps     []map[string]any `json:"steps"`
+		Remaining []string         `json:"remaining_stage_ids"`
+		Elapsed   float64          `json:"elapsed_seconds"`
+		Policy    string           `json:"execution_policy"`
+		Deadline  *float64         `json:"execution_deadline"`
+	}{stage, r.stage, r.binding.Attempt, r.binding.Attempt, state,
+		[]map[string]any{{"stage_id": r.stage, "step_id": step, "state": state, "attempts": r.binding.Attempt}},
+		[]string{}, time.Since(r.started).Seconds(), ports.ObserverOnly, nil})
+}

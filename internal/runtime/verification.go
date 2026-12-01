@@ -10,30 +10,35 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
-func (r *execution) check(ctx context.Context) (ports.Product, ports.CheckSet, error) {
-	var set ports.CheckSet
+func (r *execution) checkProduct(ctx context.Context) (ports.Product, []task.GuardrailViolation, error) {
 	call, cancel := short(ctx)
 	p, err := r.engine.Products.Snapshot(call, r.wt)
 	cancel()
 	if err != nil {
-		return p, set, err
+		return p, nil, err
 	}
+	call, cancel = short(ctx)
+	defer cancel()
 	if r.prep.Kind == ports.RunRecheck && r.task.HostGit != nil {
 		if r.task.Product == nil || r.task.Product.ID != p.ID {
-			return p, set, invalid(ports.ErrProductChanged)
+			return p, nil, invalid(ports.ErrProductChanged)
 		}
-		call, cancel := short(ctx)
-		err = r.observeRecheck(call, p)
-		cancel()
-	} else {
-		err = r.verifyProduct(ctx, p)
+		return p, nil, r.observeRecheck(call, p)
 	}
-	if err != nil {
-		return p, set, err
+	violations, err := r.productObservation(call, p)
+	if len(violations) > 0 {
+		if eventErr := r.event(ctx, "guardrail_violation", map[string]any{"attempt": r.binding.Attempt, "violations": violations}); eventErr != nil {
+			return p, nil, eventErr
+		}
 	}
+	return p, violations, err
+}
+
+func (r *execution) check(ctx context.Context, p ports.Product) (ports.Product, ports.CheckSet, error) {
+	var set ports.CheckSet
 	req := ports.CheckRequest{Binding: r.binding, Worktree: r.wt, Criteria: r.task.Spec.Contract.Acceptance, Snapshot: &p.ID,
 		Inputs: r.inputs, Hooks: r.hooks(ctx).Exec}
-	call, cancel = short(ctx)
+	call, cancel := short(ctx)
 	ref, err := r.engine.Verify.OpenCheckDispatch(call, req)
 	cancel()
 	if err != nil {

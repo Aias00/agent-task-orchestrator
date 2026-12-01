@@ -272,8 +272,12 @@ func legacyReviewPage(ctx context.Context, tx *sql.Tx, id ports.TaskID, r ports.
 		if e != nil {
 			return out, e
 		}
-		doc, e := record.JSON(map[string]any{"review_id": out.id, "run_id": run, "round": round, "reviewer_kind": kind, "verdict": verdict, "product_id": product,
-			"summary": m["summary"], "finding_count": len(record.Get[[]json.RawMessage](m, "findings")), "assessments": m["assessments"]})
+		fields := map[string]any{"review_id": out.id, "run_id": run, "round": round, "reviewer_kind": kind, "verdict": verdict, "product_id": product,
+			"summary": m["summary"], "finding_count": len(record.Get[[]json.RawMessage](m, "findings"))}
+		if raw, ok := m["assessments"]; ok {
+			fields["assessments"] = raw
+		}
+		doc, e := record.JSON(fields)
 		out.doc = record.Document(doc)
 		return out, e
 	}, `SELECT id,verdict_json,reviewer_kind,verdict,run_id,round,product_id FROM reviews WHERE task_id=? AND reviewer_kind<>'panel'
@@ -539,11 +543,11 @@ func (s *Local) StatusReviews(ctx context.Context, row ports.TaskRecord, run *po
 		var reviewedRun ports.RunID
 		var reviewedProduct *ports.ProductID
 		var config *ports.SHA256
-		var kind, verdict string
+		var kind, verdict, rawVerdict string
 		var round int
-		err := tx.QueryRowContext(ctx, `SELECT run_id,product_id,reviewer_sha256,reviewer_kind,verdict,round
+		err := tx.QueryRowContext(ctx, `SELECT run_id,product_id,reviewer_sha256,reviewer_kind,verdict,round,verdict_json
 			FROM reviews WHERE task_id=? AND reviewer_kind<>'panel' ORDER BY id DESC LIMIT 1`, id).
-			Scan(&reviewedRun, &reviewedProduct, &config, &kind, &verdict, &round)
+			Scan(&reviewedRun, &reviewedProduct, &config, &kind, &verdict, &round, &rawVerdict)
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
@@ -560,8 +564,18 @@ func (s *Local) StatusReviews(ctx context.Context, row ports.TaskRecord, run *po
 				}
 				approved = finished
 			}
-			data, err := record.JSON(map[string]any{"run_id": reviewedRun, "product_id": reviewedProduct,
-				"reviewer_kind": kind, "verdict": verdict, "round": round, "current": current, "approval_usable": approved})
+			summary := map[string]any{"run_id": reviewedRun, "product_id": reviewedProduct,
+				"reviewer_kind": kind, "verdict": verdict, "round": round, "current": current, "approval_usable": approved}
+			if current {
+				fields, err := record.Decode[record.Object](rawVerdict)
+				if err != nil {
+					return err
+				}
+				if assessments, ok := fields["assessments"]; ok {
+					summary["assessments"] = assessments
+				}
+			}
+			data, err := record.JSON(summary)
 			if err != nil {
 				return err
 			}
