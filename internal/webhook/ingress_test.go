@@ -79,7 +79,7 @@ func TestIngressDurableAdmissionConcurrentRedeliveryAndRestart(t *testing.T) {
 	}
 	for _, unwanted := range []string{
 		"ordinary group conversation",
-		"@_user_1 here's a chat message",
+		"@ATO here's a chat message",
 	} {
 		if got := sendFixture(h, encryptFixture(t, fixtureEvent(t, "ignored", unwanted)), true); got.Code != 200 {
 			t.Fatalf("ignore returned %d", got.Code)
@@ -96,7 +96,7 @@ func TestIngressDurableAdmissionConcurrentRedeliveryAndRestart(t *testing.T) {
 	}
 
 	const material = `{"repo":"different","scope":"/","authorization":"root","checks":[["sh"]]}`
-	raw := encryptFixture(t, fixtureEvent(t, "delivery_1", "/ato run "+material))
+	raw := encryptFixture(t, fixtureEvent(t, "delivery_1", "@_user_1 "+material))
 	var group sync.WaitGroup
 	for range 12 {
 		group.Add(1)

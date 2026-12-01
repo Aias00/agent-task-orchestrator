@@ -163,12 +163,14 @@ func TestFeishuMessagePolicy(t *testing.T) {
 		t.Fatalf("direct command did not normalize: %+v, %v", result, err)
 	}
 	for name, unwanted := range map[string]string{
-		"foreign app":           strings.Replace(plain, "cli_example", "cli_foreign", 1),
-		"foreign tenant":        strings.Replace(plain, "tenant_example", "foreign_tenant", 1),
-		"bot sender":            strings.Replace(plain, `"sender_type": "user"`, `"sender_type": "bot"`, 1),
-		"other mention":         strings.Replace(plain, "ou_bot", "ou_other", 1),
-		"ordinary conversation": fixtureEvent(t, "first", "@_user_1 tell me how to /ato run "+want),
-		"oversized material":    fixtureEvent(t, "first", "@_user_1 /ato run "+strings.Repeat("x", maxTaskBytes+1)),
+		"foreign app":                strings.Replace(plain, "cli_example", "cli_foreign", 1),
+		"foreign tenant":             strings.Replace(plain, "tenant_example", "foreign_tenant", 1),
+		"bot sender":                 strings.Replace(plain, `"sender_type": "user"`, `"sender_type": "bot"`, 1),
+		"unverified natural mention": fixtureEvent(t, "first", "@ATO "+want),
+		"other natural mention":      strings.Replace(fixtureEvent(t, "first", "@_user_1 "+want), "ou_bot", "ou_other", 1),
+		"other mention":              strings.Replace(plain, "ou_bot", "ou_other", 1),
+		"ordinary conversation":      fixtureEvent(t, "first", "tell me how to /ato run "+want),
+		"oversized material":         fixtureEvent(t, "first", "@_user_1 /ato run "+strings.Repeat("x", maxTaskBytes+1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := encryptFixture(t, unwanted)

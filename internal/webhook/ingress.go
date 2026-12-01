@@ -150,7 +150,7 @@ func (h *ingress) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if group := h.cfg.groupFor(*m); group != nil {
 			err = h.store.admitGroup(ctx, *m, group, time.Now())
-		} else if route, ok := h.cfg.routeFor(*m); ok && !m.plain {
+		} else if route, ok := h.cfg.routeFor(*m); ok && (!m.direct || !m.plain) {
 			var job admission
 			job, err = route.freeze(*m)
 			job.notify = h.messaging && m.kind == ""

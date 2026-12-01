@@ -29,7 +29,7 @@ const (
 var (
 	errUnverified = errors.New("request could not be verified")
 	errEvent      = errors.New("invalid event")
-	mentionKey    = regexp.MustCompile(`^@_user_[1-9][0-9]{0,5}$`)
+	mentionKey    = regexp.MustCompile(`^@_user_[1-9][0-9]*`)
 )
 
 type feishuAdapter struct {
@@ -199,12 +199,13 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		return delivery{}, errEvent
 	}
 	text := strings.TrimSpace(content.Text)
-	if strings.HasPrefix(text, "@") {
-		space := strings.IndexAny(text, " \t")
-		if space < 0 || !a.botMention(text[:space], m.Mentions, e.Header.Tenant) {
+	mentioned := strings.HasPrefix(text, "@")
+	if mentioned {
+		key := mentionKey.FindString(text)
+		if !a.botMention(key, m.Mentions, e.Header.Tenant) {
 			return delivery{}, nil
 		}
-		text = strings.TrimLeft(text[space:], " \t")
+		text = strings.TrimSpace(text[len(key):])
 	}
 	in := message{provider: "feishu", tenant: e.Header.Tenant, app: a.app, id: m.ID, chat: m.Chat,
 		sender: s.ID.OpenID, direct: m.ChatType == "p2p"}
@@ -219,7 +220,8 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		}
 	}
 	material, command := strings.CutPrefix(text, "/ato run ")
-	if !command && in.direct && (a.openPrivate || a.groupUsers[in.sender] != nil) && in.parent == "" && in.root == "" {
+	allowPlain := (!in.direct && mentioned) || (in.direct && (a.openPrivate || a.groupUsers[in.sender] != nil))
+	if !command && allowPlain && m.Parent == "" && m.Root == "" {
 		word, _ := splitWord(text)
 		if word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
 			in.plain = true
@@ -302,7 +304,7 @@ func validMaterial(text string, limit int) bool {
 }
 
 func (a feishuAdapter) botMention(key string, mentions []feishuMention, tenant string) bool {
-	if !mentionKey.MatchString(key) {
+	if key == "" || len(key) > len("@_user_999999") {
 		return false
 	}
 	count := 0

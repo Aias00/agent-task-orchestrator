@@ -438,7 +438,7 @@ func TestUnlistedGroupChatSelectsProjectOnlyForCommands(t *testing.T) {
 	if rows := statusFixture(t, dir); len(rows) != 0 {
 		t.Fatalf("unexpected admissions: %v", rows)
 	}
-	send("om_request", "", "ou_one", "@_user_1 /ato run summarize README")
+	send("om_request", "", "ou_one", "@_user_1 summarize README")
 	p, err := db.dueReply(t.Context())
 	if err != nil || p.id != "om_request" || p.direct {
 		t.Fatalf("missing group prompt: %+v, %v", p, err)

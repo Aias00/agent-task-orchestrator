@@ -46,7 +46,7 @@ jq '(.routes.oc_replace_chat) as $route | del(.routes) | .direct_routes = [$rout
 
 临时向所有能私聊机器人的用户开放时，在该组设置 `"allow_any_sender": true`，移除 `sender_open_ids`。最多可以配置一个这样的组。仅配置该开放组时，可以省略 `feishu.tenant_key`；接收器从已验签的私聊事件读取租户。用户可以在组内派发模板授权的工作，任务关联仍按应用、租户、聊天和发送者区分。默认仅对私聊开放。恢复名单模式时，填写固定租户、移除 `allow_any_sender`，再填写 `sender_open_ids`。
 
-要让机器人所在群的成员也能使用同一开放工程组，在 `feishu` 中设置 `"allow_unlisted_group_chats": true`。仅配置这个开放组时，租户、群和成员均无需预登记。显式聊天路由优先，包括其成员限制。群里用 `@ATO /ato run --repo tetherd 总结 README` 发起任务。有全群消息权限时可省略 @。若任务未指定工程，发起人可引用提示选择；同群成员可引用已有任务查询状态或补充材料。普通群消息会被忽略。
+要让机器人所在群的成员也能使用同一开放工程组，在 `feishu` 中设置 `"allow_unlisted_group_chats": true`。仅配置这个开放组时，租户、群和成员均无需预登记。显式聊天路由优先，包括其成员限制。在群里实际 @ATO 后直接写任务，例如「@ATO 帮我总结 tetherd 的 README」。通过飞书提及信息识别机器人。开通全群消息权限后，也可用 `/ato run` 发起没有 @ 的任务。若任务未指定工程，发起人可引用提示选择；同群成员可引用已有任务查询状态或补充材料。普通群消息会被忽略。
 
 例如，若组内有 `agent-task-orchestrator` 和 `tetherd`：
 
@@ -70,7 +70,7 @@ jq '.routes.oc_replace_chat as $r | del(.routes) |
 
 ## 触发与映射
 
-在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。普通群聊和发给其他机器人的命令会被忽略。
+在允许的群聊或单聊中，直接发送 `/ato run 提取 README 的运行要求`。群聊和单聊都无需 @ 机器人，也支持在命令前 @ATO 机器人。群里实际 @ATO 后也可以直接用自然语言。普通群消息和发给其他机器人的命令会被忽略。
 接收器仅处理当前路由允许的真人发送者的文本命令。
 `<task>` 是最多 2048 个 UTF-8 字节的材料。接收器把它作为 JSON 引号包住的文本追加到
 模板的 `worker_contract.objective`，并标注材料不授予权限。仓库、提交基线、范围、授权、
