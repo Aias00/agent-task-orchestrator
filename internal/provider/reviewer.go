@@ -258,10 +258,12 @@ func RedactReviewEvidence(value string, secrets, paths []string) string {
 		}
 	}
 	value = reviewCredential.ReplaceAllString(value, "${1}[redacted]")
+	value = reviewKnownPathSuffix.ReplaceAllString(value, "[host-path]")
 	value = reviewHostFileURI.ReplaceAllString(value, "[host-path]")
 	return reviewHostPath.ReplaceAllString(value, "${1}[host-path]")
 }
 
 var reviewCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s,;"']+`)
+var reviewKnownPathSuffix = regexp.MustCompile(`\[host-path\]/[^\s"'<>|,;)\]}\x60]+`)
 var reviewHostFileURI = regexp.MustCompile(`(?i)\bfile://[^\s"'<>|,;)\]}\x60]+`)
 var reviewHostPath = regexp.MustCompile(`(?i)(^|[^[:word:]:/.\]])/(?:Users|home|private|var|tmp|Volumes|opt)/[^\s"'<>|,;)\]}\x60]*`)

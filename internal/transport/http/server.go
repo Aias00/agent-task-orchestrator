@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +27,7 @@ type Service struct {
 	Gateway *gateway.Gateway
 	Ops     map[ports.Operation]catalog.OperationMeta
 	MCPPath string
+	Cluster bool
 	Node    http.Handler
 	routes  []catalog.Route
 }
@@ -42,7 +43,7 @@ func (s *Service) NewHandler() http.Handler {
 }
 
 func wrapMCP(next http.Handler, s *Service) http.Handler {
-	mcpHandler := mcpbridge.NewHTTP(s.Gateway, s.Config)
+	mcpHandler := mcpbridge.NewHTTP(s.Gateway, s.Config, s.Cluster)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == s.MCPPath || strings.HasPrefix(r.URL.Path, s.MCPPath+"/") {
 			mcpHandler.ServeHTTP(w, r)
@@ -115,7 +116,9 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 			if _, bound := vars[key]; len(vals) != 1 || bound {
 				return nil, &ports.APIError{Code: ports.ErrUsage}
 			}
-			if rt.Operation != ports.OpReviews && (vals[0] == "true" || vals[0] == "false") {
+			if (rt.Operation == ports.OpTrace || rt.Operation == ports.OpEvidence) && (key == "cursor" || key == "limit") {
+				args[key] = json.Number(vals[0])
+			} else if rt.Operation != ports.OpReviews && (vals[0] == "true" || vals[0] == "false") {
 				args[key] = vals[0] == "true"
 			} else {
 				args[key] = vals[0]
@@ -179,7 +182,7 @@ func (s *Service) openapi(w http.ResponseWriter, r *http.Request) {
 		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
 		return
 	}
-	doc, err := openAPIDocument(s.Ops, principal.Authority == ports.ClusterAuthority)
+	doc, err := openAPIDocument(s.Ops, s.Cluster || principal.Authority == ports.ClusterAuthority)
 	if err != nil {
 		write(w, envelope.FromError(err))
 		return
@@ -228,18 +231,33 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			entry["parameters"] = parameters
 		}
 		switch rt.Operation {
-		case ports.OpSubmit, ports.OpValidate:
-			var schema map[string]any
-			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
+		case ports.OpSubmit, ports.OpValidate, ports.OpResume:
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(schemas[rt.Operation], &body); err != nil {
 				return nil, err
 			}
-			if rt.Operation == ports.OpSubmit {
-				entry["parameters"] = []any{map[string]any{"name": "Idempotency-Key", "in": "header", "required": true,
-					"schema": schema["properties"].(map[string]any)["request_id"]}}
-				delete(schema["properties"].(map[string]any), "request_id")
-				schema["required"] = []string{"repo", "spec"}
+			var props map[string]json.RawMessage
+			if err := json.Unmarshal(body["properties"], &props); err != nil {
+				return nil, err
 			}
-			entry["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": schema}}}
+			var required []string
+			if err := json.Unmarshal(body["required"], &required); err != nil {
+				return nil, err
+			}
+			for _, param := range parameters {
+				name := param["name"].(string)
+				if param["in"] == "header" {
+					name = "request_id"
+				}
+				if prop, ok := props[name]; ok {
+					param["schema"] = prop
+					delete(props, name)
+				}
+			}
+			required = slices.DeleteFunc(required, func(k string) bool { return props[k] == nil })
+			body["required"], _ = json.Marshal(required)
+			body["properties"], _ = json.Marshal(props)
+			entry["requestBody"] = map[string]any{"required": len(required) > 0, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
 		case ports.OpReviews:
 			var schema struct{ Properties map[string]json.RawMessage }
 			if err := json.Unmarshal(schemas[rt.Operation], &schema); err != nil {
@@ -249,7 +267,7 @@ func openAPIDocument(ops map[ports.Operation]catalog.OperationMeta, cluster bool
 			for name := range schema.Properties {
 				names = append(names, name)
 			}
-			sort.Strings(names)
+			slices.Sort(names)
 			params := make([]map[string]any, 0, len(names))
 			for _, name := range names {
 				location := "query"

@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
@@ -64,12 +65,22 @@ func (c *Config) AuthenticateBearer(header string) (Principal, error) {
 	if len(token) == 0 || len(token) > 4096 {
 		return Principal{}, &ports.APIError{Code: ports.ErrAuthRequired}
 	}
-	for _, p := range c.Principals {
-		if subtle.ConstantTimeCompare([]byte(token), []byte(p.Token)) == 1 {
-			return p, nil
-		}
+	if p, matched := matchBearerDigest(c.Principals, sha256.Sum256([]byte(token)), subtle.ConstantTimeCompare); matched {
+		return p, nil
 	}
 	return Principal{}, &ports.APIError{Code: ports.ErrAuthRequired, Message: envelope.DefaultMessage(ports.ErrAuthRequired)}
+}
+
+func matchBearerDigest(principals map[ports.PrincipalID]Principal, received [sha256.Size]byte, compare func([]byte, []byte) int) (Principal, bool) {
+	var matched Principal
+	found := false
+	for _, p := range principals {
+		expected := sha256.Sum256([]byte(p.Token))
+		if compare(received[:], expected[:]) == 1 {
+			matched, found = p, true
+		}
+	}
+	return matched, found
 }
 
 // Boundary enforces Host/Origin/header policy before handing the request to handlers.

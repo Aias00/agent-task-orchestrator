@@ -58,7 +58,13 @@ func (r *execution) review(ctx context.Context, p ports.Product, checks ports.Ch
 		}
 		call, cancel := short(ctx)
 		defer cancel()
-		_, saveErr := r.engine.Verify.FinishReviewGroup(call, finish)
+		saved, saveErr := r.engine.Verify.FinishReviewGroup(call, finish)
+		// A failed panel member has a durable abort record. Close its returned
+		// dispatch only after both that record and the changed tree were witnessed.
+		if saveErr == nil && saved.State == "incomplete" && code == "MUTATION_VIOLATION" &&
+			receipt != nil && receipt.Tripwire != nil && r.verificationDispatch != nil {
+			saveErr = r.resolveReviewDispatch(ctx, receipt.Binding, *r.verificationDispatch)
+		}
 		return nil, nil, errors.Join(err, saveErr)
 	}
 	// Reuse the stored effective member digest, which includes the panel's
@@ -332,23 +338,22 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 	call, cancel = short(ctx)
 	witness, witnessErr := r.engine.Packages.VerifyReadOnly(call, r.wt, before)
 	cancel()
-	// Resolving the provider dispatch records that it returned and cleanup
-	// succeeded. The mutation witness separately controls receipt acceptance.
-	if err == nil {
-		if resolveErr := r.event(ctx, "verification_dispatch_resolved", map[string]any{"source": "reviewer",
-			"dispatch_id": ref.ID, "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase}); resolveErr != nil {
-			return receipt, resolveErr
-		}
-		r.verificationDispatch = nil
-	}
-	if witnessErr != nil || witness.State != ports.ObservationWitnessed || witness.After == nil || before.Before != witness.Before || before.Before != *witness.After {
+	observed := witness.State == ports.ObservationWitnessed && witness.After != nil && witness.Before == before.Before
+	if !observed || witnessErr != nil || *witness.After != before.Before {
 		receipt.Result.OK, receipt.Result.Verdict, receipt.Result.Responses = false, nil, nil
 		receipt.Result.Code = "MUTATION_VIOLATION"
+		if observed && *witness.After != before.Before && err == nil &&
+			(witnessErr == nil || codeOf(witnessErr, "") == ports.ErrProductChanged) {
+			receipt.Tripwire = &witness
+		}
 		_ = r.event(ctx, "reviewer_mutation", map[string]any{"attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID})
 		return receipt, invalid("MUTATION_VIOLATION")
 	}
 	receipt.Tripwire = &witness
 	if err != nil {
+		return receipt, err
+	}
+	if err := r.resolveReviewDispatch(ctx, b, ref); err != nil {
 		return receipt, err
 	}
 	if err := r.requireRunning(ctx); err != nil {
@@ -367,6 +372,15 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 		}
 	}
 	return receipt, nil
+}
+
+func (r *execution) resolveReviewDispatch(ctx context.Context, b ports.ReviewerRequestBinding, ref ports.EventRef) error {
+	err := r.event(ctx, "verification_dispatch_resolved", map[string]any{"source": "reviewer",
+		"dispatch_id": ref.ID, "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase})
+	if err == nil {
+		r.verificationDispatch = nil
+	}
+	return err
 }
 
 func reviewFailureCode(code ports.ErrorCode) ports.ErrorCode {

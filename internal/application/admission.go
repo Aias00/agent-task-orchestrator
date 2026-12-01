@@ -81,18 +81,22 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 		id := *old.Intent.TaskID
 		b, err := a.boundSubmission(ctx, c, id, repo)
 		if isCode(err, ports.ErrNotFound) {
-			return out, api(ports.ErrRequestUnresolved)
+			// An interrupted submit may reserve its ID before a task exists.
+			// A retained task must still pass the current task grant.
+			if _, lookupErr := a.Rows.Task(ctx, id); isCode(lookupErr, ports.ErrNotFound) {
+				return out, contract.Error(ports.ErrRequestUnresolved, &id)
+			}
 		}
 		if err != nil {
 			return out, err
 		}
 		run, err := a.preparedRequest(ctx, b, old)
 		if err != nil || run.Kind != ports.RunInitial {
-			return out, api(ports.ErrRequestUnresolved)
+			return out, contract.Error(ports.ErrRequestUnresolved, &id)
 		}
 		l, err := a.reconcileLaunch(ctx, run)
 		if err != nil {
-			return out, err
+			return out, contract.Error(ports.ErrRequestUnresolved, &id)
 		}
 		return retain(ctx, a, old.Intent, ports.SubmissionReceipt{Task: b, RunID: &run.Binding.RunID, Detail: launchDetail(l)})
 	}
@@ -229,6 +233,19 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	var prep ports.RunPreparation
 	preflight := func(ctx context.Context) error {
+		active, err := a.Rows.ActiveRunID(ctx, t.Summary.Task.ID)
+		if err != nil {
+			return err
+		}
+		if active != nil {
+			run, err := a.Rows.Run(ctx, *active)
+			if err != nil {
+				return err
+			}
+			if run.State != ports.RunSettled || run.Child != nil {
+				return api(ports.ErrBusy)
+			}
+		}
 		if t.Worktree == nil || t.Summary.State != "stopped" && t.Summary.State != "blocked" && t.Summary.State != "waiting_input" {
 			return api(ports.ErrNotResumable)
 		}

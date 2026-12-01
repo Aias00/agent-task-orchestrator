@@ -3,12 +3,14 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
 
 func TestServiceIdentityConfiguration(t *testing.T) {
@@ -89,4 +91,56 @@ func TestServiceIdentityConfiguration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServiceConfigRejectsListenerBoundaries(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	repo := filepath.Join(root, "repo")
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s %v", out, err)
+	}
+	t.Setenv("ATO_SERVER_TOKEN_FIXTURE_A", strings.Repeat("A", 32))
+	t.Setenv("ATO_SERVER_TOKEN_FIXTURE_B", strings.Repeat("B", 32))
+	config := map[string]any{
+		"allowed_hosts": []string{"fixture.invalid"},
+		"repositories":  map[string]string{"demo": repo},
+		"principals": map[string]configPrincipal{
+			"bot":   {TokenEnv: "ATO_SERVER_TOKEN_FIXTURE_A", Scopes: []string{"read", "control"}, Repositories: []string{"demo"}},
+			"human": {TokenEnv: "ATO_SERVER_TOKEN_FIXTURE_B", Scopes: []string{"read", "human"}, Repositories: []string{"demo"}},
+		},
+	}
+	path := filepath.Join(root, "config.json")
+	check := func(want ports.ErrorCode, change map[string]any) {
+		t.Helper()
+		raw := maps.Clone(config)
+		maps.Copy(raw, change)
+		doc, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, doc, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = LoadServerConfig(t.Context(), path)
+		if want == "" && err == nil {
+			return
+		}
+		var api *ports.APIError
+		if !errors.As(err, &api) || api.Code != want {
+			t.Fatalf("config outcome %v, want %s", err, want)
+		}
+	}
+	check("", nil)
+	for _, invalid := range []map[string]any{
+		{"allowed_hosts": []string{}}, {"allowed_hosts": []string{"UPPER"}},
+		{"allowed_origins": []string{"https://fixture.invalid/"}}, {"allowed_origins": []int{12}},
+		{"allowed_origins": []string{"https://user:pass@fixture.invalid"}},
+		{"max_body_bytes": true}, {"max_body_bytes": 1023}, {"max_body_bytes": 4194305},
+	} {
+		check(ports.ErrInvalidServerConfig, invalid)
+	}
+	t.Setenv("ATO_SERVER_TOKEN_FIXTURE_B", strings.Repeat("A", 32))
+	check(ports.ErrInvalidServerConfig, nil)
 }

@@ -1,0 +1,287 @@
+{
+  "rows": [
+    {
+      "python_id": "test_code_slimming.ProjectionTests.test_authentication_compares_every_digest_even_after_a_match",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/auth::TestServiceBearerComparesEveryDigest"
+      ],
+      "reason": "A valid and invalid bearer each visit the full configured SHA-256 digest set. The public authenticator returns the matching principal or AUTH_REQUIRED."
+    },
+    {
+      "python_id": "test_code_slimming.ProjectionTests.test_server_config_rejects_bad_boundaries_and_duplicate_tokens",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceConfigRejectsListenerBoundaries"
+      ],
+      "reason": "LoadServerConfig accepts a synthetic configuration, rejects empty or uppercase hosts, malformed/type-invalid or credentialed origins, boolean/out-of-range body caps and two principals sharing a secret."
+    },
+    {
+      "python_id": "test_mcp_spec.MCPAdmissionTests.test_completed_replay_collision_reauthorization",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceCompletedSubmitReplay"
+      ],
+      "reason": "An omitted timeout validates without an implicit deadline. REST submission then MCP replay after reopening the ledger returns the same receipt with Git normalization disabled. Explicit timeout conflicts, repository grant revocation denies lookup, alias rebinding conflicts and the frozen task, effect counts and request rows stay stable."
+    },
+    {
+      "python_id": "test_mcp_spec.MCPAdmissionTests.test_dsh_validate_rejects_offline_network_policy",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPValidationBeforeEffects/offline_dsh"
+      ],
+      "reason": "MCP tools/call rejects an explicitly offline DSH worker with UNSUPPORTED_CAPABILITY without creating a task, worktree or request entry or reaching the launcher; synthetic Git resolution is the only external boundary."
+    },
+    {
+      "python_id": "test_mcp_spec.MCPAdmissionTests.test_explicit_submit_stop_resume_uses_frozen_spec_without_override",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPStopResumeFrozenTimeout"
+      ],
+      "reason": "MCP submits and then stops and resumes twice. Per-run timeout and provenance show override 300 then frozen 120 in status run_history, execution deadlines stay null, the frozen document and digest are unchanged, and REST replay retains each receipt without relaunch."
+    },
+    {
+      "python_id": "test_mcp_spec.MCPAdmissionTests.test_legacy_unresolved_replay_keeps_reserved_task_and_digest",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceUnresolvedSubmitReplay"
+      ],
+      "reason": "A fixture fails at the first worktree creation before any task exists. MCP reports unresolved with the reserved task ID and a public diagnostic; the reopened journal replays without Git normalization or another worktree, keeps its task ID and digest, and conflicts on a changed timeout."
+    },
+    {
+      "python_id": "test_mcp_spec.MCPAdmissionTests.test_optional_choices_manual_acceptance_and_full_inline_fields",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPValidationEffectiveSettings/manual_defaults_and_full_inline"
+      ],
+      "reason": "MCP validates manual acceptance without checks and default agent/sandbox, then explicit settings for each non-DSH worker, including reviewer, permissions, model fallback input, worktree and guardrails. The effective worker and reviewer timeout provenance are public and validation leaves no durable effect."
+    },
+    {
+      "python_id": "test_mcp_spec.MCPAdmissionTests.test_validate_effective_settings_boundaries_optional_reviewer_and_no_effect",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPValidationEffectiveSettings/explicit_timeouts"
+      ],
+      "reason": "Real MCP validates worker timeouts 0, 7201 and 86400 with absent and explicit reviewers, public effective worker/sandbox and timeout provenance, null deadline, alias only and no source mutation, journal, task, worktree or launch."
+    },
+    {
+      "python_id": "test_mcp_spec.SchemaTests.test_complete_nested_schema_and_legacy_metadata",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceNestedRequestSchema"
+      ],
+      "reason": "Authenticated tools/list and OpenAPI expose standalone and parent/child schema constraints. Assertions cover exact required/optional fields, enums, manual/command limits, deny-extra roots, commit defaults, guardrails, reviewer, equal deprecated timeout metadata with no default, and optional resume timeout."
+    },
+    {
+      "python_id": "test_server_service.JournalTests.test_crash_is_unresolved_after_restart_and_principals_have_independent_keys",
+      "status": "added-go",
+      "targets": [
+        "internal/application::TestServiceJournalIndependentConnections/interrupted_intent_is_principal_scoped"
+      ],
+      "reason": "Failure after durable reservation leaves the known task unresolved through an independent SQLite connection and a fresh request intent, never repeating its callback; another principal can complete the same key independently."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_cached_submit_does_not_revalidate_head_and_alias_changes_conflict",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceCompletedSubmitReplay"
+      ],
+      "reason": "Reopened REST/MCP submission journal replays the original receipt while all Git normalization calls are forbidden; mapping the same alias to a different canonical repository returns IDEMPOTENCY_CONFLICT and launches only once."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_human_answer_is_explicit_and_never_resumes_or_accepts",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceExplicitAnswerAndReusableKey"
+      ],
+      "reason": "A control principal is forbidden, human MCP answer replays via REST, scope revocation immediately forbids replay, and SQLite shows one durable question_answered event, empty inbox, waiting_input, no acceptance and no run."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_inline_validation_rejects_paths_unknown_fields_and_extra_writable_roots",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPValidationBeforeEffects/public_arguments",
+        "internal/integrationtests::TestServiceMCPValidationEffectiveSettings/explicit_timeouts"
+      ],
+      "reason": "MCP tools/call rejects absolute and traversing spec repo paths, unknown spec fields, forbidden writable roots, missing submit key, and boolean resume timeout before journal/task/worktree/launch effects. The success case returns only the configured repository alias."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_invalid_submission_does_not_consume_key_and_replay_rechecks_authority",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceCompletedSubmitReplay"
+      ],
+      "reason": "A real REST invalid spec leaves zero entries, worktrees and launches; reusing its key succeeds. Revoking repository and control grants prevents replay and leaves a single journal row, task and launch."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_keyless_foreground_submission_injects_runners_without_opening_the_journal",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceKeylessForegroundUsesInjectedRunners"
+      ],
+      "reason": "The real local run --foreground command uses isolated Git and injected worker/reviewer adapters for one settled run. With no journal port, it still succeeds without reservation or background process creation."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_mcp_submission_has_neutral_origin_and_scrubs_all_bindings",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPSubmissionNeutralOrigin",
+        "internal/transport/host::TestServiceNetworkLaunchEnvironment"
+      ],
+      "reason": "An authenticated MCP submit persists origin mcp with no native session despite ambient bindings. ConfigureLocal prepares the launch environment without token names, exact or embedded token copies, service-only variables and native identity bindings, keeping a benign fixture variable."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_resume_uses_existing_engine_with_timeout_and_scrubbed_environment",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceMCPStopResumeFrozenTimeout",
+        "internal/transport/host::TestServiceNetworkLaunchEnvironment",
+        "internal/integrationtests::TestServiceMCPValidationBeforeEffects/public_arguments"
+      ],
+      "reason": "MCP resume reaches the shared run preparation/launcher once using the explicit timeout. REST returns the same persisted receipt. Eager service launch configuration strips ambient origins and transport credentials, and public foreground input is rejected before mutation."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_shared_stop_keeps_cli_and_api_intents_separate_after_lost_result",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceSharedStopLostReceipt"
+      ],
+      "reason": "Two principals using the same key reach the real STOP transaction independently. Fault injection after the API effect leaves its row unresolved and the CLI row complete. Reopen, retry via CLI/MCP, conflicting task and forbidden repository checks prove no repeated STOP dispatch. Go coalesces a redundant stop_requested event after the durable STOP bit is set."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_standalone_answer_rejections_leave_key_reusable",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceExplicitAnswerAndReusableKey"
+      ],
+      "reason": "Actual CLI and REST reject an opposite answer, cancelled question and blank answer twice without writing the journal or changing events, then use the same key to replay the authorized answer successfully."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_standalone_resume_and_stop_rejections_leave_key_reusable",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceResumeAndStopReusableKey"
+      ],
+      "reason": "CLI and REST reject ineligible settled resume, busy launching resume and missing-task STOP without writes, then use the same key for valid STOP and resume in their respective principal scopes."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_submit_is_background_neutral_and_replay_shared_with_mcp",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceCompletedSubmitReplay",
+        "internal/transport/host::TestServiceNetworkLaunchEnvironment"
+      ],
+      "reason": "REST queues a neutral api-origin task without waiting for execution. Its one launch/result replays identically via MCP; changed arguments, repository bindings and operations conflict. The journal has mode 0600 and excludes the bearer in both DB and WAL. Service launcher configuration scrubs credential and origin bindings while retaining CLI origin detection."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_trace_keyset_paging_is_task_scoped_and_keeps_legacy_shape",
+      "status": "added-go",
+      "targets": [
+        "internal/integrationtests::TestServiceTaskTraceCompatibility"
+      ],
+      "reason": "Native CLI, REST and MCP trace/evidence agree on the 200 recent events and keyset pages of interleaved fixtures, including exact terminal and MaxInt64 pages, omitted legacy cursor, invalid argument errors without writes, and denial for the hidden repository."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_all_serve_commands_accept_uds_and_reject_explicit_tcp_options",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceUnixFlagsBeforeBootstrap"
+      ],
+      "reason": "RunStandalone dispatches standalone, controller and node across the UDS/TCP/TLS option matrix. Valid UDS alone reaches reading a deliberately missing config, matching the Python parser boundary without contacting a database. Explicit host, port, empty cert or key each return exit 2 and USAGE before filesystem setup."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_cleanup_preserves_replaced_entry",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceUnixCleanupPreservesReplacement",
+        "internal/platform::TestUnixListenerClosePreservesReplacement"
+      ],
+      "reason": "The CLI serveRole is wired to the inode-owned listener. After a localhost HTTP exchange over AF_UNIX, replacing the pathname with a file preserves its bytes on shutdown. The platform test also exercises its Close implementation. Post-fix live checks require a host that permits AF_UNIX bind and skip on worker EPERM/EACCES."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_foreign_and_recorded_live_sockets_are_preserved",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceUnixStaleSocketOwnership",
+        "internal/platform::TestServiceUnixRecordedLiveSocketAfterLease"
+      ],
+      "reason": "A bound foreign socket is BUSY both before and after listen and keeps the inode. A matching recorded listener kept alive after releasing its path lease stays BUSY and accepts the liveness probe. Live checks require a host that permits AF_UNIX bind and skip on worker EPERM/EACCES."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_path_requires_normalized_absolute_filesystem_address",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceUnixFlagsBeforeBootstrap",
+        "internal/platform::TestUnixListenerRejectsNonCanonicalAddress"
+      ],
+      "reason": "All public serve argument paths and the platform listener reject explicit empty/relative/root paths, duplicate separators, dot/traversal, trailing slash, NUL and overlong multibyte names with USAGE."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_reclaims_only_recorded_stale_socket",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceUnixStaleSocketOwnership"
+      ],
+      "reason": "A foreign closed socket is BUSY and keeps the original inode. A child process exits with its genuine recorded socket still present; CLI serveRole then reclaims it, responds over AF_UNIX and removes its own pathname. This requires a host that permits AF_UNIX bind and skips on worker EPERM/EACCES."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_unsafe_directories_entries_and_lock_are_preserved",
+      "status": "added-go",
+      "targets": [
+        "internal/transport/cli::TestServiceUnixPreservesUnsafeEntries"
+      ],
+      "reason": "CLI serveRole rejects a directory symlink, modes 0755/0770, socket symlink/regular entry and symlink/hard-link lock. Assertions retain entry identity and target contents without opening an AF_UNIX socket."
+    }
+  ],
+  "decisions": [
+    {
+      "python_id": "test_code_slimming.ProjectionTests.test_diff_retains_cli_status_and_same_metadata_without_extra_server_fields",
+      "python_behavior": "CLI shows blocked for legacy advisory completion and includes the patch, base, branch, worktree state, summary and files. REST omits status while retaining the other fields. Stat omits patch collection.",
+      "go_behavior": "CLI and REST share the bounded diff projection (task_id, base, truncated, optional files and patch_bytes). The stat switch disables the patch. Neither surface exposes patch contents or status, branch, worktree_state or summary in this operation.",
+      "evidence": "tests/test_code_slimming.py:62; internal/transport/host/local_queries.go LocalQueries.Diff; internal/presentation/surfaces.go Projector.Diff; internal/integrationtests::TestServiceDiffKeepsBoundedGoProjection runs both public paths on a synthetic Git worktree.",
+      "decision": "Keep the current bounded projection and use the status/evidence operations for their current metadata, which leaves Python diff clients dependent on Python. Alternatively add a legacy projection with approved fields. Returning patch contents across the network would disclose source text for every authorized reader and needs an explicit policy; a CLI-only compatibility path would migrate only the CLI assertion."
+    },
+    {
+      "python_id": "test_code_slimming.ProjectionTests.test_inbox_is_global_in_cli_and_task_scoped_after_server_authorization",
+      "python_behavior": "Trusted CLI sees all three open questions and the network sees only its authorized task, with exactly requests, count and next_cursor. The row omits purpose_ref. Answering the question empties the task inbox.",
+      "go_behavior": "The same task isolation, closed-question filtering and private row-field omission hold. The network wire shape additionally reports task_id and an unavailable array, also used by the parent/member inbox contract.",
+      "evidence": "tests/test_code_slimming.py:80; internal/application/reads.go Local.Inbox; internal/presentation/surfaces.go InboxPageWithTotal and InboxRow; internal/integrationtests::TestServiceScopedInboxProjection (three repositories/tasks, hidden owner, answer, exact CLI/REST keys).",
+      "decision": "Keep the Go scope/availability fields and preserve clients that read them, with Python JSON unchanged. Alternatively provide an explicit legacy serialization for standalone inbox results, preserving the existing parent/member shape and offering exact Python compatibility to opt-in clients."
+    },
+    {
+      "python_id": "test_code_slimming.ProjectionTests.test_task_list_applies_parent_ownership_to_materialized_children",
+      "python_behavior": "A same-repository controller that does not own the parent sees only the standalone task and gets NOT_FOUND filtering by that parent. A human principal sees parent and materialized child.",
+      "go_behavior": "Go local REST list and parent filtering authorize standalone and parent/member reads using repository grants. A different read principal granted the same repository sees the parent and child.",
+      "evidence": "tests/test_code_slimming.py:44; internal/transport/host/local_auth.go LocalTrust.Authorize; internal/transport/host/local_queries.go LocalQueries.List; internal/integrationtests::TestServiceListUsesRepositoryGrantForParentMembers materializes a child in an isolated Git fixture.",
+      "decision": "Keep existing repository-level visibility and retain the Python owner-based filter on the Python service. Alternatively change local parent/member network reads to owner plus a designated human grant, narrowing current readers' access and requiring clear treatment of historical owners and every direct child/evidence endpoint."
+    },
+    {
+      "python_id": "test_code_slimming.ProjectionTests.test_task_list_keeps_path_alias_and_legacy_field_distinctions",
+      "python_behavior": "CLI filters by local path and emits that path plus standalone identity fields. REST emits the configured alias. Both show historical CHECKS_FAILED completions as blocked, with the CLI alone adding legacy_advisory_completion.",
+      "go_behavior": "The correct local path/REST alias and repository isolation hold, but Go list shows completed for those rows and omits standalone role/backend/parent/node and legacy flag. Go status has a legacy adjustment independently.",
+      "evidence": "tests/test_code_slimming.py:26; internal/storage/sqlite/tasks.go scanTask records the legacy advisory flag; internal/presentation/surfaces.go Projector.TaskSummary; internal/presentation/status.go legacyStatus; internal/integrationtests::TestServiceListLegacyProjection compares exact CLI/REST fields on ordinary and historical rows.",
+      "decision": "Keep current list status and fields, with status as a separate lookup. Alternatively add a versioned compatibility projection with Python's legacy status and standalone identity, which changes how clients count completed tasks if made the default."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_repositories_skips_task_database_and_service_reuses_store",
+      "python_behavior": "The service can list configured repository aliases before the task DB exists, then lazily instantiates one task store shared by subsequent task requests.",
+      "go_behavior": "The repositories query does not require a task store and repeated lists use the configured open store. The actual standalone serve composition requires initialized SQLite and journal before the HTTP listener starts, so a fresh state root cannot serve repositories.",
+      "evidence": "tests/test_server_service.py:314; internal/transport/cli/cli.go runServe uses host.Bootstrap before serveRole; internal/transport/host/bootstrap.go Bootstrap checks TasksDB before wiring; internal/transport/host/local_queries.go Repositories; internal/integrationtests::TestServiceRepositoryReadsUseConfiguredStore.",
+      "decision": "Keep the explicit initialization prerequisite and the current readiness contract. Alternatively support a listener with config-only repositories and lazy task-store readiness, which would expose the existing authenticated repository inventory earlier and needs an explicit error/readiness contract for uninitialized task operations."
+    },
+    {
+      "python_id": "test_server_service.ServiceTests.test_standalone_accept_rejections_leave_key_reusable",
+      "python_behavior": "CLI and REST reject missing checks or changed product without reserving a key, then record the same accepted evidence. Missing evidence file fails with INVALID_EVIDENCE; changing an existing evidence note fails with DECISION_CONFLICT.",
+      "go_behavior": "The shared CLI/REST product checks and retry behavior are verified. The Go CLI has no --evidence flag. REST currently accepts an evidence string but the gateway does not map it to a standalone note; successful acceptance lacks attachment_sha256 and a different supplied string can replay under the same key.",
+      "evidence": "tests/test_server_service.py:264; internal/transport/cli/cli.go runTaskCommand; internal/transport/gateway/call.go OpAccept; internal/ports/application.go AcceptRequest.Note; internal/integrationtests::TestServiceAcceptRequiresBoundProductAndKeepsKey compares snapshots, journal, retained acceptance and ignored notes.",
+      "decision": "Keep note-free standalone acceptance and explicitly define the unsupported argument behavior, preserving existing note-free receipts. Alternatively expose CLI evidence files and authorized REST evidence with a bound digest, and decide how to replay historical Go requests whose supplied notes were ignored and never persisted. Their old digests cannot distinguish a changed note from an exact retry."
+    },
+    {
+      "python_id": "test_unix_listener.UnixListenerTests.test_modes_cleanup_and_concurrent_ownership_per_path",
+      "python_behavior": "Python creates a 0660 socket and a 0600 persistent lock. A second independent path listens, same path is BUSY, connections work and normal shutdown unlinks only sockets owned by the listener.",
+      "go_behavior": "With the ownership lease wired into the CLI, the selected socket mode remains 0600 and the lock mode is 0600. The platform helper still supports its existing 0660 mode when called directly.",
+      "evidence": "tests/test_unix_listener.py:59; internal/platform/socket.go ListenUnix and ListenUnixOwnerOnly set the selected mode before recording ownership; internal/transport/cli/listen.go serveRole; internal/transport/cli::TestServiceUnixOwnershipLifecycle asserts modes, per-path concurrency, wire response, BUSY and cleanup. Baseline mode and cleanup independently reproduced in parallel-prep.zpilie/service-external-results.log. Post-fix live fixture skips on worker AF_UNIX EPERM/EACCES.",
+      "decision": "Keep owner-only CLI sockets at 0600 and the existing narrower connection policy. Alternatively approve 0660 for explicitly controlled directories and groups, which would permit other group users to connect and requires deployment to choose the intended group and parent directory."
+    }
+  ]
+}

@@ -226,9 +226,10 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		if op == ports.OpDiff {
 			optionalBool(out, "stat")
 		}
-		if op == ports.OpTrace {
-			optionalIntRange(out, "cursor", 0, math.MaxInt64)
-			optionalIntRange(out, "limit", 1, 20)
+		if op == ports.OpTrace || op == ports.OpEvidence && out["section"] == "trace" {
+			if err := validateTracePage(out); err != nil {
+				return nil, err
+			}
 		}
 		if op == ports.OpReviews || op == ports.OpEvidence {
 			for key, bounds := range map[string][2]int64{
@@ -424,7 +425,7 @@ func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
-		"foreground":      op == ports.OpSubmit || op == ports.OpResume,
+		"foreground":      localCLI && (op == ports.OpSubmit || op == ports.OpResume),
 		"local_repo_path": localCLI && op == ports.OpList,
 		"overview":        op == ports.OpStatus,
 		"command_cursor":  cluster && op == ports.OpStatus,
@@ -623,6 +624,35 @@ func optionalLegacyTimeout(m map[string]any, k string, localCLI bool) error {
 		return usage()
 	}
 	return nil
+}
+
+func validateTracePage(args map[string]any) error {
+	for key := range args {
+		switch key {
+		case "task_id", "child_task_id", "section":
+		case "cursor":
+			if err := requireJSONIntRange(args, key, 0, math.MaxInt64); err != nil {
+				return err
+			}
+		case "limit":
+			if err := requireJSONIntRange(args, key, 1, 20); err != nil {
+				return err
+			}
+		default:
+			return usage()
+		}
+	}
+	return nil
+}
+
+func requireJSONIntRange(args map[string]any, key string, low, high int64) error {
+	switch args[key].(type) {
+	case int, int64, json.Number:
+		_, err := requireIntRange(args, key, low, high)
+		return err
+	default:
+		return usage()
+	}
 }
 
 func asInt(v any) (int64, error) {

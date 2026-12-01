@@ -2,7 +2,6 @@
 package mcpbridge
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,10 +19,10 @@ import (
 )
 
 // NewHTTP returns a Streamable HTTP handler with per-principal server instances.
-func NewHTTP(gw *gateway.Gateway, cfg auth.Config) http.Handler {
+func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) http.Handler {
 	servers := map[ports.PrincipalID]*mcpsdk.Server{}
 	for name, principal := range cfg.Principals {
-		servers[name] = newServer(gw, principal)
+		servers[name] = newServer(gw, principal, cluster)
 	}
 	handler := mcpsdk.NewStreamableHTTPHandler(func(r *http.Request) *mcpsdk.Server {
 		p, ok := auth.PrincipalFromContext(r.Context())
@@ -36,18 +35,18 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config) http.Handler {
 }
 
 // RunStdio serves MCP over stdio for one configured principal.
-func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal) error {
-	server := newServer(gw, principal)
+func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) error {
+	server := newServer(gw, principal, cluster)
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
 }
 
-func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
+func newServer(gw *gateway.Gateway, principal auth.Principal, cluster bool) *mcpsdk.Server {
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
-	cluster := principal.Authority == ports.ClusterAuthority
+	cluster = cluster || principal.Authority == ports.ClusterAuthority
 	descriptions, err := contract.Operations(cluster, true)
 	if err != nil {
 		panic(err) // The schemas consist of static JSON encodable values.
@@ -60,14 +59,15 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 		if meta.MCPTool == "" || !principal.HasScope(op) {
 			continue
 		}
-		shape := schemas[op]
-		if len(shape) == 0 {
-			shape = json.RawMessage(`{"type":"object"}`)
+		schema := schemas[op]
+		if schema == nil {
+			schema = json.RawMessage(`{"type":"object"}`)
 		}
 		tool := &mcpsdk.Tool{
-			Name:        meta.MCPTool,
-			Description: meta.Description,
-			InputSchema: shape,
+			Name:         meta.MCPTool,
+			Description:  meta.Description,
+			InputSchema:  schema,
+			OutputSchema: json.RawMessage(`{"type":"object"}`),
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
 				DestructiveHint: &meta.Mutation,
@@ -101,17 +101,13 @@ func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
 }
 
 func toolResult(res envelope.Result) *mcpsdk.CallToolResult {
-	var payload map[string]any
 	raw := mustMarshal(res)
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	_ = decoder.Decode(&payload)
 	out := &mcpsdk.CallToolResult{
 		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}},
 		IsError: !res.OK,
 	}
 	if res.OK {
-		out.StructuredContent = payload
+		out.StructuredContent = json.RawMessage(raw)
 	}
 	return out
 }

@@ -88,6 +88,9 @@ func runNode(ctx context.Context, opts Options, argv []string) int {
 	if fs.Parse(argv[1:]) != nil || *config == "" || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
+	if err := validateServeUnixFlags(fs); err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
 	cfg, err := loadNode(ctx, *config)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
