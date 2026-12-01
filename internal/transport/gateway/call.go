@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -107,6 +108,14 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 			aliases = append(aliases, map[string]string{"alias": string(a)})
 		}
 		return map[string]any{"repositories": aliases}, nil
+	case ports.OpWorktreeFacts:
+		reader, ok := g.Backend.Queries.(interface {
+			WorktreeFacts(context.Context, ports.Caller, ports.RepoAlias) (any, error)
+		})
+		if !ok {
+			return nil, &ports.APIError{Code: ports.ErrUnsupportedCapability}
+		}
+		return reader.WorktreeFacts(ctx, caller, ports.RepoAlias(args["repo"].(string)))
 	case ports.OpValidate:
 		if g.Backend.Queries == nil || g.Backend.Codec == nil {
 			return nil, missing("TaskQueries/ContractCodec")
@@ -322,6 +331,10 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	req := ports.StatusRequest{Target: targetFromArgs(args)}
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
+	}
+	if caller.Origin == ports.OriginREST && caller.Authority == ports.LocalAuthority {
+		key, _ := args["result_key"].(string)
+		req.ResultBinding = contract.FeishuResultBinding(caller.Principal, key)
 	}
 	view, err := g.Backend.Queries.Status(ctx, caller, req)
 	if err != nil {

@@ -351,6 +351,7 @@ func mergeLegacyDocument(dst map[string]any, doc ports.JSONDocument) {
 	mergeHistoryDocument(dst, extra)
 	for _, key := range []string{"input", "runtime_evidence", "failure_evidence",
 		"recovery", "stage", "check_history", "review_panel",
+		"final_summary",
 		"product", "commit_on_completion", "host_finalization", "acceptance", "pending", "delivery", "worktree_state",
 		"next_step", "parent_exception_delivery", "legacy_advisory_completion", "legacy_acceptance", "acpx_reviewer", "completion_notification",
 		"reviewer_configured", "authentication_evidence", "spec_sha256", "blocked_by", "error"} {

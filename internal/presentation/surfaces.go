@@ -114,7 +114,7 @@ func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[stri
 func publicTraceDetail(event ports.Event) ports.JSONDocument {
 	switch event.Kind {
 	case "worker_handoff", "worker_dispatch_open", "dependency_manifest", "task_input_snapshot",
-		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident":
+		"task_input_offer", "native_input_ack", "native_input_grant", "native_input_offered", "runtime_incident", "feishu_final_result":
 		return nil
 	}
 	return event.Detail

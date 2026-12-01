@@ -121,6 +121,11 @@ func (a *Local) Submit(ctx context.Context, c ports.Caller, req ports.SubmitRequ
 				return err
 			}
 		}
+		if c.Origin == ports.OriginREST && c.Authority == ports.LocalAuthority && req.Key != nil {
+			if binding := contract.FeishuResultBinding(c.Principal, string(*req.Key)); binding != "" {
+				origin = ports.SubmissionOrigin{Kind: contract.FeishuTaskOrigin, SessionID: &binding}
+			}
+		}
 		task = ports.TaskRecord{Summary: ports.TaskSummary{Task: b, State: "queued"}, Spec: spec, Origin: origin, Reviewer: spec.Reviewer}
 		if err = contract.PopulateTaskTimeoutSources(&task, norm); err != nil {
 			return err

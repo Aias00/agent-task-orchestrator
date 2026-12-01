@@ -18,9 +18,10 @@ type configFile struct {
 }
 
 type configPrincipal struct {
-	TokenEnv     string   `json:"token_env"`
-	Scopes       []string `json:"scopes"`
-	Repositories []string `json:"repositories"`
+	TokenEnv             string   `json:"token_env"`
+	Scopes               []string `json:"scopes"`
+	Repositories         []string `json:"repositories"`
+	WorktreeRepositories []string `json:"worktree_repositories,omitempty"`
 }
 
 func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
@@ -77,6 +78,16 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 				return auth.Config{}, bad
 			}
 			p.Repos[alias] = true
+		}
+		if len(entry.WorktreeRepositories) > 0 {
+			p.WorktreeRepos = map[ports.RepoAlias]bool{}
+			for _, name := range entry.WorktreeRepositories {
+				alias := ports.RepoAlias(name)
+				if !p.Scopes[ports.ScopeRead] || !p.Repos[alias] || p.WorktreeRepos[alias] {
+					return auth.Config{}, bad
+				}
+				p.WorktreeRepos[alias] = true
+			}
 		}
 		cfg.CredentialNames = append(cfg.CredentialNames, entry.TokenEnv)
 		cfg.Principals[p.Name] = p

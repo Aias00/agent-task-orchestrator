@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 )
@@ -791,6 +792,18 @@ func (s *Local) settleRun(ctx context.Context, tx *sql.Tx, o ports.RunOutcome, r
 	}
 	if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE runs SET phase='settled',outcome=?,error_code=?,settled_at=? WHERE id=? AND phase='running'`, o.State, o.Reason, now, o.Run.RunID); e != nil {
 		return r, e
+	}
+	if o.FinalSummary != "" && t.Origin.Kind == contract.FeishuTaskOrigin && o.Product != nil &&
+		o.Product.Run.RunID == o.Run.RunID && (o.State == "completed" || (o.Reason != nil && *o.Reason == ports.ErrHostFinalizationPending)) {
+		if len(o.FinalSummary) > 4096 {
+			return r, record.Error(ports.ErrInvalidEvidence)
+		}
+		_, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "feishu_final_result", map[string]any{
+			"product_id": o.Product.ID, "summary": o.FinalSummary,
+		})
+		if e != nil {
+			return r, e
+		}
 	}
 	if o.Incident != nil {
 		if _, e = s.event(ctx, tx, o.Run.Task.ID, &o.Run.RunID, "runtime_incident", o.Incident); e != nil {

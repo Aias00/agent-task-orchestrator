@@ -148,6 +148,7 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 			secrets = append(secrets, value)
 		}
 	}
+	redactionSecrets := provider.Secrets(os.Environ(), secrets)
 	return &runtime.Executor{
 		Version: Version,
 		Rows:    store, Runs: store, Control: store, Material: store, Live: store, ACP: store,
@@ -170,7 +171,7 @@ func newExecutor(store *sqlite.Local, layout Layout, git *gitops.Repository, ada
 			}
 			return codexSessionSelection(ctx, adapter.Config.CodexHome, *task.Origin.SessionID), nil
 		},
-		Redact: func(s string) string { return string(provider.Redact([]byte(s), secrets)) },
+		Redact: func(s string) string { return string(provider.Redact([]byte(s), redactionSecrets)) },
 	}
 }
 
