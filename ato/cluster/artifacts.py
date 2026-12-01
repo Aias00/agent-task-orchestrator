@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 from collections import OrderedDict
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -115,6 +114,23 @@ class Artifacts:
                 process.wait()
             process.stdout.close()
 
+    @staticmethod
+    def _witness(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    @staticmethod
+    def _verify_patch(patch, size, checksum):
+        data = patch.read(size + 1)
+        require(len(data) == size and sha256_bytes(data) == checksum, "INVALID_EVIDENCE")
+        blocks = tuple(sha256_bytes(data[i:i + CHUNK_BYTES]) for i in range(0, size, CHUNK_BYTES))
+        return data, blocks
+
+    @staticmethod
+    def _read_block(patch, checksum):
+        data = patch.read(CHUNK_BYTES)
+        require(sha256_bytes(data) == checksum, "INVALID_EVIDENCE")
+        return data
+
     def read(self, task_id, artifact_id, offset=0):
         require(isinstance(artifact_id, str) and re.fullmatch(r"[0-9a-f]{64}", artifact_id), "USAGE")
         require(type(offset) is int and 0 <= offset <= MAX_ARTIFACT, "USAGE")
@@ -126,30 +142,36 @@ class Artifacts:
         require(manifest["task_id"] == task_id and type(size) is int and 0 <= size <= MAX_ARTIFACT,
                 "INVALID_EVIDENCE")
         require(offset <= size, "USAGE")
+        end = min(offset + CHUNK_BYTES, size)
         try:
             fd = os.open(directory / (artifact_id + ".patch"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as patch:
                 before = os.fstat(fd)
                 require(stat.S_ISREG(before.st_mode) and before.st_size == size, "INVALID_EVIDENCE")
-                witness = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                witness = self._witness(before)
                 with self._verified_lock:
-                    verified = self._verified.get(artifact_id) == witness
-                if not verified:
-                    checksum = hashlib.file_digest(patch, "sha256").hexdigest()
-                    require(checksum == manifest["patch_sha256"], "INVALID_EVIDENCE")
-                patch.seek(offset)
-                chunk = patch.read(CHUNK_BYTES)
-                after = os.fstat(fd)
-                require(len(chunk) == min(CHUNK_BYTES, size - offset)
-                        and (after.st_size, after.st_mtime_ns, after.st_ctime_ns) == witness[2:], "INVALID_EVIDENCE")
+                    cached_witness, blocks = self._verified.get(artifact_id, (None, ()))
+                if cached_witness != witness:
+                    data, blocks = self._verify_patch(patch, size, manifest["patch_sha256"])
+                    chunk = data[offset:end]
+                elif offset == end:
+                    chunk = b""
+                else:
+                    # Same-size writes can preserve the stat witness. Verify every block sent.
+                    first = offset // CHUNK_BYTES
+                    last = (end + CHUNK_BYTES - 1) // CHUNK_BYTES
+                    patch.seek(first * CHUNK_BYTES)
+                    data = b"".join(self._read_block(patch, blocks[i]) for i in range(first, last))
+                    start = offset % CHUNK_BYTES
+                    chunk = data[start:start + (end - offset)]
+                require(self._witness(os.fstat(fd)) == witness, "INVALID_EVIDENCE")
                 with self._verified_lock:
-                    self._verified[artifact_id] = witness
+                    self._verified[artifact_id] = (witness, blocks)
                     self._verified.move_to_end(artifact_id)
                     if len(self._verified) > 128:
                         self._verified.popitem(last=False)
         except OSError:
             raise TaskError("NOT_FOUND") from None
-        end = offset + len(chunk)
         return {"artifact_id": artifact_id, "offset": offset, "data_base64": base64.b64encode(chunk).decode(),
                 "chunk_sha256": sha256_bytes(chunk), "next_offset": end if end < size else None,
                 "manifest": manifest, "manifest_sha256": artifact_id}

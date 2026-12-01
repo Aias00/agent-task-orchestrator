@@ -108,6 +108,69 @@ STOP in place. Unknown execution retains its blocking state and capacity until
 reconciled. A child rebuild retains old evidence, invalidates affected
 approvals and re-verifies downstream inputs and the final product.
 
+## Local conflict repair
+
+The Python workflow driver and the Go local parent driver can resolve a
+dependency conflict before the affected child or final verifier has a run.
+With both repair variables unset, every eligible local parent can use the
+built-in text repair program. It compares the three Git blobs, locates a
+unique changed line range for each side and combines disjoint edits. Adjacent
+replacements qualify. Overlapping changes, ambiguous repeated lines and
+insertions at a shared boundary require a human decision. The program uses
+only the captured text. It starts no external provider and searches no PATH.
+The frozen parent and affected node must share nonempty authorization, permit
+workspace writes and have no additional writable roots. Cluster integration
+uses explicit resolve.
+
+In the **driver's** environment, an explicit `ATO_CONFLICT_REPAIR_PARENTS`
+retains the comma-separated allowlist. An empty value disables new automatic
+repairs. An explicit `ATO_CONFLICT_REPAIR_WORKER` selects a trusted,
+self-contained executable by absolute path outside the task repository and
+managed worktrees. This override requires working macOS `sandbox-exec`. An
+unusable override leaves the conflict available for manual resolution.
+
+An external worker reads one UTF-8 JSON object from stdin and writes one JSON
+object to stdout. The request has `version: 1`, `request_key`, `objective`,
+`scope`, and `files`. Each file maps its relative path to the text of `base`,
+`ours` and `theirs`. Return `{"status":"resolved","files":{"path":"resolved text"}}`
+with the exact input file keys, or `{"status":"needs_input"}` when the changes
+need a human decision. The sandbox provides an empty working directory and
+denies access to the checkout, provider credentials and network. The proposal
+has a two-minute deadline.
+
+The host replays Git's conflict in a separate checkout. Automatic repair covers
+up to 32 regular UTF-8 modify/modify conflicts, at most 32 KiB per file and
+512 KiB on the wire. The host checks the allowed paths, rejects conflict
+markers, creates a commit with both original parents and reruns the
+dependencies' frozen command criteria with a combined one-minute budget.
+The exact argv `/usr/bin/grep -Fqx -e <literal> -- <relative-file>` runs
+against a private, read-only copy of the single bounded regular text file.
+Other checks require working macOS `sandbox-exec` and run against the
+read-only candidate checkout with private scratch storage and no network.
+The DAG records the verified resolution and continues the original node.
+In status, `conflict_repair.program` shows `builtin-text-v1` or the selected
+external executable path. The `resolved` receipt includes the merge commit
+and `checks_sha256`. Actionable exceptions go to the verified Codex origin
+through the parent exception outbox. An ambiguous send remains `unknown`
+and is never replayed.
+
+To upgrade an instance, quiesce its driver and observer, retain the task and
+workflow databases and the integration worktrees, then start the matching
+release against the same ATO home. Repair records are additive checkpoints
+and require no schema migration. Preserve existing conflicted indexes and
+checkouts. A conflict previously blocked by the old allowlist or a missing
+worker can enter the new selection path once eligible. The new receipt
+retains the prior one under `previous`. An unsuccessful or uncertain repair
+keeps its request key and requires operator resolution. Use the manifest and
+the normal `ato resolve` command after completing and committing the merge
+in the authority worktree.
+
+To disable new repair work for a parent, set an allowlist that excludes it. Before
+rolling back the runtime, quiesce the driver and observer and settle any
+`running` or `ready` repair with the current release. Preserve the repair and
+notification history. A pre-feature binary can use explicit resolve on the
+retained conflict worktree.
+
 The parent reaches `completed` after every required child and the final
 verifier pass for the current products. Use the final verifier's status and
 evidence to inspect independent checks, review and any human acceptance.

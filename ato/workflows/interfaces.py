@@ -5,7 +5,7 @@ from ato.projections import diff_metadata, inbox_row
 from ato.spec import EXECUTION_POLICY, NODE_OBSERVATION_ERRORS, TaskError, require, require_id
 from ato.task_arguments import ACCEPTANCE
 from ato.workflows.spec import FINAL, digest
-from ato.workflows import collaboration
+from ato.workflows import collaboration, conflict_notice, conflict_repair
 
 
 def select_child(parent, task_id=None):
@@ -35,7 +35,10 @@ def child_view(engine, parent, view, name):
         from ato.cluster.workflow_store import placement
         site = placement(parent, name)
         integration = placement(parent, name, integration=True)
-    out = {k: v for k, v in node.items() if k not in {"manifest", "history", "state", "replace", "task_inputs"}}
+    out = {k: v for k, v in node.items() if k not in {"manifest", "history", "state", "replace", "task_inputs", "conflict_repairs"}}
+    repair = conflict_repair.visible(parent, node)
+    if repair:
+        out["conflict_repair"] = repair
     out.update(role="final_acceptance" if name == FINAL else "child", child_key=name,
                parent_task_id=parent["id"], parent_status=view["status"], backend=view["backend"],
                repo=spec.get("repo_alias", spec["repo_root"]), status=observed_status(node),
@@ -72,7 +75,12 @@ def child_view(engine, parent, view, name):
     elif out["status"] == "awaiting_acceptance":
         out["next_step"] = f"Record acceptance for task {node['task_id']} using its product, run, generation and input digest."
     elif out["status"] == "integration_conflict":
-        out["next_step"] = f"Record the resolved integration commit for task {node['task_id']} under parent task {parent['id']}."
+        if (repair or {}).get("reason") == conflict_repair.CLEANUP_UNKNOWN:
+            out["next_step"] = "Inspect the unverified repair process before resolving the conflict."
+        elif (repair or {}).get("state") in {"running", "ready"}:
+            out["next_step"] = "The host is processing this conflict."
+        else:
+            out["next_step"] = f"Record the resolved integration commit for task {node['task_id']} under parent task {parent['id']}."
     elif out["status"] in {"blocked", "stopped", "invalidated"}:
         out["next_step"] = f"Inspect evidence for task {node['task_id']} before resuming under parent task {parent['id']}."
     return out
@@ -81,6 +89,9 @@ def child_view(engine, parent, view, name):
 def parent_view(engine, parent, view):
     result = {k: v for k, v in view.items() if k not in {"nodes", "origin", "notification", "cluster_mirror", "task_inputs", "receipt_outbox"}}
     result.update(EXECUTION_POLICY)
+    notices = conflict_notice.history(parent)
+    if notices:
+        result["parent_exception_delivery"] = notices
     result.update(task_id=parent["id"], parent_task_id=None, role="parent", repo=parent["spec"].get("repo_alias", view["repo"]),
                   children=[child_view(engine, parent, view, name) for name in parent["spec"]["order"]],
                   final_acceptance=child_view(engine, parent, view, FINAL))
@@ -193,7 +204,12 @@ def manifest_evidence(engine, parent, name, args):
         return result
     if section == "history":
         cursor, limit = args.get("cursor", 0), args.get("limit", 5)
-        rows = node["history"][cursor:cursor + limit]
+        rows = []
+        for item in node["history"][cursor:cursor + limit]:
+            public = {k: v for k, v in item.items() if k != "conflict_repairs"}
+            if item.get("conflict_repairs"):
+                public["conflict_repairs"] = [conflict_repair.public_receipt(r) for r in item["conflict_repairs"].values()]
+            rows.append(public)
         end = cursor + len(rows)
         return {**ids, "items": rows, "next_cursor": end if end < len(node["history"]) else None}
     if section == "spec":

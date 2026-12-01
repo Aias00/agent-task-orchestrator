@@ -200,8 +200,27 @@ class WorkflowStore:
         """Scheduler candidates. Loading and verifying each document is the lease holder's job."""
         if self.version == 0:
             return []
-        where = f"id LIKE 'task-%' AND json_type(state_json, '$.graph_revisions') IS NULL AND ({ACTIVE})"
-        params = []
+        from ato.workflows.conflict_repair import repair_parents
+
+        # Newly discovered and historical conflicts need a tick even when the
+        # ordinary task scheduler has no runnable child.
+        parents = repair_parents()
+        allowed = sorted(parents or ())
+        filter_ids = f"AND workflows.id IN ({','.join('?' for _ in allowed)})" if allowed else ""
+        reopen = f""" OR ((json_extract(r.value,'$.reason')='REPAIR_NOT_AUTHORIZED'
+            OR (json_extract(r.value,'$.reason')='REPAIR_WORKER_UNAVAILABLE'
+                AND coalesce(json_extract(r.value,'$.selection_version'),0)=0)) {filter_ids})""" if parents is None or allowed else ""
+        conflict = f"""status IN ('blocked','waiting_input') AND stop_requested=0
+            AND coalesce(json_extract(state_json, '$.cluster_mirror'),0)=0
+            AND EXISTS (SELECT 1 FROM json_each(state_json,'$.nodes') n
+                LEFT JOIN json_each(n.value,'$.conflict_repairs') r ON r.key =
+                   'parent-conflict:' || workflows.id || ':' || json_extract(n.value,'$.task_id') || ':' ||
+                   json_extract(n.value,'$.generation') || ':' || json_extract(n.value,'$.manifest.conflict.previous_head') ||
+                   ':' || json_extract(n.value,'$.manifest.conflict.commit')
+                WHERE json_extract(n.value,'$.state')='integration_conflict'
+                AND (r.value IS NULL OR json_extract(r.value,'$.state') IN ('running','ready') {reopen}))"""
+        where = f"id LIKE 'task-%' AND json_type(state_json, '$.graph_revisions') IS NULL AND (({ACTIVE}) OR ({conflict}))"
+        params = allowed
         if before is not None:
             stamp, identity = before
             where += " AND (created_at < ? OR (created_at = ? AND id > ?))"
@@ -223,7 +242,16 @@ class WorkflowStore:
     def save(self, workflow, *, connection=None):
         # Caller holds the workflow lease. STOP lives in a separate column and cannot be overwritten.
         with (self.tx() if connection is None else nullcontext(connection)) as con:
+            from ato.workflows import conflict_notice
+
             capture(workflow)
+            control = con.execute(f"""SELECT stop_requested, control_epoch,
+                json_extract(state_json, '$.receipt_outbox.{conflict_notice.FIELD}') AS notice_journal
+                FROM workflows WHERE id=?""", (workflow["id"],)).fetchone()
+            if control["notice_journal"]:
+                workflow["state"]["receipt_outbox"][conflict_notice.FIELD] = json.loads(control["notice_journal"])
+            conflict_notice.capture({**workflow, "stop_requested": bool(control["stop_requested"]),
+                                     "control_epoch": control["control_epoch"]})
             con.execute("UPDATE workflows SET state_json=?, status=?, updated_at=? WHERE id=?",
                         (canonical_json(workflow["state"]).decode(), workflow["state"]["status"],
                          time.time(), workflow["id"]))

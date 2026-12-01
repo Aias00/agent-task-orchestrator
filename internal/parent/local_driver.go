@@ -22,7 +22,7 @@ type CompletionOutbox interface {
 
 func NewLocalEngine(a LocalAuthority, backend LocalBackend, git *gitops.Repository, outbox CompletionOutbox) *Engine {
 	backend.LaunchAuthority = a
-	e := &Engine{Authority: a, LocalLeases: a, Backend: backend, Integration: GitIntegration{Git: git}}
+	e := &Engine{Authority: a, LocalLeases: a, Backend: backend, Integration: GitIntegration{Git: git}, repair: newConflictRepair(git)}
 	if outbox != nil {
 		e.Completion = func(ctx context.Context, p ports.ParentSnapshot) (string, error) {
 			return enqueueCompletion(ctx, outbox, p)

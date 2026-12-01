@@ -301,16 +301,27 @@ class NodeAndTransferRegressions(unittest.TestCase):
         path = directory / (identity + ".patch")
         (directory / (identity + ".json")).write_bytes(manifest)
         path.write_bytes(patch_bytes)
-        import hashlib
-        with patch("ato.cluster.artifacts.hashlib.file_digest", wraps=hashlib.file_digest) as checksum:
+        # Model a same-size rewrite within a single filesystem timestamp tick.
+        with (patch.object(artifacts, "_witness", side_effect=lambda st: (st.st_dev, st.st_ino, st.st_size)),
+              patch.object(artifacts, "_verify_patch", wraps=artifacts._verify_patch) as verify):
             offset = artifacts.read(task_id, identity)["next_offset"]
             second = artifacts.read(task_id, identity, offset)
             self.assertEqual(base64.b64decode(second["data_base64"]), b"end")
-            checksum.assert_called_once()
+            crossing = artifacts.read(task_id, identity, offset - 1)
+            self.assertEqual(base64.b64decode(crossing["data_base64"]), b"xend")
+            verify.assert_called_once()
             path.write_bytes(patch_bytes[:-1] + b"!")
             with self.assertRaises(TaskError) as exc:
-                artifacts.read(task_id, identity, offset)
+                artifacts.read(task_id, identity, offset - 1)
             self.assertEqual(exc.exception.code, "INVALID_EVIDENCE")
+            verify.assert_called_once()
+            replacement = path.with_suffix(".new")
+            replacement.write_bytes(patch_bytes[:-1] + b"?")
+            replacement.replace(path)
+            with self.assertRaises(TaskError) as exc:
+                artifacts.read(task_id, identity)
+            self.assertEqual(exc.exception.code, "INVALID_EVIDENCE")
+            self.assertEqual(verify.call_count, 2)
 
     def test_bad_ca_path_is_an_rpc_error(self):
         config = SimpleNamespace(cluster_id="cluster", nodes={"node": {"url": "https://node.invalid",

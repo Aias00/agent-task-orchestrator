@@ -45,17 +45,26 @@ type IntegrationManifest struct {
 	Digest       SHA256
 }
 
+type ConflictRepairEvidence struct {
+	State   string    `json:"state"`
+	Reason  ErrorCode `json:"reason,omitempty"`
+	Program string    `json:"program,omitempty"`
+	Commit  GitOID    `json:"commit,omitempty"`
+	Checks  SHA256    `json:"checks_sha256,omitempty"`
+}
+
 type ChildSnapshot struct {
-	Task        TaskBinding
-	Generation  Generation
-	State       string
-	RunID       *RunID
-	Manifest    *IntegrationManifest
-	Artifact    *DependencyProduct
-	Approval    *AcceptanceBinding
-	Input       InputProgress
-	Observation *StatusView
-	Document    JSONDocument
+	Task           TaskBinding
+	Generation     Generation
+	State          string
+	RunID          *RunID
+	Manifest       *IntegrationManifest
+	Artifact       *DependencyProduct
+	Approval       *AcceptanceBinding
+	Input          InputProgress
+	Observation    *StatusView
+	ConflictRepair *ConflictRepairEvidence
+	Document       JSONDocument
 }
 
 type ParentSnapshot struct {

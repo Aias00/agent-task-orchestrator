@@ -274,10 +274,28 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 					return ports.StatusView{}, err
 				}
 				view := presentation.MemberSurfaceView(p, *ch)
-				if req.Surface {
-					return view, nil
+				if !req.Surface {
+					view = ports.StatusView{Task: view.Task, AcceptanceOccurrence: view.AcceptanceOccurrence}
 				}
-				return ports.StatusView{Task: view.Task, AcceptanceOccurrence: view.AcceptanceOccurrence}, nil
+				if ch.ConflictRepair != nil {
+					var doc record.Object
+					if len(view.Document) > 0 {
+						if err := json.Unmarshal(view.Document, &doc); err != nil {
+							return ports.StatusView{}, err
+						}
+					}
+					if doc == nil {
+						doc = record.Object{}
+					}
+					if err := doc.Set("conflict_repair", ch.ConflictRepair); err != nil {
+						return ports.StatusView{}, err
+					}
+					view.Document, err = json.Marshal(doc)
+					if err != nil {
+						return ports.StatusView{}, err
+					}
+				}
+				return view, nil
 			}
 			if !record.Equal(runID(active), ch.RunID) || !record.Equal(row.Summary.Task.Generation, &ch.Generation) ||
 				!record.Equal(row.Summary.Task.ParentID, ch.Task.ParentID) {

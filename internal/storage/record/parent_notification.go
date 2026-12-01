@@ -21,17 +21,18 @@ var (
 )
 
 type ParentNotification struct {
-	Notice     ports.Notification
-	Owner      ports.PrincipalID
-	Member     string
-	MemberID   ports.TaskID
-	Generation ports.Generation
-	RunID      *ports.RunID `json:",omitempty"`
-	Epoch      ports.Epoch
-	Token      string
-	Expires    time.Time
-	Attempt    string
-	Started    time.Time
+	Notice       ports.Notification
+	Owner        ports.PrincipalID
+	Member       string
+	MemberID     ports.TaskID
+	Generation   ports.Generation
+	RunID        *ports.RunID `json:",omitempty"`
+	Epoch        ports.Epoch
+	Token        string
+	Expires      time.Time
+	Attempt      string
+	Started      time.Time
+	RepairReason ports.ErrorCode `json:",omitempty"`
 }
 
 func parentNotificationKind(state string) ports.NoticeKind {
@@ -76,9 +77,39 @@ func (p Parent) noticeCurrent(n ParentNotification, now time.Time) bool {
 		// An aggregate notice is used only for a parent-level exception.
 		return n.MemberID == "" && n.Generation == 0 && n.RunID == nil && p.aggregateNoticeKind() == n.Notice.Kind
 	}
-	child, err := p.Child(n.Member)
-	return err == nil && child.Task.ID == n.MemberID && child.Generation == n.Generation &&
-		Equal(child.RunID, n.RunID) && parentNotificationKind(child.State) == n.Notice.Kind
+	child := p.Final
+	if n.Member != Final {
+		index := slices.IndexFunc(p.Children, func(c ports.ChildSnapshot) bool { return c.Task.ChildName == n.Member })
+		if index < 0 {
+			return false
+		}
+		child = p.Children[index]
+	}
+	if child.Task.ID != n.MemberID || child.Generation != n.Generation ||
+		!Equal(child.RunID, n.RunID) || parentNotificationKind(child.State) != n.Notice.Kind {
+		return false
+	}
+	if p.Backend == "local" && (child.State == "integration_conflict" || strings.HasPrefix(n.Notice.DedupeKey, "parent-conflict:")) {
+		repair := CurrentConflictRepair(p.Task.ID, child, p.Nodes[n.Member])
+		return p.conflictNoticeEligible(child, repair) && repair.Key == n.Notice.DedupeKey && repair.Reason == n.RepairReason
+	}
+	return true
+}
+
+func (p Parent) conflictNoticeEligible(c ports.ChildSnapshot, repair ConflictRepair) bool {
+	if c.Manifest == nil || !repair.Terminal() && repair.Reason != RepairCleanupUnknown || repair.Epoch != p.Epoch || repair.Manifest != c.Manifest.Digest || repair.Owner != p.Task.Owner || repair.Spec != p.SpecDigest ||
+		repair.CanReopen(p.Task.ID) {
+		return false
+	}
+	for _, pin := range c.Manifest.Dependencies {
+		source, err := p.Child(pin.ChildName)
+		if err != nil || source.State != "passed" || source.Artifact == nil ||
+			pin.TaskID != source.Artifact.TaskID || pin.RunID != source.Artifact.RunID || pin.ProductID != source.Artifact.ProductID ||
+			pin.Commit != source.Artifact.Commit || pin.Tree != source.Artifact.Tree || pin.Generation != source.Generation {
+			return false
+		}
+	}
+	return true
 }
 
 func (p Parent) aggregateNoticeKind() ports.NoticeKind {
@@ -115,7 +146,7 @@ func (p Parent) noticeRepository(member string) ports.Repository {
 
 // CaptureParentNotifications is called only by a parent authority in the same
 // transaction as the checkpoint change. There is no execution-ledger insert.
-func (p *Parent) CaptureParentNotifications(now time.Time) {
+func (p *Parent) CaptureParentNotifications(codec ports.ContractCodec, now time.Time) {
 	origin := p.noticeOrigin()
 	if origin.SessionID == nil || p.Stop || p.Status == "completed" || p.Status == "stopped" {
 		return
@@ -124,14 +155,30 @@ func (p *Parent) CaptureParentNotifications(now time.Time) {
 	if origin.Kind == "dsh" {
 		state = ports.NoticeAvailable
 	}
-	add := func(kind ports.NoticeKind, name string, member ports.TaskID, generation ports.Generation, run *ports.RunID, reason string) {
-		key := fmt.Sprintf("%s:%s:%s:%d:%d", kind, p.Task.ID, member, generation, p.Epoch)
-		if run != nil {
-			key += ":" + string(*run)
+	add := func(kind ports.NoticeKind, name string, member ports.TaskID, generation ports.Generation, run *ports.RunID, reason, key string) {
+		var repairReason ports.ErrorCode
+		if key != "" {
+			repairReason = ports.ErrorCode(reason)
+		} else {
+			key = fmt.Sprintf("%s:%s:%s:%d:%d", kind, p.Task.ID, member, generation, p.Epoch)
+			if run != nil {
+				key += ":" + string(*run)
+			}
 		}
 		id := ports.NoticeID("notice-" + string(Digest([]byte(key)))[:32])
-		if _, exists := p.Notifications[id]; exists {
-			return
+		if old, exists := p.Notifications[id]; exists {
+			if repairReason == "" || old.Attempt != "" || old.Epoch != p.Epoch {
+				return
+			}
+			switch old.Notice.State {
+			case ports.NoticeCancelled:
+			case ports.NoticePending, ports.NoticeClaimed, ports.NoticeAvailable:
+				if old.RepairReason == repairReason {
+					return
+				}
+			default:
+				return
+			}
 		}
 		if !parentNoticeCode.MatchString(reason) {
 			reason = "HUMAN_REQUIRED"
@@ -150,7 +197,7 @@ func (p *Parent) CaptureParentNotifications(now time.Time) {
 		if p.Notifications == nil {
 			p.Notifications = make(map[ports.NoticeID]ParentNotification)
 		}
-		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, RunID: run, Epoch: p.Epoch,
+		p.Notifications[id] = ParentNotification{Owner: p.Task.Owner, Member: name, MemberID: member, Generation: generation, RunID: run, Epoch: p.Epoch, RepairReason: repairReason,
 			Notice: ports.Notification{ID: id, TaskID: p.Task.ID, Kind: kind, DedupeKey: key, Body: body, Target: origin.SessionID,
 				Origin: origin, Repository: p.noticeRepository(name), State: state, UpdatedAt: now}}
 	}
@@ -158,12 +205,41 @@ func (p *Parent) CaptureParentNotifications(now time.Time) {
 		// Local Codex notices for observed member runs retain the execution-ledger path.
 		if kind := parentNotificationKind(c.State); kind != "" &&
 			(c.RunID == nil || p.Backend == "cluster" || origin.Kind == "dsh" || kind == ports.NoticeParentUnknown) {
-			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, c.RunID, Get[string](p.Nodes[c.Task.ChildName], "error"))
+			node := p.Nodes[c.Task.ChildName]
+			if p.Backend == "local" && c.State == "integration_conflict" {
+				repair := CurrentConflictRepair(p.Task.ID, c, node)
+				if !repair.Terminal() && repair.Reason != RepairCleanupUnknown || c.Manifest == nil {
+					continue
+				}
+				raw, err := codec.CanonicalJSON(c.Manifest.Document)
+				if err != nil {
+					continue
+				}
+				c.Manifest.Digest = Digest(raw)
+				if p.conflictNoticeEligible(c, repair) && !p.retainedLegacyConflictNotice(c) {
+					add(kind, c.Task.ChildName, c.Task.ID, c.Generation, c.RunID, string(repair.Reason), repair.Key)
+				}
+				continue
+			}
+			add(kind, c.Task.ChildName, c.Task.ID, c.Generation, c.RunID, Get[string](node, "error"), "")
 		}
 	}
 	if kind := p.aggregateNoticeKind(); kind != "" {
-		add(kind, "", "", 0, nil, Get[string](p.State, "reason"))
+		add(kind, "", "", 0, nil, Get[string](p.State, "reason"), "")
 	}
+}
+
+func (p Parent) retainedLegacyConflictNotice(child ports.ChildSnapshot) bool {
+	for _, n := range p.Notifications {
+		if n.Epoch == p.Epoch && n.MemberID == child.Task.ID && n.Generation == child.Generation &&
+			n.Notice.Kind == ports.NoticeParentBlocked && !strings.HasPrefix(n.Notice.DedupeKey, "parent-conflict:") {
+			switch n.Notice.State {
+			case ports.NoticeUnknown, ports.NoticeSent, ports.NoticeMuted:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p Parent) EncodeState() (string, error) {
