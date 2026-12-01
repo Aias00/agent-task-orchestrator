@@ -1,0 +1,180 @@
+package presentation
+
+import (
+	"slices"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
+)
+
+// ParentOverview is the compact status projection of an authorized checkpoint.
+type ParentOverview struct {
+	TaskID          ports.TaskID     `json:"task_id"`
+	Status          string           `json:"status"`
+	Reason          string           `json:"reason,omitempty"`
+	StopRequested   bool             `json:"stop_requested"`
+	Source          string           `json:"source"`
+	UpdatedAt       any              `json:"updated_at"`
+	ChildCount      int              `json:"child_count"`
+	Counts          map[string]int   `json:"counts"`
+	Children        []MemberOverview `json:"children"`
+	FinalAcceptance *MemberOverview  `json:"final_acceptance"`
+}
+
+type OverviewMemberStatus struct {
+	TaskID   ports.TaskID `json:"task_id,omitempty"`
+	ChildKey string       `json:"child_key,omitempty"`
+	Status   string       `json:"status"`
+}
+
+type MemberOverview struct {
+	OverviewMemberStatus
+	Category    string                 `json:"category"`
+	Reason      string                 `json:"reason,omitempty"`
+	WaitingFor  []OverviewMemberStatus `json:"waiting_for"`
+	Responsible string                 `json:"responsible,omitempty"`
+	NextStep    string                 `json:"next_step,omitempty"`
+	NextActions []OverviewAction       `json:"next_actions"`
+}
+
+type OverviewAction struct {
+	Operation string       `json:"operation"`
+	TaskID    ports.TaskID `json:"task_id"`
+}
+
+// Overview uses the DAG checkpoint for both local and cluster parents.
+func Overview(parent ports.ParentSnapshot, allowed func(ports.ActionHint) bool) ParentOverview {
+	out := ParentOverview{
+		TaskID: parent.Task.ID, Status: coalesce(string(parent.Status), "unknown"),
+		Reason: checkpointCode(stringField(parent.Document, "reason")), StopRequested: parent.Stop,
+		Source: "parent_checkpoint", UpdatedAt: publicTime(&parent.Updated),
+		Children: make([]MemberOverview, 0, len(parent.Children)), Counts: make(map[string]int),
+	}
+	definitions := make(map[string]ports.ChildDefinition, len(parent.Definition.Children))
+	for _, def := range parent.Definition.Children {
+		definitions[def.Name] = def
+	}
+	members := make(map[string]OverviewMemberStatus, len(parent.Children))
+	for _, child := range parent.Children {
+		if child.Task.Kind != ports.FinalTask && child.Task.ID != parent.Final.Task.ID {
+			members[child.Task.ChildName] = overviewIdentity(child)
+		}
+	}
+	for _, child := range parent.Children {
+		if child.Task.Kind == ports.FinalTask || child.Task.ID == parent.Final.Task.ID {
+			continue
+		}
+		row := memberOverview(parent, child, definitions[child.Task.ChildName], members, allowed)
+		out.Children = append(out.Children, row)
+		out.Counts[row.Category]++
+	}
+	out.ChildCount = len(out.Children)
+	if parent.Final.Task.ID != "" {
+		final := memberOverview(parent, parent.Final, task.FinalDefinition(parent.Definition), members, allowed)
+		out.FinalAcceptance = &final
+	}
+	return out
+}
+
+func overviewIdentity(child ports.ChildSnapshot) OverviewMemberStatus {
+	return OverviewMemberStatus{TaskID: child.Task.ID, ChildKey: child.Task.ChildName, Status: coalesce(child.State, "unknown")}
+}
+
+func memberOverview(parent ports.ParentSnapshot, child ports.ChildSnapshot, def ports.ChildDefinition,
+	members map[string]OverviewMemberStatus, allowed func(ports.ActionHint) bool) MemberOverview {
+	row := MemberOverview{
+		OverviewMemberStatus: overviewIdentity(child), WaitingFor: []OverviewMemberStatus{}, NextActions: []OverviewAction{},
+		Reason: checkpointCode(stringField(child.Document, "error")),
+	}
+	if !parent.Stop && slices.Contains([]string{"pending", "queued", "retry_pending", "reserved", "preparing"}, child.State) {
+		// Older checkpoints may not carry blocked_by. Frozen dependencies
+		// with a non-passing state are still known to be outstanding.
+		blockedBy := blockedByFromDocument(child.Document)
+		for _, name := range def.DependsOn {
+			dep, known := members[name]
+			if !known {
+				dep = OverviewMemberStatus{ChildKey: name, Status: "unknown"}
+			}
+			if dep.Status != "passed" || slices.Contains(blockedBy, name) || slices.Contains(blockedBy, string(dep.TaskID)) {
+				row.WaitingFor = append(row.WaitingFor, dep)
+			}
+		}
+	}
+
+	var blocker *ports.ErrorCode
+	if row.Reason != "" {
+		code := ports.ErrorCode(row.Reason)
+		blocker = &code
+	}
+	explanation := task.Explain(task.StatusFacts{
+		Task:  ports.TaskSummary{Task: child.Task, State: ports.TaskState(child.State), Blocker: blocker, Updated: parent.Updated},
+		RunID: child.RunID, ReportedState: child.State,
+		Source: "parent_checkpoint",
+	})
+	switch {
+	case child.State == "passed" || child.State == "completed":
+		row.Category = "completed"
+	case child.State == "running":
+		row.Category, row.Responsible, row.NextStep = "running", "unknown", "Monitor status"
+	case child.State == "blocked" || child.State == "invalidated" || child.State == "integration_conflict":
+		row.Category, row.Reason = "blocked", coalesce(row.Reason, "unknown")
+		row.Responsible = "unknown"
+		if explanation.Phase != "blocked" && explanation.Phase != "unknown" || explanation.ReasonCategory != "" {
+			row.Responsible = explanation.Responsible
+		}
+	case child.State == "waiting_input" || child.State == "awaiting_acceptance":
+		row.Category, row.Responsible = "waiting_human", "human"
+		row.Reason = coalesce(row.Reason, explanation.Reason)
+	case child.State == "stopped":
+		row.Category = "stopped"
+	case len(row.WaitingFor) > 0:
+		row.Category, row.Responsible, row.NextStep = "waiting_dependencies", "scheduler", "Wait for dependencies"
+		row.Reason = coalesce(row.Reason, "DEPENDENCIES_PENDING")
+	case slices.Contains([]string{"queued", "pending", "reserved", "retry_pending"}, child.State):
+		row.Category, row.Responsible, row.NextStep = "queued", "scheduler", "Wait for scheduler"
+	case slices.Contains([]string{"launching", "preparing", "integrating", "resuming", "resetting", "invalidating", "stopping", "stop_requested"}, child.State):
+		row.Category, row.Responsible, row.NextStep = "transitioning", "scheduler", "Monitor status"
+	default:
+		row.Category, row.Reason, row.Responsible = "unknown", coalesce(row.Reason, "unknown"), "unknown"
+	}
+	if row.Reason == "AUTH_BLOCKED" && explanation.Reason == "AUTH_EVIDENCE_UNKNOWN" {
+		row.Reason = explanation.Reason
+	}
+	if parent.Stop && (row.Category == "queued" || row.Category == "transitioning" || row.Category == "running") {
+		row.NextStep, row.Responsible = "Monitor STOP", "scheduler"
+	}
+	if row.Category == "blocked" || row.Category == "waiting_human" || row.Category == "unknown" {
+		addOverviewActions(&row, explanation, parent.Stop, allowed)
+	}
+	return row
+}
+
+func addOverviewActions(row *MemberOverview, explanation task.StatusExplanation, stopped bool, allowed func(ports.ActionHint) bool) {
+	for i, action := range explanation.NextActions {
+		// The inbox owns current question evidence. STOP retains its fence
+		// and the summary only offers reads while it is in place.
+		switch action.Operation {
+		case ports.OpAnswer, ports.OpStop:
+			continue
+		case ports.OpEvidence, ports.OpInbox, ports.OpNodes:
+		default:
+			if stopped {
+				continue
+			}
+		}
+		if allowed != nil && allowed(action) {
+			row.NextActions = append(row.NextActions, OverviewAction{Operation: explanation.ActionNames[i], TaskID: action.Target.TaskID})
+		}
+	}
+	if len(row.NextActions) == 0 {
+		row.NextStep = "unknown"
+	}
+}
+
+func checkpointCode(code string) string {
+	if contract.ValidToken(code) {
+		return code
+	}
+	return ""
+}

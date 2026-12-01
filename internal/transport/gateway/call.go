@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
@@ -323,9 +324,31 @@ func (g *Gateway) queryStatus(ctx context.Context, caller ports.Caller, args map
 	if v, ok := args["check_history"].(bool); ok {
 		req.CheckHistory = v
 	}
+	req.Overview, _ = args["overview"].(bool)
+	if req.Overview && req.Target.ChildTaskID != nil {
+		return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
+	}
 	view, err := g.Backend.Queries.Status(ctx, caller, req)
 	if err != nil {
 		return nil, err
+	}
+	if req.Overview {
+		if view.Parent == nil || view.Parent.Task.ID != req.Target.TaskID {
+			return nil, contract.ErrorDetail(ports.ErrUsage, nil, "Overview requires a parent task ID.")
+		}
+		allowed := func(action ports.ActionHint) bool {
+			if principal, ok := auth.PrincipalFromContext(ctx); ok && !principal.HasScope(action.Operation) {
+				return false
+			}
+			if g.Backend.Authorizer == nil {
+				return caller == auth.LocalCaller()
+			}
+			_, err := g.Backend.Authorizer.Authorize(ctx, ports.AuthorityRequest{
+				Caller: caller, Operation: action.Operation, Task: &action.Target,
+			})
+			return err == nil
+		}
+		return presentation.Overview(*view.Parent, allowed), nil
 	}
 	return g.presentStatus(view), nil
 }

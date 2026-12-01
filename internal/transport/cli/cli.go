@@ -89,7 +89,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	var text, consumer, receipt, parentID string
 	var timeout int64
 	var generation int64
-	var foreground, checkHistory bool
+	var foreground, checkHistory, overview bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
@@ -119,6 +119,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.Int64Var(&generation, "generation", -1, "")
 	fs.BoolVar(&foreground, "foreground", false, "")
 	fs.BoolVar(&checkHistory, "check-history", false, "")
+	if argv[0] == "status" {
+		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
 	} else {
@@ -177,6 +180,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if checkHistory {
 		args["check_history"] = true
 	}
+	if overview {
+		args["overview"] = true
+	}
 	if cursor != 0 {
 		args["cursor"] = cursor
 	}
@@ -201,7 +207,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	caller := auth.LocalCaller()
 	res := opts.Gateway.Call(ctx, caller, op, args)
-	return emit(opts, res)
+	return emitTaskStatus(opts, res, overview)
 }
 
 func mapCommand(name string) ports.Operation {

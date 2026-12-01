@@ -154,6 +154,7 @@ type StatusRequest struct {
 	Target       TaskTarget
 	CheckHistory bool
 	Commands     InputPage
+	Overview     bool `json:"-"` // Parent checkpoint projection on the controller.
 	// Set by the authorized host, never by public status request parsing.
 	IncludeRecovery bool `json:",omitempty"`
 }

@@ -190,6 +190,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 		optionalTask(out, "child_task_id")
 		optionalBool(out, "check_history")
+		if _, present := out["overview"]; present {
+			optionalBool(out, "overview")
+			if _, valid := out["overview"]; !valid {
+				return nil, usage()
+			}
+		}
 	case ports.OpDiff, ports.OpTrace, ports.OpReviews, ports.OpInbox, ports.OpEvidence:
 		_, hasTask := out["task_id"]
 		_, hasChild := out["child_task_id"]
@@ -381,6 +387,7 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
 		"foreground":      op == ports.OpSubmit || op == ports.OpResume,
 		"local_repo_path": localCLI && op == ports.OpList,
+		"overview":        op == ports.OpStatus,
 	}
 	return common[field]
 }

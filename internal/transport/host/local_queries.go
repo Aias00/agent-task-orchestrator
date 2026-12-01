@@ -214,6 +214,9 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				return ports.StatusView{}, err
 			}
 			if ch == nil {
+				if req.Overview {
+					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p}, nil
+				}
 				req.IncludeRecovery = false
 				for i := range p.Children {
 					if err := q.observeMember(ctx, req, &p.Children[i]); err != nil {

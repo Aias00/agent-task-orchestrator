@@ -41,6 +41,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
 	expected := fs.String("expected-policy-sha256", "", "")
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
+	var overview bool
+	if op == ports.OpStatus {
+		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+	}
 	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -160,5 +164,8 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	service.Origin = host.SubmissionOrigin
 	gw.Backend.Commands = service
 	caller := auth.NetworkCaller(principal, ports.OriginCLI, ports.ClusterAuthority)
-	return emit(opts, gw.Call(auth.WithPrincipal(ctx, principal), caller, op, args))
+	if overview {
+		args["overview"] = true
+	}
+	return emitTaskStatus(opts, gw.Call(auth.WithPrincipal(ctx, principal), caller, op, args), overview)
 }

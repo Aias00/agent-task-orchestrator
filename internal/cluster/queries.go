@@ -97,6 +97,9 @@ func (s Service) Status(ctx context.Context, c ports.Caller, q ports.StatusReque
 	if err != nil {
 		return out, err
 	}
+	if q.Overview && p != nil && ch == nil {
+		return ports.StatusView{Task: parentSummary(*p), Parent: p}, nil
+	}
 	_, recoveryErr := s.authorize(ctx, c, ports.OpRecover, &q.Target, nil, nil)
 	q.IncludeRecovery = recoveryErr == nil
 	if p == nil {
