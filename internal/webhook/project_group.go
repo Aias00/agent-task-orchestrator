@@ -133,6 +133,10 @@ func (s *store) admitGroup(ctx context.Context, m message, g projectGroup, now t
 		return err
 	}
 
+	if err := bindStandaloneStatus(ctx, tx, &m, ""); err != nil {
+		return err
+	}
+
 	var selected route
 	var help string
 	if m.kind == "" {

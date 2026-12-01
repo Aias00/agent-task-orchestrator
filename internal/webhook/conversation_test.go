@@ -456,3 +456,34 @@ func TestUnlistedGroupChatPlainTextOptIn(t *testing.T) {
 		t.Fatalf("unexpected group records: %v", rows)
 	}
 }
+
+func TestStandaloneStatusFreezesSendersLatestReceipt(t *testing.T) {
+	cfg := conversationSettings(t)
+	cfg.routes = nil
+	cfg.openGroup = projectGroup{"demo": fixtureRoute(t, fixtureSpec)}
+	cfg.feishu.openChats = true
+	db := openFixtureStore(t, filepath.Join(t.TempDir(), "state"), "http://127.0.0.1:8765"+submitPath)
+	h := newIngress(db, cfg)
+	send := func(id, sender, text string) {
+		t.Helper()
+		e := strings.NewReplacer("om_example", id, "ou_sender", sender).Replace(fixtureEvent(t, id, text))
+		if got := sendFixture(h, encryptFixture(t, e), true); got.Code != 200 {
+			t.Fatalf("%s: %d", id, got.Code)
+		}
+	}
+	send("om_one", "ou_one", "/ato run demo first")
+	w := worker{db, func(context.Context, job) outcome { return outcome{state: submitted, taskID: fixtureTaskID} }, time.Now}
+	if !stepFixture(t, w.step) {
+		t.Fatal("missing submission")
+	}
+	send("om_two", "ou_two", "/ato run demo second")
+	w.submit = func(context.Context, job) outcome { return outcome{state: submitted, taskID: otherTaskID} }
+	if !stepFixture(t, w.step) {
+		t.Fatal("missing second submission")
+	}
+	send("om_query", "ou_one", "状态")
+	c, err := db.dueControl(t.Context(), time.Now())
+	if err != nil || c.id != "om_query" || c.target != fixtureTaskID || c.repo != "demo" || c.kind != statusCommand {
+		t.Fatalf("incorrect status binding: %+v, %v", c, err)
+	}
+}

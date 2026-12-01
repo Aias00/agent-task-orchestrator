@@ -253,7 +253,7 @@ func (m *message) parseControl(text string) bool {
 			m.kind, m.target = statusCommand, rest
 			return true
 		}
-		if !isReply {
+		if !isReply && rest != "" {
 			return false
 		}
 		m.kind = statusCommand

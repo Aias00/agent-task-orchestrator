@@ -30,6 +30,27 @@ ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.prov
 	return c, err
 }
 
+// Resolve a standalone status query once at admission, before another sender
+// or a newer task can change its meaning. Quoted and explicit queries keep
+// their supplied references. A missing receipt uses the ordinary help reply.
+func bindStandaloneStatus(ctx context.Context, tx *sql.Tx, m *message, repo string) error {
+	if m.kind != statusCommand || m.target != "" || m.parent != "" || m.root != "" {
+		return nil
+	}
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT task_id FROM jobs
+WHERE provider=? AND tenant=? AND app=? AND chat_id=? AND sender_id=? AND direct=?
+ AND (?='' OR repo=?) AND kind='' AND task_id<>'' AND state IN ('submitted','dispatch_failed')
+ORDER BY admitted_at DESC, rowid DESC LIMIT 1`, m.provider, m.tenant, m.app, m.chat, m.sender, m.direct, repo, repo).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err == nil {
+		m.target = id
+	}
+	return err
+}
+
 type binding struct {
 	taskID, state, replyState string
 	nextAt                    int64

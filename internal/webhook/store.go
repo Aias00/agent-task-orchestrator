@@ -255,6 +255,9 @@ func (s *store) admit(ctx context.Context, a admission, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := bindStandaloneStatus(ctx, tx, &a.message, a.repo); err != nil {
+		return err
+	}
 	m := a.message
 	if m.kind != "" && m.kind != statusCommand && m.target == "" && !m.direct {
 		// Ordinary group replies carry material only when there's a possible
@@ -326,9 +329,9 @@ func (s *store) settle(ctx context.Context, j job, result outcome, next, now tim
 	accepted := result.state == submitted || result.state == dispatchFailed
 	var reply string
 	if accepted {
-		reply = "ATO 已受理任务 " + result.taskID + "。回复「状态」可查询。"
+		reply = "ATO 已受理任务 " + result.taskID + "。单独发「状态」查你在此聊天最近受理的任务，引用本条查此任务。"
 		if result.state == dispatchFailed {
-			reply = "ATO 已创建任务 " + result.taskID + "，启动失败。回复「状态」可查询。"
+			reply = "ATO 已创建任务 " + result.taskID + "，启动失败。引用本条发送「状态」可查询。"
 		}
 	}
 	written, err := s.db.ExecContext(ctx, `
