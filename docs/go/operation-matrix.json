@@ -420,6 +420,32 @@
       "remaining": "Historical run ledger, timeout provenance, selected input digest, redacted dispatch/native uncertainty and parent exception delivery are wired. Independent node observations have no simultaneous snapshot guarantee. Historical and multi-node behavior is unexecuted."
     },
     {
+      "operation": "task_surface",
+      "surface": {
+        "cluster_cli": "ato cluster task-surface",
+        "rest": "GET /api/v1/tasks/{task_id}/surface",
+        "mcp": "ato_task_surface",
+        "local_cli": "ato task-surface",
+        "web": "GET /tasks/{task_id}"
+      },
+      "source": [],
+      "go_target": "internal/transport/gateway.Gateway",
+      "owner": "presentation",
+      "permission": "read; each task, input and inbox is checked against the configured principal",
+      "effect": "read",
+      "authority": "local, cluster",
+      "implementation": "implemented",
+      "validation": "TestTaskSurface",
+      "binding": "Existing task ID or parent/child selector. Optional details and task-scoped event cursor.",
+      "go_source": [
+        "internal/transport/gateway/task_surface.go",
+        "internal/presentation/task_surface.go",
+        "internal/transport/http/task_browser.go",
+        "internal/webhook/task_surface.go"
+      ],
+      "remaining": "Personal browser sessions use configured ATO principals. Historical runs without input coverage evidence retain unknown fields."
+    },
+    {
       "operation": "diff",
       "surface": {
         "cluster_cli": "ato cluster diff",

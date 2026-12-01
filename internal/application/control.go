@@ -136,7 +136,7 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 	if err != nil {
 		return out, err
 	}
-	return a.recordAnswer(call, t.Summary.Task, req, intent, func(ctx context.Context) (ports.Question, error) {
+	return a.recordAnswer(call, t.Summary.Task, req, intent, nil, func(ctx context.Context) (ports.Question, error) {
 		return a.Control.RecordAnswer(ctx, t.Summary.Task.ID, req)
 	})
 }

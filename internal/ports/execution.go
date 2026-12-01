@@ -179,6 +179,7 @@ const (
 	ProcessWorker   ProcessRole = "worker"
 	ProcessReviewer ProcessRole = "reviewer"
 	ProcessCheck    ProcessRole = "check"
+	ProcessPreview  ProcessRole = "preview"
 	ProcessProbe    ProcessRole = "probe"
 	ProcessBridge   ProcessRole = "bridge"
 )

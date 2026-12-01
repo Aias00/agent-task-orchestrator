@@ -24,6 +24,7 @@ var LocalRoutes = []Route{
 	{"POST", "/api/v1/tasks", ports.OpSubmit},
 	{"GET", "/api/v1/tasks", ports.OpList},
 	{"GET", "/api/v1/tasks/{task_id}", ports.OpStatus},
+	{"GET", "/api/v1/tasks/{task_id}/surface", ports.OpTaskSurface},
 	{"GET", "/api/v1/tasks/{task_id}/diff", ports.OpDiff},
 	{"GET", "/api/v1/tasks/{task_id}/trace", ports.OpTrace},
 	{"GET", "/api/v1/tasks/{task_id}/reviews", ports.OpReviews},
@@ -77,6 +78,7 @@ var LocalOperations = map[ports.Operation]OperationMeta{
 	ports.OpSubmit:        {ports.OpSubmit, ports.ScopeControl, "Submit asynchronously. Poll status; submission is not completion.", true, "ato_submit"},
 	ports.OpList:          {ports.OpList, ports.ScopeRead, "List authorized standalone tasks, parents and children.", false, "ato_list"},
 	ports.OpStatus:        {ports.OpStatus, ports.ScopeRead, "Read current task, run, Observer samples, checks, reviewer, STOP and opt-in host Git finalization facts.", false, "ato_status"},
+	ports.OpTaskSurface:   {ports.OpTaskSurface, ports.ScopeRead, "Read who is waiting, why, the next action, and task input coverage.", false, "ato_task_surface"},
 	ports.OpDiff:          {ports.OpDiff, ports.ScopeRead, "Read bounded task changes.", false, "ato_diff"},
 	ports.OpReviews:       {ports.OpReviews, ports.ScopeRead, "Read paginated review history.", false, "ato_reviews"},
 	ports.OpTrace:         {ports.OpTrace, ports.ScopeRead, "Read recent task events or page forward by task event ID.", false, "ato_trace"},
@@ -120,7 +122,15 @@ var Mutations = map[ports.Operation]bool{
 }
 
 func NetworkOperations(authority ports.Authority) map[ports.Operation]OperationMeta {
+	return ServerOperations(authority, false)
+}
+
+// ServerOperations combines authority-specific task operations with enabled automation.
+func ServerOperations(authority ports.Authority, automation bool) map[ports.Operation]OperationMeta {
 	ops := maps.Clone(LocalOperations)
+	if automation {
+		maps.Copy(ops, AutomationOperations)
+	}
 	for op, meta := range LocalOperations {
 		if !ports.CommandKind(op).StandaloneMaintenance() {
 			continue
@@ -142,7 +152,7 @@ func RoutesFor(ops map[ports.Operation]OperationMeta) []Route {
 		allowed[op] = true
 	}
 	var out []Route
-	for _, r := range append(append([]Route{}, LocalRoutes...), ClusterRoutes...) {
+	for _, r := range append(append(append([]Route{}, LocalRoutes...), ClusterRoutes...), automationRoutes...) {
 		if allowed[r.Operation] {
 			out = append(out, r)
 		}

@@ -21,15 +21,12 @@ type Principal struct {
 	WorktreeRepos map[ports.RepoAlias]bool
 	Authority     ports.Authority
 	DSHSession    ports.DSHSessionID
+	Personal      bool // Explicitly enrolled for browser sign-in.
 }
 
 // HasScope reports whether the principal may invoke operations in a scope.
 func (p Principal) HasScope(op ports.Operation) bool {
-	meta, ok := catalog.LocalOperations[op]
-	if !ok {
-		return false
-	}
-	return p.Scopes[meta.Scope]
+	return catalog.AllowsScope(op, p.Scopes)
 }
 
 // Config is the on-disk server configuration consumed by REST/MCP listeners.
@@ -41,6 +38,7 @@ type Config struct {
 	MaxBodyBytes    int64
 	Principals      map[ports.PrincipalID]Principal
 	Repositories    map[ports.RepoAlias]ports.Repository
+	InsightPricing  ports.InsightPricing
 }
 
 // LocalCaller is the trusted OS operator used by the local CLI.

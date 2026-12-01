@@ -18,9 +18,18 @@ import (
 func (g *Gateway) Call(ctx context.Context, caller ports.Caller, op ports.Operation, args map[string]any) (result envelope.Result) {
 	ctx, attempt := ingress.Start(ctx, g.Backend.Ingress, caller, ingress.Transport(ctx, string(caller.Origin)), op)
 	defer func() { result = ingress.Finish(ctx, g.Backend.Ingress, attempt, result) }()
+	if _, automation := catalog.AutomationOperations[op]; automation {
+		return g.callAutomation(ctx, caller, op, args)
+	}
+	if fields, ok := catalog.WorkbenchFields[op]; ok {
+		return g.workbench(ctx, caller, op, fields, args)
+	}
 	meta, ok := catalog.LocalOperations[op]
 	if !ok || ports.CommandKind(op).StandaloneMaintenance() && caller.Authority != ports.ClusterAuthority {
 		return envelope.Fail(ports.ErrNotFound, "", nil)
+	}
+	if catalog.Collaboration(op) {
+		return g.callCollaboration(ctx, caller, op, args)
 	}
 	validateArgs := validate.Arguments
 	if caller == auth.LocalCaller() {
@@ -94,6 +103,9 @@ func marshalData(data any) envelope.Result {
 }
 
 func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Operation, meta catalog.OperationMeta, args map[string]any) (any, error) {
+	if catalog.IsResourceOperation(op) {
+		return g.projectResources(ctx, caller, op, args)
+	}
 	switch op {
 	case ports.OpRuntimeStatus:
 		if g.Backend.Queries == nil {
@@ -193,6 +205,8 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 		return g.presentList(list), nil
 	case ports.OpStatus:
 		return g.queryStatus(ctx, caller, args)
+	case ports.OpTaskSurface:
+		return g.taskSurface(ctx, caller, args)
 	case ports.OpDiff:
 		return g.queryDiff(ctx, caller, args)
 	case ports.OpTrace:
@@ -249,6 +263,13 @@ func (g *Gateway) dispatch(ctx context.Context, caller ports.Caller, op ports.Op
 	case ports.OpResume:
 		return g.controlMutation(ctx, caller, func(c ports.TaskCommands) (any, error) {
 			req := ports.ResumeRequest{Mutation: mutationFromArgs(args)}
+			if v, ok := args["expected_binding"]; ok {
+				b, err := parseResumeBinding(v)
+				if err != nil {
+					return nil, err
+				}
+				req.Expected = &b
+			}
 			if v, ok := args["foreground"].(bool); ok {
 				req.Foreground = v
 			}

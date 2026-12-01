@@ -26,7 +26,10 @@ type queuedChat struct {
 // Preserve ordinary replies to legacy jobs, but never treat a response to a
 // conversational answer or its ATO action as implicit task input.
 func (s *store) admitChat(ctx context.Context, m message, cfg *chatSettings, routes projectGroup, now time.Time) (legacy bool, err error) {
-	scope := cfg.scope(m, routes)
+	scope, err := cfg.scope(m, routes)
+	if err != nil {
+		return false, err
+	}
 	key, err := m.key()
 	if err != nil {
 		return false, err

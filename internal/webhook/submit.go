@@ -92,6 +92,21 @@ func chatResultKey(key string) string {
 	return contract.FeishuResultKeyPrefix + strings.TrimPrefix(key, webhookKeyPrefix)
 }
 
+func (cfg settings) submitOnRoute(ctx context.Context, s submitter, j job) outcome {
+	current, ok := cfg.messageRoute(j.message)
+	if group := cfg.groupFor(j.message); group != nil {
+		current, ok = group[j.repo]
+	}
+	var frozen struct {
+		Node string `json:"node"`
+	}
+	if !ok || current.repo != j.repo ||
+		!decodeObject(j.request, &frozen) || current.node != frozen.Node {
+		return outcome{state: rejected, code: "route_changed"}
+	}
+	return s.submit(ctx, j)
+}
+
 func receipt(status int, raw []byte) outcome {
 	var res envelope.Result
 	if !decodeObject(raw, &res) || res.SchemaVersion != ports.EnvelopeVersion {

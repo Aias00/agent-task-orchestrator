@@ -29,9 +29,13 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
 	action := argv[0]
+	if action == "collaborate" {
+		return runClusterCollaboration(ctx, opts, argv[1:])
+	}
 	fs := flag.NewFlagSet("cluster "+action, flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	config := fs.String("config", "", "")
+	automationPath := fs.String("automation-config", "", "")
 	address := fs.String("host", "127.0.0.1", "")
 	port := fs.String("port", "8788", "")
 	cert := fs.String("tls-cert", "", "")
@@ -41,6 +45,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	parentNotices := fs.Bool("parent-notifications", false, "deliver parent status summaries and exceptions from this controller host")
 	confirm := fs.Bool("confirm", false, "")
 	targetSchema := fs.Int("target-schema", 0, "PG schema required by Python v2.4.0")
+	jsonArgs := fs.String("args", "{}", "collaboration arguments as JSON or @file")
 	expected := fs.String("expected-policy-sha256", "", "")
 	var full, internal bool
 	var ingressID, source string
@@ -55,7 +60,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
-	if action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
+	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 		}
@@ -69,7 +74,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
-	for _, name := range []string{"check_history", "stat", "checks_only"} {
+	for _, name := range []string{"check_history", "stat", "checks_only", "details"} {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
 	}
@@ -89,6 +94,19 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		return emit(opts, envelope.FromError(err))
 	}
 	defer cfg.Store.Pool.Close()
+	if action == "project-migrate" {
+		if !*confirm {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		if err := cfg.Store.MigrateProjects(ctx); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		repo, err := cfg.Store.OpenProjects(ctx, false)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		return emitValue(opts, map[string]int{"schema_version": ports.ProjectSchemaVersion}, host.EnrollProjects(ctx, repo, cfg.Auth))
+	}
 	switch action {
 	case "init":
 		report, err := cfg.Store.Initialize(ctx)
@@ -116,25 +134,45 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.ProtectedValues = cfg.Secrets
 	service.ParentNoticePolicy = host.LayoutFromEnv().ParentNotificationPolicy
-	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth, Codec: contract.Codec{}, Projector: presentation.New()}}
+	gw := &gateway.Gateway{Backend: gateway.Backend{Commands: service, Queries: service, Health: service, Authorizer: service.Auth,
+		Codec: contract.Codec{}, Projector: presentation.New(), Pricing: cfg.Auth.InsightPricing}}
 	if err := cfg.Store.EnsureLifecycle(ctx); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
 	gw.Backend.Ingress = cfg.Store
+	projects, err := openClusterProjects(ctx, cfg, service, scheduler, false)
+	if err != nil {
+		return emit(opts, envelope.FromError(err))
+	}
+	gw.Backend.Projects = projects
+	if *automationPath != "" && (action == "serve" || action == "mcp") {
+		automation, err := loadAutomation(*automationPath)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		if _, err := automation.wire(gw, cfg.Auth); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer automationWorker(ctx, opts, gw)()
+	}
 	principal := cfg.Auth.Principals[cfg.Auth.StdioPrincipal]
 	switch action {
 	case "serve":
-		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.NetworkOperations(ports.ClusterAuthority), MCPPath: "/mcp"}).NewHandler()
+		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
+		h := (&http.Service{Gateway: gw, Config: cfg.Auth, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation), MCPPath: "/mcp"}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
 		if !*stdio || principal.Name == "" {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
+		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
 	case "scheduler":
+		stopProjects := startProjectDispatch(ctx, opts, projects)
+		defer stopProjects()
 		if *parentNotices {
 			run := host.LayoutFromEnv().ClusterParentObserver(cfg.Store, func(code ports.ErrorCode) {
 				_, _ = fmt.Fprintln(opts.Err, code)
@@ -194,6 +232,12 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
 		return emit(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res))
+	}
+	if _, enabled := catalog.WorkbenchFields[op]; enabled {
+		args, err = workbenchJSON(*jsonArgs)
+		if err != nil {
+			return finish(envelope.FromError(err))
+		}
 	}
 	if path, ok := args["spec"].(string); ok {
 		info, err := os.Stat(path)

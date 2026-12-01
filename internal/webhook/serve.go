@@ -36,20 +36,36 @@ func Serve(ctx context.Context, configPath string) error {
 	submitter := newSubmitter(cfg.endpoint, cfg.token)
 	defer submitter.client.CloseIdleConnections()
 	w := worker{db, func(ctx context.Context, j job) outcome {
-		if j.natural && (cfg.chatScope(j.message) != j.chatScope || !cfg.allows(j.message, j.repo)) {
+		if j.natural && (j.chatScope == "" || cfg.chatScope(j.message) != j.chatScope || !cfg.allows(j.message, j.repo)) {
 			return outcome{state: rejected, code: "route_changed"}
 		}
 		if (j.message.direct || j.chatScope != "") && !cfg.allows(j.message, j.repo) {
 			return outcome{state: rejected, code: "route_changed"}
 		}
-		return submitter.submit(ctx, j)
+		return cfg.submitOnRoute(ctx, submitter, j)
 	}, time.Now}
 	var messaging *conversationWorker
+	replies := map[string]func(context.Context, replyIntent) (string, string){}
 	if cfg.feishuSecret != "" {
-		replies := &feishuReplies{app: cfg.feishu.app, secret: cfg.feishuSecret,
+		feishu := &feishuReplies{app: cfg.feishu.app, secret: cfg.feishuSecret,
 			client: directClient(6*time.Second, 4*time.Second)}
-		defer replies.client.CloseIdleConnections()
-		messaging = &conversationWorker{store: db, cfg: cfg, ato: submitter, send: replies.send, now: time.Now}
+		defer feishu.client.CloseIdleConnections()
+		replies["feishu"] = feishu.send
+	}
+	if cfg.telegram != nil {
+		telegram := telegramReplies{bot: cfg.telegram.bot, token: cfg.telegram.token,
+			client: directClient(6*time.Second, 4*time.Second)}
+		defer telegram.client.CloseIdleConnections()
+		replies["telegram"] = telegram.send
+	}
+	if len(replies) > 0 {
+		messaging = &conversationWorker{store: db, cfg: cfg, ato: submitter, now: time.Now,
+			send: func(ctx context.Context, r replyIntent) (string, string) {
+				if send := replies[r.provider]; send != nil {
+					return send(ctx, r)
+				}
+				return "", "skipped"
+			}}
 	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()

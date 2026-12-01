@@ -3,6 +3,7 @@ package envelope
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
@@ -52,9 +53,7 @@ func FromError(err error) Result {
 		return Fail(ports.ErrInternal, "", nil)
 	}
 	var api *ports.APIError
-	if e, ok := err.(*ports.APIError); ok {
-		api = e
-	} else {
+	if !errors.As(err, &api) {
 		api = &ports.APIError{Code: ports.ErrInternal, Message: DefaultMessage(ports.ErrInternal)}
 	}
 	return Fail(api.Code, api.Message, api.TaskID)

@@ -175,6 +175,10 @@ func (p Parent) EncodeState() (string, error) {
 		state[key] = value
 	}
 	outbox := Get[Object](state, "receipt_outbox")
+	if _, exists := state["receipt_outbox"]; !exists {
+		// A progress notice may be due before the first child receipt.
+		outbox = Object{"events": Document("[]"), "keys": Document("{}"), "consumers": Document("{}")}
+	}
 	if outbox == nil {
 		return "", Error(ports.ErrStateCorrupt)
 	}

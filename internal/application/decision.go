@@ -16,7 +16,7 @@ func decisionArguments(id string, args map[string]any) map[string]any {
 }
 
 func (a *Local) recordAnswer(ctx context.Context, binding ports.TaskBinding, req ports.AnswerRequest, intent *ports.RequestIntent,
-	write func(context.Context) (ports.Question, error)) (ports.ControlReceipt, error) {
+	checkOpen func(ports.Question) error, write func(context.Context) (ports.Question, error)) (ports.ControlReceipt, error) {
 	read := func(ctx context.Context) (ports.Question, error) {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
 		if err != nil {
@@ -35,6 +35,8 @@ func (a *Local) recordAnswer(ctx context.Context, binding ports.TaskBinding, req
 			q.State = "answered"
 		} else if q.State != "open" {
 			return q, api(ports.ErrStaleRequest)
+		} else if checkOpen != nil {
+			return q, checkOpen(q)
 		}
 		return q, nil
 	}

@@ -23,6 +23,7 @@ type configPrincipal struct {
 	Repositories         []string           `json:"repositories"`
 	WorktreeRepositories []string           `json:"worktree_repositories,omitempty"`
 	DSHSession           ports.DSHSessionID `json:"dsh_session_id"`
+	Personal             bool               `json:"personal,omitempty"`
 }
 
 func registerDSHSession(p *auth.Principal, id ports.DSHSessionID, seen map[ports.DSHSessionID]bool) bool {
@@ -71,7 +72,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 			return auth.Config{}, bad
 		}
 		tokens[token] = true
-		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Authority: ports.LocalAuthority,
+		p := auth.Principal{Name: ports.PrincipalID(name), Token: token, Personal: entry.Personal, Authority: ports.LocalAuthority,
 			Scopes: map[ports.Scope]bool{}, Repos: map[ports.RepoAlias]bool{}}
 		for _, name := range entry.Scopes {
 			scope := ports.Scope(name)
@@ -82,7 +83,7 @@ func LoadServerConfig(ctx context.Context, path string) (auth.Config, error) {
 				return auth.Config{}, bad
 			}
 		}
-		if p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] || !registerDSHSession(&p, entry.DSHSession, dshSessions) {
+		if p.Personal && !p.Scopes[ports.ScopeRead] || !p.Personal && p.Scopes[ports.ScopeHuman] && p.Scopes[ports.ScopeControl] || !registerDSHSession(&p, entry.DSHSession, dshSessions) {
 			return auth.Config{}, bad
 		}
 		for _, name := range entry.Repositories {

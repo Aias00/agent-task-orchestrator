@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/jackc/pgx/v5"
@@ -95,7 +96,16 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 		for _, reserved := range []string{"_control_epoch", "_generation", "_run_id", "_input_sha256", "node_id"} {
 			delete(args, reserved)
 		}
+		if a.Kind == ports.CommandResume && record.Get[bool](args, "automatic") {
+			if p.Stop {
+				return record.Error(ports.ErrStopped)
+			}
+			if p.Status != "blocked" {
+				return record.Error(ports.ErrNotResumable)
+			}
+		}
 		target := p.Task.ID
+		var member *ports.ChildSnapshot
 		if a.ChildName != nil {
 			c, e := p.Child(*a.ChildName)
 			if e != nil {
@@ -105,6 +115,7 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			if a.Kind == ports.CommandRecheck && (c.Task.Kind != ports.FinalTask || c.RunID == nil || c.Manifest == nil) {
 				return record.Error(ports.ErrNotResumable)
 			}
+			member = &c
 			if e = args.Set("node_id", *a.ChildName); e != nil {
 				return e
 			}
@@ -130,6 +141,13 @@ func (s *Store) EnqueueParentControl(ctx context.Context, a ports.ParentControlA
 			}
 		} else if a.Kind != ports.CommandStop && a.Kind != ports.CommandResume {
 			return record.Error(ports.ErrUsage)
+		}
+		if binding := args["expected_binding"]; a.Kind == ports.CommandResume && len(binding) != 0 {
+			var expected ports.ResumeBinding
+			if json.Unmarshal(binding, &expected) != nil || !parent.ResumeMatches(expected, p.Epoch, member) {
+				return record.Error(ports.ErrStaleRequest)
+			}
+			delete(args, "expected_binding")
 		}
 		if a.Kind == ports.CommandStop {
 			if a.ChildName != nil {
@@ -300,4 +318,20 @@ func (s *Store) traceParentCommand(ctx context.Context, tx pgx.Tx, p clusterPare
 	return s.traceDAG(ctx, tx, p.Task.ID, []ports.LifecycleEntry{{TaskID: id, RunID: c.Target.RunID, CommandID: c.ID, Kind: "controller_command",
 		State: string(state), Facts: map[string]any{"operation": c.Kind, "lease_epoch": fence,
 			"control_epoch": c.Target.ControlEpoch, "generation": c.Target.Generation}}})
+}
+
+// FindParentControlRequest reads the frozen command admitted by the controller.
+func (s *Store) FindParentControlRequest(ctx context.Context, i ports.RequestIntent) (out *ports.AdmissionReceipt, err error) {
+	err = s.tx(ctx, true, true, func(tx pgx.Tx) error {
+		doc, err := s.request(ctx, tx, i)
+		if err != nil || doc == nil {
+			return err
+		}
+		r, err := s.parentAdmission(ctx, tx, doc)
+		if err == nil {
+			out = &r
+		}
+		return err
+	})
+	return
 }

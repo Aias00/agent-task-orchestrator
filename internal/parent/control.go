@@ -128,16 +128,28 @@ func (e *Engine) stop(ctx context.Context, c *checkpoint) error {
 }
 
 type Control struct {
-	ChecksOnly   bool
-	Fence        ports.ParentFence
-	Command      ports.CommandID // Durable cluster command; blank for local controls.
-	Kind         ports.CommandKind
-	Actor        ports.PrincipalID
-	Origin       ports.Origin
-	OccurrenceID string
-	Acceptance   *ports.AcceptanceBinding
-	Note         []byte
-	Resolution   ports.GitOID
+	ChecksOnly     bool
+	Fence          ports.ParentFence
+	Command        ports.CommandID // Durable cluster command; blank for local controls.
+	Kind           ports.CommandKind
+	Actor          ports.PrincipalID
+	Origin         ports.Origin
+	OccurrenceID   string
+	Acceptance     *ports.AcceptanceBinding
+	Note           []byte
+	Resolution     ports.GitOID
+	ExpectedResume *ports.ResumeBinding
+	Automatic      bool
+}
+
+func ResumeMatches(expected ports.ResumeBinding, epoch ports.Epoch, member *ports.ChildSnapshot) bool {
+	if expected.Epoch == nil || *expected.Epoch != epoch {
+		return false
+	}
+	if member == nil {
+		return expected.Run == nil && expected.Generation == nil
+	}
+	return record.Equal(expected.Run, member.RunID) && record.Equal(expected.Generation, &member.Generation)
 }
 
 func (e *Engine) ControlLocal(ctx context.Context, id ports.TaskID, ctl Control) error {
@@ -198,6 +210,29 @@ func (e *Engine) control(ctx context.Context, c *checkpoint, ctl Control) error 
 			return err
 		}
 	case ports.CommandResume:
+		if expected := ctl.ExpectedResume; expected != nil {
+			var member *ports.ChildSnapshot
+			if name != "" {
+				member = &ch
+			}
+			if !ResumeMatches(*expected, c.snapshot.Epoch, member) {
+				return contract.Error(ports.ErrStaleRequest, &c.snapshot.Task.ID)
+			}
+		}
+		if ctl.Automatic {
+			if c.snapshot.Stop {
+				return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
+			}
+			if c.snapshot.Status != "blocked" {
+				return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+			}
+			for _, step := range c.order {
+				switch c.child(step).State {
+				case "unknown", "waiting_input", "awaiting_acceptance", "stopped":
+					return contract.Error(ports.ErrNotResumable, &c.snapshot.Task.ID)
+				}
+			}
+		}
 		if err := e.resume(ctx, c, name); err != nil {
 			return err
 		}
@@ -323,6 +358,9 @@ func (c *checkpoint) rebuild(name string) error {
 				_ = node.Set(key, nil)
 			}
 		}
+		if node["graph_revision"] != nil {
+			previous["graph_revision"] = node["graph_revision"]
+		}
 		_ = node.Set("history", append(record.Get[[]record.Object](node, "history"), previous))
 		_ = node.Set("generation", ch.Generation+1)
 		_ = node.Set("replace", true)
@@ -339,6 +377,32 @@ func (c *checkpoint) rebuild(name string) error {
 	return nil
 }
 
+// CheckAcceptanceBinding verifies the observed product and manual input
+// before a command is journaled and again inside the DAG transition.
+func CheckAcceptanceBinding(p ports.ParentSnapshot, ch *ports.ChildSnapshot, binding *ports.AcceptanceBinding, note []byte, occurrenceID string) error {
+	if p.Stop {
+		return contract.Error(ports.ErrStopped, &p.Task.ID)
+	}
+	if ch == nil {
+		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
+	}
+	want := task.MemberAcceptance(*ch)
+	if want == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") {
+		if occurrenceID != "" {
+			return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+		}
+		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
+	}
+	if binding == nil || len(note) > 8192 || !utf8.Valid(note) || bytes.IndexByte(note, 0) >= 0 ||
+		strings.TrimSpace(string(note)) == "" {
+		return contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
+	}
+	if *want != *binding {
+		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+	}
+	return nil
+}
+
 func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Control) error {
 	ch := c.child(name)
 	digest := contract.SHA256(ctl.Note)
@@ -349,26 +413,20 @@ func (e *Engine) accept(ctx context.Context, c *checkpoint, name string, ctl Con
 	if ctl.OccurrenceID != "" && ctl.OccurrenceID != occurrenceID {
 		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
 	}
-	if found, err := replayMemberAcceptance(ch, occurrenceID, digest); err != nil || found {
-		return err
-	}
-	if c.snapshot.Stop {
-		return contract.Error(ports.ErrStopped, &c.snapshot.Task.ID)
-	}
-	if task.MemberAcceptance(ch) == nil || (ch.State != "passed" && ch.State != "awaiting_acceptance") {
-		if ctl.OccurrenceID != "" {
-			return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
+	bindingErr := CheckAcceptanceBinding(c.snapshot, &ch, ctl.Acceptance, ctl.Note, ctl.OccurrenceID)
+	// An occurrence ID can address a historical decision after its product is superseded.
+	if ctl.OccurrenceID != "" || bindingErr == nil {
+		if found, err := replayMemberAcceptance(ch, occurrenceID, digest); err != nil || found {
+			return err
 		}
+	}
+	if bindingErr != nil {
+		return bindingErr
+	}
+	if ctl.Actor == "" {
 		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
 	}
-	if ctl.Acceptance == nil || len(ctl.Note) > 8192 || !utf8.Valid(ctl.Note) || bytes.IndexByte(ctl.Note, 0) >= 0 ||
-		strings.TrimSpace(string(ctl.Note)) == "" || ctl.Actor == "" {
-		return contract.Error(ports.ErrInvalidEvidence, &c.snapshot.Task.ID)
-	}
-	want := *task.MemberAcceptance(ch)
-	if want != *ctl.Acceptance {
-		return contract.Error(ports.ErrProductChanged, &ch.Task.ID)
-	}
+	want := *ctl.Acceptance
 	ex, err := c.execution(name)
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 )
 
 const fixtureSpec = `{
@@ -27,7 +31,7 @@ const fixtureBearer = "local-webhook-fixture-token"
 
 func fixtureRoute(t *testing.T, spec string) route {
 	t.Helper()
-	r, err := compileRoute(routeConfig{[]string{"ou_sender"}, "demo", json.RawMessage(spec)})
+	r, err := compileRoute(routeConfig{SenderOpenIDs: []string{"ou_sender"}, Repo: "demo", Spec: json.RawMessage(spec)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,5 +257,85 @@ func TestOpenPrivateGroupRequiresSignedDirectEventAndKeepsTenant(t *testing.T) {
 	c.ProjectGroups["workspace"] = g
 	if _, err := compileSettings(c); err == nil {
 		t.Fatal("an empty sender list implicitly enabled public access")
+	}
+}
+
+func TestOpenFeishuGroupAndTelegramRoutesShareWorker(t *testing.T) {
+	t.Setenv("ATO_WEBHOOK_BEARER", fixtureBearer)
+	t.Setenv("ATO_FEISHU_ENCRYPT_KEY", fixtureKey)
+	t.Setenv("ATO_FEISHU_VERIFICATION_TOKEN", fixtureToken)
+	t.Setenv("ATO_FEISHU_APP_SECRET", "fixture-app-secret")
+	t.Setenv("ATO_TELEGRAM_BOT_TOKEN", "123456789:synthetic_bot_token_fixture")
+	const telegramSecret = "synthetic_webhook_secret"
+	t.Setenv("ATO_TELEGRAM_WEBHOOK_SECRET", telegramSecret)
+	spec := json.RawMessage(fixtureSpec)
+	dir := filepath.Join(t.TempDir(), "state")
+	cfg, err := compileSettings(config{
+		StateDir: dir, ATOURL: "http://127.0.0.1:8765", ATOTokenEnv: "ATO_WEBHOOK_BEARER",
+		Feishu: feishuConfig{AppID: "cli_example", BotOpenID: "ou_bot", AllowUnlistedGroupChats: true, AcceptGroupText: true,
+			AppSecretEnv: "ATO_FEISHU_APP_SECRET", EncryptKeyEnv: "ATO_FEISHU_ENCRYPT_KEY", VerificationTokenEnv: "ATO_FEISHU_VERIFICATION_TOKEN"},
+		ProjectGroups: map[string]projectGroupConfig{"workspace": {AnySender: true, Projects: map[string]json.RawMessage{"demo": spec}}},
+		Telegram: &telegramConfig{TokenEnv: "ATO_TELEGRAM_BOT_TOKEN", WebhookSecretEnv: "ATO_TELEGRAM_WEBHOOK_SECRET",
+			Routes: map[string]telegramRouteConfig{
+				"-1001": {SenderIDs: []string{"321"}, Repo: "demo", Node: "fixture-node", Spec: spec},
+				"-1002": {SenderIDs: []string{"321"}, Repo: "demo", Node: "fixture-node", Spec: spec},
+			}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openFixtureStore(t, dir, cfg.endpoint)
+	h := newIngress(db, cfg)
+	feishu := strings.NewReplacer("oc_example", "oc_unlisted", "ou_sender", "ou_newuser").Replace(fixtureEvent(t, "group", "demo summary"))
+	legacyDigest, err := contract.Digest([]string{"ato-webhook-v1", "feishu", "tenant_example", "cli_example", "om_example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := sendFixture(h, encryptFixture(t, feishu), true); got.Code != http.StatusOK {
+			t.Fatalf("Feishu delivery: %d", got.Code)
+		}
+		for _, chat := range []int{-1001, -1002} {
+			body := fmt.Sprintf(`{"update_id":7,"message":{"message_id":7,"chat":{"id":%d,"type":"supergroup"},"from":{"id":321},"text":"/ato run summary"}}`, chat)
+			r := httptest.NewRequest(http.MethodPost, telegramPath, strings.NewReader(body))
+			r.Header.Set(telegramSecretHeader, telegramSecret)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("Telegram delivery: %d", rec.Code)
+			}
+		}
+	}
+	s := newSubmitter(cfg.endpoint, cfg.token)
+	requests := map[string]string{}
+	s.client.Transport = staticTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct{ Repo, Node string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Repo != "demo" {
+			t.Fatalf("unexpected submission: %+v, %v", body, err)
+		}
+		key := r.Header.Get("Idempotency-Key")
+		if _, exists := requests[key]; exists {
+			t.Fatalf("repeated submission: %s", key)
+		}
+		requests[key] = body.Node
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusAccepted)
+		writeJSON(rec, envelope.OK(map[string]string{"task_id": fixtureTaskID}))
+		return rec.Result(), nil
+	})
+	w := worker{db, func(ctx context.Context, j job) outcome { return cfg.submitOnRoute(ctx, s, j) }, time.Now}
+	for range 3 {
+		if !stepFixture(t, w.step) {
+			t.Fatal("missing queued submission")
+		}
+	}
+	feishuNode, found := requests[webhookKeyPrefix+string(legacyDigest)]
+	if stepFixture(t, w.step) || len(requests) != 3 || !found || feishuNode != "" {
+		t.Fatalf("submission keys or Feishu route changed: %v", requests)
+	}
+	for key, node := range requests {
+		if key != webhookKeyPrefix+string(legacyDigest) && node != "fixture-node" {
+			t.Fatalf("Telegram route lost its node: %s", key)
+		}
 	}
 }

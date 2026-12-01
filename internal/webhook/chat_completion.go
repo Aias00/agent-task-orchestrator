@@ -33,7 +33,7 @@ func (w chatWorker) stepCompletion(ctx context.Context) (bool, error) {
 	if err != nil || c.key == "" {
 		return false, err
 	}
-	if c.scope != w.cfg.chatScope(c.message) || !w.cfg.allows(c.message, c.repo) {
+	if c.scope == "" || c.scope != w.cfg.chatScope(c.message) || !w.cfg.allows(c.message, c.repo) {
 		return true, w.store.finishCompletion(ctx, c, "", w.now())
 	}
 	call, cancel := context.WithTimeout(ctx, 12*time.Second)

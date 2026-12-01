@@ -28,6 +28,9 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	if err != nil {
 		return empty, err
 	}
+	if err := requireSubmissionRepository(repo, req.ExpectedRepository); err != nil {
+		return empty, err
+	}
 	args := map[string]any{"repo": repo.Alias, "spec": req.RawSpec}
 	intent, err := intentFor(c, ports.OpSubmit, req.Key, args, &repo, nil)
 	if err != nil {
@@ -65,14 +68,9 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 
 	var admission ports.ParentAdmission
 	preflight := func(ctx context.Context) error {
-		definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: req.SpecSource, Repository: repo})
+		definition, err := a.validateSubmission(ctx, req.SpecSource, repo)
 		if err != nil {
 			return err
-		}
-		for _, child := range definition.Children {
-			if err := a.preflight(ctx, child.Spec); err != nil {
-				return err
-			}
 		}
 		origin, err := parent.SubmissionOrigin(ctx, c, a.Origin)
 		if err != nil {
@@ -106,6 +104,19 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	return perform(ctx, a.Local, intent, preflight, effect, reconcile, nil)
 }
 
+func (a *ParentCommands) validateSubmission(ctx context.Context, source ports.SpecSource, repo ports.Repository) (ports.ParentDefinition, error) {
+	definition, err := a.Codec.NormalizeParent(ctx, ports.SpecNormalization{Source: source, Repository: repo})
+	if err != nil {
+		return definition, err
+	}
+	for _, child := range definition.Children {
+		if err := a.preflight(ctx, child.Spec); err != nil {
+			return definition, err
+		}
+	}
+	return definition, nil
+}
+
 func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.Operation, req ports.Mutation, ctl parent.Control) (ports.ControlReceipt, error) {
 	p, ch, err := a.Service.Target(ctx, c, op, req.Target, "")
 	if err != nil {
@@ -123,11 +134,24 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if ch != nil {
 		run = ch.RunID
 	}
-	intent, err := intentFor(c, op, req.Key, map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}, &binding.Repository, &binding)
+	args := map[string]any{"task_id": req.Target.TaskID, "child_task_id": req.Target.ChildTaskID, "acceptance": ctl.Acceptance, "resolution": ctl.Resolution, "note": ctl.Note}
+	if ctl.ExpectedResume != nil {
+		args["expected_binding"] = ctl.ExpectedResume
+	}
+	if ctl.Automatic {
+		args["automatic"] = true
+	}
+	intent, err := intentFor(c, op, req.Key, args, &binding.Repository, &binding)
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
-	return perform(ctx, a.Local, intent, nil, func(ctx context.Context) (ports.ControlReceipt, error) {
+	preflight := func(context.Context) error {
+		if expected := ctl.ExpectedResume; expected != nil && !parent.ResumeMatches(*expected, p.Epoch, ch) {
+			return api(ports.ErrStaleRequest)
+		}
+		return nil
+	}
+	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
 		err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl)
 		return receiptFor(binding, run, ports.EffectApplied, nil), err
 	}, nil, decodeControl(binding))
@@ -141,7 +165,7 @@ func (a *ParentCommands) Resume(ctx context.Context, c ports.Caller, req ports.R
 	if req.Foreground {
 		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
-	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume})
+	return a.control(ctx, c, ports.OpResume, req.Mutation, parent.Control{Kind: ports.CommandResume, ExpectedResume: req.Expected, Automatic: req.Automatic})
 }
 
 func (a *ParentCommands) Resolve(ctx context.Context, c ports.Caller, req ports.ResolveRequest) (ports.ControlReceipt, error) {

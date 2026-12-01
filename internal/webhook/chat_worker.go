@@ -33,13 +33,13 @@ type chatGrant struct {
 }
 
 func (cfg settings) chatRoutes(m message) projectGroup {
-	if cfg.chat == nil {
+	if cfg.chat == nil || m.provider != "feishu" {
 		return nil
 	}
 	if group := cfg.groupFor(m); group != nil {
 		return group
 	}
-	if r, ok := cfg.routeFor(m); ok {
+	if r, ok := cfg.feishuRoute(m); ok {
 		return projectGroup{r.repo: r}
 	}
 	return nil
@@ -58,16 +58,20 @@ func (c *chatSettings) grants(routes projectGroup) []chatGrant {
 	return grants
 }
 
-func (c *chatSettings) scope(m message, routes projectGroup) string {
+func (c *chatSettings) scope(m message, routes projectGroup) (string, error) {
 	// Scope history to both the sender's Feishu conversation and the current
 	// model destination and grants. Old turns are not sent under new grants.
 	specs := make(map[string]any, len(routes))
 	for alias, r := range routes {
 		specs[alias] = r.spec
 	}
-	sha, _ := contract.Digest([]any{"feishu-chat-scope-v1", m.provider, m.app, m.tenant, m.chat, m.sender, m.direct,
-		c.endpoint, c.model, c.codexProvider, c.actions, c.grants(routes), specs})
-	return string(sha)
+	grants, err := json.Marshal(c.grants(routes))
+	if err != nil {
+		return "", err
+	}
+	sha, err := contract.Digest([]any{"feishu-chat-scope-v1", m.provider, m.app, m.tenant, m.chat, m.sender, m.direct,
+		c.endpoint, c.model, c.codexProvider, c.actions, json.RawMessage(grants), specs})
+	return string(sha), err
 }
 
 func (cfg settings) chatScope(m message) string {
@@ -75,7 +79,8 @@ func (cfg settings) chatScope(m message) string {
 	if len(routes) == 0 {
 		return ""
 	}
-	return cfg.chat.scope(m, routes)
+	scope, _ := cfg.chat.scope(m, routes)
+	return scope
 }
 
 func (cfg settings) redactChat(s string) string {
@@ -125,7 +130,7 @@ func (w chatWorker) step(ctx context.Context) (bool, error) {
 		return true, w.store.finishChat(ctx, c, reply, state, code, w.now())
 	}
 	routes := w.cfg.chatRoutes(c.message)
-	if len(routes) == 0 || w.cfg.chat.scope(c.message, routes) != c.scope {
+	if c.scope == "" || w.cfg.chatScope(c.message) != c.scope {
 		return finish("", rejected, "route_changed")
 	}
 	history, err := w.store.chatHistory(ctx, c)

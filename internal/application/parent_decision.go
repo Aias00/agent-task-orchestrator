@@ -3,31 +3,67 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequest) (ports.ControlReceipt, error) {
+	if !contract.ValidID(string(req.QuestionID), "request") || strings.TrimSpace(req.Answer) == "" ||
+		len(req.Answer) > 8192 || strings.ContainsRune(req.Answer, 0) {
+		return ports.ControlReceipt{}, api(ports.ErrUsage)
+	}
+	ctx, cancel := rpc(ctx)
+	defer cancel()
 	p, ch, err := a.Service.Target(ctx, c, ports.OpAnswer, req.Target, "")
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
+	if ch == nil {
+		return ports.ControlReceipt{}, api(ports.ErrParentTaskControl)
+	}
+	authority, ok := a.Service.Authority.(interface {
+		WithLocalAnswerFence(context.Context, ports.ParentFence, ports.TaskID, func(context.Context) error) error
+	})
+	if !ok {
+		return ports.ControlReceipt{}, api(ports.ErrUnsupportedCapability)
+	}
+	fence := ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch,
+		Generation: ch.Generation, RunID: ch.RunID}
 	req.Actor = c
 	intent, err := intentFor(c, ports.OpAnswer, req.Key, decisionArguments(req.OccurrenceID, map[string]any{
 		"task_id": ch.Task.ID, "question_id": req.QuestionID, "answer": req.Answer}), nil, &ch.Task)
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
-	return a.recordAnswer(ctx, ch.Task, req, intent, func(ctx context.Context) (ports.Question, error) {
+	checkOpen := func(q ports.Question) error {
+		if !record.Equal(q.RunID, ch.RunID) || q.Occurrence != nil && q.Occurrence.Generation != nil && *q.Occurrence.Generation != ch.Generation {
+			return api(ports.ErrStaleRequest)
+		}
+		return nil
+	}
+	return a.recordAnswer(ctx, ch.Task, req, intent, checkOpen, func(ctx context.Context) (ports.Question, error) {
 		q, err := a.Rows.Question(ctx, req.QuestionID)
 		if err != nil {
 			return q, err
 		}
-		return a.Engine.WithLocalAnswer(ctx, p.Task.ID, ch.Task.ChildName, q, func(ctx context.Context) (ports.Question, error) {
+		if q.State == "answered" || q.Decision != nil {
 			return a.Control.RecordAnswer(ctx, ch.Task.ID, req)
+		}
+		if err := checkOpen(q); err != nil {
+			return ports.Question{}, err
+		}
+		var saved ports.Question
+		err = authority.WithLocalAnswerFence(ctx, fence, ch.Task.ID, func(ctx context.Context) error {
+			var err error
+			saved, err = a.Control.RecordAnswer(ctx, ch.Task.ID, req)
+			return err
 		})
+		return saved, err
 	})
 }
 
@@ -73,7 +109,18 @@ func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.A
 		detail, err := json.Marshal(map[string]any{"decision": decision})
 		return receiptFor(ch.Task, run, ports.EffectApplied, detail), true, err
 	}
-	return perform(ctx, a.Local, intent, nil, func(ctx context.Context) (ports.ControlReceipt, error) {
+	preflight := func(ctx context.Context) error {
+		if req.OccurrenceID != "" {
+			if req.OccurrenceID != occurrence {
+				return api(ports.ErrProductChanged)
+			}
+			if _, found, err := read(ctx); err != nil || found {
+				return err
+			}
+		}
+		return parent.CheckAcceptanceBinding(p, ch, req.Binding, req.Note, req.OccurrenceID)
+	}
+	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
 		ctl := parent.Control{Fence: ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch},
 			Kind: ports.CommandAccept, Actor: c.Principal, Origin: c.Origin, Acceptance: req.Binding, OccurrenceID: req.OccurrenceID, Note: req.Note}
 		if err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl); err != nil {

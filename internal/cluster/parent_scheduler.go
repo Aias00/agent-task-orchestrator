@@ -107,13 +107,14 @@ func (s *ParentScheduler) command(ctx context.Context, l ports.TaskLease, p port
 			ChecksOnly bool             `json:"checks_only"`
 			Occurrence string           `json:"occurrence_id"`
 			Origin     ports.Origin     `json:"_decision_origin"`
+			Automatic  bool             `json:"automatic"`
 		}
 		if json.Unmarshal(cmd.Arguments, &args) != nil {
 			err = contract.Error(ports.ErrInvalidEvidence, &p.Task.ID)
 			break
 		}
 		ctl := parent.Control{Fence: cmd.Target, Command: cmd.ID, Kind: cmd.Kind, Actor: cmd.Principal, Resolution: args.Commit, Note: []byte(args.Evidence),
-			ChecksOnly: args.ChecksOnly, OccurrenceID: args.Occurrence, Origin: args.Origin}
+			ChecksOnly: args.ChecksOnly, OccurrenceID: args.Occurrence, Origin: args.Origin, Automatic: args.Automatic}
 		if cmd.Kind == ports.CommandAccept {
 			ctl.Acceptance = &ports.AcceptanceBinding{ProductID: args.Product, RunID: args.Run, Generation: args.Generation, InputSHA256: args.Input}
 		}

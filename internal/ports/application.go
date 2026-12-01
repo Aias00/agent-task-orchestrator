@@ -13,12 +13,16 @@ type SpecSource struct {
 	SpecDirectory string // CLI only
 	Node          *NodeID
 	RawSpec       JSONDocument
+	// ExpectedNodeInstances fences selection for a persisted project dispatch.
+	ExpectedNodeInstances map[NodeID]InstanceID `json:"-"`
 }
 
 type SubmitRequest struct {
 	SpecSource
 	Key        *RequestKey // CLI may omit; network submissions require a key.
 	Foreground bool        // Standalone local CLI only.
+	// ExpectedRepository is an internal admission fence for a persisted local outbox.
+	ExpectedRepository *Repository
 }
 
 type Mutation struct {
@@ -28,8 +32,17 @@ type Mutation struct {
 
 type ResumeRequest struct {
 	Mutation
+	Automatic            bool // Internal trigger path. A durable STOP is never cleared.
 	Foreground           bool
 	LegacyTimeoutSeconds *int64
+	Expected             *ResumeBinding
+}
+
+// ResumeBinding pins a resumed task to the execution the user reviewed.
+type ResumeBinding struct {
+	Run        *RunID      `json:"run_id"`
+	Generation *Generation `json:"generation"`
+	Epoch      *Epoch      `json:"control_epoch"`
 }
 
 type RecoverRequest struct {
@@ -162,6 +175,7 @@ type TaskList struct {
 type StatusRequest struct {
 	Target       TaskTarget
 	CheckHistory bool
+	Surface      bool `json:"-"` // Includes the frozen parent and member bindings for task surfaces.
 	Commands     InputPage
 	// Bound by the local REST gateway to its authenticated principal.
 	ResultBinding string `json:"-"`
@@ -179,7 +193,8 @@ type TraceRequest struct {
 	Cursor *EventID
 	Limit  *int
 
-	Timeline *TimelineQuery `json:",omitempty"`
+	Timeline      *TimelineQuery `json:",omitempty"`
+	InputReceipts bool           `json:",omitempty"` // Internal evidence projection selected by the task surface.
 }
 
 // Nil paging input selects legacy recent-200. The codec emits page metadata
@@ -242,11 +257,14 @@ const (
 	EvidenceRuntime   EvidenceSection = "runtime"
 	EvidenceUsage     EvidenceSection = "usage"
 	EvidenceIncidents EvidenceSection = "incidents"
+	EvidenceRunUsage  EvidenceSection = "run_usage"
+	EvidenceTimeline  EvidenceSection = "execution_timeline"
 )
 
 type EvidenceRequest struct {
 	Target        TaskTarget
 	Section       *EvidenceSection
+	Run           *RunID // Optional exact history selection for EvidenceRunUsage.
 	Cursor        *int64
 	Limit         *int
 	Stat          bool
@@ -294,6 +312,9 @@ type StatusView struct {
 	Criteria             []CriterionEvidence
 	Review               *ReviewReceipt
 	Parent               *ParentSnapshot
+	SurfaceMember        *ChildSnapshot `json:"-"`
+	SurfaceStopped       bool           `json:"-"`
+	SurfaceRun           *RunID         `json:"-"`
 	NodeObservation      *NodeObservation
 	Document             JSONDocument            // Compatible fields supplied by the projections.
 	LegacyWorkflow       *WorkflowRunObservation `json:"-"`
@@ -311,15 +332,16 @@ type WorkflowRunObservation struct {
 }
 
 type ExecutionView struct {
-	Policy      string
-	Source      string
-	At          *time.Time
-	Current     bool
-	Activity    Observation
-	Inputs      InputProgress
-	Handoff     *Handoff
-	Environment *RunEnvironment `json:",omitempty"`
-	Explanation Explanation
+	Policy        string
+	Source        string
+	At            *time.Time
+	Current       bool
+	Activity      Observation
+	Inputs        InputProgress
+	Handoff       *Handoff
+	Environment   *RunEnvironment `json:",omitempty"`
+	InputCoverage *InputCoverage
+	Explanation   Explanation
 }
 
 type Explanation struct {
@@ -406,6 +428,7 @@ const (
 	OpSubmit        Operation = "submit"
 	OpList          Operation = "list"
 	OpStatus        Operation = "status"
+	OpTaskSurface   Operation = "task_surface"
 	OpDiff          Operation = "diff"
 	OpReviews       Operation = "reviews"
 	OpTrace         Operation = "trace"

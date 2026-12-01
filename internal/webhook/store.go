@@ -311,8 +311,6 @@ WHERE jobs.fingerprint<>excluded.fingerprint`,
 }
 
 type job struct {
-	message   message
-	repo      string
 	key       string
 	request   []byte
 	state     string
@@ -320,6 +318,8 @@ type job struct {
 	ambiguous bool
 	chatScope string
 	natural   bool
+	message   message
+	repo      string
 }
 
 func (s *store) due(ctx context.Context, now time.Time) (job, error) {
@@ -349,9 +349,17 @@ func (s *store) settle(ctx context.Context, j job, result outcome, next, now tim
 	report := accepted || (j.natural && result.state != retry)
 	var reply string
 	if accepted {
-		reply = "ATO 已受理任务 " + result.taskID + "。单独发「状态」查你在此聊天最近受理的任务，引用本条查此任务。"
+		message := "ATO 已受理任务 " + result.taskID + "。"
 		if result.state == dispatchFailed {
-			reply = "ATO 已创建任务 " + result.taskID + "，启动失败。引用本条发送「状态」可查询。"
+			message = "ATO 已创建任务 " + result.taskID + "，启动失败。"
+		}
+		switch {
+		case j.message.provider != "feishu":
+			reply = message + "回复「状态」可查询。"
+		case result.state == dispatchFailed:
+			reply = message + "引用本条发送「状态」可查询。"
+		default:
+			reply = message + "单独发「状态」查你在此聊天最近受理的任务，引用本条查此任务。"
 		}
 	}
 	if j.natural {

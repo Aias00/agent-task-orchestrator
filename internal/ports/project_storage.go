@@ -1,0 +1,118 @@
+package ports
+
+import (
+	"context"
+	"time"
+)
+
+const ProjectSchemaVersion = 3
+
+type ProjectMode string
+
+const (
+	ProjectsActive   ProjectMode = "active"
+	ProjectsDraining ProjectMode = "draining"
+	ProjectsDisabled ProjectMode = "disabled"
+)
+
+// ProjectRepository executes authorization checks and mutations against one
+// snapshot. Writes serialize before reading state. Dispatch writes may settle
+// outstanding intents while the repository is draining.
+type ProjectRepository interface {
+	Control() TaskControl
+	Read(context.Context, func(ProjectReadTx) error) error
+	Write(context.Context, func(ProjectWriteTx) error) error
+	DispatchWrite(context.Context, func(ProjectWriteTx) error) error
+}
+
+type VisibleIssue struct {
+	Issue    Issue
+	Role     ProjectRole
+	Position int64
+}
+
+type ProjectDispatchIntent struct {
+	Receipt    DispatchReceipt
+	Agents     []BoundTeamAgent
+	Caller     Caller
+	Request    SubmitRequest
+	Purpose    string
+	Share      bool
+	Trigger    *TriggerReceipt
+	Issued     bool
+	Attempt    int64
+	LeaseUntil time.Time
+}
+
+type ProjectReadTx interface {
+	TeamResource(ProjectID, TeamKind, TeamRef) (TeamResource, error)
+	TeamResources(ProjectID, TeamKind) ([]TeamResource, error)
+	Workflow(IssueID) (*IssueWorkflow, error)
+	AssignedWorkflows(ProjectID, PrincipalID) ([]IssueID, error)
+	Principal(PrincipalID) (ProjectPrincipal, error)
+	Identity(VerifiedIdentity) (PrincipalID, error)
+	Workspace(WorkspaceID) (Workspace, error)
+	Workspaces(PrincipalID) ([]Workspace, error)
+	Project(ProjectID) (Project, error)
+	Projects(PrincipalID, WorkspaceID) ([]Project, error)
+	ProjectRole(ProjectID, PrincipalID) (ProjectRole, error)
+	Members(ProjectID) ([]ProjectMembership, error)
+	Issue(IssueID, PrincipalID) (VisibleIssue, error)
+	Issues(PrincipalID, FindIssues, int64, int) ([]VisibleIssue, error)
+	Events(IssueID, int64, int) ([]PositionedIssueEvent, error)
+	ChangedFields(IssueID, Revision) ([]string, error)
+	Links(IssueID) ([]IssueTaskLink, error)
+	PrimaryLink(TaskControl, TaskID) (IssueTaskLink, error)
+	Request(PrincipalID, RequestKey, SHA256) (JSONDocument, error) // nil for a missing key
+	Dispatch(DispatchID) (ProjectDispatchIntent, error)
+	ReadyDispatches(int) ([]DispatchID, error)
+	Resource(ProjectID, ProjectResourceID) (StoredProjectResource, error)
+	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
+	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
+	TriggerVersion(ProjectID, string, int64) (TriggerVersion, error)
+	TriggerRecord(RequestKey) (TriggerRecord, error)
+	RecentTriggers(ProjectID, string, int) ([]TriggerReceipt, error)
+	MergeableTrigger(ProjectID, string, int64, time.Time) (RequestKey, error)
+	ReadyTriggers(int) ([]RequestKey, error)
+	WakeupReceipts(PrincipalID, int) ([]TriggerReceipt, error)
+	VCSIntent(RequestKey) (VCSIntent, error)
+	VCSEffect(SHA256) (RequestKey, error)
+	VCSReceipts(IssueID, int) ([]VCSReceipt, error)
+	Now() (time.Time, error)
+	WorkbenchRecord(kind, scope, id string, revision Revision) (WorkbenchRecord, error)
+	WorkbenchRecords(kind, scope, after string, limit int) ([]WorkbenchRecord, error)
+}
+
+type PositionedIssueEvent struct {
+	Position int64
+	Event    IssueEvent
+}
+
+type ProjectWriteTx interface {
+	InsertTeamResource(TeamResource) error
+	PutWorkflow(IssueID, IssueWorkflow) error
+	ProjectReadTx
+	PutPrincipal(ProjectPrincipal) error
+	PutIdentity(VerifiedIdentity, PrincipalID, bool) error
+	InsertWorkspace(Workspace) error
+	InsertProject(Project) error
+	PutMember(ProjectMembership) error
+	// IssueRecord is for trusted reconciliation. User commands use Issue for ACL.
+	IssueRecord(IssueID) (Issue, error)
+	InsertIssue(Issue) error
+	UpdateIssue(Issue, Revision) error
+	PutIssueShare(IssueID, PrincipalID, bool) error
+	AppendEvent(IssueEvent) error
+	PutLink(IssueTaskLink) error
+	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	InsertResource(StoredProjectResource, []SnapshotEntry) error
+	RevokeResource(ProjectResourceID) error
+	InsertDispatch(ProjectDispatchIntent) error
+	PutWorkbenchRecord(record WorkbenchRecord, previous Revision) error
+	UpdateDispatch(ProjectDispatchIntent, int64) error
+	InsertTriggerVersion(TriggerVersion) error
+	InsertTriggerRecord(TriggerRecord) error
+	UpdateTriggerRecord(TriggerRecord) error
+	InsertVCSIntent(VCSIntent) error
+	UpdateVCSIntent(VCSIntent) error
+}

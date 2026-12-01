@@ -30,11 +30,11 @@ ORDER BY next_at,admitted_at,key LIMIT 1`, now.UnixMilli()).Scan(&c.key, &c.prov
 	return c, err
 }
 
-// Resolve a standalone status query once at admission, before another sender
+// Resolve a standalone Feishu status query once at admission, before another sender
 // or a newer task can change its meaning. Quoted and explicit queries keep
 // their supplied references. A missing receipt uses the ordinary help reply.
 func bindStandaloneStatus(ctx context.Context, tx *sql.Tx, m *message, repo string) error {
-	if m.kind != statusCommand || m.target != "" || m.parent != "" || m.root != "" {
+	if m.provider != "feishu" || m.kind != statusCommand || m.target != "" || m.parent != "" || m.root != "" {
 		return nil
 	}
 	var id string
@@ -67,7 +67,8 @@ func (b binding) waiting() bool {
 // A successful status or input inherits the task selected by its direct parent
 // or explicit ID. A pending control can delay a child but cannot select a task.
 const referenceableJob = `(kind='' OR (kind='project_choice' AND state='chosen') OR (kind='chat_completion' AND state='done') OR (kind IN ('status','input') AND (
-    state IN ('pending','in_flight') OR (state='done' AND outcome IN ('status_read','input_stored')))))`
+    state IN ('pending','in_flight') OR (state='done' AND
+    (outcome IN ('status_read','input_stored') OR (outcome='status_surface' AND reply_state='sent'))))))`
 
 // Explicit IDs resolve through the original submission. Additional messages
 // in the same conversation must not make this lookup ambiguous.
@@ -116,7 +117,7 @@ WHERE key=? AND state=? AND (task_id='' OR task_id=?)`, c.taskID, now.UnixMilli(
 
 func (s *store) finishControl(ctx context.Context, c control, result controlResult, now time.Time) error {
 	replyState := ""
-	if result.text != "" {
+	if result.text != "" || result.code == "status_surface" {
 		replyState = pending
 	}
 	written, err := s.db.ExecContext(ctx, `
@@ -128,17 +129,17 @@ WHERE key=? AND state=?`, result.state, result.code, c.taskID, result.state == u
 
 type replyIntent struct {
 	message
-	key, repo, text string
-	chatScope       string
+	key, repo, text, taskID, outcome string
+	chatScope                        string
 }
 
 func (s *store) dueReply(ctx context.Context) (replyIntent, error) {
 	var r replyIntent
 	err := s.db.QueryRowContext(ctx, `
-SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text,
+SELECT key,provider,tenant,app,message_id,chat_id,sender_id,direct,repo,reply_text,task_id,outcome,
        CASE WHEN chat_prompt<>'' OR kind='chat_completion' THEN chat_scope ELSE '' END
 FROM jobs WHERE reply_state='pending' ORDER BY updated_at,key LIMIT 1`).Scan(&r.key, &r.provider, &r.tenant,
-		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.chatScope)
+		&r.app, &r.id, &r.chat, &r.sender, &r.direct, &r.repo, &r.text, &r.taskID, &r.outcome, &r.chatScope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return replyIntent{}, nil
 	}

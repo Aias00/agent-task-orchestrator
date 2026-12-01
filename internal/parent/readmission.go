@@ -153,7 +153,9 @@ func (b LocalBackend) verifyReadmissionProducts(ctx context.Context, ex ports.Ch
 	bad := contract.Error(ports.ErrInvalidEvidence, &ch.Task.ID)
 	fields := record.Get[record.Object](record.Object{"manifest": m.Document}, "manifest")
 	var pins []record.Object
+	childFields := record.Get[record.Object](record.Object{"child": ch.Document}, "child")
 	if json.Unmarshal(fields["dependencies"], &pins) != nil || pins == nil ||
+		record.Get[ports.Revision](fields, "graph_revision") != record.Get[ports.Revision](childFields, "graph_revision") ||
 		record.Get[ports.SHA256](fields, "parent_spec_sha256") != p.Definition.Digest ||
 		record.Get[ports.GitOID](fields, "initial_base") != p.Definition.Spec.Base ||
 		!contract.ValidOID(p.Definition.Spec.Base) || !contract.ValidOID(m.Base) ||
