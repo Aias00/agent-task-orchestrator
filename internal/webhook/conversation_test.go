@@ -414,7 +414,7 @@ func TestPrivateProjectChoiceKeepsOriginalRequest(t *testing.T) {
 	}
 }
 
-func TestUnlistedGroupChatSelectsProjectOnlyForCommands(t *testing.T) {
+func TestUnlistedGroupChatPlainTextOptIn(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	db := openFixtureStore(t, dir, "http://127.0.0.1:8765"+submitPath)
 	cfg := conversationSettings(t)
@@ -438,7 +438,10 @@ func TestUnlistedGroupChatSelectsProjectOnlyForCommands(t *testing.T) {
 	if rows := statusFixture(t, dir); len(rows) != 0 {
 		t.Fatalf("unexpected admissions: %v", rows)
 	}
-	send("om_request", "", "ou_one", "@_user_1 summarize README")
+	cfg.feishu.acceptGroupText = true
+	h = newIngress(db, cfg)
+	send("om_other_reply", "om_plain", "ou_two", "ordinary reply")
+	send("om_request", "", "ou_one", "summarize README")
 	p, err := db.dueReply(t.Context())
 	if err != nil || p.id != "om_request" || p.direct {
 		t.Fatalf("missing group prompt: %+v, %v", p, err)

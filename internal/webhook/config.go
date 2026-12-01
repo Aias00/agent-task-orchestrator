@@ -40,6 +40,7 @@ type config struct {
 }
 
 type feishuConfig struct {
+	AcceptGroupText         bool   `json:"accept_group_text,omitempty"`
 	AllowUnlistedGroupChats bool   `json:"allow_unlisted_group_chats,omitempty"`
 	AppID                   string `json:"app_id"`
 	AppSecretEnv            string `json:"app_secret_env,omitempty"`
@@ -175,6 +176,7 @@ func compileSettings(cfg config) (settings, error) {
 		return settings{}, errors.New("allow_unlisted_group_chats requires a project group with allow_any_sender")
 	}
 	adapter.openChats = cfg.Feishu.AllowUnlistedGroupChats
+	adapter.acceptGroupText = cfg.Feishu.AcceptGroupText
 	adapter.openPrivate = open != nil
 	return settings{listen: cfg.Listen, stateDir: cfg.StateDir, endpoint: endpoint, token: token,
 		feishu: adapter, feishuSecret: appSecret, routes: routes, directRoutes: directRoutes, groups: groups, openGroup: open}, nil

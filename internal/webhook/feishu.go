@@ -33,15 +33,16 @@ var (
 )
 
 type feishuAdapter struct {
-	tenant      string
-	app         string
-	bot         string
-	encryptKey  string
-	tokenDigest [sha256.Size]byte
-	messaging   bool
-	groupUsers  map[string]projectGroup
-	openPrivate bool
-	openChats   bool
+	tenant          string
+	app             string
+	bot             string
+	encryptKey      string
+	tokenDigest     [sha256.Size]byte
+	messaging       bool
+	groupUsers      map[string]projectGroup
+	openPrivate     bool
+	openChats       bool
+	acceptGroupText bool
 }
 
 func newFeishu(tenant, app, bot, key, token string) feishuAdapter {
@@ -220,7 +221,7 @@ func (a feishuAdapter) normalize(e feishuEnvelope) (delivery, error) {
 		}
 	}
 	material, command := strings.CutPrefix(text, "/ato run ")
-	allowPlain := (!in.direct && mentioned) || (in.direct && (a.openPrivate || a.groupUsers[in.sender] != nil))
+	allowPlain := (!in.direct && (mentioned || a.acceptGroupText)) || (in.direct && (a.openPrivate || a.groupUsers[in.sender] != nil))
 	if !command && allowPlain && m.Parent == "" && m.Root == "" {
 		word, _ := splitWord(text)
 		if word != "状态" && word != "补充" && !strings.HasPrefix(text, "/") {
