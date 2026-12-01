@@ -100,6 +100,7 @@ type LiveInputOffer struct {
 	Records    []InputRecord
 	Through    Revision
 	PayloadSHA SHA256
+	Authority  JSONDocument // The exact grant that authorized selection.
 }
 
 type LiveInputReceipt struct {

@@ -92,7 +92,7 @@ func fixtureGit(t *testing.T, f *localFixture) func(string, ...string) []byte {
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("git %q: %v %s", args, err, stderr.String())
+			t.Fatalf("git %q: %v %s%s", args, err, out, stderr.String())
 		}
 		return bytes.TrimSpace(out)
 	}

@@ -197,6 +197,9 @@ func canWait(doc ports.JSONDocument) bool {
 
 func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequest) (ports.ControlReceipt, error) {
 	var out ports.ControlReceipt
+	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
+		return out, api(ports.ErrUsage)
+	}
 	call, cancel := rpc(ctx)
 	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpResume, req.Target)
@@ -208,9 +211,6 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 	}
 	if req.Foreground && !trustedLocal(c) {
 		return out, api(ports.ErrForbidden)
-	}
-	if req.LegacyTimeoutSeconds != nil && *req.LegacyTimeoutSeconds < 0 {
-		return out, api(ports.ErrUsage)
 	}
 	args := map[string]any{}
 	if req.LegacyTimeoutSeconds != nil {
@@ -271,12 +271,11 @@ func (a *Local) Resume(ctx context.Context, c ports.Caller, req ports.ResumeRequ
 		if err != nil {
 			return err
 		}
-		frozen := t.Spec
-		if req.LegacyTimeoutSeconds != nil && kind == ports.RunResume {
-			frozen.Contract.LegacyTimeoutSeconds = req.LegacyTimeoutSeconds
-		}
 		prep = ports.RunPreparation{Task: b, RunID: ports.RunID(id), Kind: kind, ExpectedRowRevision: t.Revision,
-			Frozen: frozen, Worktree: &wt, Request: intent}
+			Frozen: t.Spec, Worktree: &wt, Request: intent}
+		if kind == ports.RunResume {
+			prep.LegacyTimeoutOverride = req.LegacyTimeoutSeconds
+		}
 		return nil
 	}
 	effect := func(ctx context.Context) (ports.ControlReceipt, error) {

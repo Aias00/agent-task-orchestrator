@@ -9,6 +9,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -273,7 +274,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) 
 		}
 		optionalTask(out, "child_task_id")
 		if op == ports.OpResume {
-			optionalLegacyTimeout(out, "timeout_seconds")
+			if err := optionalLegacyTimeout(out, "timeout_seconds", localCLI); err != nil {
+				return nil, err
+			}
 		}
 	case ports.OpRecover:
 		if _, err := requireTask(out, "task_id"); err != nil {
@@ -592,14 +595,34 @@ func optionalIntRange(m map[string]any, k string, min, max int64) {
 	}
 }
 
-func optionalLegacyTimeout(m map[string]any, k string) {
+func optionalLegacyTimeout(m map[string]any, k string, localCLI bool) error {
 	if v, ok := m[k]; ok {
-		if n, err := asInt(v); err == nil && n >= 0 {
-			m[k] = n
-			return
+		switch n := v.(type) {
+		case int64:
+			if n >= 0 {
+				return nil
+			}
+		case int:
+			if n >= 0 {
+				m[k] = int64(n)
+				return nil
+			}
+		case json.Number:
+			if sec, err := n.Int64(); err == nil && sec >= 0 {
+				m[k] = sec
+				return nil
+			}
+		case string:
+			if localCLI && n != "" && !strings.ContainsFunc(n, func(r rune) bool { return r < '0' || r > '9' }) {
+				if sec, err := strconv.ParseInt(n, 10, 64); err == nil {
+					m[k] = sec
+					return nil
+				}
+			}
 		}
-		delete(m, k)
+		return usage()
 	}
+	return nil
 }
 
 func asInt(v any) (int64, error) {

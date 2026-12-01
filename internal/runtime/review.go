@@ -216,7 +216,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	}
 	req.Binding, req.Agent, req.Worktree, req.SessionMode, req.AssessmentsRequired = b, agent, r.wt.Path, mode, assessments
 	req.Hooks, req.ACP = r.hooks(ctx), r.engine.ACP
-	if mode != "fresh_only" && session != "" {
+	if mode != "fresh_only" && agent.Kind != ports.ProviderClaude && session != "" {
 		req.ResumeSessionID = &session
 	}
 	if len(initials) > 0 {
@@ -225,12 +225,9 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 	}
 	original := req.Prompt
 	for retry := 0; ; retry++ {
-		req.RuntimeDir = runtimeDir
-		if b.MemberID != nil {
-			req.RuntimeDir = filepath.Join(runtimeDir, fmt.Sprintf("format-%d", retry))
-			if err := privateDirectory(req.RuntimeDir); err != nil {
-				return receipt, err
-			}
+		req.RuntimeDir = filepath.Join(runtimeDir, fmt.Sprintf("format-%d", retry))
+		if err := privateDirectory(req.RuntimeDir); err != nil {
+			return receipt, err
 		}
 		if len(req.Prompt) >= promptLimit-1 {
 			return receipt, invalid("REVIEW_PROMPT_TOO_LARGE")
@@ -238,7 +235,7 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		if err := r.requireRunning(ctx); err != nil {
 			return receipt, err
 		}
-		receipt, err = r.executeReviewAttempt(ctx, req, adapter, before)
+		receipt, err = r.executeReviewAttempt(ctx, req, adapter, before, retry)
 		if err != nil {
 			return receipt, err
 		}
@@ -256,16 +253,30 @@ func (r *execution) reviewTurn(ctx context.Context, p ports.Product, checks port
 		if receipt.Result.OK {
 			return receipt, nil
 		}
-		if receipt.Result.Code != "INVALID_PROTOCOL" || retry == 2 || agent.Kind == ports.ProviderACPX || b.MemberID == nil {
+		receipt.Result.Detail = r.text(receipt.Result.Detail, 2000)
+		if receipt.Result.Code != "INVALID_PROTOCOL" || agent.Kind == ports.ProviderACPX {
 			return receipt, invalid(reviewFailureCode(receipt.Result.Code))
 		}
+		if retry == 2 {
+			if err := r.event(ctx, "review_failed", map[string]any{"round": b.Round, "member_id": b.MemberID,
+				"code": receipt.Result.Code, "detail": receipt.Result.Detail, "format_attempts": retry + 1}); err != nil {
+				return receipt, err
+			}
+			return receipt, &reviewFormatError{detail: receipt.Result.Detail}
+		}
 		req.Prompt = original + "\nThe previous receipt failed schema validation. Correct the JSON while preserving substantive findings.\n" +
-			r.text(receipt.Result.Detail, 8192)
-		if mode != "fresh_only" && receipt.Result.SessionID != nil {
+			receipt.Result.Detail
+		if mode != "fresh_only" && agent.Kind != ports.ProviderClaude && receipt.Result.SessionID != nil {
 			req.ResumeSessionID = receipt.Result.SessionID
 		}
 	}
 }
+
+type reviewFormatError struct{ detail string }
+
+func (e *reviewFormatError) Error() string { return "INVALID_PROTOCOL" }
+
+func (e *reviewFormatError) Unwrap() error { return invalid("INVALID_PROTOCOL") }
 
 func wireResponses(responses []ports.FindingResponse) []map[string]string {
 	out := make([]map[string]string, 0, len(responses))
@@ -275,10 +286,10 @@ func wireResponses(responses []ports.FindingResponse) []map[string]string {
 	return out
 }
 
-func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRequest, adapter ports.ReviewAdapter, before ports.MutationWitness) (ports.ReviewReceipt, error) {
+func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRequest, adapter ports.ReviewAdapter, before ports.MutationWitness, format int) (ports.ReviewReceipt, error) {
 	b := req.Binding
 	receipt := ports.ReviewReceipt{Binding: b, Adapter: req.Agent.Kind}
-	dispatch := map[string]any{"source": "reviewer", "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase,
+	dispatch := map[string]any{"source": "reviewer", "attempt": r.binding.Attempt, "round": b.Round, "member_id": b.MemberID, "phase": b.Phase, "format_attempt": format,
 		"product_id": b.Product, "config_sha256": b.ConfigSHA, "input_sha256": r.inputs.Digest,
 		"owner": r.binding.Owner, "owner_epoch": r.binding.OwnerEpoch,
 		"prompt_sha256": contract.SHA256([]byte(req.Prompt)), "execution": "unknown", "side_effects": "unknown"}
@@ -348,7 +359,7 @@ func (r *execution) executeReviewAttempt(ctx context.Context, req ports.ReviewRe
 			return receipt, invalid(ports.ErrInvalidEvidence)
 		}
 	}
-	if receipt.Result.OK || b.Phase == ports.ReviewResponse && receipt.Result.Code == "INVALID_PROTOCOL" {
+	if receipt.Result.OK || receipt.Result.Code == "INVALID_PROTOCOL" {
 		sid := receipt.Result.SessionID
 		if sid != nil && strings.TrimSpace(*sid) == "" ||
 			req.ResumeSessionID != nil && (sid == nil || *sid != *req.ResumeSessionID) {
