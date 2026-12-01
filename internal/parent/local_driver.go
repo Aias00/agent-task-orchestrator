@@ -100,7 +100,12 @@ func (e *Engine) RunLocal(ctx context.Context, interval time.Duration, onError f
 }
 
 func (s Service) Submit(ctx context.Context, a ports.ParentAdmission) (ports.SubmissionReceipt, error) {
-	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: a.Request.Caller, Operation: ports.OpSubmit, Repo: &a.Definition.Spec.Repo.Alias})
+	var repoAlias *ports.RepoAlias
+	if a.Request.Caller.Origin != ports.OriginCLI || a.Definition.Spec.Repo.Alias != "" {
+		alias := a.Definition.Spec.Repo.Alias
+		repoAlias = &alias
+	}
+	scope, err := s.Auth.Authorize(ctx, ports.AuthorityRequest{Caller: a.Request.Caller, Operation: ports.OpSubmit, Repo: repoAlias})
 	if err != nil {
 		return ports.SubmissionReceipt{}, err
 	}

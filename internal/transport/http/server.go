@@ -15,6 +15,7 @@ import (
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/telemetry"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
@@ -26,12 +27,61 @@ import (
 
 // Service binds gateway dispatch to REST routes from catalog.
 type Service struct {
-	Config   auth.Config
-	Gateway  *gateway.Gateway
-	Ops      map[ports.Operation]catalog.OperationMeta
-	MCPPath  string
-	BasePath string // Optional single URL path segment under which the service is mounted.
-	routes   []catalog.Route
+	Config    auth.Config
+	Gateway   *gateway.Gateway
+	Ops       map[ports.Operation]catalog.OperationMeta
+	MCPPath   string
+	BasePath  string              // Optional single URL path segment under which the service is mounted.
+	Role      string              // Optional service role for telemetry ("standalone", "cluster").
+	Telemetry *telemetry.Registry // Optional Prometheus registry; auto-initialized in NewHandler if nil.
+	AccessLog *telemetry.Logger   // Optional structured access logger.
+	routes    []catalog.Route
+}
+
+// NewAccessLogger returns a telemetry.Logger constrained to this service's
+// configured principal names and protected against emitting principal tokens.
+func (s *Service) NewAccessLogger(w io.Writer) *telemetry.Logger {
+	allowed := make(map[string]bool, len(s.Config.Principals))
+	protected := make([]string, 0, len(s.Config.Principals))
+	for name, p := range s.Config.Principals {
+		allowed[string(name)] = true
+		if p.Token != "" {
+			protected = append(protected, p.Token)
+		}
+	}
+	return telemetry.NewLoggerWithConfig(w, telemetry.LoggerConfig{
+		AllowedPrincipals: allowed,
+		ProtectedValues:   protected,
+	})
+}
+
+func (s *Service) telemetryRole() string {
+	if s.Role != "" {
+		return s.Role
+	}
+	return "standalone"
+}
+
+func (s *Service) recordTelemetry(r *http.Request, op string, status int, dur time.Duration, principal ports.PrincipalID, ingressID string, errCode ports.ErrorCode) {
+	role := s.telemetryRole()
+	if s.Telemetry != nil {
+		s.Telemetry.RecordRequest(role, op, status, dur)
+		if errCode == ports.ErrAuthRequired || errCode == ports.ErrForbidden {
+			s.Telemetry.RecordAuthRejection(role, string(errCode))
+		}
+	}
+	if s.AccessLog != nil {
+		_ = s.AccessLog.Log(telemetry.AccessEvent{
+			Role:      role,
+			Method:    r.Method,
+			Operation: op,
+			Status:    status,
+			LatencyMS: float64(dur) / float64(time.Millisecond),
+			Principal: string(principal),
+			IngressID: ingressID,
+			ErrorCode: string(errCode),
+		})
+	}
 }
 
 const maxBasePathSegmentLen = 64
@@ -56,12 +106,16 @@ func (s *Service) NewHandler() http.Handler {
 	if err != nil {
 		return http.NotFoundHandler()
 	}
+	if s.Telemetry == nil {
+		s.Telemetry = telemetry.NewRegistry()
+	}
 	if s.Gateway.Backend.Projects == nil {
 		s.Ops = catalog.WithoutWorkbench(s.Ops)
 	}
 	s.routes = catalog.RoutesFor(s.Ops)
+	metricsHandler := s.Telemetry.Handler()
 	var inner http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.dispatch(w, r, basePath)
+		s.dispatch(w, r, basePath, metricsHandler)
 	})
 	if s.MCPPath != "" {
 		inner = wrapMCP(inner, s)
@@ -107,24 +161,47 @@ func (s *Service) isMCP(r *http.Request) bool {
 	return s.MCPPath != "" && (r.URL.Path == s.MCPPath || strings.HasPrefix(r.URL.Path, s.MCPPath+"/"))
 }
 
-func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result) envelope.Result {
-	op, transport := ports.Operation(""), ingress.REST
+func (s *Service) classifyEndpoint(r *http.Request) (ports.Operation, string, string, bool) {
 	if s.isMCP(r) {
-		transport = ingress.MCPHTTP
-	} else if rt, ok := matchRoute(r.Method, r.URL.Path, s.routes); ok {
-		op = rt.route.Operation
-	} else {
-		return res
+		return "", "mcp", ingress.MCPHTTP, true
 	}
-	caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
-	ctx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, transport, op)
-	return ingress.Finish(ctx, s.Gateway.Backend.Ingress, attempt, res)
+	if rt, ok := matchRoute(r.Method, r.URL.Path, s.routes); ok {
+		return rt.route.Operation, string(rt.route.Operation), ingress.REST, true
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/health":
+		return "", "health", ingress.REST, false
+	case r.Method == http.MethodGet && r.URL.Path == "/metrics":
+		return "", "metrics", ingress.REST, false
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/openapi.json":
+		return "", "openapi", ingress.REST, false
+	default:
+		return "", "other", ingress.REST, false
+	}
 }
 
-func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath string) {
+func (s *Service) reject(r *http.Request, p auth.Principal, res envelope.Result) envelope.Result {
+	op, opLabel, transport, trackIngress := s.classifyEndpoint(r)
+	if trackIngress {
+		caller := auth.NetworkCaller(p, ports.OriginREST, p.Authority)
+		ctx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, transport, op)
+		res = ingress.Finish(ctx, s.Gateway.Backend.Ingress, attempt, res)
+	}
+	var errCode ports.ErrorCode
+	if res.Error != nil {
+		errCode = res.Error.Code
+	}
+	s.recordTelemetry(r, opLabel, envelope.HTTPStatus(res), 0, p.Name, res.IngressID, errCode)
+	return res
+}
+
+func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath string, metricsHandler http.Handler) {
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/health":
 		s.health(w, r)
+		return
+	case r.Method == "GET" && r.URL.Path == "/metrics":
+		s.metrics(w, r, metricsHandler)
 		return
 	case r.Method == "GET" && r.URL.Path == "/api/v1/openapi.json":
 		s.openapi(w, r, basePath)
@@ -132,24 +209,37 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, basePath stri
 	}
 	matched, ok := matchRoute(r.Method, r.URL.Path, s.routes)
 	if !ok {
-		write(w, envelope.Fail(ports.ErrNotFound, "", nil))
+		res := envelope.Fail(ports.ErrNotFound, "", nil)
+		write(w, res)
+		p, _ := auth.PrincipalFromContext(r.Context())
+		s.recordTelemetry(r, "other", envelope.HTTPStatus(res), 0, p.Name, res.IngressID, ports.ErrNotFound)
 		return
 	}
 	s.serveOperation(w, r, matched)
 }
 
 func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched matchedRoute) {
+	start := time.Now()
 	rt := matched.route
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
-		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+		res := envelope.Fail(ports.ErrAuthRequired, "", nil)
+		write(w, res)
+		s.recordTelemetry(r, string(rt.Operation), envelope.HTTPStatus(res), time.Since(start), "", res.IngressID, ports.ErrAuthRequired)
 		return
 	}
 	caller := auth.NetworkCaller(principal, ports.OriginREST, principal.Authority)
 	traceCtx, attempt := ingress.Start(r.Context(), s.Gateway.Backend.Ingress, caller, ingress.REST, rt.Operation)
 	args, err := s.parseRequest(r, rt, matched.vars)
 	if err != nil {
-		write(w, ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, envelope.FromError(err)))
+		res := ingress.Finish(traceCtx, s.Gateway.Backend.Ingress, attempt, envelope.FromError(err))
+		status := envelope.HTTPStatus(res)
+		writeStatus(w, res, status)
+		var errCode ports.ErrorCode
+		if res.Error != nil {
+			errCode = res.Error.Code
+		}
+		s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, errCode)
 		return
 	}
 	ctx, cancel := context.WithTimeout(traceCtx, 15*time.Second)
@@ -165,6 +255,11 @@ func (s *Service) serveOperation(w http.ResponseWriter, r *http.Request, matched
 		}
 	}
 	writeStatus(w, res, status)
+	var errCode ports.ErrorCode
+	if !res.OK && res.Error != nil {
+		errCode = res.Error.Code
+	}
+	s.recordTelemetry(r, string(rt.Operation), status, time.Since(start), principal.Name, res.IngressID, errCode)
 }
 
 func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[string]string) (map[string]any, error) {
@@ -233,32 +328,72 @@ func (s *Service) parseRequest(r *http.Request, rt catalog.Route, vars map[strin
 }
 
 func (s *Service) health(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
-		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+	start := time.Now()
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		res := envelope.Fail(ports.ErrAuthRequired, "", nil)
+		write(w, res)
+		s.recordTelemetry(r, "health", envelope.HTTPStatus(res), time.Since(start), "", res.IngressID, ports.ErrAuthRequired)
 		return
 	}
 	if s.Gateway.Backend.Health == nil {
-		write(w, envelope.Fail(ports.ErrInternal, "Health backend is not wired.", nil))
+		res := envelope.Fail(ports.ErrInternal, "Health backend is not wired.", nil)
+		write(w, res)
+		s.recordTelemetry(r, "health", envelope.HTTPStatus(res), time.Since(start), principal.Name, res.IngressID, ports.ErrInternal)
 		return
 	}
 	view, err := s.Gateway.Backend.Health.Health(r.Context(), ports.Caller{Origin: ports.OriginREST})
 	if err != nil {
-		write(w, envelope.FromError(err))
+		res := envelope.FromError(err)
+		write(w, res)
+		var errCode ports.ErrorCode
+		if res.Error != nil {
+			errCode = res.Error.Code
+		}
+		s.recordTelemetry(r, "health", envelope.HTTPStatus(res), time.Since(start), principal.Name, res.IngressID, errCode)
 		return
 	}
-	write(w, envelope.OK(view))
+	res := envelope.OK(view)
+	write(w, res)
+	s.recordTelemetry(r, "health", envelope.HTTPStatus(res), time.Since(start), principal.Name, res.IngressID, "")
+}
+
+func (s *Service) metrics(w http.ResponseWriter, r *http.Request, metricsHandler http.Handler) {
+	start := time.Now()
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		res := envelope.Fail(ports.ErrAuthRequired, "", nil)
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		write(w, res)
+		s.recordTelemetry(r, "metrics", envelope.HTTPStatus(res), time.Since(start), "", res.IngressID, ports.ErrAuthRequired)
+		return
+	}
+	if !principal.HasScope(ports.OpRuntimeStatus) {
+		res := envelope.Fail(ports.ErrForbidden, "", nil)
+		write(w, res)
+		s.recordTelemetry(r, "metrics", envelope.HTTPStatus(res), time.Since(start), principal.Name, res.IngressID, ports.ErrForbidden)
+		return
+	}
+	metricsHandler.ServeHTTP(w, r)
+	s.recordTelemetry(r, "metrics", http.StatusOK, time.Since(start), principal.Name, "", "")
 }
 
 func (s *Service) openapi(w http.ResponseWriter, r *http.Request, basePath string) {
-	if _, ok := auth.PrincipalFromContext(r.Context()); !ok {
-		write(w, envelope.Fail(ports.ErrAuthRequired, "", nil))
+	start := time.Now()
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		res := envelope.Fail(ports.ErrAuthRequired, "", nil)
+		write(w, res)
+		s.recordTelemetry(r, "openapi", envelope.HTTPStatus(res), time.Since(start), "", res.IngressID, ports.ErrAuthRequired)
 		return
 	}
 	doc := minimalOpenAPI(s.Ops)
 	if basePath != "" {
 		doc["servers"] = []map[string]string{{"url": basePath}}
 	}
-	write(w, envelope.OK(doc))
+	res := envelope.OK(doc)
+	write(w, res)
+	s.recordTelemetry(r, "openapi", envelope.HTTPStatus(res), time.Since(start), principal.Name, res.IngressID, "")
 }
 
 func write(w http.ResponseWriter, res envelope.Result) {

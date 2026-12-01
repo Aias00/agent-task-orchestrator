@@ -453,6 +453,7 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 		Ops:      catalog.ServerOperations(ports.LocalAuthority, opts.Gateway.Backend.Automation),
 		MCPPath:  "/mcp",
 		BasePath: *basePath,
+		Role:     "standalone",
 	}
 	handler := svc.NewHandler()
 	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)

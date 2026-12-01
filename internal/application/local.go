@@ -187,6 +187,26 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		return ports.ValidationReceipt{}, err
 	}
 	request := ports.SpecNormalization{Source: src, Repository: repo}
+	isParent, err := contract.IsParentSpec(src.RawSpec)
+	if err != nil {
+		return ports.ValidationReceipt{}, err
+	}
+	if isParent {
+		d, err := a.Codec.NormalizeParent(call, request)
+		if err != nil {
+			return ports.ValidationReceipt{}, err
+		}
+		repoLabel := string(d.Spec.Repo.Alias)
+		if repoLabel == "" {
+			repoLabel = d.Spec.Repo.Root
+		}
+		preview, err := contract.Encode(map[string]any{
+			"valid": true, "role": "parent", "backend": "local", "repo": repoLabel,
+			"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel,
+			"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
+		})
+		return ports.ValidationReceipt{Parent: &d, Preview: preview}, err
+	}
 	spec, err := a.Codec.NormalizeTask(call, request)
 	if err != nil {
 		return ports.ValidationReceipt{}, err

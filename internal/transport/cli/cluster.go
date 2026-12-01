@@ -165,7 +165,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		h := (&http.Service{
 			Gateway: gw, Config: cfg.Auth, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation),
-			MCPPath: "/mcp", BasePath: *basePath,
+			MCPPath: "/mcp", BasePath: *basePath, Role: "cluster",
 		}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":

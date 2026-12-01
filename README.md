@@ -220,6 +220,8 @@ delivery records. [Automation and Git delivery](docs/trigger-vcs.md)
 - [Host Git finalization](docs/host-git-finalization.md) — opt-in host commit for standalone tasks after acceptance
 - [Codex ACP Reviewer](docs/acpx-reviewer.md) — optional runtime and launcher setup
 - [MCP & HTTP API](docs/mcp-api.md) — authenticated transports, scopes, deployment, idempotency and polling
+- [Deployment Hardening](docs/deployment-hardening.md) — dual-binary Go packaging, systemd/launchd supervision, PostgreSQL least-privilege roles, online SQLite WAL backups, and Wave 2 roadmap
+- [HTTP Observability](docs/observability.md) — authenticated Prometheus `/metrics` exposition and structured access logging
 - [MCP controller migration](docs/mcp-controller.md) — distributable client examples and qualification boundaries
 - [Agent Skill](skills/ato/SKILL.md) — MCP-first controller instructions and authorized CLI fallback
 
