@@ -161,6 +161,13 @@ func (r *execution) material(ctx context.Context, feedback string) (string, port
 		}
 		intent.Assembly.Items = append(intent.Assembly.Items, item)
 	}
+	policy := r.task.Spec.Contract.Sandbox
+	if r.engine.GuestTestConfigured && policy.Mode == ports.SandboxWorkspaceWrite && (policy.NetworkAccess == nil || *policy.NetworkAccess) {
+		const hint = "For macOS kernel tests within the frozen authorization, run `ato guest-test -- COMMAND [ARG ...]` from the worktree root. The configured VM receives the current source. SSH uses your existing sandbox permissions.\n\n"
+		if prompt.Len()+len(hint)+len(workerOutputInstruction) <= promptLimit {
+			prompt.WriteString(hint)
+		}
+	}
 	prompt.WriteString(workerOutputInstruction)
 	if prompt.Len() > promptLimit {
 		return "", intent, r.rejectContext(ctx, prompt.Len())

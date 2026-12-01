@@ -38,12 +38,12 @@ type reviewRegression struct {
 	onCheck     func(ports.ExecRequest) int
 }
 
-func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any) *reviewRegression {
+func newReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, workerOptions ...func(map[string]any)) *reviewRegression {
 	t.Helper()
-	return newPanelReviewRegression(t, reviewer, guardrails, false, false)
+	return newPanelReviewRegression(t, reviewer, guardrails, false, false, workerOptions...)
 }
 
-func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, published, designDoc bool) *reviewRegression {
+func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails map[string]any, published, designDoc bool, workerOptions ...func(map[string]any)) *reviewRegression {
 	t.Helper()
 	f := newLocal(t)
 	rr := &reviewRegression{localFixture: f}
@@ -63,6 +63,9 @@ func newPanelReviewRegression(t *testing.T, reviewer map[string]any, guardrails 
 	}}
 	if published {
 		raw["worker_contract"].(map[string]any)["commit_on_completion"] = true
+	}
+	for _, apply := range workerOptions {
+		apply(raw["worker_contract"].(map[string]any))
 	}
 	if reviewer != nil {
 		raw["reviewer"] = reviewer

@@ -40,6 +40,10 @@ func TestCodexWorkerHostSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := ports.TaskRecord{Origin: ports.SubmissionOrigin{Kind: "codex", SessionID: &id}}
+	got, err := findCodexRollout(t.Context(), home, id)
+	if err != nil || got != rollout {
+		t.Fatalf("native rollout = %q, %v", got, err)
+	}
 	controller := []string{"-c", `model="controller-model"`, "-c", `model_reasoning_effort="high"`}
 	for _, tc := range []struct {
 		name, settings string
@@ -79,6 +83,7 @@ func TestCodexWorkerHostSettings(t *testing.T) {
 				{Kind: ports.ProviderCodex, Model: &explicit},
 				contract.EffectiveWorker(ports.WorkerContract{Agent: agent, LegacyModel: &explicit}),
 				{Kind: ports.ProviderClaude},
+				{Kind: ports.ProviderDSH},
 			} {
 				if got, err := options(t.Context(), row, selected); err != nil || len(got) != 0 {
 					t.Fatalf("unexpected controller options for %s: %v, %v", selected.Kind, got, err)

@@ -29,13 +29,14 @@ import (
 var assets embed.FS
 
 const (
-	ok           ports.ErrorCode = "OK"
-	processError ports.ErrorCode = "PROCESS_ERROR"
-	badProtocol  ports.ErrorCode = "INVALID_PROTOCOL"
-	noExecutable ports.ErrorCode = "EXECUTABLE_UNAVAILABLE"
-	authBlocked  ports.ErrorCode = "AUTH_BLOCKED"
-	outputLimit                  = 8 << 20
-	maxPromptArg                 = 128*1024 - 1
+	ok             ports.ErrorCode = "OK"
+	processError   ports.ErrorCode = "PROCESS_ERROR"
+	processTimeout ports.ErrorCode = "TIMEOUT"
+	badProtocol    ports.ErrorCode = "INVALID_PROTOCOL"
+	noExecutable   ports.ErrorCode = "EXECUTABLE_UNAVAILABLE"
+	authBlocked    ports.ErrorCode = "AUTH_BLOCKED"
+	outputLimit                    = 8 << 20
+	maxPromptArg                   = 128*1024 - 1
 )
 
 type Config struct {
@@ -404,6 +405,9 @@ func executionCode(result ports.ProcessResult, err error) ports.ErrorCode {
 	}
 	if errors.As(err, &api) {
 		return api.Code
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return processTimeout
 	}
 	if platform.SandboxSetupFailure(result) {
 		return ports.ErrUnsupportedCapability

@@ -57,7 +57,12 @@ type GuestSettings struct {
 type GuestTester struct {
 	ATOHome  string
 	Settings *GuestSettings
-	Exec     Executor
+	Exec     guestExecutor
+}
+
+type guestExecutor interface {
+	Run(context.Context, ports.ExecRequest, ports.ExecHooks) (ports.ProcessResult, error)
+	RunStream(context.Context, ports.ExecRequest, ports.ExecHooks, func(io.Writer) error) (ports.ProcessResult, error)
 }
 
 var _ ports.GuestTest = GuestTester{}
@@ -67,7 +72,7 @@ func guestError(detail string) error { return &ports.APIError{Code: ports.ErrUsa
 
 func (g GuestTester) sshArgs(root string) ([]string, error) {
 	if g.Settings == nil {
-		return nil, guestError("macOS test guest is unavailable without explicit configuration")
+		return nil, guestError("macOS test guest is unavailable without explicit configuration (macos_test_guest)")
 	}
 	cfg := *g.Settings
 	if cfg.Port < 1 || cfg.Port > 65535 || !guestUser.MatchString(cfg.User) {
@@ -149,6 +154,10 @@ func guestPin(raw []byte, alias string) bool {
 
 func shellQuote(arg string) string { return "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'" }
 
+type guestArchiveError struct{ error }
+
+func (e guestArchiveError) Unwrap() error { return e.error }
+
 func (g GuestTester) RunGuestTest(ctx context.Context, q ports.GuestTestRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
 	var out ports.ProcessResult
 	if len(q.Argv) == 0 || q.Argv[0] == "" {
@@ -183,7 +192,17 @@ func (g GuestTester) RunGuestTest(ctx context.Context, q ports.GuestTestRequest,
 		return result, guestError("could not verify the pinned macOS virtual machine")
 	}
 	req.Argv = append(ssh, "/bin/sh -c "+shellQuote(runGuest))
-	out, err = g.Exec.RunStream(ctx, req, hooks, func(w io.Writer) error { return guestArchive(ctx, w, root, names, links, q.Argv) })
+	out, err = g.Exec.RunStream(ctx, req, hooks, func(w io.Writer) error {
+		if err := guestArchive(ctx, w, root, names, links, q.Argv); err != nil {
+			return guestArchiveError{err}
+		}
+		return nil
+	})
+	var sourceErr guestArchiveError
+	if out.Cleanup == ports.ProcessExited && errors.As(err, &sourceErr) &&
+		!errors.Is(sourceErr, unix.EPIPE) && ctx.Err() == nil && out.Code != ports.ErrStopped {
+		return out, guestError("could not complete the guest source archive")
+	}
 	if out.ExitCode != nil && *out.ExitCode < 0 {
 		code := 128 - *out.ExitCode
 		out.ExitCode = &code
