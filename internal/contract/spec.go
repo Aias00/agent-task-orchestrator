@@ -291,9 +291,11 @@ func (c Codec) git(ctx context.Context, root string, limit int64, args ...string
 		"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ALLOW_PROTOCOL="}
 	argv := []string{git, "-C", root, "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "protocol.allow=never"}
+	// Git opens the canonical repository via -C. Start the process gate from /
+	// so its own startup need not reconstruct a cwd on a mounted volume.
 	out, err := c.Exec.Run(wait, ports.ExecRequest{
 		Role: ports.ProcessProbe, Argv: append(argv, args...),
-		Directory: root, Env: env, MaxOutputBytes: limit, NewSession: true,
+		Directory: "/", Env: env, MaxOutputBytes: limit, NewSession: true,
 	}, ports.ExecHooks{})
 	if err != nil || out.Truncated || out.ExitCode == nil || *out.ExitCode != 0 {
 		return nil, Error(invalidSpec, nil)
