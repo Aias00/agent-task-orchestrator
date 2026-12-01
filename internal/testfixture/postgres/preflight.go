@@ -23,7 +23,7 @@ var unresolved atomic.Bool
 // Observe once after startup and again before shutdown to capture partial starts.
 func TempData(t *testing.T, prefix string) (string, func()) {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", prefix)
+	root, err := os.MkdirTemp("", prefix)
 	if err != nil {
 		t.Fatal(err)
 	}

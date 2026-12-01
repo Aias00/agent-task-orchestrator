@@ -110,7 +110,7 @@ def prerequisites(suite, env, pg_bin):
                 return f"Executable {binary} missing from --postgres-bin"
     if suite.endswith("_pg") or suite == "python_socket":
         try:
-            with tempfile.TemporaryDirectory(prefix="ato-mx-", dir="/tmp") as folder:
+            with tempfile.TemporaryDirectory(prefix="ato-mx-", dir=env["TMPDIR"]) as folder:
                 with socket.socket(socket.AF_UNIX) as listener:
                     listener.bind(str(Path(folder) / "p"))
                     listener.listen()
@@ -200,7 +200,7 @@ def python_child(suite, output, names):
     if suite == "python_pg":
         from run_cluster_tests import with_private_database
         sys.path.insert(0, str(ROOT / "tests/cluster"))
-        return with_private_database(execute, tmpdir="/tmp")
+        return with_private_database(execute, tmpdir=env["TMPDIR"])
     if suite == "python_server":
         sys.path.insert(0, str(ROOT / "tests/server"))
     return execute()
