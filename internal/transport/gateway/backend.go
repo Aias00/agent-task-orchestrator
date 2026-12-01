@@ -11,6 +11,7 @@ import (
 type Backend struct {
 	Projects   *application.Projects
 	Commands   ports.TaskCommands
+	Resources  ports.ProjectResources
 	Queries    ports.TaskQueries
 	Health     ports.ServiceHealth
 	Authorizer ports.Authorizer

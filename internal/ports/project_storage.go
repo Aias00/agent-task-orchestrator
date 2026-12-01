@@ -60,6 +60,9 @@ type ProjectReadTx interface {
 	Request(PrincipalID, RequestKey, SHA256) (JSONDocument, error) // nil for a missing key
 	Dispatch(DispatchID) (ProjectDispatchIntent, error)
 	ReadyDispatches(int) ([]DispatchID, error)
+	Resource(ProjectID, ProjectResourceID) (StoredProjectResource, error)
+	Resources(ProjectID, ProjectResourceID, int) ([]StoredProjectResource, error)
+	ResourceEntries(ProjectResourceID) ([]SnapshotEntry, error)
 	Now() (time.Time, error)
 	WorkbenchRecord(kind, scope, id string, revision Revision) (WorkbenchRecord, error)
 	WorkbenchRecords(kind, scope, after string, limit int) ([]WorkbenchRecord, error)
@@ -85,6 +88,8 @@ type ProjectWriteTx interface {
 	AppendEvent(IssueEvent) error
 	PutLink(IssueTaskLink) error
 	SaveRequest(PrincipalID, RequestKey, SHA256, JSONDocument) error
+	InsertResource(StoredProjectResource, []SnapshotEntry) error
+	RevokeResource(ProjectResourceID) error
 	InsertDispatch(ProjectDispatchIntent) error
 	PutWorkbenchRecord(record WorkbenchRecord, previous Revision) error
 	UpdateDispatch(ProjectDispatchIntent, int64) error
