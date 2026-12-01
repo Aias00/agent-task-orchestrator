@@ -188,7 +188,7 @@ func (a Adapter) dshFingerprint(ctx context.Context, cfg DSHConfig, req ports.Wo
 		cmd.MaxOutputBytes = 16 << 10
 		r, err := a.Exec.Run(short, cmd, req.Hooks.Exec)
 		code := executionCode(r, err)
-		if code == ports.ErrCleanupBlocked || code == ports.ErrStopped {
+		if code == ports.ErrCleanupBlocked || code == ports.ErrStopped || code == processTimeout {
 			return nil, contract.Error(code, nil)
 		}
 		if code != ok || r.Truncated {
@@ -370,7 +370,7 @@ func (a Adapter) runDSH(ctx context.Context, req ports.WorkerRequest) (ports.Wor
 	fingerprint, err := a.dshFingerprint(ctx, cfg, req, nil)
 	if err != nil {
 		var api *ports.APIError
-		if errors.As(err, &api) && (api.Code == ports.ErrStopped || api.Code == ports.ErrCleanupBlocked) {
+		if errors.As(err, &api) && (api.Code == ports.ErrStopped || api.Code == processTimeout || api.Code == ports.ErrCleanupBlocked) {
 			return workerFailure(ports.WorkerBlocked, api.Code, "DSH preflight did not settle.", nil), nil
 		}
 	}
@@ -511,6 +511,9 @@ func (a Adapter) executeDSH(ctx context.Context, req ports.WorkerRequest, cfg DS
 	if cleanupErr != nil {
 		clean = false
 		return workerFailure(ports.WorkerBlocked, ports.ErrCleanupBlocked, "DSH process cleanup could not be verified.", exit), nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return workerFailure(ports.WorkerBlocked, processTimeout, "DSH worker exceeded its deadline.", exit), nil
 	}
 	if witnessErr != nil {
 		return ports.WorkerResult{}, witnessErr

@@ -393,7 +393,9 @@ func ServeExecutor(ctx context.Context, argv []string, rows ports.TaskRows, exec
 		wt.Task, wt.Task.LocalTaskID = prep.Task, d.Checkout
 		prep.Worktree = &wt
 	}
-	return true, executor.Execute(ctx, prep)
+	// The private process has its own lifetime. Its context is canceled
+	// by the command's shutdown signal, independently of submitting callers.
+	return true, executor.Execute(context.WithValue(ctx, executorShutdownKey{}, ctx), prep)
 }
 
 func reserveLaunch(path string, p ports.RunPreparation) error {

@@ -186,7 +186,21 @@ func (p Inspector) stopGroup(ctx context.Context, group ports.ProcessGroup, grac
 			return nil, false, err
 		}
 		if len(members) == 0 && leader.Disposition != ports.ProcessLive {
-			return nil, true, nil
+			// Darwin can omit a terminating process from the group listing before
+			// its exact PID reports an exit. Check the last known identities
+			// before treating an empty listing as proof of cleanup.
+			for _, id := range witnesses {
+				obs, err := p.Inspect(ctx, id)
+				if err != nil {
+					return nil, false, err
+				}
+				if obs.Disposition == ports.ProcessLive && matches(obs) {
+					members = append(members, id)
+				}
+			}
+			if len(members) == 0 {
+				return nil, true, nil
+			}
 		}
 		if anchor.PID == 0 {
 			return nil, false, ErrProcessUnknown

@@ -51,9 +51,10 @@ func (a *schedulerTestAuthority) ReleaseLease(context.Context, ports.TaskLease) 
 
 type nodeTestRPC struct {
 	ports.NodeRPC
-	reconciles int
-	applies    int
-	inputSyncs int
+	reconciles     int
+	applies        int
+	inputSyncs     int
+	reconcileError ports.ErrorCode
 }
 
 func (n *nodeTestRPC) Apply(context.Context, ports.NodeBinding, ports.LeaseCommand) (ports.CommandRecord, error) {
@@ -62,7 +63,11 @@ func (n *nodeTestRPC) Apply(context.Context, ports.NodeBinding, ports.LeaseComma
 }
 func (n *nodeTestRPC) Reconcile(context.Context, ports.NodeBinding, ports.TaskLease) (ports.StatusView, error) {
 	n.reconciles++
-	return ports.StatusView{}, &ports.APIError{Code: ports.ErrNodeUnavailable}
+	code := n.reconcileError
+	if code == "" {
+		code = ports.ErrNodeUnavailable
+	}
+	return ports.StatusView{}, &ports.APIError{Code: code}
 }
 func (n *nodeTestRPC) SyncChildInput(context.Context, ports.NodeBinding, ports.ParentFence) error {
 	n.inputSyncs++
@@ -128,6 +133,27 @@ func TestOfflineUnknownOnlyReconciles(t *testing.T) {
 	if err != nil || !did || n.applies != 0 || n.reconciles != 1 || !a.released || a.settlement == nil ||
 		a.settlement.Command != nil || a.settlement.Snapshot != nil || a.settlement.Fault == nil || *a.settlement.Fault != ports.ErrNodeUnavailable {
 		t.Fatalf("offline unknown dispatch changed effects: did=%v err=%v calls=%+v settlement=%+v", did, err, n, a.settlement)
+	}
+}
+
+func TestReconcileBusyDoesNotIssuePendingLaunch(t *testing.T) {
+	id := ports.TaskID("task-" + strings.Repeat("a", 32))
+	fence := ports.TaskLease{TaskID: id, Owner: "owner-a", Epoch: 3}
+	a := &schedulerTestAuthority{
+		lease:   fence,
+		task:    ports.ClusterTask{Task: ports.TaskBinding{ID: id}, Placement: ports.Placement{Reserved: true}},
+		command: ports.CommandRecord{TaskID: id, Kind: ports.CommandSubmit, State: ports.CommandPending},
+	}
+	n := &nodeTestRPC{reconcileError: ports.ErrBusy}
+	s := Scheduler{Authority: a, Nodes: n, Owner: fence.Owner, LeaseDuration: time.Minute, RPCTimeout: time.Second}
+	did, err := s.Tick(t.Context())
+	if err != nil || !did || n.reconciles != 1 || n.applies != 0 || !a.released {
+		t.Fatalf("pending launch crossed a failed reconciliation: did=%t err=%v RPC=%+v", did, err, n)
+	}
+	report := a.settlement
+	if report == nil || report.Lease.TaskID != fence.TaskID || report.Lease.Owner != fence.Owner || report.Lease.Epoch != fence.Epoch ||
+		report.Command != nil || report.Snapshot != nil || report.Fault == nil || *report.Fault != ports.ErrBusy {
+		t.Fatalf("expected only a fenced BUSY report: %+v", report)
 	}
 }
 

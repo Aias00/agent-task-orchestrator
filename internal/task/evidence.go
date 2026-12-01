@@ -66,7 +66,8 @@ func checkApplicability(check ports.CheckReceipt, f CriterionFacts) string {
 	switch {
 	case p.Source != ports.ProofHostCheck || b.TaskID != f.TaskID:
 		return "binding_mismatch"
-	case check.Superseded || !equalPtr(b.RunID, f.RunID):
+	case check.Superseded || !equalPtr(b.RunID, f.RunID) ||
+		b.Attempt != nil && f.Attempt != nil && *b.Attempt < *f.Attempt:
 		return "superseded_check"
 	case b.Base == nil || *b.Base == "":
 		return "unbound_receipt"

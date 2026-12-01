@@ -141,7 +141,7 @@ type maintenanceNodeAuthority struct {
 
 func (a *maintenanceNodeAuthority) WithTaskCommandFence(ctx context.Context, _ ports.LeaseCommand, fn func(context.Context, ports.ClusterTask, ports.CommandRecord) error) error {
 	a.fences++
-	if a.fences == 2 && a.before != nil {
+	if a.fences == 3 && a.before != nil {
 		a.before()
 	}
 	return fn(ctx, a.task, a.command)
@@ -214,6 +214,8 @@ func TestNodeV2MaintenanceEffectsAndReplay(t *testing.T) {
 	}
 	epoch++
 	a.fences = 0
+	// The third fence runs after the node reserves the command and before it
+	// applies the local effect. Exercise recovery of that unissued reservation.
 	a.before = func() {
 		a.task.Version++
 		a.task.Desired = "stop"

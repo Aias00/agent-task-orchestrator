@@ -2,6 +2,7 @@ package integrationtests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,11 +20,96 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/parent"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/host"
 	nodev1 "github.com/Aias00/agent-task-orchestrator/internal/transport/node"
 )
+
+func TestParentLeasePreventsCompetingSchedulerAdmission(t *testing.T) {
+	f := newLocal(t)
+	authority, initial := seedParent(t, f)
+	lease, err := authority.AcquireParentLease(f.ctx, initial.Task.ID, false)
+	must(t, err)
+	t.Cleanup(func() { must(t, lease.Release()) })
+
+	other, err := sqlite.OpenParents(f.ctx, f.path, contract.Codec{}, false)
+	must(t, err)
+	t.Cleanup(func() { must(t, other.Close()) })
+	engine := parent.Engine{Authority: other, LocalLeases: other}
+	requireCode(t, engine.TickLocal(f.ctx, initial.Task.ID), ports.ErrBusy)
+	after, err := other.Parent(f.ctx, initial.Task.ID)
+	must(t, err)
+	if !slices.Equal(after.Document, initial.Document) || after.Epoch != initial.Epoch {
+		t.Fatalf("competing scheduler changed parent checkpoint: %s", after.Document)
+	}
+	for _, member := range append(initial.Children, initial.Final) {
+		_, err := f.store.Task(f.ctx, member.Task.ID)
+		requireCode(t, err, ports.ErrNotFound)
+	}
+}
+
+func TestParentRejectsTamperedFrozenSpecDigest(t *testing.T) {
+	f := newLocal(t)
+	authority, initial := seedParent(t, f)
+	db, err := sql.Open("sqlite", sqlite.ParentPath(f.path))
+	must(t, err)
+	t.Cleanup(func() { must(t, db.Close()) })
+	tampered := strings.Repeat("0", 64)
+	_, err = db.ExecContext(f.ctx, "UPDATE workflows SET spec_digest=? WHERE id=?", tampered, initial.Task.ID)
+	must(t, err)
+	_, err = authority.Parent(f.ctx, initial.Task.ID)
+	requireCode(t, err, ports.ErrStateCorrupt)
+	engine := parent.Engine{Authority: authority, LocalLeases: authority}
+	requireCode(t, engine.TickLocal(f.ctx, initial.Task.ID), ports.ErrStateCorrupt)
+
+	var digest string
+	must(t, db.QueryRowContext(f.ctx, "SELECT spec_digest FROM workflows WHERE id=?", initial.Task.ID).Scan(&digest))
+	if digest != tampered {
+		t.Fatalf("read changed frozen digest to %s", digest)
+	}
+}
+
+func TestParentControlAndHumanScopesAreIndependent(t *testing.T) {
+	f := newLocal(t)
+	authority, initial := seedParent(t, f)
+	trust := host.LocalTrust{Parents: authority, Rows: f.store, Repos: f.queries.Repos}
+	f.gw.Backend.Authorizer, f.queries.Auth, f.app.Authorization = trust, trust, trust
+	commands := &application.ParentCommands{Local: f.app, Service: parent.Service{Authority: authority, Auth: trust},
+		Engine: &parent.Engine{Authority: authority, LocalLeases: authority}}
+	f.queries.Parent, f.app.Parent = commands, commands
+	controller := f.cfg.Principals["fixture"]
+	controller.Scopes = map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeControl: true}
+	f.cfg.Principals["fixture"] = controller
+	reviewer := auth.Principal{Name: "human", Token: "human-token",
+		Authority: ports.LocalAuthority, Repos: controller.Repos, Scopes: map[ports.Scope]bool{ports.ScopeRead: true, ports.ScopeHuman: true}}
+	f.cfg.Principals["human"] = reviewer
+	path := "/api/v1/tasks/" + string(initial.Task.ID)
+	body := fmt.Sprintf(`{"product_id":"product-%s","run_id":%q,"generation":0,"input_sha256":"%s"}`,
+		strings.Repeat("0", 64), runOne, strings.Repeat("0", 64))
+	h := f.handler()
+	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", path+"/accept", body, "approve")), ports.ErrForbidden)
+	human := func(method, path, body, key string) *http.Request {
+		req := request(f.ctx, method, path, body, key)
+		req.Header.Set("Authorization", "Bearer human-token")
+		return req
+	}
+	requireReply(t, replyFrom(t, h, human("POST", path+"/stop", "{}", "stop")), ports.ErrForbidden)
+	requireReply(t, replyFrom(t, h, human("GET", path, "", "")), "")
+	requireReply(t, replyFrom(t, h, human("POST", path+"/accept", body, "approve")), ports.ErrInvalidEvidence)
+	err := commands.Engine.ControlLocal(f.ctx, initial.Task.ID, parent.Control{
+		Kind: ports.CommandAccept, Actor: reviewer.Name, Note: []byte("synthetic approval"),
+		Acceptance: &ports.AcceptanceBinding{ProductID: ports.ProductID("product-" + strings.Repeat("0", 64)),
+			RunID: runOne, InputSHA256: ports.SHA256(strings.Repeat("0", 64))},
+	})
+	requireCode(t, err, ports.ErrInvalidEvidence)
+	current, err := authority.Parent(f.ctx, initial.Task.ID)
+	must(t, err)
+	if current.Stop || current.Final.Approval != nil || !slices.Equal(initial.Document, current.Document) {
+		t.Fatalf("denied mutations changed parent state: %s", current.Document)
+	}
+}
 
 func TestC14ParentSlotAndMemberStatus(t *testing.T) {
 	f := newLocal(t)
@@ -127,6 +214,11 @@ func TestC14ParentStopFencesStaleGenerationAndFinal(t *testing.T) {
 	err = e.ControlLeased(f.ctx, ports.TaskLease{TaskID: after.Task.ID}, parent.Control{Command: "stale-rebuild", Kind: ports.CommandResume,
 		Fence: ports.ParentFence{ChildName: child.Task.ChildName, Generation: child.Generation, ControlEpoch: before.Epoch}})
 	requireCode(t, err, ports.ErrStaleRequest)
+	current, err := p.Parent(f.ctx, before.Task.ID)
+	must(t, err)
+	if !current.Stop || current.Epoch != after.Epoch || !slices.Equal(current.Document, after.Document) {
+		t.Fatalf("stale resume changed the committed STOP: %s", current.Document)
+	}
 	member, err := p.ResolveMember(f.ctx, child.Task.ID)
 	must(t, err)
 	if member == nil || member.ParentID == nil || *member.ParentID != before.Task.ID || after.Final.Task.ID != before.Final.Task.ID || after.Final.State == "passed" {

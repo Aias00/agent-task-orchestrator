@@ -16,6 +16,16 @@ ato recover <task-id> \
 
 The command maps to `ports.OpRecover` (human scope). It records the operator reconciliation against the specific run evidence; it does not start a new attempt.
 
+## Worker temporary directory cleanup
+
+For macOS Codex workers using a private socket directory, inspect the
+`worker_finished` event in `ato project trace <task-id>`. If removal fails,
+`temp_cleanup.state` is `failed`, `temp_cleanup.reason` describes the failure,
+and `temp_cleanup.directory` identifies the original directory by basename.
+The event retains the worker's reported
+status and exit code, and host checks proceed on a completed result.
+Confirm the directory still belongs to the run before manual cleanup.
+
 ## Human questions and acceptance
 
 ```bash

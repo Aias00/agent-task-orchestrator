@@ -266,6 +266,15 @@ func (n Node) runPreview(ctx context.Context, plan launchPlan) error {
 			},
 		})
 	}
+	stillOwned := func(r environmentRecord) bool {
+		return r.Launch == plan.Launch && r.Supervisor != nil && *r.Supervisor == id && r.View.State != "stopping"
+	}
+	// A stop or cleanup persists its claim before signaling the group. The
+	// supervisor can exit without waiting for that operation's Git cleanup.
+	r, err = loadRecord(dir)
+	if err != nil || !stillOwned(r) {
+		return err
+	}
 	cleanup, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer end()
 	lease, err = c.lock(cleanup)
@@ -274,7 +283,7 @@ func (n Node) runPreview(ctx context.Context, plan launchPlan) error {
 	}
 	defer lease.Release()
 	r, err = loadRecord(dir)
-	if err != nil || r.Launch != plan.Launch || r.Supervisor == nil || *r.Supervisor != id || r.View.State == "stopping" {
+	if err != nil || !stillOwned(r) {
 		return err
 	}
 	if r.Group != nil && result.Cleanup != ports.ProcessExited {

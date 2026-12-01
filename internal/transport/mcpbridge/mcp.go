@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Aias00/agent-task-orchestrator/internal/contract"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/auth"
 	"github.com/Aias00/agent-task-orchestrator/internal/transport/catalog"
@@ -22,10 +23,10 @@ import (
 )
 
 // NewHTTP returns a Streamable HTTP handler with per-principal server instances.
-func NewHTTP(gw *gateway.Gateway, cfg auth.Config) http.Handler {
+func NewHTTP(gw *gateway.Gateway, cfg auth.Config, cluster bool) http.Handler {
 	servers := map[ports.PrincipalID]*mcpsdk.Server{}
 	for name, principal := range cfg.Principals {
-		servers[name] = newServerForTransport(gw, principal, ingress.MCPHTTP)
+		servers[name] = newServerForTransport(gw, principal, ingress.MCPHTTP, cluster)
 	}
 	handler := mcpsdk.NewStreamableHTTPHandler(func(r *http.Request) *mcpsdk.Server {
 		p, ok := auth.PrincipalFromContext(r.Context())
@@ -38,22 +39,31 @@ func NewHTTP(gw *gateway.Gateway, cfg auth.Config) http.Handler {
 }
 
 // RunStdio serves MCP over stdio for one configured principal.
-func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal) error {
-	server := newServer(gw, principal)
+func RunStdio(ctx context.Context, gw *gateway.Gateway, principal auth.Principal, cluster bool) error {
+	server := newServerForTransport(gw, principal, ingress.MCPStdio, cluster)
 	return server.Run(ctx, &mcpsdk.StdioTransport{})
 }
 
 func newServer(gw *gateway.Gateway, principal auth.Principal) *mcpsdk.Server {
-	return newServerForTransport(gw, principal, ingress.MCPStdio)
+	return newServerForTransport(gw, principal, ingress.MCPStdio, false)
 }
 
-func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string) *mcpsdk.Server {
+func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transport string, cluster bool) *mcpsdk.Server {
 	impl := &mcpsdk.Implementation{Name: "ato", Version: "go-transport"}
 	srv := mcpsdk.NewServer(impl, &mcpsdk.ServerOptions{
 		Instructions: "Validation previews effective settings and starts no worker. Poll status after submission. " +
 			"Human answers require human authority. Execution uses the Observer-only policy.",
 	})
 	caller := auth.NetworkCaller(principal, ports.OriginMCP, principal.Authority)
+	cluster = cluster || principal.Authority == ports.ClusterAuthority
+	descriptions, err := contract.Operations(cluster, true)
+	if err != nil {
+		panic(err)
+	}
+	schemas := make(map[ports.Operation]json.RawMessage, len(descriptions))
+	for _, description := range descriptions {
+		schemas[description.Operation] = description.Schema
+	}
 	denied := make(map[string]ports.Operation)
 	for op, meta := range catalog.ServerOperations(principal.Authority, gw.Backend.Automation) {
 		_, workbench := catalog.WorkbenchFields[op]
@@ -64,18 +74,10 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 			denied[meta.MCPTool] = op
 			continue
 		}
-		schema := operationSchema(op)
-		if op == ports.OpActionItems {
-			schema = actionItemsSchema(principal.Authority)
-		}
-		input, err := schema.Resolve(nil)
-		if err != nil {
-			panic(err)
-		}
 		tool := &mcpsdk.Tool{
-			Name:        meta.MCPTool,
-			Description: meta.Description,
-			InputSchema: schema,
+			Name:         meta.MCPTool,
+			Description:  meta.Description,
+			OutputSchema: json.RawMessage(`{"type":"object"}`),
 			Annotations: &mcpsdk.ToolAnnotations{
 				ReadOnlyHint:    !meta.Mutation,
 				DestructiveHint: &meta.Mutation,
@@ -83,19 +85,39 @@ func newServerForTransport(gw *gateway.Gateway, principal auth.Principal, transp
 				OpenWorldHint:   &meta.Mutation,
 			},
 		}
-		if op == ports.OpTrace || op == ports.OpEvidence {
-			setEvidenceSchema(tool, principal.Authority, op)
+		var input *jsonschema.Resolved
+		if schema := schemas[op]; schema != nil && op != ports.OpActionItems {
+			// Publish the shared schema for discovery. Nested validation of
+			// stored requests belongs after replay checks in the backend.
+			tool.InputSchema = schema
+		} else {
+			schema := operationSchema(op)
+			if op == ports.OpActionItems {
+				schema = actionItemsSchema(principal.Authority)
+			}
+			tool.InputSchema = schema
+			input, err = schema.Resolve(nil)
+			if err != nil {
+				panic(err)
+			}
 		}
 		operation := op
 		srv.AddTool(tool, func(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			ctx = auth.WithPrincipal(ingress.WithTransport(ctx, transport), principal)
 			args := map[string]any{}
 			var err error
+			raw := req.Params.Arguments
 			// The optional action-items filter can be omitted or sent as JSON null.
-			if len(req.Params.Arguments) != 0 && !(operation == ports.OpActionItems && string(req.Params.Arguments) == "null") {
-				args, err = validate.StrictObject(req.Params.Arguments)
+			if len(raw) != 0 && !(operation == ports.OpActionItems && string(raw) == "null") {
+				args, err = validate.StrictObject(raw)
 			}
-			if err == nil && input.Validate(schemaValue(args)) != nil {
+			if err == nil && operation == ports.OpReviews {
+				if len(raw) == 0 {
+					raw = json.RawMessage(`{}`)
+				}
+				_, err = contract.ValidateArguments(operation, raw, cluster)
+			}
+			if err == nil && input != nil && input.Validate(schemaValue(args)) != nil {
 				err = &ports.APIError{Code: ports.ErrUsage}
 			}
 			if err == nil {

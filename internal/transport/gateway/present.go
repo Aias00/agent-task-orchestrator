@@ -37,11 +37,14 @@ func (g *Gateway) presentDiff(view ports.DiffView, taskID ports.TaskID) any {
 	return view
 }
 
-func (g *Gateway) presentReviews(page ports.ReviewPage) any {
-	if p := g.projector(); p != nil {
-		return p.Reviews(page)
+func (g *Gateway) presentReviews(page ports.ReviewPage, req ports.ReviewsRequest) any {
+	id := req.Target.TaskID
+	if req.Target.ChildTaskID != nil {
+		id = *req.Target.ChildTaskID
 	}
-	return page
+	view := presentation.LegacyNodeReviews(page, req, id)
+	view["has_more"] = page.HasMore
+	return view
 }
 
 func (g *Gateway) presentEvidence(view ports.EvidenceView) any {

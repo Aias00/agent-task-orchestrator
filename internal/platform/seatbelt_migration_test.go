@@ -1,0 +1,43 @@
+package platform
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+func TestSeatbeltGeneratedExpressionProtectsSensitiveComponents(t *testing.T) {
+	work := "/fixture/work-tree + [example]"
+	rules := seatbeltRules(work, "/fixture/runtime", ports.SandboxWorkspaceWrite, nil, false)
+	m := regexp.MustCompile(`\(regex ("(?:\\.|[^"\\])*")\)`).FindStringSubmatch(rules)
+	if len(m) != 2 {
+		t.Fatal("profile did not declare its path expression")
+	}
+	var pattern string
+	if err := json.Unmarshal([]byte(m[1]), &pattern); err != nil {
+		t.Fatal(err)
+	}
+	re, err := regexp.CompilePOSIX(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".git", ".claude", ".gemini", ".mcp.json", ".env", ".env.local", ".env.production", ".envrc"} {
+		for _, spelling := range []string{name, strings.ToUpper(name)} {
+			if !re.MatchString(filepath.Join(work, "nested", spelling, "config")) {
+				t.Errorf("not covered: %s", spelling)
+			}
+		}
+	}
+	for _, ordinary := range []string{filepath.Join(work, "nested", ".env-example"), "/fixture/.claude/file"} {
+		if re.MatchString(ordinary) {
+			t.Errorf("unrelated path matched: %s", ordinary)
+		}
+	}
+	if !strings.Contains(seatbeltRules(work, "/fixture/runtime", ports.SandboxReadOnly, nil, false), `(deny file-write* (subpath "`+work+`"))`) {
+		t.Fatal("read-only workspace was not denied writes")
+	}
+}

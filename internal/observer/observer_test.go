@@ -208,36 +208,47 @@ func (f execFunc) Run(ctx context.Context, r ports.ExecRequest, h ports.ExecHook
 
 func TestQueueReceipt(t *testing.T) {
 	const line = "Queued message " + message + " for thread " + session
+	const other = "Queued message " + session + " for thread " + message
 	for _, tc := range []struct {
-		out string
-		ok  bool
+		name, out string
+		exit      int
+		ok        bool
 	}{
-		{line + ".\n", true},
-		{line + "\n" + line, false},
-		{"Queued message " + session + " for thread " + session, false},
-		{"Queued message " + session + " for thread " + message, false},
-		{"acknowledged", false},
+		{name: "valid", out: line + ".\n", ok: true},
+		{name: "empty"},
+		{name: "duplicate", out: line + "\n" + line},
+		{name: "same-message-and-target", out: "Queued message " + session + " for thread " + session},
+		{name: "wrong-target", out: other},
+		{name: "mixed-targets", out: line + "\n" + other},
+		{name: "malformed-id", out: "Queued message broken for thread " + session},
+		{name: "nonzero-with-receipt", out: line, exit: 1},
+		{name: "prose", out: "acknowledged"},
 	} {
-		target := session
-		sender, err := NewQueueSender(QueueConfig{Binary: "/fixture/codex", CodexHome: "/fixture/home", Directory: "/fixture",
-			VerifySession: func(_ context.Context, home, id string) (bool, error) {
-				return home == "/fixture/home" && id == session, nil
-			},
-			Exec: execFunc(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
-				if !slices.Equal(req.Env, []string{"CODEX_HOME=/fixture/home"}) || req.Argv[3] != session {
-					t.Fatalf("unexpected queue invocation: %v", req.Argv[:4])
+		t.Run(tc.name, func(t *testing.T) {
+			target := session
+			sender, err := NewQueueSender(QueueConfig{Binary: "/fixture/codex", CodexHome: "/fixture/home", Directory: "/fixture",
+				VerifySession: func(_ context.Context, home, id string) (bool, error) {
+					return home == "/fixture/home" && id == session, nil
+				},
+				Exec: execFunc(func(_ context.Context, req ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+					if !slices.Equal(req.Env, []string{"CODEX_HOME=/fixture/home"}) || req.Argv[3] != session {
+						t.Fatalf("unexpected queue invocation: %v", req.Argv)
+					}
+					return ports.ProcessResult{Stdout: []byte(tc.out), ExitCode: &tc.exit}, nil
+				})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := sender.Send(t.Context(), ports.NoticeAttempt{Notice: ports.Notification{Target: &target, State: ports.NoticeUnknown},
+				AttemptID: "attempt-1", Binding: "binding"})
+			if tc.ok {
+				if err != nil || got == nil || got.Target != target || got.MessageID != message || got.AttemptID != "attempt-1" || got.Binding != "binding" {
+					t.Fatalf("wrong confirmation: %+v, %v", got, err)
 				}
-				zero := 0
-				return ports.ProcessResult{Stdout: []byte(tc.out), ExitCode: &zero}, nil
-			})})
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := sender.Send(context.Background(), ports.NoticeAttempt{Notice: ports.Notification{Target: &target, State: ports.NoticeUnknown},
-			AttemptID: "attempt-1", Binding: "binding"})
-		if (err == nil && got != nil) != tc.ok {
-			t.Fatalf("receipt acceptance = %t, want %t", err == nil, tc.ok)
-		}
+			} else if err == nil || got != nil {
+				t.Fatalf("invalid queue reply confirmed: %+v, %v", got, err)
+			}
+		})
 	}
 }
 

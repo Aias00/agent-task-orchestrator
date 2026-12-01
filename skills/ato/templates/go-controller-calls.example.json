@@ -1,0 +1,14 @@
+{
+  "task_surface": {
+    "task_id": "task-00000000000000000000000000000001",
+    "details": true
+  },
+  "action_items": {
+    "repo": "demo",
+    "limit": 20
+  },
+  "decision_receipt": {
+    "task_id": "task-00000000000000000000000000000001",
+    "occurrence_id": "occurrence-0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

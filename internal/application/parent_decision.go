@@ -44,6 +44,9 @@ func (a *ParentCommands) Answer(ctx context.Context, c ports.Caller, req ports.A
 		if !record.Equal(q.RunID, ch.RunID) || q.Occurrence != nil && q.Occurrence.Generation != nil && *q.Occurrence.Generation != ch.Generation {
 			return api(ports.ErrStaleRequest)
 		}
+		if ch.RunID == nil {
+			return api(ports.ErrNotResumable)
+		}
 		return nil
 	}
 	return a.recordAnswer(ctx, ch.Task, req, intent, checkOpen, func(ctx context.Context) (ports.Question, error) {
@@ -106,24 +109,32 @@ func (a *ParentCommands) Accept(ctx context.Context, c ports.Caller, req ports.A
 		if err != nil || !found {
 			return out, false, err
 		}
-		detail, err := json.Marshal(map[string]any{"decision": decision})
+		raw, err := json.Marshal(decision)
+		if err != nil {
+			return out, false, err
+		}
+		detail, err := contract.Encode(map[string]any{"decision": json.RawMessage(raw)})
 		return receiptFor(ch.Task, run, ports.EffectApplied, detail), true, err
 	}
-	preflight := func(ctx context.Context) error {
-		if req.OccurrenceID != "" {
-			if req.OccurrenceID != occurrence {
-				return api(ports.ErrProductChanged)
-			}
-			if _, found, err := read(ctx); err != nil || found {
-				return err
-			}
+	ctl := parent.Control{Fence: ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch},
+		Kind: ports.CommandAccept, Actor: c.Principal, Origin: c.Origin, Acceptance: req.Binding, OccurrenceID: req.OccurrenceID, Note: req.Note}
+	var apply func(context.Context) error
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
 		}
-		return parent.CheckAcceptanceBinding(p, ch, req.Binding, req.Note, req.OccurrenceID)
+	}()
+	preflight := func(ctx context.Context) error {
+		if req.OccurrenceID != "" && req.OccurrenceID != occurrence {
+			return api(ports.ErrProductChanged)
+		}
+		var err error
+		apply, release, err = a.Engine.PrepareControlLocal(ctx, p.Task.ID, ctl)
+		return err
 	}
 	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
-		ctl := parent.Control{Fence: ports.ParentFence{ParentID: p.Task.ID, ChildName: ch.Task.ChildName, ControlEpoch: p.Epoch},
-			Kind: ports.CommandAccept, Actor: c.Principal, Origin: c.Origin, Acceptance: req.Binding, OccurrenceID: req.OccurrenceID, Note: req.Note}
-		if err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl); err != nil {
+		if err := apply(ctx); err != nil {
 			return out, err
 		}
 		if saved, found, err := read(ctx); err != nil || found {

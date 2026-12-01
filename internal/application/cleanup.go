@@ -166,11 +166,17 @@ func checkRetainedRef(ctx context.Context, wt ports.Worktree, witness ports.Remo
 		return api(ports.ErrBindingChanged)
 	}
 	_, err = cleanupGit(ctx, root, "symbolic-ref", "--quiet", "--no-recurse", ref)
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
 	var result *exec.ExitError
 	if !errors.As(err, &result) || result.ExitCode() != 1 {
 		return api(ports.ErrHostGitConflict)
 	}
 	head, err := cleanupGit(ctx, root, "rev-parse", "--verify", ref)
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
 	if err != nil || string(*witness.Head)+"\n" != string(head) {
 		return api(ports.ErrHostGitConflict)
 	}

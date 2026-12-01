@@ -69,18 +69,31 @@ type fakeProcess struct {
 	disposition  ports.ProcessDisposition
 	inspectError error
 	groupCalls   int
+	children     ports.ProcessInspector
 }
 
-func (p *fakeProcess) Identify(_ context.Context, pid int) (ports.ProcessIdentity, error) {
+func (p *fakeProcess) Identify(ctx context.Context, pid int) (ports.ProcessIdentity, error) {
+	if p.children != nil && pid != os.Getpid() {
+		return p.children.Identify(ctx, pid)
+	}
 	return ports.ProcessIdentity{PID: pid, Birth: "fixture-birth"}, nil
 }
-func (p *fakeProcess) Inspect(_ context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
+func (p *fakeProcess) Inspect(ctx context.Context, id ports.ProcessIdentity) (ports.ProcessObservation, error) {
+	if p.children != nil && id.PID != os.Getpid() {
+		return p.children.Inspect(ctx, id)
+	}
 	return ports.ProcessObservation{Identity: id, Disposition: p.disposition, GroupID: &id.PID}, p.inspectError
 }
-func (p *fakeProcess) Members(context.Context, int) ([]ports.ProcessIdentity, error) {
+func (p *fakeProcess) Members(ctx context.Context, pgid int) ([]ports.ProcessIdentity, error) {
+	if p.children != nil && pgid != os.Getpid() {
+		return p.children.Members(ctx, pgid)
+	}
 	return nil, p.inspectError
 }
-func (p *fakeProcess) StopOwnedGroup(context.Context, ports.ProcessGroup, time.Duration) (ports.ProcessDisposition, error) {
+func (p *fakeProcess) StopOwnedGroup(ctx context.Context, group ports.ProcessGroup, grace time.Duration) (ports.ProcessDisposition, error) {
+	if p.children != nil && group.Leader.PID != os.Getpid() {
+		return p.children.StopOwnedGroup(ctx, group, grace)
+	}
 	p.groupCalls++
 	return p.disposition, p.inspectError
 }
@@ -324,6 +337,58 @@ func TestC04InputRequestLostResponse(t *testing.T) {
 	must(t, err)
 	if len(runs) != 1 || runs[0].Binding.RunID != runOne {
 		t.Fatalf("run history changed: %+v", runs)
+	}
+}
+
+type inputCommitFault struct {
+	ports.TaskMaterialTx
+}
+
+func (f inputCommitFault) AppendInput(ctx context.Context, task ports.TaskBinding, principal ports.PrincipalID, origin ports.Origin,
+	req ports.InputAddRequest) (ports.InputRecord, error) {
+	row, err := f.TaskMaterialTx.AppendInput(ctx, task, principal, origin, req)
+	if err != nil {
+		return row, err
+	}
+	return row, errors.New("fixture crash after material transaction committed")
+}
+
+func TestInputRequestRecoversBetweenMaterialAndReceiptCommits(t *testing.T) {
+	f := newLocal(t)
+	f.seed(t, taskOne, runOne, f.repo)
+	f.app.Material = inputCommitFault{TaskMaterialTx: f.store}
+	path := "/api/v1/tasks/" + string(taskOne) + "/inputs"
+	h := f.handler()
+	const body = `{"text":"synthetic material"}`
+	requireReply(t, replyFrom(t, h, request(f.ctx, "POST", path, body, "retry")), ports.ErrRequestUnresolved)
+	before, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(before) != 1 || before[0].Revision != 1 {
+		t.Fatalf("expected material to survive the lost acknowledgement: %+v", before)
+	}
+	f.app.Material = f.store
+	retry := replyFrom(t, h, request(f.ctx, "POST", path, body, "retry"))
+	requireReply(t, retry, "")
+	items := replyFrom(t, h, request(f.ctx, "GET", path, "", ""))
+	requireReply(t, items, "")
+	type material struct {
+		ID       string         `json:"id"`
+		Revision ports.Revision `json:"revision"`
+		Text     string         `json:"text"`
+		Digest   ports.SHA256   `json:"digest"`
+	}
+	page := decode[struct {
+		Inputs []material `json:"inputs"`
+	}](t, items.Data)
+	saved := decode[material](t, retry.Data)
+	if len(page.Inputs) != 1 || page.Inputs[0] != saved || saved.ID != before[0].ID || saved.Digest != before[0].Digest ||
+		saved.Revision != before[0].Revision || saved.Text != before[0].Text {
+		t.Fatalf("recovered receipt %s differs from input listing %s", retry.Data, items.Data)
+	}
+	after, err := f.store.StoredInputs(f.ctx, taskOne)
+	must(t, err)
+	if len(after) != 1 || after[0].ID != before[0].ID || after[0].Revision != before[0].Revision {
+		t.Fatalf("replay created a new revision: %+v", after)
 	}
 }
 

@@ -229,6 +229,7 @@ func noticeFixture(t *testing.T, f *localFixture, kind ports.NoticeKind) (ports.
 }
 
 func TestC09OutboxEffectFaultMatrix(t *testing.T) {
+	const receipt = "12345678-1234-4234-9234-123456789abd"
 	for _, kind := range []ports.NoticeKind{ports.NoticeCompletion, ports.NoticeFailure, ports.NoticeQuestion, ports.NoticeWatchdog, ports.NoticeParent, ports.NoticeParentBlocked, ports.NoticeParentInput} {
 		for _, stage := range []string{"claim", "begin", "send", "finish", "success"} {
 			t.Run(string(kind)+"/"+stage, func(t *testing.T) {
@@ -248,7 +249,7 @@ func TestC09OutboxEffectFaultMatrix(t *testing.T) {
 						if stage == "send" {
 							return ports.ProcessResult{ExitCode: pointer(0), Stdout: []byte("unrecognized queue response")}, nil
 						}
-						return ports.ProcessResult{ExitCode: pointer(0), Stdout: []byte("Queued message 12345678-1234-4234-9234-123456789abd for thread " + session + "\n")}, nil
+						return ports.ProcessResult{ExitCode: pointer(0), Stdout: []byte("Queued message " + strings.ToUpper(receipt) + " for thread " + session + ".\n")}, nil
 					})})
 				must(t, err)
 				o := newObserver(t, f, faultOutbox{Outbox: f.store, stage: stage, reached: ch}, q, parents, func(code ports.ErrorCode) {
@@ -275,6 +276,13 @@ func TestC09OutboxEffectFaultMatrix(t *testing.T) {
 				if len(history) != 1 || history[0].State != want || calls != wantCalls {
 					t.Fatalf("state=%+v calls=%d want %s/%d", history, calls, want, wantCalls)
 				}
+				if want == ports.NoticeSent {
+					if history[0].ReceiptID == nil || *history[0].ReceiptID != receipt {
+						t.Fatalf("valid confirmation did not persist a normalized receipt: %+v", history)
+					}
+				} else if history[0].ReceiptID != nil {
+					t.Fatalf("unconfirmed notice retained a receipt: %+v", history)
+				}
 				if want == ports.NoticeUnknown {
 					reopened, err := sqlite.OpenLocal(f.ctx, f.path, contract.Codec{}, "restart", false)
 					must(t, err)
@@ -283,6 +291,21 @@ func TestC09OutboxEffectFaultMatrix(t *testing.T) {
 					must(t, err)
 					if len(pending) != 0 {
 						t.Fatalf("unknown attempt eligible after restart: %+v", pending)
+					}
+					if kind == ports.NoticeWatchdog && stage == "send" {
+						sample, alerts, err := reopened.ReadWatchdog(f.ctx, id)
+						must(t, err)
+						if sample == nil || len(alerts) != 1 || alerts[0].NotificationState != string(ports.NoticeUnknown) {
+							t.Fatalf("stale sample hid the delivery ledger: sample=%+v alerts=%+v", sample, alerts)
+						}
+						sample.At = sample.At.Add(time.Second)
+						alerts[0].NotificationState = string(ports.NoticePending)
+						must(t, reopened.SaveWatchdog(f.ctx, *sample, alerts))
+						_, alerts, err = reopened.ReadWatchdog(f.ctx, id)
+						must(t, err)
+						if len(alerts) != 1 || alerts[0].NotificationState != string(ports.NoticeUnknown) {
+							t.Fatalf("fresh sample rewound notification history: %+v", alerts)
+						}
 					}
 				}
 			})
@@ -303,8 +326,12 @@ func TestC10QuestionRollbackAndAnswerBeforeBegin(t *testing.T) {
 	requireCode(t, err, ports.ErrNotFound)
 	after, err := f.store.Task(f.ctx, taskOne)
 	must(t, err)
-	if after.Revision != row.Revision {
-		t.Fatal("failed question changed revision")
+	events, err := f.store.Events(f.ctx, taskOne, nil, 10)
+	must(t, err)
+	history, err := f.store.NoticeHistory(f.ctx, taskOne)
+	must(t, err)
+	if after.Revision != row.Revision || after.Summary.State != row.Summary.State || len(events) != 0 || len(history) != 0 {
+		t.Fatalf("question/outbox transaction left effects: state=%s events=%+v outbox=%+v", after.Summary.State, events, history)
 	}
 	fixtureSQL(t, f, "DROP TRIGGER fail_notice")
 	_, err = f.store.OpenQuestion(f.ctx, q, nil)
@@ -326,10 +353,15 @@ func TestC10QuestionRollbackAndAnswerBeforeBegin(t *testing.T) {
 	if attempt != nil {
 		t.Fatalf("answered question started delivery: %+v", attempt)
 	}
-	history, err := f.store.NoticeHistory(f.ctx, taskOne)
+	history, err = f.store.NoticeHistory(f.ctx, taskOne)
 	must(t, err)
-	if len(history) != 1 || history[0].State != ports.NoticeCancelled {
+	if len(history) != 1 || history[0].State != ports.NoticeCancelled || history[0].Reason == nil || *history[0].Reason != "QUESTION_NOT_OPEN" {
 		t.Fatalf("notice history=%+v", history)
+	}
+	pending, err = f.store.Pending(f.ctx)
+	must(t, err)
+	if len(pending) != 0 {
+		t.Fatalf("answered question still eligible for sending: %+v", pending)
 	}
 }
 

@@ -117,7 +117,20 @@ func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
 			if dupe, e := s.Claim(ctx, pending[0]); dupe != nil || e != nil {
 				t.Fatalf("duplicate claim: %v %v", dupe, e)
 			}
-			attempt, err := s.Begin(ctx, *claim, nil)
+			if err = s.write(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, "UPDATE notifications SET updated_at=0 WHERE id=?", pending[0].ID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			newClaim, err := s.Claim(ctx, pending[0])
+			if err != nil || newClaim == nil || newClaim.Token == claim.Token {
+				t.Fatalf("expired claim did not rotate: %v %v", newClaim, err)
+			}
+			if stale, e := s.Begin(ctx, *claim, nil); stale != nil || e != nil {
+				t.Fatalf("previous claim issued a send: %v %v", stale, e)
+			}
+			attempt, err := s.Begin(ctx, *newClaim, nil)
 			if err != nil || attempt == nil {
 				t.Fatalf("begin: %v %v", attempt, err)
 			}
@@ -128,6 +141,9 @@ func TestDeliveryAfterBeginLossAndReceiptCAS(t *testing.T) {
 			defer reopened.Close()
 			if pending, err = reopened.Pending(ctx); err != nil || len(pending) != 0 {
 				t.Fatalf("unknown became pending: %v %v", pending, err)
+			}
+			if repeated, e := reopened.Claim(ctx, newClaim.Notice); repeated != nil || e != nil {
+				t.Fatalf("begun attempt became claimable after reopen: %v %v", repeated, e)
 			}
 			r := ports.QueueReceipt{AttemptID: "wrong", Binding: attempt.Binding, Target: fixtureSession, MessageID: "12345678-1234-4234-9234-123456789abd"}
 			if valid, e := reopened.Finish(ctx, *attempt, r); valid || e != nil {
@@ -221,7 +237,10 @@ func TestRequestJournalLossAndReplay(t *testing.T) {
 
 func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "node-journal.db")
+	root := t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	path := filepath.Join(root, "node-journal.db")
 	if e := InitializeNode(ctx, path); e != nil {
 		t.Fatal(e)
 	}
@@ -233,7 +252,7 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	f := ports.NodeFence{Binding: b, TaskID: fixtureTask, Epoch: 1, Version: 1}
+	f := ports.NodeFence{Binding: b, TaskID: fixtureTask, Epoch: 4, Version: 1}
 	command := ports.CommandRecord{ID: "fixture-command", TaskID: fixtureTask, Version: 1, Digest: "a", Kind: ports.CommandSubmit}
 	j := ports.JournalEntry{Command: command, Fence: f, LocalTaskID: fixtureTask}
 	if _, e = n.ReserveCommand(ctx, j); e != nil {
@@ -258,6 +277,23 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	if _, e = n.ReserveCommand(ctx, j); !record.Is(e, ports.ErrRequestUnresolved) {
 		t.Fatalf("re-reserve: %v", e)
 	}
+	observed, e := n.BindNode(ctx, b.Cluster, b.Node)
+	if e != nil || observed != b {
+		t.Fatalf("reopen changed node binding: %v %v", observed, e)
+	}
+	conflicting := command
+	conflicting.Digest = "b"
+	if _, e = n.ReadCommand(ctx, f, conflicting); !record.Is(e, ports.ErrRequestConflict) {
+		t.Fatalf("changed digest was accepted: %v", e)
+	}
+	stale := j
+	stale.Fence.Epoch--
+	stale.Fence.Version++
+	stale.Command.Version = stale.Fence.Version
+	stale.Command.ID = "stale-fixture-command"
+	if _, e = n.ReserveCommand(ctx, stale); !record.Is(e, ports.ErrLeaseLost) {
+		t.Fatalf("stale epoch obtained a new command reservation: %v", e)
+	}
 	f.Epoch++
 	if e = n.RecordFence(ctx, f); e != nil {
 		t.Fatal(e)
@@ -265,6 +301,83 @@ func TestNodeJournalReopenRetainsIntentAndNewFenceWins(t *testing.T) {
 	if e = n.RecordPrepared(ctx, j, run); !record.Is(e, ports.ErrLeaseLost) {
 		t.Fatalf("stale writer: %v", e)
 	}
+	finished := *prior
+	finished.Fence = f
+	finished.Receipt = json.RawMessage(`{"data":{"run_id":"` + string(run) + `"},"ok":true}`)
+	if e = n.FinishCommand(ctx, finished); e != nil {
+		t.Fatal(e)
+	}
+	readOnly, e := OpenNode(ctx, path, fixtureCodec{}, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer readOnly.Close()
+	recovered, e := readOnly.ReadCommand(ctx, f, command)
+	if e != nil || recovered == nil || recovered.State != ports.EffectApplied || !bytes.Equal(recovered.Receipt, finished.Receipt) {
+		t.Fatalf("settled receipt did not survive reopen: %+v %v", recovered, e)
+	}
+}
+
+func TestNodeAuthorityKeepsIdentityAndRejectsRegressingFences(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	t.Setenv("ATO_HOME", filepath.Join(root, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(root, "codex"))
+	path := filepath.Join(root, "node.db")
+	if err := InitializeNode(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	original, err := OpenNode(ctx, path, fixtureCodec{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { original.Close() })
+	binding, err := original.BindNode(ctx, "first", "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := ports.NodeFence{Binding: binding, TaskID: fixtureTask, Epoch: 8, Version: 4}
+	if err = original.RecordFence(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	other, err := OpenNode(ctx, path, fixtureCodec{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	for _, implied := range []ports.NodeBinding{{Cluster: "second", Node: "node-a"}, {Cluster: "first", Node: "node-b"}} {
+		if _, err := other.BindNode(ctx, implied.Cluster, implied.Node); !record.Is(err, ports.ErrBindingChanged) {
+			t.Fatalf("accepted changed node binding: %+v (%v)", implied, err)
+		}
+	}
+	for _, stale := range []ports.NodeFence{
+		{Binding: binding, TaskID: fixtureTask, Epoch: 7, Version: 4},
+		{Binding: binding, TaskID: fixtureTask, Epoch: 9, Version: 3},
+	} {
+		if err := other.RecordFence(ctx, stale); !record.Is(err, ports.ErrLeaseLost) {
+			t.Fatalf("accepted regressing fence: %+v (%v)", stale, err)
+		}
+	}
+	reopened, err := other.BindNode(ctx, binding.Cluster, binding.Node)
+	if err != nil || reopened != binding {
+		t.Fatalf("node binding changed: %+v (%v)", reopened, err)
+	}
+	if err = other.RecordFence(ctx, current); err != nil {
+		t.Fatalf("rejected original authority after stale fences: %v", err)
+	}
+	t.Run("host_task_lock", func(t *testing.T) {
+		lease, err := original.LockTask(ctx, fixtureTask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+		if competing, err := other.LockTask(ctx, fixtureTask); !record.Is(err, ports.ErrBusy) {
+			if competing != nil {
+				competing.Release()
+			}
+			t.Fatalf("competing host task crossed active lease: %v", err)
+		}
+	})
 }
 
 func TestParentNoticeRequiresCurrentFinalProductAndEpoch(t *testing.T) {

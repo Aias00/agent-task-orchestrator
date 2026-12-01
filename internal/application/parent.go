@@ -62,8 +62,29 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 		ports.BindIngress(ctx, prior.Task, nil, nil)
 		return parent.SubmissionReceipt(*prior), nil
 	}
-	if prior, err := replay(ctx); err != nil || prior.Task.ID != "" {
-		return prior, err
+	if req.Key != nil {
+		prior, err := replay(ctx)
+		if err != nil {
+			return empty, err
+		}
+		if prior.Task.ID != "" {
+			// Older submissions may have only the DAG receipt. When a shared
+			// journal entry exists, replay or finish it using the DAG witness.
+			if a.Journal == nil {
+				return prior, nil
+			}
+			old, err := a.Journal.FindRequest(ctx, *intent)
+			if err != nil {
+				return empty, err
+			}
+			if old == nil {
+				return prior, nil
+			}
+			if old.State == ports.EffectApplied {
+				return readRetained[ports.SubmissionReceipt](*old, nil)
+			}
+			return retain(ctx, a.Local, old.Intent, prior)
+		}
 	}
 
 	var admission ports.ParentAdmission
@@ -82,15 +103,15 @@ func (a *ParentCommands) Submit(ctx context.Context, c ports.Caller, req ports.S
 	effect := func(ctx context.Context) (ports.SubmissionReceipt, error) {
 		return a.Service.Submit(ctx, admission)
 	}
-	if req.Key == nil {
+	if req.Key == nil && a.Journal == nil {
 		if err := preflight(ctx); err != nil {
 			return empty, err
 		}
 		contract.NoteIntent(ctx, *intent)
 		return effect(ctx)
 	}
-	// New keyed parent admissions claim the same local submit namespace as
-	// standalone tasks. The existing parent journal remains the DAG authority.
+	// New parent admissions claim the same local submit namespace as standalone
+	// tasks. The existing parent journal remains the DAG authority.
 	reconcile := func(ctx context.Context, old ports.RequestRecord) (ports.SubmissionReceipt, error) {
 		prior, err := replay(ctx)
 		if err != nil {
@@ -145,14 +166,22 @@ func (a *ParentCommands) control(ctx context.Context, c ports.Caller, op ports.O
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
-	preflight := func(context.Context) error {
-		if expected := ctl.ExpectedResume; expected != nil && !parent.ResumeMatches(*expected, p.Epoch, ch) {
-			return api(ports.ErrStaleRequest)
+	var preflight func(context.Context) error
+	cleanup := func() {}
+	defer func() { cleanup() }()
+	apply := func(ctx context.Context) error { return a.Engine.ControlLocal(ctx, p.Task.ID, ctl) }
+	if ctl.Kind != ports.CommandStop {
+		preflight = func(ctx context.Context) error {
+			prepared, release, err := a.Engine.PrepareControlLocal(ctx, p.Task.ID, ctl)
+			if err == nil {
+				apply = prepared
+				cleanup = release
+			}
+			return err
 		}
-		return nil
 	}
 	return perform(ctx, a.Local, intent, preflight, func(ctx context.Context) (ports.ControlReceipt, error) {
-		err := a.Engine.ControlLocal(ctx, p.Task.ID, ctl)
+		err := apply(ctx)
 		return receiptFor(binding, run, ports.EffectApplied, nil), err
 	}, nil, decodeControl(binding))
 }
@@ -184,6 +213,16 @@ func (a *ParentCommands) InputAdd(ctx context.Context, c ports.Caller, req ports
 	b := p.Task
 	if ch != nil {
 		b = ch.Task
+	}
+	payload, err := task.InputPayload(req, nil)
+	if err != nil {
+		return ports.InputRecord{}, err
+	}
+	if a.RejectMaterial == nil {
+		return ports.InputRecord{}, api(ports.ErrUnsupportedCapability)
+	}
+	if a.RejectMaterial(payload) {
+		return ports.InputRecord{}, api(ports.ErrInvalidEvidence)
 	}
 	key := req.Key
 	if key == nil {

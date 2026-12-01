@@ -80,6 +80,24 @@ func TestC12HostChecksRecordExecutionWithoutApprovingDrift(t *testing.T) {
 	}
 }
 
+func fixtureGit(t *testing.T, f *localFixture) func(string, ...string) []byte {
+	t.Helper()
+	return func(dir string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(f.ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + f.root, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+			"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid", "GIT_TEMPLATE_DIR="}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %q: %v %s%s", args, err, out, stderr.String())
+		}
+		return bytes.TrimSpace(out)
+	}
+}
+
 // Opt in to a host Git process. Every path, object and ref belongs to this fixture.
 func TestC13GitCASAndRESTDiff(t *testing.T) {
 	if os.Getenv("ATO_INTEGRATION_GIT") != "1" {
@@ -87,18 +105,7 @@ func TestC13GitCASAndRESTDiff(t *testing.T) {
 	}
 	f := newLocal(t)
 	must(t, os.MkdirAll(f.repo.Root, 0700))
-	git := func(dir string, args ...string) []byte {
-		t.Helper()
-		cmd := exec.CommandContext(f.ctx, "git", args...)
-		cmd.Dir = dir
-		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME=" + f.root, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-			"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@invalid", "GIT_TEMPLATE_DIR="}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %q: %v %s", args, err, out)
-		}
-		return bytes.TrimSpace(out)
-	}
+	git := fixtureGit(t, f)
 	git(f.repo.Root, "init", "--object-format=sha1")
 	must(t, os.WriteFile(filepath.Join(f.repo.Root, "file"), []byte("fixture\n"), 0600))
 	git(f.repo.Root, "add", "file")

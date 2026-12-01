@@ -421,7 +421,9 @@ func (e *Engine) driveConflict(ctx context.Context, c *checkpoint, name string, 
 	}
 	key := record.ConflictKey(c.snapshot.Task.ID, ex.Child)
 	if key == "" {
-		return repairError(ports.ErrInvalidEvidence)
+		// Historical conflicts may predate the Git evidence required for
+		// automated repair. Keep their checkpoint available for manual control.
+		return nil
 	}
 	receipt := record.CurrentConflictRepair(c.snapshot.Task.ID, ex.Child, c.nodes[name])
 	allowed := record.RepairAllowed(ex.Parent)

@@ -77,10 +77,15 @@ func (s *Parents) WithLocalLaunchFence(ctx context.Context, f ports.ParentFence,
 	return err
 }
 
-// WithLocalAnswerFence holds the parent writer while the question store
-// verifies and records the decision for the selected member run.
+// WithLocalAnswerFence excludes local DAG transitions while the question
+// store records a decision. Answering leaves a concurrent STOP in place.
 func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence, member ports.TaskID, answer func(context.Context) error) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+	lease, err := s.AcquireParentLease(ctx, f.ParentID, true)
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	if err := s.read(ctx, func(tx *sql.Tx) error {
 		p, err := s.parent(ctx, tx, f.ParentID)
 		if err != nil {
 			return err
@@ -97,6 +102,9 @@ func (s *Parents) WithLocalAnswerFence(ctx context.Context, f ports.ParentFence,
 			ch.State == "invalidating" || ch.State == "invalidated" || ch.State == "resetting" {
 			return record.Error(ports.ErrStaleRequest)
 		}
-		return answer(ctx)
-	})
+		return nil
+	}); err != nil {
+		return err
+	}
+	return answer(ctx)
 }

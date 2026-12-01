@@ -2925,7 +2925,7 @@
       "authority": "local, cluster",
       "implementation": "implemented",
       "validation": {
-        "status": "divergent",
+        "status": "partial",
         "command": [
           "python3.12",
           "scripts/run_operation_matrix.py",
@@ -2933,13 +2933,10 @@
           "mcp.tools_list"
         ],
         "cases": {
-          "go:./internal/integrationtests#TestOperationMatrixHTTP/mcp.tools_list": "Go read-scope tool list excludes human, maintenance and control actions.",
+          "go:./internal/integrationtests#TestOperationMatrixHTTP/mcp.tools_list": "Go read-scope discovery filters tools by scope and requires task_id for ato_status, matching the Python schema.",
           "python_server:test_http_mcp.TransportTests.test_nested_discovery_and_observer_only_policy_match_http_and_stdio": "Python checks nested input schemas and transport parity."
         },
         "pending": "Compare full Go/Python discovery schemas, including required arguments and local/cluster filtering.",
-        "differences": {
-          "go:./internal/integrationtests#TestOperationMatrixHTTP/mcp.tools_list": "Go MCP advertises an empty object schema for ato_status. The Python MCP schema requires task_id."
-        },
         "tested_baseline": "c3bdc04",
         "results": {
           "go:./internal/integrationtests#TestOperationMatrixHTTP/mcp.tools_list": {

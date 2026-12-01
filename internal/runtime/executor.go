@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,30 +15,33 @@ import (
 )
 
 type Executor struct {
-	Rows        ports.TaskRows
-	Runs        ports.LocalRunTx
-	Control     ports.LocalControlTx
-	Material    ports.TaskMaterialTx
-	Live        ports.LiveInputTx
-	ACP         ports.ACPJournal
-	Verify      ports.VerificationTx
-	Proof       ports.ProofReader
-	Worktrees   ports.Worktrees
-	Products    ports.Products
-	Publication ports.GitFinalizationTx
-	Fence       ports.GitPublicationFence
-	Inspector   ports.ProcessInspector
-	Locks       ports.HostLocks
-	Codec       ports.ContractCodec
-	Checks      ports.HostChecks
-	Packages    ports.ReviewPackages
-	Workers     map[ports.ProviderKind]ports.WorkerAdapter
-	Reviewers   map[ports.ProviderKind]ports.ReviewAdapter
-	RuntimeRoot string
-	Version     string
+	Rows                ports.TaskRows
+	Runs                ports.LocalRunTx
+	Control             ports.LocalControlTx
+	Material            ports.TaskMaterialTx
+	Live                ports.LiveInputTx
+	ACP                 ports.ACPJournal
+	Verify              ports.VerificationTx
+	Proof               ports.ProofReader
+	Worktrees           ports.Worktrees
+	Products            ports.Products
+	Publication         ports.GitFinalizationTx
+	Fence               ports.GitPublicationFence
+	Inspector           ports.ProcessInspector
+	Locks               ports.HostLocks
+	Codec               ports.ContractCodec
+	Checks              ports.HostChecks
+	Packages            ports.ReviewPackages
+	Workers             map[ports.ProviderKind]ports.WorkerAdapter
+	Reviewers           map[ports.ProviderKind]ports.ReviewAdapter
+	RuntimeRoot         string
+	Version             string
+	GuestTestConfigured bool
 	// StateRoot is the local database directory and owns worktree-locks/.
 	StateRoot string
 	Redact    func(string) string
+	// ParentStopped reads the local DAG STOP bit for admitted members.
+	ParentStopped func(context.Context, ports.TaskID) (bool, error)
 	// WorkerOptions supplies host profile arguments derived from the trusted
 	// origin and frozen selection. It cannot change the provider or transport.
 	WorkerOptions func(context.Context, ports.TaskRecord, ports.AgentSelection) ([]string, error)
@@ -59,6 +63,7 @@ type execution struct {
 	product              *ports.Product
 	finalSummary         string
 	stage                string
+	retry                retryTrack
 	group                *ports.ProcessGroup
 	children             sync.Mutex
 	launched             bool
@@ -66,11 +71,15 @@ type execution struct {
 	lastActivity         time.Time
 	verificationDispatch *ports.EventRef
 	verificationUnissued bool
+	shutdown             context.Context
 }
+
+type executorShutdownKey struct{}
 
 func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 	// Control belongs to the persisted STOP and current owner. A caller
 	// disconnect or inherited deadline cannot end an admitted execution.
+	shutdown, _ := ctx.Value(executorShutdownKey{}).(context.Context)
 	ctx = context.WithoutCancel(ctx)
 	path, err := runDirectory(e.RuntimeRoot, p.Task.ID, p.RunID)
 	if err != nil {
@@ -143,7 +152,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		binding.Task.Node = p.Task.Node
 	}
 	x := execution{engine: e, prep: p, task: t, binding: binding, wt: wt, agent: contract.EffectiveWorker(t.Spec.Contract), path: path,
-		started: time.Now(), stage: "implement"}
+		started: time.Now(), stage: "implement", shutdown: shutdown}
 	if p.Kind == ports.RunHostGit {
 		if record.Executor == nil || *record.Executor != identity {
 			return invalid(ports.ErrBindingChanged)
@@ -158,7 +167,7 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		kind = "recheck_started"
 	}
 	err = x.event(ctx, kind, map[string]any{"run_id": p.RunID, "execution_policy": ports.ObserverOnly, "execution_deadline": nil,
-		"legacy_timeout_seconds": record.LegacyTimeoutSeconds, "legacy_timeout_source": t.LegacySpecTimeoutSource})
+		"legacy_timeout_seconds": record.LegacyTimeoutSeconds, "legacy_timeout_source": record.LegacyTimeoutSource})
 	if err == nil {
 		err = x.drive(ctx)
 	}
@@ -176,6 +185,20 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		if record.Stop {
 			return x.finishStop(ctx)
 		}
+		if codeOf(err, "") == ports.ErrStopped && p.Task.ParentID != nil && e.ParentStopped != nil {
+			call, cancel := short(ctx)
+			stopped, stopErr := e.ParentStopped(call, *p.Task.ParentID)
+			if stopErr == nil && stopped {
+				_, stopErr = e.Runs.RequestStop(call, ports.StopRequest{TaskID: p.Task.ID, ExpectedRun: &p.RunID, RequireExpectedRun: true})
+			}
+			cancel()
+			if stopErr != nil {
+				return stopErr
+			}
+			if stopped {
+				return x.finishStop(ctx)
+			}
+		}
 		if record.State == ports.RunSettled {
 			return err
 		}
@@ -186,7 +209,12 @@ func (e *Executor) Execute(ctx context.Context, p ports.RunPreparation) error {
 		_ = x.event(ctx, "worker_cleanup_blocked", map[string]any{"attempt": x.binding.Attempt})
 		return invalid(ports.ErrCleanupBlocked)
 	}
-	return x.block(ctx, codeOf(err, ports.ErrInternal), "Inspect the run evidence before deciding whether to resume.")
+	guidance := "Inspect the run evidence before deciding whether to resume."
+	var format *reviewFormatError
+	if errors.As(err, &format) && format.detail != "" {
+		guidance = format.detail
+	}
+	return x.block(ctx, codeOf(err, ports.ErrInternal), guidance)
 }
 
 func (r *execution) stop(ctx context.Context) (bool, error) {
@@ -198,6 +226,15 @@ func (r *execution) stop(ctx context.Context) (bool, error) {
 	}
 	if record.State != ports.RunRunning || !sameLedgerOwner(r.binding, record.Binding) {
 		return false, invalid(ports.ErrBindingChanged)
+	}
+	if !record.Stop && r.shutdown != nil && r.shutdown.Err() != nil {
+		reason := ports.ErrorCode("EXECUTOR_SHUTDOWN")
+		_, err := r.engine.Runs.RequestStop(call, ports.StopRequest{TaskID: r.binding.Task.ID, ExpectedRun: &r.binding.RunID,
+			RequireExpectedRun: true, Reason: &reason})
+		return err == nil, err
+	}
+	if !record.Stop && r.prep.Task.ParentID != nil && r.engine.ParentStopped != nil {
+		return r.engine.ParentStopped(call, *r.prep.Task.ParentID)
 	}
 	return record.Stop, nil
 }
@@ -225,8 +262,7 @@ func (r *execution) event(ctx context.Context, kind string, value any) error {
 
 func (r *execution) progress(ctx context.Context, stage string) error {
 	r.stage = stage
-	doc, err := document(map[string]any{"stage_id": stage, "turn": r.binding.Attempt, "attempts": r.binding.Attempt,
-		"execution_policy": ports.ObserverOnly, "execution_deadline": nil, "elapsed_seconds": time.Since(r.started).Seconds()})
+	doc, err := r.stageDocument("running")
 	if err != nil {
 		return err
 	}
@@ -350,8 +386,12 @@ func (r *execution) finishStop(ctx context.Context) error {
 }
 
 func (r *execution) settle(ctx context.Context, state ports.TaskState, reason *ports.ErrorCode, next string, notice *ports.Notification) error {
-	doc, err := document(map[string]any{"stage_id": r.stage, "turn": r.binding.Attempt, "state": state, "steps": []string{},
-		"execution_policy": ports.ObserverOnly, "execution_deadline": nil})
+	if r.shutdown != nil && r.shutdown.Err() != nil && r.prep.Kind != ports.RunHostGit {
+		if err := r.requireRunning(ctx); err != nil {
+			return err
+		}
+	}
+	doc, err := r.stageDocument(string(state))
 	if err != nil {
 		return err
 	}
@@ -428,33 +468,26 @@ func (r *execution) drive(ctx context.Context) error {
 	}
 	r.dependency = receipt
 
-	if r.prep.Kind == ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion {
+	if r.prep.Kind == ports.RunRecheck && r.task.Spec.Contract.CommitOnCompletion &&
+		(r.task.HostGit == nil || r.task.HostGit.State != ports.EffectApplied) {
 		return invalid(ports.ErrNotResumable)
 	}
-	maxAttempts := max(1, r.task.Spec.Contract.MaxAttempts)
-	maxNoProgress := 2
+	track := &r.retry
+	track.MaxAttempts = max(1, r.task.Spec.Contract.MaxAttempts)
+	track.MaxExecutionFailures = track.MaxAttempts
+	track.MaxNoProgress = 2
 	if limit := r.task.Spec.Contract.MaxNoProgress; limit != nil {
-		maxNoProgress = *limit
+		track.MaxNoProgress = *limit
 	}
-	maxReviewRounds := 1
+	track.MaxReviewRounds = 10
 	if r.task.Reviewer != nil {
-		maxReviewRounds = max(1, r.task.Reviewer.MaxRounds)
+		track.MaxReviewRounds = max(1, r.task.Reviewer.MaxRounds)
 	}
+	track.progress()
 	var feedback string
 	var previous []ports.Finding
 	var reviewSessions map[string]string
-	var reviewRound, failedChecks, failedExec, failedTransport, streak int
-	var signature string
-	failure := func(phase, key string) bool {
-		current := phase + ":" + key
-		if current == signature {
-			streak++
-		} else {
-			streak = 0
-		}
-		signature = current
-		return maxNoProgress > 0 && streak >= maxNoProgress
-	}
+	var reviewRound, failedTransport int
 	verificationOnly := r.verificationOnly()
 	for attempt := ports.Attempt(1); ; attempt++ {
 		r.binding.Attempt = attempt
@@ -470,7 +503,7 @@ func (r *execution) drive(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if decision.retry && failedTransport+1 < maxAttempts {
+			if decision.retry && failedTransport+1 < track.MaxAttempts {
 				failedTransport++
 				if err := r.backoff(ctx, failedTransport, decision.retryAfter); err != nil {
 					return err
@@ -487,17 +520,24 @@ func (r *execution) drive(ctx context.Context) error {
 			case ports.WorkerBlocked:
 				return r.block(ctx, "WORKER_BLOCKED", r.text(w.NextStep, 2000))
 			case ports.WorkerFailed:
-				failedExec++
-				feedback = r.text(w.Summary+"\n"+w.NextStep, 6000)
-				if failure("worker", r.failureKey(ctx, feedback)) {
-					return r.block(ctx, "REPEATED_NO_PROGRESS", "Inspect the repeated worker failure.")
+				track.ExecutionFailures++
+				track.Category = "execution_failure"
+				summary, blocker := r.text(w.Summary, 4000), r.text(w.Blocker, 1000)
+				feedback = "Worker failed: " + summary + "\n" + blocker
+				track.failure("execution_failure", r.failureKey(ctx, blocker, strings.Join(strings.Fields(summary), " ")),
+					[]map[string]string{{"blocker": blocker, "summary": summary}})
+				if paused, err := r.repeatedPause(ctx, &feedback); paused {
+					return err
 				}
-				if failedExec >= maxAttempts {
+				if track.ExecutionFailures >= track.MaxExecutionFailures {
 					return r.block(ctx, "WORKER_FAILED", feedback)
+				}
+				if err := r.progress(ctx, "implement"); err != nil {
+					return err
 				}
 				continue
 			case ports.WorkerCompleted:
-				failedExec = 0
+				track.passed("execution_failure")
 				if w.Reported && r.task.Origin.Kind == contract.FeishuTaskOrigin {
 					r.finalSummary = strings.TrimSpace(r.text(w.Summary, 4096))
 				}
@@ -505,34 +545,72 @@ func (r *execution) drive(ctx context.Context) error {
 				return invalid(ports.ErrExecutionUnknown)
 			}
 		}
+		track.Category = "verify"
 		if err = r.progress(ctx, "verify"); err != nil {
 			return err
 		}
-		p, checks, err := r.check(ctx)
+		p, violations, err := r.checkProduct(ctx)
 		if err != nil {
-			return err
-		}
-		r.product = &p
-		if !checks.Passed {
-			failedChecks++
-			feedback = checkFeedback(checks)
-			if failure("checks", string(p.ID)+":"+feedback) {
-				return r.block(ctx, "REPEATED_NO_PROGRESS", "Inspect the repeated failed checks.")
+			if len(violations) == 0 || verificationOnly {
+				return err
 			}
-			if verificationOnly || failedChecks >= maxAttempts {
-				return r.block(ctx, "CHECKS_FAILED", feedback)
+			track.VerificationFailures++
+			track.Category = "verification_repair"
+			details, encodeErr := document(violations)
+			if encodeErr != nil {
+				return encodeErr
+			}
+			feedback = "Guardrail violations detected: " + string(details)
+			track.failure("guardrail", r.failureKey(ctx, string(details)), violations)
+			if paused, err := r.repeatedPause(ctx, &feedback); paused {
+				return err
+			}
+			if track.VerificationFailures >= track.MaxAttempts {
+				return r.block(ctx, ports.ErrGuardrailViolation, "Inspect the protected changes in the task diff.")
+			}
+			if err := r.progress(ctx, "verify"); err != nil {
+				return err
 			}
 			continue
 		}
-		failedChecks = 0
-		if strings.HasPrefix(signature, "checks:") {
-			signature, streak = "", 0
+		track.passed("guardrail")
+		p, checks, err := r.check(ctx, p)
+		if err != nil {
+			return err
 		}
+		if r.prep.Kind != ports.RunRecheck || checks.Passed {
+			r.product = &p
+		}
+		if !checks.Passed {
+			track.VerificationFailures++
+			track.Category = "verification_repair"
+			feedback = checkFeedback(checks)
+			if verificationOnly || track.VerificationFailures >= track.MaxAttempts {
+				return r.block(ctx, "CHECKS_FAILED", feedback)
+			}
+			failed := []string{}
+			for _, c := range checks.Receipts {
+				if c.State != "passed" {
+					failed = append(failed, c.Criterion)
+				}
+			}
+			track.failure("checks", string(p.ID)+":"+strings.Join(strings.Fields(feedback), " "), failed)
+			if paused, err := r.repeatedPause(ctx, &feedback); paused {
+				return err
+			}
+			if err := r.progress(ctx, "verify"); err != nil {
+				return err
+			}
+			continue
+		}
+		track.VerificationFailures = 0
+		track.passed("checks")
 		if cfg := r.task.Reviewer; cfg != nil {
 			if r.prep.ChecksOnly {
 				return r.finishChecksOnly(ctx, p)
 			}
 			reviewRound++
+			track.Category = "review_rework"
 			if err = r.progress(ctx, "review"); err != nil {
 				return err
 			}
@@ -544,6 +622,7 @@ func (r *execution) drive(ctx context.Context) error {
 			switch verdict.Verdict {
 			case "approve":
 			case "request_changes":
+				track.ReviewReworks++
 				previous = verdict.Findings
 				raw, err := document(verdict.Findings)
 				if err != nil {
@@ -553,11 +632,15 @@ func (r *execution) drive(ctx context.Context) error {
 					return r.block(ctx, "REVIEW_FEEDBACK_TOO_LARGE", "Inspect the retained review findings.")
 				}
 				feedback = "Reviewer requested changes:\n" + string(raw)
-				if failure("review", string(p.ID)+":"+feedback) {
-					return r.block(ctx, "REPEATED_NO_PROGRESS", "Inspect the repeated review blockers.")
+				track.reviewFailure(verdict.Findings)
+				if paused, err := r.repeatedPause(ctx, &feedback); paused {
+					return err
 				}
-				if verificationOnly || reviewRound >= maxReviewRounds {
+				if verificationOnly || reviewRound >= track.MaxReviewRounds {
 					return r.block(ctx, "REVIEW_CHANGES_REQUESTED", "Inspect the retained review findings.")
+				}
+				if err := r.progress(ctx, "review"); err != nil {
+					return err
 				}
 				continue
 			case "blocked":
@@ -566,6 +649,7 @@ func (r *execution) drive(ctx context.Context) error {
 				return invalid(ports.ErrInvalidEvidence)
 			}
 		}
+		track.progress()
 		if err = r.verifyProduct(ctx, p); err != nil {
 			return err
 		}
@@ -596,11 +680,18 @@ func (r *execution) text(s string, limit int) string {
 	return bounded(r.engine.Redact(s), limit)
 }
 
-func (r *execution) failureKey(ctx context.Context, feedback string) string {
+func (r *execution) failureKey(ctx context.Context, details ...string) string {
 	call, cancel := short(ctx)
 	defer cancel()
-	p, _ := r.engine.Products.Snapshot(call, r.wt)
-	return string(p.ID) + ":" + feedback
+	p, err := r.engine.Products.Snapshot(call, r.wt)
+	if err != nil || p.ID == "" {
+		return ""
+	}
+	key, err := contract.Digest(append([]string{string(p.ID)}, details...))
+	if err != nil {
+		return ""
+	}
+	return string(key)
 }
 
 func (r *execution) question(ctx context.Context, w ports.WorkerResult) error {

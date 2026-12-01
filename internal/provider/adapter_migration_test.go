@@ -1,0 +1,300 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+)
+
+// Inject the process at the sandbox boundary while exercising RunWorker's normal dispatch.
+type batchSandboxFixture struct {
+	ports.Sandbox
+	process  ports.ProcessResult
+	commands []ports.ExecRequest
+}
+
+func (s *batchSandboxFixture) Run(_ context.Context, _ ports.SandboxRequest, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+	s.commands = append(s.commands, cmd)
+	return s.process, nil
+}
+
+func batchAdapter(t *testing.T, kind ports.ProviderKind, stdout, stderr string, exit int) (Adapter, *batchSandboxFixture) {
+	t.Helper()
+	code := ok
+	if exit != 0 {
+		code = processError
+	}
+	s := &batchSandboxFixture{process: ports.ProcessResult{Stdout: []byte(stdout), Stderr: []byte(stderr), ExitCode: &exit, Code: code, Cleanup: ports.ProcessExited}}
+	return Adapter{Exec: recordedExec{}, Sandbox: s, Config: Config{Env: []string{"HOME=" + t.TempDir()}, Executables: map[ports.ProviderKind]string{kind: fixtureExecutable(t)}}}, s
+}
+
+func TestPiBatchLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, stdout, stderr string
+		exit                 int
+		want                 ports.WorkerStatus
+		blocker              ports.ErrorCode
+	}{
+		{"completed", string(syntheticFixture(t, "pi.jsonl")), "", 0, ports.WorkerCompleted, ""},
+		{"authentication", "", "not logged in", 1, ports.WorkerBlocked, authBlocked},
+		{"malformed", "not JSON", "", 0, ports.WorkerFailed, badProtocol},
+		{"missing_cli", "", "", 0, ports.WorkerBlocked, noExecutable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, s := batchAdapter(t, ports.ProviderPi, tc.stdout, tc.stderr, tc.exit)
+			if tc.name == "missing_cli" {
+				a.Config.Executables[ports.ProviderPi] = filepath.Join(t.TempDir(), "missing-pi")
+			}
+			req := workerRequest(t, ports.ProviderPi, ports.WorkerBatch)
+			result, err := a.RunWorker(t.Context(), req)
+			if err != nil || result.Status != tc.want || result.Blocker != string(tc.blocker) {
+				t.Fatalf("result = %+v, err = %v", result, err)
+			}
+			if tc.name == "missing_cli" {
+				if len(s.commands) != 0 {
+					t.Fatal("unavailable CLI was dispatched")
+				}
+				return
+			}
+			if len(s.commands) != 1 {
+				t.Fatalf("dispatch count = %d", len(s.commands))
+			}
+			cmd := s.commands[0]
+			if i := slices.Index(cmd.Argv, "--mode"); i < 0 || i+1 >= len(cmd.Argv) || cmd.Argv[i+1] != "json" {
+				t.Fatalf("missing JSON mode: %q", cmd.Argv)
+			}
+			if tc.want == ports.WorkerCompleted && result.Summary != "pi final" {
+				t.Fatalf("summary = %q", result.Summary)
+			}
+		})
+	}
+}
+
+func TestCursorAcceptedFinalEnvelopes(t *testing.T) {
+	assistant := func(value string) string {
+		return string(jsonData(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": value}}}}))
+	}
+	event := func(value any) string { return string(jsonData(map[string]any{"type": "result", "result": value})) }
+	fenced := "```json\n" + completed + "\n```"
+	for name, stream := range map[string]string{
+		"raw": completed, "multiline": strings.ReplaceAll(completed, ",", ",\n"), "fenced": fenced,
+		"terminal_string": event(completed), "terminal_object": event(json.RawMessage(completed)), "terminal_fence": event(fenced),
+		"progress_before_final":           `{"type":"system","subtype":"init"}` + "\n" + assistant("working") + "\n" + event(completed),
+		"narration_then_fenced_assistant": assistant("Working.") + "\n" + assistant(fenced) + "\n" + event("Working.\n\n"+fenced),
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _ := batchAdapter(t, ports.ProviderCursor, stream, "", 0)
+			result, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil || !result.Reported || result.Status != ports.WorkerCompleted || result.Summary != "structured terminal" {
+				t.Fatalf("result = %+v, err = %v", result, err)
+			}
+		})
+	}
+}
+
+func TestCursorCredentialSuppression(t *testing.T) {
+	const secret = "synthetic-cursor-secret-12345"
+	escaped := ""
+	for _, r := range secret {
+		escaped += fmt.Sprintf("\\u%04x", r)
+	}
+	payload := strings.Replace(completed, "structured terminal", secret, 1)
+	for _, tc := range []struct{ name, stdout, stderr string }{
+		{"stdout", payload, "diagnostic"}, {"stderr", completed, secret}, {"escaped", strings.Replace(payload, secret, escaped, 1), ""}, {"argv", completed, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, s := batchAdapter(t, ports.ProviderCursor, tc.stdout, tc.stderr, 0)
+			a.Config.Env = append(a.Config.Env, "CURSOR_API_KEY="+secret)
+			req := workerRequest(t, ports.ProviderCursor, ports.WorkerBatch)
+			if tc.name == "argv" {
+				model := secret
+				req.Agent.Model = &model
+				req.Dispatch.Worker.Model = &model
+			}
+			res, err := a.RunWorker(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "argv" {
+				if len(s.commands) != 0 || res.Status != ports.WorkerBlocked || res.Blocker != "SECRET_IN_ARGUMENTS" {
+					t.Fatalf("dispatches = %d, result = %+v", len(s.commands), res)
+				}
+				return
+			}
+			if len(s.commands) != 1 || res.Status != ports.WorkerFailed || res.Blocker != "SECRET_IN_WORKER_OUTPUT" || strings.Contains(fmt.Sprint(res), secret) {
+				t.Fatalf("incorrect handling for %s", tc.name)
+			}
+			for _, name := range []string{"stdout.jsonl", "stderr.log"} {
+				paths, err := filepath.Glob(filepath.Join(req.RuntimeDir, "worker-*", name))
+				if err != nil || len(paths) != 1 {
+					t.Fatalf("%s paths = %v, err = %v", name, paths, err)
+				}
+				data, err := os.ReadFile(paths[0])
+				if err != nil || string(data) != "[REDACTED]\n" {
+					t.Fatalf("%s was not fully suppressed", name)
+				}
+			}
+		})
+	}
+}
+
+func TestCursorFailureDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ diagnostic, blocker string }{
+		{"Not logged in", "AUTH_BLOCKED"},
+		{"authentication required", "AUTH_BLOCKED"},
+		{"Auth required", "AUTH_BLOCKED"},
+		{"quota exhausted", "PROVIDER_UNAVAILABLE"},
+		{"rate limit exceeded", "PROVIDER_UNAVAILABLE"},
+		{"Too many requests", "PROVIDER_UNAVAILABLE"},
+		{"sandbox-exec: sandbox_init: Operation not permitted", "UNSUPPORTED_CAPABILITY"},
+	} {
+		t.Run(tc.diagnostic, func(t *testing.T) {
+			for _, stream := range []struct {
+				stdout, stderr string
+				exit           int
+				want           ports.WorkerStatus
+				blocker        string
+			}{
+				{"", tc.diagnostic, 1, ports.WorkerBlocked, tc.blocker},
+				{tc.diagnostic, "", 1, ports.WorkerFailed, "PROCESS_ERROR"},
+				{string(jsonData(map[string]any{"type": "result", "is_error": true, "result": tc.diagnostic})), "", 0, ports.WorkerFailed, "PROCESS_ERROR"},
+			} {
+				a, _ := batchAdapter(t, ports.ProviderCursor, stream.stdout, stream.stderr, stream.exit)
+				r, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+				if err != nil || r.Status != stream.want || r.Blocker != stream.blocker {
+					t.Fatalf("stream %+v: result %+v, err %v", stream, r, err)
+				}
+			}
+		})
+	}
+	a, _ := batchAdapter(t, ports.ProviderCursor, strings.Replace(completed, "structured terminal", "fixed quota handling", 1), "", 0)
+	r, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+	if err != nil || r.Status != ports.WorkerCompleted {
+		t.Fatalf("ordinary result mention was classified as quota failure: %+v, %v", r, err)
+	}
+}
+
+func TestCursorRefusesInvalidAndNonzeroResults(t *testing.T) {
+	terminal := string(jsonData(map[string]any{"type": "result", "result": completed}))
+	assistant := string(jsonData(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": completed}}}}))
+	for name, stream := range map[string]string{
+		"empty": "", "plain": "done", "prefix": "prefix " + completed, "fence_trailer": "```json\n" + completed + "\n```\nextra",
+		"array": "[]", "extra_field": strings.Replace(completed, "{", `{"extra":true,`, 1),
+		"blank_summary": strings.Replace(completed, "structured terminal", " ", 1), "invalid_status": strings.Replace(completed, "completed", "failed", 1),
+		"number_in_string_field": strings.Replace(completed, `"next_step":""`, `"next_step":3`, 1),
+		"oversize_summary":       strings.Replace(completed, "structured terminal", strings.Repeat("a", 8193), 1),
+		"duplicate_key":          strings.Replace(completed, "{", `{"status":"blocked",`, 1), "nonfinite": strings.Replace(completed, `"structured terminal"`, "NaN", 1),
+		"assistant_only": assistant, "missing_terminal_result": assistant + "\n" + `{"type":"result","subtype":"success"}`,
+		"tool_only": string(jsonData(map[string]any{"type": "tool_result", "result": completed})),
+		"bad_final": terminal + "\n" + `{"type":"result","result":"bad final result"}`, "error_after_final": terminal + "\n" + `{"type":"error","message":"failed"}`,
+		"trailing_non_json": terminal + "\nnot json", "terminal_error": string(jsonData(map[string]any{"type": "result", "is_error": true, "result": completed})),
+		"nonzero": terminal,
+	} {
+		t.Run(name, func(t *testing.T) {
+			exit := 0
+			if name == "nonzero" {
+				exit = 7
+			}
+			a, _ := batchAdapter(t, ports.ProviderCursor, stream, "", exit)
+			r, err := a.RunWorker(t.Context(), workerRequest(t, ports.ProviderCursor, ports.WorkerBatch))
+			if err != nil || r.Status != ports.WorkerFailed {
+				t.Fatalf("unexpected result: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+func TestDSHVersionMismatch(t *testing.T) {
+	for name, versions := range map[string][2]string{"old_cli": {"0.2.1-rc.2", dshVersion}, "old_headless": {dshVersion, "0.2.1-rc.2"}} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DSHConfig{Executable: filepath.Join(t.TempDir(), "bin.js"), Node: fixtureExecutable(t)}
+			a := Adapter{Config: Config{Env: []string{}}}
+			a.Exec = recordedExec{run: func(_ context.Context, cmd ports.ExecRequest, _ ports.ExecHooks) (ports.ProcessResult, error) {
+				out := versions[0]
+				if slices.Contains(cmd.Argv, "-e") {
+					out = string(jsonData(map[string]any{"node": "24.9.0", "packages": []any{map[string]string{"version": versions[1], "file": "/unused"}, map[string]string{"version": dshVersion, "file": "/unused"}}}))
+				}
+				exit := 0
+				return ports.ProcessResult{Code: ok, ExitCode: &exit, Cleanup: ports.ProcessExited, Stdout: []byte(out)}, nil
+			}}
+			var facts ports.DSHCapabilityFacts
+			fingerprint, err := a.dshFingerprint(t.Context(), cfg, workerRequest(t, ports.ProviderDSH, ports.WorkerBatch), &facts)
+			if err == nil || fingerprint != "" || facts.Version == nil || *facts.Version != versions[0] || facts.HeadlessVersion == nil || *facts.HeadlessVersion != versions[1] {
+				t.Fatalf("fingerprint %q, facts %+v, err %v", fingerprint, facts, err)
+			}
+		})
+	}
+}
+
+func TestDSHProviderEnvironmentDropsCredentialAliases(t *testing.T) {
+	env := []string{"ATO_DSH_PROVIDER_TEST_KEY=synthetic-secret", "ALIAS=synthetic-secret", "KEEP=value"}
+	if got := Environment(env, nil, nil); !slices.Equal(got, []string{"KEEP=value"}) {
+		t.Fatalf("unexpected retained environment: %q", got)
+	}
+}
+
+func TestWorkerOutputRedactionPreservesBinaryData(t *testing.T) {
+	const secret = "synthetic-worker-secret"
+	// Simulate bytes outside UTF-8, an embedded NUL, and distinct line endings on each stream.
+	req := workerRequest(t, ports.ProviderPi, ports.WorkerBatch)
+	a, _ := batchAdapter(t, ports.ProviderPi, "\xff"+secret+"\x00\r\n", "\xfe"+secret+"\r", 0)
+	a.Config.Env = append(a.Config.Env, "ATO_TEST_API_KEY="+secret)
+	if _, err := a.RunWorker(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"stdout.jsonl": "\xff[redacted]\x00\r\n", "stderr.log": "\xfe[redacted]\r"} {
+		files, err := filepath.Glob(filepath.Join(req.RuntimeDir, "worker-*", name))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("expected one file %s, got %v: %v", name, files, err)
+		}
+		got, err := os.ReadFile(files[0])
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: unexpected redacted bytes %q, err %v", name, got, err)
+		}
+	}
+}
+
+func TestPiEmbeddedPathGuard(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is required to execute the embedded Pi extension")
+	}
+	dir := t.TempDir()
+	guard, err := asset(dir, "pi-path-guard.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, ".ato", ".codex", "repo")
+	if err = os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, "source.go"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const check = `
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+const [guard, root] = process.argv.slice(1);
+const {allowed} = await import(pathToFileURL(guard));
+for (const name of ['source.go',path.join(root,'source.go')]) assert.ok(allowed(root,name,'read',true),name);
+assert.equal(allowed(root,'source.go','write',true),false);
+for (const name of ['.git/config','../outside','nested/.Claude','nested/.GEMINI','nested/.Mcp.Json','nested/.ENV.Production','nested/.EnvRc']) {
+  assert.equal(allowed(root,path.resolve(root,name),'read',false),false,name);
+  assert.equal(allowed(root,name,'write',false),false,name);
+}`
+	cmd := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", check, guard, root)
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("embedded guard: %v\n%s", err, output)
+	}
+}

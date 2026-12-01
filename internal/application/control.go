@@ -144,9 +144,13 @@ func (a *Local) Answer(ctx context.Context, c ports.Caller, req ports.AnswerRequ
 func answered(t ports.TaskBinding, q ports.Question) (ports.ControlReceipt, error) {
 	detail := map[string]any{"task_id": t.ID, "request_id": q.ID, "state": q.State}
 	if q.Decision != nil {
-		detail["decision"] = q.Decision
+		raw, err := json.Marshal(q.Decision)
+		if err != nil {
+			return ports.ControlReceipt{}, err
+		}
+		detail["decision"] = ports.JSONDocument(raw)
 	}
-	doc, err := json.Marshal(detail)
+	doc, err := contract.Encode(detail)
 	return receiptFor(t, q.RunID, ports.EffectApplied, doc), err
 }
 
@@ -208,6 +212,9 @@ func (a *Local) InputAdd(ctx context.Context, c ports.Caller, req ports.InputAdd
 	// before advancing the revision. Retrying this transaction cannot append
 	// another record for the same request.
 	preflight := func(context.Context) error {
+		if t.Summary.State == "completed" {
+			return api(ports.ErrInputTaskCompleted)
+		}
 		if a.RejectMaterial == nil {
 			return api(ports.ErrUnsupportedCapability)
 		}
@@ -341,7 +348,7 @@ func (a *Local) ConfigureTaskReviewer(ctx context.Context, t ports.TaskRecord, r
 	if err = a.Control.SetReviewer(ctx, t, *cfg); err != nil {
 		return out, err
 	}
-	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest})
+	doc, err := contract.Encode(map[string]any{"reviewer_sha256": cfg.Digest, "reviewer": cfg.Document})
 	return receiptFor(t.Summary.Task, nil, ports.EffectApplied, doc), err
 }
 
@@ -410,8 +417,8 @@ func replaceReviewer(cfg *ports.ReviewerConfig, req ports.ReviewerRequest) (*por
 
 func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRequest) (ports.ControlReceipt, error) {
 	call, cancel := rpc(ctx)
-	defer cancel()
 	t, other, err := a.selectTask(call, c, ports.OpCleanup, targetOf(req.TaskID))
+	cancel()
 	if err != nil {
 		return ports.ControlReceipt{}, err
 	}
@@ -421,7 +428,8 @@ func (a *Local) Cleanup(ctx context.Context, c ports.Caller, req ports.CleanupRe
 	if !req.Confirm {
 		return ports.ControlReceipt{}, api(ports.ErrUsage)
 	}
-	return a.removeTaskWorktree(call, t, false)
+	// Local Git work runs under the durable removal intent and the caller's context.
+	return a.removeTaskWorktree(ctx, t, false)
 }
 
 // RemoveTaskWorktree keeps the caller's distributed command unresolved when

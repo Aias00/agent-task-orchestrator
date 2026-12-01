@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -64,6 +65,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		fs.BoolVar(&aggregate, "aggregate", false, "read authorized action items across tasks")
 	}
 	op := ports.Operation(strings.ReplaceAll(action, "-", "_"))
+	var overview bool
+	if op == ports.OpStatus {
+		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+	}
 	if action != "project-migrate" && action != "serve" && action != "mcp" && action != "init" && action != "migrate" && action != "configure" && action != "scheduler" && action != "rollback-check" {
 		if _, ok := catalog.LocalOperations[op]; !ok {
 			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
@@ -78,6 +83,10 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		name := name
 		fs.Func(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v; return nil })
 	}
+	if op == ports.OpStatus {
+		fs.Func("command-cursor", "", func(v string) error { args["command_cursor"] = v; return nil })
+		fs.Func("command-limit", "", func(v string) error { args["command_limit"] = v; return nil })
+	}
 	for _, name := range []string{"check_history", "stat", "checks_only", "details"} {
 		name := name
 		fs.BoolFunc(strings.ReplaceAll(name, "_", "-"), "", func(v string) error { args[name] = v == "true"; return nil })
@@ -86,6 +95,11 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		*parentNotices && action != "scheduler" ||
 		action != "rollback-check" && *targetSchema != 0 || action == "rollback-check" && (!*confirm || *targetSchema == 0) {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if action == "serve" {
+		if err := validateServeUnixFlags(fs); err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
 	}
 	if op == ports.OpCleanup {
 		args["confirm"] = *confirm
@@ -165,7 +179,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
 		h := (&http.Service{
 			Gateway: gw, Config: cfg.Auth, Ops: catalog.ServerOperations(ports.ClusterAuthority, gw.Backend.Automation),
-			MCPPath: "/mcp", BasePath: *basePath, Role: "cluster",
+			MCPPath: "/mcp", Cluster: true, BasePath: *basePath, Role: "cluster",
 		}).NewHandler()
 		return serveRole(ctx, opts, netJoin(*address, *port), *uds, *cert, *key, h)
 	case "mcp":
@@ -173,7 +187,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 			return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
 		}
 		defer startProjectDispatch(ctx, opts, gw.Backend.Projects)()
-		if err = mcpbridge.RunStdio(ctx, gw, principal); err != nil && ctx.Err() == nil {
+		if err = mcpbridge.RunStdio(ctx, gw, principal, true); err != nil && ctx.Err() == nil {
 			return envelope.ExitCode(ports.ErrInternal)
 		}
 		return 0
@@ -238,7 +252,7 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	ctx, attempt := ingress.Start(ctx, gw.Backend.Ingress, caller, ingress.CLI, op)
 	finish := func(res envelope.Result) int {
-		return emit(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res))
+		return emitTaskStatus(opts, ingress.Finish(ctx, gw.Backend.Ingress, attempt, res), overview)
 	}
 	if _, enabled := catalog.WorkbenchFields[op]; enabled {
 		args, err = workbenchJSON(*jsonArgs)
@@ -265,5 +279,15 @@ func runCluster(ctx context.Context, opts Options, argv []string) int {
 	}
 	service.Origin = host.SubmissionOrigin
 	gw.Backend.Commands = service
+	if overview {
+		args["overview"] = true
+	}
+	if op == ports.OpTrace || op == ports.OpEvidence && args["section"] == "trace" {
+		for _, key := range []string{"cursor", "limit"} {
+			if value, ok := args[key].(string); ok {
+				args[key] = json.Number(value)
+			}
+		}
+	}
 	return finish(gw.Call(ctx, caller, op, args))
 }

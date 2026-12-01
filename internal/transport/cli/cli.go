@@ -92,13 +92,14 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.SetOutput(opts.Err)
 	var repo, taskID, childID, requestID, questionID, answer, commit, product, inputDigest, run, recoverToken, recoverDigest, listCursor string
 	var text, consumer, receipt, parentID, occurrence, evidence string
-	var timeout int64
+	var timeout *int64
 	var generation int64
-	var foreground, checkHistory, details bool
+	var foreground, checkHistory, details, overview bool
 	var aggregate, inboxCursorSet bool
 	var cursor, limit int64
 	fs.StringVar(&repo, "repo", "", "")
 	fs.StringVar(&taskID, "task-id", "", "")
+	fs.StringVar(&questionID, "question-id", "", "")
 	if len(argv) > 1 && !strings.HasPrefix(argv[1], "-") && argv[0] != "run" && argv[0] != "list" {
 		if argv[0] == "answer" && contract.ValidID(argv[1], "request") {
 			questionID = argv[1]
@@ -109,15 +110,27 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	fs.StringVar(&childID, "child-task-id", "", "")
 	fs.StringVar(&requestID, "request-id", "", "")
-	fs.StringVar(&questionID, "question-id", "", "")
 	fs.StringVar(&answer, "answer", "", "")
 	fs.StringVar(&occurrence, "occurrence-id", "", "")
-	fs.StringVar(&evidence, "evidence", "", "")
+	if argv[0] == "accept" {
+		fs.StringVar(&evidence, "evidence", "", "read acceptance evidence from a regular file")
+	}
 	fs.StringVar(&text, "text", "", "")
 	fs.StringVar(&consumer, "consumer", "", "")
 	fs.StringVar(&receipt, "receipt-id", "", "")
 	fs.StringVar(&parentID, "parent-task-id", "", "")
-	fs.Int64Var(&timeout, "timeout-seconds", -1, "")
+	if argv[0] == "resume" {
+		fs.Func("timeout-seconds", "", func(value string) error {
+			if timeout != nil || value == "" || strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' }) {
+				return fmt.Errorf("expected one nonnegative decimal timeout")
+			}
+			seconds, err := strconv.ParseInt(value, 10, 64)
+			if err == nil {
+				timeout = &seconds
+			}
+			return err
+		})
+	}
 	fs.StringVar(&commit, "commit", "", "")
 	fs.StringVar(&product, "product-id", "", "")
 	fs.StringVar(&inputDigest, "input-sha256", "", "")
@@ -128,6 +141,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	fs.BoolVar(&foreground, "foreground", false, "")
 	fs.BoolVar(&checkHistory, "check-history", false, "")
 	fs.BoolVar(&details, "details", false, "show questions and input receipts")
+	if argv[0] == "status" {
+		fs.BoolVar(&overview, "overview", false, "Show a compact parent task table")
+	}
 	if argv[0] == "list" {
 		fs.StringVar(&listCursor, "cursor", "", "")
 	} else if argv[0] == "inbox" {
@@ -187,13 +203,30 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	if commit != "" {
 		args["commit"] = commit
 	}
-	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest, "occurrence_id": occurrence, "evidence": evidence} {
+	if evidence != "" {
+		const maxEvidence = 8192
+		info, err := os.Stat(evidence)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxEvidence {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		file, err := os.Open(evidence)
+		if err != nil {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		defer file.Close()
+		note, err := io.ReadAll(io.LimitReader(file, maxEvidence+1))
+		if err != nil || len(note) > maxEvidence {
+			return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+		}
+		args["evidence"] = string(note)
+	}
+	for key, value := range map[string]string{"text": text, "consumer": consumer, "receipt_id": receipt, "parent_task_id": parentID, "product_id": product, "input_sha256": inputDigest, "run_id": run, "recovery_token": recoverToken, "evidence_sha256": recoverDigest, "occurrence_id": occurrence} {
 		if value != "" {
 			args[key] = value
 		}
 	}
-	if timeout != -1 {
-		args["timeout_seconds"] = timeout
+	if timeout != nil {
+		args["timeout_seconds"] = *timeout
 	}
 	if generation >= 0 {
 		args["generation"] = generation
@@ -206,6 +239,9 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	if checkHistory {
 		args["check_history"] = true
+	}
+	if overview {
+		args["overview"] = true
 	}
 	if cursor != 0 {
 		args["cursor"] = cursor
@@ -231,7 +267,7 @@ func runTaskCommand(ctx context.Context, opts Options, argv []string) int {
 	}
 	caller := auth.LocalCaller()
 	res := opts.Gateway.Call(ctx, caller, op, args)
-	return emit(opts, res)
+	return emitTaskStatus(opts, res, overview)
 }
 
 func mapCommand(name string) ports.Operation {
@@ -420,19 +456,30 @@ func httpBasePathFlag(fs *flag.FlagSet) *string {
 func runServe(ctx context.Context, opts Options, argv []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
-	var host, port, uds, configPath, automationPath string
-	fs.StringVar(&host, "host", "127.0.0.1", "")
+	var address, port, uds, configPath, automationPath string
+	fs.StringVar(&address, "host", "127.0.0.1", "")
 	fs.StringVar(&port, "port", "8787", "")
 	fs.StringVar(&uds, "uds", "", "")
 	fs.StringVar(&configPath, "config", "", "")
 	fs.StringVar(&automationPath, "automation-config", "", "")
 	basePath := httpBasePathFlag(fs)
-	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
+	}
+	if err := validateServeUnixFlags(fs); err != nil {
+		return emit(opts, envelope.FromError(err))
 	}
 	cfg, err := LoadServerConfig(ctx, configPath)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
+	}
+	if opts.Host == nil {
+		services, err := host.Bootstrap(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer services.Close()
+		opts.Host, opts.Gateway = services, services.Gateway
 	}
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -458,10 +505,11 @@ func runServe(ctx context.Context, opts Options, argv []string) int {
 	handler := svc.NewHandler()
 	stopProjects := startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)
 	defer stopProjects()
-	return serveRole(ctx, opts, netJoin(host, port), uds, "", "", handler)
+	return serveRole(ctx, opts, netJoin(address, port), uds, "", "", handler)
 }
 
 func runMCP(ctx context.Context, opts Options, argv []string) int {
+	opts.MCPMode = true
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(opts.Err)
 	var configPath, automationPath string
@@ -469,15 +517,24 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	fs.StringVar(&configPath, "config", "", "")
 	fs.StringVar(&automationPath, "automation-config", "", "")
 	fs.BoolVar(&stdio, "stdio", false, "")
-	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || opts.Host == nil {
+	if err := fs.Parse(argv); err != nil || fs.NArg() != 0 || !stdio || configPath == "" {
 		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
 	}
-	if !stdio {
-		return emit(opts, envelope.Fail(ports.ErrUsage, "", nil))
-	}
-	cfg, err := LoadServerConfig(ctx, configPath)
+	cfg, err := LoadStdioServerConfig(ctx, configPath)
 	if err != nil {
 		return emit(opts, envelope.FromError(err))
+	}
+	principal, ok := cfg.Principals[cfg.StdioPrincipal]
+	if !ok {
+		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
+	}
+	if opts.Host == nil {
+		services, err := host.Bootstrap(ctx)
+		if err != nil {
+			return emit(opts, envelope.FromError(err))
+		}
+		defer services.Close()
+		opts.Host, opts.Gateway = services, services.Gateway
 	}
 	if err := opts.Host.ConfigureLocal(cfg); err != nil {
 		return emit(opts, envelope.FromError(err))
@@ -492,12 +549,8 @@ func runMCP(ctx context.Context, opts Options, argv []string) int {
 	if err := openProjectResourceListener(ctx, opts); err != nil {
 		return emit(opts, envelope.FromError(err))
 	}
-	principal, ok := cfg.Principals[cfg.StdioPrincipal]
-	if !ok {
-		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
-	}
 	defer startProjectDispatch(ctx, opts, opts.Gateway.Backend.Projects)()
-	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal); err != nil && err != context.Canceled {
+	if err := mcpbridge.RunStdio(ctx, opts.Gateway, principal, false); err != nil && err != context.Canceled {
 		return envelope.ExitCode(ports.ErrInternal)
 	}
 	return 0

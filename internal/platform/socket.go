@@ -19,16 +19,45 @@ import (
 // ListenUnix preserves the pathname lease and stale-socket signature used by
 // the local HTTP listener. It holds the lock until Close removes its own inode.
 func ListenUnix(ctx context.Context, path string) (net.Listener, error) {
+	return listenUnix(ctx, path, 0660)
+}
+
+// ListenUnixOwnerOnly takes a pathname lease for the CLI's owner-only socket.
+func ListenUnixOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
+	return listenUnix(ctx, path, 0600)
+}
+
+// ListenUnixService shares the socket with the configured parent directory's
+// group when the directory grants group search permission.
+func ListenUnixService(ctx context.Context, path string) (net.Listener, error) {
+	return listenUnix(ctx, path, 0)
+}
+
+// ValidateUnixSocketPath checks the filesystem address before service bootstrap.
+func ValidateUnixSocketPath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || len(path) > 103 || strings.ContainsFunc(path, func(r rune) bool { return r < 32 || r == 127 }) {
+		return &ports.APIError{Code: ports.ErrUsage, Message: "use an absolute normalized Unix socket path of at most 103 bytes"}
+	}
+	return nil
+}
+
+func listenUnix(ctx context.Context, path string, mode uint32) (net.Listener, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || len(path) > 103 || strings.ContainsFunc(path, func(r rune) bool { return r < 32 || r == 127 }) {
-		return nil, &ports.APIError{Code: ports.ErrUsage, Message: "use an absolute normalized Unix socket path of at most 103 bytes"}
+	if err := ValidateUnixSocketPath(path); err != nil {
+		return nil, err
 	}
 	parent, name := filepath.Dir(path), filepath.Base(path)
 	dir, dirStat, err := socketDir(parent)
 	if err != nil {
 		return nil, socketError(err)
+	}
+	if mode == 0 {
+		mode = 0600
+		if dirStat.Mode&0010 != 0 {
+			mode = 0660
+		}
 	}
 	owned := false
 	defer func() {
@@ -113,10 +142,10 @@ func ListenUnix(ctx context.Context, path string) (net.Listener, error) {
 	if !sameSocketDir(parent, dirStat) {
 		return nil, socketError(unix.EBUSY)
 	}
-	if dirStat.Mode&0010 != 0 && bound.Gid != dirStat.Gid {
+	if mode&0060 != 0 && dirStat.Mode&0010 != 0 && bound.Gid != dirStat.Gid {
 		return nil, socketError(unix.EPERM)
 	}
-	if err = unix.Fchmodat(dir, name, 0660, 0); err != nil {
+	if err = unix.Fchmodat(dir, name, mode, 0); err != nil {
 		return nil, socketError(err)
 	}
 	if err = unix.Fstatat(dir, name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil || !sameSocketInode(entry, bound) {

@@ -124,15 +124,20 @@ func rejectNonFinite(v any) error {
 
 // Arguments validates and normalizes arguments for an operation.
 func Arguments(op ports.Operation, args map[string]any) (map[string]any, error) {
-	return arguments(op, args, false)
+	return arguments(op, args, false, false)
+}
+
+// ClusterArguments also accepts cluster command pagination.
+func ClusterArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
+	return arguments(op, args, false, true)
 }
 
 // LocalCLIArguments accepts the trusted local CLI's repository paths and unscoped inbox.
 func LocalCLIArguments(op ports.Operation, args map[string]any) (map[string]any, error) {
-	return arguments(op, args, true)
+	return arguments(op, args, true, false)
 }
 
-func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[string]any, error) {
+func arguments(op ports.Operation, args map[string]any, localCLI, cluster bool) (map[string]any, error) {
 	if _, ok := catalog.LocalOperations[op]; !ok {
 		return nil, &ports.APIError{Code: ports.ErrNotFound, Message: "The requested record is unavailable."}
 	}
@@ -242,6 +247,21 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 				return nil, err
 			}
 		}
+		if cluster {
+			for key, bounds := range map[string][2]int64{"command_cursor": {0, math.MaxInt64}, "command_limit": {1, 100}} {
+				if _, exists := out[key]; exists {
+					if _, err := requireIntRange(out, key, bounds[0], bounds[1]); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		if _, present := out["overview"]; present {
+			optionalBool(out, "overview")
+			if _, valid := out["overview"]; !valid {
+				return nil, usage()
+			}
+		}
 	case ports.OpDiff, ports.OpTrace, ports.OpReviews, ports.OpInbox, ports.OpEvidence:
 		_, hasTask := out["task_id"]
 		_, hasChild := out["child_task_id"]
@@ -263,12 +283,31 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 				return nil, err
 			}
 		}
-		if op == ports.OpReviews {
-			optionalIntRange(out, "group_id", 1, math.MaxInt64)
-			optionalIntRange(out, "review_id", 1, math.MaxInt64)
-			optionalMember(out, "member_id")
-			optionalIntRange(out, "cursor", 0, math.MaxInt64)
-			optionalIntRange(out, "limit", 1, 20)
+		if op == ports.OpReviews || op == ports.OpEvidence {
+			for key, bounds := range map[string][2]int64{
+				"group_id": {1, math.MaxInt64}, "review_id": {1, math.MaxInt64},
+				"cursor": {0, math.MaxInt64}, "limit": {1, 20},
+			} {
+				if _, exists := out[key]; exists {
+					if _, err := requireIntRange(out, key, bounds[0], bounds[1]); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if value, exists := out["member_id"]; exists {
+				if member, ok := value.(string); !ok || !memberID.MatchString(member) {
+					return nil, usage()
+				}
+			}
+			if value, exists := out["section"]; op == ports.OpReviews && exists {
+				if _, ok := value.(string); !ok {
+					return nil, usage()
+				}
+			}
+		}
+		if op == ports.OpEvidence {
+			optionalBool(out, "stat")
+			optionalBool(out, "check_history")
 		}
 		if op == ports.OpInbox {
 			for key, bounds := range map[string][2]int64{"cursor": {0, math.MaxInt64}, "limit": {1, 100}} {
@@ -288,7 +327,9 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 		optionalTask(out, "child_task_id")
 		if op == ports.OpResume {
-			optionalLegacyTimeout(out, "timeout_seconds")
+			if err := optionalLegacyTimeout(out, "timeout_seconds", localCLI); err != nil {
+				return nil, err
+			}
 		}
 	case ports.OpRecover:
 		if _, err := requireTask(out, "task_id"); err != nil {
@@ -354,8 +395,12 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		}
 		optionalTask(out, "child_task_id")
 	case ports.OpAnswer:
-		if _, err := requireTask(out, "task_id"); err != nil {
-			return nil, err
+		_, hasTask := out["task_id"]
+		_, hasChild := out["child_task_id"]
+		if hasTask || hasChild || !localCLI {
+			if _, err := requireTask(out, "task_id"); err != nil {
+				return nil, err
+			}
 		}
 		if _, err := requireRequest(out, "question_id"); err != nil {
 			return nil, err
@@ -375,18 +420,19 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 			return nil, err
 		}
 		optionalTask(out, "child_task_id")
-		if note, exists := out["evidence"]; exists {
-			if text, ok := note.(string); !ok || len(text) > 8192 || strings.ContainsRune(text, 0) {
-				return nil, usage()
-			}
-		}
 		_, productPresent := out["product_id"]
 		_, runPresent := out["run_id"]
 		_, genPresent := out["generation"]
 		_, inputPresent := out["input_sha256"]
 		if note, present := out["evidence"]; present {
 			text, ok := note.(string)
-			if !ok || len(text) > 8192 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+			if !ok || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
+				return nil, usage()
+			}
+			if len(text) > 8192 {
+				if productPresent {
+					return nil, &ports.APIError{Code: ports.ErrInvalidEvidence}
+				}
 				return nil, usage()
 			}
 		}
@@ -437,7 +483,7 @@ func arguments(op ports.Operation, args map[string]any, localCLI bool) (map[stri
 		return nil, usage()
 	}
 	for k := range out {
-		if !knownField(op, k, localCLI) {
+		if !knownField(op, k, localCLI, cluster) {
 			return nil, usage()
 		}
 	}
@@ -503,7 +549,7 @@ func validDecisionOccurrence(v any) bool {
 	return ok && task.ValidOccurrence(id)
 }
 
-func knownField(op ports.Operation, field string, localCLI bool) bool {
+func knownField(op ports.Operation, field string, localCLI, cluster bool) bool {
 	if op == ports.OpDecisionReceipt {
 		return field == "task_id" || field == "child_task_id" || field == "occurrence_id"
 	}
@@ -518,14 +564,18 @@ func knownField(op ports.Operation, field string, localCLI bool) bool {
 		"task_id": true, "child_task_id": true, "request_id": true, "repo": true, "spec": true,
 		"parent_task_id": true, "cursor": true, "limit": true, "check_history": true, "stat": true,
 		"mode": true, "question_id": true, "answer": true, "consumer": true, "receipt_id": true,
-		"run_id": true, "recovery_token": true, "evidence_sha256": true, "text": true, "materials": true,
+		"run_id": true, "recovery_token": true, "evidence_sha256": true, "text": true, "materials": true, "source_ref": op == ports.OpInputAdd,
 		"commit": true, "evidence": true, "product_id": true, "generation": true, "input_sha256": true,
 		"group_id": true, "review_id": true, "member_id": true, "section": true, "review_section": true,
 		"artifact_id": true, "timeout_seconds": true, "offset": true, "node": op == ports.OpValidate || op == ports.OpSubmit,
 		"details":          op == ports.OpTaskSurface,
 		"expected_binding": op == ports.OpResume,
-		"foreground":       op == ports.OpSubmit || op == ports.OpResume,
+		"foreground":       localCLI && (op == ports.OpSubmit || op == ports.OpResume),
 		"local_repo_path":  localCLI && op == ports.OpList,
+		"overview":         op == ports.OpStatus,
+		"command_cursor":   cluster && op == ports.OpStatus,
+		"command_limit":    cluster && op == ports.OpStatus,
+		"result_key":       op == ports.OpStatus,
 	}
 	return common[field]
 }
@@ -652,16 +702,6 @@ func requireCommit(m map[string]any, k string) (string, error) {
 	return s, nil
 }
 
-func optionalMember(m map[string]any, k string) {
-	if v, ok := m[k]; ok {
-		if s, ok := v.(string); ok && memberID.MatchString(s) {
-			m[k] = s
-			return
-		}
-		delete(m, k)
-	}
-}
-
 func optionalBool(m map[string]any, k string) {
 	if v, ok := m[k]; ok {
 		switch t := v.(type) {
@@ -702,13 +742,43 @@ func optionalIntRange(m map[string]any, k string, min, max int64) {
 	}
 }
 
-func optionalLegacyTimeout(m map[string]any, k string) {
+func optionalLegacyTimeout(m map[string]any, k string, localCLI bool) error {
 	if v, ok := m[k]; ok {
-		if n, err := asInt(v); err == nil && n >= 0 {
-			m[k] = n
-			return
+		switch n := v.(type) {
+		case int64:
+			if n >= 0 {
+				return nil
+			}
+		case int:
+			if n >= 0 {
+				m[k] = int64(n)
+				return nil
+			}
+		case json.Number:
+			if sec, err := n.Int64(); err == nil && sec >= 0 {
+				m[k] = sec
+				return nil
+			}
+		case string:
+			if localCLI && n != "" && !strings.ContainsFunc(n, func(r rune) bool { return r < '0' || r > '9' }) {
+				if sec, err := strconv.ParseInt(n, 10, 64); err == nil {
+					m[k] = sec
+					return nil
+				}
+			}
 		}
-		delete(m, k)
+		return usage()
+	}
+	return nil
+}
+
+func requireJSONIntRange(args map[string]any, key string, low, high int64) error {
+	switch args[key].(type) {
+	case int, int64, json.Number:
+		_, err := requireIntRange(args, key, low, high)
+		return err
+	default:
+		return usage()
 	}
 }
 

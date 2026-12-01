@@ -1,0 +1,107 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/transport/envelope"
+)
+
+func emitTaskStatus(opts Options, res envelope.Result, overview bool) int {
+	if !overview || !res.OK {
+		return emit(opts, res)
+	}
+	var view presentation.ParentOverview
+	if err := json.Unmarshal(res.Data, &view); err != nil {
+		return emit(opts, envelope.Fail(ports.ErrInternal, "", nil))
+	}
+	out := opts.Out
+	if opts.MCPMode {
+		out = opts.Err
+	}
+	if err := writeParentOverview(out, view); err != nil {
+		return envelope.ExitCode(ports.ErrInternal)
+	}
+	return 0
+}
+
+func writeParentOverview(out io.Writer, view presentation.ParentOverview) error {
+	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	parent := "Parent " + string(view.TaskID) + "  " + view.Status
+	if view.StopRequested {
+		parent += "  STOP requested"
+	}
+	if view.Reason != "" {
+		parent += "  " + view.Reason
+	}
+	fmt.Fprintln(table, parent)
+	var counts []string
+	for _, category := range []string{"running", "blocked", "waiting_dependencies", "waiting_human", "queued", "transitioning", "completed", "stopped", "unknown"} {
+		if n := view.Counts[category]; n > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", n, overviewLabel(category)))
+		}
+	}
+	fmt.Fprintf(table, "Children (%d)  %s\n\n", view.ChildCount, strings.Join(counts, ", "))
+	fmt.Fprintln(table, "CHILD / ID\tSTATUS\tREASON\tNEXT / OWNER\tWAITING FOR")
+	for _, row := range view.Children {
+		writeOverviewMember(table, row.ChildKey, row)
+	}
+	if view.FinalAcceptance != nil {
+		writeOverviewMember(table, "Final verifier", *view.FinalAcceptance)
+	} else {
+		fmt.Fprintln(table, "Final verifier\tunknown")
+	}
+	return table.Flush()
+}
+
+func writeOverviewMember(table io.Writer, name string, row presentation.MemberOverview) {
+	status := row.Status
+	if row.Category == "waiting_dependencies" {
+		status += " (dependencies)"
+	}
+	if row.Category == "unknown" && status != "unknown" {
+		status += " (unknown)"
+	}
+	var waiting []string
+	for _, dep := range row.WaitingFor {
+		waiting = append(waiting, overviewCell(dep.ChildKey, string(dep.TaskID)))
+	}
+	var actions []string
+	for _, action := range row.NextActions {
+		actions = append(actions, strings.ReplaceAll(action.Operation, "_", " "))
+	}
+	next := overviewCell(strings.Join(actions, ", "), row.NextStep)
+	if row.Responsible != "" {
+		next += " / " + strings.ReplaceAll(row.Responsible, "_", " ")
+	}
+	fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", overviewCell(name, string(row.TaskID)), status,
+		overviewCell(row.Reason), next, overviewCell(strings.Join(waiting, ", ")))
+	if name != "" && row.TaskID != "" {
+		fmt.Fprintf(table, "  %s\n", row.TaskID)
+	}
+}
+
+func overviewLabel(category string) string {
+	switch category {
+	case "waiting_dependencies":
+		return "waiting on deps"
+	case "waiting_human":
+		return "waiting on human"
+	default:
+		return category
+	}
+}
+
+func overviewCell(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return "-"
+}

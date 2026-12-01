@@ -142,12 +142,7 @@ func TestAutomationServeWebhooksUnix(t *testing.T) {
 		}}
 	}`), 0600))
 
-	// Use a short, canonical base so the socket fits even when TMPDIR is long.
-	base, err := filepath.EvalSymlinks("/tmp")
-	must(err)
-	dir, err := os.MkdirTemp(base, "ato-wh-") // MkdirTemp creates the directory with mode 0700.
-	must(err)
-	t.Cleanup(func() { must(os.RemoveAll(dir)) })
+	dir := serviceUnixDir(t)
 	sock := filepath.Join(dir, "webhook.sock")
 	ctx, cancel := context.WithCancel(t.Context())
 	var out, stderr bytes.Buffer

@@ -29,22 +29,33 @@ func normalizeTimeline(op ports.Operation, args map[string]any) error {
 		return nil
 	}
 	if !version && !run && !event && !page && !source && op == ports.OpEvidence && args["section"] != "trace" {
-		optionalIntRange(args, "cursor", 0, math.MaxInt64)
-		optionalIntRange(args, "limit", 1, contract.TracePageLimit)
 		return nil
 	}
 	if op == ports.OpEvidence && args["section"] != "trace" ||
 		page && cursor || event && (cursor || limit || page) || source && !event {
 		return usage()
 	}
-	for key, bounds := range map[string][2]int64{
-		"trace_version": {1, 1}, "event_id": {1, math.MaxInt64},
-		"cursor": {0, math.MaxInt64}, "limit": {1, contract.TracePageLimit},
-	} {
-		if _, exists := args[key]; exists {
-			if _, err := requireIntRange(args, key, bounds[0], bounds[1]); err != nil {
+	for key := range args {
+		switch key {
+		case "task_id", "child_task_id", "section", "run_id", "source_instance", "page_cursor":
+		case "trace_version":
+			if _, err := requireIntRange(args, key, 1, 1); err != nil {
 				return err
 			}
+		case "event_id":
+			if _, err := requireIntRange(args, key, 1, math.MaxInt64); err != nil {
+				return err
+			}
+		case "cursor":
+			if err := requireJSONIntRange(args, key, 0, math.MaxInt64); err != nil {
+				return err
+			}
+		case "limit":
+			if err := requireJSONIntRange(args, key, 1, contract.TracePageLimit); err != nil {
+				return err
+			}
+		default:
+			return usage()
 		}
 	}
 	if run {

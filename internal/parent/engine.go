@@ -194,7 +194,11 @@ func (e *Engine) observe(ctx context.Context, c *checkpoint, name string) (bool,
 	delete(n, "retry_kind")
 	delete(n, "checks_only")
 	if r.State == "unknown" {
-		c.set(name, "unknown", ports.ErrExecutionUnknown)
+		reason := ports.ErrExecutionUnknown
+		if run.Reason != nil && *run.Reason == "MUTATION_VIOLATION" {
+			reason = *run.Reason
+		}
+		c.set(name, "unknown", reason)
 		return false, c.save(ctx, e.Authority, false)
 	}
 	if r.State != "verified" || run.FinishedAt == nil {

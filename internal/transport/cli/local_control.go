@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/contract"
@@ -120,7 +121,16 @@ func runAgent(ctx context.Context, opts Options, argv []string) int {
 		}
 		contract.NoteUnkeyed(ctx)
 		ports.BindIngress(ctx, value.Task, value.RunID, value.Command)
-		return finish(envelope.OK(value))
+		var detail struct {
+			Reviewer json.RawMessage `json:"reviewer"`
+		}
+		if err := json.Unmarshal(value.Detail, &detail); err != nil {
+			return finish(envelope.Fail(ports.ErrInternal, "", nil))
+		}
+		return finish(envelope.OK(struct {
+			ports.ControlReceipt
+			Reviewer json.RawMessage `json:"reviewer"`
+		}{value, detail.Reviewer}))
 	default:
 		req := ports.AskRequest{TaskID: id, Kind: kind, Question: question, Reason: reason,
 			Continuation: optionalString(continuation), PurposeRef: optionalString(purpose)}

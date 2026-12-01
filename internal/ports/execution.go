@@ -27,6 +27,7 @@ type RunRecord struct {
 	Stop                 bool
 	Stage                JSONDocument
 	LegacyTimeoutSeconds *int64
+	LegacyTimeoutSource  *string
 	Launch               *LaunchObservation  // Optional detail from the owning run ledger.
 	Preparation          *RunPreparationMode // Absent on runs without a recorded preparation mode.
 }
@@ -45,16 +46,17 @@ type DispatchIntent struct {
 }
 
 type RunPreparation struct {
-	Task                TaskBinding
-	RunID               RunID
-	Kind                RunKind
-	ExpectedRowRevision Revision
-	Frozen              FrozenSpec
-	Worktree            *Worktree
-	ChecksOnly          bool
-	VerificationOnly    bool // Final runs skip worker dispatch.
-	Request             *RequestIntent
-	LaunchToken         SHA256
+	Task                  TaskBinding
+	RunID                 RunID
+	Kind                  RunKind
+	ExpectedRowRevision   Revision
+	Frozen                FrozenSpec
+	Worktree              *Worktree
+	ChecksOnly            bool
+	VerificationOnly      bool // Final runs skip worker dispatch.
+	Request               *RequestIntent
+	LaunchToken           SHA256
+	LegacyTimeoutOverride *int64
 }
 
 // LaunchIntent identifies the single permitted spawn of a prepared run.

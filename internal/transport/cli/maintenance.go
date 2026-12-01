@@ -11,6 +11,12 @@ import (
 
 func RunStandalone(ctx context.Context, opts Options, argv []string) (int, bool) {
 	opts = opts.withDefaults()
+	if len(argv) > 0 && argv[0] == "serve" {
+		return runServe(ctx, opts, argv[1:]), true
+	}
+	if len(argv) > 0 && argv[0] == "mcp" {
+		return runMCP(ctx, opts, argv[1:]), true
+	}
 	if len(argv) > 0 && argv[0] == "guest-test" {
 		return runGuestTest(ctx, opts, argv[1:]), true
 	}

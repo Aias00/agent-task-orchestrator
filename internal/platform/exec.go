@@ -42,31 +42,37 @@ type child struct {
 }
 
 func (e Executor) Start(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ChildProcess, error) {
+	process, _, err := e.start(ctx, req, hooks)
+	return process, err
+}
+
+// start reports whether the gated child was spawned, including failures before dispatch.
+func (e Executor) start(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ChildProcess, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(req.Argv) == 0 || req.Argv[0] == "" {
-		return nil, errors.New("missing process argv")
+		return nil, false, errors.New("missing process argv")
 	}
 	if hooks.Stop != nil {
 		stop, err := hooks.Stop(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if stop {
-			return nil, &ports.APIError{Code: ports.ErrStopped, Message: "process stopped before launch"}
+			return nil, false, &ports.APIError{Code: ports.ErrStopped, Message: "process stopped before launch"}
 		}
 	}
 	program, err := executable(req.Argv[0], req.Directory, req.Env)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// A private fd carries the environment only after Started persists the
 	// identity. The gate itself starts with a fixed environment.
 	self, err := sandboxExecutable()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	targetEnv := req.Env
 	if targetEnv == nil {
@@ -74,10 +80,10 @@ func (e Executor) Start(ctx context.Context, req ports.ExecRequest, hooks ports.
 	}
 	var payload bytes.Buffer
 	if err = gob.NewEncoder(&payload).Encode(targetEnv); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if payload.Len() > execGateLimit {
-		return nil, errors.New("process environment exceeds gate limit")
+		return nil, false, errors.New("process environment exceeds gate limit")
 	}
 	cmd := exec.Command(self, append([]string{execGate, program}, req.Argv[1:]...)...)
 	cmd.Env, cmd.Dir, cmd.SysProcAttr = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}, req.Directory, newGroup(req.NewSession)
@@ -86,7 +92,7 @@ func (e Executor) Start(ctx context.Context, req ports.ExecRequest, hooks ports.
 		r, w, err := os.Pipe()
 		if err != nil {
 			closePipes(pipes)
-			return nil, err
+			return nil, false, err
 		}
 		pipes[i] = [2]*os.File{r, w}
 	}
@@ -94,18 +100,18 @@ func (e Executor) Start(ctx context.Context, req ports.ExecRequest, hooks ports.
 	cmd.ExtraFiles = []*os.File{pipes[3][0]}
 	if err = cmd.Start(); err != nil {
 		closePipes(pipes)
-		return nil, err
+		return nil, false, err
 	}
 	for _, f := range []*os.File{pipes[0][0], pipes[1][1], pipes[2][1], pipes[3][0]} {
 		f.Close()
 	}
-	fail := func(cause error) (ports.ChildProcess, error) {
+	fail := func(cause error) (ports.ChildProcess, bool, error) {
 		closePipes(pipes)
 		// This process is our unreaped child. Its PID cannot be reassigned.
 		_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, cause
+		return nil, true, cause
 	}
 	id, err := e.Inspector.Identify(ctx, cmd.Process.Pid)
 	if err != nil {
@@ -137,7 +143,7 @@ func (e Executor) Start(ctx context.Context, req ports.ExecRequest, hooks ports.
 		return fail(err)
 	}
 	pipes[3][1].Close()
-	return c, nil
+	return c, true, nil
 }
 
 func closePipes(pipes [4][2]*os.File) {
@@ -371,7 +377,14 @@ func drain(ctx context.Context, limit int64, read func(context.Context, []byte) 
 }
 
 func (e Executor) Run(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks) (ports.ProcessResult, error) {
-	return e.RunStream(ctx, req, hooks, func(w io.Writer) error { _, err := w.Write(req.Stdin); return err })
+	return e.RunStream(ctx, req, hooks, func(w io.Writer) error {
+		_, err := w.Write(req.Stdin)
+		// A command may exit successfully without consuming its optional input.
+		if errors.Is(err, unix.EPIPE) {
+			return nil
+		}
+		return err
+	})
 }
 
 type childInput struct {
@@ -387,9 +400,12 @@ func (w childInput) Write(data []byte) (int, error) {
 }
 
 func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks ports.ExecHooks, send func(io.Writer) error) (ports.ProcessResult, error) {
-	process, err := e.Start(ctx, req, hooks)
+	process, spawned, err := e.start(ctx, req, hooks)
 	if err != nil {
 		result := ports.ProcessResult{Code: ProcessError, Cleanup: ports.ProcessUnknown}
+		if !spawned && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, unix.E2BIG)) {
+			result.Cleanup = ports.ProcessAbsent
+		}
 		var api *ports.APIError
 		if errors.As(err, &api) && api.Code == ports.ErrStopped {
 			result.Code = ports.ErrStopped
@@ -410,7 +426,9 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 	inputDone := make(chan error, 1)
 	go func() { inputDone <- errors.Join(send(childInput{streams, process}), process.CloseInput()) }()
 	var inputErr error
+	var inputFailureDeadline <-chan time.Time
 	stopped := false
+monitor:
 	for {
 		if err = ctx.Err(); err != nil {
 			break
@@ -418,11 +436,15 @@ func (e Executor) RunStream(ctx context.Context, req ports.ExecRequest, hooks po
 		select {
 		case inputErr = <-inputDone:
 			inputDone = nil
-		default:
-		}
-		if inputErr != nil && !errors.Is(inputErr, unix.EPIPE) {
+			if inputErr != nil && !errors.Is(inputErr, unix.EPIPE) {
+				// Closing stdin lets a receiver reject partial input and clean up.
+				// Bound the wait in case it ignores EOF.
+				inputFailureDeadline = time.After(2 * time.Second)
+			}
+		case <-inputFailureDeadline:
 			err = inputErr
-			break
+			break monitor
+		default:
 		}
 		if hooks.Stop != nil {
 			stopped, err = hooks.Stop(ctx)

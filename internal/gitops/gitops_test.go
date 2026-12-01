@@ -3,13 +3,17 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
+	"github.com/Aias00/agent-task-orchestrator/internal/task"
 )
 
 func syntheticRepository(t *testing.T, raw bool) (*Repository, ports.Worktree, ports.FrozenSpec) {
@@ -18,6 +22,8 @@ func syntheticRepository(t *testing.T, raw bool) (*Repository, ports.Worktree, p
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("ATO_HOME", filepath.Join(temp, "ato"))
+	t.Setenv("CODEX_HOME", filepath.Join(temp, "codex"))
 	root := filepath.Join(temp, "repo")
 	if err = os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
@@ -33,7 +39,7 @@ func syntheticRepository(t *testing.T, raw bool) (*Repository, ports.Worktree, p
 		return out
 	}
 	run("init", "--object-format=sha1")
-	for name, data := range map[string]string{"hello.txt": "base\n", ".gitignore": "ignored*\n", ".gitattributes": "*.txt text eol=lf\n"} {
+	for name, data := range map[string]string{"hello.txt": "base\n", "zz_deleted": "base\n", ".gitignore": "ignored*\n", ".gitattributes": "*.txt text eol=lf\n"} {
 		if err = os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -84,6 +90,82 @@ func TestDiffKeepsTrackedAndUntrackedPathsAndLineCounts(t *testing.T) {
 			t.Fatalf("unexpected row: %+v", file)
 		}
 		delete(expected, file.Path)
+	}
+}
+
+func TestWorktreeGuardrailsAndRetainedDiff(t *testing.T) {
+	repo, wt, spec := syntheticRepository(t, false)
+	ctx := t.Context()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(wt.Path, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := repo.MutationFingerprint(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("hello.txt", "changed\n")
+	write("new.txt", "new\n")
+	write("zz_deleted", "protected edit\n")
+	after, err := repo.MutationFingerprint(ctx, wt)
+	if err != nil || before == after {
+		t.Fatalf("checkout changes failed to affect the fingerprint: %s, %v", after, err)
+	}
+	diff, err := repo.Diff(ctx, wt, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := func(files []ports.DiffFile) map[string]string {
+		out := make(map[string]string, len(files))
+		for _, file := range files {
+			out[file.Path] = file.Status
+		}
+		return out
+	}
+	if got := paths(diff.Files); len(diff.Files) != 3 || got["hello.txt"] != "M" || got["new.txt"] != "A" ||
+		got["zz_deleted"] != "M" || !bytes.Contains(diff.Patch, []byte("+changed\n")) {
+		t.Fatalf("unexpected working diff: %+v", diff)
+	}
+	guardrails := ports.Guardrails{ProtectedPaths: []string{"zz_deleted"}, ForbidDeletePaths: []string{"tests"}}
+	violations := task.GuardrailViolations(guardrails, diff.Files)
+	if len(violations) != 1 || violations[0].Rule != "protected_paths" || violations[0].Path != "zz_deleted" {
+		t.Fatalf("unexpected guardrail violations: %+v", violations)
+	}
+	write("zz_deleted", "base\n")
+	full, err := repo.FullDiff(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := task.GuardrailViolations(guardrails, full.Files); len(got) != 0 {
+		t.Fatalf("restored protected file still violates guardrails: %+v", got)
+	}
+	snapshot, err := repo.Snapshot(ctx, wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := repo.RetainProduct(ctx, wt, snapshot.ID, true)
+	if err != nil || retained.RetainedCommit == nil || len(*retained.RetainedCommit) != 40 {
+		t.Fatalf("could not retain verified Git product: %+v, %v", retained, err)
+	}
+	if err = repo.Remove(ctx, wt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Lstat(wt.Path); !os.IsNotExist(err) {
+		t.Fatalf("removed checkout still exists: %v", err)
+	}
+	diff, err = repo.Diff(ctx, wt, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(diff.Files); diff.Base != spec.Base || len(diff.Files) != 2 || got["hello.txt"] != "M" ||
+		got["new.txt"] != "A" || len(diff.Patch) != 0 {
+		t.Fatalf("retained branch lost its diff: %+v", diff)
+	}
+	head, err := gitText(ctx, spec.Repo.Root, nil, "rev-parse", "HEAD")
+	if err != nil || head != string(spec.Base) {
+		t.Fatalf("task retention moved the source checkout: HEAD=%q, %v", head, err)
 	}
 }
 
@@ -175,6 +257,117 @@ func TestMutationWitnessIncludesIndexFlagsAndRawChanges(t *testing.T) {
 	diff, err := r.CollectReviewDiff(ctx, wt)
 	if err != nil || len(diff.Diff.Files) != 1 || diff.Diff.Files[0].Path != "hello.txt" {
 		t.Fatalf("hidden diff %+v %v", diff, err)
+	}
+}
+
+func TestMutationFingerprintTracksIndexWithUnchangedFiles(t *testing.T) {
+	repo, worktree, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	path := filepath.Join(worktree.Path, "hello.txt")
+	data := []byte("unstaged edit\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := func(args ...string) ports.SHA256 {
+		t.Helper()
+		if len(args) != 0 {
+			if _, err := git(ctx, worktree.Path, nil, nil, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := repo.MutationFingerprint(ctx, worktree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	unstaged := fingerprint()
+	staged := fingerprint("add", "--", "hello.txt")
+	deleted := fingerprint("rm", "--cached", "-f", "--", "hello.txt")
+	restaged := fingerprint("add", "--", "hello.txt")
+	assumed := fingerprint("update-index", "--assume-unchanged", "--", "hello.txt")
+	if unstaged == staged || deleted == unstaged || deleted == staged || restaged != staged || assumed == staged {
+		t.Fatalf("unexpected index fingerprints: unstaged=%s staged=%s removed=%s restaged=%s assume-unchanged=%s",
+			unstaged, staged, deleted, restaged, assumed)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("worktree file changed: %q, %v", got, err)
+	}
+}
+
+func TestMutationFingerprintTracksSubmoduleHeadAndGitlink(t *testing.T) {
+	repo, worktree, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	submodule := filepath.Join(worktree.Path, "submodule")
+	if err := os.Mkdir(submodule, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dir string, argv ...string) {
+		t.Helper()
+		args := append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@invalid"}, argv...)
+		if _, err := git(ctx, dir, nil, nil, args...); err != nil {
+			t.Fatalf("git %v: %v", argv, err)
+		}
+	}
+	fingerprint := func() ports.SHA256 {
+		t.Helper()
+		got, err := repo.MutationFingerprint(ctx, worktree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	run(submodule, "init", "--object-format=sha1")
+	run(submodule, "commit", "--allow-empty", "-m", "initial submodule")
+	run(worktree.Path, "add", "--", "submodule")
+	staged := fingerprint()
+	run(submodule, "commit", "--allow-empty", "-m", "advance submodule")
+	advanced := fingerprint()
+	run(worktree.Path, "add", "--", "submodule")
+	restaged := fingerprint()
+	if staged == advanced || advanced == restaged {
+		t.Fatalf("submodule HEAD or index change disappeared: %s %s %s", staged, advanced, restaged)
+	}
+}
+
+func TestGuardrailsUseFullDiffPastPublicLimit(t *testing.T) {
+	repo, worktree, _ := syntheticRepository(t, false)
+	ctx := t.Context()
+	if err := os.Remove(filepath.Join(worktree.Path, "zz_deleted")); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 205 {
+		path := filepath.Join(worktree.Path, fmt.Sprintf("a%03d", i))
+		if err := os.WriteFile(path, []byte("new\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(worktree.Path, "zz_protected"), []byte("new\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	public, err := repo.Diff(ctx, worktree, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := repo.FullDiff(ctx, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := ports.Guardrails{ProtectedPaths: []string{"zz_protected"}, ForbidDeletePaths: []string{"zz_deleted"}}
+	var summary struct{ Truncated bool }
+	if err := json.Unmarshal(public.Summary, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Truncated || len(public.Files) != 200 || len(GuardrailViolations(rules, public.Files)) != 0 || len(full.Files) != 207 {
+		t.Fatalf("fixture did not put both violations beyond the public diff: public=%d full=%d", len(public.Files), len(full.Files))
+	}
+	want := []GuardrailViolation{
+		{Rule: "forbid_delete_paths", Path: "zz_deleted", Change: "deleted"},
+		{Rule: "protected_paths", Path: "zz_protected", Change: "added"},
+	}
+	if got := GuardrailViolations(rules, full.Files); !slices.Equal(got, want) {
+		t.Fatalf("guardrail violations = %+v, want %+v", got, want)
 	}
 }
 

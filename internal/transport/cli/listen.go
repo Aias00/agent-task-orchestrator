@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"net"
 	"net/http"
 	"time"
@@ -28,6 +29,25 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	}
 }
 
+func validateServeUnixFlags(fs *flag.FlagSet) error {
+	var unixSocket, tcpOptions bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "uds":
+			unixSocket = true
+		case "host", "port", "tls-cert", "tls-key":
+			tcpOptions = true
+		}
+	})
+	if !unixSocket {
+		return nil
+	}
+	if tcpOptions {
+		return &ports.APIError{Code: ports.ErrUsage, Message: "--uds is mutually exclusive with TCP and TLS options."}
+	}
+	return platform.ValidateUnixSocketPath(fs.Lookup("uds").Value.String())
+}
+
 func serveRole(ctx context.Context, opts Options, addr, uds, cert, key string, handler http.Handler) int {
 	if (cert == "") != (key == "") || uds != "" && cert != "" {
 		return emit(opts, envelope.Fail(ports.ErrInvalidServerConfig, "", nil))
@@ -36,7 +56,7 @@ func serveRole(ctx context.Context, opts Options, addr, uds, cert, key string, h
 	var ln net.Listener
 	var err error
 	if uds != "" {
-		ln, err = platform.ListenUnix(ctx, uds)
+		ln, err = platform.ListenUnixService(ctx, uds)
 		if err != nil {
 			return emit(opts, envelope.FromError(err))
 		}

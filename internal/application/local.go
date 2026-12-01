@@ -192,24 +192,29 @@ func (a *Local) Validate(ctx context.Context, c ports.Caller, src ports.SpecSour
 		return ports.ValidationReceipt{}, err
 	}
 	if isParent {
-		d, err := a.Codec.NormalizeParent(call, request)
+		definition, err := a.Codec.NormalizeParent(call, request)
 		if err != nil {
 			return ports.ValidationReceipt{}, err
 		}
-		repoLabel := string(d.Spec.Repo.Alias)
+		repoLabel := string(definition.Spec.Repo.Alias)
 		if repoLabel == "" {
-			repoLabel = d.Spec.Repo.Root
+			repoLabel = definition.Spec.Repo.Root
 		}
 		preview, err := contract.Encode(map[string]any{
 			"valid": true, "role": "parent", "backend": "local", "repo": repoLabel,
-			"spec_sha256": d.Digest, "base_commit": d.Spec.Base, "max_parallel": d.MaxParallel,
+			"spec_sha256": definition.Digest, "base_commit": definition.Spec.Base, "max_parallel": definition.MaxParallel,
 			"execution_policy": ports.ObserverOnly, "execution_deadline": nil,
 		})
-		return ports.ValidationReceipt{Parent: &d, Preview: preview}, err
+		return ports.ValidationReceipt{Parent: &definition, Preview: preview}, err
 	}
 	spec, err := a.Codec.NormalizeTask(call, request)
 	if err != nil {
 		return ports.ValidationReceipt{}, err
+	}
+	// Reject the unsupported policy without consulting installed providers.
+	if spec.Contract.Agent.Kind == ports.ProviderDSH &&
+		spec.Contract.Sandbox.NetworkAccess != nil && !*spec.Contract.Sandbox.NetworkAccess {
+		return ports.ValidationReceipt{}, api(ports.ErrUnsupportedCapability)
 	}
 	preview, err := contract.ValidationPreview(spec, request)
 	return ports.ValidationReceipt{Spec: &spec, Preview: preview}, err

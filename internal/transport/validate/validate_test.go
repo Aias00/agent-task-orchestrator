@@ -1,11 +1,55 @@
 package validate
 
 import (
+	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 )
+
+func TestStatusArgumentsByAuthority(t *testing.T) {
+	args := map[string]any{
+		"task_id": "task-0123456789abcdef0123456789abcdef", "result_key": "delivery-1", "overview": true,
+	}
+	got, err := Arguments(ports.OpStatus, args)
+	if err != nil || got["result_key"] != args["result_key"] || got["overview"] != true {
+		t.Fatalf("status = %v, err = %v", got, err)
+	}
+
+	args["command_cursor"], args["command_limit"] = json.Number("0"), "25"
+	got, err = ClusterArguments(ports.OpStatus, args)
+	if err != nil || got["command_cursor"] != int64(0) || got["command_limit"] != int64(25) {
+		t.Fatalf("cluster status = %v, err = %v", got, err)
+	}
+	if _, err := LocalCLIArguments(ports.OpStatus, args); err == nil {
+		t.Fatal("local status accepted cluster command pagination")
+	}
+}
+
+func TestEvidenceTracePaginationWithTimeline(t *testing.T) {
+	args := map[string]any{
+		"task_id": "task-0123456789abcdef0123456789abcdef", "section": "trace",
+		"trace_version": json.Number("1"), "cursor": json.Number("9223372036854775807"), "limit": json.Number("20"),
+	}
+	got, err := Arguments(ports.OpEvidence, args)
+	if err != nil || got["cursor"] != int64(math.MaxInt64) || got["limit"] != int64(20) {
+		t.Fatalf("trace evidence = %v, err = %v", got, err)
+	}
+	if query := TimelineQuery(got); query == nil || query.Version == nil || *query.Version != 1 {
+		t.Fatalf("timeline query = %+v", query)
+	}
+	args["cursor"] = "1"
+	if _, err := Arguments(ports.OpEvidence, args); err == nil {
+		t.Fatal("trace evidence accepted a quoted cursor")
+	}
+	args["cursor"] = json.Number("1")
+	args["review_id"] = json.Number("3")
+	if _, err := Arguments(ports.OpEvidence, args); err == nil {
+		t.Fatal("trace evidence accepted a review filter")
+	}
+}
 
 func TestRuntimeDrainArguments(t *testing.T) {
 	for _, tc := range []struct {

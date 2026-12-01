@@ -62,6 +62,68 @@ Run `ato agent doctor` to check CLI discovery and sandbox enforcement by mode.
 See the [Ubuntu setup](docs/ubuntu.md) for optional sandbox installation and
 the [ACP reviewer setup](docs/acpx-reviewer.md) for launcher requirements.
 
+## Contributing
+
+Install the Go toolchain declared in [go.mod](go.mod), Git, and Python 3.12.
+Run the native Go suites with `sh scripts/run_go_tests.sh`. Set
+`ATO_INTEGRATION_GIT=1` to include the Git integration fixtures that CI enables
+on macOS and Ubuntu. The runner creates disposable ATO and Codex homes and
+keeps the build paths from `go env`.
+
+Run `python3.12 scripts/run_tests.py` for the full offline Python compatibility
+suite. Add `--wheel` with the wheel build dependencies installed, or `--server`
+with the `server` extra installed. Ubuntu CI loads the AppArmor profiles and runs
+the real bubblewrap sandbox tests with `--linux-sandbox --wheel`. See the
+[Ubuntu setup](docs/ubuntu.md) for the local prerequisites.
+
+For database integration, make local PostgreSQL server tools available on
+`PATH`. Run `ATO_INTEGRATION_POSTGRES=1 sh scripts/run_go_tests.sh` for the Go
+integration layer, and `python3.12 scripts/run_cluster_tests.py` with the
+`cluster` extra for Python compatibility. Both start their own PostgreSQL
+fixture. The Go storage package also runs its database fixtures when
+`initdb` and `pg_ctl` are present.
+
+The [regression map](testdata/compat/python-go-regressions.json) and
+[behavior decisions](testdata/compat/python-go-decisions.json) account for the
+415 frozen Python test IDs. The checker requires discovery to include every
+frozen ID and allows new tests in `python3.12 scripts/run_tests.py --list`.
+The map cites the Go tests for 381 IDs. The other 34 retain an explicit behavior
+or permission decision. Go is the regression entry point for the 23 migrated
+tests covering native evidence, PostgreSQL fixture cleanup, controller templates,
+installation and service launchers.
+
+Capture real test events with the isolated runner. Save the output in a
+temporary directory with the platform in the filename.
+
+```sh
+ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race -json > /tmp/ato-macos-events.jsonl
+```
+
+On Linux, capture the native log and a separate fixture log with `initdb`
+and `pg_ctl` on `PATH`.
+
+```sh
+sh scripts/run_go_tests.sh -race -json \
+  -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' \
+  > /tmp/ato-postgres-events.jsonl
+python3.12 -B scripts/check_regression_map.py --require-both-platforms \
+  darwin=/tmp/ato-macos-events.jsonl linux=/tmp/ato-ubuntu-events.jsonl \
+  --postgres-results linux=/tmp/ato-postgres-events.jsonl
+```
+
+The checker requires the exact test and its package to pass on each applicable
+platform and fixture. The Tests workflow runs the audit on pushes, pull requests
+and manual runs by default. Manual runs retain the `regression_audit` input.
+
+Nine of the migrated Go tests use Python 3.12+ to exercise the Python
+distribution. The two installer tests require `venv` and `ensurepip`, and the
+import-cycle test reads Python's AST. Six service tests exercise imports
+without extras, TCP/TLS options, logging, dependency and stdio diagnostics,
+and Unix socket failure and signal handling against the real Python launchers.
+The other fourteen use Go and synthetic local fixtures. CI still runs the
+Python compatibility suite, including the wheel and Linux sandbox tests on
+Ubuntu.
+
 ## Installation
 
 Go (`cmd/ato`, `cmd/ato-webhook`) is the primary active runtime on `main` (including the collaboration workbench, project resources, team workflows, triggers, and VCS delivery). See [Go packaging and installation](packaging/go/README.md) or build from source with Go (matching `go.mod`) and Git:

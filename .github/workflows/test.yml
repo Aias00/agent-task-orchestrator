@@ -2,41 +2,106 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      regression_audit:
+        description: Validate the full Python-to-Go regression map against the Go run
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
-  go-macos:
-    runs-on: macos-latest
-    timeout-minutes: 20
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Vet Go packages
         run: go vet ./...
-      - name: Test Go packages with race detector
-        run: go test -race -count=1 ./...
+      - name: Locate PostgreSQL tools for the isolated storage fixture
+        if: runner.os == 'Linux'
+        run: |
+          postgres_bin=$(pg_config --bindir)
+          test -x "$postgres_bin/initdb"
+          test -x "$postgres_bin/pg_ctl"
+          echo "$postgres_bin" >> "$GITHUB_PATH"
+      - name: Run Go race tests and record isolated Git integration results
+        id: native
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          ATO_INTEGRATION_GIT: '1'
+        run: sh scripts/run_go_tests.sh -race -json | tee "$RUNNER_TEMP/go-events.jsonl"
       - name: Build Go binaries
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           go build -o "$RUNNER_TEMP/bin/" ./cmd/ato ./cmd/ato-webhook
-  go-ubuntu:
+      - name: Record isolated PostgreSQL case for the regression audit
+        id: postgres
+        if: runner.os == 'Linux' && (github.event_name != 'workflow_dispatch' || inputs.regression_audit)
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          sh scripts/run_go_tests.sh -race -timeout=5m -json \
+            -run '^TestClusterClaimSkipsIdleAndLockedParentsAndReleasesRowLock$' \
+            | tee "$RUNNER_TEMP/go-postgres-events.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regression_audit) && (steps.native.outcome == 'success' || steps.native.outcome == 'failure') }}
+        with:
+          name: go-events-${{ matrix.os }}
+          path: ${{ runner.temp }}/go-events.jsonl
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.postgres.outcome == 'success' || steps.postgres.outcome == 'failure') }}
+        with:
+          name: go-postgres-linux
+          path: ${{ runner.temp }}/go-postgres-events.jsonl
+          if-no-files-found: error
+          retention-days: 1
+  regression-map:
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.regression_audit) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    needs: go
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-python@v5
         with:
-          go-version-file: go.mod
-      - name: Vet Go packages
-        run: go vet ./...
-      - name: Test Go packages with race detector
-        run: go test -race -count=1 ./...
-      - name: Build Go binaries
+          python-version: '3.12'
+      - name: Test the regression audit checker
+        run: python -B -m unittest discover -s tests/audit
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: go-events-*
+          path: ${{ runner.temp }}/go-results
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: go-postgres-linux
+          path: ${{ runner.temp }}/go-results/postgres
+      - name: Validate exact Go pass events by platform and fixture
+        shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          go build -o "$RUNNER_TEMP/bin/" ./cmd/ato ./cmd/ato-webhook
+          python -B scripts/check_regression_map.py --require-both-platforms \
+            "darwin=$RUNNER_TEMP/go-results/go-events-macos-latest/go-events.jsonl" \
+            "linux=$RUNNER_TEMP/go-results/go-events-ubuntu-24.04/go-events.jsonl" \
+            --postgres-results "linux=$RUNNER_TEMP/go-results/postgres/go-postgres-events.jsonl" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
   macos:
     runs-on: macos-latest
     timeout-minutes: 20

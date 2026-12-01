@@ -295,17 +295,8 @@ func writableSources(roots []string) error {
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 6 {
-			return sandboxFailure("mount table is unreadable")
-		}
-		mount := unescapeMount(fields[4])
-		for _, root := range roots {
-			if mount != root && within(mount, root) {
-				return sandboxFailure("sandbox writable source contains a nested mount")
-			}
-		}
+	if err = checkWritableMounts(string(raw), roots); err != nil {
+		return err
 	}
 	for _, root := range roots {
 		err = filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
@@ -324,6 +315,22 @@ func writableSources(roots []string) error {
 		})
 		if err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func checkWritableMounts(mountinfo string, roots []string) error {
+	for _, line := range strings.Split(strings.TrimSpace(mountinfo), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			return sandboxFailure("mount table is unreadable")
+		}
+		mount := unescapeMount(fields[4])
+		for _, root := range roots {
+			if mount != root && within(mount, root) {
+				return sandboxFailure("sandbox writable source contains a nested mount")
+			}
 		}
 	}
 	return nil

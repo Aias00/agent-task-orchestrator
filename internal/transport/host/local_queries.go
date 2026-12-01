@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/Aias00/agent-task-orchestrator/internal/platform"
 	"github.com/Aias00/agent-task-orchestrator/internal/ports"
 	"github.com/Aias00/agent-task-orchestrator/internal/presentation"
+	"github.com/Aias00/agent-task-orchestrator/internal/provider"
 	"github.com/Aias00/agent-task-orchestrator/internal/runtime"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/record"
 	"github.com/Aias00/agent-task-orchestrator/internal/storage/sqlite"
@@ -175,8 +177,21 @@ func (q *LocalQueries) List(ctx context.Context, c ports.Caller, req ports.ListR
 					return out, err
 				}
 			}
+			members := make(map[string]ports.TaskID, len(p.Children))
+			for _, ch := range p.Children {
+				members[ch.Task.ChildName] = ch.Task.ID
+			}
+			dependencies := make(map[string][]ports.TaskID, len(p.Children)+1)
+			for _, def := range append(slices.Clone(p.Definition.Children), task.FinalDefinition(p.Definition)) {
+				deps := make([]ports.TaskID, 0, len(def.DependsOn))
+				for _, name := range def.DependsOn {
+					deps = append(deps, members[name])
+				}
+				dependencies[def.Name] = deps
+			}
 			for _, ch := range append(slices.Clone(p.Children), p.Final) {
-				if err := appendTask(ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated}); err != nil {
+				if err := appendTask(ports.TaskSummary{Task: ch.Task, State: ports.TaskState(ch.State), Updated: p.Updated,
+					Dependencies: dependencies[ch.Task.ChildName]}); err != nil {
 					return out, err
 				}
 			}
@@ -234,6 +249,9 @@ func (q *LocalQueries) Status(ctx context.Context, c ports.Caller, req ports.Sta
 				return ports.StatusView{}, err
 			}
 			if ch == nil {
+				if req.Overview {
+					return ports.StatusView{Task: ports.TaskSummary{Task: p.Task, State: p.Status, Updated: p.Updated}, Parent: &p}, nil
+				}
 				req.IncludeRecovery = false
 				for i := range p.Children {
 					if err := q.observeMember(ctx, req, &p.Children[i]); err != nil {
@@ -481,6 +499,20 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	if acp != nil {
 		document["acpx_reviewer"] = acp
 	}
+	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "INVALID_PROTOCOL" {
+		detail, err := q.Store.ReviewFailureDetail(ctx, id, run.Binding.RunID)
+		if err != nil {
+			return ports.StatusView{}, err
+		}
+		if len(detail) > 0 && len(detail) <= 2000 {
+			env := os.Environ()
+			var secrets []string
+			for _, name := range credentialNames() {
+				secrets = append(secrets, os.Getenv(name))
+			}
+			document["next_step"] = string(provider.Redact([]byte(detail), provider.Secrets(env, secrets)))
+		}
+	}
 	if run != nil && row.Summary.Blocker != nil && *row.Summary.Blocker == "AUTH_BLOCKED" {
 		evidence, err := q.Store.AuthenticationEvidence(ctx, id, run.Binding.RunID)
 		if err != nil {
@@ -583,7 +615,22 @@ func (q *LocalQueries) status(ctx context.Context, req ports.StatusRequest, row 
 	}
 	if row.Acceptance != nil && row.Acceptance.Task.ID == id &&
 		record.Equal(row.Acceptance.Task.Generation, row.Summary.Task.Generation) {
-		document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
+		if row.LegacyAdvisoryCompletion {
+			saved, err := record.Decode[record.Object](string(row.Acceptance.Detail))
+			if err != nil {
+				return ports.StatusView{}, err
+			}
+			legacy := make(record.Object)
+			for _, key := range []string{"disposition", "criteria", "product_id", "base_commit", "run_id", "attachment_sha256", "receipt_id", "recorded_at"} {
+				if value, ok := saved[key]; ok {
+					legacy[key] = value
+				}
+			}
+			document["legacy_acceptance"] = legacy
+			document["acceptance"] = map[string]string{"disposition": "not_recorded"}
+		} else {
+			document["acceptance"] = map[string]any{"state": row.Acceptance.State, "run_id": row.Acceptance.RunID}
+		}
 	}
 	runtimeReport, err := q.Store.RuntimeEvidence(ctx, id, ports.EvidenceRuntime, 0, 20)
 	if err != nil {
@@ -663,7 +710,7 @@ func (q *LocalQueries) readDiff(ctx context.Context, binding ports.TaskBinding, 
 }
 
 func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.TraceRequest) (ports.TraceView, error) {
-	binding, _, _, err := q.readTarget(ctx, c, ports.OpTrace, req.Target, "")
+	binding, _, child, err := q.readTarget(ctx, c, ports.OpTrace, req.Target, "")
 	if err != nil {
 		return ports.TraceView{}, err
 	}
@@ -674,7 +721,11 @@ func (q *LocalQueries) Trace(ctx context.Context, c ports.Caller, req ports.Trac
 	if err != nil {
 		return ports.TraceView{}, err
 	}
-	return q.trace(ctx, req, row, run)
+	view, err := q.trace(ctx, req, row, run)
+	if child != nil {
+		view.Member = &binding
+	}
+	return view, err
 }
 
 func (q *LocalQueries) trace(ctx context.Context, req ports.TraceRequest, row ports.TaskRecord, run *ports.RunRecord) (ports.TraceView, error) {
@@ -802,7 +853,9 @@ func (q *LocalQueries) Evidence(ctx context.Context, c ports.Caller, req ports.E
 		}
 		return q.runEnvironment(ctx, req, binding, row, run, expected)
 	}
+	// Read evidence with the stored run binding and present the authorized target.
 	view, err := q.evidence(ctx, req, row, run)
+	view.Target = binding
 	if child != nil && (!record.Equal(runID(run), child.RunID) ||
 		!record.Equal(row.Summary.Task.Generation, &child.Generation) || !record.Equal(row.Summary.Task.ParentID, child.Task.ParentID)) {
 		view.Environment = nil
@@ -953,7 +1006,7 @@ func (q *LocalQueries) Binding(ctx context.Context, c ports.Caller, id ports.Tas
 	if err != nil {
 		return ports.AgentBinding{}, err
 	}
-	return ports.AgentBinding{TaskID: id, Worker: row.Spec.Contract.Agent, Origin: row.Origin}, nil
+	return ports.AgentBinding{TaskID: id, Worker: row.Spec.Contract.Agent, Reviewer: row.Reviewer, Origin: row.Origin}, nil
 }
 
 func (q *LocalQueries) RuntimeStatus(ctx context.Context, c ports.Caller) (ports.RuntimeReport, error) {

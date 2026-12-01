@@ -335,11 +335,15 @@ func TestOperationMatrixHTTP(t *testing.T) {
 				seen["ato_answer"] || seen["ato_submit"] || seen["ato_runtime_drain"] {
 				t.Fatalf("read-scoped tools: %d %s", response.Code, response.Body)
 			}
+			wantRequired := []string{"task_id"}
+			if !slices.Equal(goRequired, wantRequired) {
+				t.Fatalf("Go MCP status requires %v, want %v", goRequired, wantRequired)
+			}
 			python := decode[struct {
 				Required []string `json:"status_required"`
 			}](t, pythonMatrix(t, map[string]any{"operation": operation, "cluster": false}))
-			if !reflect.DeepEqual(python.Required, []string{"task_id"}) || len(goRequired) != 0 {
-				t.Fatalf("recheck reported MCP discovery difference: Go %v, Python %v", goRequired, python.Required)
+			if !slices.Equal(python.Required, goRequired) {
+				t.Fatalf("MCP status required fields differ: Go %v, Python %v", goRequired, python.Required)
 			}
 		})
 	}
@@ -394,6 +398,13 @@ func TestOperationMatrixCLI(t *testing.T) {
 			}
 			if code != envelope.ExitCode(want) {
 				t.Fatalf("missing configuration was accepted: code=%d out=%s err=%s", code, &out, &stderr)
+			}
+			if tc.name == "mcp" {
+				if out.Len() != 0 {
+					t.Fatalf("MCP usage error wrote to stdout: %s", &out)
+				}
+				requireReply(t, decode[envelope.Result](t, stderr.Bytes()), want)
+				return
 			}
 			requireReply(t, decode[envelope.Result](t, out.Bytes()), want)
 		})

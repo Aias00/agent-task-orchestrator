@@ -80,7 +80,7 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		if recover != nil {
 			return recover(ctx, r)
 		}
-		return zero, api(ports.ErrRequestUnresolved)
+		return zero, contract.Error(ports.ErrRequestUnresolved, r.Intent.TaskID)
 	}
 	if i != nil {
 		contract.NoteIntent(ctx, *i)
@@ -125,7 +125,7 @@ func perform[T any](ctx context.Context, a *Local, i *ports.RequestIntent, prefl
 		if (i.Operation == ports.OpAnswer || i.Operation == ports.OpAccept) && task.DecisionRejection(err) {
 			return out, err
 		}
-		return out, api(ports.ErrRequestUnresolved)
+		return out, contract.Error(ports.ErrRequestUnresolved, i.TaskID)
 	}
 	return retain(ctx, a, *i, out)
 }
@@ -138,7 +138,7 @@ func retain[T any](ctx context.Context, a *Local, i ports.RequestIntent, out T) 
 	call, cancel := rpc(context.WithoutCancel(ctx))
 	defer cancel()
 	if _, err = a.Journal.FinishRequest(call, i, raw); err != nil {
-		return out, api(ports.ErrRequestUnresolved)
+		return out, contract.Error(ports.ErrRequestUnresolved, i.TaskID)
 	}
 	return out, nil
 }
@@ -182,6 +182,9 @@ func decodeSubmit(binding ports.TaskBinding) func(ports.JSONDocument) (ports.Sub
 		}
 		if run == nil {
 			run = w.ActiveRun
+		}
+		if w.Task.ID != "" {
+			binding.Owner = w.Task.Owner
 		}
 		return ports.SubmissionReceipt{Task: binding, RunID: run, Detail: w.Detail}, nil
 	}

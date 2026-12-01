@@ -226,4 +226,5 @@ fresh parent status after answering, resolving or accepting.
 In a cluster, supply an `execution_node_id` for every child, and specify
 `integration_node_id` and `final_node_id` on the parent spec. All placements
 must be configured and authorized. Evidence follows the recorded execution
-node. Use the current [call examples](../templates/controller-calls.example.json).
+node. Use the [controller call examples](../templates/controller-calls.example.json)
+and the [additional Go controller calls](../templates/go-controller-calls.example.json).

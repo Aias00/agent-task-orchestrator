@@ -331,12 +331,19 @@ func (s *Local) RecordAcceptance(ctx context.Context, expected ports.TaskRecord,
 		if occurrence != nil {
 			if decision := task.NewDecision(*occurrence, req.Actor, now); decision != nil {
 				detail["decision"], event["decision"] = decision, decision
-				event["decision_result"] = detail
 			}
 		}
-		doc, e = record.JSON(detail)
+		encoded, e := json.Marshal(detail)
 		if e != nil {
 			return e
+		}
+		canonical, e = s.codec.CanonicalJSON(encoded)
+		if e != nil {
+			return e
+		}
+		doc = string(canonical)
+		if event["decision"] != nil {
+			event["decision_result"] = json.RawMessage(canonical)
 		}
 		if e = affectedRow(tx, ctx, ports.ErrBusy, `UPDATE tasks SET acceptance_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, doc, record.Now(), id, t.Revision); e != nil {
 			return e

@@ -8,4 +8,4 @@ Keep standalone, parent, child and final acceptance tasks on the shared task
 interfaces. The DAG engine owns frozen placement, execution and product
 authorization. State upgrades must be explicit and preserve historical records.
 
-Run `go vet ./...` and `go test -race -count=1 ./...` after Go changes, and `python3.12 scripts/run_tests.py` when changing `ato/`, `tests/`, or shared contracts. All tests must use temporary `ATO_HOME` / `CODEX_HOME` and synthetic local fixtures, never the live user state or external providers.
+Run `go vet ./...` and `ATO_INTEGRATION_GIT=1 sh scripts/run_go_tests.sh -race` after Go changes. Run `python3.12 scripts/run_tests.py` when changing `ato/`, `tests/`, or shared contracts. Run `python3.12 -B -m unittest discover -s tests/audit` after changing the regression audit. Use temporary `HOME`, `ATO_HOME`, and `CODEX_HOME` and synthetic local fixtures for tests.

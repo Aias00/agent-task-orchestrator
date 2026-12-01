@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,23 +35,7 @@ func (s *Local) effectiveReviewMember(cfg *ports.ReviewerConfig, position int, i
 	if position < 0 || position >= len(members) || record.Get[string](members[position], "id") != id {
 		return "", "", record.Error(ports.ErrBindingChanged)
 	}
-	m := members[position]
-	checklist := append(make([]string, 0), record.Get[[]string](doc, "checklist")...)
-	checklist = append(checklist, record.Get[[]string](m, "checklist")...)
-	if e = m.Set("checklist", checklist); e != nil {
-		return "", "", e
-	}
-	m["design_docs"] = doc["design_docs"]
-	m["max_review_rounds"] = doc["max_review_rounds"]
-	raw, e := record.JSON(m)
-	if e != nil {
-		return "", "", e
-	}
-	canonical, e := s.codec.CanonicalJSON(record.Document(raw))
-	if e != nil {
-		return "", "", e
-	}
-	return string(canonical), record.Digest(canonical), nil
+	return record.EffectiveReviewMember(s.codec, doc, members[position])
 }
 
 func (s *Local) aggregateReview(ctx context.Context, tx *sql.Tx, g ports.ReviewGroup) (string, string, error) {
@@ -97,12 +82,9 @@ func (s *Local) aggregateReview(ctx context.Context, tx *sql.Tx, g ports.ReviewG
 		}
 		result := panelMember{id: m.name, initial: verdict, final: verdict}
 		if cfg.CrossReview {
-			if m.responseState == nil || *m.responseState != "completed" || m.response == nil {
+			response, ok := completedResponse(m)
+			if !ok {
 				return "", "", record.Error(ports.ErrInvalidEvidence)
-			}
-			response, e := record.Decode[record.Object](*m.response)
-			if e != nil {
-				return "", "", e
 			}
 			doc := string(response["verdict"])
 			result.final, e = decodeVerdict(&doc)
@@ -244,16 +226,28 @@ func (s *Local) requirePanelApproval(ctx context.Context, tx *sql.Tx, t taskRow,
 	}
 	var savedRun ports.RunID
 	var savedProduct ports.ProductID
-	var state, saved string
+	var state string
+	var saved *string
 	var groupID int64
 	var outcome *string
 	e := tx.QueryRowContext(ctx, `SELECT g.id,g.run_id,g.product_id,g.state,g.verdict_json,r.outcome FROM review_groups g
 		JOIN runs r ON r.id=g.run_id AND r.task_id=g.task_id WHERE g.task_id=? ORDER BY g.id DESC LIMIT 1`,
 		t.Summary.Task.ID).Scan(&groupID, &savedRun, &savedProduct, &state, &saved, &outcome)
+	if errors.Is(e, sql.ErrNoRows) {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
 	if e != nil {
 		return e
 	}
-	if savedProduct != p.ID || state != "completed" || (savedRun != run && (strictRun || outcome == nil || *outcome != "completed")) {
+	if savedProduct != p.ID || state != "completed" || saved == nil || (savedRun != run && (strictRun || outcome == nil || *outcome != "completed")) {
+		return record.Error(ports.ErrInvalidEvidence)
+	}
+	var pending bool
+	e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM acpx_reviews WHERE task_id=? AND "+acpUnresolved+")", t.Summary.Task.ID).Scan(&pending)
+	if e != nil {
+		return e
+	}
+	if pending {
 		return record.Error(ports.ErrInvalidEvidence)
 	}
 	g, e := s.group(ctx, tx, t.Summary.Task.ID, &groupID)
@@ -271,7 +265,7 @@ func (s *Local) requirePanelApproval(ctx context.Context, tx *sql.Tx, t taskRow,
 	if e != nil {
 		return e
 	}
-	b, e := s.codec.CanonicalJSON(record.Document(saved))
+	b, e := s.codec.CanonicalJSON(record.Document(*saved))
 	if e != nil {
 		return e
 	}

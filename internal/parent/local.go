@@ -449,7 +449,8 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 				return err
 			}
 			fields := record.Get[record.Object](record.Object{"review": review}, "review")
-			if !record.Get[bool](fields, "current") || record.Get[string](fields, "verdict") != "approve" {
+			if !record.Get[bool](fields, "approval_usable") ||
+				legacy && !record.Get[bool](fields, "current") {
 				return bad
 			}
 			return nil
@@ -463,17 +464,16 @@ func (b LocalBackend) requirePass(ctx context.Context, ex ports.ChildExecution, 
 			group.Verdict == nil || group.Verdict.Verdict != "approve" {
 			return bad
 		}
-		if group.Binding.Run.RunID != run.Binding.RunID {
-			if legacy {
-				return bad
-			}
-			prior, err := b.Store.Run(ctx, group.Binding.Run.RunID)
-			if err != nil {
-				return err
-			}
-			if prior.Binding.Task.ID != id || prior.State != ports.RunSettled || prior.Outcome == nil || *prior.Outcome != "completed" {
-				return bad
-			}
+		if legacy && group.Binding.Run.RunID != run.Binding.RunID {
+			return bad
+		}
+		_, panel, err := b.Store.StatusReviews(ctx, t, &run.Binding.RunID)
+		if err != nil {
+			return err
+		}
+		fields := record.Get[record.Object](record.Object{"panel": panel}, "panel")
+		if !record.Get[bool](fields, "approval_usable") {
+			return bad
 		}
 	}
 	return nil

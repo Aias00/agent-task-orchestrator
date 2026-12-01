@@ -65,6 +65,8 @@ type sampleDetail struct {
 	OutputAt        *float64                   `json:"output_or_tool_at,omitempty"`
 	NativeTurn      string                     `json:"native_turn,omitempty"`
 	Failure         string                     `json:"observer_failure_fingerprint,omitempty"`
+	FailureReason   string                     `json:"-"`
+	FailureCategory string                     `json:"-"`
 	Execution       string                     `json:"execution,omitempty"`
 	WallTime        *float64                   `json:"wall_seconds,omitempty"`
 	ActiveTime      *float64                   `json:"observed_active_seconds"`
@@ -83,6 +85,9 @@ type alertDetail struct {
 	Phase    ports.RunState           `json:"phase,omitempty"`
 	Stage    string                   `json:"stage,omitempty"`
 	Owner    ports.ProcessDisposition `json:"owner_disposition,omitempty"`
+	Reason   string                   `json:"reason,omitempty"`
+	Category string                   `json:"category,omitempty"`
+	Action   string                   `json:"next_action,omitempty"`
 }
 
 func (o *Observer) sample(ctx context.Context, started time.Time) {
@@ -368,6 +373,24 @@ func (o *Observer) collect(ctx context.Context, row ports.TaskRecord, run *ports
 	findings["REPEATED_NO_PROGRESS"] = code == "REPEATED_NO_PROGRESS" || !terminal(d.Status) && stage.NoProgress > 0
 	findings["STAGES_INCOMPLETE"] = code == "STAGES_INCOMPLETE" || d.Status == "completed" && len(stage.Remaining) > 0
 	findings[unhandledFailure] = d.Status == "blocked" && !active && !row.LegacyAdvisoryCompletion
+	if findings[unhandledFailure] {
+		d.FailureReason, d.FailureCategory = code, stage.Category
+		switch code {
+		case "WORKER_FAILED":
+			d.FailureCategory = "execution_failure"
+		case "REPEATED_NO_PROGRESS":
+			d.FailureCategory = "repeated_no_progress"
+		case "REVIEW_CHANGES_REQUESTED", "REVIEW_REQUIRED", "REVIEW_BLOCKED":
+			d.FailureCategory = "review_rework"
+		case "CHECKS_FAILED", "GUARDRAIL_VIOLATION":
+			d.FailureCategory = "verification_repair"
+		}
+		switch d.FailureCategory {
+		case "execution_failure", "repeated_no_progress", "review_rework", "verification_repair":
+		default:
+			d.FailureCategory = "blocked"
+		}
+	}
 
 	if row.Worktree != nil {
 		diff, err := o.d.Diff.Diff(ctx, *row.Worktree, false)
@@ -470,7 +493,11 @@ func reduceAlerts(v ports.WatchdogSample, d sampleDetail, history []ports.Watchd
 	}
 	slices.Sort(codes)
 	for _, code := range codes {
-		detail, _ := json.Marshal(alertDetail{Version: 1, Baseline: baseline, Status: d.Status, Phase: d.Phase, Stage: d.Stage, Owner: d.Owner})
+		metadata := alertDetail{Version: 1, Baseline: baseline, Status: d.Status, Phase: d.Phase, Stage: d.Stage, Owner: d.Owner}
+		if code == unhandledFailure {
+			metadata.Reason, metadata.Category, metadata.Action = d.FailureReason, d.FailureCategory, "inspect_status"
+		}
+		detail, _ := json.Marshal(metadata)
 		updates = append(updates, ports.WatchdogAlert{ID: "alert-" + digest(id, run, code, v.At.UnixNano())[:32],
 			TaskID: id, RunID: run, Kind: code, State: "active", LastSeenAt: v.At, Detail: detail})
 	}
@@ -536,7 +563,7 @@ func (o *Observer) syncAlerts(ctx context.Context, task ports.TaskRecord, at tim
 			err = errUnavailable
 		}
 	}
-	if err == nil && failureErr == nil && task.Summary.State == "running" && task.Origin.Kind == "codex" &&
+	if err == nil && failureErr == nil && o.d.Policy != nil && task.Summary.State == "running" && task.Origin.Kind == "codex" &&
 		task.Summary.Task.ParentID == nil && task.Origin.SessionID != nil && uuid.MatchString(*task.Origin.SessionID) &&
 		run != nil && d.Phase == ports.RunRunning && d.StartedAt != nil {
 		policy, e := o.d.Policy(ctx, &task.Summary.Task.Repository.Key)

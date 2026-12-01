@@ -91,6 +91,7 @@ that contains the previous head, incoming dependency and original base.
 
 ```sh
 ato list --parent-task-id "$PARENT_ID"
+ato status "$PARENT_ID" --overview
 ato status "$PARENT_ID" --check-history
 ato project evidence "$CHILD_ID" --section manifest
 ato inbox --task-id "$PARENT_ID"
@@ -100,6 +101,20 @@ ato resolve "$CHILD_ID" --commit "$RESOLVED_COMMIT"
 ato accept "$FINAL_ID" --product-id "$PRODUCT_ID" --run-id "$RUN_ID" \
   --generation "$GENERATION" --input-sha256 "$INPUT_SHA256" --evidence "$EVIDENCE_FILE"
 ```
+
+Use `ato status "$PARENT_ID" --overview` for a compact table of child states,
+blockers, outstanding dependencies and next steps. The cluster CLI uses
+`ato cluster status --config "$CONTROLLER_CONFIG" --task-id "$PARENT_ID" --overview`.
+Counts group children by activity. The final verifier appears in its own row.
+The overview reports the controller's last durable checkpoint. Use the
+full status for live execution observations and check history.
+
+Controllers can request the same overview through
+`GET /api/v1/tasks/{task_id}?overview=true` or `ato_status` with
+`"overview": true`. The JSON envelope's `data` contains the counts, member
+rows and `final_acceptance`. Each row keeps the checkpoint `status` and
+provides a `category` for the counts. `next_actions` reflects the caller's
+permissions. Omit the option for the standard status JSON.
 
 REST and MCP acceptance take the evidence text inline and require human
 authority. The cluster CLI takes inline `--evidence`. The receipt binds the

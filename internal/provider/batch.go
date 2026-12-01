@@ -163,7 +163,7 @@ func (a Adapter) runBatch(ctx context.Context, req ports.WorkerRequest, exe stri
 	}
 	status := ports.WorkerFailed
 	switch code {
-	case ports.ErrStopped, ports.ErrCleanupBlocked, ports.ErrUnsupportedCapability, noExecutable:
+	case ports.ErrStopped, processTimeout, ports.ErrCleanupBlocked, ports.ErrUnsupportedCapability, noExecutable:
 		return workerFailure(ports.WorkerBlocked, code, "Worker execution could not continue.", result.ExitCode), nil
 	}
 	if leaked {

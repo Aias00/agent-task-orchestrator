@@ -36,6 +36,13 @@ func (p *Projector) TaskSummary(t ports.TaskSummary) map[string]any {
 	if t.Task.Kind != "" && t.Task.Kind != ports.StandaloneTask {
 		applyPublicIdentity(out, t.Task)
 	}
+	if t.Dependencies != nil {
+		dependencies := make([]map[string]ports.TaskID, 0, len(t.Dependencies))
+		for _, id := range t.Dependencies {
+			dependencies = append(dependencies, map[string]ports.TaskID{"task_id": id})
+		}
+		out["dependencies"] = dependencies
+	}
 	return out
 }
 
@@ -108,6 +115,9 @@ func (p *Projector) TraceForTask(view ports.TraceView, id ports.TaskID) map[stri
 	out := map[string]any{"events": events}
 	if id != "" {
 		out["task_id"] = id
+	}
+	if member := view.Member; member != nil && member.ParentID != nil {
+		out["parent_task_id"], out["child_key"] = *member.ParentID, member.ChildName
 	}
 	if view.RunID != nil && view.Execution != nil {
 		out["execution_evidence"] = ExecutionEvidence(*view.RunID, view.Execution.Inputs, view.Execution.Handoff)
@@ -204,6 +214,20 @@ func (p *Projector) InputList(view ports.InputListView) map[string]any {
 			"text":      r.Text,
 			"digest":    string(r.Digest),
 			"timestamp": r.At.Unix(),
+		}
+		if len(r.Materials) > 0 {
+			materials := make([]map[string]any, 0, len(r.Materials))
+			for _, reference := range r.Materials {
+				item := map[string]any{}
+				if reference.Path != nil {
+					item["path"] = *reference.Path
+				}
+				if reference.Commit != nil {
+					item["commit"] = *reference.Commit
+				}
+				materials = append(materials, item)
+			}
+			row["materials"] = materials
 		}
 		if r.SourceRef != nil {
 			row["source_ref"] = r.SourceRef
@@ -367,7 +391,15 @@ func (p *Projector) Binding(b ports.AgentBinding) map[string]any {
 		out["worker"].(map[string]any)["model"] = *b.Worker.Model
 	}
 	if b.Reviewer != nil {
-		out["reviewer"] = map[string]any{"kind": string(b.Reviewer.Agent.Kind)}
+		agent := b.Reviewer.Agent
+		selection := map[string]any{"kind": agent.Kind}
+		if agent.Effort != nil {
+			selection["effort"] = *agent.Effort
+		}
+		if agent.Model != nil {
+			selection["model"] = *agent.Model
+		}
+		out["reviewer"] = map[string]any{"kind": string(agent.Kind), "agent": selection}
 	}
 	return out
 }
