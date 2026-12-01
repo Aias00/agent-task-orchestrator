@@ -187,3 +187,21 @@ maintenance, process identities and unknown or waiting execution. Drain
 changes require explicit operator authority. Use per-task Codex
 `agent.transport = "app_server"` only when requested. Treat stored input,
 runtime acknowledgement and verified product coverage as separate facts.
+
+## Worker-side test prerequisites
+
+For suites requiring local listeners or PostgreSQL, verify the intended worker policy
+before dispatching the expensive stages. Use the same placement, sandbox, adapter
+and task permissions as the eventual worker. In that worker's shell run
+`python3 -I <skill-directory>/scripts/check_worker_test_env.py unix loopback darwin-pg-ipc`
+with just the capabilities the suite uses. The last argument checks the macOS
+sandbox permission only. Database startup and the behavioral checks still belong
+to the worker's actual test run. Retain the output and exit status.
+
+On this Mac the local-listener profile uses an instance-level
+`codex_worker_local_socket_dirs` list (an empty list opts in), a workspace-write
+Codex worker, and an omitted task-level `permissions.network_access`. Honor explicit
+offline restrictions. Place Unix sockets beneath the worker's short private
+`TMPDIR`. If PostgreSQL IPC is denied, select an already authorized, capable
+isolated execution environment, or surface the placement blocker before scheduling
+that suite. Keep independent work runnable. A host check has its own evidence.
