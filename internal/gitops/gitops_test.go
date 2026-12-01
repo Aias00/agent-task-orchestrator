@@ -54,6 +54,39 @@ func syntheticRepository(t *testing.T, raw bool) (*Repository, ports.Worktree, p
 	return adapter, wt, spec
 }
 
+func TestDiffKeepsTrackedAndUntrackedPathsAndLineCounts(t *testing.T) {
+	r, wt, _ := syntheticRepository(t, false)
+	ctx := context.Background()
+	staged := "two\tlines\nhere.txt"
+	for name, content := range map[string]string{"hello.txt": "changed\n", staged: "one\ntwo\n", "new.txt": "new\n"} {
+		if err := os.WriteFile(filepath.Join(wt.Path, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := git(ctx, wt.Path, nil, nil, "add", "--", staged); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := r.Diff(ctx, wt, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]struct {
+		status         string
+		added, deleted int
+	}{"hello.txt": {"M", 1, 1}, staged: {"A", 2, 0}, "new.txt": {"A", 1, 0}}
+	if len(diff.Files) != len(expected) || !bytes.Contains(diff.Patch, []byte("+changed\n")) {
+		t.Fatalf("incomplete diff: %+v", diff)
+	}
+	for _, file := range diff.Files {
+		want, ok := expected[file.Path]
+		if !ok || file.Status != want.status || file.Added == nil || *file.Added != want.added ||
+			file.Deleted == nil || *file.Deleted != want.deleted {
+			t.Fatalf("unexpected row: %+v", file)
+		}
+		delete(expected, file.Path)
+	}
+}
+
 func TestRawProductBinaryModePathAndCAS(t *testing.T) {
 	r, wt, _ := syntheticRepository(t, true)
 	ctx := context.Background()
